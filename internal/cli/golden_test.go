@@ -87,9 +87,34 @@ func TestCLIOutput(t *testing.T) {
 			return out
 		},
 	}
+	guide, err := os.ReadFile("../../docs/user-guide.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples, err := readGuideSamples(string(guide))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string][]guideSample)
+	for _, sample := range samples {
+		if _, ok := cases[sample.name]; !ok {
+			t.Errorf("docs/user-guide.md:%d: unknown golden %s", sample.line-2, sample.name)
+			continue
+		}
+		byName[sample.name] = append(byName[sample.name], sample)
+	}
 	for name, capture := range cases {
 		t.Run(strings.TrimSuffix(name, ".golden"), func(t *testing.T) {
-			checkGolden(t, filepath.Join("testdata", name), capture(t), *updateGolden)
+			got := capture(t)
+			t.Run("golden", func(t *testing.T) { checkGolden(t, filepath.Join("testdata", name), got, *updateGolden) })
+			t.Run("guide", func(t *testing.T) {
+				if len(byName[name]) == 0 {
+					t.Errorf("docs/user-guide.md: no sample for %s", name)
+				}
+				for _, sample := range byName[name] {
+					checkGuideSample(t, sample, got)
+				}
+			})
 		})
 	}
 }

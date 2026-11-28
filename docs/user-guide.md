@@ -1488,6 +1488,14 @@ berthy describe api -e prod
 
 `ps` lists every app: its kind, roles, desired and running replicas, health and the running image, plus how old each backup is. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). When a name is ambiguous (a Swarm service and a Compose project with the same name), write `image:api`, `swarm:api` or `compose:api`.
 
+For example, this excerpt shows the reference of an image app named `web`:
+
+<!-- berthy-output: ps.golden lines=2-3 -->
+```text
+  kind: image
+  name: web
+```
+
 The text output is `key: value` lines. Add `--json` for JSON that scripts and AI agents can parse. It is the same for every command.
 
 #### Logs
