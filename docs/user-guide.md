@@ -2286,6 +2286,8 @@ telemetry:
   headers_secret: OTLP_HEADERS
 ```
 
+Per mount, `berthy.filesystem.inodes.total` and `berthy.filesystem.inodes.free` report inode counts with unit `{inode}` and the `system.filesystem.mountpoint` attribute. Mounts reporting zero total inodes have no inode measurements; a counted mount with no free inodes reports zero free.
+
 `headers_secret` names a secret that holds request headers in the standard `OTEL_EXPORTER_OTLP_HEADERS` form (`name=value,name=value`), for backends that need authorization. The agent runs on the host, so the endpoint must be an address the host can reach, such as a port published on a private address. A Docker service name does not resolve there. `doctor` shows a `telemetry` check.
 
 Metrics and logs both carry the resource attributes `service.name=berthy-agent`, `berthy.project`, `deployment.environment.name` (the bare environment name), and `host.name`.
