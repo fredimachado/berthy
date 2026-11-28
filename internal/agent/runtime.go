@@ -66,7 +66,7 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	d.Log = logger
 	r := &Runtime{Config: c, log: logger, deployment: d}
 	r.monitoring = NewMonitoring(c, sh.Engine, d, log)
-	r.reports = NewReports(c, d.Store, log)
+	r.reports = NewReports(c, d.Store, logger)
 	r.reports.wakeAppChecks = func() { r.monitoring.wakeChecks("drift:", "down:", "restarts:") }
 	// The observer is set before recovery, so an operation that recovery ends is reported too.
 	d.Observer = r.reports

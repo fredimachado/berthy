@@ -57,6 +57,15 @@ if ! IFS= read -r -t 15 receiver_port <&"$receiver_output"; then
   finish
 fi
 
+secret_marker=fixture-agent-log-secret-value
+request_marker=fixture-agent-log-request-body
+unknown_key=fixture_agent_log_unknown_key
+rejected_marker=fixture-agent-log-rejected-value
+if ! printf '%s' "$secret_marker" | adm secret set LOGGING_FIXTURE_SECRET >/dev/null 2>&1; then
+  fail "store the fixture secret" "secret set failed"
+  finish
+fi
+
 cat <<YML | write_manifest
 project: $PROJECT
 network: $NETWORK
@@ -66,6 +75,11 @@ apps:
   web:
     kind: image
     image: $REG/e2e/web
+    env:
+      plain:
+        LOGGING_FIXTURE_NOTE: $request_marker
+      secret:
+        - LOGGING_FIXTURE_SECRET
     roles:
       main:
         health:
@@ -88,7 +102,34 @@ deploy_with_logging() {
   fi
 }
 
+reject_logged_request() {
+  local format=$1 status
+  if ! status=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+    curl_local --header @- --header 'Content-Type: application/json' \
+      --data-binary @<(printf '{"%s":"%s"}' "$unknown_key" "$rejected_marker") \
+      --output "$RUN/logging-refusal.json" --write-out '%{http_code}' \
+      "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/deploys"); then
+    fail "$format: the malformed request is refused" "request failed"
+  elif [ "$status" != 400 ] || ! jq -e '. == {"code":"bad_request","message":"invalid request"}' "$RUN/logging-refusal.json" >/dev/null 2>&1; then
+    fail "$format: the malformed request is refused" "unexpected HTTP status or refusal"
+  else
+    pass "$format: the malformed request is refused"
+  fi
+}
+
+check_request_privacy() {
+  local format=$1 result=0
+  printf '%s\n' "$BERTHY_ADMIN_TOKEN" "$secret_marker" "$request_marker" "$unknown_key" "$rejected_marker" |
+    grep -Fq -f - -- "$agent_log" || result=$?
+  case "$result" in
+    0) fail "$format: agent output omits request secrets and bodies" "" ;;
+    1) pass "$format: agent output omits request secrets and bodies" ;;
+    *) fail "$format: agent output omits request secrets and bodies" "could not scan the capture" ;;
+  esac
+}
+
 deploy_with_logging text v1
+reject_logged_request text
 
 agent_log="$LOG/agent.log"
 recovery_notice="telemetry: export succeeded again"
@@ -143,6 +184,7 @@ expect_eq "text: both failures produce one notice" 1 "$(grep -Fc -- "$failure_no
 expect_eq "text: recovery produces one notice" 1 "$(grep -Fc -- "$recovery_notice" "$agent_log")"
 
 stop_agent
+check_request_privacy text
 if ! mv -- "$agent_log" "$LOG/agent-text.log" ||
    ! jq '.log_format = "json"' "$RUN/agent.json" > "$RUN/agent.json.new" ||
    ! chmod 600 "$RUN/agent.json.new" ||
@@ -154,6 +196,7 @@ if ! mv -- "$agent_log" "$LOG/agent-text.log" ||
 fi
 
 deploy_with_logging json v2
+reject_logged_request json
 observe_recovery json
 json_capture() {
   jq -Rse --arg listen "$AGENT_LISTEN" --arg failure "telemetry: export failed: $failure_notice" --arg recovery "$recovery_notice" \
@@ -175,5 +218,8 @@ if wait_for "JSON operation lifecycle and telemetry" json_capture; then
 else
   fail "JSON: the capture has telemetry and the returned operation has scoped lifecycle records" "invalid records or unexpected messages"
 fi
+
+stop_agent
+check_request_privacy json
 
 finish

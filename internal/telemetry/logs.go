@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
 	"time"
+
+	"berthy/internal/logctx"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -70,7 +73,7 @@ type Logs struct {
 	// Config returns the export settings. It is the function the metrics exporter uses.
 	Config func(ctx context.Context) (*Config, error)
 	// Log receives operational messages. They never contain a header value. Nil discards them.
-	Log func(string)
+	Log *slog.Logger
 
 	once    sync.Once
 	queue   chan LogRecord
@@ -85,7 +88,7 @@ func (l *Logs) q() chan LogRecord {
 }
 
 // Emit queues a record. It returns at once: a record that finds the queue full is dropped and counted.
-func (l *Logs) Emit(r LogRecord) {
+func (l *Logs) Emit(ctx context.Context, r LogRecord) {
 	select {
 	case l.q() <- r:
 		return
@@ -96,7 +99,7 @@ func (l *Logs) Emit(r LogRecord) {
 	l.dropped++
 	l.mu.Unlock()
 	if first {
-		l.log("telemetry: log queue is full, records are dropped")
+		logctx.From(ctx, l.Log).InfoContext(ctx, "telemetry: log queue is full, records are dropped")
 	}
 }
 
@@ -256,6 +259,6 @@ func (l *Logs) failed(msg string) {
 
 func (l *Logs) log(msg string) {
 	if l.Log != nil {
-		l.Log(msg)
+		l.Log.Info(msg)
 	}
 }

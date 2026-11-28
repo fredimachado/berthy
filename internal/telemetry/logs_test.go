@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"berthy/internal/logctx"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -127,9 +131,9 @@ func TestLogsPostsProtobufRecordsWithHeadersAndResource(t *testing.T) {
 	rc := newLogReceiver(t)
 	cfg := &Config{Endpoint: rc.srv.URL, Headers: map[string]string{"authorization": "Bearer TEST-ONLY-2"}}
 	l := &Logs{Project: "demo", Env: "lab", Config: fixedConfig(cfg)}
-	l.Emit(sampleRecord("deploy started"))
-	l.Emit(LogRecord{Time: time.Date(2026, 11, 18, 10, 0, 48, 0, time.UTC), Severity: SeverityInfo, Body: "deploy succeeded"})
-	ctx, cancel := context.WithCancel(context.Background())
+	l.Emit(t.Context(), sampleRecord("deploy started"))
+	l.Emit(t.Context(), LogRecord{Time: time.Date(2026, 11, 18, 10, 0, 48, 0, time.UTC), Severity: SeverityInfo, Body: "deploy succeeded"})
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	l.Run(ctx)
 
@@ -175,7 +179,7 @@ func TestLogsSendsNothingWithoutAConfiguration(t *testing.T) {
 	rc := newLogReceiver(t)
 	var calls atomic.Int32
 	l := &Logs{Env: "lab", Config: func(context.Context) (*Config, error) { calls.Add(1); return nil, nil }}
-	l.Emit(sampleRecord("deploy started"))
+	l.Emit(t.Context(), sampleRecord("deploy started"))
 	startLogs(t, l)
 	waitFor(t, "the configuration to be read", func() bool { return calls.Load() > 0 })
 	time.Sleep(50 * time.Millisecond)
@@ -184,7 +188,7 @@ func TestLogsSendsNothingWithoutAConfiguration(t *testing.T) {
 	}
 	// And with no Config function at all.
 	l2 := &Logs{Env: "lab"}
-	l2.Emit(sampleRecord("deploy started"))
+	l2.Emit(t.Context(), sampleRecord("deploy started"))
 	startLogs(t, l2)
 	time.Sleep(50 * time.Millisecond)
 	if n := len(rc.records()); n != 0 {
@@ -193,49 +197,57 @@ func TestLogsSendsNothingWithoutAConfiguration(t *testing.T) {
 }
 
 func TestLogsFullQueueDropsInsteadOfBlocking(t *testing.T) {
-	rc := newLogReceiver(t)
-	sink := &logSink{}
-	l := &Logs{Env: "lab", Config: fixedConfig(&Config{Endpoint: rc.srv.URL}), Log: sink.add}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// Nothing runs the sender yet, so the queue fills.
-		for i := 0; i < logQueueSize+100; i++ {
-			l.Emit(sampleRecord("deploy started"))
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "lab")
+		l := &Logs{Env: "lab", Log: logger}
+		ctx := logctx.With(t.Context(), logger.With("operation_id", "op123", "operation_kind", "deploy", "actor", "ci"))
+		for range logQueueSize + 100 {
+			l.Emit(ctx, sampleRecord("deploy started"))
 		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Emit blocked on a full queue")
-	}
-	if !slices.ContainsFunc(sink.lines(), func(s string) bool { return strings.Contains(s, "dropped") }) {
-		t.Fatalf("the drop was not logged: %v", sink.lines())
-	}
-	startLogs(t, l)
-	waitFor(t, "the queued records", func() bool { return len(rc.records()) == logQueueSize })
-	time.Sleep(50 * time.Millisecond)
-	if n := len(rc.records()); n != logQueueSize {
-		t.Fatalf("%d records arrived, want %d", n, logQueueSize)
-	}
+		if n := len(l.q()); n != logQueueSize {
+			t.Fatalf("%d records queued, want %d", n, logQueueSize)
+		}
+		var record map[string]string
+		if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != "telemetry: log queue is full, records are dropped" {
+			t.Fatalf("expected one queue-full notice, got %q: %v", output.String(), err)
+		}
+		if record["operation_id"] != "op123" || record["operation_kind"] != "deploy" || record["actor"] != "ci" ||
+			record["project"] != "demo" || record["environment"] != "lab" {
+			t.Errorf("queue-full notice lost operation identity: %s", output.String())
+		}
+	})
 }
 
 func TestLogsFailureIsLoggedWithoutHeaderValues(t *testing.T) {
 	rc := newLogReceiver(t)
 	rc.status = http.StatusInternalServerError
-	sink := &logSink{}
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "lab")
 	cfg := &Config{Endpoint: rc.srv.URL, Headers: map[string]string{"authorization": "Bearer TEST-ONLY-3"}}
-	l := &Logs{Env: "lab", Config: fixedConfig(cfg), Log: sink.add}
-	startLogs(t, l)
-	l.Emit(sampleRecord("deploy started"))
-	waitFor(t, "the failure to be logged", func() bool { return len(sink.lines()) > 0 })
-	for _, line := range sink.lines() {
-		if strings.Contains(line, "TEST-ONLY-3") || strings.Contains(line, "/v1/logs") {
-			t.Fatalf("log line leaks the header value or the path: %s", line)
+	l := &Logs{Env: "lab", Config: fixedConfig(cfg), Log: logger}
+	ctx := logctx.With(t.Context(), logger.With("operation_id", "op123", "operation_kind", "deploy", "actor", "ci"))
+	l.Emit(ctx, sampleRecord("deploy started"))
+	select {
+	case first := <-l.q():
+		l.send(l.collect(first))
+	default:
+		t.Fatal("no log record was queued")
+	}
+	var record map[string]string
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != "telemetry: log export failed: log export answered with status 500" {
+		t.Fatalf("expected one log export failure, got %q: %v", output.String(), err)
+	}
+	if record["project"] != "demo" || record["environment"] != "lab" {
+		t.Errorf("log export failure has the wrong scope: %s", output.String())
+	}
+	for _, attr := range []string{"operation_id", "operation_kind", "actor"} {
+		if _, found := record[attr]; found {
+			t.Errorf("log export failure carries %s", attr)
 		}
-		if !strings.HasPrefix(line, "telemetry: ") {
-			t.Fatalf("unexpected line %s", line)
-		}
+	}
+	if strings.Contains(output.String(), "TEST-ONLY-3") || strings.Contains(output.String(), "/v1/logs") {
+		t.Fatal("log export failure leaks the header value or path")
 	}
 }
 
@@ -245,14 +257,14 @@ func TestLogsTransportFailureUsesAFixedNotice(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer server.Close()
-	sink := &logSink{}
-	l := &Logs{Config: fixedConfig(&Config{Endpoint: server.URL}), Log: sink.add}
+	var output bytes.Buffer
+	l := &Logs{Config: fixedConfig(&Config{Endpoint: server.URL}), Log: slog.New(slog.NewJSONHandler(&output, nil))}
 	batch := []LogRecord{sampleRecord("deploy started")}
 	l.send(batch)
 	l.send(batch)
-	want := []string{"telemetry: log export failed: log export transport failed"}
-	if got := sink.lines(); !slices.Equal(got, want) {
-		t.Errorf("logs %q, want %q", got, want)
+	var record map[string]string
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != "telemetry: log export failed: log export transport failed" {
+		t.Errorf("expected one fixed transport failure notice, got %q: %v", output.String(), err)
 	}
 }
 
@@ -261,7 +273,7 @@ func TestLogsRunFlushesWhatIsQueuedWhenItsContextEnds(t *testing.T) {
 	l := &Logs{Env: "lab", Config: fixedConfig(&Config{Endpoint: rc.srv.URL})}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	l.Emit(sampleRecord("deploy started"))
+	l.Emit(ctx, sampleRecord("deploy started"))
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
