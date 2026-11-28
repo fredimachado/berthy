@@ -52,7 +52,7 @@ func runConversionWorker(ctx context.Context, cmd *exec.Cmd) (err error) {
 	jobClosed := false
 	defer func() {
 		if !jobClosed {
-			windows.CloseHandle(job)
+			windows.CloseHandle(job) //nolint:errcheck // The worker's wait and job accounting decide whether cleanup completed.
 		}
 	}()
 	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
@@ -98,9 +98,9 @@ func runConversionWorker(ctx context.Context, cmd *exec.Cmd) (err error) {
 	waited := false
 	defer func() {
 		if !assigned {
-			_ = cmd.Process.Kill()
+			_ = cmd.Process.Kill() //nolint:errcheck // Wait confirms exit; the outer timeout retains the view if it cannot.
 		} else {
-			_ = stop()
+			_ = stop() //nolint:errcheck // stop records its error in stopErr, joined below.
 		}
 		if !readyClosed {
 			close(ready)
@@ -129,7 +129,7 @@ func runConversionWorker(ctx context.Context, cmd *exec.Cmd) (err error) {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(process)
+	defer windows.CloseHandle(process) //nolint:errcheck // Assignment and job accounting decide the worker's outcome.
 	if err = windows.AssignProcessToJobObject(job, process); err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func runConversionWorker(ctx context.Context, cmd *exec.Cmd) (err error) {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(snapshot)
+	defer windows.CloseHandle(snapshot) //nolint:errcheck // Thread enumeration decides the worker's outcome.
 	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
 	var tid uint32
 	e := windows.Thread32First(snapshot, &entry)
@@ -163,7 +163,7 @@ func runConversionWorker(ctx context.Context, cmd *exec.Cmd) (err error) {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(thread)
+	defer windows.CloseHandle(thread) //nolint:errcheck // ResumeThread and the worker's wait decide the outcome.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
