@@ -141,7 +141,7 @@ func (m *Manifest) checkRegistries(p *Problems) {
 // a cycle is only looked for among dependencies that are all apps of the manifest.
 func (m *Manifest) checkApp(p *Problems, name string, a App, hostnames map[string]bool) bool {
 	path := join("apps", name)
-	if !identifier.MatchString(name) {
+	if !ValidAppName(name) {
 		p.add(path, "invalid app %q", name)
 		return true
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +255,19 @@ func TestATokenOfTheFileCannotBeRevokedThroughTheAPI(t *testing.T) {
 	}
 	if w := f.call("GET", "/audit", apDeployToken, ""); w.Code != http.StatusOK {
 		t.Fatalf("the file's token stopped working: %d", w.Code)
+	}
+}
+
+func TestRevokeTokenValidatesURLName(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	w := f.call(http.MethodDelete, "/tokens/nobody", apAdminToken, `{}`)
+	assertErrorResponse(t, w, http.StatusNotFound, "not_found", "no token named nobody")
+	const marker = "token-private-marker"
+	const malformed = "nobody " + marker
+	w = f.call(http.MethodDelete, "/tokens/"+url.PathEscape(malformed), apAdminToken, `{}`)
+	assertErrorResponse(t, w, http.StatusNotFound, "not_found", "not found")
+	if strings.Contains(w.Body.String(), malformed) || strings.Contains(w.Body.String(), marker) {
+		t.Error("token revocation echoed the malformed segment")
 	}
 }
 

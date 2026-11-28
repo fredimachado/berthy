@@ -305,6 +305,10 @@ func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *sta
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	if !ValidTokenName(name) {
+		writeError(w, 404, "not_found", "not found")
+		return
+	}
 	var target *tokenEntry
 	var kept []tokenEntry
 	for i := range entries {

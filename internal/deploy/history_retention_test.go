@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -145,8 +147,10 @@ func TestRetiredTargetsUseTheSameRefusal(t *testing.T) {
 	assertRetired("diff of retired release", err)
 	_, err = c.DiffReleases(ctx, "api", current, retired)
 	assertRetired("diff against retired base", err)
-	if _, err := c.DiffReleases(ctx, "api", current, current+1); err != notARelease(current+1, "api") {
-		t.Errorf("diff of unknown base = %v", err)
+	_, err = c.DiffReleases(ctx, "api", current, current+1)
+	var public *api.Error
+	if want := fmt.Sprintf("release %d is not a release of app api", current+1); !errors.As(err, &public) || public.Status != http.StatusBadRequest || public.Code != "operation_failed" || public.Message != want {
+		t.Errorf("diff of unknown base = %T (%v), want HTTP 400 operation_failed / %q", err, err, want)
 	}
 	req.TargetRelease, req.RevertSchema = retired, true
 	_, err = c.Plan(ctx, actor, req)

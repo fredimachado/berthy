@@ -3,12 +3,14 @@ package deploy
 import (
 	"berthy/internal/state"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"sort"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"github.com/distribution/reference"
@@ -123,7 +125,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (Pl
 		return Plan{}, err
 	}
 	host := reference.Domain(named)
-	auth, err := c.registryAuth(ctx, req.Manifest, host)
+	auth, err := c.registryAuth(ctx, req.Manifest, host, req.DryRun)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -155,7 +157,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (Pl
 	return p, nil
 }
 
-func (c *Controller) registryAuth(ctx context.Context, m manifest.Manifest, host string) (*engine.RegistryAuth, error) {
+func (c *Controller) registryAuth(ctx context.Context, m manifest.Manifest, host string, dryRun bool) (*engine.RegistryAuth, error) {
 	reg, ok := m.Registries[host]
 	if !ok {
 		return nil, nil
@@ -165,7 +167,11 @@ func (c *Controller) registryAuth(ctx context.Context, m manifest.Manifest, host
 	}
 	info, value, err := c.Store.Secret(ctx, reg.PasswordSecret)
 	if err != nil || info.Registry != host {
-		return nil, errors.New("registry credential unavailable for image host")
+		const message = "registry credential unavailable for image host"
+		if dryRun && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+			return nil, api.OperationFailure(message, err)
+		}
+		return nil, errors.New(message)
 	}
 	return &engine.RegistryAuth{Username: reg.Username, Password: string(value), ServerAddress: host}, nil
 }
@@ -187,7 +193,7 @@ func (c *Controller) prepareExecution(ctx context.Context, req Request, p Plan) 
 	}
 	out.Identity = identity{Environment: c.Environment, Project: req.Manifest.Project, App: req.App, Version: p.Tag, Digest: canonical.Digest().String()}
 	host := reference.Domain(named)
-	out.Auth, err = c.registryAuth(ctx, req.Manifest, host)
+	out.Auth, err = c.registryAuth(ctx, req.Manifest, host, false)
 	if err != nil {
 		return out, err
 	}

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -129,6 +131,9 @@ func (d Diff) Lines() []string {
 // release id changes compared with base. Both must be releases of the app. The first release of an app has none before it, so
 // its diff is a new app.
 func (c *Controller) DiffReleases(ctx context.Context, app string, id, base int64) (Diff, error) {
+	if !manifest.ValidAppName(app) {
+		return Diff{}, api.NewError(http.StatusBadRequest, "bad_request", "invalid app name", nil)
+	}
 	if c.Store == nil {
 		return Diff{}, errors.New("release history unavailable")
 	}
@@ -178,8 +183,8 @@ func (c *Controller) DiffReleases(ctx context.Context, app string, id, base int6
 	return ReleaseDiff(app, before, next), nil
 }
 
-func notARelease(id int64, app string) Refusal {
-	return Refusal(fmt.Sprintf("release %d is not a release of app %s", id, app))
+func notARelease(id int64, app string) *api.Error {
+	return api.OperationFailure(fmt.Sprintf("release %d is not a release of app %s", id, app), nil)
 }
 
 // releaseSide is what a stored release runs.
