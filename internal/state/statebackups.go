@@ -174,11 +174,11 @@ func (s *Store) Snapshot(ctx context.Context, path string) (keyID string, err er
 		return "", err
 	}
 	if err = f.Close(); err != nil {
-		os.Remove(path)
+		os.Remove(path) //nolint:errcheck // The close error determines the result; removal cleans the failed snapshot.
 		return "", err
 	}
 	if _, err = conn.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
-		os.Remove(path)
+		os.Remove(path) //nolint:errcheck // The VACUUM error determines the result; removal cleans the failed snapshot.
 		return "", err
 	}
 	return keyID, nil

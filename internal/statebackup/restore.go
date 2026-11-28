@@ -106,17 +106,27 @@ func Restore(ctx context.Context, o RestoreOptions) (RestoreReport, error) {
 		return fail(err)
 	}
 	if err = st.CheckOwner(ctx, o.Project); err != nil {
-		st.Close()
+		st.Close() //nolint:errcheck // The owner check failure determines the result.
 		return fail(err)
 	}
 	rep.Environment, rep.Size, rep.SHA256 = o.Environment, sc.Size, sc.SHA256
 	rep.SchemaVersion, rep.Secrets, err = describe(ctx, st)
 	// The store closes before a failure removes its files, which Windows would refuse while it is open.
-	st.Close()
+	rep, err = finishRestore(rep, err, st)
 	if err != nil {
 		return fail(err)
 	}
 	return rep, nil
+}
+
+func finishRestore(rep RestoreReport, err error, st io.Closer) (RestoreReport, error) {
+	if closeErr := st.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return RestoreReport{}, err
+	}
+	return rep, err
 }
 
 // scopeFromObjectKey reads the hosted environment from a snapshot key <project>/<environment>/….
@@ -189,11 +199,11 @@ func prepareOutput(dir string) (bool, error) {
 // cleanupOutput removes what a failed restore wrote: the whole directory when it created it, and otherwise the state files.
 func cleanupOutput(dir string, created bool) {
 	if created {
-		os.RemoveAll(dir)
+		os.RemoveAll(dir) //nolint:errcheck // The restore failure determines the result; this removes its output.
 		return
 	}
 	for _, name := range []string{"state.db", "state.db-wal", "state.db-shm", "state.db-journal", "owner.lock"} {
-		os.Remove(filepath.Join(dir, name))
+		os.Remove(filepath.Join(dir, name)) //nolint:errcheck // The restore failure determines the result; this removes its output.
 	}
 }
 

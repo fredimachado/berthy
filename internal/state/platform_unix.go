@@ -58,7 +58,7 @@ func lockOwner(path string) (*os.File, error) {
 	}
 	f := os.NewFile(uintptr(fd), path)
 	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		f.Close()
+		f.Close() //nolint:errcheck // The lock error determines the result; close releases the handle.
 		return nil, fmt.Errorf("state owner: %w", err)
 	}
 	return f, nil
@@ -73,7 +73,7 @@ func prepareDatabase(dir string) (bool, error) {
 	path := filepath.Join(dir, "state.db")
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err == nil {
-		unix.Close(fd)
+		unix.Close(fd) //nolint:errcheck // Exclusive creation determines freshness; the empty file has no writes to flush.
 		return true, nil
 	}
 	if !errors.Is(err, unix.EEXIST) {

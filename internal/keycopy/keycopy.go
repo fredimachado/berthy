@@ -159,7 +159,7 @@ func verifyPath(home, berthy, keys, file *os.File, name string) error {
 			return ErrMoved
 		}
 		matches := samePrivate(current, c.expected, c.dir)
-		current.Close()
+		current.Close() //nolint:errcheck // The identity and privacy checks determine whether the path moved.
 		if !matches {
 			return ErrMoved
 		}
@@ -190,12 +190,12 @@ func childDir(parent *os.File, name, path, parentPath string) (*os.File, error) 
 		return nil, notPrivate(path)
 	}
 	if err = checkPrivate(f, true); err != nil {
-		f.Close()
+		f.Close() //nolint:errcheck // The privacy check determines the result; close releases the directory.
 		return nil, notPrivate(path)
 	}
 	if made {
 		if err = syncDir(parent); err != nil {
-			f.Close()
+			f.Close() //nolint:errcheck // The directory sync error determines the result.
 			return nil, cannotWrite(parentPath, err)
 		}
 	}
@@ -212,16 +212,16 @@ func readCopy(dir *os.File, folder, name string, key []byte) (*os.File, error) {
 		return nil, notUsable(path)
 	}
 	if err = checkPrivate(f, false); err != nil {
-		f.Close()
+		f.Close() //nolint:errcheck // The privacy check determines the result; close releases the file.
 		return nil, notUsable(path)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 33))
 	if err != nil {
-		f.Close()
+		f.Close() //nolint:errcheck // The read error determines the result; close releases the file.
 		return nil, cannotWrite(folder, err)
 	}
 	if subtle.ConstantTimeCompare(b, key) != 1 {
-		f.Close()
+		f.Close() //nolint:errcheck // The key comparison determines the result; close releases the file.
 		return nil, occupied(path)
 	}
 	return f, nil
@@ -267,7 +267,7 @@ func save(dir *os.File, path, name string, key []byte) (bool, *os.File, error) {
 		return false, nil, cannotWrite(path, err)
 	}
 	current, e := entry.Stat()
-	entry.Close()
+	entry.Close() //nolint:errcheck // The stat and identity comparison determine whether publication is safe.
 	if e != nil || !os.SameFile(info, current) {
 		return false, nil, cannotWrite(path, errors.New("temporary entry changed"))
 	}

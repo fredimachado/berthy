@@ -182,6 +182,6 @@ func removeOwn(dir *os.File, name string, info os.FileInfo) {
 	}
 	disposition := byte(1)
 	var iosb windows.IO_STATUS_BLOCK
-	_ = windows.NtSetInformationFile(windows.Handle(f.Fd()), &iosb, &disposition, 1, windows.FileDispositionInformation)
+	_ = windows.NtSetInformationFile(windows.Handle(f.Fd()), &iosb, &disposition, 1, windows.FileDispositionInformation) //nolint:errcheck // Best-effort cleanup; save returns the staging error or the publication and verification result.
 }
 func syncDirectory(*os.File) error { return nil }
