@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/schedule"
 	"berthy/internal/state"
@@ -80,7 +82,7 @@ type Scheduler struct {
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log receives operational messages. They never contain secrets.
-	Log func(string)
+	Log *slog.Logger
 
 	tick time.Duration // how often Run looks at the clock; zero means a second
 
@@ -100,10 +102,8 @@ func (s *Scheduler) now() time.Time {
 	return time.Now()
 }
 
-func (s *Scheduler) logf(format string, args ...any) {
-	if s.Log != nil {
-		s.Log(fmt.Sprintf(format, args...))
-	}
+func (s *Scheduler) logf(ctx context.Context, format string, args ...any) {
+	logctx.From(ctx, s.Log).InfoContext(ctx, fmt.Sprintf(format, args...))
 }
 
 // Run starts the scheduler and returns when ctx ends and every run it started has ended. It first fails the runs a
@@ -115,9 +115,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 	s.mu.Unlock()
 	defer s.Wait()
 	if n, err := s.Store.AbandonRunningJobs(ctx); err != nil {
-		s.logf("jobs: cannot fail interrupted runs: %v", err)
+		s.logf(ctx, "jobs: cannot fail interrupted runs: %v", err)
 	} else if n > 0 {
-		s.logf("jobs: %d run(s) were interrupted by an agent restart and are recorded as failed", n)
+		s.logf(ctx, "jobs: %d run(s) were interrupted by an agent restart and are recorded as failed", n)
 	}
 	interval := s.tick
 	if interval <= 0 {
@@ -146,7 +146,7 @@ func (s *Scheduler) step(ctx context.Context) {
 	m, err := s.Manifest(ctx)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
-			s.logf("jobs: manifest unavailable, retrying")
+			s.logf(ctx, "jobs: manifest unavailable, retrying")
 		}
 		return
 	}
@@ -255,7 +255,7 @@ func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string,
 		case err == nil:
 			s.audit(ctx, name, "skipped")
 		case !errors.Is(err, state.ErrConflict):
-			s.logf("jobs: cannot record the skipped run of %s: %v", name, err)
+			s.logf(ctx, "jobs: cannot record the skipped run of %s: %v", name, err)
 		}
 		return
 	}
@@ -263,7 +263,7 @@ func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string,
 	if err != nil {
 		s.release(name)
 		if !errors.Is(err, state.ErrConflict) {
-			s.logf("jobs: cannot record the run of %s: %v", name, err)
+			s.logf(ctx, "jobs: cannot record the run of %s: %v", name, err)
 		}
 		return
 	}
@@ -423,11 +423,11 @@ func (s *Scheduler) execute(ctx context.Context, m manifest.Manifest, name strin
 	defer cancel()
 	if out.Container != "" {
 		if err := s.Store.SetJobRunContainer(fctx, run.ID, out.Container); err != nil {
-			s.logf("jobs: cannot record the container of %s: %v", name, err)
+			s.logf(fctx, "jobs: cannot record the container of %s", name)
 		}
 	}
 	if err := s.Store.FinishJobRunWithOutput(fctx, run.ID, status, out.Exit, detail, output); err != nil {
-		s.logf("jobs: cannot record the result of %s: %v", name, err)
+		s.logf(fctx, "jobs: cannot record the result of %s", name)
 	}
 	s.audit(fctx, name, status)
 	run.Container, run.Status, run.ExitCode, run.Detail, run.HasOutput, run.Finished = out.Container, status, out.Exit, detail, output != "", s.now().UTC()
@@ -438,6 +438,6 @@ func (s *Scheduler) execute(ctx context.Context, m manifest.Manifest, name strin
 func (s *Scheduler) audit(ctx context.Context, name, outcome string) {
 	actor := "job:" + name
 	if err := s.Store.RecordAudit(context.WithoutCancel(ctx), state.Actor{ID: actor, Name: actor}, "job_run:"+name, outcome); err != nil {
-		s.logf("jobs: cannot audit the run of %s: %v", name, err)
+		s.logf(ctx, "jobs: cannot audit the run of %s", name)
 	}
 }

@@ -216,7 +216,7 @@ func newBackupRig(t *testing.T) *backupRig {
 	recordAppRelease(t, s, "r-files", "files", backupManifest(srv.URL))
 	g.ctrl = &deploy.Controller{Store: s, Project: "demo", Environment: "lab", Compose: g.compose, StateDir: t.TempDir()}
 	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "berthy-helper:aabbccddeeff", nil }, Project: "demo", Env: "lab"}
-	g.backups = newBackups("lab", g.ctrl, arch, nil, func(string) {})
+	g.backups = newBackups("lab", g.ctrl, arch, nil, nil)
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	g.backups.Start(g.ctx)
 	t.Cleanup(func() { g.cancel(); g.backups.Wait() })

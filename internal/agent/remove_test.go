@@ -59,7 +59,7 @@ func TestRemovedAppsAreNotMonitoredOrScheduledEvenWhileTheManifestNamesThem(t *t
 			t.Fatalf("%s is missing before the removal: %v", name, before)
 		}
 	}
-	sched := NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), d, func(string) {})
+	sched := NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), d, nil)
 	if m, err := sched.Manifest(ctx); err != nil || len(m.Jobs) != 2 {
 		t.Fatalf("scheduler manifest before: %+v %v", m.Jobs, err)
 	}

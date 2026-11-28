@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -47,7 +48,7 @@ type Backups struct {
 // before job and may be nil. image provides the helper image of the archive and restore containers. It also gives the
 // controller the means to restore, so the restore operation is available. log receives operational messages, which never
 // contain secrets.
-func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Scheduler, image func(context.Context) (string, error), log func(string)) *Backups {
+func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Scheduler, image func(context.Context) (string, error), log *slog.Logger) *Backups {
 	if e == nil || d == nil || d.Store == nil {
 		return nil
 	}
@@ -59,8 +60,9 @@ func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Sc
 	return newBackups(c.Environment, d, arch, holder, log)
 }
 
-func newBackups(env string, d *deploy.Controller, arch *backup.Archiver, holder backup.JobHolder, log func(string)) *Backups {
-	b := &Backups{store: d.Store, log: log, newStore: objectstore.New}
+func newBackups(env string, d *deploy.Controller, arch *backup.Archiver, holder backup.JobHolder, log *slog.Logger) *Backups {
+	sink := infoSink(log)
+	b := &Backups{store: d.Store, log: sink, newStore: objectstore.New}
 	b.Runner = &backup.Runner{
 		Store:    d.Store,
 		Archiver: arch,
@@ -84,15 +86,15 @@ func newBackups(env string, d *deploy.Controller, arch *backup.Archiver, holder 
 			m, err := runningManifest(ctx, d.Store)
 			return m, err
 		},
-		Log: log,
+		Log: sink,
 	}
-	b.State = &statebackup.Runner{Store: d.Store, Project: d.Project, Env: env, Dir: d.StateDir, Objects: b.stateObjects, Log: log}
+	b.State = &statebackup.Runner{Store: d.Store, Project: d.Project, Env: env, Dir: d.StateDir, Objects: b.stateObjects, Log: sink}
 	b.StateScheduler = &statebackup.Scheduler{
 		Env:      env,
 		Store:    d.Store,
 		Runner:   b.State,
 		Manifest: func(ctx context.Context) (manifest.Manifest, error) { return recordedManifest(ctx, d.Store) },
-		Log:      log,
+		Log:      sink,
 	}
 	return b
 }

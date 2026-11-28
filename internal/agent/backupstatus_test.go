@@ -152,7 +152,7 @@ func TestTheAgentsSchedulerRunsADueBackupAsTheBackup(t *testing.T) {
 	recordAppRelease(t, g.store, "r-sched-api", "api", scheduled)
 	// The rig's own scheduler runs on the real clock, so the test drives a second set of backups on a clock of its own.
 	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "berthy-helper:aabbccddeeff", nil }, Env: "lab"}
-	b := newBackups("lab", g.ctrl, arch, nil, func(string) {})
+	b := newBackups("lab", g.ctrl, arch, nil, nil)
 	b.Scheduler.Now = func() time.Time { return time.Date(2026, 11, 16, 10, 0, 30, 0, time.UTC) }
 	b.Scheduler.Step(ctx)
 	b.Scheduler.Wait()

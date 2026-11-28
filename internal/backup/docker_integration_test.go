@@ -216,7 +216,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	ctx := itestCtx(t)
 	image := buildHelperImage(t, ctx, e)
 	spy := &spyEngine{Engine: e}
-	a := &Archiver{Engine: spy, Image: func(context.Context) (string, error) { return image, nil }, Env: itestEnv, Log: func(s string) { t.Log("helper log:", s) }}
+	a := &Archiver{Engine: spy, Image: func(context.Context) (string, error) { return image, nil }, Env: itestEnv, Log: testMessageLogger(func(s string) { t.Log("helper log:", s) })}
 
 	var made []string
 	newVolume := func(prefix string) string {

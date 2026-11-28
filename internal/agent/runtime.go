@@ -72,8 +72,8 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	d.Observer = r.reports
 	// The checks at the end of a deploy reach each role's port from the overlay helper the monitor keeps.
 	d.Reacher = r.monitoring
-	r.scheduler = NewJobs(c, sh.Engine, d, log)
-	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, log)
+	r.scheduler = NewJobs(c, sh.Engine, d, logger)
+	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, logger)
 	r.exporter = NewTelemetry(c, sh.Collector, d, log)
 	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep)
 	r.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

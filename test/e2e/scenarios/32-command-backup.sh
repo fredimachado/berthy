@@ -6,6 +6,7 @@
 # database through pg_restore and the data matches, after the object's SHA-256 was checked; a tampered object is refused and the
 # command never starts. An image app's command runs in a container of its own that Docker does not log, and one past its
 # timeout leaves no container. A volume archive helper likewise uses log driver none (caught mid-upload via a fake-S3 hold).
+# Volume backup and restore failures log safe categories with the scope of the caller.
 # `restore --into` refuses a command backup, and `config validate` refuses a backup with both `volume` and `command`, or with
 # neither. The database service runs postgres:17-alpine, which the fixture has.
 set -uo pipefail
@@ -37,6 +38,15 @@ apps:
           timeout: 2s
           start_period: 1s
           retries: 3
+YML
+  if [ "${1:-}" = hook ]; then
+    cat <<'YML'
+    hooks:
+      pre_deploy:
+        - backup: vol-data
+YML
+  fi
+  cat <<YML
   db:
     kind: compose
     file: compose.yml
@@ -331,6 +341,86 @@ fi
 unblock_vol_hold || true
 wait_vol_backup || true
 trap - EXIT
+
+# An UploadPart refusal breaks the already-streaming archive of the large volume above.
+refuse_archive_upload() {
+  local status
+  status=$(curl_local -o /dev/null -w '%{http_code}' -X POST --data-binary '{"op":"UploadPart","status":403}' "http://$S3_LISTEN/_fake/fail")
+  [ "$status" = 204 ]
+}
+operation_id() { printf '%s\n' "$1" | grep -oE '\b[0-9a-f]{32}\b' | head -n 1; }
+log_next_line() { printf '%d\n' "$(( $(wc -l < "$LOG/agent.log") + 1 ))"; }
+archive_notice() {
+  tail -n "+$1" "$LOG/agent.log" | grep -F 'msg="volume archive stream failed"' | tail -n 1
+}
+
+manifest hook | write_manifest
+if refuse_archive_upload; then
+  first_log_line=$(log_next_line)
+  out=$(adm deploy web --version v2 --manifest-dir "$MAN" 2>&1); code=$?
+  expect_code "a failed volume backup hook stops the deploy" 1 "$code" "$out"
+  expect_contains "the deploy reports the failed backup hook" "$out" "pre-deploy backup vol-data failed"
+  deploy_id=$(operation_id "$out")
+  notice=$(archive_notice "$first_log_line")
+  if [ -n "$deploy_id" ] && [[ $notice == *" project=$PROJECT environment=$ENVN operation_id=$deploy_id operation_kind=deploy actor=admin" ]]; then
+    pass "the hook's archive failure carries the deploy's identity"
+  else
+    fail "the hook's archive failure carries the deploy's identity" "no matching scoped notice"
+  fi
+else
+  fail "arm the hook's UploadPart refusal" "fake S3 rejected the rule"
+fi
+manifest | write_manifest
+
+if refuse_archive_upload; then
+  first_log_line=$(log_next_line)
+  out=$(adm backup run vol-data 2>&1); code=$?
+  expect_code "a manual volume backup reports the refusal" 1 "$code" "$out"
+  notice=$(archive_notice "$first_log_line")
+  if [[ $notice == *" project=$PROJECT environment=$ENVN" && $notice != *" operation_id="* ]]; then
+    pass "the manual archive failure carries only environment scope"
+  else
+    fail "the manual archive failure carries only environment scope" "no matching scoped notice"
+  fi
+else
+  fail "arm the manual backup's UploadPart refusal" "fake S3 rejected the rule"
+fi
+curl_local -fsS -o /dev/null -X DELETE "http://$S3_LISTEN/_fake/fail" || fail "clear the injected refusal" "fake S3 did not answer"
+
+# The restore helper needs stdin EOF to reject this short gzip header.
+volume_key=$(sed -n 's/^key: //p' "$RUN/vol-data.out")
+restore_volume=$PROJECT-$ENVN-bad-restore
+cleanup_restore_volume() {
+  local labels
+  labels=$(d volume inspect --format '{{index .Labels "berthy.project"}}|{{index .Labels "berthy.environment"}}|{{index .Labels "berthy.restored-from"}}' "$restore_volume" 2>/dev/null) || return 0
+  if [ "$labels" = "$PROJECT|$ENVN|$volume_key" ]; then
+    d volume rm "$restore_volume" >/dev/null || fail "clean up the restore volume" "fixture volume could not be removed"
+  fi
+}
+if [[ $volume_key == "$PROJECT/$ENVN/"*.tar.gz ]] &&
+   volumes=$(d volume ls -q) && ! grep -Fxq -- "$restore_volume" <<<"$volumes" &&
+   curl_local -fsS -o /dev/null -X PUT --data-binary 'bad' "http://$S3_LISTEN/$S3_BUCKET/$volume_key"; then
+  trap cleanup_restore_volume EXIT
+  first_log_line=$(log_next_line)
+  out=$(adm restore "$volume_key" --into "$restore_volume" 2>&1); code=$?
+  expect_code "a corrupt volume archive fails the restore" 1 "$code" "$out"
+  restore_id=$(operation_id "$out")
+  notice=$(tail -n "+$first_log_line" "$LOG/agent.log" | grep -F 'msg="volume restore failed (helper exit 1)"' | tail -n 1)
+  if [ -n "$restore_id" ] && [[ $notice == *" project=$PROJECT environment=$ENVN operation_id=$restore_id operation_kind=restore actor=admin" ]]; then
+    pass "the helper exit carries the restore's identity"
+  else
+    fail "the helper exit carries the restore's identity" "no matching scoped notice"
+  fi
+  if volumes=$(d volume ls -q) && ! grep -Fxq -- "$restore_volume" <<<"$volumes"; then
+    pass "the failed restore removed its volume"
+  else
+    fail "the failed restore removed its volume" "volume still exists or inventory unavailable"
+  fi
+  cleanup_restore_volume
+  trap - EXIT
+else
+  fail "prepare the corrupt volume restore" "backup key, unused restore volume, or archive overwrite unavailable"
+fi
 
 # 8. An image app's command past its timeout is stopped: nothing is left, and no backup is listed.
 out=$(adm backup run stuck 2>&1); code=$?

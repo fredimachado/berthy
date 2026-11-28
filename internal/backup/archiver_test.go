@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -262,8 +263,19 @@ func newArchiver(f *fakeDocker) (*Archiver, *[]string) {
 		Engine: f,
 		Image:  func(context.Context) (string, error) { return "berthy-helper:0123456789ab", nil },
 		Env:    "prod",
-		Log:    func(s string) { logged = append(logged, s) },
+		Log:    testMessageLogger(func(s string) { logged = append(logged, s) }),
 	}, &logged
+}
+
+func testMessageLogger(log func(string)) *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
+			if len(groups) == 0 && attr.Key == slog.MessageKey {
+				log(attr.Value.String())
+			}
+			return attr
+		},
+	}))
 }
 
 func spec(t *testing.T, c *fakeContainer) map[string]any {
