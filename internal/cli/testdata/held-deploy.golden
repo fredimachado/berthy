@@ -1,0 +1,11 @@
+held for approval: ap1 (expires 2026-11-16T12:15:00Z)
+plan:
+  diff:
+    image    sha256:41ab1c2d3e4f… -> sha256:9f2c0d1e2f3a…   (v1.4.2 -> v1.4.3)
+    web      replicas 2 -> 3
+    env      + FEATURE_X (plain)
+    env      ~ NOTE (plain) "a" -> "\x1b[31mred"
+  app: api
+  image: ghcr.io/acme/api@sha256:9f
+  roles: 
+    - web

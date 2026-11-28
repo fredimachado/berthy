@@ -248,6 +248,12 @@ Every step ends with one status, shown as a glyph: `✓` for `ok` (nothing to ch
 – cli_token   no credential store on this machine: the token is shown below; set it in $BERTHY_TODO_PROD_TOKEN
 ✓ verify      agent v0.1.0-me, 10 of 11 checks ok (not ok: cluster_alerts: no cluster alert channel: host problems alert nobody; run berthy setup --cluster-alerts FILE)
 ✓ cli_key     saved a copy of the encryption key in /home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key
+```
+
+The summary and next steps for this example are:
+
+<!-- berthy-output: setup-summary.golden -->
+```text
 setup of todo/prod on ops@10.0.0.5: done
 
 admin token for todo/prod (shown once, store it now): <token>
@@ -518,6 +524,7 @@ berthy agent-info -e prod
 
 When this machine has no regular file at the current state key's expected setup filename under `~/.berthy/keys`, doctor also prints, for example:
 
+<!-- berthy-output: doctor.golden lines=15-15 -->
 ```text
 warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote berthy setup for todo/prod from this machine without --key-file to save a copy.
 ```
@@ -1226,7 +1233,12 @@ berthy deploy redis    -e prod
 berthy deploy postgres -e prod
 ```
 
-A Compose app takes **no** `--version`: the version is whatever its Compose file says. (`berthy deploy redis --version 7` is refused with `--version does not apply to a compose app`.)
+A Compose app takes **no** `--version`: the version is whatever its Compose file says. For example, `berthy deploy redis --version 7` is refused with:
+
+<!-- berthy-output: compose-version.golden -->
+```text
+--version does not apply to a compose app
+```
 
 The CLI reads the Compose file from the selected manifest directory, sends it with the deploy, and follows the operation until it ends. When stderr is a supported terminal at least 30 columns wide, a delayed spinner covers the wait. Results and steps go to stdout. On redirected stdout, the plain event names precede the operation record shown below.
 
@@ -1289,7 +1301,12 @@ protected environment requires a digest
 
 An **agent token** on a protected environment still submits a digest. A held request keeps that digest for approval. Tools and the raw deploy API take the same shape.
 
-In **dev**, which is not protected, `--version 1.4.2` (a tag) works without confirmation or a new lookup when the capable agent reports the environment unprotected. A new CLI can still deploy an ordinary tag to a working v0.5.0 agent that way. A protected old agent stops before mutation and points at an upgrade or an explicit digest. An old CLI can still send a digest or a dev tag to a new agent. `--version` also accepts a full reference such as `ghcr.io/acme/todo-api:1.4.2` as long as the repository matches the app's `image`. An image app without `--version` is refused with `deploy requires --version`.
+In **dev**, which is not protected, `--version 1.4.2` (a tag) works without confirmation or a new lookup when the capable agent reports the environment unprotected. A new CLI can still deploy an ordinary tag to a working v0.5.0 agent that way. A protected old agent stops before mutation and points at an upgrade or an explicit digest. An old CLI can still send a digest or a dev tag to a new agent. `--version` also accepts a full reference such as `ghcr.io/acme/todo-api:1.4.2` as long as the repository matches the app's `image`. An image app without `--version` is refused with:
+
+<!-- berthy-output: image-version-required.golden -->
+```text
+deploy requires --version
+```
 
 The same digest with a different label can change `BERTHY_VERSION` in the task spec. The image and `BERTHY_IMAGE_DIGEST` stay the digest. The plan shows that difference.
 
@@ -2631,6 +2648,7 @@ The agent makes a new key on the server, seals every secret, held request and di
 
 Until a regular file with the new key's expected setup filename exists under `~/.berthy/keys`, `berthy doctor` prints, for example:
 
+<!-- berthy-output: doctor.golden lines=15-15 -->
 ```text
 warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote berthy setup for todo/prod from this machine without --key-file to save a copy.
 ```
@@ -2691,15 +2709,15 @@ BERTHY_TODO_PROD_TOKEN=<claude's token> \
   berthy deploy api -e prod --version sha256:<digest>
 ```
 
+The opening of a held plan looks like this:
+
+<!-- berthy-output: held-deploy.golden lines=1-5 -->
 ```text
-held for approval: 5f1c0d2a... (expires 2026-11-16T10:45:12Z)
+held for approval: ap1 (expires 2026-11-16T12:15:00Z)
 plan:
   diff:
     image    sha256:41ab1c2d3e4f… -> sha256:9f2c0d1e2f3a…   (v1.4.2 -> v1.4.3)
     web      replicas 2 -> 3
-  app: api
-  image: ghcr.io/acme/todo-api@sha256:<digest>
-  ...
 ```
 
 A held deploy or rollback carries what it changes, so the person who approves it sees the difference and not only the target: a changed command, a removed health check or a new hostname looks different from a version bump.

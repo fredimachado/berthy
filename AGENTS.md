@@ -175,7 +175,9 @@
 
 - `docs/user-guide.md` repeats exact CLI output, such as the next steps that
   `berthy setup` prints. When a message changes, search `docs/` for its old
-  text.
+  text. For marked output, run `go test ./internal/cli -run
+  'TestCLIOutput/CASE' -args -update`, review the golden diff, and update
+  the guide separately.
 - berthy-web builds its Docs pages from `docs/user-guide.md` and
   `docs/spec-v1.md` on `main` every day, one page per heading. Renaming or
   renumbering a `##` or `###` heading, or an anchor a link points to, breaks

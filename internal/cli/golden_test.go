@@ -67,6 +67,11 @@ func TestGoldenLineEndingsAndUpdate(t *testing.T) {
 
 func TestCLIOutput(t *testing.T) {
 	cases := map[string]func(*testing.T) string{
+		"setup-summary.golden":          goldenSetup,
+		"doctor.golden":                 goldenDoctor,
+		"held-deploy.golden":            goldenHeldDeploy,
+		"compose-version.golden":        func(t *testing.T) string { return goldenVersionRefusal(t, true) },
+		"image-version-required.golden": func(t *testing.T) string { return goldenVersionRefusal(t, false) },
 		"ps.golden": func(t *testing.T) string {
 			t.Setenv("NO_COLOR", "1")
 			zero := uint64(0)
