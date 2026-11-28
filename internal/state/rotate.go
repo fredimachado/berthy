@@ -32,8 +32,7 @@ func jobOutputRecord(runID string) string { return "job_output:" + runID }
 
 func intentPart(part string) func(a, b string) string {
 	return func(opID, ordinal string) string {
-		n, _ := strconv.Atoi(ordinal) //nolint:errcheck // Ordinals are stored from ints; opening the sealed value rejects a mismatched record.
-		return intentRecord(opID, n, part)
+		return "intent:" + opID + ":" + ordinal + ":" + part
 	}
 }
 
@@ -46,8 +45,7 @@ var sealedColumns = []sealedColumn{
 	{"intents", "desired_sealed", fmt.Sprintf(intentRows, "desired_sealed"), intentPart("desired")},
 	{"intents", "receipt", fmt.Sprintf(intentRows, "receipt"), intentPart("receipt")},
 	{"diagnostics", "sealed", `SELECT d.rowid,o.environment,d.operation_id,CAST(d.seq AS TEXT),d.sealed FROM diagnostics d JOIN operations o ON o.id=d.operation_id`, func(opID, seq string) string {
-		n, _ := strconv.Atoi(seq) //nolint:errcheck // Sequences are stored from ints; opening the sealed value rejects a mismatched record.
-		return diagnosticRecord(opID, n)
+		return "diagnostic:" + opID + ":" + seq
 	}},
 	{"job_runs", "output_sealed", `SELECT rowid,environment,CAST(id AS TEXT),'',output_sealed FROM job_runs WHERE output_sealed IS NOT NULL`, func(id, _ string) string { return jobOutputRecord(id) }},
 	{"approvals", "request_sealed", `SELECT rowid,environment,id,'',request_sealed FROM approvals`, func(id, _ string) string { return approvalRecord(id) }},
@@ -73,6 +71,11 @@ func (c sealedColumn) values(ctx context.Context, tx *sql.Tx) ([]sealedValue, er
 		var a, b string
 		if err = rows.Scan(&v.rowid, &v.env, &a, &b, &v.sealed); err != nil {
 			return nil, err
+		}
+		if c.table == "intents" || c.table == "diagnostics" {
+			if _, err = strconv.Atoi(b); err != nil {
+				return nil, fmt.Errorf("invalid %s record number: %w", c.table, err)
+			}
 		}
 		v.record = c.record(a, b)
 		out = append(out, v)

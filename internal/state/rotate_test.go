@@ -15,6 +15,26 @@ import (
 
 var rotator = Actor{ID: "admin-id", Name: "alice", Remote: "10.0.0.9:2"}
 
+func TestRotateRejectsMalformedRecordNumbers(t *testing.T) {
+	for _, table := range []string{"intents", "diagnostics"} {
+		t.Run(table, func(t *testing.T) {
+			s, _, _ := keyedStore(t, randomKey(t))
+			defer s.Close()
+			opID := fillState(t, s)
+			column := "ordinal"
+			if table == "diagnostics" {
+				column = "seq"
+			}
+			if _, err := s.db.Exec("UPDATE "+table+" SET "+column+"='invalid' WHERE operation_id=? AND "+column+"=0", opID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.RotateKey(context.Background(), rotator, false); err == nil {
+				t.Fatal("rotation succeeded with an invalid record number")
+			}
+		})
+	}
+}
+
 // fillState puts one value in every sealed column and returns what a reader must still find after a rotation.
 func fillState(t *testing.T, s *Store) (opID string) {
 	t.Helper()
