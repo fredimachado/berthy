@@ -239,6 +239,23 @@ func TestLogsFailureIsLoggedWithoutHeaderValues(t *testing.T) {
 	}
 }
 
+func TestLogsTransportFailureUsesAFixedNotice(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", ":private-log-transport")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+	sink := &logSink{}
+	l := &Logs{Config: fixedConfig(&Config{Endpoint: server.URL}), Log: sink.add}
+	batch := []LogRecord{sampleRecord("deploy started")}
+	l.send(batch)
+	l.send(batch)
+	want := []string{"telemetry: log export failed: log export transport failed"}
+	if got := sink.lines(); !slices.Equal(got, want) {
+		t.Errorf("logs %q, want %q", got, want)
+	}
+}
+
 func TestLogsRunFlushesWhatIsQueuedWhenItsContextEnds(t *testing.T) {
 	rc := newLogReceiver(t)
 	l := &Logs{Env: "lab", Config: fixedConfig(&Config{Endpoint: rc.srv.URL})}

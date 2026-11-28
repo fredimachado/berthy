@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
-	"slices"
 	"sync"
 	"time"
 
@@ -164,9 +162,8 @@ func (l *Logs) send(batch []LogRecord) {
 		l.failed(err.Error())
 		return
 	}
-	secrets := slices.Collect(maps.Values(cfg.Headers))
 	if err := l.post(url, cfg.Headers, l.request(batch)); err != nil {
-		l.failed(redact(err.Error(), url, secrets))
+		l.failed(err.Error())
 		return
 	}
 	l.mu.Lock()
@@ -218,7 +215,7 @@ func attrValue(a Attr) *commonpb.KeyValue {
 	return &commonpb.KeyValue{Key: a.Key, Value: v}
 }
 
-// post sends the request to url with the headers. Its errors may name the URL; the caller redacts them.
+// post sends the request to url with the headers and returns safe failure categories.
 func (l *Logs) post(url string, headers map[string]string, req *collogspb.ExportLogsServiceRequest) error {
 	body, err := proto.Marshal(req)
 	if err != nil {
@@ -236,7 +233,7 @@ func (l *Logs) post(url string, headers map[string]string, req *collogspb.Export
 	hr.Header.Set("Content-Type", "application/x-protobuf")
 	resp, err := http.DefaultClient.Do(hr)
 	if err != nil {
-		return err
+		return errors.New("log export transport failed")
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // Draining only permits connection reuse; the status determines export success.

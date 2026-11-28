@@ -13,6 +13,7 @@ import (
 	"berthy/internal/monitor"
 	"berthy/internal/probehelper"
 	"berthy/internal/scope"
+	"berthy/internal/telemetry"
 	"berthy/internal/tui"
 	"berthy/internal/version"
 	"berthy/internal/volarchive"
@@ -34,6 +35,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel"
 )
 
 func Run(args []string, out, errout io.Writer) int { return runIn(args, out, errout, ".", nil) }
@@ -206,6 +209,8 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			fmt.Fprintln(errout, err)
 			return 1
 		}
+		log := func(msg string) { fmt.Fprintln(errout, msg) }
+		otel.SetErrorHandler(telemetry.SDKErrorHandler(log))
 		ctx, cancel := commandContext()
 		defer cancel()
 		eng := engine.New(f.DockerSocket)
@@ -219,7 +224,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		defer func() { cancel(); <-eventsDone }()
 		collector := metrics.New(metrics.NewHostReader(), eng)
 		// The server listens after the startup result for every hosted environment is settled.
-		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: func(msg string) { fmt.Fprintln(errout, msg) }}, f)
+		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: log}, f)
 		if err != nil {
 			fmt.Fprintln(errout, err)
 			return 1
