@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -54,27 +55,94 @@ func TestPartialMountsKeepRootHealthy(t *testing.T) {
 	}
 }
 func TestDockerErrorCodesAndDuplicateSamples(t *testing.T) {
+	manager := api.NewError(http.StatusServiceUnavailable, "swarm_manager_unavailable", "swarm manager unavailable", errors.New("services failed"))
 	for _, tc := range []struct {
-		err  error
-		want string
-	}{{context.DeadlineExceeded, "docker_deadline"}, {errors.New("swarm_manager_unavailable"), "swarm_manager_unavailable"}} {
-		if got := dockerErrorCode(tc.err); got != tc.want {
-			t.Fatalf("got %s", got)
+		err     error
+		code    api.ErrorCode
+		message string
+	}{
+		{fmt.Errorf("inventory: %w", context.DeadlineExceeded), "docker_deadline", "docker deadline"},
+		{fmt.Errorf("inventory: %w", manager), "swarm_manager_unavailable", "swarm manager unavailable"},
+	} {
+		if got := dockerReadError(tc.err); got.Status != http.StatusServiceUnavailable || got.Code != tc.code || got.Message != tc.message {
+			t.Errorf("dockerReadError(%v) = %+v", tc.err, got)
 		}
 	}
-	t1 := time.Now()
+	if got := dockerReadError(manager); got != manager {
+		t.Error("dockerReadError replaced the engine's manager error")
+	}
+	t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if shouldEmitSample(t1, t1) || shouldEmitSample(t1.Add(-time.Second), t1) || !shouldEmitSample(t1.Add(time.Second), t1) {
 		t.Fatal("sample order")
 	}
 }
 func TestFollowSourceDeadlineCode(t *testing.T) {
-	if got := logsErrorCode(fmt.Errorf("source: %w", context.DeadlineExceeded)); got != "docker_deadline" {
-		t.Fatalf("got %q", got)
-	}
-	if got := logsErrorCode(errors.New("source unavailable")); got != "logs_unavailable" {
-		t.Fatalf("got %q", got)
+	for _, tc := range []struct {
+		err     error
+		code    api.ErrorCode
+		message string
+	}{
+		{fmt.Errorf("source: %w", context.DeadlineExceeded), "docker_deadline", "docker deadline"},
+		{errors.New("source unavailable"), "logs_unavailable", "logs unavailable"},
+	} {
+		if got := logReadError(tc.err); got.Status != http.StatusServiceUnavailable || got.Code != tc.code || got.Message != tc.message || !errors.Is(got, tc.err) {
+			t.Errorf("logReadError(%v) = %+v", tc.err, got)
+		}
 	}
 }
+
+func TestDockerReadErrorIgnoresManagerText(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeReadResult(w, nil, errors.New("Docker diagnostic mentions swarm_manager_unavailable"))
+	assertErrorResponse(t, w, http.StatusServiceUnavailable, "docker_unavailable", "docker unavailable")
+}
+
+func TestLogFailureBeforeAndAfterFirstRecord(t *testing.T) {
+	e := inventoryEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/v1.44") {
+		case "/containers/json":
+			fmt.Fprint(w, `[{"Id":"early","Labels":{"com.docker.compose.project":"web","com.docker.compose.service":"early"}},{"Id":"late","Labels":{"com.docker.compose.project":"web","com.docker.compose.service":"late"}}]`)
+		case "/services":
+			fmt.Fprint(w, `[]`)
+		case "/containers/early/json", "/containers/late/json":
+			fmt.Fprint(w, `{}`)
+		case "/containers/early/logs":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/containers/late/logs":
+			frame := dockerFrame(1, []byte("2026-01-02T03:04:05Z ready\n"))
+			if _, err := w.Write(append(frame, 1)); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Errorf("unexpected Docker request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	h := Handler(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(apReadToken), Scope: "read"}}}, e)
+	for _, role := range []string{"early", "late"} {
+		t.Run(role, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/projects/demo/environments/lab/apps/web/logs?follow=1&role="+role, nil)
+			r.Header.Set("Authorization", "Bearer "+apReadToken)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if role == "early" {
+				assertErrorResponse(t, w, http.StatusServiceUnavailable, "logs_unavailable", "logs unavailable")
+				return
+			}
+			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/event-stream" {
+				t.Fatalf("stream response = %d %v", w.Code, w.Header())
+			}
+			want := "event: log\ndata: " + `{"role":"late","replica":"late","container_id":"late","timestamp":"2026-01-02T03:04:05Z","stream":"stdout","message":"ready"}` +
+				"\n\nevent: error\ndata: " + `{"code":"logs_unavailable","message":"logs unavailable"}` + "\n\n"
+			if got := w.Body.String(); got != want {
+				t.Errorf("stream = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestParseSince(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {

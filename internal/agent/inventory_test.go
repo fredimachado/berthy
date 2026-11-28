@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,6 +79,35 @@ func TestInventoryFailsWhenTheOtherClaimsCannotBeRead(t *testing.T) {
 	d := &deploy.Controller{Foreign: func(context.Context) (deploy.Foreign, error) { return deploy.Foreign{}, errors.New("unavailable") }}
 	if apps, err := appInventory(context.Background(), inventoryDocker(t), d); err == nil {
 		t.Fatalf("partial inventory: %+v", apps)
+	}
+}
+
+func TestAmbiguousAppHintUsesSafeName(t *testing.T) {
+	const malformed = "web private-marker"
+	e := inventoryEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/v1.44") {
+		case "/containers/json":
+			fmt.Fprintf(w, `[{"Id":"valid","Labels":{"com.docker.compose.project":"web","com.docker.compose.service":"db"}},{"Id":"malformed","Labels":{"com.docker.compose.project":%q,"com.docker.compose.service":"db"}}]`, malformed)
+		case "/services":
+			fmt.Fprintf(w, `[{"ID":"valid","Spec":{"Name":"web"}},{"ID":"malformed","Spec":{"Name":%q}}]`, malformed)
+		case "/tasks":
+			fmt.Fprint(w, `[]`)
+		case "/containers/valid/json", "/containers/malformed/json":
+			fmt.Fprint(w, `{}`)
+		default:
+			t.Errorf("unexpected Docker request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	h := Handler(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(apReadToken), Scope: "read"}}}, e)
+	for _, tc := range []struct{ name, selector, message string }{
+		{"valid", "web", "ambiguous app; use image:web, swarm:web or compose:web"},
+		{"malformed", malformed, "ambiguous app; use image:, swarm: or compose:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := serve(h, http.MethodGet, "/v1/projects/demo/environments/lab/apps/"+url.PathEscape(tc.selector), apReadToken, "")
+			assertErrorResponse(t, w, http.StatusConflict, "conflict", tc.message)
+		})
 	}
 }
 

@@ -4,7 +4,13 @@ import "net/http"
 
 type ErrorCode string
 
-const CodeOperationFailed ErrorCode = "operation_failed"
+const (
+	CodeOperationFailed         ErrorCode = "operation_failed"
+	CodeSwarmManagerUnavailable ErrorCode = "swarm_manager_unavailable"
+	CodeDockerDeadline          ErrorCode = "docker_deadline"
+	CodeDockerUnavailable       ErrorCode = "docker_unavailable"
+	CodeLogsUnavailable         ErrorCode = "logs_unavailable"
+)
 
 // Error carries a public HTTP response and a cause that stays out of JSON.
 type Error struct {
