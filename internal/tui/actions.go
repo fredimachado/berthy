@@ -213,7 +213,7 @@ func newActionOverlay(m *Model, kind actionKind, app api.App, appPath string, ro
 	for _, r := range app.Roles {
 		o.roles = append(o.roles, r.Name)
 	}
-	o.dryID, _ = agentclient.NewRequestID()
+	o.dryID, _ = agentclient.NewRequestID() //nolint:errcheck // crypto/rand.Read fills the ID or terminates the process; it never returns an error.
 	switch {
 	case kind == actRestart && app.Ref.Kind != "compose" && len(o.roles) > 1:
 		o.stage = stagePick
@@ -608,7 +608,7 @@ func (o *actionOverlay) failure(e actionErrMsg) tea.Cmd {
 	text := sanitize(e.text)
 	if e.lost {
 		return o.finish(actionResult{kind: outLost, title: "Lost track of the operation", text: text,
-			hint: "operation " + sanitize(o.opID) + " continues on the agent"})
+			hint: "check operation " + sanitize(o.opID) + " on the agent"})
 	}
 	r := actionResult{kind: outRefused, title: "The agent refused", text: text, hint: o.scopeHint(e.status, text)}
 	if e.network {
@@ -636,12 +636,16 @@ func (o *actionOverlay) planned(raw json.RawMessage) tea.Cmd {
 	var extra []planFact
 	switch o.kind {
 	case actRestart:
+		roles, err := planRoles(raw)
+		if err != nil {
+			return o.failure(actionErrMsg{id: o.id, text: "invalid agent response"})
+		}
 		role := "all roles"
 		switch {
 		case o.role != "":
 			role = mdText(o.role)
-		case o.appKind != "compose" && len(planRoles(raw)) == 1:
-			o.roleLabel = planRoles(raw)[0]
+		case o.appKind != "compose" && len(roles) == 1:
+			o.roleLabel = roles[0]
 			role = mdText(o.roleLabel)
 		}
 		o.planHead = "Restart " + mdText(o.app) + " " + glyphDot + " " + role
@@ -743,7 +747,7 @@ func (o *actionOverlay) formDone() (overlay, tea.Cmd) {
 		if !o.sure || (o.needsEnvName() && o.typed != o.env) {
 			return o.close("", "")
 		}
-		o.reqID, _ = agentclient.NewRequestID()
+		o.reqID, _ = agentclient.NewRequestID() //nolint:errcheck // crypto/rand.Read fills the ID or terminates the process; it never returns an error.
 		return o, o.run()
 	case stageFollow:
 		// The answer to the confirmation of a cancel.
@@ -1152,10 +1156,12 @@ func (o *actionOverlay) resultLines(st styles, iw int) []string {
 }
 
 // planRoles are the roles a plan names.
-func planRoles(raw []byte) []string {
+func planRoles(raw []byte) ([]string, error) {
 	var p struct {
 		Roles []string `json:"roles"`
 	}
-	_ = json.Unmarshal(raw, &p)
-	return p.Roles
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	return p.Roles, nil
 }

@@ -361,7 +361,10 @@ func (c *client) readStream(ctx context.Context, path, query string, on func(eve
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if readErr != nil {
+			body = nil
+		}
 		return agentclient.Message(resp.StatusCode, body)
 	}
 	err = agentclient.ReadEvents(ctx, resp.Body, on)

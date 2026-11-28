@@ -852,6 +852,87 @@ func TestFollowEndsWhenTheStreamEndsAndTheOperationDid(t *testing.T) {
 	}
 }
 
+func TestRestartRefusesMalformedRolesBeforeConfirmation(t *testing.T) {
+	m, agent := actionModel(t, 120, 40)
+	agent.plan = `{"roles":["web",123]}`
+	press(t, m, func() bool {
+		o, ok := m.overlay.(*actionOverlay)
+		return ok && (o.stage == stageConfirm || o.stage == stageDone)
+	}, "R")
+	o := overlayOf(t, m)
+	if o.stage != stageDone || !strings.Contains(plain(m), "invalid agent response") {
+		t.Fatalf("malformed plan allowed confirmation: stage %v\n%s", o.stage, plain(m))
+	}
+	step(t, m, "y")
+	if len(agent.changes()) != 0 {
+		t.Fatalf("malformed plan caused a change: %v", agent.changes())
+	}
+}
+
+func TestFollowUsesFinalStatusAfterMalformedTerminal(t *testing.T) {
+	prefix := "/v1/projects/demo/environments/prod/"
+	statusReads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case prefix + "operations/op1/events":
+			fmt.Fprint(w, "event: terminal\ndata: {\"operation\":{\"state\":\"succeeded\",\"reason\":123}}\n\n")
+		case prefix + "operations/op1":
+			statusReads++
+			fmt.Fprint(w, `{"state":"failed","reason":"boom"}`)
+		}
+	}))
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: prefix, Token: actionToken})
+	var got []tea.Msg
+	c.followOperation(t.Context(), 3, "op1", prefix+"operations/op1/events", func(m tea.Msg) { got = append(got, m) })
+	if statusReads != 1 || len(got) != 1 || got[0] != (opDoneMsg{id: 3, state: "failed", reason: "boom"}) {
+		t.Fatalf("status reads %d, messages %#v", statusReads, got)
+	}
+	m, _ := actionModel(t, 120, 40)
+	press(t, m, stageIs(m, stageConfirm), "R")
+	o := overlayOf(t, m)
+	o.stage, o.opID = stageFollow, "op1"
+	done := got[0].(opDoneMsg)
+	done.id = o.id
+	m.Update(done)
+	if o.stage != stageDone || o.result.kind != outFailed || !strings.Contains(plain(m), "boom") {
+		t.Fatalf("status result not shown: %+v\n%s", o.result, plain(m))
+	}
+}
+
+func TestFollowReportsUnknownWhenTerminalAndStatusAreUnreadable(t *testing.T) {
+	prefix := "/v1/projects/demo/environments/prod/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == prefix+"operations/op1/events" {
+			fmt.Fprint(w, "event: terminal\ndata: {\"operation\":{\"state\":\"succeeded\",\"reason\":123}}\n\n")
+		} else {
+			fmt.Fprint(w, `{"state":"succeeded","reason":123}`)
+		}
+	}))
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: prefix, Token: actionToken})
+	var got []tea.Msg
+	c.followOperation(t.Context(), 3, "op1", prefix+"operations/op1/events", func(m tea.Msg) { got = append(got, m) })
+	if len(got) != 1 {
+		t.Fatalf("messages %#v", got)
+	}
+	msg, ok := got[0].(actionErrMsg)
+	if !ok || !msg.lost || !strings.Contains(msg.text, "outcome is unknown") {
+		t.Fatalf("message %#v", got[0])
+	}
+	m, _ := actionModel(t, 120, 40)
+	press(t, m, stageIs(m, stageConfirm), "R")
+	o := overlayOf(t, m)
+	o.stage, o.opID = stageFollow, "op1"
+	msg.id = o.id
+	m.Update(msg)
+	if out := plain(m); !strings.Contains(out, "outcome is unknown") || strings.Contains(out, "continues on the agent") {
+		t.Fatalf("misleading result:\n%s", out)
+	}
+}
+
 func TestImageFactsShowTheRepositoryAndTheWholeDigest(t *testing.T) {
 	facts := planFacts([]byte(`{"app":"api","image":"127.0.0.1:15001/berthy-schema/app@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}`))
 	var image, digest *planFact

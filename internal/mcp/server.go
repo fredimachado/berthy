@@ -713,7 +713,7 @@ func (t *tools) checks(ctx context.Context, id string) []string {
 		return nil
 	}
 	var lines []string
-	_ = agentclient.ReadEvents(ctx, strings.NewReader(string(data)), func(event, payload string) error {
+	_ = agentclient.ReadEvents(ctx, strings.NewReader(string(data)), func(event, payload string) error { //nolint:errcheck // The operation state decides the result; observed checks only warn.
 		var v struct {
 			Step string `json:"step"`
 		}

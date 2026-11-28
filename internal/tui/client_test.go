@@ -53,6 +53,19 @@ func jsonReply(body string) http.HandlerFunc {
 	}
 }
 
+func TestStreamRefusalWithTruncatedBodyKeepsStatus(t *testing.T) {
+	c, _ := agentServer(t, map[string]http.HandlerFunc{
+		"/v1/projects/demo/environments/prod/apps/api/logs": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"incomplete diagnostic"}`)
+		},
+	})
+	if got := c.readStream(t.Context(), "apps/api/logs", "", func(string, string) error { return nil }); got != "agent returned HTTP 403" {
+		t.Fatalf("reason %q", got)
+	}
+}
+
 func TestFetchesDecodeTypedMessages(t *testing.T) {
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
 		"/v1/projects/demo/environments/prod/agent":       jsonReply(`{"environment":"prod","hostname":"lab","protected":true}`),
