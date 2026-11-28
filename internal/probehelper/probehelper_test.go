@@ -282,21 +282,19 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
-	l.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, addr, testToken) }()
-	var resp *http.Response
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/probe", strings.NewReader(`{"kind":"tcp","target":"127.0.0.1:1","timeout_ms":1000}`))
-		req.Header.Set("Authorization", "Bearer "+testToken)
-		resp, err = http.DefaultClient.Do(req)
-		if err == nil || time.Now().After(deadline) {
-			break
+	go func() { done <- serveListener(ctx, l, testToken) }()
+	joined := false
+	defer func() {
+		cancel()
+		if !joined {
+			<-done
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	}()
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/probe", strings.NewReader(`{"kind":"tcp","target":"127.0.0.1:1","timeout_ms":1000}`))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("helper did not answer: %v", err)
 	}
@@ -305,12 +303,9 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Serve after shutdown: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Serve did not return after its context ended")
+	err = <-done
+	joined = true
+	if err != nil {
+		t.Fatalf("Serve after shutdown: %v", err)
 	}
 }

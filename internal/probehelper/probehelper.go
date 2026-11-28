@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -76,8 +77,15 @@ func Serve(ctx context.Context, addr, token string) error {
 	if !ValidToken(token) {
 		return errors.New("probe helper token missing or invalid")
 	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return serveListener(ctx, ln, token)
+}
+
+func serveListener(ctx context.Context, ln net.Listener, token string) error {
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           Handler(token),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -97,7 +105,7 @@ func Serve(ctx context.Context, addr, token string) error {
 		case <-done:
 		}
 	}()
-	err := srv.ListenAndServe()
+	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
