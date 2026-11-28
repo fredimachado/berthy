@@ -1121,7 +1121,7 @@ telemetry:
 | Probe | An HTTP or TCP check the agent runs on a schedule, against a service name or a public URL | Alert |
 | Built-in condition | Disk space, Docker disk usage, memory, restart loops, missing replicas (down), drift from the applied release, overdue backup, silent peer, unhealthy tunnel with managed ingress, a credential refused, missing or about to expire | Alert |
 
-Disk and Docker disk checks warn at 80% of bytes used and become critical at 90%; inode use warns at 95% and becomes critical when no inodes remain free. The more severe result wins, with bytes winning ties. A mount with zero total inodes is judged by bytes alone.
+Disk and Docker disk checks warn at 80% of bytes used and become critical at 90%; inode use warns at 95% and becomes critical when no inodes remain free. The more severe result wins, with bytes winning ties. A mount with zero total inodes is judged by bytes alone. These are server checks, shown by `berthy checks --cluster`; they alert through the server channels configured by `berthy setup --cluster-alerts`.
 
 **Where a probe runs.** The agent runs on the host, where Docker service names do not resolve and addresses on the shared overlay network cannot be reached.
 

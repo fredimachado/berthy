@@ -69,14 +69,14 @@ fi
 start_agent || { fail 'start agent' 'agent did not start'; finish; }
 ready() {
   adm stats --json 2>/dev/null | jq -e --arg p "$mountdir" '.host.mounts[] | select(.path == $p)' >/dev/null || return 1
-  adm checks --json 2>/dev/null | jq -e --arg n "disk:$mountdir" '.[] | select(.name == $n and .state != "unknown")' >/dev/null
+  adm checks --cluster --json 2>/dev/null | jq -e --arg n "disk:$mountdir" '.[] | select(.name == $n and .state != "unknown")' >/dev/null
 }
 # Check discovery can take a minute, followed by a check interval.
 for i in $(seq 1 180); do ready && break; sleep 1; done
 ready || fail 'sample and completed disk check' 'fixture mount was not observed'
 df_json=$(adm df --json 2>&1); df_code=$?
 stats_json=$(adm stats --json 2>&1); stats_code=$?
-checks_json=$(adm checks --json 2>&1); checks_code=$?
+checks_json=$(adm checks --cluster --json 2>&1); checks_code=$?
 echo "  df: $(jq -c --arg p "$mountdir" '.host[]? | select(.path == $p)' <<< "$df_json")"
 echo "  stats: $(jq -c --arg p "$mountdir" '.host.mounts[]? | select(.path == $p)' <<< "$stats_json")"
 echo "  check: $(jq -c --arg n "disk:$mountdir" '.[]? | select(.name == $n)' <<< "$checks_json")"
