@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/deploy"
+	"berthy/internal/logctx"
 	"berthy/internal/scope"
 	"berthy/internal/state"
 )
@@ -26,7 +28,7 @@ type Host struct {
 	ids      []scope.ID
 	failed   map[scope.ID]string
 	failures map[scope.ID]http.Handler
-	log      func(string)
+	log      *slog.Logger
 	// Frozen by Start before any ordinary worker or HTTP handler reads it.
 	startupRows []api.Check
 	claimsMu    sync.Mutex
@@ -55,9 +57,10 @@ func Open(sh Shared, f File) (*Host, error) {
 		c.clusterCheckRows = cluster.CheckRows
 		r, err := OpenRuntime(sh, c)
 		if err != nil {
-			h.fail(c, nil, stateOpenReason(err), err)
+			h.fail(logctx.With(ctx, environmentLogger(h.log, c)), c, nil, stateOpenReason(err), err)
 			continue
 		}
+		ctx := logctx.With(ctx, r.log)
 		store := r.deployment.Store
 		if err = store.Claim(ctx, c.Project); err != nil {
 			reason := stateOpenReason(err)
@@ -66,13 +69,13 @@ func Open(sh Shared, f File) (*Host, error) {
 				reason = StartupStateOwner
 			}
 			r.Close()
-			h.fail(c, nil, reason, err)
+			h.fail(ctx, c, nil, reason, err)
 			continue
 		}
 		claims, err := store.Claims(ctx)
 		if err != nil {
 			r.Close()
-			h.fail(c, nil, StartupStateClaims, err)
+			h.fail(ctx, c, nil, StartupStateClaims, err)
 			continue
 		}
 		h.order = append(h.order, r)
@@ -87,6 +90,7 @@ func Open(sh Shared, f File) (*Host, error) {
 	}
 	for _, r := range h.order {
 		id := r.Config.ID()
+		ctx := logctx.With(ctx, r.log)
 		r.hosted = h.ids
 		r.deployment.Network = r.Config.Network
 		r.deployment.Reserve = func(ctx context.Context, claims []state.Claim) ([]state.Claim, error) {
@@ -114,7 +118,7 @@ func Open(sh Shared, f File) (*Host, error) {
 		claim := state.Claim{Kind: state.ClaimNetwork, Name: r.Config.Network}
 		owner, held := seen[claim]
 		if held && owner != id {
-			h.fail(r.Config, r.deployment.Store, StartupNetwork, fmt.Errorf("network %q is held by %s", claim.Name, owner))
+			h.fail(ctx, r.Config, r.deployment.Store, StartupNetwork, fmt.Errorf("network %q is held by %s", claim.Name, owner))
 			continue
 		}
 		if !held {
@@ -123,7 +127,7 @@ func Open(sh Shared, f File) (*Host, error) {
 				continue
 			}
 			if err := r.deployment.Store.AddClaims(ctx, []state.Claim{claim}); err != nil {
-				h.fail(r.Config, r.deployment.Store, StartupNetwork, err)
+				h.fail(ctx, r.Config, r.deployment.Store, StartupNetwork, err)
 				continue
 			}
 			seen[claim] = id
@@ -144,14 +148,15 @@ func stateOpenReason(err error) startupFailureReason {
 	}
 }
 
-func (h *Host) fail(c Config, store *state.Store, reason startupFailureReason, cause error) {
+func (h *Host) fail(ctx context.Context, c Config, store *state.Store, reason startupFailureReason, cause error) {
 	id := c.ID()
 	public := reason.String()
 	h.failed[id] = public
 	h.failures[id] = failedEnvironmentHandler(c, store, public)
-	if h.log != nil {
+	logger := logctx.From(ctx, nil)
+	if logger.Enabled(ctx, slog.LevelInfo) {
 		detail := strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(cause.Error())
-		h.log(fmt.Sprintf("%s: %s%s%s", id, public, StartupDiagnosticSeparator, detail))
+		logger.InfoContext(ctx, fmt.Sprintf("%s: %s%s%s", id, public, StartupDiagnosticSeparator, detail))
 	}
 }
 
@@ -294,15 +299,14 @@ func (h *Host) Start(ctx context.Context) error {
 		if h.failed[r.Config.ID()] != "" {
 			continue
 		}
-		runtimeCtx, cancel := context.WithCancel(ctx)
-		r.cancel = cancel
+		runtimeCtx := r.startContext(ctx)
 		if err := r.recoverForStart(runtimeCtx); err != nil {
 			r.stop()
 			r.waitReports()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			h.fail(r.Config, r.deployment.Store, StartupRecovery, err)
+			h.fail(runtimeCtx, r.Config, r.deployment.Store, StartupRecovery, err)
 			continue
 		}
 		ready = append(ready, recovered{r, runtimeCtx})

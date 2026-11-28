@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -350,7 +352,7 @@ func TestStartupLogsUnderlyingCauseWithOnlyPublicReasonOverHTTP(t *testing.T) {
 		t.Fatal("fixture unexpectedly opened")
 	}
 	var log []string
-	sh.Log = func(s string) { log = append(log, s) }
+	sh.Log = testMessageLogger(func(s string) { log = append(log, s) })
 	h := openHost(t, sh, f)
 	h.Close()
 	w := serve(h, "GET", id.APIPath()+"agent", adminOf(f, 0), "")
@@ -360,6 +362,66 @@ func TestStartupLogsUnderlyingCauseWithOnlyPublicReasonOverHTTP(t *testing.T) {
 	}
 	if got := strings.Join(log, "\n"); !strings.Contains(got, id.String()+":") || !strings.Contains(got, cause.Error()) {
 		t.Errorf("journal = %q, want pair and underlying open error", got)
+	}
+}
+
+func testMessageLogger(log func(string)) *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
+			if len(groups) == 0 && attr.Key == slog.MessageKey {
+				log(attr.Value.String())
+			}
+			return attr
+		},
+	}))
+}
+
+func TestHostedLogsCarryTheConfiguredScope(t *testing.T) {
+	failed := scope.ID{Project: "shop", Environment: "lab"}
+	healthy := scope.ID{Project: "blog", Environment: "dev"}
+	sh, f := hostedFile(t, failed, healthy)
+	f.Environments[0].KeyFile += ".missing"
+	var output bytes.Buffer
+	sh.Log = slog.New(slog.NewJSONHandler(&output, nil))
+
+	h := openHost(t, sh, f)
+	h.runtimes[healthy].monitoring.mon.Log("environment worker notice")
+	h.cluster.mon.Log("process worker notice")
+	h.Close()
+
+	found := map[string]int{}
+	dec := json.NewDecoder(&output)
+	for {
+		var record map[string]any
+		if err := dec.Decode(&record); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		msg, _ := record["msg"].(string)
+		public, _, _ := strings.Cut(msg, StartupDiagnosticSeparator)
+		found[public]++
+		switch public {
+		case "shop/lab: cannot open state":
+			if record["project"] != failed.Project || record["environment"] != failed.Environment {
+				t.Errorf("failed-open notice carries project=%v environment=%v, want %s", record["project"], record["environment"], failed)
+			}
+		case "environment worker notice":
+			if record["project"] != healthy.Project || record["environment"] != healthy.Environment {
+				t.Errorf("environment worker carries project=%v environment=%v, want %s", record["project"], record["environment"], healthy)
+			}
+		case "process worker notice":
+			_, hasProject := record["project"]
+			_, hasEnvironment := record["environment"]
+			if hasProject || hasEnvironment {
+				t.Errorf("process worker carries environment scope: %v", record)
+			}
+		}
+	}
+	for _, msg := range []string{"shop/lab: cannot open state", "environment worker notice", "process worker notice"} {
+		if found[msg] != 1 {
+			t.Errorf("found %d records for %q, want one", found[msg], msg)
+		}
 	}
 }
 
@@ -843,7 +905,7 @@ func TestOpenRefusesTwoEnvironmentsThatHoldOneName(t *testing.T) {
 	a, b := scope.ID{Project: "one", Environment: "prod"}, scope.ID{Project: "two", Environment: "prod"}
 	sh, f := hostedFile(t, a, b)
 	var workerLogs atomic.Int32
-	sh.Log = func(string) { workerLogs.Add(1) }
+	sh.Log = testMessageLogger(func(string) { workerLogs.Add(1) })
 	claim := state.Claim{Kind: state.ClaimComposeProject, Name: "shared"}
 	for _, config := range f.Configs() {
 		s, err := state.Open(config.StateDir, config.KeyFile, config.Environment)

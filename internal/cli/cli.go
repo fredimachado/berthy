@@ -6,6 +6,7 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/keycopy"
+	"berthy/internal/logctx"
 	"berthy/internal/logs"
 	"berthy/internal/manifest"
 	"berthy/internal/mcp"
@@ -214,6 +215,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		otel.SetErrorHandler(telemetry.SDKErrorHandler(log))
 		ctx, cancel := commandContext()
 		defer cancel()
+		ctx = logctx.With(ctx, logger)
 		eng := engine.New(f.DockerSocket)
 		// The one reader of Docker's event feed. It wakes the monitor and the rollouts early; their own reads still decide.
 		events := engine.NewEventHub(eng)
@@ -225,7 +227,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		defer func() { cancel(); <-eventsDone }()
 		collector := metrics.New(metrics.NewHostReader(), eng)
 		// The server listens after the startup result for every hosted environment is settled.
-		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: log}, f)
+		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: logger}, f)
 		if err != nil {
 			log(err.Error())
 			return 1
@@ -252,7 +254,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		go func() {
 			defer close(shutdown)
 			<-ctx.Done()
-			shutdownCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdownCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer done()
 			// http.Server.Shutdown does not track a connection a handler took over, so the open sessions are closed here: the containers
 			// of run sessions are stopped and removed before the agent exits.

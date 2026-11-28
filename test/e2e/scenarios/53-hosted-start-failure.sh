@@ -67,6 +67,12 @@ else
   fail "agent starts with a wrong key for $SECOND/$ENVN" "agent did not answer"
   detail_block "$(tail -n 10 "$LOG/agent.log")"
 fi
+startup_notice=$(grep -F -- "$SECOND/$ENVN: $reason [startup detail]" "$LOG/agent.log" | tail -n 1)
+if [[ $startup_notice == *" project=$SECOND environment=$ENVN" ]]; then
+  pass "the startup notice carries the failed pair's scope"
+else
+  fail "the startup notice carries the failed pair's scope" "no matching scoped notice"
+fi
 out=$(env_cmd "$PROJECT" "$ENVN" agent-info --json 2>&1); code=$?
 expect_code "healthy pair $PROJECT/$ENVN answers" 0 "$code" "$out"
 out=$(env_cmd "$PROJECT" "$ENVN" ps --json 2>&1); code=$?

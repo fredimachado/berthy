@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
+	"berthy/internal/logctx"
 	"berthy/internal/metrics"
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -20,7 +22,7 @@ import (
 type Shared struct {
 	Engine    *engine.Engine
 	Collector *metrics.Collector
-	Log       func(string)
+	Log       *slog.Logger
 }
 
 // Runtime is one hosted environment while the agent runs: its state, controller, reports, monitor, scheduler, backups and
@@ -29,7 +31,7 @@ type Runtime struct {
 	Config  Config
 	Handler http.Handler
 
-	log        func(string)
+	log        *slog.Logger
 	deployment *deploy.Controller
 	reports    *Reports
 	monitoring *Monitoring
@@ -59,21 +61,40 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.Log = sh.Log
-	r := &Runtime{Config: c, log: sh.Log, deployment: d}
-	r.monitoring = NewMonitoring(c, sh.Engine, d, sh.Log)
-	r.reports = NewReports(c, d.Store, sh.Log)
+	logger := environmentLogger(sh.Log, c)
+	log := infoSink(logger)
+	d.Log = log
+	r := &Runtime{Config: c, log: logger, deployment: d}
+	r.monitoring = NewMonitoring(c, sh.Engine, d, log)
+	r.reports = NewReports(c, d.Store, log)
 	r.reports.wakeAppChecks = func() { r.monitoring.wakeChecks("drift:", "down:", "restarts:") }
 	// The observer is set before recovery, so an operation that recovery ends is reported too.
 	d.Observer = r.reports
-	d.ReportMaintenance = r.logf
+	d.ReportMaintenance = log
 	// The checks at the end of a deploy reach each role's port from the overlay helper the monitor keeps.
 	d.Reacher = r.monitoring
-	r.scheduler = NewJobs(c, sh.Engine, d, sh.Log)
-	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, sh.Log)
-	r.exporter = NewTelemetry(c, sh.Collector, d, sh.Log)
-	r.Handler = newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep)
+	r.scheduler = NewJobs(c, sh.Engine, d, log)
+	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, log)
+	r.exporter = NewTelemetry(c, sh.Collector, d, log)
+	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep)
+	r.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		handler.ServeHTTP(w, req.WithContext(logctx.With(req.Context(), logger)))
+	})
 	return r, nil
+}
+
+func environmentLogger(logger *slog.Logger, c Config) *slog.Logger {
+	if logger == nil {
+		return nil
+	}
+	return logger.With("project", c.Project, "environment", c.Environment)
+}
+
+func infoSink(logger *slog.Logger) func(string) {
+	if logger == nil {
+		return nil
+	}
+	return func(msg string) { logger.Info(msg) }
 }
 
 // keep returns a filter over one claims snapshot, for one stats response, stream emission or export.
@@ -125,7 +146,7 @@ func (r *Runtime) ownClaims() map[state.Claim]bool {
 	if r.deployment == nil || r.deployment.Store == nil {
 		return out
 	}
-	claims, err := r.deployment.Store.Claims(context.Background())
+	claims, err := r.deployment.Store.Claims(logctx.With(context.Background(), r.log))
 	if err != nil {
 		return out
 	}
@@ -139,7 +160,7 @@ func (r *Runtime) foreignClaims() (map[state.Claim]bool, bool) {
 	if r.peerClaims == nil {
 		return nil, false
 	}
-	f, err := r.peerClaims(context.Background())
+	f, err := r.peerClaims(logctx.With(context.Background(), r.log))
 	if err != nil {
 		return nil, false
 	}
@@ -159,7 +180,7 @@ func (r *Runtime) ownContainer(labels map[string]string, own map[state.Claim]boo
 // Start recovers the environment's operations and starts its workers under ctx. Requests are served only after it. When it
 // fails, Close still releases what it started.
 func (r *Runtime) Start(ctx context.Context) error {
-	ctx, r.cancel = context.WithCancel(ctx)
+	ctx = r.startContext(ctx)
 	if err := r.recoverForStart(ctx); err != nil {
 		return errors.New(StartupRecovery.String())
 	}
@@ -167,7 +188,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 	return nil
 }
 
+func (r *Runtime) startContext(ctx context.Context) context.Context {
+	ctx, r.cancel = context.WithCancel(logctx.With(ctx, r.log))
+	return ctx
+}
+
 func (r *Runtime) recoverForStart(ctx context.Context) error {
+	logger := logctx.From(ctx, r.log)
 	r.reportsDone = make(chan struct{})
 	go func() {
 		defer close(r.reportsDone)
@@ -181,16 +208,16 @@ func (r *Runtime) recoverForStart(ctx context.Context) error {
 	}
 	// Recover reports the first move into recovery_required as success, so the lock is checked as well.
 	if op, activeErr := r.deployment.Store.Active(ctx); activeErr == nil && op.State == "recovery_required" {
-		r.logf(recoveryNotice(op.ID))
+		logger.InfoContext(ctx, recoveryNotice(op.ID))
 	} else if errors.Is(err, deploy.ErrRecoveryPending) {
-		r.logf(recoveryNotice(""))
+		logger.InfoContext(ctx, recoveryNotice(""))
 	}
 	// A running agent owns no interactive session of an earlier process: their containers go, in whatever state they are.
 	cleanupCtx, cleaned := context.WithTimeout(ctx, 30*time.Second)
 	err = r.deployment.RemoveOrphanSessions(cleanupCtx)
 	cleaned()
 	if err != nil {
-		r.logf("session and job container cleanup failed")
+		logger.InfoContext(ctx, "session and job container cleanup failed")
 	}
 	return nil
 }
@@ -222,7 +249,9 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 }
 
 // CloseSessions closes the open interactive sessions: http.Server.Shutdown does not track a connection a handler took over.
-func (r *Runtime) CloseSessions(ctx context.Context) { r.deployment.CloseSessions(ctx) }
+func (r *Runtime) CloseSessions(ctx context.Context) {
+	r.deployment.CloseSessions(logctx.With(ctx, r.log))
+}
 
 // Close stops what Start started and then closes the state, last started first. It may follow a failed Start, and an
 // OpenRuntime without Start.
@@ -249,7 +278,7 @@ func (r *Runtime) wait() {
 	// A running operation records its outcome and the reports hear of it. The agent no longer takes requests by now, so no
 	// operation starts after this wait.
 	if r.deployment != nil {
-		waitCtx, cancelWait := context.WithTimeout(context.Background(), operationGrace)
+		waitCtx, cancelWait := context.WithTimeout(logctx.With(context.Background(), r.log), operationGrace)
 		r.opsEnded = r.deployment.Drain(waitCtx) == nil
 		cancelWait()
 	}
@@ -274,19 +303,13 @@ func (r *Runtime) closeStore() {
 		r.deployment.Store.Close()
 		return
 	}
-	r.logf("operations still running at exit: they are recovered at the next start")
+	logctx.From(context.Background(), r.log).Info("operations still running at exit: they are recovered at the next start")
 }
 
 // awaitWorker waits for a worker that Start started; done is nil for one that was not.
 func awaitWorker(done chan struct{}) {
 	if done != nil {
 		<-done
-	}
-}
-
-func (r *Runtime) logf(msg string) {
-	if r.log != nil {
-		r.log(msg)
 	}
 }
 

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
 )
@@ -134,7 +136,12 @@ func TestOpenRuntimeStartsNothing(t *testing.T) {
 	sh, c := runtimeConfig(t)
 	var mu sync.Mutex
 	var lines []string
-	sh.Log = func(line string) { mu.Lock(); defer mu.Unlock(); lines = append(lines, line) }
+	sh.Log = testMessageLogger(func(line string) { mu.Lock(); defer mu.Unlock(); lines = append(lines, line) })
+	var requestLogger *slog.Logger
+	c.clusterCheckRows = func(ctx context.Context) ([]clusterCheckRow, error) {
+		requestLogger = logctx.From(ctx, nil)
+		return nil, nil
+	}
 	r, err := OpenRuntime(sh, c)
 	if err != nil {
 		t.Fatal(err)
@@ -152,15 +159,29 @@ func TestOpenRuntimeStartsNothing(t *testing.T) {
 	// The notifier runs only after the monitor has recorded this check's warning.
 	recorded := make(chan struct{})
 	var once sync.Once
+	var workerLogger *slog.Logger
 	r.monitoring.mon.Checks = func(context.Context) []monitor.Check { return []monitor.Check{runtimeCheck{}} }
-	r.monitoring.mon.Notifier = func(context.Context) (monitor.Notifier, time.Duration, error) {
-		once.Do(func() { close(recorded) })
+	r.monitoring.mon.Notifier = func(ctx context.Context) (monitor.Notifier, time.Duration, error) {
+		once.Do(func() {
+			workerLogger = logctx.From(ctx, nil)
+			close(recorded)
+		})
 		return nil, 0, nil
 	}
-	if err := r.Start(context.Background()); err != nil {
+	ctx := logctx.With(t.Context(), sh.Log)
+	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	<-recorded
+	if workerLogger != r.log {
+		t.Error("standalone worker did not inherit the environment logger")
+	}
+	w := httptest.NewRecorder()
+	req := newGet(c.ID().APIPath()+"cluster/checks", apReadToken)
+	r.Handler.ServeHTTP(w, req.WithContext(ctx))
+	if w.Code != http.StatusOK || requestLogger != r.log {
+		t.Errorf("runtime request did not receive the environment logger, status %d", w.Code)
+	}
 	rows, err = r.deployment.Store.Checks(context.Background())
 	if err != nil || len(rows) != 1 || rows[0].Name != "runtime-test" {
 		t.Fatalf("checks after start: %+v %v", rows, err)

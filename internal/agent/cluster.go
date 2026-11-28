@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"berthy/internal/api"
+	"berthy/internal/logctx"
 	"berthy/internal/metrics"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
@@ -114,9 +115,9 @@ func (c *Cluster) Start(ctx context.Context) {
 	if c == nil || c.done != nil {
 		return
 	}
-	ctx, c.cancel = context.WithCancel(ctx)
+	ctx, c.cancel = context.WithCancel(logctx.With(ctx, c.shared.Log))
 	c.done = make(chan struct{})
-	c.mon = &monitor.Monitor{Server: c.hostname, Store: c.store, Checks: c.checks, Notifier: c.notifier, Log: c.shared.Log}
+	c.mon = &monitor.Monitor{Server: c.hostname, Store: c.store, Checks: c.checks, Notifier: c.notifier, Log: infoSink(c.shared.Log)}
 	go func() {
 		defer close(c.done)
 		c.mon.Run(ctx)

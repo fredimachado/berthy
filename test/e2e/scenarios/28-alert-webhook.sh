@@ -288,6 +288,7 @@ expect_tg_count "Telegram still gets the message" 1 "web v1 (failed|rolled back)
 line=$(grep 'deploy alert not sent' "$LOG/agent.log" | tail -n 1)
 echo "  log line: $line"
 expect_contains "the agent logs the webhook failure" "$line" "webhook: webhook unavailable"
+expect_contains "the webhook failure carries its environment scope" "$line" " project=$PROJECT environment=$ENVN"
 start_hook || fail "the fake webhook restarts" "it did not answer"
 
 # 6. The doctor checks that the secrets of every channel are stored.
