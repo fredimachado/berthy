@@ -192,7 +192,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 		if err == nil {
 			if resp.StatusCode == http.StatusOK {
 				n := 0
-				_ = agentclient.ReadEvents(streamCtx, resp.Body, func(event, data string) error {
+				_ = agentclient.ReadEvents(streamCtx, resp.Body, func(event, data string) error { //nolint:errcheck // A terminal event or the status lookup below decides completion.
 					n++
 					if n <= seen {
 						return nil
@@ -207,7 +207,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 					return nil
 				})
 			}
-			resp.Body.Close()
+			resp.Body.Close() //nolint:errcheck // A terminal event or the status lookup decides completion.
 		}
 		cancel()
 		if finished {
@@ -244,7 +244,9 @@ func (c *client) doneMsg(id int, data string) tea.Msg {
 			Error  string `json:"error"`
 		} `json:"operation"`
 	}
-	_ = json.Unmarshal([]byte(data), &v)
+	if json.Unmarshal([]byte(data), &v) != nil {
+		return actionErrMsg{id: id, text: "the operation's state is unavailable; it continues on the agent", lost: true}
+	}
 	state := v.Operation.State
 	if state == "" {
 		state = v.Status

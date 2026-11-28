@@ -213,7 +213,7 @@ func newActionOverlay(m *Model, kind actionKind, app api.App, appPath string, ro
 	for _, r := range app.Roles {
 		o.roles = append(o.roles, r.Name)
 	}
-	o.dryID, _ = agentclient.NewRequestID()
+	o.dryID, _ = agentclient.NewRequestID() //nolint:errcheck // crypto/rand.Read fills the ID or terminates the process; it never returns an error.
 	switch {
 	case kind == actRestart && app.Ref.Kind != "compose" && len(o.roles) > 1:
 		o.stage = stagePick
@@ -743,7 +743,7 @@ func (o *actionOverlay) formDone() (overlay, tea.Cmd) {
 		if !o.sure || (o.needsEnvName() && o.typed != o.env) {
 			return o.close("", "")
 		}
-		o.reqID, _ = agentclient.NewRequestID()
+		o.reqID, _ = agentclient.NewRequestID() //nolint:errcheck // crypto/rand.Read fills the ID or terminates the process; it never returns an error.
 		return o, o.run()
 	case stageFollow:
 		// The answer to the confirmation of a cancel.
@@ -1156,6 +1156,8 @@ func planRoles(raw []byte) []string {
 	var p struct {
 		Roles []string `json:"roles"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
 	return p.Roles
 }

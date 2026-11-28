@@ -53,6 +53,33 @@ func jsonReply(body string) http.HandlerFunc {
 	}
 }
 
+func TestStreamRefusalWithTruncatedBodyKeepsStatus(t *testing.T) {
+	c, _ := agentServer(t, map[string]http.HandlerFunc{
+		"/v1/projects/demo/environments/prod/apps/api/logs": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"incomplete diagnostic"}`)
+		},
+	})
+	if got := c.readStream(t.Context(), "apps/api/logs", "", func(string, string) error { return nil }); got != "agent returned HTTP 403" {
+		t.Fatalf("reason %q", got)
+	}
+}
+
+func TestMalformedOperationResultIsNotReportedAsSuccess(t *testing.T) {
+	c, _ := agentServer(t, nil)
+	msg := c.doneMsg(1, `{"operation":{"state":"succeeded","reason":123}}`)
+	if got, ok := msg.(actionErrMsg); !ok || !got.lost {
+		t.Fatalf("result %#v", msg)
+	}
+}
+
+func TestMalformedPlanDoesNotUsePartialRoles(t *testing.T) {
+	if roles := planRoles([]byte(`{"roles":["web",123]}`)); len(roles) != 0 {
+		t.Fatalf("roles %v", roles)
+	}
+}
+
 func TestFetchesDecodeTypedMessages(t *testing.T) {
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
 		"/v1/projects/demo/environments/prod/agent":       jsonReply(`{"environment":"prod","hostname":"lab","protected":true}`),
