@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -108,131 +109,127 @@ func TestStatfsTimeoutReturnsSuccessfulResult(t *testing.T) {
 }
 
 func TestStatfsTimeoutSharesInFlightCall(t *testing.T) {
-	const path = "/berthy-test/shared"
-	release := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	orig := statfsFunc
-	t.Cleanup(func() { statfsFunc = orig })
-	t.Cleanup(unblock)
-	var calls atomic.Int32
-	statfsFunc = func(_ string, st *syscall.Statfs_t) error {
-		calls.Add(1)
-		<-release
-		st.Bsize = 4096
-		return nil
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const path = "/berthy-test/shared"
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		orig := statfsFunc
+		t.Cleanup(func() { statfsFunc = orig })
+		t.Cleanup(unblock)
+		var calls atomic.Int32
+		statfsFunc = func(_ string, st *syscall.Statfs_t) error {
+			calls.Add(1)
+			<-release
+			st.Bsize = 4096
+			return nil
+		}
 
-	type result struct {
-		st  syscall.Statfs_t
-		err error
-	}
-	results := make(chan result, 2)
-	for range 2 {
-		go func() {
-			st, err := statfsTimeout(path, 5*time.Second)
-			results <- result{st, err}
-		}()
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for calls.Load() != 1 {
-		if time.Now().After(deadline) {
+		type result struct {
+			st  syscall.Statfs_t
+			err error
+		}
+		results := make(chan result, 2)
+		for range 2 {
+			go func() {
+				st, err := statfsTimeout(path, 5*time.Second)
+				results <- result{st, err}
+			}()
+		}
+		synctest.Wait()
+		if calls.Load() != 1 {
 			t.Fatalf("statfs never started; calls = %d", calls.Load())
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(20 * time.Millisecond) // let the second caller join the call
-	unblock()
-	for range 2 {
-		r := <-results
-		if r.err != nil || r.st.Bsize != 4096 {
-			t.Errorf("caller got st.Bsize=%d err=%v, want 4096 and nil", r.st.Bsize, r.err)
+		unblock()
+		for range 2 {
+			r := <-results
+			if r.err != nil || r.st.Bsize != 4096 {
+				t.Errorf("caller got st.Bsize=%d err=%v, want 4096 and nil", r.st.Bsize, r.err)
+			}
 		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("statfs called %d times, want 1", got)
-	}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("statfs called %d times, want 1", got)
+		}
+	})
 }
 
 func TestStatfsTimeoutHungPathStartsOneCall(t *testing.T) {
-	const path = "/berthy-test/hung-mount"
-	release := make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	orig := statfsFunc
-	t.Cleanup(func() { statfsFunc = orig })
-	t.Cleanup(unblock)
-	var calls atomic.Int32
-	statfsFunc = func(string, *syscall.Statfs_t) error {
-		calls.Add(1)
-		<-release
-		return nil
-	}
-
-	for i := range 2 {
-		if _, err := statfsTimeout(path, 50*time.Millisecond); err == nil || err.Error() != "timeout" {
-			t.Fatalf("call %d: err = %v, want timeout", i+1, err)
+	synctest.Test(t, func(t *testing.T) {
+		const path = "/berthy-test/hung-mount"
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		orig := statfsFunc
+		t.Cleanup(func() { statfsFunc = orig })
+		t.Cleanup(unblock)
+		var calls atomic.Int32
+		statfsFunc = func(string, *syscall.Statfs_t) error {
+			calls.Add(1)
+			<-release
+			return nil
 		}
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("statfs called %d times while hung, want 1", got)
-	}
 
-	unblock()
-	// Wait for the hung call to leave the in-flight table first. Otherwise the next caller
-	// could join the old call, which returns nil without starting a new statfs.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+		for i := range 2 {
+			if _, err := statfsTimeout(path, 50*time.Millisecond); err == nil || err.Error() != "timeout" {
+				t.Fatalf("call %d: err = %v, want timeout", i+1, err)
+			}
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("statfs called %d times while hung, want 1", got)
+		}
+
+		unblock()
+		// Wait for the hung call to leave the in-flight table first. Otherwise the next caller
+		// could join the old call, which returns nil without starting a new statfs.
+		synctest.Wait()
 		statfsMu.Lock()
 		_, pending := statfsCalls[path]
 		statfsMu.Unlock()
-		if !pending {
-			break
-		}
-		if time.Now().After(deadline) {
+		if pending {
 			t.Fatal("hung statfs still pending after release")
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if _, err := statfsTimeout(path, time.Second); err != nil {
-		t.Fatalf("after release: err = %v", err)
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("statfs called %d times after release, want 2", got)
-	}
+		if _, err := statfsTimeout(path, time.Second); err != nil {
+			t.Fatalf("after release: err = %v", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("statfs called %d times after release, want 2", got)
+		}
+	})
 }
 
 func TestStatMountsRunsConcurrently(t *testing.T) {
-	orig := statfsFunc
-	t.Cleanup(func() { statfsFunc = orig })
-	statfsFunc = func(path string, st *syscall.Statfs_t) error {
-		if path == "/bad" {
-			return syscall.EIO
+	synctest.Test(t, func(t *testing.T) {
+		orig := statfsFunc
+		t.Cleanup(func() { statfsFunc = orig })
+		statfsFunc = func(path string, st *syscall.Statfs_t) error {
+			if path == "/bad" {
+				return syscall.EIO
+			}
+			<-time.After(200 * time.Millisecond)
+			st.Bsize = 4096
+			st.Blocks = 10
+			st.Bavail = 4
+			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
-		st.Bsize = 4096
-		st.Blocks = 10
-		st.Bavail = 4
-		return nil
-	}
-	entries := []mountEntry{{"/a", "ext4"}, {"/bad", "ext4"}, {"/b", "ext4"}, {"/c", "ext4"}}
+		entries := []mountEntry{{"/a", "ext4"}, {"/bad", "ext4"}, {"/b", "ext4"}, {"/c", "ext4"}}
 
-	start := time.Now()
-	mounts, failures := statMounts(entries, time.Second)
-	// Run serially, the three 200ms calls would take at least 600ms.
-	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Fatalf("statMounts took %v; statfs calls ran serially", elapsed)
-	}
-	wantMounts := []Mount{
-		{"/a", 10 * 4096, 4 * 4096},
-		{"/b", 10 * 4096, 4 * 4096},
-		{"/c", 10 * 4096, 4 * 4096},
-	}
-	if !reflect.DeepEqual(mounts, wantMounts) {
-		t.Fatalf("mounts:\n got %+v\nwant %+v", mounts, wantMounts)
-	}
-	wantFailures := []string{"mount /bad: " + syscall.EIO.Error()}
-	if !reflect.DeepEqual(failures, wantFailures) {
-		t.Fatalf("failures = %q, want %q", failures, wantFailures)
-	}
+		start := time.Now()
+		mounts, failures := statMounts(entries, time.Second)
+		// Run serially, the three 200ms calls would take at least 600ms.
+		if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+			t.Fatalf("statMounts took %v; statfs calls ran serially", elapsed)
+		}
+		wantMounts := []Mount{
+			{"/a", 10 * 4096, 4 * 4096},
+			{"/b", 10 * 4096, 4 * 4096},
+			{"/c", 10 * 4096, 4 * 4096},
+		}
+		if !reflect.DeepEqual(mounts, wantMounts) {
+			t.Fatalf("mounts:\n got %+v\nwant %+v", mounts, wantMounts)
+		}
+		wantFailures := []string{"mount /bad: " + syscall.EIO.Error()}
+		if !reflect.DeepEqual(failures, wantFailures) {
+			t.Fatalf("failures = %q, want %q", failures, wantFailures)
+		}
+	})
 }
 
 // netDevSample has lo, eth0, docker0 and veth123. Each data line has 16 counters.
