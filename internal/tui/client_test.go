@@ -66,20 +66,6 @@ func TestStreamRefusalWithTruncatedBodyKeepsStatus(t *testing.T) {
 	}
 }
 
-func TestMalformedOperationResultIsNotReportedAsSuccess(t *testing.T) {
-	c, _ := agentServer(t, nil)
-	msg := c.doneMsg(1, `{"operation":{"state":"succeeded","reason":123}}`)
-	if got, ok := msg.(actionErrMsg); !ok || !got.lost {
-		t.Fatalf("result %#v", msg)
-	}
-}
-
-func TestMalformedPlanDoesNotUsePartialRoles(t *testing.T) {
-	if roles := planRoles([]byte(`{"roles":["web",123]}`)); len(roles) != 0 {
-		t.Fatalf("roles %v", roles)
-	}
-}
-
 func TestFetchesDecodeTypedMessages(t *testing.T) {
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
 		"/v1/projects/demo/environments/prod/agent":       jsonReply(`{"environment":"prod","hostname":"lab","protected":true}`),

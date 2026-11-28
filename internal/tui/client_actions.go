@@ -199,8 +199,10 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 					}
 					seen = n
 					if event == "terminal" {
-						finished = true
-						send(c.doneMsg(id, data))
+						if done, err := c.doneMsg(id, data); err == nil {
+							finished = true
+							send(done)
+						}
 						return agentclient.ErrStopEvents
 					}
 					send(opEventMsg{id: id, text: c.target.Redact(eventText(event, data))})
@@ -219,12 +221,21 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 			var op struct {
 				State string `json:"state"`
 			}
-			if json.Unmarshal(data, &op) == nil && op.State != "" && op.State != "running" {
-				send(c.doneMsg(id, `{"operation":`+string(data)+`}`))
+			if json.Unmarshal(data, &op) != nil || op.State == "" {
+				send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
+				return
+			}
+			if op.State != "running" {
+				done, err := c.doneMsg(id, `{"operation":`+string(data)+`}`)
+				if err != nil {
+					send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
+					return
+				}
+				send(done)
 				return
 			}
 		} else if failures++; failures >= 3 {
-			send(actionErrMsg{id: id, text: "the operation's state is unavailable; it continues on the agent", lost: true})
+			send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
 			return
 		}
 		select {
@@ -235,7 +246,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 }
 
 // doneMsg reads the end of an operation from the terminal event, or from the operation itself.
-func (c *client) doneMsg(id int, data string) tea.Msg {
+func (c *client) doneMsg(id int, data string) (opDoneMsg, error) {
 	var v struct {
 		Status    string `json:"status"`
 		Operation struct {
@@ -244,18 +255,21 @@ func (c *client) doneMsg(id int, data string) tea.Msg {
 			Error  string `json:"error"`
 		} `json:"operation"`
 	}
-	if json.Unmarshal([]byte(data), &v) != nil {
-		return actionErrMsg{id: id, text: "the operation's state is unavailable; it continues on the agent", lost: true}
+	if err := json.Unmarshal([]byte(data), &v); err != nil {
+		return opDoneMsg{}, err
 	}
 	state := v.Operation.State
 	if state == "" {
 		state = v.Status
 	}
+	if state == "" || state == "running" {
+		return opDoneMsg{}, errors.New("terminal result has no final state")
+	}
 	reason := v.Operation.Reason
 	if reason == "" {
 		reason = v.Operation.Error
 	}
-	return opDoneMsg{id: id, state: sanitize(state), reason: c.target.Redact(sanitize(reason))}
+	return opDoneMsg{id: id, state: sanitize(state), reason: c.target.Redact(sanitize(reason))}, nil
 }
 
 // eventText is one line for an event of an operation: its name, and the step or reason it carries.
