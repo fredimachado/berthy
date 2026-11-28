@@ -338,6 +338,8 @@ func TestAFailedArchiveLeavesNoSidecarAndIsRecorded(t *testing.T) {
 	g := newRig(t)
 	g.archive("partial")
 	g.docker.exit = 1
+	const privateStderr = "private-archive-helper-path"
+	g.docker.stderr = privateStderr
 	res := g.run("uploads")
 	if res.Run.Status != "failed" || !strings.HasPrefix(res.Run.Detail, "archive failed") {
 		t.Fatalf("result: %+v", res.Run)
@@ -349,8 +351,7 @@ func TestAFailedArchiveLeavesNoSidecarAndIsRecorded(t *testing.T) {
 	if rec.Status != "failed" || !strings.HasPrefix(rec.Detail, "archive failed") {
 		t.Fatalf("recorded run: %+v", rec)
 	}
-	// The helper's own words stay in the agent's log.
-	if strings.Contains(rec.Detail, "helper said") {
+	if strings.Contains(rec.Detail, privateStderr) {
 		t.Fatalf("detail: %q", rec.Detail)
 	}
 }

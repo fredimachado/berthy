@@ -453,17 +453,34 @@ func TestArchiveCancelledStillRemovesTheContainer(t *testing.T) {
 }
 
 func TestArchiveErrorsNeverCarryTheHelpersStderr(t *testing.T) {
-	f := newFakeDocker()
-	f.volumes["data"] = nil
-	f.exit = 1
-	f.stderr = "open /source/customers/passwords.txt: permission denied"
-	a, logged := newArchiver(f)
-	_, err := a.Archive(context.Background(), "data", io.Discard)
-	if err == nil || strings.Contains(err.Error(), "passwords") || !strings.Contains(err.Error(), "volume archive failed") {
-		t.Fatalf("error %v", err)
-	}
-	if len(*logged) != 1 || !strings.Contains((*logged)[0], "passwords.txt") {
-		t.Fatalf("log %v", *logged)
+	const privateStderr = "private-archive-helper-path"
+	streamErr := errors.New("private-archive-stream-error")
+	for _, tc := range []struct {
+		name, notice string
+		writer       io.Writer
+		cause        error
+	}{
+		{"helper exit", "volume archive failed (helper exit 3)", io.Discard, nil},
+		{"stream failure", "volume archive stream failed", failingWriter{streamErr}, streamErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeDocker()
+			f.volumes["data"] = nil
+			f.stdout = strings.NewReader("archive")
+			f.exit = 3
+			f.stderr = privateStderr
+			a, logged := newArchiver(f)
+			_, err := a.Archive(context.Background(), "data", tc.writer)
+			if err == nil || strings.Contains(err.Error(), privateStderr) || !strings.Contains(err.Error(), tc.notice) {
+				t.Fatalf("error %v", err)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("error %v does not wrap %v", err, tc.cause)
+			}
+			if got := strings.Join(*logged, "\n"); got != tc.notice {
+				t.Errorf("log %q, want %q", got, tc.notice)
+			}
+		})
 	}
 }
 
@@ -646,16 +663,35 @@ func TestRestoreCancelledStillRemovesContainerAndVolume(t *testing.T) {
 }
 
 func TestRestoreErrorsNeverCarryTheHelpersStderr(t *testing.T) {
-	f := newFakeDocker()
-	f.exit = 1
-	f.stderr = "chown /target/secret-file: operation not permitted"
-	a, logged := newArchiver(f)
-	err := a.Restore(context.Background(), "fresh", strings.NewReader("x"), nil, func() error { return nil })
-	if err == nil || strings.Contains(err.Error(), "secret-file") {
-		t.Fatalf("error %v", err)
-	}
-	if len(*logged) != 1 || !strings.Contains((*logged)[0], "secret-file") {
-		t.Fatalf("log %v", *logged)
+	const privateStderr = "private-restore-helper-path"
+	streamErr := errors.New("private-restore-stream-error")
+	for _, tc := range []struct {
+		name, notice string
+		input        io.Reader
+		cause        error
+	}{
+		{"helper exit", "volume restore failed (helper exit 4)", strings.NewReader("archive"), nil},
+		{"stream failure", "volume restore stream failed", iotest.ErrReader(streamErr), streamErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeDocker()
+			f.exit = 4
+			f.stderr = privateStderr
+			a, logged := newArchiver(f)
+			err := a.Restore(context.Background(), "fresh", tc.input, nil, func() error { return nil })
+			if err == nil || strings.Contains(err.Error(), privateStderr) || !strings.Contains(err.Error(), tc.notice) {
+				t.Fatalf("error %v", err)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("error %v does not wrap %v", err, tc.cause)
+			}
+			if !errors.Is(err, ErrRestoreVolumeRemoved) {
+				t.Errorf("restore did not report volume removal: %v", err)
+			}
+			if got := strings.Join(*logged, "\n"); got != tc.notice {
+				t.Errorf("log %q, want %q", got, tc.notice)
+			}
+		})
 	}
 }
 
