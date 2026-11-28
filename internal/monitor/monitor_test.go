@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,7 +17,11 @@ import (
 // openStore returns an empty encrypted state store for environment lab.
 func openStore(t *testing.T) *state.Store {
 	t.Helper()
-	dir := t.TempDir()
+	return openStoreAt(t, t.TempDir())
+}
+
+func openStoreAt(t *testing.T, dir string) *state.Store {
+	t.Helper()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +35,41 @@ func openStore(t *testing.T) *state.Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+func TestMonitorStateFailuresOmitDriverText(t *testing.T) {
+	for _, tc := range []struct {
+		name, inject, want string
+		check              Check
+	}{
+		{"read", `ALTER TABLE checks RENAME TO original_checks; CREATE VIEW checks AS SELECT * FROM private_monitor_driver;`, "check states unavailable", nil},
+		{"delete", `CREATE TRIGGER fail_check BEFORE DELETE ON checks BEGIN SELECT RAISE(ABORT, 'private_monitor_driver'); END;`, "removing a check state failed", nil},
+		{"write", `CREATE TRIGGER fail_check BEFORE INSERT ON checks BEGIN SELECT RAISE(ABORT, 'private_monitor_driver'); END;`, "check state not stored for fixture", &scripted{name: "fixture", interval: time.Minute, failures: 1, res: Result{State: OK}}},
+		{"notify", `CREATE TRIGGER fail_check BEFORE INSERT ON checks BEGIN SELECT RAISE(ABORT, 'private_monitor_driver'); END;`, "alert state not stored for fixture", &scripted{name: "fixture", interval: time.Minute, failures: 1, res: Result{State: Warning}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openStoreAt(t, dir)
+			r := newRig(t, s)
+			r.m.Checks = func(context.Context) []Check { return []Check{tc.check} }
+			if err := s.PutCheck(t.Context(), state.CheckState{Name: "fixture", State: Unknown, Since: r.now}); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(t.Context(), tc.inject); err != nil {
+				t.Fatal(err)
+			}
+			r.step(0)
+			notices := strings.Join(r.logs, "\n")
+			if !strings.Contains(notices, tc.want) || strings.Contains(notices, "private_monitor_driver") {
+				t.Errorf("want %q without driver detail, got %q", tc.want, notices)
+			}
+		})
+	}
 }
 
 // scripted is a check whose next result the test sets.

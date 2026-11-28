@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -74,6 +75,37 @@ func (g *scheduleRig) runs() []state.BackupRun {
 		g.t.Fatal(err)
 	}
 	return runs
+}
+
+func TestBackupSchedulerStateFailuresOmitDriverText(t *testing.T) {
+	g := newScheduleRig(t, "0 10 * * *")
+	dir := filepath.Join(t.TempDir(), "private")
+	s := openStateAt(t, dir, "prod")
+	g.sched.Store, g.runner.Store = s, s
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER fail_start BEFORE INSERT ON backups BEGIN SELECT RAISE(ABORT, 'private-scheduler-driver'); END;
+		CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'private-scheduler-driver'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	g.sched.occur(ctx, g.m, "uploads", g.now.Truncate(time.Minute))
+	g.sched.Wait()
+	g.sched.audit(ctx, "uploads", "failed")
+	notices := g.logged()
+	for _, want := range []string{"backups: uploads at 10:00: cannot start", "backups: cannot audit the run of uploads"} {
+		if !strings.Contains(notices, want) {
+			t.Errorf("missing %q in %s", want, notices)
+		}
+	}
+	if strings.Contains(notices, "private-scheduler-driver") {
+		t.Errorf("driver detail reached the journal: %s", notices)
+	}
 }
 
 func TestBackupRetriesManifestWithinTheMinute(t *testing.T) {

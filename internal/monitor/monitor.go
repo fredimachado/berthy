@@ -289,7 +289,7 @@ func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 	}
 	stored, err := m.Store.Checks(ctx)
 	if err != nil {
-		m.logRebuild("check states unavailable: " + err.Error())
+		m.logRebuild("check states unavailable")
 		m.retryRebuild(now)
 		return
 	}
@@ -309,7 +309,7 @@ func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 		}
 		want[c.Name()] = c
 	}
-	var removeErrs []string
+	var removeFailed bool
 	m.mu.Lock()
 	if m.trackers == nil {
 		m.trackers = map[string]*tracker{}
@@ -333,7 +333,7 @@ func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 	for _, s := range stored {
 		if _, ok := want[s.Name]; !ok {
 			if err := m.Store.DeleteCheck(ctx, s.Name); err != nil {
-				removeErrs = append(removeErrs, err.Error())
+				removeFailed = true
 			}
 		}
 	}
@@ -342,8 +342,8 @@ func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 	for _, name := range duplicates {
 		m.logRebuild("duplicate check " + name + " ignored")
 	}
-	for _, reason := range removeErrs {
-		m.logRebuild("removing a check state failed: " + reason)
+	if removeFailed {
+		m.logRebuild("removing a check state failed")
 	}
 }
 
@@ -430,7 +430,7 @@ func (m *Monitor) apply(ctx context.Context, t *tracker, res Result, now time.Ti
 	}
 	m.mu.Unlock()
 	if storeErr != nil {
-		m.logOnce(t, "check state not stored for "+t.name+": "+storeErr.Error())
+		m.logOnce(t, "check state not stored for "+t.name)
 	}
 	return true
 }
@@ -488,7 +488,7 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	}
 	m.mu.Unlock()
 	if storeErr != nil {
-		m.logOnce(t, "alert state not stored for "+t.name+": "+storeErr.Error())
+		m.logOnce(t, "alert state not stored for "+t.name)
 	}
 	// An alert that some channel took is delivered, and is not sent again to the channels that took it. The channels that
 	// refused it are named once.

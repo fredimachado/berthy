@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 
 	"berthy/internal/api"
@@ -155,8 +154,8 @@ func (h *Host) fail(ctx context.Context, c Config, store *state.Store, reason st
 	h.failures[id] = failedEnvironmentHandler(c, store, public)
 	logger := logctx.From(ctx, nil)
 	if logger.Enabled(ctx, slog.LevelInfo) {
-		detail := strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(cause.Error())
-		logger.InfoContext(ctx, fmt.Sprintf("%s: %s%s%s", id, public, StartupDiagnosticSeparator, detail))
+		diagnostic := startupError{public: fmt.Sprintf("%s: %s", id, public), cause: cause}
+		logger.InfoContext(ctx, diagnostic.Error())
 	}
 }
 

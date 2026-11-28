@@ -7,12 +7,30 @@ import (
 	"strings"
 
 	"berthy/internal/state"
+
+	"modernc.org/sqlite"
 )
 
 type startupFailureReason uint8
 
 // StartupDiagnosticSeparator marks the local-only cause in a startup log line.
 const StartupDiagnosticSeparator = " [startup detail] "
+
+type startupError struct {
+	public string
+	cause  error
+}
+
+func (e startupError) Error() string {
+	var driverErr *sqlite.Error
+	if errors.As(e.cause, &driverErr) {
+		return e.public
+	}
+	detail := strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(e.cause.Error())
+	return e.public + StartupDiagnosticSeparator + detail
+}
+
+func (e startupError) Unwrap() error { return e.cause }
 
 const (
 	StartupWrongKey startupFailureReason = iota

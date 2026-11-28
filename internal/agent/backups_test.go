@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -24,6 +28,59 @@ import (
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 )
+
+func TestBackupStateFailuresOmitDriverText(t *testing.T) {
+	_, cfg := runtimeConfig(t)
+	s, err := state.Open(cfg.StateDir, cfg.KeyFile, cfg.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	at := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	if _, err := s.StartBackup(ctx, state.BackupRun{Backup: "uploads", App: "files", Destination: "archive", ObjectKey: "files", Trigger: "manual", Started: at}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartStateBackup(ctx, state.StateBackupRun{Key: "snapshot", Trigger: "manual", Started: at}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(cfg.StateDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER fail_backup BEFORE UPDATE ON backups BEGIN SELECT RAISE(ABORT, 'private-backup-driver'); END;
+		CREATE TRIGGER fail_snapshot BEFORE UPDATE ON state_backups BEGIN SELECT RAISE(ABORT, 'private-backup-driver'); END;
+		CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'private-backup-driver'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	ctrl := &deploy.Controller{Store: s, Project: cfg.Project, StateDir: cfg.StateDir}
+	arch := &backup.Archiver{Engine: newFakeArchiveEngine()}
+	b := newBackups(cfg.Environment, ctrl, arch, nil, slog.New(slog.NewJSONHandler(&output, nil)))
+	run, cancel := context.WithCancel(ctx)
+	b.Start(run)
+	b.audit(ctx, state.Actor{ID: "operator"}, "uploads", "failed")
+	b.auditState(ctx, state.Actor{ID: "operator"}, "failed")
+	cancel()
+	b.Wait()
+	notices := output.String()
+	for _, want := range []string{
+		"state backup: cannot fail interrupted snapshots",
+		"backups: cannot fail interrupted runs",
+		"backups: cannot audit the run of uploads",
+		"state backup: cannot audit the run",
+	} {
+		if !strings.Contains(notices, want) {
+			t.Errorf("missing %q in %s", want, notices)
+		}
+	}
+	if strings.Contains(notices, "private-backup-driver") {
+		t.Errorf("driver detail reached the journal: %s", notices)
+	}
+}
 
 // fakeArchiveEngine is the Docker side of the archive and restore containers. A volume archives to its payload; a restore
 // records the bytes it was fed.

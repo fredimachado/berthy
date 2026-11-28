@@ -36,8 +36,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"go.opentelemetry.io/otel"
 )
 
 func Run(args []string, out, errout io.Writer) int { return runIn(args, out, errout, ".", nil) }
@@ -212,7 +210,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 		logger := f.NewLogger(errout)
 		log := func(msg string) { logger.Info(msg) }
-		otel.SetErrorHandler(telemetry.SDKErrorHandler(log))
+		telemetry.InstallSDKLogging(log)
 		ctx, cancel := commandContext()
 		defer cancel()
 		ctx = logctx.With(ctx, logger)

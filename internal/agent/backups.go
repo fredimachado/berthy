@@ -183,12 +183,12 @@ func (b *Backups) Start(ctx context.Context) {
 		b.logf("state backup: %d leftover snapshot(s) removed", n)
 	}
 	if n, err := b.store.AbandonRunningStateBackups(ctx); err != nil {
-		b.logf("state backup: cannot fail interrupted snapshots: %v", err)
+		b.logf("state backup: cannot fail interrupted snapshots")
 	} else if n > 0 {
 		b.logf("state backup: %d snapshot(s) were interrupted by an agent restart and are recorded as failed", n)
 	}
 	if n, err := b.store.AbandonRunningBackups(ctx); err != nil {
-		b.logf("backups: cannot fail interrupted runs: %v", err)
+		b.logf("backups: cannot fail interrupted runs")
 	} else if n > 0 {
 		b.logf("backups: %d run(s) were interrupted by an agent restart and are recorded as failed", n)
 	}
@@ -258,7 +258,7 @@ func (b *Backups) start(p *backup.Pending, actor state.Actor, name string) {
 // audit records one step of a manual run in the audit log, as the actor that asked for it.
 func (b *Backups) audit(ctx context.Context, actor state.Actor, name, outcome string) {
 	if err := b.store.RecordAudit(context.WithoutCancel(ctx), actor, "backup_run:"+name, outcome); err != nil {
-		b.logf("backups: cannot audit the run of %s: %v", name, err)
+		b.logf("backups: cannot audit the run of %s", name)
 	}
 }
 

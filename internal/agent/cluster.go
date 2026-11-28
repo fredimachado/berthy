@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -38,11 +37,11 @@ type Cluster struct {
 func OpenCluster(sh Shared, f File) (*Cluster, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
-		return nil, fmt.Errorf("read server hostname: %w", err)
+		return nil, startupError{public: "cannot read server hostname", cause: err}
 	}
 	s, err := state.Open(f.Cluster.StateDir, f.Cluster.KeyFile, ClusterEnvironment)
 	if err != nil {
-		return nil, fmt.Errorf("open cluster state: %w", err)
+		return nil, startupError{public: "cannot open cluster state", cause: err}
 	}
 	cluster := &Cluster{
 		store: s, alerts: f.Cluster.Alerts, alertConfig: Config{TelegramAPIURL: f.TelegramAPIURL, Listen: f.Listen}, hostname: hostname, shared: sh,
@@ -52,7 +51,7 @@ func OpenCluster(sh Shared, f File) (*Cluster, error) {
 	}
 	if err := s.Claim(context.Background(), ClusterProject); err != nil {
 		cluster.Close()
-		return nil, fmt.Errorf("claim cluster state: %w", err)
+		return nil, startupError{public: "cannot claim cluster state", cause: err}
 	}
 	return cluster, nil
 }

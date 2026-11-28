@@ -23,6 +23,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -611,10 +612,20 @@ func TestSDKDoesNotPrintReportedMetricFailures(t *testing.T) {
 	const childMode = "BERTHY_TEST_METRIC_SDK"
 	const privateBody = "private-periodic-collector-response"
 	const privateSDK = "private-unrelated-sdk-error"
+	const privateHeader = "private-sdk-header-bearer"
 	if os.Getenv(childMode) == "1" {
 		logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 		sink := func(msg string) { logger.Info(msg) }
-		otel.SetErrorHandler(SDKErrorHandler(sink))
+		InstallSDKLogging(sink)
+		t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer%20"+privateHeader+"-common%ZZ")
+		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "Authorization=Bearer%20"+privateHeader+"-metrics%ZZ")
+		exporter, err := otlpmetrichttp.New(t.Context(), otlpmetrichttp.WithEndpointURL("http://127.0.0.1:1/v1/metrics"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := exporter.Shutdown(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		synctest.Test(t, func(t *testing.T) {
 			p := &pipeline{}
 			e := &Exporter{live: p, Log: sink}
@@ -660,7 +671,8 @@ func TestSDKDoesNotPrintReportedMetricFailures(t *testing.T) {
 		messages = append(messages, record.Message)
 	}
 	want := []string{"telemetry: export failed: metrics export failed (HTTP 500)", "telemetry: SDK failure"}
-	if !slices.Equal(messages, want) || bytes.Contains(output, []byte(privateBody)) || bytes.Contains(output, []byte(privateSDK)) {
+	if !slices.Equal(messages, want) || bytes.Contains(output, []byte(privateBody)) ||
+		bytes.Contains(output, []byte(privateSDK)) || bytes.Contains(output, []byte(privateHeader)) {
 		t.Errorf("SDK output %s, want only %q", output, want)
 	}
 }

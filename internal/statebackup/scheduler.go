@@ -102,7 +102,7 @@ func (s *Scheduler) Step(ctx context.Context) {
 	case errors.Is(err, state.ErrConflict):
 		return
 	case err != nil:
-		s.logf("state backup: %s: cannot start: %v", cur.Format("15:04"), err)
+		s.logf("state backup: %s: cannot start", cur.Format("15:04"))
 		return
 	}
 	s.wg.Add(1)
@@ -118,6 +118,6 @@ func (s *Scheduler) Step(ctx context.Context) {
 func (s *Scheduler) audit(ctx context.Context, outcome string) {
 	actor := state.Actor{ID: ScheduledActor, Name: ScheduledActor}
 	if err := s.Store.RecordAudit(context.WithoutCancel(ctx), actor, "state_backup", outcome); err != nil {
-		s.logf("state backup: cannot audit the run: %v", err)
+		s.logf("state backup: cannot audit the run")
 	}
 }

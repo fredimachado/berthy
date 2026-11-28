@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +65,81 @@ func TestJournalTailReturnsOnlyPublicMessages(t *testing.T) {
 	want := strings.ReplaceAll(bindFailure, "\n", " ") + " | " + plain + " | stopped"
 	if got, err := journalTail(t.Context(), r); err != nil || got != want {
 		t.Fatalf("journal tail = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestJournalTailOfStartupStateFailures(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		for _, tc := range []struct {
+			name, public string
+		}{
+			{"hosted database", "shop/lab: cannot open state"},
+			{"cluster database", "cannot open cluster state"},
+			{"cluster missing key", "cannot open cluster state"},
+		} {
+			t.Run(format+"/"+tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				clusterDir, appDir := filepath.Join(root, "cluster"), filepath.Join(root, "app")
+				clusterKey, appKey := filepath.Join(root, "cluster-key"), filepath.Join(root, "app-key")
+				for _, dir := range []string{clusterDir, appDir} {
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, key := range []string{clusterKey, appKey} {
+					if tc.name == "cluster missing key" && key == clusterKey {
+						continue
+					}
+					if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.HasSuffix(tc.name, "database") {
+					dir := clusterDir
+					if tc.name == "hosted database" {
+						dir = appDir
+					}
+					if err := os.WriteFile(filepath.Join(dir, "state.db"), bytes.Repeat([]byte("invalid fixture\n"), 256), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f := agent.File{
+					Listen: "127.0.0.1:7710", LogFormat: format,
+					Cluster: agent.ClusterConfig{StateDir: clusterDir, KeyFile: clusterKey},
+					Environments: []agent.Hosted{{Project: "shop", Environment: "lab", StateDir: appDir, KeyFile: appKey,
+						Tokens: []agent.Token{{Digest: agent.Digest("fixture"), Scope: "admin"}}}},
+				}
+				var output bytes.Buffer
+				logger := f.NewLogger(&output)
+				h, err := agent.Open(agent.Shared{Log: logger}, f)
+				if tc.name == "hosted database" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.Close()
+				} else {
+					if err == nil {
+						h.Close()
+						t.Fatal("cluster startup unexpectedly succeeded")
+					}
+					if tc.name == "cluster missing key" {
+						_, detail, marked := strings.Cut(err.Error(), agent.StartupDiagnosticSeparator)
+						if !marked || detail == "" || !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("missing key did not stay in a marked local detail: %v", err)
+						}
+					}
+					// The agent command logs the error returned by Open.
+					logger.Info(err.Error())
+				}
+				journal := output.String()
+				if strings.Contains(journal, "file is not a database") || strings.Contains(journal, "SQLITE_NOTADB") {
+					t.Errorf("driver detail reached the journal: %s", journal)
+				}
+				if got, err := journalTail(t.Context(), &agentFake{journal: journal}); err != nil || got != tc.public {
+					t.Errorf("journal tail = %q, %v, want %q", got, err, tc.public)
+				}
+			})
+		}
 	}
 }
 

@@ -234,7 +234,7 @@ func (r *Runner) refuse(ctx context.Context, trigger string, scheduled, started 
 		return cause
 	}
 	if err = r.Store.FinishStateBackup(ctx, id, "failed", 0, "", cause.Error()); err != nil {
-		r.logf("state backup: cannot record the refused run %d: %v", id, err)
+		r.logf("state backup: cannot record the refused run %d", id)
 	}
 	return cause
 }
@@ -383,7 +383,7 @@ func (r *Runner) finish(id int64, status string, size int64, sum, detail string)
 	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
 	defer cancel()
 	if err := r.Store.FinishStateBackup(ctx, id, status, size, sum, detail); err != nil {
-		r.logf("state backup: cannot record the result of run %d: %v", id, err)
+		r.logf("state backup: cannot record the result of run %d", id)
 	}
 }
 

@@ -181,7 +181,11 @@ func openState(t *testing.T) *state.Store { return openStateEnv(t, "prod") }
 
 func openStateEnv(t *testing.T, env string) *state.Store {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "private")
+	return openStateAt(t, filepath.Join(t.TempDir(), "private"), env)
+}
+
+func openStateAt(t *testing.T, dir, env string) *state.Store {
+	t.Helper()
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -352,12 +353,14 @@ func metricFailure(err error, endpoint string) metricExportFailure {
 	return metricExportFailure{}
 }
 
-// SDKErrorHandler suppresses export failures handled by the reporter and logs a fixed notice for other SDK errors.
-func SDKErrorHandler(log func(string)) otel.ErrorHandler {
-	return otel.ErrorHandlerFunc(func(err error) {
+// InstallSDKLogging discards internal SDK logs, which may include headers.
+// Export failures have their own reporter. Other SDK errors receive a fixed notice.
+func InstallSDKLogging(log func(string)) {
+	otel.SetLogger(logr.Discard())
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
 		var reported metricExportFailure
 		if log != nil && !errors.As(err, &reported) {
 			log("telemetry: SDK failure")
 		}
-	})
+	}))
 }
