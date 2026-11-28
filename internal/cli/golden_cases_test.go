@@ -62,7 +62,7 @@ func goldenDoctor(t *testing.T) string {
 
 func goldenHeldDeploy(t *testing.T) string {
 	t.Setenv("NO_COLOR", "1")
-	held := `{"approval_id":"ap1","expires":"2026-11-16T12:15:00Z","plan":` + diffPlanBody + `}`
+	held := `{"approval_id":"5f1c0d2a1234567890abcdef12345678","expires":"2026-11-16T12:15:00Z","plan":` + diffPlanBody + `}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if answerCapablePolicy(w, r) {
 			return

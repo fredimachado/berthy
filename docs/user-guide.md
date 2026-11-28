@@ -2713,7 +2713,7 @@ The opening of a held plan looks like this:
 
 <!-- berthy-output: held-deploy.golden lines=1-5 -->
 ```text
-held for approval: ap1 (expires 2026-11-16T12:15:00Z)
+held for approval: 5f1c0d2a1234567890abcdef12345678 (expires 2026-11-16T12:15:00Z)
 plan:
   diff:
     image    sha256:41ab1c2d3e4f… -> sha256:9f2c0d1e2f3a…   (v1.4.2 -> v1.4.3)
@@ -2731,8 +2731,8 @@ A person with an `admin` token (not an agent token) lists, reviews and decides:
 ```bash
 berthy approvals -e prod
 berthy approvals --all -e prod
-berthy approve 5f1c0d2a -e prod
-berthy reject  5f1c0d2a -m "not during the freeze" -e prod
+berthy approve 5f1c0d2a1234567890abcdef12345678 -e prod
+berthy reject  5f1c0d2a1234567890abcdef12345678 -m "not during the freeze" -e prod
 ```
 
 `approvals` lists what is waiting: id, age, time left, who asked, and a one-line summary such as `deploy api sha256:...`, `restart api/web` or `secret set DATABASE_URL`. Under the table, each deploy or rollback that has a diff lists what it changes (`<id>: changes of <app>`, then the lines of a dry run). `--all` adds the decided and expired ones, with their status and who decided. A `read` token sees each request without its plan. The **plan**, which can repeat a command line, shows only to a `deploy` token or above.
