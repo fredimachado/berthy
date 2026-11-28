@@ -31,19 +31,19 @@ func createStage(parent *os.File, name string) (*staging, *os.File, error) {
 		return nil, nil, err
 	}
 	if err = checkPrivate(dir, true); err != nil {
-		dir.Close()
+		dir.Close() //nolint:errcheck // The privacy check failure determines the result.
 		return nil, nil, err
 	}
 	info, err := dir.Stat()
 	if err != nil {
-		dir.Close()
+		dir.Close() //nolint:errcheck // The stat failure determines the result.
 		return nil, nil, err
 	}
 	s := &staging{parent: parent, dir: dir, name: "key", outer: name, outerInfo: info}
 	f, err := createFile(dir, s.name)
 	if err != nil {
 		removeStage(s, nil)
-		dir.Close()
+		dir.Close() //nolint:errcheck // The file creation failure determines the result.
 		return nil, nil, err
 	}
 	return s, f, nil
@@ -51,7 +51,9 @@ func createStage(parent *os.File, name string) (*staging, *os.File, error) {
 
 func finishStageWrite(*os.File) error  { return nil }
 func closeStageWrite(f *os.File) error { return f.Close() }
-func closeStage(s *staging)            { s.dir.Close() }
+func closeStage(s *staging) {
+	s.dir.Close() //nolint:errcheck // Publication and directory sync determine the result; this releases the pinned directory.
+}
 
 func removeStage(s *staging, info os.FileInfo) {
 	if info != nil {
@@ -62,9 +64,9 @@ func removeStage(s *staging, info os.FileInfo) {
 		return
 	}
 	fi, err := current.Stat()
-	current.Close()
+	current.Close() //nolint:errcheck // The stat and identity comparison determine whether cleanup is safe.
 	if err == nil && os.SameFile(s.outerInfo, fi) {
-		_ = unix.Unlinkat(int(s.parent.Fd()), s.outer, unix.AT_REMOVEDIR)
+		_ = unix.Unlinkat(int(s.parent.Fd()), s.outer, unix.AT_REMOVEDIR) //nolint:errcheck // Publication or its error determines the result; this removes the staging directory.
 	}
 }
 func openDir(parent *os.File, name string) (*os.File, error) {
@@ -108,7 +110,7 @@ func linkFile(from, to *os.File, old, name string, info os.FileInfo) error {
 		return err
 	}
 	current, err := f.Stat()
-	f.Close()
+	f.Close() //nolint:errcheck // The stat and identity comparison determine whether publication is safe.
 	if err != nil {
 		return err
 	}
@@ -126,9 +128,9 @@ func removeOwn(dir *os.File, name string, info os.FileInfo) {
 		return
 	}
 	current, err := f.Stat()
-	f.Close()
+	f.Close() //nolint:errcheck // The stat and identity comparison determine whether cleanup is safe.
 	if err == nil && os.SameFile(info, current) {
-		_ = unix.Unlinkat(int(dir.Fd()), name, 0)
+		_ = unix.Unlinkat(int(dir.Fd()), name, 0) //nolint:errcheck // Publication or its error determines the result; this removes the staged entry.
 	}
 }
 func syncDirectory(dir *os.File) error { return dir.Sync() }
