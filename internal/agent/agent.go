@@ -547,9 +547,18 @@ type dockerDisk struct {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	writeAPIError(w, api.NewError(status, api.ErrorCode(code), message, nil))
 }
+
+func writeAPIError(w http.ResponseWriter, err error) {
+	var public *api.Error
+	if !errors.As(err, &public) {
+		public = api.OperationFailure("operation unavailable or invalid", err)
+	}
+	w.WriteHeader(public.Status)
+	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
 func compareVersion(a, b string) int {
 	var am, an, bm, bn int
 	fmt.Sscanf(a, "%d.%d", &am, &an)
