@@ -76,8 +76,53 @@ run_refusal release "$release" "cannot fetch release v9.0.0 asset"
 remote sh -ec 'mv -f /usr/bin/uname.real /usr/bin/uname' || die "cannot restore uname"
 "$BIN" "${base_args[@]}" --binary "$BIN" </dev/null >"$private/success.json" 2>"$private/success.err"; code=$?
 expect_code "native setup succeeds" 0 "$code"
-if [ "$code" -ne 0 ]; then jq -r '.steps[]? | "\(.step)=\(.status) \(.detail)"' "$private/success.json"; fi
+if [ "$code" -ne 0 ]; then jq -r '.steps[]? | "\(.step)=\(.status) \(.detail)"' "$private/success.json"; die "native setup failed"; fi
+network="$PROJECT-$ENVN"
+remote docker network inspect "$network" >"$private/shared.json" || die "cannot inspect shared network"
+remote docker network inspect ingress >"$private/ingress.json" || die "cannot inspect ingress"
+network_id=$(jq -er '.[0].Id' "$private/shared.json") || die "cannot read shared network ID"
+shared=$(jq -er '[.[0].IPAM.Config[].Subnet | select(contains(":" ) | not)][0] // empty' "$private/shared.json") || die "cannot read shared IPv4 subnet"
+ingress=$(jq -er '[.[0].IPAM.Config[].Subnet | select(contains(":" ) | not)][0] // empty' "$private/ingress.json") || die "cannot read ingress IPv4 subnet"
+remote ip -o -4 address show >"$private/addresses" || die "cannot inspect assigned addresses"
+secondary=$(python3 - "$shared" "$ingress" "$private/addresses" "$private/shared.json" <<'PY'
+import ipaddress, json, re, sys
+shared = ipaddress.ip_network(sys.argv[1], strict=False)
+ingress = ipaddress.ip_network(sys.argv[2], strict=False)
+if shared.overlaps(ingress):
+    sys.exit("shared and ingress subnets overlap")
+with open(sys.argv[3]) as f:
+    used = {ipaddress.ip_interface(s).ip for s in re.findall(r'\binet (\S+)', f.read())}
+with open(sys.argv[4]) as f:
+    for config in json.load(f)[0]["IPAM"]["Config"]:
+        if config.get("Gateway"):
+            used.add(ipaddress.ip_address(config["Gateway"]))
+for address in shared.hosts():
+    if address not in used:
+        print(f"{address}/{shared.prefixlen}")
+        break
+else:
+    sys.exit("no unused address in shared subnet")
+PY
+) || die "cannot choose a secondary address"
+remote ip address add "$secondary" dev lo || die "cannot add secondary address"
+expected="network $network subnet $shared overlaps host network $shared"
+for mode in live dry; do
+  extra=()
+  [ "$mode" != dry ] || extra=(--dry-run)
+  "$BIN" "${base_args[@]}" --binary "$BIN" "${extra[@]}" </dev/null >"$private/overlap-$mode.json" 2>"$private/overlap-$mode.err"; code=$?
+  expect_code "$mode overlap rejected" 1 "$code"
+  if jq -e --arg detail "$expected" '.steps[-1] | .step == "network" and .status == "failed" and .detail == $detail' "$private/overlap-$mode.json" >/dev/null; then
+    pass "$mode overlap fails at network"
+  else
+    fail "$mode overlap fails at network" "unexpected steps"
+    jq -r '.steps[]? | "\(.step)=\(.status) \(.detail)"' "$private/overlap-$mode.json"
+  fi
+done
+remote ip address del "$secondary" dev lo || die "cannot remove secondary address"
 "$BIN" "${base_args[@]}" --binary "$BIN" </dev/null >"$private/rerun.json" 2>"$private/rerun.err"; code=$?
 expect_code "setup rerun succeeds with running agent" 0 "$code"
 if [ "$code" -ne 0 ]; then jq -r '.steps[]? | "\(.step)=\(.status) \(.detail)"' "$private/rerun.json"; fi
+if jq -e 'any(.steps[]; .step == "network" and .status == "ok")' "$private/rerun.json" >/dev/null; then pass "recovery reuses network"; else fail "recovery reuses network" "network was not ok"; fi
+current_id=$(remote docker network inspect --format '{{.Id}}' "$network") || die "cannot inspect recovered network"
+if [ "$current_id" = "$network_id" ]; then pass "recovery preserves network ID"; else fail "recovery preserves network ID" "network changed"; fi
 finish

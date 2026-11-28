@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"path"
 	"slices"
 	"strconv"
@@ -11,11 +12,12 @@ import (
 
 // Facts is what one probe of the server found. A fact the server could not give is the zero value.
 type Facts struct {
-	OS, Arch string
-	Systemd  bool
-	Addrs    []string
-	Curl     bool
-	Wget     bool
+	OS, Arch     string
+	Systemd      bool
+	Addrs        []string
+	HostPrefixes []netip.Prefix
+	Curl         bool
+	Wget         bool
 
 	Docker              bool
 	DockerVersion       string // the Engine's version, from the daemon; empty when the daemon is not running
@@ -52,7 +54,7 @@ const probeScript = `set -f
 echo "os=$(uname -s 2>/dev/null)"
 echo "arch=$(uname -m 2>/dev/null)"
 if [ -d /run/systemd/system ]; then echo "systemd=yes"; else echo "systemd="; fi
-ips=$(ip -o addr show 2>/dev/null | sed -n 's|^[0-9]*: *[^ ]* *inet6\{0,1\} \([^ /]*\)/.*|\1|p')
+ips=$(ip -o addr show 2>/dev/null | sed -n 's|^[0-9]*: *[^ ]* *inet6\{0,1\} \([^ ]*/[^ ]*\).*|\1|p')
 [ -n "$ips" ] || ips=$(hostname -I 2>/dev/null | tr ' ' '\n')
 for a in $ips; do echo "addr=$a"; done
 echo "curl=$(command -v curl 2>/dev/null)"
@@ -131,7 +133,10 @@ func ParseFacts(out string) *Facts {
 		case "systemd":
 			f.Systemd = value == "yes"
 		case "addr":
-			if value != "" {
+			if p, err := netip.ParsePrefix(value); err == nil {
+				f.Addrs = append(f.Addrs, p.Addr().String())
+				f.HostPrefixes = append(f.HostPrefixes, p.Masked())
+			} else if value != "" {
 				f.Addrs = append(f.Addrs, value)
 			}
 		case "curl":

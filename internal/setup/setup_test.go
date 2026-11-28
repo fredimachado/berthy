@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -551,14 +552,36 @@ func TestRunStopsAtTheFirstFailure(t *testing.T) {
 }
 
 func TestParseFacts(t *testing.T) {
-	f := ParseFacts("os = Linux \r\narch=x86_64\nsystemd=yes\naddr=10.0.0.1\naddr=fd00::1\naddr=\ncurl=/usr/bin/curl\n" +
+	f := ParseFacts("os = Linux \r\narch=x86_64\nsystemd=yes\naddr=10.0.0.5/16\naddr=fd00::1\naddr=\ncurl=/usr/bin/curl\n" +
 		"junk line\nunknown=1\ndocker=/usr/bin/docker\ndocker_version= 29.9.3 \ndocker_active=active\ndocker_enabled=enabled\n" +
 		"swarm=active   true\nnetwork=overlay  swarm   true\nagent_env=p5\n=novalue\n")
-	want := &Facts{OS: "Linux", Arch: "x86_64", Systemd: true, Addrs: []string{"10.0.0.1", "fd00::1"}, Curl: true, Docker: true,
+	want := &Facts{OS: "Linux", Arch: "x86_64", Systemd: true, Addrs: []string{"10.0.0.5", "fd00::1"}, HostPrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/16")}, Curl: true, Docker: true,
 		DockerVersion: "29.9.3", DockerActive: true, DockerEnabled: true, SwarmState: "active", SwarmManager: true,
 		NetworkFound: true, NetworkDriver: "overlay", NetworkScope: "swarm", NetworkAttachable: true}
 	if !reflect.DeepEqual(f, want) {
 		t.Fatalf("got %+v\nwant %+v", f, want)
+	}
+}
+
+func TestCheckUsesAssignedAddressFromPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		address, detail string
+		ok              bool
+	}{
+		{"10.0.0.5", "linux amd64, systemd, 10.0.0.5 assigned", true},
+		{"10.0.0.6", "10.0.0.6 is not assigned to this server: --listen needs one of its addresses", false},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			f := newServer([]string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=10.0.0.5/16"})
+			s := newSession(t, f, false)
+			s.Opts.ListenIP = net.ParseIP(tc.address)
+			var got []StepResult
+			ok := Run(context.Background(), s, Steps()[:2], func(r StepResult) { got = append(got, r) })
+			last := lastResult(got)
+			if ok != tc.ok || last.Step != "check" || last.Detail != tc.detail {
+				t.Fatalf("got %+v ok=%v, want check detail %q ok=%v", got, ok, tc.detail, tc.ok)
+			}
+		})
 	}
 }
 
