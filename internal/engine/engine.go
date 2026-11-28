@@ -59,7 +59,7 @@ func (e *Engine) Get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	resp, err := e.client.Do(req)
+	resp, err := doDocker(e.client, req)
 	if err != nil {
 		return fmt.Errorf("Docker unavailable: %w", err)
 	}

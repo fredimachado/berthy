@@ -124,7 +124,7 @@ func (e *Engine) request(ctx context.Context, method, path string, body []byte, 
 			return nil, fmt.Errorf("Docker stream requires a deadline")
 		}
 	}
-	resp, err := client.Do(req)
+	resp, err := doDocker(client, req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

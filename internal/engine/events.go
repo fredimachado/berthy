@@ -110,7 +110,7 @@ func (e *Engine) openEvents(ctx context.Context, since, until time.Time, filters
 		// A live feed shares the transport without the timeout used for finite requests.
 		client = &http.Client{Transport: e.client.Transport}
 	}
-	resp, err := client.Do(req)
+	resp, err := doDocker(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("Docker unavailable: %w", err)
 	}

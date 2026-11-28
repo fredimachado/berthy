@@ -29,7 +29,7 @@ func (e *Engine) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 		return nil, false, err
 	}
 	client := http.Client{Transport: e.client.Transport}
-	resp, err := client.Do(req)
+	resp, err := doDocker(&client, req)
 	if err != nil {
 		return nil, false, fmt.Errorf("Docker unavailable: %w", err)
 	}

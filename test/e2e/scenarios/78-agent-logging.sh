@@ -1,5 +1,5 @@
 #!/bin/bash
-# The agent defaults to text, and JSON mode covers every log line. Repeated OTLP failures produce one safe notice.
+# The agent defaults to text and logs Docker timings at debug. Both formats carry operation identity and safe OTLP notices.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
@@ -119,7 +119,7 @@ reject_logged_request() {
 
 check_request_privacy() {
   local format=$1 result=0
-  printf '%s\n' "$BERTHY_ADMIN_TOKEN" "$secret_marker" "$request_marker" "$unknown_key" "$rejected_marker" |
+  printf '%s\n' "$BERTHY_ADMIN_TOKEN" "$secret_marker" "$request_marker" "$unknown_key" "$rejected_marker" "$response_marker" |
     grep -Fq -f - -- "$agent_log" || result=$?
   case "$result" in
     0) fail "$format: agent output omits request secrets and bodies" "" ;;
@@ -185,19 +185,26 @@ expect_eq "text: recovery produces one notice" 1 "$(grep -Fc -- "$recovery_notic
 
 stop_agent
 check_request_privacy text
+if grep -Fq 'msg="docker call"' "$agent_log"; then
+  fail "default settings omit Docker timing records" "found a Docker timing record"
+else
+  pass "default settings omit Docker timing records"
+fi
 if ! mv -- "$agent_log" "$LOG/agent-text.log" ||
-   ! jq '.log_format = "json"' "$RUN/agent.json" > "$RUN/agent.json.new" ||
+   ! jq '.log_format = "json" | .log_level = "debug"' "$RUN/agent.json" > "$RUN/agent.json.new" ||
    ! chmod 600 "$RUN/agent.json.new" ||
    ! mv -f -- "$RUN/agent.json.new" "$RUN/agent.json" ||
    ! curl_local -fsS -o /dev/null "http://127.0.0.1:$receiver_port/reset" ||
    ! start_agent; then
-  fail "restart the agent with JSON logging" "could not prepare or start the agent"
+  fail "restart the agent with JSON debug logging" "could not prepare or start the agent"
   finish
 fi
 
 deploy_with_logging json v2
 reject_logged_request json
 observe_recovery json
+stop_agent
+check_request_privacy json
 json_capture() {
   jq -Rse --arg listen "$AGENT_LISTEN" --arg failure "telemetry: export failed: $failure_notice" --arg recovery "$recovery_notice" \
     --arg id "$operation_id" --arg project "$PROJECT" --arg environment "$ENVN" '
@@ -210,16 +217,19 @@ json_capture() {
         | all(.[]; .level == "INFO" and .project == $project and .environment == $environment
           and .operation_kind == "deploy" and .actor == "admin")
           and (map([.msg, .state]) == [["operation started", null], ["operation ended", "succeeded"]]))
+      and any(.[]; .msg == "docker call" and .level == "DEBUG" and .operation_id == $id
+        and .project == $project and .environment == $environment and .operation_kind == "deploy" and .actor == "admin"
+        and .method == "GET" and .endpoint == "/images/{ref}/json"
+        and (.status | type == "number") and .status >= 200 and .status < 300
+        and (.duration_ms | type == "number") and .duration_ms >= 0)
   ' "$agent_log" >/dev/null 2>&1
 }
-if wait_for "JSON operation lifecycle and telemetry" json_capture; then
+if json_capture; then
   pass "JSON: every line is a record and one failure and one recovery are present"
   pass "JSON: the returned operation ID has one scoped start and succeeded end"
+  pass "JSON: the returned operation ID has a successful debug image inspection"
 else
-  fail "JSON: the capture has telemetry and the returned operation has scoped lifecycle records" "invalid records or unexpected messages"
+  fail "JSON: the capture has scoped lifecycle, Docker timing, and telemetry records" "invalid records or unexpected messages"
 fi
-
-stop_agent
-check_request_privacy json
 
 finish

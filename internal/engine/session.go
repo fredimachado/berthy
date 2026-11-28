@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
+	"time"
+
+	"berthy/internal/logctx"
 )
 
 // Stream is a two-way Docker stream taken over from HTTP. Read returns the output: raw bytes with a terminal, Docker's framed
@@ -90,6 +94,13 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
+	logger := logctx.From(ctx, nil)
+	status := 0
+	if logger.Enabled(ctx, slog.LevelDebug) {
+		endpoint := dockerEndpoint(req.URL.EscapedPath())
+		started := time.Now()
+		defer func() { logDockerCall(ctx, logger, req.Method, endpoint, status, started) }()
+	}
 	conn, err := e.dial(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -114,6 +125,7 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 	if err != nil {
 		return fail(fmt.Errorf("Docker unavailable"))
 	}
+	status = resp.StatusCode
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
