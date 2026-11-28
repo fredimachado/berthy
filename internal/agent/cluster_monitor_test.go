@@ -68,6 +68,23 @@ func TestHostChecksBelongOnlyToTheCluster(t *testing.T) {
 	})
 }
 
+func TestClusterDiskCheckReportsInodePressure(t *testing.T) {
+	sample := metrics.Sample{Host: metrics.Host{Mounts: []metrics.Mount{
+		{Path: "/data", Total: 2 << 30, Available: 1 << 30, InodesTotal: 100, InodesFree: 3},
+	}}}
+	c := &Cluster{samples: func() (metrics.Sample, bool) { return sample, true }}
+	for _, check := range c.checks(context.Background()) {
+		if check.Name() == "disk:/data" {
+			got := check.Run(context.Background())
+			if got.State != monitor.Warning || got.Detail != "97.0% inodes used" {
+				t.Fatalf("cluster disk result = %+v", got)
+			}
+			return
+		}
+	}
+	t.Fatal("cluster disk check for /data is missing")
+}
+
 func TestOnlyClusterChecksWaitForTheFirstSample(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sh, f, _, _ := clusterRouteFile(t)
