@@ -290,7 +290,7 @@ func (p *Pending) Execute(ctx context.Context) Result {
 	if err != nil {
 		return fail("snapshot failed", err)
 	}
-	defer os.RemoveAll(dir)
+	defer os.RemoveAll(dir) //nolint:errcheck // The snapshot and upload results determine the run; this removes temporary files.
 	schema, err := p.r.Store.SchemaVersion(ctx)
 	if err != nil {
 		return fail("snapshot failed", err)
