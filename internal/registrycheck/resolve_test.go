@@ -228,26 +228,31 @@ func TestResolveTagCancellationInterruptsRequest(t *testing.T) {
 func TestResolveTagSharesOverallDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		type observation struct {
+			start    time.Time
 			deadline time.Time
 			ok       bool
 		}
 		observations := make(chan observation, 3)
 		stopped := make(chan error, 1)
 		released := make(chan struct{})
-		result := make(chan error, 1)
+		type completion struct {
+			err error
+			at  time.Time
+		}
+		result := make(chan completion, 1)
 		defer close(released)
 		calls := 0
 		start := time.Now()
 		p := registrycheck.Probe{Host: "ghcr.io", HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			calls++
 			deadline, ok := r.Context().Deadline()
-			observations <- observation{deadline, ok}
+			observations <- observation{time.Now(), deadline, ok}
 			switch calls {
 			case 1:
-				time.Sleep(4 * time.Second)
+				<-time.After(4 * time.Second)
 				return response(r, 401, "", http.Header{"Www-Authenticate": []string{`Bearer realm="https://ghcr.io/token"`}}), nil
 			case 2:
-				time.Sleep(4 * time.Second)
+				<-time.After(4 * time.Second)
 				return response(r, 200, `{"token":"fixture"}`, nil), nil
 			default:
 				select {
@@ -259,12 +264,43 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 				return nil, errors.New("transport stopped")
 			}
 		})}}
-		go func() { _, err := p.ResolveTag(context.Background(), "acme/api", "v1"); result <- err }()
-		time.Sleep(16 * time.Second)
-		synctest.Wait()
+		go func() {
+			_, err := p.ResolveTag(context.Background(), "acme/api", "v1")
+			result <- completion{err, time.Now()}
+		}()
+		var got completion
+		completed := false
+		select {
+		case got = <-result:
+			completed = true
+		case <-time.After(15 * time.Second):
+			synctest.Wait()
+			select {
+			case got = <-result:
+				completed = true
+			default:
+				t.Error("resolver did not return at the deadline")
+				select {
+				case <-result:
+				case <-time.After(time.Minute):
+					t.Error("resolver did not return during cleanup")
+				}
+			}
+		}
+		if completed {
+			if !got.at.Equal(start.Add(15 * time.Second)) {
+				t.Errorf("resolver returned at %v, want the deadline %v", got.at, start.Add(15*time.Second))
+			}
+			if got.err == nil {
+				t.Error("expired operation succeeded")
+			}
+		}
 		for i := 0; i < 3; i++ {
 			select {
 			case got := <-observations:
+				if want := start.Add(time.Duration(i*4) * time.Second); !got.start.Equal(want) {
+					t.Errorf("request %d started at %v, want %v", i+1, got.start, want)
+				}
 				if !got.ok || !got.deadline.Equal(start.Add(15*time.Second)) {
 					t.Error("request lacks the shared overall deadline")
 				}
@@ -279,14 +315,6 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 			}
 		default:
 			t.Error("retry did not stop at the deadline")
-		}
-		select {
-		case err := <-result:
-			if err == nil {
-				t.Error("expired operation succeeded")
-			}
-		default:
-			t.Error("resolver did not return at the deadline")
 		}
 	})
 }

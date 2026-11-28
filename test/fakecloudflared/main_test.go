@@ -128,14 +128,22 @@ func (c *fakeClock) Advance(d time.Duration) {
 
 // lockedBuffer is a log writer a test can read while the connector is still writing to it.
 type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	writes chan string
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n, err := b.buf.Write(p)
+	if b.writes != nil {
+		select {
+		case b.writes <- string(p):
+		default:
+		}
+	}
+	return n, err
 }
 
 func (b *lockedBuffer) String() string {
@@ -193,20 +201,35 @@ func TestReadyIsUnavailableUntilTheReadinessDelayPasses(t *testing.T) {
 }
 
 func TestConnectorLogsRunningPeriodicallyAndStopsOnCancel(t *testing.T) {
-	logw := &lockedBuffer{}
+	logw := &lockedBuffer{writes: make(chan string, 4)}
 	start := time.Now()
 	conn := connector{started: start, readyAfter: readyAfter, now: time.Now}
 	_, cancel, done := startConnector(t, conn, 10*time.Millisecond, logw)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for strings.Count(logw.String(), "connector running") < 2 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if n := strings.Count(logw.String(), "connector running"); n < 2 {
-		t.Fatalf("connector running logged %d times, want at least 2:\n%s", n, logw.String())
+	joined := false
+	defer func() {
+		cancel()
+		if !joined {
+			<-done
+		}
+	}()
+	for _, want := range []string{"connector starting", "connector running", "connector running"} {
+		select {
+		case line := <-logw.writes:
+			if !strings.Contains(line, want) {
+				t.Fatalf("log = %q, want %q", line, want)
+			}
+		case err := <-done:
+			joined = true
+			t.Fatalf("connector stopped before %q: %v", want, err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("connector did not log %q", want)
+		}
 	}
 	cancel()
-	if err := <-done; err != nil {
+	err := <-done
+	joined = true
+	if err != nil {
 		t.Fatalf("serveConnector: %v", err)
 	}
 	if !strings.Contains(logw.String(), "connector stopped") {

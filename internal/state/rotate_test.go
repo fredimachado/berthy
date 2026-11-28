@@ -435,62 +435,124 @@ func TestRotateKeyKeepsAValueOfAnotherEnvironmentOpenable(t *testing.T) {
 func TestSecretsWrittenDuringARotationSurviveDroppingThePreviousKey(t *testing.T) {
 	s, _, _ := keyedStore(t, randomKey(t))
 	ctx := context.Background()
+	type writes struct {
+		names []string
+		err   error
+	}
 	stop := make(chan struct{})
-	done := make(chan []string)
+	afterRotation := make(chan struct{})
+	requests := make(chan chan struct{})
+	done := make(chan writes, 1)
+	held := make(chan writes, 1)
+	approvalStarted := make(chan struct{})
 	go func() {
-		var names []string
+		var out writes
+		defer func() { done <- out }()
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
-				done <- names
 				return
 			default:
 			}
+			var ack chan struct{}
+			select {
+			case ack = <-requests:
+			default:
+			}
 			name := "S" + strconv.Itoa(i)
-			if err := s.PutSecret(ctx, rotator, SecretInfo{Name: name}, []byte("v"+name)); err != nil {
-				t.Error(err)
-				done <- names
+			if out.err = s.PutSecret(ctx, rotator, SecretInfo{Name: name}, []byte("v"+name)); out.err != nil {
 				return
 			}
-			names = append(names, name)
+			out.names = append(out.names, name)
+			if ack != nil {
+				close(ack)
+			}
 		}
 	}()
-	// Held requests are sealed outside any lock, so they are written meanwhile too.
-	held := make(chan []string)
 	go func() {
-		var ids []string
-		for len(ids) < MaxPendingApprovals-5 {
+		var out writes
+		defer func() { held <- out }()
+		for len(out.names) < MaxPendingApprovals-5 {
+			if len(out.names) == MaxPendingApprovals-6 {
+				select {
+				case <-afterRotation:
+				case <-stop:
+					return
+				}
+			}
 			select {
 			case <-stop:
-				held <- ids
 				return
 			default:
 			}
 			a, err := s.CreateApproval(ctx, newApproval("secret set X"), []byte(`{"value":"held"}`))
 			if err != nil {
-				t.Error(err)
-				break
+				out.err = err
+				return
 			}
-			ids = append(ids, a.ID)
+			out.names = append(out.names, a.ID)
+			if len(out.names) == 1 {
+				close(approvalStarted)
+			}
 		}
-		held <- ids
 	}()
-	time.Sleep(50 * time.Millisecond)
+	joined := false
+	defer func() {
+		if !joined {
+			close(stop)
+			<-done
+			<-held
+		}
+	}()
+	waitSecret := func() {
+		t.Helper()
+		ack := make(chan struct{})
+		select {
+		case requests <- ack:
+		case result := <-done:
+			done <- result
+			t.Fatalf("secret writer stopped: %v", result.err)
+		}
+		select {
+		case <-ack:
+		case result := <-done:
+			done <- result
+			t.Fatalf("secret writer stopped: %v", result.err)
+		}
+	}
+	waitSecret()
+	select {
+	case <-approvalStarted:
+	case result := <-held:
+		held <- result
+		t.Fatalf("approval writer stopped: %v", result.err)
+	}
 	if _, err := s.RotateKey(ctx, rotator, false); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	close(afterRotation)
+	waitSecret()
+	approvals := <-held
+	if approvals.err != nil {
+		held <- approvals
+		t.Fatal(approvals.err)
+	}
+	// Stop and join the secret writer before closing the store.
 	close(stop)
-	names, ids := <-done, <-held
+	secrets := <-done
+	joined = true
+	if secrets.err != nil {
+		t.Fatal(secrets.err)
+	}
 	if err := s.ForgetPreviousKey(ctx, s.KeyID()); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range ids {
+	for _, id := range approvals.names {
 		if request, err := s.ApprovalRequest(ctx, id); err != nil || string(request) != `{"value":"held"}` {
 			t.Fatalf("approval %s after the previous key was dropped: %q %v", id, request, err)
 		}
 	}
-	for _, name := range names {
+	for _, name := range secrets.names {
 		if _, v, err := s.Secret(ctx, name); err != nil || string(v) != "v"+name {
 			t.Fatalf("%s after the previous key was dropped: %q %v", name, v, err)
 		}
