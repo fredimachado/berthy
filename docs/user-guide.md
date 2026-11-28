@@ -32,7 +32,7 @@ The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass
 
 ## How to read the commands
 
-- `prod` is the environment in the story, of the project `todo`. The server is `10.0.0.5`, and its agent listens on `10.0.0.5:7710`.
+- `prod` is the environment in the story, of the project `todo`. The server is `192.168.50.5`, and its agent listens on `192.168.50.5:7710`.
 - Commands that talk to the agent need `-e prod`, which names the environment. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context add` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
 
   1. `--config <file>`
@@ -44,8 +44,8 @@ The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass
 - `<token>`, `<password>` and similar in angle brackets are placeholders. The guide never prints a real token or secret. A secret is typed at a hidden prompt or piped in, so it never appears in a command line or in your shell history.
 - Flags can come in any order, before or after the app name. The one exception is `exec` and `run`: everything after `--` is the command to run.
 - The exit code matters. `0` means done. `1` means failed. `2` means you typed the command wrong. `3` means an AI agent's change is held for approval. Scripts and CI should check it.
-- On a terminal, a changing remote command or `setup` prints one line to stderr before it does anything, dry runs included: `berthy: todo/prod at http://10.0.0.5:7710` for a remote command, or `berthy: todo/prod on ops@10.0.0.5` (or `on this server` with `--local`) for `setup`. When `BERTHY_ENV` chose the environment, the line ends with ` (environment from BERTHY_ENV)`. With stderr redirected, or under `--json` on stdout, nothing is added.
-- If the agent cannot be reached, human mode prints the address and reason to stderr. With `--json`, a standalone command or a batch deploy preflight prints an object on stdout with code `agent_connection_failed` and the diagnostic in `reason`. For a failure while submitting an app in a batch deploy, the object is under that app’s `result`, for example `{"apps":[{"app":"api","exit":1,"result":{"code":"agent_connection_failed","reason":"agent connection failed at 10.0.0.5:7710: connection refused"}}]}`. Check `apps[i].result.code` for those failures. The command exits `1`.
+- On a terminal, a changing remote command or `setup` prints one line to stderr before it does anything, dry runs included: `berthy: todo/prod at http://192.168.50.5:7710` for a remote command, or `berthy: todo/prod on ops@192.168.50.5` (or `on this server` with `--local`) for `setup`. When `BERTHY_ENV` chose the environment, the line ends with ` (environment from BERTHY_ENV)`. With stderr redirected, or under `--json` on stdout, nothing is added.
+- If the agent cannot be reached, human mode prints the address and reason to stderr. With `--json`, a standalone command or a batch deploy preflight prints an object on stdout with code `agent_connection_failed` and the diagnostic in `reason`. For a failure while submitting an app in a batch deploy, the object is under that app’s `result`, for example `{"apps":[{"app":"api","exit":1,"result":{"code":"agent_connection_failed","reason":"agent connection failed at 192.168.50.5:7710: connection refused"}}]}`. Check `apps[i].result.code` for those failures. The command exits `1`.
 - In human-readable mode, longer waits show a delayed spinner on stderr. These include non-streaming reads, selected agent requests and preflights, setup steps, credential and secret operations, backups, job runs, cancellation, approvals and operation followers. Animation requires a supported terminal at least 30 columns wide. Short waits stay quiet. Results, steps, tables and records go to stdout, so `berthy deploy ... > result.txt` shows progress while the file receives plain text. The CLI decides colour independently for each stream. An eligible terminal can show colour at any width. `NO_COLOR` turns colour off while the spinner still animates. Status words remain readable on dumb or unsupported terminals. A redirected stream keeps plain event text and never receives a progress frame. Only deploy and rollback followers with terminal stderr may request role rollout milestones. `--json` prints exactly one JSON object for that command shape, without terminal controls. Ctrl+C and SIGTERM stop following an already-admitted operation. SIGHUP does the same on Unix. The CLI prints its id and the scoped `diagnostics` and `cancel` commands. The operation may continue on the agent.
 
 ---
@@ -177,15 +177,15 @@ You could put all three in one Compose file. Berthy keeps them apart on purpose:
 You need:
 
 - A Linux server with **systemd**, on a supported CPU architecture (amd64 or arm64). Docker Engine 25 or newer is fine; if Docker is missing, setup installs it.
-- A **private address** on that server. This guide uses `10.0.0.5`. Setup does not create the server, its firewall or its VPN.
+- A **private address** on that server. This guide uses `192.168.50.5`. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
 - An account that is `root` or can run `sudo` **without a password prompt**. Setup runs `sudo -n` and never asks for a password.
-- Over SSH, a working `ssh` on your laptop. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@10.0.0.5` to check and accept the key.
+- Over SSH, a working `ssh` on your laptop. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key.
 - The repository checked out, so setup can read `network`, `protected` and the server's SSH destination (`servers`) from the manifest. Run it from the repository root.
 
 #### Look first with a dry run
 
 ```bash
-berthy setup -e prod --host ops@10.0.0.5 --listen 10.0.0.5:7710 --dry-run
+berthy setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 --dry-run
 ```
 
 `--dry-run` connects and reports the planned changes. It changes nothing on the server: no package, no service, no setting, no temporary file. Live setup checks release availability when it needs a download and checks whether the listen address is occupied when it needs that address, both before provisioning. A step that would change something reports `would_change`. The last line says how many steps would change.
@@ -198,14 +198,14 @@ Make the folder for the CLI configuration first, since setup writes the file int
 
 ```bash
 mkdir -p ~/.config/berthy
-berthy setup -e prod --host ops@10.0.0.5 --listen 10.0.0.5:7710 \
+berthy setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
   --config ~/.config/berthy/config.json
 ```
 
 On the server itself (for provisioning tools and images that already carry the binary) use `--local` instead of `--host`:
 
 ```bash
-sudo berthy setup -e prod --local --listen 10.0.0.5:7710
+sudo berthy setup -e prod --local --listen 192.168.50.5:7710
 ```
 
 `--listen` is needed on the **first** run only. When setup picks the server from the manifest (no `--host`, no `--local`) and that entry has `address`, the agent listens on `<address>:7710` unless `--listen` says otherwise; `--host` and `--local` still need `--listen` on a first install. After that the server's own agent configuration has the address, and a run with a **different** `--listen` is refused (`the agent listens on …; setup does not move it`).
@@ -232,21 +232,21 @@ The steps run in this order. Each one checks first and only acts when something 
 
 If setup reports an overlap, the first CIDR in the detail belongs to the named Docker network and the second belongs to the host. Correct the conflicting network before rerunning setup. If setup cannot determine a network's subnet, run `docker network inspect NAME --format '{{json .IPAM.Config}}'` on the manager, replacing `NAME` with the network in the error. Retry once it reports a valid subnet disjoint from the host's networks. If the list stays empty or malformed, correct the named network's Docker IPAM configuration before retrying.
 
-Every step ends with one status, shown as a glyph: `✓` for `ok` (nothing to change) and `changed`, `·` for `would_change` (dry run), `–` for `skipped` and `✖` for `failed`. This example shows a first run for `todo/prod` on `ops@10.0.0.5` with the network `todo-prod`. The server lacks an update notifier, and its only warning is that no server alert channel is configured.
+Every step ends with one status, shown as a glyph: `✓` for `ok` (nothing to change) and `changed`, `·` for `would_change` (dry run), `–` for `skipped` and `✖` for `failed`. This example shows a first run for `todo/prod` on `ops@192.168.50.5` with the network `todo-prod`. The server lacks an update notifier, and its only warning is that no server alert channel is configured.
 
 ```text
-✓ connect     ops@10.0.0.5 (sudo)
-✓ check       linux amd64, systemd, 10.0.0.5 assigned
+✓ connect     ops@192.168.50.5 (sudo)
+✓ check       linux amd64, systemd, 192.168.50.5 assigned
 ✓ docker      installed 29.10.0 with the official script
-✓ swarm       turned on Swarm advertising 10.0.0.5
+✓ swarm       turned on Swarm advertising 192.168.50.5
 ✓ network     created network todo-prod
 ✓ user        created the berthy user, added it to the docker group
 ✓ binary      uploaded this CLI (v0.1.0-me), sha256 58eb0c5853b3
 ✓ key         prepared /var/lib/berthy, prepared /var/lib/berthy/environments, prepared /var/lib/berthy/environments/todo, prepared /var/lib/berthy/environments/todo/prod, prepared /var/lib/berthy/environments/todo/prod/state, generated an encryption key on the server, prepared the cluster state directory and key
 ✓ token       created an admin token named admin
-✓ config      created /etc/berthy/agent.json (listen 10.0.0.5:7710, 1 environment)
+✓ config      created /etc/berthy/agent.json (listen 192.168.50.5:7710, 1 environment)
 ✓ service     installed, enabled and started berthy.service
-✓ cli_config  wrote prod at http://10.0.0.5:7710 to config.json (token in $BERTHY_TODO_PROD_TOKEN)
+✓ cli_config  wrote prod at http://192.168.50.5:7710 to config.json (token in $BERTHY_TODO_PROD_TOKEN)
 – cli_token   no credential store on this machine: the token is shown below; set it in $BERTHY_TODO_PROD_TOKEN
 ✓ verify      agent v0.1.0-me, 10 of 11 checks ok (not ok: cluster_alerts: no cluster alert channel: host problems alert nobody; run berthy setup --cluster-alerts FILE)
 ✓ cli_key     saved a copy of the encryption key in /home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key
@@ -256,7 +256,7 @@ The summary and next steps for this example are:
 
 <!-- berthy-output: setup-summary.golden -->
 ```text
-setup of todo/prod on ops@10.0.0.5: done
+setup of todo/prod on ops@192.168.50.5: done
 
 admin token for todo/prod (shown once, store it now): <token>
 
@@ -286,7 +286,7 @@ A **second run** keeps the existing token and shows no new token. With a stored 
 If you want a machine-readable result, add `--json`. It prints one object and nothing else. An unstored token is in it as `"token"`, and the next steps as `"next_steps"`. A confirmed save adds `"token_stored": true` and omits `token` unless `--show-token` was given. `key_copy` is the path of the key copy on this machine. It is absent when none was saved:
 
 ```json
-{"project": "todo", "environment": "prod", "target": "ops@10.0.0.5", "dry_run": false, "ok": true,
+{"project": "todo", "environment": "prod", "target": "ops@192.168.50.5", "dry_run": false, "ok": true,
  "steps": [{"step": "docker", "status": "ok", "detail": "Docker 29.9.3, running, enabled"}],
  "token": "<token>", "key_copy": "/home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key", "next_steps": ["..."]}
 ```
@@ -335,7 +335,7 @@ A development build on macOS or Windows has no release to download, so give it `
    {
      "projects": {
        "todo": { "environments": {
-         "prod": { "url": "http://10.0.0.5:7710", "token_env": "BERTHY_TODO_PROD_TOKEN" }
+         "prod": { "url": "http://192.168.50.5:7710", "token_env": "BERTHY_TODO_PROD_TOKEN" }
        } }
      }
    }
@@ -348,7 +348,7 @@ A development build on macOS or Windows has no release to download, so give it `
 Setup never prints a command that copies the key file. When you still need one (for example after `key rotate`, or when you prefer a second off-machine copy), use a POSIX shell. Two things first: `<key>.next` must not exist beside the key on the server, and a sudo that records command output will record the key.
 
 ```bash
-(umask 077; set -C; ssh 'ops@10.0.0.5' 'sudo cat /var/lib/berthy/environments/todo/prod/key' > ~/todo.prod.key.20261122T153012Z)
+(umask 077; set -C; ssh 'ops@192.168.50.5' 'sudo cat /var/lib/berthy/environments/todo/prod/key' > ~/todo.prod.key.20261122T153012Z)
 chmod 600 ~/todo.prod.key.20261122T153012Z
 ```
 
@@ -367,8 +367,8 @@ Put the server name, its SSH destination and its private address in the environm
 ```yaml
 servers:
   pg:
-    ssh: ops@10.0.0.5
-    address: 10.0.0.5
+    ssh: ops@192.168.50.5
+    address: 192.168.50.5
 ```
 
 From the project directory, with one server, run `berthy setup -e prod` to repair or upgrade the agent on it. On a first install the agent listens on `<address>:7710` unless `--listen` says otherwise. With several servers, `--server pg` picks one. `--host` still sets up any destination (and then needs `--listen` on a first install). The SSH destination can also be an alias from your SSH config. A later run refuses when the agent listens on another address than the manifest's.
@@ -443,10 +443,10 @@ The agent's configuration is plain JSON. Its keys are listed in the [reference](
 
 ```bash
 # Another project on the same server (no berthy.yml in this directory):
-berthy setup -e prod --project shop --host ops@10.0.0.5
+berthy setup -e prod --project shop --host ops@192.168.50.5
 
 # Or, from that project's repository (reads project and network from the manifest):
-berthy setup -e prod --host ops@10.0.0.5
+berthy setup -e prod --host ops@192.168.50.5
 ```
 
 `--listen` is only needed on the first run for that server. When setup picks the server from the manifest and that entry has `address`, it defaults to `<address>:7710`; `--host` and `--local` still need `--listen`. Later runs keep the agent's address.
@@ -454,7 +454,7 @@ berthy setup -e prod --host ops@10.0.0.5
 **Network.** With a manifest, the network comes from it when set, otherwise from the environment's default `<project>-<environment>`. Without a manifest, `--network` is optional and defaults the same way. Two hosted environments cannot share one network name. The todo example leaves `network` unset, so `todo/dev` uses `todo-dev` and `todo/prod` uses `todo-prod`. A Compose app joins that network with `name: ${BERTHY_NETWORK}`; Berthy writes the value into the Compose project's `.env`. To add another environment such as `stage` on the same agent:
 
 ```bash
-berthy setup -e stage --host ops@10.0.0.5
+berthy setup -e stage --host ops@192.168.50.5
 ```
 
 Two projects with the same environment name are fine: `todo/prod` and `shop/prod` both work on one agent. So do two environments of one project, such as `todo/prod` and `todo/stage`, once each has its own network. Docker names carry both project and environment (`todo-prod-api-web`, `shop-prod-api-web`), so they do not collide. The CLI picks the project with `--project`, or from the manifest directory you run in.
@@ -465,8 +465,8 @@ When an existing environment cannot open its state or complete recovery, the oth
 
 ```bash
 berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate
-berthy setup --remove --project todo -e prod --host ops@10.0.0.5 --dry-run
-berthy setup --remove --project todo -e prod --host ops@10.0.0.5
+berthy setup --remove --project todo -e prod --host ops@192.168.50.5 --dry-run
+berthy setup --remove --project todo -e prod --host ops@192.168.50.5
 ```
 
 Use `--config` consistently if you keep your CLI configuration in a separate file. The usual manifest and destination options also work with removal. The server's `agent.json` supplies the actual state path, key path and network. Setup refuses removal of the last hosted environment.
@@ -490,10 +490,10 @@ One monitor per agent checks the server's disk, memory, Docker storage, public p
 `berthy setup` writes the CLI configuration on the machine that runs it. On a second laptop, add the same hosted environment without SSH:
 
 ```bash
-berthy context add --project todo -e prod --url "http://10.0.0.5:7710" --token-env BERTHY_TODO_PROD_TOKEN --save-token
+berthy context add --project todo -e prod --url "http://192.168.50.5:7710" --token-env BERTHY_TODO_PROD_TOKEN --save-token
 ```
 
-That prints `added todo/prod at http://10.0.0.5:7710 to … (token in $BERTHY_TODO_PROD_TOKEN)`. With `--save-token`, it reads the token (hidden at a terminal, or from a pipe) and, when the save succeeds, prints `saved the token of todo/prod in the …`. An unavailable or unconfirmed save keeps the entry, so you can set `$BERTHY_TODO_PROD_TOKEN` without adding it again. Without `--save-token`, set the variable to a token you saved privately. The first machine's credential store is local to it; use `--show-token` when making a new token if you also need a copy. `berthy context list` shows each context, whether its variable is set (`yes` or `no`), and whether a token is `stored`, `not stored`, or `unknown` if the store is unavailable. It never shows the token. `berthy context remove --project todo -e prod` removes the entry and keeps any stored token. Add `--delete-token` to delete the stored token first. `berthy agent token --project todo -e prod --config /etc/berthy/agent.json` prints a `context add` line for another machine; without `--config` the URL is `http://ADDRESS:PORT` for you to fill in.
+That prints `added todo/prod at http://192.168.50.5:7710 to … (token in $BERTHY_TODO_PROD_TOKEN)`. With `--save-token`, it reads the token (hidden at a terminal, or from a pipe) and, when the save succeeds, prints `saved the token of todo/prod in the …`. An unavailable or unconfirmed save keeps the entry, so you can set `$BERTHY_TODO_PROD_TOKEN` without adding it again. Without `--save-token`, set the variable to a token you saved privately. The first machine's credential store is local to it; use `--show-token` when making a new token if you also need a copy. `berthy context list` shows each context, whether its variable is set (`yes` or `no`), and whether a token is `stored`, `not stored`, or `unknown` if the store is unavailable. It never shows the token. `berthy context remove --project todo -e prod` removes the entry and keeps any stored token. Add `--delete-token` to delete the stored token first. `berthy agent token --project todo -e prod --config /etc/berthy/agent.json` prints a `context add` line for another machine; without `--config` the URL is `http://ADDRESS:PORT` for you to fill in.
 
 #### A server set up before projects
 
@@ -1108,7 +1108,7 @@ With no name, `berthy secret set -e prod` first generates declared secrets, then
 
 When given a name and standard input is a terminal, `berthy secret set` does the steps below in this order. A piped value skips all of them: it makes one request, with no guide, no prompt and no check, and the agent keeps the stored registry.
 
-- **Agent.** First, Berthy asks the agent which secrets it holds. If the agent cannot be reached (`agent connection failed at 10.0.0.5:7710: connection refused`) or refuses the agent token (for example `agent returned HTTP 401: unauthorized`), the command stops with exit code `1` before the prompt, so you never type a value for nothing.
+- **Agent.** First, Berthy asks the agent which secrets it holds. If the agent cannot be reached (`agent connection failed at 192.168.50.5:7710: connection refused`) or refuses the agent token (for example `agent returned HTTP 401: unauthorized`), the command stops with exit code `1` before the prompt, so you never type a value for nothing.
 - **Replaces.** If NAME is already stored, Berthy says so before the guide. For a registry password it prints `NAME is stored as the password for ghcr.io. The new value replaces it.` For any other secret it prints `NAME is already stored. The new value replaces it.` When `--registry` is omitted, Berthy uses the stored registry for the guide and the check.
 - **Manifest.** Berthy reads the selected manifest to recognise the secret. `--manifest-dir DIR` reads another directory instead. With no manifest there, it still asks for the value. If `berthy.yml` is there but does not load, Berthy prints `manifest not loaded: <reason>`, still asks for the value, and skips the check, which needs the manifest.
 - **Guide.** For `--registry ghcr.io`, Berthy says the secret is the password it uses to pull images from ghcr.io, and prints a link to GitHub's form for a classic token with only `read:packages` selected and the note `berthy-<project>-<env>`. GitHub's container registry accepts only classic tokens, not fine-grained ones. For any other `--registry HOST` it prints one line saying what the secret is, with no link. For the secret that `ingress.cloudflare.api_token_secret` names, it prints a link to Cloudflare's token form with the permissions filled in ([step 7](#step-7-put-it-on-the-internet)).
@@ -1677,7 +1677,7 @@ A clean CI checkout needs no `--commit`: without one, the deploy records `HEAD` 
 Its inputs are environment variables: `BERTHY_ENV` (`prod`), `BERTHY_CONFIG` (a CLI configuration file), `IMAGE_DIGEST`, `BERTHY_TOKEN`, and optionally `APP` (default `api`) and `BERTHY_BIN`. The script still passes `-e "$BERTHY_ENV"`; the CLI now reads the same variable when `-e` is omitted, so a shell that exports `BERTHY_ENV` can drop the flag. The CLI configuration in CI names the variable that holds the token:
 
 ```json
-{ "projects": { "todo": { "environments": { "prod": { "url": "http://10.0.0.5:7710", "token_env": "BERTHY_TOKEN" } } } } }
+{ "projects": { "todo": { "environments": { "prod": { "url": "http://192.168.50.5:7710", "token_env": "BERTHY_TOKEN" } } } } }
 ```
 
 The command waits for the result and exits non-zero if the deploy fails or rolls back. Steps after it, such as tagging a release, run only after a deploy that succeeded.
@@ -2986,7 +2986,7 @@ The order:
 3. **Set up the server with the saved key.**
 
    ```bash
-   berthy setup -e prod --host ops@10.0.0.5 --listen 10.0.0.5:7710 \
+   berthy setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
      --key-file ~/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key --config ~/.config/berthy/config.json
    ```
 
@@ -3404,7 +3404,7 @@ Example (the digest is a placeholder):
 
 ```json
 {
-  "listen": "10.0.0.5:7710",
+  "listen": "192.168.50.5:7710",
   "docker_socket": "/var/run/docker.sock",
   "approval_ttl": "15m",
   "cluster": {

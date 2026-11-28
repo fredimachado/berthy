@@ -442,6 +442,26 @@ func TestSetupChecksSubnetAfterNetworkCreate(t *testing.T) {
 	}
 }
 
+func TestSetupDistinguishesIngressInspectFailure(t *testing.T) {
+	for _, tc := range []struct{ name, ingress, detail string }{
+		{"inspect failed", "ingress_error=daemon timed out", "could not inspect network ingress: daemon timed out"},
+		{"inspect succeeded with empty IPAM", "ingress_subnets=[]", "could not determine the subnet of network ingress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := with(without(setUpServer(), "ingress_subnets="), tc.ingress)
+			f := newServer(probe)
+			got, ok := runAll(t, f, false)
+			last := lastResult(got)
+			if ok || last.Step != "network" || last.Status != StatusFailed || last.Detail != tc.detail {
+				t.Fatalf("got %+v ok=%v, want network failure %q", got, ok, tc.detail)
+			}
+			if changes := f.changes(); len(changes) != 0 {
+				t.Fatalf("unexpected changes: %v", changes)
+			}
+		})
+	}
+}
+
 func TestSetupRequiresSubnetFacts(t *testing.T) {
 	valid := `[{"Subnet":"172.20.0.0/24"}]`
 	for _, tc := range []struct{ name, shared, ingress, host, detail string }{

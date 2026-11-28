@@ -553,6 +553,9 @@ func networkStep(ctx context.Context, s *Session) (string, string, error) {
 		return "", "", fmt.Errorf("could not inspect network %s: %s", name, clean(f.NetworkError))
 	}
 	if f.SwarmState == "active" && f.SwarmManager {
+		if f.IngressError != "" {
+			return "", "", fmt.Errorf("could not inspect network ingress: %s", clean(f.IngressError))
+		}
 		if err := checkOverlaySubnets("ingress", f.IngressSubnets, f.HostPrefixes); err != nil {
 			return "", "", err
 		}

@@ -140,8 +140,6 @@ Berthy manages two kinds of application: image apps for stateless services and C
 | Replicas | One or more | One per service |
 | Ports | None published; reached by service name on the shared network | May bind a port to a private address |
 
-If setup reports an overlap, the first CIDR in the detail belongs to the named Docker network and the second belongs to the host. Correct the conflicting network before rerunning setup. If setup cannot determine a network's subnet, run `docker network inspect NAME --format '{{json .IPAM.Config}}'` on the manager, replacing `NAME` with the network in the error. Retry once it reports a valid subnet disjoint from the host's networks. If the list stays empty or malformed, correct the named network's Docker IPAM configuration before retrying.
-
 ### Rules
 
 - **Roles.** An image app can define several roles that run the same image with different commands, such as `web` and `worker`. Each role has its own replica count, resources and health check, so web replicas can scale without multiplying job workers. An app can start with one role and split later.
@@ -320,6 +318,9 @@ It works in one of two ways.
 3. **Docker.** Confirm Docker Engine is installed, at a supported version, enabled at boot and running. If Docker is missing, install it with Docker's official install script. If it is stopped, start it.
 4. **Swarm.** Turn on Swarm mode with the private address as the advertise address, and the Swarm management port listening on that address only, unless the server is already a manager.
 5. **Network.** Create the shared attachable overlay network for this hosted environment, unless it exists. Its name comes from the manifest, or defaults to `<project>-<environment>` when there is no manifest and `--network` is omitted. Two hosted environments cannot share one network name. Setup checks ingress and the shared overlay subnets against the host's assigned network prefixes.
+
+   If setup reports an overlap, the first CIDR in the detail belongs to the named Docker network and the second belongs to the host. Correct the conflicting network before rerunning setup. If setup cannot determine a network's subnet, run `docker network inspect NAME --format '{{json .IPAM.Config}}'` on the manager, replacing `NAME` with the network in the error. Retry once it reports a valid subnet disjoint from the host's networks. If the list stays empty or malformed, correct the named network's Docker IPAM configuration before retrying.
+
 6. **Agent.** Create the `berthy` system user and add it to the `docker` group (`user`). Put the agent binary on the server (`binary`; see "Same version as the CLI" below). Create this environment's state directory and encryption key (`key`). Write the agent's configuration (`config`), then install the systemd unit, enable the service and start it, or restart it when the binary, the configuration or the unit changed (`service`). Adding or changing a hosted environment rewrites `agent.json` and restarts the shared agent for every hosted environment on the server. The new agent has to answer its health check; if it does not, setup puts the previous one back.
 7. **First token and CLI configuration.** For a new hosted environment, create one `admin` token (`token`). Save it locally or show it (`cli_token`). When the entry already exists, keep its tokens unless `--new-token` adds another. Add the environment to the CLI's configuration with the agent's address (`cli_config`): the file `--config` names, else the one `BERTHY_CONFIG` names, else the default file.
 8. **Verify.** Call the new agent's `doctor` (`verify`). If this machine cannot reach the private address, setup says so and sends the same request on the server instead.

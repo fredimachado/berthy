@@ -36,6 +36,7 @@ type Facts struct {
 	NetworkAttachable bool
 	NetworkSubnets    []netip.Prefix
 	IngressSubnets    []netip.Prefix
+	IngressError      string
 	NetworkError      string // why the network could not be inspected, when it could not and is not simply missing
 
 	// What the agent needs on the server. Hashes are SHA-256 in hex; an empty one means the file is not there.
@@ -76,7 +77,26 @@ if [ -n "$d" ]; then
     swarm=$($t docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}' 2>/dev/null)
     echo "swarm=$swarm"
     if [ "$swarm" = "active true" ]; then
-      echo "ingress_subnets=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>/dev/null)"
+      # Keep stdout and stderr separate without writing a file in a dry run.
+      marker='
+berthy_ingress_result='
+      newline='
+'
+      captured=$(
+        { err=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>&1 1>&3); code=$?
+          printf '\nberthy_ingress_result=%%s\n%%s\n.' "$code" "$err"
+        } 3>&1
+      )
+      result=${captured#*"$marker"}
+      code=${result%%%%"$newline"*}
+      if [ "$code" -eq 0 ] 2>/dev/null; then
+        echo "ingress_subnets=${captured%%%%"$marker"*}"
+      else
+        err=${result#*"$newline"}
+        err=${err%%%%"$newline"*}
+        [ -n "$err" ] || err="inspect exited $code"
+        echo "ingress_error=$err"
+      fi
     fi
     out=$($t docker network inspect -f '{{.Driver}} {{.Scope}} {{.Attachable}} {{.Name}} {{json .IPAM.Config}}' %s 2>&1)
     if [ $? -eq 0 ]; then
@@ -183,6 +203,8 @@ func ParseFacts(out string) *Facts {
 			}
 		case "ingress_subnets":
 			f.IngressSubnets = parseSubnets(value)
+		case "ingress_error":
+			f.IngressError = value
 		case "network_error":
 			f.NetworkError = value
 		case "bin_sha":
