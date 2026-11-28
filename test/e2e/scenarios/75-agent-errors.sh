@@ -17,7 +17,7 @@ YML
 
 agent="http://$AGENT_LISTEN"
 scope_path="/v1/projects/$PROJECT/environments/$ENVN"
-manifest_json=$(adm config show --manifest-dir "$MAN" --json) || exit 1
+manifest_json=$("$BIN" config show -e "$ENVN" --manifest-dir "$MAN" --json) || exit 1
 
 request() {
   printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
