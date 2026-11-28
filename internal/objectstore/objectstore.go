@@ -159,9 +159,9 @@ func (s *s3Store) Put(ctx context.Context, key string, r io.Reader, meta map[str
 func (s *s3Store) undoFailedPut(ctx context.Context, key string, existed bool) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	_ = s.client.RemoveIncompleteUpload(cleanup, s.bucket, key)
+	_ = s.client.RemoveIncompleteUpload(cleanup, s.bucket, key) //nolint:errcheck // The upload error determines the result; abort is cleanup.
 	if !existed {
-		_ = s.client.RemoveObject(cleanup, s.bucket, key, minio.RemoveObjectOptions{})
+		_ = s.client.RemoveObject(cleanup, s.bucket, key, minio.RemoveObjectOptions{}) //nolint:errcheck // The upload error determines the result; removal is cleanup.
 	}
 }
 
@@ -183,7 +183,7 @@ func (s *s3Store) Get(ctx context.Context, key string) (io.ReadCloser, ObjectInf
 	}
 	st, err := obj.Stat()
 	if err != nil {
-		obj.Close()
+		obj.Close() //nolint:errcheck // The stat error determines the result; no object data was returned.
 		return nil, ObjectInfo{}, s.failure(ctx, err)
 	}
 	return &objectReader{ctx: ctx, r: obj}, toInfo(key, st), nil
