@@ -218,7 +218,7 @@ The steps run in this order. Each one checks first and only acts when something 
 | `check` | Confirms Linux with systemd, a supported CPU and an assigned listen address, and checks the desired configuration for conflicts. Before provisioning, live setup also refuses an unusable binary source, an unavailable required release, an invalid supplied key or an occupied listen address. |
 | `docker` | Confirms Docker Engine is installed (version 25 or newer), enabled at boot and running. Installs it with Docker's official script when it is missing (unless `--no-install-docker`), and starts it when it is stopped. A Docker you did not install is never upgraded or reconfigured. |
 | `swarm` | Turns on Swarm with your private address as the advertise address, with the management port on that address only. A server that already is a manager keeps its Swarm. A worker in another Swarm stops the run. |
-| `network` | Creates the attachable overlay network for this hosted environment (`todo-prod` by default, or the name in the manifest), unless it exists. An existing network that is not an attachable overlay stops the run. |
+| `network` | Creates the attachable overlay network for this hosted environment (`todo-prod` by default, or the name in the manifest), unless it exists. An existing network that is not an attachable overlay stops the run. Setup also checks the ingress and shared overlay subnets against the host's assigned network prefixes. |
 | `user` | Creates the `berthy` system user and adds it to the `docker` group. |
 | `binary` | Installs the Berthy binary as `/usr/local/bin/berthy` (see "Where the binary comes from"). |
 | `key` | Prepares `/var/lib/berthy/environments/todo/prod/state` and its encryption key at `/var/lib/berthy/environments/todo/prod/key`. It also prepares `/var/lib/berthy/cluster/state` and its independent key at `/var/lib/berthy/cluster/key`. Setup preserves existing keys. |
@@ -229,6 +229,8 @@ The steps run in this order. Each one checks first and only acts when something 
 | `cli_token` | Saves the new admin token in this machine's credential store, or shows it when the save is unavailable or unconfirmed. |
 | `verify` | Runs `doctor` on the new agent (see below). |
 | `cli_key` | Saves a copy of the encryption key on this machine, in `~/.berthy/keys` (see [Save three things](#save-three-things)). With `--local` it is skipped. |
+
+If setup reports an overlap, the first CIDR in the detail belongs to the named Docker network and the second belongs to the host. Correct the conflicting network before rerunning setup. If setup cannot determine a network's subnet, run `docker network inspect NAME --format '{{json .IPAM.Config}}'` on the manager, replacing `NAME` with the network in the error. Retry once it reports a valid subnet disjoint from the host's networks. If the list stays empty or malformed, correct the named network's Docker IPAM configuration before retrying.
 
 Every step ends with one status, shown as a glyph: `✓` for `ok` (nothing to change) and `changed`, `·` for `would_change` (dry run), `–` for `skipped` and `✖` for `failed`. This example shows a first run for `todo/prod` on `ops@10.0.0.5` with the network `todo-prod`. The server lacks an update notifier, and its only warning is that no server alert channel is configured.
 

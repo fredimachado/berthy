@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path"
@@ -33,6 +34,8 @@ type Facts struct {
 	NetworkDriver     string
 	NetworkScope      string
 	NetworkAttachable bool
+	NetworkSubnets    []netip.Prefix
+	IngressSubnets    []netip.Prefix
 	NetworkError      string // why the network could not be inspected, when it could not and is not simply missing
 
 	// What the agent needs on the server. Hashes are SHA-256 in hex; an empty one means the file is not there.
@@ -70,8 +73,12 @@ if [ -n "$d" ]; then
     t=
     command -v timeout >/dev/null 2>&1 && t="timeout 30"
     echo "docker_version=$($t docker version --format '{{.Server.Version}}' 2>/dev/null)"
-    echo "swarm=$($t docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}' 2>/dev/null)"
-    out=$($t docker network inspect -f '{{.Driver}} {{.Scope}} {{.Attachable}} {{.Name}}' %s 2>&1)
+    swarm=$($t docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}' 2>/dev/null)
+    echo "swarm=$swarm"
+    if [ "$swarm" = "active true" ]; then
+      echo "ingress_subnets=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>/dev/null)"
+    fi
+    out=$($t docker network inspect -f '{{.Driver}} {{.Scope}} {{.Attachable}} {{.Name}} {{json .IPAM.Config}}' %s 2>&1)
     if [ $? -eq 0 ]; then
       echo "network=$out"
     else
@@ -160,13 +167,22 @@ func ParseFacts(out string) *Facts {
 			}
 			f.SwarmManager = len(fields) > 1 && fields[1] == "true"
 		case "network":
-			if fields := strings.Fields(value); len(fields) >= 3 {
+			var fields []string
+			for len(fields) < 4 && value != "" {
+				field, rest, _ := strings.Cut(value, " ")
+				fields = append(fields, field)
+				value = strings.TrimSpace(rest)
+			}
+			if len(fields) >= 3 {
 				f.NetworkFound = true
 				f.NetworkDriver, f.NetworkScope, f.NetworkAttachable = fields[0], fields[1], fields[2] == "true"
-				if len(fields) >= 4 {
+				if len(fields) == 4 {
 					f.NetworkName = fields[3]
 				}
+				f.NetworkSubnets = parseSubnets(value)
 			}
+		case "ingress_subnets":
+			f.IngressSubnets = parseSubnets(value)
 		case "network_error":
 			f.NetworkError = value
 		case "bin_sha":
@@ -190,6 +206,22 @@ func ParseFacts(out string) *Facts {
 		}
 	}
 	return f
+}
+
+func parseSubnets(value string) []netip.Prefix {
+	var configs []struct{ Subnet string }
+	if err := json.Unmarshal([]byte(value), &configs); err != nil || len(configs) == 0 {
+		return nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(configs))
+	for _, config := range configs {
+		prefix, err := netip.ParsePrefix(config.Subnet)
+		if err != nil {
+			return nil
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes
 }
 
 // PathFacts describe one hosted environment's key and state directory.
