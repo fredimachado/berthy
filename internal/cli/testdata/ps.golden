@@ -1,0 +1,10 @@
+ref: 
+  kind: image
+  name: web
+roles: 
+  desired: 0
+  name: main
+  replicas: 
+  running: 0
+
+

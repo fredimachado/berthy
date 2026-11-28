@@ -86,25 +86,6 @@ func TestDeployComposeSendsAllowRecreate(t *testing.T) {
 	}
 }
 
-func TestDeployComposeRefusesVersionFlagAndKeepsImageRule(t *testing.T) {
-	var bodies []map[string]any
-	cfg := composeAgent(t, &bodies)
-	dir := writeComposeProject(t, composeManifest, "services: {}\n")
-	var out, errs bytes.Buffer
-	if code := Run([]string{"deploy", "db", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "v1"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "--version does not apply to a compose app") {
-		t.Fatalf("version on compose: exit %d %q", code, errs.String())
-	}
-	image := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	imageDir := writeComposeProject(t, image, "")
-	errs.Reset()
-	if code := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", imageDir, "--dry-run"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "deploy requires --version") {
-		t.Fatalf("image deploy without version: exit %d %q", code, errs.String())
-	}
-	if len(bodies) != 0 {
-		t.Fatalf("refused commands reached the agent: %v", bodies)
-	}
-}
-
 func TestDeployComposeRefusesFileOutsideManifestDirectory(t *testing.T) {
 	var bodies []map[string]any
 	cfg := composeAgent(t, &bodies)

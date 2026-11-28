@@ -1,0 +1,15 @@
+cli: v1.0.0
+agent: v1.0.0
+checks: 
+  critical: true
+  detail: v1.0.0
+  name: agent
+  ok: true
+
+  critical: false
+  detail: server
+  name: host
+  ok: false
+
+key_id: 3f2a9c01e4b7d210
+warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote berthy setup for todo/prod from this machine without --key-file to save a copy.
