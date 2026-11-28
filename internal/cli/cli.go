@@ -209,7 +209,8 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			fmt.Fprintln(errout, err)
 			return 1
 		}
-		log := func(msg string) { fmt.Fprintln(errout, msg) }
+		logger := f.NewLogger(errout)
+		log := func(msg string) { logger.Info(msg) }
 		otel.SetErrorHandler(telemetry.SDKErrorHandler(log))
 		ctx, cancel := commandContext()
 		defer cancel()
@@ -226,18 +227,18 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// The server listens after the startup result for every hosted environment is settled.
 		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: log}, f)
 		if err != nil {
-			fmt.Fprintln(errout, err)
+			log(err.Error())
 			return 1
 		}
 		defer func() { cancel(); host.Close() }()
 		go collector.Run(ctx)
 		if err = host.Start(ctx); err != nil {
-			fmt.Fprintln(errout, err)
+			log(err.Error())
 			return 1
 		}
 		if path := os.Getenv("BERTHY_STARTUP_RESULT"); path != "" {
 			if err := publishStartupResult(host, path, os.Getenv("INVOCATION_ID")); err != nil {
-				fmt.Fprintln(errout, "publishing startup result:", err)
+				log("publishing startup result: " + err.Error())
 				return 1
 			}
 		}
@@ -258,9 +259,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			host.CloseSessions(shutdownCtx)
 			_ = server.Shutdown(shutdownCtx)
 		}()
-		fmt.Fprintf(errout, "berthy agent %s listening on %s\n", version.String(), f.Listen)
+		log(fmt.Sprintf("berthy agent %s listening on %s", version.String(), f.Listen))
 		if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(errout, err)
+			log(err.Error())
 			return 1
 		}
 		<-shutdown

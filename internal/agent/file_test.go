@@ -52,6 +52,69 @@ func TestParseFileRefusesTheLayoutOfAnEarlierRelease(t *testing.T) {
 	}
 }
 
+func TestAgentLogSettings(t *testing.T) {
+	base, err := json.Marshal(testFile(testHosted("shop", "prod", "shop-prod")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(base, []byte(`"log_format"`)) || bytes.Contains(base, []byte(`"log_level"`)) {
+		t.Fatalf("default settings were written: %s", base)
+	}
+	for _, tc := range []struct {
+		name, settings, refusal string
+		json, debug             bool
+	}{
+		{name: "omitted"},
+		{name: "text info", settings: `,"log_format":"text","log_level":"info"`},
+		{name: "json debug", settings: `,"log_format":"json","log_level":"debug"`, json: true, debug: true},
+		{name: "json default level", settings: `,"log_format":"json"`, json: true},
+		{name: "default format debug", settings: `,"log_level":"debug"`, debug: true},
+		{name: "invalid format", settings: `,"log_format":"private-unsupported-format"`, refusal: "log_format must be text or json"},
+		{name: "invalid level", settings: `,"log_level":"private-unsupported-level"`, refusal: "log_level must be info or debug"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := ParseFile([]byte(string(base[:len(base)-1]) + tc.settings + "}"))
+			if err != nil {
+				t.Fatalf("parse agent file: %v", err)
+			}
+			err = f.Validate()
+			if tc.refusal != "" {
+				if err == nil || err.Error() != tc.refusal {
+					t.Errorf("validation = %v, want %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			logger := f.NewLogger(&output)
+			logger.Debug("debug marker")
+			logger.Info("info marker")
+			lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+			want := []string{"info marker"}
+			if tc.debug {
+				want = []string{"debug marker", "info marker"}
+			}
+			if len(lines) != len(want) {
+				t.Fatalf("log lines %q, want messages %q", lines, want)
+			}
+			for i, line := range lines {
+				if tc.json {
+					var record struct {
+						Msg string `json:"msg"`
+					}
+					if err := json.Unmarshal([]byte(line), &record); err != nil || record.Msg != want[i] {
+						t.Errorf("JSON line %q, want message %q: %v", line, want[i], err)
+					}
+				} else if !strings.HasSuffix(line, `msg="`+want[i]+`"`) {
+					t.Errorf("text line %q, want message %q", line, want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestFileValidateRefuses(t *testing.T) {
 	shopProd := testHosted("shop", "prod", "shop-prod")
 	shopDev := testHosted("shop", "dev", "shop-dev")

@@ -3385,10 +3385,14 @@ The agent reads one JSON file, `/etc/berthy/agent.json`, which `berthy setup` wr
 | `docker_socket` | no | Path to the Docker socket. Default `/var/run/docker.sock`. |
 | `approval_ttl` | no | How long a held request waits, a Go duration of at least `1m`. Default `15m`. |
 | `compose_command` | no | The Compose command as a list. Default `["docker", "compose"]`. The Compose plugin must be installed system-wide, or this must name a standalone Compose binary. |
+| `log_format` | no | `text` (default) writes readable key-value records. `json` writes one JSON object per log line. |
+| `log_level` | no | `info` (default) shows info and higher levels. `debug` also shows debug records. |
 | `cloudflare_api_url` | no | Overrides the Cloudflare API base URL. `https`, or `http` on a loopback host. For tests. |
 | `telegram_api_url` | no | Overrides the Telegram Bot API base URL. Same rule. For tests. |
 | `cluster` | yes | The server's `state_dir` and `key_file` plus optional `alerts`. Setup uses `/var/lib/berthy/cluster/state` and `/var/lib/berthy/cluster/key`. These paths must be separate from all hosted state directories, keys and key rotation files. |
 | `environments` | yes, at least one | List of hosted environments. Each entry is below. A (project, environment) pair, a `state_dir`, a `key_file` and a `network` each appear once in the file. |
+
+Restart `berthy.service` after changing `log_format` or `log_level`. Setup preserves explicit logging settings on subsequent runs.
 
 Each entry of `environments`:
 

@@ -2,8 +2,10 @@ package setup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -517,8 +519,7 @@ func activateScripts(staged Staged, listen string, timeout time.Duration) []stri
 	return append(out, restartScriptWithoutGuard(listen, secs))
 }
 
-// journalTail is the last lines the agent logged, for the failure message. -o cat leaves out the timestamp and host, so the
-// lines are the agent's messages.
+// journalTail keeps the last public messages for the failure report. -o cat omits journal metadata.
 func journalTail(ctx context.Context, r Runner) (string, error) {
 	res, err := r.Run(ctx, "journalctl -u berthy -n 20 --no-pager -o cat 2>&1", nil)
 	if err != nil {
@@ -527,11 +528,78 @@ func journalTail(ctx context.Context, r Runner) (string, error) {
 	for _, stream := range []*[]byte{&res.Stdout, &res.Stderr} {
 		lines := strings.Split(string(*stream), "\n")
 		for i, line := range lines {
-			lines[i], _, _ = strings.Cut(line, agent.StartupDiagnosticSeparator)
+			lines[i] = clean(journalMessage(line))
 		}
 		*stream = []byte(strings.Join(lines, "\n"))
 	}
 	return lastLines(res, 20), nil
+}
+
+func journalMessage(line string) string {
+	record := strings.TrimSpace(line)
+	message, ok := line, true
+	switch {
+	case strings.HasPrefix(record, "{"):
+		message, ok = journalJSONMessage(record)
+	case strings.HasPrefix(record, "time="), strings.HasPrefix(record, "level="):
+		message, ok = journalTextMessage(record)
+	}
+	if !ok {
+		if strings.Contains(line, agent.StartupDiagnosticSeparator) {
+			return ""
+		}
+		return line
+	}
+	public, _, _ := strings.Cut(message, agent.StartupDiagnosticSeparator)
+	return public
+}
+
+func journalJSONMessage(line string) (string, bool) {
+	if !json.Valid([]byte(line)) {
+		return "", false
+	}
+	dec := json.NewDecoder(strings.NewReader(line))
+	_, _ = dec.Token() // The validated line starts with an object.
+	for dec.More() {
+		key, _ := dec.Token()
+		// slog emits the built-in message before user attributes, including any also named msg.
+		if key == "msg" {
+			var msg *string
+			if err := dec.Decode(&msg); err == nil && msg != nil {
+				return *msg, true
+			}
+			return "", false
+		}
+		var attr json.RawMessage
+		if err := dec.Decode(&attr); err != nil {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func journalTextMessage(line string) (string, bool) {
+	if strings.HasPrefix(line, "time=") {
+		_, line, _ = strings.Cut(line, " ")
+	}
+	if !strings.HasPrefix(line, "level=") {
+		return "", false
+	}
+	_, attrs, _ := strings.Cut(line, " ")
+	value, ok := strings.CutPrefix(attrs, "msg=")
+	if !ok || value == "" {
+		return "", false
+	}
+	if value[0] == '"' {
+		quoted, err := strconv.QuotedPrefix(value)
+		if err != nil || len(quoted) < len(value) && value[len(quoted)] != ' ' {
+			return "", false
+		}
+		msg, err := strconv.Unquote(quoted)
+		return msg, err == nil
+	}
+	msg, _, _ := strings.Cut(value, " ")
+	return msg, msg != "" && !strings.ContainsAny(msg, `"=`)
 }
 
 func withLog(msg, journal string) string {

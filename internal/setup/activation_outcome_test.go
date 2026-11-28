@@ -1,14 +1,17 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"berthy/internal/agent"
 	"berthy/internal/credstore/credtest"
 )
 
@@ -24,10 +27,57 @@ type journalExitRunner struct {
 }
 
 func TestJournalTailKeepsStartupDiagnosticsLocal(t *testing.T) {
-	r := &agentFake{journal: "shop/lab: cannot open state [startup detail] open /private/key: no such file\nserving stopped\n"}
-	text, err := journalTail(context.Background(), r)
-	if err != nil || text != "shop/lab: cannot open state | serving stopped" {
-		t.Fatalf("journal tail = %q, %v", text, err)
+	const diagnostic = "shop/lab: cannot open state" + agent.StartupDiagnosticSeparator + "open /private/key: no such file"
+	const want = "shop/lab: cannot open state | serving stopped"
+	for _, tc := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"json", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			logger := slog.New(tc.handler(&output)).With("source", "private metadata", "msg", "metadata named like the message")
+			logger.Info(diagnostic)
+			logger.Info("serving stopped")
+			r := &agentFake{journal: output.String()}
+			if got, err := journalTail(t.Context(), r); err != nil || got != want {
+				t.Fatalf("journal tail = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
+	r := &agentFake{journal: diagnostic + "\nserving stopped\n"}
+	if got, err := journalTail(t.Context(), r); err != nil || got != want {
+		t.Fatalf("plain journal tail = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestJournalTailReturnsOnlyPublicMessages(t *testing.T) {
+	var bind, stopped bytes.Buffer
+	const bindFailure = `listen tcp 127.0.0.1:7710: bind: cannot assign requested address for "local\agent"` + "\ncheck listen address"
+	const plain = "berthy.service: Failed with result 'exit-code'."
+	slog.New(slog.NewJSONHandler(&bind, nil)).Info(bindFailure, "source", "private metadata")
+	slog.New(slog.NewTextHandler(&stopped, nil)).Info("stopped", "source", "private metadata")
+	r := &agentFake{journal: bind.String() + plain + "\n", journalStderr: stopped.String()}
+	want := strings.ReplaceAll(bindFailure, "\n", " ") + " | " + plain + " | stopped"
+	if got, err := journalTail(t.Context(), r); err != nil || got != want {
+		t.Fatalf("journal tail = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestJournalTailDropsMalformedMarkedRecords(t *testing.T) {
+	private := agent.StartupDiagnosticSeparator + "open /private/key"
+	var valid bytes.Buffer
+	slog.New(slog.NewTextHandler(&valid, nil)).Info("serving stopped")
+	for _, malformed := range []string{
+		`{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"broken` + private,
+		`time=2026-01-01T00:00:00Z level=INFO msg="broken` + private,
+	} {
+		r := &agentFake{journal: malformed + "\n", journalStderr: valid.String()}
+		if got, err := journalTail(t.Context(), r); err != nil || got != "serving stopped" {
+			t.Errorf("journal tail = %q, %v, want only the valid message", got, err)
+		}
 	}
 }
 

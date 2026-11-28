@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"runtime"
@@ -19,6 +20,8 @@ import (
 type File struct {
 	Listen           string        `json:"listen"`
 	DockerSocket     string        `json:"docker_socket"`
+	LogFormat        string        `json:"log_format,omitempty"`
+	LogLevel         string        `json:"log_level,omitempty"`
 	CloudflareAPIURL string        `json:"cloudflare_api_url,omitempty"`
 	TelegramAPIURL   string        `json:"telegram_api_url,omitempty"`
 	ComposeCommand   []string      `json:"compose_command,omitempty"`
@@ -117,6 +120,16 @@ func parseAgentFile(path string) (File, error) {
 }
 
 func (f File) Validate() error {
+	switch f.LogFormat {
+	case "", "text", "json":
+	default:
+		return errors.New("log_format must be text or json")
+	}
+	switch f.LogLevel {
+	case "", "info", "debug":
+	default:
+		return errors.New("log_level must be info or debug")
+	}
 	if len(f.Environments) == 0 {
 		return fmt.Errorf("at least one environment is required")
 	}
@@ -190,6 +203,18 @@ func (f File) Validate() error {
 		}
 	}
 	return nil
+}
+
+// NewLogger creates the process logger for the validated agent configuration.
+func (f File) NewLogger(w io.Writer) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
+	if f.LogLevel == "debug" {
+		opts.Level = slog.LevelDebug
+	}
+	if f.LogFormat == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
 }
 
 // hostedPathsOverlap compares Linux server paths, including rotation files.
