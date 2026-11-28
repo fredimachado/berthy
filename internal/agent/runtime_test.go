@@ -282,7 +282,7 @@ func TestRestartScopesPendingRecoveryNotice(t *testing.T) {
 	s.Close()
 
 	var output bytes.Buffer
-	sh.Log = slog.New(slog.NewJSONHandler(&output, nil))
+	sh.Log = slog.New(slog.NewJSONHandler(&output, nil)).With("fixture", true, "attempt", 1)
 	rt, err := OpenRuntime(sh, c)
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +294,7 @@ func TestRestartScopesPendingRecoveryNotice(t *testing.T) {
 	}
 	var notices int
 	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
-		var record map[string]string
+		var record map[string]any
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatal(err)
 		}
