@@ -76,6 +76,19 @@ func TestOpenSessionReturnsTheAgentsRefusal(t *testing.T) {
 	}
 }
 
+func TestOpenSessionKeepsStatusWhenRefusalBodyIsTruncated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"message":"incomplete diagnostic"}`))
+	}))
+	defer srv.Close()
+	_, _, err := OpenSession(context.Background(), sessionTarget(t, srv), session.Request{Kind: "exec", App: "api", Command: []string{"sh"}})
+	if err == nil || err.Error() != "agent returned HTTP 403" {
+		t.Fatalf("error %v", err)
+	}
+}
+
 func TestOpenSessionGivesUpWhenItsContextEnds(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))

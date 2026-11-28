@@ -284,11 +284,11 @@ func olderAgent(ctx context.Context, c *http.Client, u *url.URL, token string, n
 	if err != nil {
 		return notFound
 	}
-	resp.Body.Close()
+	resp.Body.Close() //nolint:errcheck // The probe status decides whether the agent is older.
 	if resp.StatusCode != http.StatusOK {
 		return notFound
 	}
-	notFound.Body.Close()
+	notFound.Body.Close() //nolint:errcheck // The successful probe decides the replacement response.
 	body := `{"code":"not_found","message":"` + OlderAgentMessage + `"}`
 	notFound.Body = olderAgentBody{io.NopCloser(strings.NewReader(body))}
 	notFound.ContentLength = int64(len(body))

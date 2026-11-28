@@ -45,10 +45,10 @@ func OpenSession(ctx context.Context, t *Target, req session.Request) (net.Conn,
 		return nil, nil, err
 	}
 	// Ending ctx unblocks the handshake; once it is done the connection is the caller's.
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stop := context.AfterFunc(ctx, func() { conn.Close() }) //nolint:errcheck // Cancellation decides the handshake result.
 	fail := func(err error) (net.Conn, *bufio.Reader, error) {
 		stop()
-		conn.Close()
+		conn.Close() //nolint:errcheck // The handshake error or context decides the result.
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
@@ -67,12 +67,15 @@ func OpenSession(ctx context.Context, t *Target, req session.Request) (net.Conn,
 		if resp.StatusCode == http.StatusNotFound {
 			resp = olderAgent(ctx, NewHTTPClient(), httpReq.URL, t.Token, resp)
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			data = nil
+		}
 		return fail(errors.New(Message(resp.StatusCode, data)))
 	}
 	if !stop() {
 		// The context ended while the answer was read, and the connection is closed.
-		conn.Close()
+		conn.Close() //nolint:errcheck // The cancelled context decides the result.
 		return nil, nil, ctx.Err()
 	}
 	return conn, br, nil
