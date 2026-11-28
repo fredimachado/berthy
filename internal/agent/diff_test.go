@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -120,4 +121,16 @@ func TestHistoryDiffRouteComparesTwoReleasesAndRefusesAnotherApp(t *testing.T) {
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestHistoryDiffValidatesAppBeforeNamingIt(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	w := f.call(http.MethodGet, "/history/web/diff?release=1", apReadToken, "")
+	assertErrorResponse(t, w, http.StatusBadRequest, "operation_failed", "release 1 is not a release of app web")
+	const marker = "history-private-marker"
+	w = f.call(http.MethodGet, "/history/"+url.PathEscape("web "+marker)+"/diff?release=1", apReadToken, "")
+	assertErrorResponse(t, w, http.StatusBadRequest, "bad_request", "invalid app name")
+	if strings.Contains(w.Body.String(), marker) {
+		t.Error("history diff echoed the private marker")
+	}
 }

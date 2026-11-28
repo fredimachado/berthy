@@ -341,7 +341,10 @@ func (rt *routeRuntime) handleApp(call routeCall) {
 	if code != 200 {
 		message := http.StatusText(code)
 		if code == 409 {
-			message = "ambiguous app; use image:" + name + ", swarm:" + name + " or compose:" + name
+			message = ambiguousAppHint
+			if engine.ValidName(name) {
+				message = "ambiguous app; use image:" + name + ", swarm:" + name + " or compose:" + name
+			}
 		}
 		writeError(w, code, strings.ToLower(strings.ReplaceAll(http.StatusText(code), " ", "_")), message)
 		return
@@ -516,9 +519,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 
 func writeReadResult(w http.ResponseWriter, result any, err error) {
 	if err != nil {
-		code := dockerErrorCode(err)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": strings.ReplaceAll(code, "_", " ")}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+		writeAPIError(w, dockerReadError(err))
 		return
 	}
 	_ = json.NewEncoder(w).Encode(result) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
@@ -547,9 +548,18 @@ type dockerDisk struct {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	writeAPIError(w, api.NewError(status, api.ErrorCode(code), message, nil))
 }
+
+func writeAPIError(w http.ResponseWriter, err error) {
+	var public *api.Error
+	if !errors.As(err, &public) {
+		public = api.OperationFailure("operation unavailable or invalid", err)
+	}
+	w.WriteHeader(public.Status)
+	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
 func compareVersion(a, b string) int {
 	var am, an, bm, bn int
 	fmt.Sscanf(a, "%d.%d", &am, &an)
@@ -667,13 +677,14 @@ func rootDiskCheck(mounts []metrics.Mount) api.Check {
 	return c
 }
 
-func dockerErrorCode(err error) string {
+func dockerReadError(err error) *api.Error {
+	var public *api.Error
+	if errors.As(err, &public) && public.Code == api.CodeSwarmManagerUnavailable {
+		return public
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "docker_deadline"
+		return api.NewError(http.StatusServiceUnavailable, api.CodeDockerDeadline, "docker deadline", err)
 	}
-	if strings.Contains(err.Error(), "swarm_manager_unavailable") {
-		return "swarm_manager_unavailable"
-	}
-	return "docker_unavailable"
+	return api.NewError(http.StatusServiceUnavailable, api.CodeDockerUnavailable, "docker unavailable", err)
 }
 func shouldEmitSample(current, last time.Time) bool { return last.IsZero() || current.After(last) }

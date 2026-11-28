@@ -139,6 +139,10 @@
   `deploy.PublicMessage` accepts it; anything else becomes "operation failed".
   A refusal with variable text, such as an app name or digest, needs a strict
   pattern there.
+- For synchronous agent errors, use `api.Error` with a fixed public message
+  or values checked against their domain grammar. Keep diagnostics in the
+  wrapped cause. Match the typed error before matching wrapped causes such as
+  `sql.ErrNoRows`.
 - A new state column needs a numbered schema step that alters an existing
   database, not only the schema for a new one; otherwise an agent upgraded in
   place cannot open its state. Two branches that both bump the schema version

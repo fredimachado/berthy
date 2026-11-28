@@ -831,6 +831,11 @@ func writeDeployFieldPreview(w http.ResponseWriter, plan deploy.Plan) {
 }
 
 func operationError(w http.ResponseWriter, err error) {
+	var public *api.Error
+	if errors.As(err, &public) {
+		writeAPIError(w, public)
+		return
+	}
 	if errors.Is(err, state.ErrConflict) {
 		writeError(w, 409, "conflict", "environment or request conflict")
 		return
@@ -841,10 +846,10 @@ func operationError(w http.ResponseWriter, err error) {
 	}
 	var r deploy.Refusal
 	if errors.As(err, &r) {
-		writeError(w, 400, "operation_failed", string(r))
+		writeAPIError(w, api.OperationFailure(string(r), err))
 		return
 	}
-	writeError(w, 400, "operation_failed", "operation unavailable or invalid")
+	writeAPIError(w, err)
 }
 func publicOperation(o state.Operation) any {
 	return struct {

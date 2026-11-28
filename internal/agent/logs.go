@@ -25,6 +25,8 @@ type limits struct {
 // maxStreams is how many streams of each kind one environment serves at once.
 const maxStreams = 16
 
+const ambiguousAppHint = "ambiguous app; use image:, swarm: or compose:"
+
 func newLimits() *limits {
 	return &limits{followers: make(chan struct{}, maxStreams), watchers: make(chan struct{}, maxStreams)}
 }
@@ -64,14 +66,13 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	apps, err := appInventory(ctx, e, deployment)
 	cancel()
 	if err != nil {
-		code := dockerErrorCode(err)
-		writeError(w, 503, code, strings.ReplaceAll(code, "_", " "))
+		writeAPIError(w, dockerReadError(err))
 		return
 	}
 	app, code := engine.Select(apps, name)
 	if code != 200 {
 		if code == 409 {
-			writeError(w, code, "conflict", "ambiguous app; use image:, swarm: or compose:")
+			writeError(w, code, "conflict", ambiguousAppHint)
 		} else {
 			writeError(w, code, "not_found", "app not found")
 		}
@@ -103,8 +104,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		defer cancel()
 		rows, err := logs.Tail(ctx, e, ids, opts)
 		if err != nil {
-			code := logsErrorCode(err)
-			writeError(w, 503, code, strings.ReplaceAll(code, "_", " "))
+			writeAPIError(w, logReadError(err))
 			return
 		}
 		rows = redactRecords(rows, secrets, re)
@@ -177,12 +177,11 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		case ev := <-events:
 			if ev.done {
 				if ev.err != nil {
-					code := logsErrorCode(ev.err)
-					message := strings.ReplaceAll(code, "_", " ")
+					public := logReadError(ev.err)
 					if !started {
-						writeError(w, 503, code, message)
+						writeAPIError(w, public)
 					} else {
-						send("error", map[string]string{"code": code, "message": message})
+						send("error", public)
 					}
 				} else {
 					send("done", map[string]bool{"complete": true})
@@ -293,9 +292,9 @@ func logSources(app api.App, wantRole, wantReplica string) (ids []logs.Identity,
 	return ids, 200, ""
 }
 
-func logsErrorCode(err error) string {
+func logReadError(err error) *api.Error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "docker_deadline"
+		return api.NewError(http.StatusServiceUnavailable, api.CodeDockerDeadline, "docker deadline", err)
 	}
-	return "logs_unavailable"
+	return api.NewError(http.StatusServiceUnavailable, api.CodeLogsUnavailable, "logs unavailable", err)
 }

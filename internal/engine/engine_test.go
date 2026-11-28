@@ -4,6 +4,7 @@ import (
 	"berthy/internal/api"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,37 @@ func TestStatsDecodesDockerCounters(t *testing.T) {
 	v, err := e.Stats(context.Background(), "abc")
 	if err != nil || v.CPUUsage != 100 || v.SystemUsage != 500 || v.Cache != 100 || v.NetworkRXBytes != 3 || v.BlockReadBytes != 7 {
 		t.Fatalf("stats %+v %v", v, err)
+	}
+}
+
+func TestAppsReportsManagerFailureWithCause(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.44/containers/json":
+			fmt.Fprint(w, `[]`)
+		case "/v1.44/services":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/v1.44/info":
+			fmt.Fprint(w, `{"Swarm":{"ControlAvailable":false}}`)
+		default:
+			t.Errorf("unexpected Docker request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer s.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	_, err := e.Apps(ctx)
+	var public *api.Error
+	if !errors.As(err, &public) {
+		t.Errorf("Apps error = %T (%v), want *api.Error", err, err)
+	} else if public.Status != http.StatusServiceUnavailable || public.Code != "swarm_manager_unavailable" || public.Message != "swarm manager unavailable" {
+		t.Errorf("unexpected public error: %+v", public)
+	}
+	var cause *StatusError
+	if !errors.As(err, &cause) || cause.Code != http.StatusServiceUnavailable {
+		t.Errorf("Apps error = %v, want /services status %d in its chain", err, http.StatusServiceUnavailable)
 	}
 }
 

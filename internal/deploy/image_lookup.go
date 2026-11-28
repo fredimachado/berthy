@@ -21,7 +21,7 @@ func (c *Controller) lookupImage(ctx context.Context, q api.ImageLookup) (refere
 	if err != nil || !reference.IsNameOnly(named) {
 		return nil, registrycheck.Probe{}, errors.New("invalid image repository")
 	}
-	auth, err := c.registryAuth(ctx, q.Manifest, reference.Domain(named))
+	auth, err := c.registryAuth(ctx, q.Manifest, reference.Domain(named), false)
 	if err != nil {
 		return nil, registrycheck.Probe{}, err
 	}

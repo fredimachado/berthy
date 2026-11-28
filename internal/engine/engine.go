@@ -163,7 +163,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 			return nil, x
 		}
 		if !info.Swarm.ControlAvailable {
-			return nil, fmt.Errorf("swarm_manager_unavailable")
+			return nil, api.NewError(http.StatusServiceUnavailable, api.CodeSwarmManagerUnavailable, "swarm manager unavailable", err)
 		}
 		return nil, err
 	}
