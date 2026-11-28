@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -256,5 +258,60 @@ func TestRecoveryNoticeNamesResolveCommand(t *testing.T) {
 	}
 	if got := recoveryNotice(""); !strings.Contains(got, "berthy recovery resolve OPERATION_ID -m REASON") || strings.Contains(got, "\n") {
 		t.Fatalf("notice without id: %q", got)
+	}
+}
+
+func TestRestartScopesPendingRecoveryNotice(t *testing.T) {
+	sh, c := runtimeConfig(t)
+	ctx := t.Context()
+	s, err := state.Open(c.StateDir, c.KeyFile, c.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "pending", ActorID: "id-ci", ActorName: "ci", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIntent(ctx, op.ID, state.Intent{Kind: "fixture-unresolved", Desired: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(ctx, op.ID, state.Outcome{State: "recovery_required", Err: "fixture pending"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	var output bytes.Buffer
+	sh.Log = slog.New(slog.NewJSONHandler(&output, nil))
+	rt, err := OpenRuntime(sh, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startErr := rt.Start(ctx)
+	rt.Close()
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	var notices int
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var record map[string]string
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["msg"] != recoveryNotice(op.ID) {
+			continue
+		}
+		notices++
+		for key, want := range map[string]string{
+			"project": c.Project, "environment": c.Environment, "operation_id": op.ID,
+			"operation_kind": op.Kind, "actor": op.ActorName,
+		} {
+			if record[key] != want || bytes.Count(line, []byte(`"`+key+`":`)) != 1 {
+				t.Errorf("recovery instruction needs one %s=%q: %s", key, want, line)
+			}
+		}
+	}
+	if notices != 1 {
+		t.Errorf("got %d recovery instructions, want one: %s", notices, output.String())
 	}
 }

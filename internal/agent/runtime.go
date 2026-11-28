@@ -207,7 +207,7 @@ func (r *Runtime) recoverForStart(ctx context.Context) error {
 	}
 	// Recover reports the first move into recovery_required as success, so the lock is checked as well.
 	if op, activeErr := r.deployment.Store.Active(ctx); activeErr == nil && op.State == "recovery_required" {
-		logger.InfoContext(ctx, recoveryNotice(op.ID))
+		r.deployment.OperationLogger(op).InfoContext(ctx, recoveryNotice(op.ID))
 	} else if errors.Is(err, deploy.ErrRecoveryPending) {
 		logger.InfoContext(ctx, recoveryNotice(""))
 	}

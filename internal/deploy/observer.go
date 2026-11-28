@@ -126,7 +126,8 @@ func (c *Controller) event(op state.Operation, st, tag, digest string) Operation
 	return OperationEvent{OperationID: op.ID, Environment: c.Environment, Kind: op.Kind, App: op.App, Actor: operationActor(op), Version: version, Digest: digest, State: st, Started: op.Started}
 }
 
-func (c *Controller) operationLogger(op state.Operation) *slog.Logger {
+// OperationLogger adds the persisted identity of op to the environment logger.
+func (c *Controller) OperationLogger(op state.Operation) *slog.Logger {
 	return logctx.From(context.Background(), c.Log).With("operation_id", op.ID, "operation_kind", op.Kind, "actor", operationActor(op))
 }
 

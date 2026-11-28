@@ -157,13 +157,28 @@ observe_recovery() {
 
 observe_recovery text
 text_lifecycle() {
-  local records scope
-  records=$(grep -F " operation_id=$operation_id " "$agent_log") || return 1
-  scope="project=$PROJECT environment=$ENVN operation_id=$operation_id operation_kind=deploy actor=admin"
-  [ "$(grep -Fc ' msg="operation started" ' <<<"$records")" = 1 ] &&
-    [ "$(grep -Fc ' msg="operation ended" ' <<<"$records")" = 1 ] &&
-    grep -Fq " level=INFO msg=\"operation started\" $scope" <<<"$records" &&
-    grep -Fq " level=INFO msg=\"operation ended\" $scope state=succeeded" <<<"$records"
+  python3 - "$agent_log" "$operation_id" "$PROJECT" "$ENVN" <<'PY'
+import shlex
+import sys
+
+path, operation_id, project, environment = sys.argv[1:]
+records = {"operation started": [], "operation ended": []}
+with open(path) as capture:
+    for line in capture:
+        if not any(message in line for message in records):
+            continue
+        fields = dict(token.split("=", 1) for token in shlex.split(line) if "=" in token)
+        message = fields.get("msg")
+        if message in records and fields.get("operation_id") == operation_id:
+            records[message].append(fields)
+
+expected = {"level": "INFO", "project": project, "environment": environment,
+            "operation_id": operation_id, "operation_kind": "deploy", "actor": "admin"}
+for message, matches in records.items():
+    fields = dict(expected, state="succeeded") if message == "operation ended" else expected
+    if len(matches) != 1 or any(matches[0].get(key) != value for key, value in fields.items()):
+        sys.exit(1)
+PY
 }
 if wait_for "text operation lifecycle" text_lifecycle; then
   pass "text: the returned operation ID has one scoped start and succeeded end"

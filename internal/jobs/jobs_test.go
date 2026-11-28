@@ -516,6 +516,63 @@ func TestHeldJobNoticeKeepsCallerIdentity(t *testing.T) {
 	}
 }
 
+func TestSchedulerStoreFailureNoticesOmitDriverText(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, notice string
+	}{
+		{"startup", "UPDATE", "jobs: cannot fail interrupted runs"},
+		{"scheduled", "INSERT", "jobs: cannot record the run of tick"},
+		{"skipped", "INSERT", "jobs: cannot record the skipped run of tick"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const marker = "private-scheduler-store-error"
+			store, dir, _ := openTestStore(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			at := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+			job := tickJob()
+			m := testManifest(map[string]manifest.Job{"tick": job})
+			if tc.name == "startup" {
+				if _, err := store.StartJobRun(ctx, state.JobRun{Job: "tick", App: job.App, Trigger: "manual", Started: at}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(ctx, `CREATE TRIGGER fail_scheduler_write BEFORE `+tc.event+` ON job_runs
+				BEGIN SELECT RAISE(ABORT,'`+marker+`'); END`); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			s := &Scheduler{
+				Store: store, Now: func() time.Time { return at }, Log: slog.New(slog.NewJSONHandler(&output, nil)),
+				Manifest: func(context.Context) (manifest.Manifest, error) {
+					cancel()
+					return manifest.Manifest{}, sql.ErrNoRows
+				},
+			}
+			switch tc.name {
+			case "startup":
+				s.Run(ctx)
+			case "scheduled":
+				s.occur(ctx, m, "tick", job, at)
+			case "skipped":
+				s.claim("tick")
+				defer s.release("tick")
+				s.occur(ctx, m, "tick", job, at)
+			}
+			s.Wait()
+			var record map[string]string
+			if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != tc.notice || bytes.Contains(output.Bytes(), []byte(marker)) {
+				t.Errorf("want one safe notice %q, got %s (%v)", tc.notice, output.String(), err)
+			}
+		})
+	}
+}
+
 func TestStartRunsOnDemand(t *testing.T) {
 	ctx := context.Background()
 	onDemand := tickJob()

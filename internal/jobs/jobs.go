@@ -115,7 +115,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	s.mu.Unlock()
 	defer s.Wait()
 	if n, err := s.Store.AbandonRunningJobs(ctx); err != nil {
-		s.logf(ctx, "jobs: cannot fail interrupted runs: %v", err)
+		s.logf(ctx, "jobs: cannot fail interrupted runs")
 	} else if n > 0 {
 		s.logf(ctx, "jobs: %d run(s) were interrupted by an agent restart and are recorded as failed", n)
 	}
@@ -255,7 +255,7 @@ func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string,
 		case err == nil:
 			s.audit(ctx, name, "skipped")
 		case !errors.Is(err, state.ErrConflict):
-			s.logf(ctx, "jobs: cannot record the skipped run of %s: %v", name, err)
+			s.logf(ctx, "jobs: cannot record the skipped run of %s", name)
 		}
 		return
 	}
@@ -263,7 +263,7 @@ func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string,
 	if err != nil {
 		s.release(name)
 		if !errors.Is(err, state.ErrConflict) {
-			s.logf(ctx, "jobs: cannot record the run of %s: %v", name, err)
+			s.logf(ctx, "jobs: cannot record the run of %s", name)
 		}
 		return
 	}

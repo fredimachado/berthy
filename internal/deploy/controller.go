@@ -679,7 +679,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if err != nil || !created {
 		return op, created, err
 	}
-	logger := c.operationLogger(op)
+	logger := c.OperationLogger(op)
 	c.started(logctx.With(ctx, logger), op, req)
 	switch kind {
 	case "deploy", "rollback":
@@ -743,7 +743,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx = logctx.With(ctx, c.operationLogger(op))
+	ctx = logctx.With(ctx, c.OperationLogger(op))
 	intents, err := c.Store.Intents(ctx, op.ID)
 	if err != nil {
 		return err
