@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 	"github.com/distribution/reference"
@@ -345,13 +346,12 @@ func (c *Controller) unwindDeploy(ctx context.Context, d *deployRun, cause error
 	var gaveUp *errStartAttempts
 	errors.As(cause, &gaveUp)
 	d.outcome.Reason = addStoppedFirst(c.recordRolloutFailure(ctx, d.opID, d.work, rolloutFallback(cause), gaveUp), app, touched)
-	recoveryErr := c.compensateTouchedRoles(d.opID, req.App, touched)
+	recoveryErr := c.compensateTouchedRoles(ctx, d.opID, req.App, touched)
 	if recoveryErr != nil {
+		logger := logctx.From(ctx, c.Log)
 		for _, message := range compensationMessages(recoveryErr) {
-			if c.Log != nil {
-				c.Log(message)
-			}
-			c.storeDiagnostics(context.Background(), d.opID, []Diagnostic{{Kind: "compensation", Error: message, Captured: time.Now().UTC()}})
+			logger.InfoContext(ctx, message)
+			c.storeDiagnostics(context.WithoutCancel(ctx), d.opID, []Diagnostic{{Kind: "compensation", Error: message, Captured: time.Now().UTC()}})
 		}
 		d.outcome.State = "recovery_required"
 		d.outcome.Err = "rollout recovery required"
@@ -367,11 +367,11 @@ func (c *Controller) unwindDeploy(ctx context.Context, d *deployRun, cause error
 	d.outcome.Err = "rollout failed and was cleaned up"
 }
 
-func (c *Controller) compensateTouchedRoles(opID, app string, touched []roleWork) error {
+func (c *Controller) compensateTouchedRoles(ctx context.Context, opID, app string, touched []roleWork) error {
 	if len(touched) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), touched[len(touched)-1].recoveryAllowance)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), touched[len(touched)-1].recoveryAllowance)
 	defer cancel()
 	intents, err := c.Store.Intents(ctx, opID)
 	if err != nil {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -46,30 +48,28 @@ type target struct {
 	Image, Tag string
 }
 
-// finish records an operation's outcome and then tells the observer. Every terminal write of an operation goes through it,
-// so what the observer hears is what the state holds. It tells nobody when the write fails.
+// finish records an operation's outcome before reporting it. A failed write leaves the operation running.
 func (c *Controller) finish(ctx context.Context, op state.Operation, o state.Outcome, t target) error {
 	o = conclude(ctx, o)
-	if err := c.reportHistoryMaintenance(op.ID, c.Store.Finish(ctx, op.ID, o)); err != nil {
+	if err := c.reportHistoryMaintenance(ctx, c.Store.Finish(ctx, op.ID, o)); err != nil {
 		return err
 	}
 	c.reportEnd(ctx, op, o, t)
 	return nil
 }
 
-func (c *Controller) reportHistoryMaintenance(id string, err error) error {
+func (c *Controller) reportHistoryMaintenance(ctx context.Context, err error) error {
 	var pending *state.CommittedMaintenanceError
 	if !errors.As(err, &pending) {
 		return err
 	}
-	if c.ReportMaintenance != nil {
-		c.ReportMaintenance("operation " + id + " committed with history cleanup pending")
-	}
+	logctx.From(ctx, c.Log).InfoContext(ctx, pending.Error())
 	return nil
 }
 
-// reportEnd tells the observer that an operation has ended as o says. op is the operation as it was before the end.
+// reportEnd logs the committed end and tells the observer. op is the operation as it was before the end.
 func (c *Controller) reportEnd(ctx context.Context, op state.Operation, o state.Outcome, t target) {
+	logctx.From(ctx, c.Log).InfoContext(ctx, "operation ended", "state", o.State)
 	if c.Observer == nil {
 		return
 	}
@@ -101,8 +101,9 @@ func (c *Controller) reportEnd(ctx context.Context, op state.Operation, o state.
 	c.Observer.OperationEnded(context.WithoutCancel(ctx), e)
 }
 
-// started tells the observer that an operation was admitted. req is the request that was admitted.
+// started logs admission and tells the observer. req is the request that was admitted.
 func (c *Controller) started(ctx context.Context, op state.Operation, req Request) {
+	logctx.From(ctx, c.Log).InfoContext(ctx, "operation started")
 	if c.Observer == nil {
 		return
 	}
@@ -122,11 +123,18 @@ func (c *Controller) event(op state.Operation, st, tag, digest string) Operation
 	if version == "" {
 		version = ShortDigest(digest)
 	}
-	actor := op.ActorName
-	if actor == "" {
-		actor = op.ActorID
+	return OperationEvent{OperationID: op.ID, Environment: c.Environment, Kind: op.Kind, App: op.App, Actor: operationActor(op), Version: version, Digest: digest, State: st, Started: op.Started}
+}
+
+func (c *Controller) operationLogger(op state.Operation) *slog.Logger {
+	return logctx.From(context.Background(), c.Log).With("operation_id", op.ID, "operation_kind", op.Kind, "actor", operationActor(op))
+}
+
+func operationActor(op state.Operation) string {
+	if op.ActorName != "" {
+		return op.ActorName
 	}
-	return OperationEvent{OperationID: op.ID, Environment: c.Environment, Kind: op.Kind, App: op.App, Actor: actor, Version: version, Digest: digest, State: st, Started: op.Started}
+	return op.ActorID
 }
 
 // digestOf returns the sha256 digest of an image reference, or of a bare digest. Anything without one gives "".

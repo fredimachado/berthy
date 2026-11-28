@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -178,7 +180,7 @@ type Controller struct {
 	Reserve           func(context.Context, []state.Claim) ([]state.Claim, error)
 	FinishReservation func(context.Context, []state.Claim, []state.Claim, []state.Claim) error
 	Foreign           func(context.Context) (Foreign, error)
-	Log               func(string)
+	Log               *slog.Logger
 	Engine            Engine
 	Store             *state.Store
 	Environment       string
@@ -207,8 +209,6 @@ type Controller struct {
 	runs   map[string]*opRun
 	// Observer hears every operation start and end. Nil: nobody is told.
 	Observer Observer
-	// ReportMaintenance reports history cleanup failures after an operation commits.
-	ReportMaintenance func(string)
 	// Reacher opens a connection to a role's port on the shared network, for the check at the end of a deploy. Nil: the
 	// deploy does not check the network.
 	Reacher Reacher
@@ -679,17 +679,18 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if err != nil || !created {
 		return op, created, err
 	}
-	c.started(ctx, op, req)
+	logger := c.operationLogger(op)
+	c.started(logctx.With(ctx, logger), op, req)
 	switch kind {
 	case "deploy", "rollback":
-		c.start(op.ID, func(run context.Context) { c.execute(run, op, actor, req) })
+		c.start(op.ID, logger, func(run context.Context) { c.execute(run, op, actor, req) })
 	case "ingress":
-		c.start(op.ID, func(run context.Context) {
+		c.start(op.ID, logger, func(run context.Context) {
 			outcome := c.runIngress(run, op, actor, req)
 			_ = c.finish(run, op, outcome, target{})
 		})
 	default:
-		c.start(op.ID, func(run context.Context) {
+		c.start(op.ID, logger, func(run context.Context) {
 			outcome := c.runOperation(run, op, actor, req)
 			_ = c.finish(run, op, outcome, target{})
 		})
@@ -700,8 +701,8 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 // start runs an admitted operation in its own goroutine, which Drain waits for: the goroutine writes to the state until it has
 // recorded the outcome and told the observer, so whoever closes the store has to wait for it first. run gets the context that
 // carries the operation's cancel state, which is registered before the goroutine starts so that a cancel finds it.
-func (c *Controller) start(opID string, run func(context.Context)) {
-	ctx := c.register(opID)
+func (c *Controller) start(opID string, logger *slog.Logger, run func(context.Context)) {
+	ctx := logctx.With(c.register(opID), logger)
 	c.running.Add(1)
 	go func() {
 		defer c.running.Done()
@@ -742,6 +743,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx = logctx.With(ctx, c.operationLogger(op))
 	intents, err := c.Store.Intents(ctx, op.ID)
 	if err != nil {
 		return err

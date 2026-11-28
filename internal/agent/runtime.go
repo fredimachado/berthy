@@ -63,14 +63,13 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	}
 	logger := environmentLogger(sh.Log, c)
 	log := infoSink(logger)
-	d.Log = log
+	d.Log = logger
 	r := &Runtime{Config: c, log: logger, deployment: d}
 	r.monitoring = NewMonitoring(c, sh.Engine, d, log)
 	r.reports = NewReports(c, d.Store, log)
 	r.reports.wakeAppChecks = func() { r.monitoring.wakeChecks("drift:", "down:", "restarts:") }
 	// The observer is set before recovery, so an operation that recovery ends is reported too.
 	d.Observer = r.reports
-	d.ReportMaintenance = log
 	// The checks at the end of a deploy reach each role's port from the overlay helper the monitor keeps.
 	d.Reacher = r.monitoring
 	r.scheduler = NewJobs(c, sh.Engine, d, log)

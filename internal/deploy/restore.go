@@ -205,7 +205,7 @@ func (c *Controller) runRestore(ctx context.Context, op state.Operation, actor A
 			return failedWith(err)
 		}
 		defer func() {
-			settleCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if removed {
 				c.finishReservation(settleCtx, claims)

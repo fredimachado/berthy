@@ -1,11 +1,13 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -294,7 +296,7 @@ func TestRetentionPreservesRecoveryAndRollbackSources(t *testing.T) {
 	}
 }
 
-func restartMaintenanceFixture(t *testing.T) (*Controller, *recordingObserver, *sql.DB, string, *[]string) {
+func restartMaintenanceFixture(t *testing.T) (*Controller, *recordingObserver, *sql.DB, string, *bytes.Buffer) {
 	t.Helper()
 	dir := t.TempDir()
 	s := openStoreAt(t, dir)
@@ -314,19 +316,20 @@ func restartMaintenanceFixture(t *testing.T) (*Controller, *recordingObserver, *
 	}
 	t.Cleanup(func() { db.Close() })
 	obs := &recordingObserver{}
-	var maintenance []string
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "test")
 	e := &positiveEngine{spec: []byte(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
-	c := &Controller{Engine: e, Store: s, Environment: "test", Observer: obs, ReportMaintenance: func(message string) { maintenance = append(maintenance, message) }}
+	c := &Controller{Engine: e, Store: s, Environment: "test", Observer: obs, Log: logger}
 	t.Cleanup(func() {
 		if err := c.Drain(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
-	return c, obs, db, old.ID, &maintenance
+	return c, obs, db, old.ID, &output
 }
 
 func TestMaintenanceFailureReportsCommittedRestartOnce(t *testing.T) {
-	c, obs, db, old, maintenance := restartMaintenanceFixture(t)
+	c, obs, db, old, output := restartMaintenanceFixture(t)
 	if _, err := db.Exec(`CREATE TRIGGER fail_retention BEFORE DELETE ON intents WHEN OLD.kind='retention-fixture' BEGIN SELECT RAISE(ABORT,'fixture cleanup error'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -334,9 +337,22 @@ func TestMaintenanceFailureReportsCommittedRestartOnce(t *testing.T) {
 	if op.State != "succeeded" || len(obs.ended) != 1 || obs.ended[0].OperationID != op.ID || obs.ended[0].State != op.State {
 		t.Fatalf("committed restart %s, ends %+v", op.State, obs.ended)
 	}
-	if len(*maintenance) != 1 || !strings.Contains((*maintenance)[0], op.ID) || strings.Contains((*maintenance)[0], "fixture cleanup error") {
-		t.Fatalf("maintenance report %v", *maintenance)
+	const notice = "operation committed with history cleanup pending"
+	checkLogs := func(count int, op state.Operation) {
+		t.Helper()
+		for _, tc := range []struct{ message, state string }{{notice, ""}, {"operation ended", op.State}} {
+			records := localLogs(t, output, tc.message)
+			if len(records) != count {
+				t.Errorf("found %d %q records, want %d\n%s", len(records), tc.message, count, output)
+				continue
+			}
+			assertLocalOperation(t, records[count-1], op, "proj", "test", "admin", tc.state)
+		}
+		if strings.Contains(output.String(), "fixture cleanup error") {
+			t.Error("history cleanup error text reached the local log")
+		}
 	}
+	checkLogs(1, op)
 	ctx := t.Context()
 	if _, err := c.Store.Active(ctx); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("restart held the lock: %v", err)
@@ -345,9 +361,10 @@ func TestMaintenanceFailureReportsCommittedRestartOnce(t *testing.T) {
 		t.Fatalf("failed maintenance did not preserve old evidence: %v, %v", intents, err)
 	}
 	later := admitAndDrain(t, c, Request{RequestID: "later", Kind: "restart", App: "app"})
-	if later.State != "succeeded" || len(obs.ended) != 2 || obs.ended[1].OperationID != later.ID || len(*maintenance) != 2 || !strings.Contains((*maintenance)[1], later.ID) {
-		t.Fatalf("persistent maintenance failure: restart %s, ends %v, reports %v", later.State, obs.ended, *maintenance)
+	if later.State != "succeeded" || len(obs.ended) != 2 || obs.ended[1].OperationID != later.ID {
+		t.Fatalf("persistent maintenance failure: restart %s, ends %v", later.State, obs.ended)
 	}
+	checkLogs(2, later)
 	if _, err := db.Exec(`DROP TRIGGER fail_retention`); err != nil {
 		t.Fatal(err)
 	}
@@ -359,18 +376,20 @@ func TestMaintenanceFailureReportsCommittedRestartOnce(t *testing.T) {
 	if intents, err := c.Store.Intents(ctx, old); err != nil || len(intents) != 0 {
 		t.Fatalf("terminal write did not retry pending cleanup: %v, %v", intents, err)
 	}
-	if len(obs.ended) != 2 || len(*maintenance) != 2 {
-		t.Fatalf("duplicate reporting: %v, %v", obs.ended, *maintenance)
+	if len(obs.ended) != 2 {
+		t.Fatalf("duplicate reporting: %v", obs.ended)
 	}
+	checkLogs(2, later)
 }
 
 func TestUncommittedOutcomeSendsNoTerminalEvent(t *testing.T) {
-	c, obs, db, _, maintenance := restartMaintenanceFixture(t)
+	c, obs, db, _, output := restartMaintenanceFixture(t)
 	if _, err := db.Exec(`CREATE TRIGGER fail_outcome BEFORE UPDATE OF state ON operations WHEN OLD.state='running' BEGIN SELECT RAISE(ABORT,'fixture outcome error'); END`); err != nil {
 		t.Fatal(err)
 	}
 	op := admitAndDrain(t, c, Request{RequestID: "restart", Kind: "restart", App: "app"})
-	if op.State != "running" || len(obs.ended) != 0 || len(*maintenance) != 0 {
-		t.Fatalf("uncommitted restart %s, ends %+v, maintenance %v", op.State, obs.ended, *maintenance)
+	if op.State != "running" || len(obs.ended) != 0 || len(localLogs(t, output, "operation ended")) != 0 ||
+		len(localLogs(t, output, "operation committed with history cleanup pending")) != 0 {
+		t.Fatalf("uncommitted restart %s, ends %+v, logs %s", op.State, obs.ended, output)
 	}
 }

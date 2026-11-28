@@ -1,8 +1,10 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,9 +12,98 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
+
+type localLogRecord struct {
+	line []byte
+	attr map[string]string
+}
+
+func localLogs(t *testing.T, output *bytes.Buffer, message string) []localLogRecord {
+	t.Helper()
+	var records []localLogRecord
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var attrs map[string]string
+		if err := json.Unmarshal(line, &attrs); err != nil {
+			t.Fatal(err)
+		}
+		if attrs["msg"] == message {
+			records = append(records, localLogRecord{line, attrs})
+		}
+	}
+	return records
+}
+
+func assertLocalOperation(t *testing.T, record localLogRecord, op state.Operation, project, env, actor, state string) {
+	t.Helper()
+	want := map[string]string{"level": "INFO", "project": project, "environment": env, "actor": actor, "operation_id": op.ID, "operation_kind": op.Kind, "state": state}
+	for key, value := range want {
+		count := 1
+		if key == "state" && value == "" {
+			count = 0
+		}
+		if record.attr[key] != value || bytes.Count(record.line, []byte(`"`+key+`":`)) != count {
+			t.Errorf("%q record: want %d occurrence(s) of %s=%q, got %s", record.attr["msg"], count, key, value, record.line)
+		}
+	}
+}
+
+type loggingDeployEngine struct{ *boundFake }
+
+func (e loggingDeployEngine) CreateService(ctx context.Context, spec json.RawMessage, auth *engine.RegistryAuth) (string, error) {
+	logctx.From(ctx, nil).InfoContext(ctx, "worker fixture")
+	return e.boundFake.CreateService(ctx, spec, auth)
+}
+
+func TestAdmittedOperationLogsCarryIdentity(t *testing.T) {
+	s := openStore(t)
+	digest := "sha256:" + strings.Repeat("c", 64)
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "prod")
+	c := &Controller{
+		rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: loggingDeployEngine{&boundFake{}}, digest: digest},
+		Store: s, Environment: "prod", Project: "proj", Log: logger,
+	}
+	ctx := t.Context()
+	req := Request{RequestID: "local-log", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)}
+	actor := Actor{ID: "id-ci", Name: "ci"}
+	op, created, err := admit(t, c, ctx, actor, req)
+	if err != nil || !created {
+		t.Fatalf("admit: created %v, %v", created, err)
+	}
+	if err := c.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.Operation(ctx, op.ID)
+	if err != nil || stored.State != "succeeded" {
+		t.Fatalf("stored operation: %+v, %v", stored, err)
+	}
+	replay, created, err := admit(t, c, ctx, actor, req)
+	if err != nil || created || replay.ID != op.ID {
+		t.Fatalf("replay: operation %s, created %v, %v", replay.ID, created, err)
+	}
+	history, err := s.History(ctx, req.App)
+	if err != nil || len(history) != 1 {
+		t.Errorf("deploy history: %+v, %v", history, err)
+	}
+	for _, tc := range []struct{ message, state string }{
+		{"operation started", ""}, {"worker fixture", ""}, {"operation ended", stored.State},
+	} {
+		records := localLogs(t, &output, tc.message)
+		if len(records) != 1 {
+			t.Errorf("found %d %q records, want one", len(records), tc.message)
+			continue
+		}
+		assertLocalOperation(t, records[0], stored, "proj", "prod", "ci", tc.state)
+	}
+}
 
 // recordingObserver keeps every event it hears, in order.
 type recordingObserver struct {
@@ -200,20 +291,29 @@ func TestObserverMarksTheLaterEndOfARecoveryRequiredOperation(t *testing.T) {
 	}
 	obs := &recordingObserver{}
 	e := &positiveEngine{spec: json.RawMessage(`{"Name":"foreign"}`)}
-	c := &Controller{Engine: e, Store: s, Environment: "prod", Observer: obs}
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "prod")
+	c := &Controller{Engine: e, Store: s, Environment: "prod", Observer: obs, Log: logger}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if first := obs.waitEnded(t, 1)[0]; first.State != "recovery_required" || first.Resumed {
 		t.Fatalf("first end %+v", first)
 	}
-	if _, err = c.ResolveRecovery(ctx, Actor{ID: "admin", Name: "admin", Admin: true}, op.ID, "service removed", false); err != nil {
+	const reason = "private-resolution-detail"
+	if _, err = c.ResolveRecovery(ctx, Actor{ID: "admin", Name: "admin", Admin: true}, op.ID, reason, false); err != nil {
 		t.Fatal(err)
 	}
 	ends := obs.waitEnded(t, 2)
 	if ends[1].State != "failed" || !ends[1].Resumed || ends[1].OperationID != op.ID || ends[1].Err != "recovery resolved by admin" {
 		t.Fatalf("second end %+v", ends[1])
 	}
+	records := localLogs(t, &output, "operation ended")
+	if len(records) != 2 || strings.Contains(output.String(), reason) {
+		t.Fatalf("want two local ends and no resolution detail, got %q", output.String())
+	}
+	assertLocalOperation(t, records[0], op, "proj", "prod", "a", "recovery_required")
+	assertLocalOperation(t, records[1], op, "proj", "prod", "a", "failed")
 }
 
 func TestRecoveryThatLaterFinishesARecoveryRequiredOperationIsMarkedResumed(t *testing.T) {
@@ -247,7 +347,9 @@ func TestRecoveryThatLaterFinishesARecoveryRequiredOperationIsMarkedResumed(t *t
 func TestAnUnwrittenFinishIsNotReported(t *testing.T) {
 	s := openStore(t)
 	obs := &recordingObserver{}
-	c := &Controller{Store: s, Observer: obs}
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil))
+	c := &Controller{Store: s, Observer: obs, Log: logger}
 	// The operation does not hold the lock, so the store refuses the write.
 	if err := c.finish(context.Background(), state.Operation{ID: "unknown"}, state.Outcome{State: "failed"}, target{}); err == nil {
 		t.Fatal("finish of an unknown operation succeeded")
@@ -256,6 +358,9 @@ func TestAnUnwrittenFinishIsNotReported(t *testing.T) {
 	defer obs.mu.Unlock()
 	if len(obs.ended) != 0 {
 		t.Fatalf("observer heard %+v", obs.ended)
+	}
+	if records := localLogs(t, &output, "operation ended"); len(records) != 0 {
+		t.Errorf("uncommitted operation logged an end: %s", output.String())
 	}
 }
 

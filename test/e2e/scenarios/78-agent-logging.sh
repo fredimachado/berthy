@@ -76,9 +76,19 @@ apps:
           retries: 2
 YML
 
-out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
-expect_code "deploy web with OTLP metrics" 0 "$code" "$out"
-[ "$code" -eq 0 ] || finish
+deploy_with_logging() {
+  local format=$1 version=$2 out code
+  out=$(adm deploy web --version "$version" --manifest-dir "$MAN" 2>&1); code=$?
+  expect_code "$format: deploy web with OTLP metrics" 0 "$code" "$out"
+  [ "$code" -eq 0 ] || finish
+  operation_id=$(printf '%s\n' "$out" | grep -oE '\b[0-9a-f]{32}\b' | head -n 1)
+  if [ -z "$operation_id" ]; then
+    fail "$format: deploy returns an operation ID" "no operation ID in the CLI result"
+    finish
+  fi
+}
+
+deploy_with_logging text v1
 
 agent_log="$LOG/agent.log"
 recovery_notice="telemetry: export succeeded again"
@@ -105,6 +115,20 @@ observe_recovery() {
 }
 
 observe_recovery text
+text_lifecycle() {
+  local records scope
+  records=$(grep -F " operation_id=$operation_id " "$agent_log") || return 1
+  scope="project=$PROJECT environment=$ENVN operation_id=$operation_id operation_kind=deploy actor=admin"
+  [ "$(grep -Fc ' msg="operation started" ' <<<"$records")" = 1 ] &&
+    [ "$(grep -Fc ' msg="operation ended" ' <<<"$records")" = 1 ] &&
+    grep -Fq " level=INFO msg=\"operation started\" $scope" <<<"$records" &&
+    grep -Fq " level=INFO msg=\"operation ended\" $scope state=succeeded" <<<"$records"
+}
+if wait_for "text operation lifecycle" text_lifecycle; then
+  pass "text: the returned operation ID has one scoped start and succeeded end"
+else
+  fail "text: the returned operation ID has one scoped start and succeeded end" "missing or unexpected operation records"
+fi
 if grep -Eq '^time=[^ ]+ level=INFO msg="berthy agent .+ listening on ' "$agent_log"; then
   pass "default settings write a text listening notice"
 else
@@ -129,17 +153,27 @@ if ! mv -- "$agent_log" "$LOG/agent-text.log" ||
   finish
 fi
 
+deploy_with_logging json v2
 observe_recovery json
-if jq -Rse --arg listen "$AGENT_LISTEN" --arg failure "telemetry: export failed: $failure_notice" --arg recovery "$recovery_notice" '
-  split("\n") | map(select(length > 0) | fromjson)
-  | all(.[]; type == "object" and (.msg | type == "string"))
-    and any(.[]; .msg | startswith("berthy agent ") and endswith(" listening on " + $listen))
-    and ([.[] | select(.msg | startswith("telemetry: export failed: ")) | .msg] == [$failure])
-    and ([.[] | select(.msg == $recovery)] | length == 1)
-' "$agent_log" >/dev/null 2>&1; then
+json_capture() {
+  jq -Rse --arg listen "$AGENT_LISTEN" --arg failure "telemetry: export failed: $failure_notice" --arg recovery "$recovery_notice" \
+    --arg id "$operation_id" --arg project "$PROJECT" --arg environment "$ENVN" '
+    split("\n") | map(select(length > 0) | fromjson)
+    | all(.[]; type == "object" and (.msg | type == "string"))
+      and any(.[]; .msg | startswith("berthy agent ") and endswith(" listening on " + $listen))
+      and ([.[] | select(.msg | startswith("telemetry: export failed: ")) | .msg] == [$failure])
+      and ([.[] | select(.msg == $recovery)] | length == 1)
+      and ([.[] | select(.operation_id == $id and (.msg == "operation started" or .msg == "operation ended"))]
+        | all(.[]; .level == "INFO" and .project == $project and .environment == $environment
+          and .operation_kind == "deploy" and .actor == "admin")
+          and (map([.msg, .state]) == [["operation started", null], ["operation ended", "succeeded"]]))
+  ' "$agent_log" >/dev/null 2>&1
+}
+if wait_for "JSON operation lifecycle and telemetry" json_capture; then
   pass "JSON: every line is a record and one failure and one recovery are present"
+  pass "JSON: the returned operation ID has one scoped start and succeeded end"
 else
-  fail "JSON: every line is a record and one failure and one recovery are present" "invalid records or unexpected messages"
+  fail "JSON: the capture has telemetry and the returned operation has scoped lifecycle records" "invalid records or unexpected messages"
 fi
 
 finish

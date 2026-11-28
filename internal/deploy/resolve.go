@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"berthy/internal/logctx"
 	"berthy/internal/state"
 )
 
@@ -69,7 +70,8 @@ func (c *Controller) ResolveRecovery(ctx context.Context, actor Actor, id, reaso
 	if dryRun {
 		return report, nil
 	}
-	err = c.reportHistoryMaintenance(op.ID, c.Store.ResolveRecovery(ctx, state.Actor{ID: actor.ID, Name: actor.Name, Remote: actor.Remote}, op.ID, reason))
+	ctx = logctx.With(ctx, c.operationLogger(op))
+	err = c.reportHistoryMaintenance(ctx, c.Store.ResolveRecovery(ctx, state.Actor{ID: actor.ID, Name: actor.Name, Remote: actor.Remote}, op.ID, reason))
 	if errors.Is(err, state.ErrConflict) {
 		return RecoveryReport{}, errNotRecovering
 	}
