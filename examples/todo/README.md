@@ -38,7 +38,7 @@ the CLI configuration and saves the admin token in the local credential store. I
 ```bash
 cd examples/todo
 mkdir -p ~/.config/berthy
-berthy setup -e dev --host ops@10.0.0.5 --listen 10.0.0.5:7710 \
+berthy setup -e dev --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
   --config ~/.config/berthy/config.json
 export CFG=~/.config/berthy/config.json
 ```
@@ -47,7 +47,7 @@ Add prod on the same server with another setup run. It keeps the agent's
 listen address and creates a second hosted environment with its own network:
 
 ```bash
-berthy setup -e prod --host ops@10.0.0.5 --config $CFG
+berthy setup -e prod --host ops@192.168.50.5 --config $CFG
 ```
 
 After each setup run, check `cli_key` for the saved file under `~/.berthy/keys`.
