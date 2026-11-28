@@ -68,7 +68,7 @@ func (b blockingReader) Close() error {
 	return nil
 }
 func (b blockingSource) Open(context.Context, string, OpenOptions) (io.ReadCloser, bool, error) {
-	return blockingReader{b.closed}, true, nil
+	return blockingReader(b), true, nil
 }
 func TestSplitFramesAndInvalidLines(t *testing.T) {
 	f := fakeSource{data: map[string]string{"a": frame(1, "2026-01-01T00:00:") + frame(2, "2026-01-01T00:00:02Z err\n") + frame(1, "01Z out\n")}}
