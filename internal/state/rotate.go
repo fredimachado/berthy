@@ -17,7 +17,7 @@ import (
 type sealedColumn struct {
 	table, column string
 	query         string
-	record        func(a, b string) string
+	record        func(a, b string) (string, error)
 }
 
 func secretRecord(name, registry string) string { return "secret:" + name + "\x00" + registry }
@@ -30,25 +30,33 @@ func diagnosticRecord(opID string, seq int) string {
 func approvalRecord(id string) string     { return "approval:" + id + ":request" }
 func jobOutputRecord(runID string) string { return "job_output:" + runID }
 
-func intentPart(part string) func(a, b string) string {
-	return func(opID, ordinal string) string {
-		return "intent:" + opID + ":" + ordinal + ":" + part
+func intentPart(part string) func(a, b string) (string, error) {
+	return func(opID, ordinal string) (string, error) {
+		n, err := strconv.Atoi(ordinal)
+		if err != nil {
+			return "", err
+		}
+		return intentRecord(opID, n, part), nil
 	}
 }
 
 const intentRows = `SELECT i.rowid,o.environment,i.operation_id,CAST(i.ordinal AS TEXT),i.%s FROM intents i JOIN operations o ON o.id=i.operation_id WHERE i.%[1]s IS NOT NULL`
 
 var sealedColumns = []sealedColumn{
-	{"metadata", "value", `SELECT rowid,'',name,'',value FROM metadata WHERE name='` + keyCheckName + `'`, func(a, b string) string { return keyCheckName }},
-	{"secrets", "sealed", `SELECT rowid,environment,name,registry,sealed FROM secrets`, secretRecord},
+	{"metadata", "value", `SELECT rowid,'',name,'',value FROM metadata WHERE name='` + keyCheckName + `'`, func(a, b string) (string, error) { return keyCheckName, nil }},
+	{"secrets", "sealed", `SELECT rowid,environment,name,registry,sealed FROM secrets`, func(a, b string) (string, error) { return secretRecord(a, b), nil }},
 	{"intents", "before_sealed", fmt.Sprintf(intentRows, "before_sealed"), intentPart("before")},
 	{"intents", "desired_sealed", fmt.Sprintf(intentRows, "desired_sealed"), intentPart("desired")},
 	{"intents", "receipt", fmt.Sprintf(intentRows, "receipt"), intentPart("receipt")},
-	{"diagnostics", "sealed", `SELECT d.rowid,o.environment,d.operation_id,CAST(d.seq AS TEXT),d.sealed FROM diagnostics d JOIN operations o ON o.id=d.operation_id`, func(opID, seq string) string {
-		return "diagnostic:" + opID + ":" + seq
+	{"diagnostics", "sealed", `SELECT d.rowid,o.environment,d.operation_id,CAST(d.seq AS TEXT),d.sealed FROM diagnostics d JOIN operations o ON o.id=d.operation_id`, func(opID, seq string) (string, error) {
+		n, err := strconv.Atoi(seq)
+		if err != nil {
+			return "", err
+		}
+		return diagnosticRecord(opID, n), nil
 	}},
-	{"job_runs", "output_sealed", `SELECT rowid,environment,CAST(id AS TEXT),'',output_sealed FROM job_runs WHERE output_sealed IS NOT NULL`, func(id, _ string) string { return jobOutputRecord(id) }},
-	{"approvals", "request_sealed", `SELECT rowid,environment,id,'',request_sealed FROM approvals`, func(id, _ string) string { return approvalRecord(id) }},
+	{"job_runs", "output_sealed", `SELECT rowid,environment,CAST(id AS TEXT),'',output_sealed FROM job_runs WHERE output_sealed IS NOT NULL`, func(id, _ string) (string, error) { return jobOutputRecord(id), nil }},
+	{"approvals", "request_sealed", `SELECT rowid,environment,id,'',request_sealed FROM approvals`, func(id, _ string) (string, error) { return approvalRecord(id), nil }},
 }
 
 type sealedValue struct {
@@ -72,12 +80,10 @@ func (c sealedColumn) values(ctx context.Context, tx *sql.Tx) ([]sealedValue, er
 		if err = rows.Scan(&v.rowid, &v.env, &a, &b, &v.sealed); err != nil {
 			return nil, err
 		}
-		if c.table == "intents" || c.table == "diagnostics" {
-			if _, err = strconv.Atoi(b); err != nil {
-				return nil, fmt.Errorf("invalid %s record number: %w", c.table, err)
-			}
+		v.record, err = c.record(a, b)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s record number: %w", c.table, err)
 		}
-		v.record = c.record(a, b)
 		out = append(out, v)
 	}
 	return out, rows.Err()

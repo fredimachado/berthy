@@ -52,7 +52,7 @@ func createStage(parent *os.File, name string) (*staging, *os.File, error) {
 func finishStageWrite(*os.File) error  { return nil }
 func closeStageWrite(f *os.File) error { return f.Close() }
 func closeStage(s *staging) {
-	s.dir.Close() //nolint:errcheck // Publication and directory sync determine the result; this releases the pinned directory.
+	s.dir.Close() //nolint:errcheck // This releases a pinned directory; save returns the staging error or the publication and verification result.
 }
 
 func removeStage(s *staging, info os.FileInfo) {
@@ -66,7 +66,7 @@ func removeStage(s *staging, info os.FileInfo) {
 	fi, err := current.Stat()
 	current.Close() //nolint:errcheck // The stat and identity comparison determine whether cleanup is safe.
 	if err == nil && os.SameFile(s.outerInfo, fi) {
-		_ = unix.Unlinkat(int(s.parent.Fd()), s.outer, unix.AT_REMOVEDIR) //nolint:errcheck // Publication or its error determines the result; this removes the staging directory.
+		_ = unix.Unlinkat(int(s.parent.Fd()), s.outer, unix.AT_REMOVEDIR) //nolint:errcheck // Best-effort cleanup; save returns the staging error or the publication and verification result.
 	}
 }
 func openDir(parent *os.File, name string) (*os.File, error) {
@@ -130,7 +130,7 @@ func removeOwn(dir *os.File, name string, info os.FileInfo) {
 	current, err := f.Stat()
 	f.Close() //nolint:errcheck // The stat and identity comparison determine whether cleanup is safe.
 	if err == nil && os.SameFile(info, current) {
-		_ = unix.Unlinkat(int(dir.Fd()), name, 0) //nolint:errcheck // Publication or its error determines the result; this removes the staged entry.
+		_ = unix.Unlinkat(int(dir.Fd()), name, 0) //nolint:errcheck // Best-effort cleanup; save returns the staging error or the publication and verification result.
 	}
 }
 func syncDirectory(dir *os.File) error { return dir.Sync() }

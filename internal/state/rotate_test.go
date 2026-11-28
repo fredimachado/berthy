@@ -18,18 +18,22 @@ var rotator = Actor{ID: "admin-id", Name: "alice", Remote: "10.0.0.9:2"}
 func TestRotateRejectsMalformedRecordNumbers(t *testing.T) {
 	for _, table := range []string{"intents", "diagnostics"} {
 		t.Run(table, func(t *testing.T) {
-			s, _, _ := keyedStore(t, randomKey(t))
-			defer s.Close()
-			opID := fillState(t, s)
-			column := "ordinal"
-			if table == "diagnostics" {
-				column = "seq"
-			}
-			if _, err := s.db.Exec("UPDATE "+table+" SET "+column+"='invalid' WHERE operation_id=? AND "+column+"=0", opID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.RotateKey(context.Background(), rotator, false); err == nil {
-				t.Fatal("rotation succeeded with an invalid record number")
+			for _, dryRun := range []bool{true, false} {
+				t.Run(strconv.FormatBool(dryRun), func(t *testing.T) {
+					s, _, _ := keyedStore(t, randomKey(t))
+					defer s.Close()
+					opID := fillState(t, s)
+					column := "ordinal"
+					if table == "diagnostics" {
+						column = "seq"
+					}
+					if _, err := s.db.Exec("UPDATE "+table+" SET "+column+"='invalid' WHERE operation_id=? AND "+column+"=0", opID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.RotateKey(context.Background(), rotator, dryRun); !errors.Is(err, strconv.ErrSyntax) {
+						t.Fatalf("rotation error = %v, want invalid record number", err)
+					}
+				})
 			}
 		})
 	}
