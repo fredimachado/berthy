@@ -118,7 +118,7 @@ func writeFileAtomic(path string, data []byte) error {
 	ok := false
 	defer func() {
 		if !ok {
-			_ = tmp.Close() //nolint:errcheck // The failed write, chmod, close or rename decides the result.
+			_ = tmp.Close()     //nolint:errcheck // The failed write, chmod, close or rename decides the result.
 			_ = os.Remove(name) //nolint:errcheck // The failed operation decides the result; this removes its temporary file.
 		}
 	}()
