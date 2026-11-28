@@ -55,7 +55,6 @@ func TestTTYAndMalformed(t *testing.T) {
 	}
 }
 
-type blockingSource struct{ closed chan struct{} }
 type blockingReader struct{ closed chan struct{} }
 
 func (b blockingReader) Read([]byte) (int, error) { <-b.closed; return 0, io.EOF }
@@ -66,9 +65,6 @@ func (b blockingReader) Close() error {
 		close(b.closed)
 	}
 	return nil
-}
-func (b blockingSource) Open(context.Context, string, OpenOptions) (io.ReadCloser, bool, error) {
-	return blockingReader(b), true, nil
 }
 func TestSplitFramesAndInvalidLines(t *testing.T) {
 	f := fakeSource{data: map[string]string{"a": frame(1, "2026-01-01T00:00:") + frame(2, "2026-01-01T00:00:02Z err\n") + frame(1, "01Z out\n")}}
