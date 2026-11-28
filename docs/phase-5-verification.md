@@ -167,6 +167,8 @@ from `apt` ran as a transient systemd unit, `127.0.0.1:9000` to `172.31.250.1:19
 
 ### Running setup
 
+These historical commands use `10.0.0.5`; current setup requires the host networks and the Swarm ingress and shared overlay subnets to be disjoint.
+
 ```bash
 # from the application's repository, so setup reads `network` and `protected` from the manifest
 mkdir -p ~/.config/berthy

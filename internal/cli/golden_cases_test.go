@@ -24,7 +24,7 @@ func goldenSetup(t *testing.T) string {
 	t.Cleanup(func() { hiddenInput = old })
 	f := setupFlags{env: "prod", config: "/home/me/.config/berthy/config.json"}
 	from := setupFrom{project: "todo", manifest: &manifest.Manifest{}, ingress: true}
-	report := setupReport{Project: "todo", Environment: "prod", Target: "ops@10.0.0.5", OK: true}
+	report := setupReport{Project: "todo", Environment: "prod", Target: "ops@192.168.50.5", OK: true}
 	session := &setup.Session{KeyCopyPath: "/home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key", Token: "<token>", TokenLive: true, TokenEnv: "BERTHY_TODO_PROD_TOKEN"}
 	var out, errs bytes.Buffer
 	code := writeSetupReport(context.Background(), f, from, report, session, &out, &errs)

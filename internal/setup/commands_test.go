@@ -200,7 +200,7 @@ func TestDryRunListsWhatARealRunSendsInEachStep(t *testing.T) {
 		}, nil},
 		{"new configuration", func(t *testing.T) *agentFake {
 			f := setUpAgent(t, exe)
-			f.probe = with(without(f.probe, "network="), "network=overlay swarm true newnet")
+			f.probe = with(without(f.probe, "network="), `network=overlay swarm true newnet [{"Subnet":"10.253.0.0/24"}]`)
 			return f
 		},
 			func(_ *testing.T, o *Options) { o.Network = "newnet" }},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -551,11 +552,19 @@ func networkStep(ctx context.Context, s *Session) (string, string, error) {
 	if f.NetworkError != "" {
 		return "", "", fmt.Errorf("could not inspect network %s: %s", name, clean(f.NetworkError))
 	}
-	if f.NetworkFound {
-		if f.NetworkDriver == "overlay" && f.NetworkScope == "swarm" && f.NetworkAttachable {
-			return StatusOK, name + " (attachable overlay)", nil
+	if f.SwarmState == "active" && f.SwarmManager {
+		if f.IngressError != "" {
+			return "", "", fmt.Errorf("could not inspect network ingress: %s", clean(f.IngressError))
 		}
-		return "", "", fmt.Errorf("network %s exists but is not an attachable overlay", name)
+		if err := checkOverlaySubnets("ingress", f.IngressSubnets, f.HostPrefixes); err != nil {
+			return "", "", err
+		}
+	}
+	if f.NetworkFound {
+		if err := checkSharedNetwork(name, f); err != nil {
+			return "", "", err
+		}
+		return StatusOK, name + " (attachable overlay)", nil
 	}
 	if s.DryRun {
 		s.Log.Would(script)
@@ -564,5 +573,42 @@ func networkStep(ctx context.Context, s *Session) (string, string, error) {
 	if _, err := s.change(ctx, "creating network "+name, script); err != nil {
 		return "", "", err
 	}
+	if err := s.reprobe(ctx); err != nil {
+		return "", "", err
+	}
+	f = s.F
+	if f.NetworkError != "" {
+		return "", "", fmt.Errorf("could not inspect network %s: %s", name, clean(f.NetworkError))
+	}
+	if !f.NetworkFound {
+		return "", "", fmt.Errorf("network %s was created but could not be found", name)
+	}
+	if err := checkSharedNetwork(name, f); err != nil {
+		return "", "", err
+	}
 	return StatusChanged, "created network " + name, nil
+}
+
+func checkSharedNetwork(name string, f *Facts) error {
+	if f.NetworkDriver != "overlay" || f.NetworkScope != "swarm" || !f.NetworkAttachable {
+		return fmt.Errorf("network %s exists but is not an attachable overlay", name)
+	}
+	return checkOverlaySubnets(name, f.NetworkSubnets, f.HostPrefixes)
+}
+
+func checkOverlaySubnets(name string, subnets, hostPrefixes []netip.Prefix) error {
+	if len(subnets) == 0 {
+		return fmt.Errorf("could not determine the subnet of network %s", name)
+	}
+	if len(hostPrefixes) == 0 {
+		return errors.New("could not determine host network prefixes")
+	}
+	for _, subnet := range subnets {
+		for _, host := range hostPrefixes {
+			if subnet.Overlaps(host) {
+				return fmt.Errorf("network %s subnet %s overlaps host network %s", name, subnet, host)
+			}
+		}
+	}
+	return nil
 }

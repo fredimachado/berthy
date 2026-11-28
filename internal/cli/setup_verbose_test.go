@@ -21,12 +21,12 @@ import (
 )
 
 // freshNoDocker is a server with nothing set up. Its probe changes as setup changes the server: no Docker, then Docker with no
-// Swarm, then a Swarm with no network.
+// Swarm, then a Swarm with no network, then the created network.
 func freshNoDocker(t *testing.T, target string) *setupServer {
 	t.Helper()
 	withSetupBuild(t, elfBinary(t))
 	dockerOnly := freshProbe + "docker=/usr/bin/docker\ndocker_client_version=29.9.3\ndocker_active=active\ndocker_enabled=enabled\ndocker_version=29.9.3\n"
-	return &setupServer{target: target, probes: []string{freshProbe, dockerOnly + "swarm=inactive false\n", dockerOnly + "swarm=active true\n"}}
+	return &setupServer{target: target, probes: []string{freshProbe, dockerOnly + "swarm=inactive false\n", dockerOnly + "swarm=active true\n" + `ingress_subnets=[{"Subnet":"10.254.0.0/24"}]` + "\n", dockerProbe}}
 }
 
 // setupArgs are the arguments of a setup of p5 on ops@s1 that reads no manifest, plus extra.

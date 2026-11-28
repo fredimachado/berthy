@@ -90,8 +90,8 @@ apps:
 protected: true
 servers:
   web1:
-    ssh: ops@10.0.0.5
-    address: 10.0.0.5
+    ssh: ops@192.168.50.5
+    address: 192.168.50.5
 ```
 
 Check both without a server: `berthy config validate -e prod`.
@@ -103,7 +103,7 @@ berthy setup -e prod --dry-run
 berthy setup -e prod
 ```
 
-Later runs are the same command. `--host ops@10.0.0.5 --listen 10.0.0.5:7710` still works without a `servers` entry. If setup prints the token because it could not confirm a save, keep it privately and set it in the named variable. The default token variable is `BERTHY_<PROJECT>_<ENVIRONMENT>_TOKEN` (here `hello` from the manifest). Run one `berthy setup` at a time against a server.
+Later runs are the same command. `--host ops@192.168.50.5 --listen 192.168.50.5:7710` still works without a `servers` entry. If setup prints the token because it could not confirm a save, keep it privately and set it in the named variable. The default token variable is `BERTHY_<PROJECT>_<ENVIRONMENT>_TOKEN` (here `hello` from the manifest). Run one `berthy setup` at a time against a server.
 
 Remote setup saves a private copy of the encryption key under `~/.berthy/keys`. Check `cli_key` for the saved path. If it says `not saved`, follow the first instruction under `next steps`. Keep another copy in a password manager. You need the key to recover secrets if the server is lost. See the [key backup instructions](docs/user-guide.md#save-three-things).
 

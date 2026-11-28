@@ -94,7 +94,7 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 	case strings.Contains(script, "uname -s"):
 		out := s.nextProbe()
 		if match := probedNetwork.FindStringSubmatch(script); len(match) == 2 {
-			out = strings.Replace(out, "network=overlay swarm true\n", "network=overlay swarm true "+match[1]+"\n", 1)
+			out = strings.Replace(out, "network=overlay swarm true ", "network=overlay swarm true "+match[1]+" ", 1)
 		}
 		return setup.Result{Stdout: []byte(out)}, nil
 	case strings.Contains(script, "agent setup-probe doctor"):
@@ -128,11 +128,11 @@ func (s *setupServer) ran(marker string) bool {
 	return false
 }
 
-const freshProbe = "os=Linux\narch=x86_64\nsystemd=yes\naddr=172.31.250.10\ncurl=/usr/bin/curl\n"
+const freshProbe = "os=Linux\narch=x86_64\nsystemd=yes\naddr=172.31.250.10/24\ncurl=/usr/bin/curl\n"
 
-const dockerProbe = "os=Linux\narch=x86_64\nsystemd=yes\naddr=172.31.250.10\ncurl=/usr/bin/curl\ndocker=/usr/bin/docker\n" +
+const dockerProbe = "os=Linux\narch=x86_64\nsystemd=yes\naddr=172.31.250.10/24\ncurl=/usr/bin/curl\ndocker=/usr/bin/docker\n" +
 	"docker_client_version=29.9.3\ndocker_active=active\ndocker_enabled=enabled\ndocker_version=29.9.3\nswarm=active true\n" +
-	"network=overlay swarm true\n"
+	`ingress_subnets=[{"Subnet":"10.254.0.0/24"}]` + "\n" + `network=overlay swarm true [{"Subnet":"10.253.0.0/24"}]` + "\n"
 
 // elfBinary writes the header of an executable ELF file for x86-64 and returns its path.
 func elfBinary(t *testing.T) string {

@@ -2,7 +2,9 @@ package setup
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/netip"
 	"path"
 	"slices"
 	"strconv"
@@ -11,11 +13,12 @@ import (
 
 // Facts is what one probe of the server found. A fact the server could not give is the zero value.
 type Facts struct {
-	OS, Arch string
-	Systemd  bool
-	Addrs    []string
-	Curl     bool
-	Wget     bool
+	OS, Arch     string
+	Systemd      bool
+	Addrs        []string
+	HostPrefixes []netip.Prefix
+	Curl         bool
+	Wget         bool
 
 	Docker              bool
 	DockerVersion       string // the Engine's version, from the daemon; empty when the daemon is not running
@@ -31,6 +34,9 @@ type Facts struct {
 	NetworkDriver     string
 	NetworkScope      string
 	NetworkAttachable bool
+	NetworkSubnets    []netip.Prefix
+	IngressSubnets    []netip.Prefix
+	IngressError      string
 	NetworkError      string // why the network could not be inspected, when it could not and is not simply missing
 
 	// What the agent needs on the server. Hashes are SHA-256 in hex; an empty one means the file is not there.
@@ -52,7 +58,7 @@ const probeScript = `set -f
 echo "os=$(uname -s 2>/dev/null)"
 echo "arch=$(uname -m 2>/dev/null)"
 if [ -d /run/systemd/system ]; then echo "systemd=yes"; else echo "systemd="; fi
-ips=$(ip -o addr show 2>/dev/null | sed -n 's|^[0-9]*: *[^ ]* *inet6\{0,1\} \([^ /]*\)/.*|\1|p')
+ips=$(ip -o addr show 2>/dev/null | sed -n 's|^[0-9]*: *[^ ]* *inet6\{0,1\} \([^ ]*/[^ ]*\).*|\1|p')
 [ -n "$ips" ] || ips=$(hostname -I 2>/dev/null | tr ' ' '\n')
 for a in $ips; do echo "addr=$a"; done
 echo "curl=$(command -v curl 2>/dev/null)"
@@ -68,8 +74,31 @@ if [ -n "$d" ]; then
     t=
     command -v timeout >/dev/null 2>&1 && t="timeout 30"
     echo "docker_version=$($t docker version --format '{{.Server.Version}}' 2>/dev/null)"
-    echo "swarm=$($t docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}' 2>/dev/null)"
-    out=$($t docker network inspect -f '{{.Driver}} {{.Scope}} {{.Attachable}} {{.Name}}' %s 2>&1)
+    swarm=$($t docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}' 2>/dev/null)
+    echo "swarm=$swarm"
+    if [ "$swarm" = "active true" ]; then
+      # Keep stdout and stderr separate without writing a file in a dry run.
+      marker='
+berthy_ingress_result='
+      newline='
+'
+      captured=$(
+        { err=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>&1 1>&3); code=$?
+          printf '\nberthy_ingress_result=%%s\n%%s\n.' "$code" "$err"
+        } 3>&1
+      )
+      result=${captured#*"$marker"}
+      code=${result%%%%"$newline"*}
+      if [ "$code" -eq 0 ] 2>/dev/null; then
+        echo "ingress_subnets=${captured%%%%"$marker"*}"
+      else
+        err=${result#*"$newline"}
+        err=${err%%%%"$newline"*}
+        [ -n "$err" ] || err="inspect exited $code"
+        echo "ingress_error=$err"
+      fi
+    fi
+    out=$($t docker network inspect -f '{{.Driver}} {{.Scope}} {{.Attachable}} {{.Name}} {{json .IPAM.Config}}' %s 2>&1)
     if [ $? -eq 0 ]; then
       echo "network=$out"
     else
@@ -131,7 +160,10 @@ func ParseFacts(out string) *Facts {
 		case "systemd":
 			f.Systemd = value == "yes"
 		case "addr":
-			if value != "" {
+			if p, err := netip.ParsePrefix(value); err == nil {
+				f.Addrs = append(f.Addrs, p.Addr().String())
+				f.HostPrefixes = append(f.HostPrefixes, p.Masked())
+			} else if value != "" {
 				f.Addrs = append(f.Addrs, value)
 			}
 		case "curl":
@@ -155,13 +187,24 @@ func ParseFacts(out string) *Facts {
 			}
 			f.SwarmManager = len(fields) > 1 && fields[1] == "true"
 		case "network":
-			if fields := strings.Fields(value); len(fields) >= 3 {
+			var fields []string
+			for len(fields) < 4 && value != "" {
+				field, rest, _ := strings.Cut(value, " ")
+				fields = append(fields, field)
+				value = strings.TrimSpace(rest)
+			}
+			if len(fields) >= 3 {
 				f.NetworkFound = true
 				f.NetworkDriver, f.NetworkScope, f.NetworkAttachable = fields[0], fields[1], fields[2] == "true"
-				if len(fields) >= 4 {
+				if len(fields) == 4 {
 					f.NetworkName = fields[3]
 				}
+				f.NetworkSubnets = parseSubnets(value)
 			}
+		case "ingress_subnets":
+			f.IngressSubnets = parseSubnets(value)
+		case "ingress_error":
+			f.IngressError = value
 		case "network_error":
 			f.NetworkError = value
 		case "bin_sha":
@@ -185,6 +228,22 @@ func ParseFacts(out string) *Facts {
 		}
 	}
 	return f
+}
+
+func parseSubnets(value string) []netip.Prefix {
+	var configs []struct{ Subnet string }
+	if err := json.Unmarshal([]byte(value), &configs); err != nil || len(configs) == 0 {
+		return nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(configs))
+	for _, config := range configs {
+		prefix, err := netip.ParsePrefix(config.Subnet)
+		if err != nil {
+			return nil
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes
 }
 
 // PathFacts describe one hosted environment's key and state directory.
