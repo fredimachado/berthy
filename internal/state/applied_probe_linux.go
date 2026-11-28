@@ -26,7 +26,7 @@ func HasAppliedApps(ctx context.Context, stateDir string, id scope.ID) (bool, er
 	if err != nil {
 		return false, err
 	}
-	defer db.Close()
+	defer db.Close() //nolint:errcheck // The read-only transaction determines the result; close releases the database.
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return false, err

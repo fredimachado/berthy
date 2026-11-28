@@ -32,7 +32,7 @@ func jobOutputRecord(runID string) string { return "job_output:" + runID }
 
 func intentPart(part string) func(a, b string) string {
 	return func(opID, ordinal string) string {
-		n, _ := strconv.Atoi(ordinal)
+		n, _ := strconv.Atoi(ordinal) //nolint:errcheck // Ordinals are stored from ints; opening the sealed value rejects a mismatched record.
 		return intentRecord(opID, n, part)
 	}
 }
@@ -46,7 +46,7 @@ var sealedColumns = []sealedColumn{
 	{"intents", "desired_sealed", fmt.Sprintf(intentRows, "desired_sealed"), intentPart("desired")},
 	{"intents", "receipt", fmt.Sprintf(intentRows, "receipt"), intentPart("receipt")},
 	{"diagnostics", "sealed", `SELECT d.rowid,o.environment,d.operation_id,CAST(d.seq AS TEXT),d.sealed FROM diagnostics d JOIN operations o ON o.id=d.operation_id`, func(opID, seq string) string {
-		n, _ := strconv.Atoi(seq)
+		n, _ := strconv.Atoi(seq) //nolint:errcheck // Sequences are stored from ints; opening the sealed value rejects a mismatched record.
 		return diagnosticRecord(opID, n)
 	}},
 	{"job_runs", "output_sealed", `SELECT rowid,environment,CAST(id AS TEXT),'',output_sealed FROM job_runs WHERE output_sealed IS NOT NULL`, func(id, _ string) string { return jobOutputRecord(id) }},
@@ -151,7 +151,7 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 	committed := false
 	defer func() {
 		if !committed {
-			os.Remove(s.keyFile + KeyNextSuffix)
+			os.Remove(s.keyFile + KeyNextSuffix) //nolint:errcheck // The uncommitted rotation error determines the result; this removes its staged key.
 		}
 	}()
 

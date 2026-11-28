@@ -160,17 +160,20 @@ func Open(stateDir, keyFile, environment string) (*Store, error) {
 	}
 	fresh, err := prepareDatabase(stateDir)
 	if err != nil {
-		owner.Close()
+		owner.Close() //nolint:errcheck // The database preparation error determines the result.
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", filepath.Join(stateDir, "state.db"))
 	if err != nil {
-		owner.Close()
+		owner.Close() //nolint:errcheck // The database open error determines the result.
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, env: environment, owner: owner, keyFile: keyFile}
-	fail := func(err error) (*Store, error) { s.Close(); return nil, err }
+	fail := func(err error) (*Store, error) {
+		s.Close() //nolint:errcheck // The initialization error determines the result; close releases the store.
+		return nil, err
+	}
 	if _, err = db.Exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`); err != nil {
 		return fail(err)
 	}

@@ -139,7 +139,7 @@ func writeKeyFile(path string, key []byte) error {
 		err = os.Rename(tmp, path)
 	}
 	if err != nil {
-		os.Remove(tmp)
+		os.Remove(tmp) //nolint:errcheck // The write, sync, close or rename error determines the result.
 		return err
 	}
 	return syncDir(filepath.Dir(path))
