@@ -228,6 +228,7 @@ func TestResolveTagCancellationInterruptsRequest(t *testing.T) {
 func TestResolveTagSharesOverallDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		type observation struct {
+			start    time.Time
 			deadline time.Time
 			ok       bool
 		}
@@ -241,13 +242,13 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 		p := registrycheck.Probe{Host: "ghcr.io", HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			calls++
 			deadline, ok := r.Context().Deadline()
-			observations <- observation{deadline, ok}
+			observations <- observation{time.Now(), deadline, ok}
 			switch calls {
 			case 1:
-				time.Sleep(4 * time.Second)
+				<-time.After(4 * time.Second)
 				return response(r, 401, "", http.Header{"Www-Authenticate": []string{`Bearer realm="https://ghcr.io/token"`}}), nil
 			case 2:
-				time.Sleep(4 * time.Second)
+				<-time.After(4 * time.Second)
 				return response(r, 200, `{"token":"fixture"}`, nil), nil
 			default:
 				select {
@@ -260,11 +261,14 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 			}
 		})}}
 		go func() { _, err := p.ResolveTag(context.Background(), "acme/api", "v1"); result <- err }()
-		time.Sleep(16 * time.Second)
+		err := <-result
 		synctest.Wait()
 		for i := 0; i < 3; i++ {
 			select {
 			case got := <-observations:
+				if want := start.Add(time.Duration(i*4) * time.Second); !got.start.Equal(want) {
+					t.Errorf("request %d started at %v, want %v", i+1, got.start, want)
+				}
 				if !got.ok || !got.deadline.Equal(start.Add(15*time.Second)) {
 					t.Error("request lacks the shared overall deadline")
 				}
@@ -280,13 +284,8 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 		default:
 			t.Error("retry did not stop at the deadline")
 		}
-		select {
-		case err := <-result:
-			if err == nil {
-				t.Error("expired operation succeeded")
-			}
-		default:
-			t.Error("resolver did not return at the deadline")
+		if err == nil {
+			t.Error("expired operation succeeded")
 		}
 	})
 }
