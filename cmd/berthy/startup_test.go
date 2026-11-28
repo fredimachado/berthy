@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,7 +19,7 @@ func buildBerthy(t *testing.T) string {
 	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
-		goBin = filepath.Join(runtime.GOROOT(), "bin", "go")
+		t.Fatalf("find go: %v", err)
 	}
 	bin := filepath.Join(t.TempDir(), "berthy")
 	cmd := exec.Command(goBin, "build", "-o", bin, "berthy/cmd/berthy")
