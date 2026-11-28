@@ -235,7 +235,11 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 		observations := make(chan observation, 3)
 		stopped := make(chan error, 1)
 		released := make(chan struct{})
-		result := make(chan error, 1)
+		type completion struct {
+			err error
+			at  time.Time
+		}
+		result := make(chan completion, 1)
 		defer close(released)
 		calls := 0
 		start := time.Now()
@@ -260,9 +264,37 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 				return nil, errors.New("transport stopped")
 			}
 		})}}
-		go func() { _, err := p.ResolveTag(context.Background(), "acme/api", "v1"); result <- err }()
-		err := <-result
-		synctest.Wait()
+		go func() {
+			_, err := p.ResolveTag(context.Background(), "acme/api", "v1")
+			result <- completion{err, time.Now()}
+		}()
+		var got completion
+		completed := false
+		select {
+		case got = <-result:
+			completed = true
+		case <-time.After(15 * time.Second):
+			synctest.Wait()
+			select {
+			case got = <-result:
+				completed = true
+			default:
+				t.Error("resolver did not return at the deadline")
+				select {
+				case <-result:
+				case <-time.After(time.Minute):
+					t.Error("resolver did not return during cleanup")
+				}
+			}
+		}
+		if completed {
+			if !got.at.Equal(start.Add(15 * time.Second)) {
+				t.Errorf("resolver returned at %v, want the deadline %v", got.at, start.Add(15*time.Second))
+			}
+			if got.err == nil {
+				t.Error("expired operation succeeded")
+			}
+		}
 		for i := 0; i < 3; i++ {
 			select {
 			case got := <-observations:
@@ -283,9 +315,6 @@ func TestResolveTagSharesOverallDeadline(t *testing.T) {
 			}
 		default:
 			t.Error("retry did not stop at the deadline")
-		}
-		if err == nil {
-			t.Error("expired operation succeeded")
 		}
 	})
 }

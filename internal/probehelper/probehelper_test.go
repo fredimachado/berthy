@@ -289,6 +289,7 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 	defer func() {
 		cancel()
 		if !joined {
+			l.Close()
 			<-done
 		}
 	}()
@@ -303,9 +304,13 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	cancel()
-	err = <-done
-	joined = true
-	if err != nil {
-		t.Fatalf("Serve after shutdown: %v", err)
+	select {
+	case err = <-done:
+		joined = true
+		if err != nil {
+			t.Fatalf("Serve after shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return after its context ended")
 	}
 }

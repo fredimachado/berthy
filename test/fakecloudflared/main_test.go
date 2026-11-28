@@ -222,6 +222,8 @@ func TestConnectorLogsRunningPeriodicallyAndStopsOnCancel(t *testing.T) {
 		case err := <-done:
 			joined = true
 			t.Fatalf("connector stopped before %q: %v", want, err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("connector did not log %q", want)
 		}
 	}
 	cancel()
