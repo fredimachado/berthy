@@ -10,8 +10,8 @@ import (
 
 func TestProbeCapturesIngressInspectFailure(t *testing.T) {
 	for _, tc := range []struct{ name, inspect, want string }{
-		{"failure with stderr", `echo '[{"Subnet":"10.1.0.0/24"}]'; echo 'daemon timed out' >&2; exit 1`, "ingress_error=daemon timed out"},
-		{"failure without stderr", `exit 1`, "ingress_error=inspect exited 1"},
+		{"failure with stderr", `echo '[{"Subnet":"10.1.0.0/24"}]'; echo 'private-inspect-detail' >&2; exit 1`, "ingress_error=yes"},
+		{"failure without stderr", `exit 1`, "ingress_error=yes"},
 		{"successful empty IPAM", `echo '[]'`, "ingress_subnets=[]"},
 		{"successful IPAM with warning", `echo 'warning' >&2; echo '[{"Subnet":"10.1.0.0/24"}]'`, `ingress_subnets=[{"Subnet":"10.1.0.0/24"}]`},
 	} {
@@ -33,6 +33,9 @@ func TestProbeCapturesIngressInspectFailure(t *testing.T) {
 			}
 			if !strings.Contains(string(out), tc.want+"\n") {
 				t.Errorf("probe output = %q, want %q", out, tc.want)
+			}
+			if strings.Contains(string(out), "private-inspect-detail") {
+				t.Errorf("probe exposed inspect stderr: %q", out)
 			}
 			if tc.name == "failure with stderr" && strings.Contains(string(out), "ingress_subnets=") {
 				t.Errorf("failed inspect supplied subnet: %q", out)

@@ -29,15 +29,15 @@ type Facts struct {
 	SwarmState   string // the Swarm's local node state: inactive, active, pending, error or locked; empty when unknown
 	SwarmManager bool
 
-	NetworkFound      bool
-	NetworkName       string
-	NetworkDriver     string
-	NetworkScope      string
-	NetworkAttachable bool
-	NetworkSubnets    []netip.Prefix
-	IngressSubnets    []netip.Prefix
-	IngressError      string
-	NetworkError      string // why the network could not be inspected, when it could not and is not simply missing
+	NetworkFound         bool
+	NetworkName          string
+	NetworkDriver        string
+	NetworkScope         string
+	NetworkAttachable    bool
+	NetworkSubnets       []netip.Prefix
+	IngressSubnets       []netip.Prefix
+	IngressInspectFailed bool
+	NetworkInspectFailed bool // the network could not be inspected and is not simply missing
 
 	// What the agent needs on the server. Hashes are SHA-256 in hex; an empty one means the file is not there.
 	BinSHA          string // /usr/local/bin/berthy
@@ -77,25 +77,10 @@ if [ -n "$d" ]; then
     swarm=$($t docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}' 2>/dev/null)
     echo "swarm=$swarm"
     if [ "$swarm" = "active true" ]; then
-      # Keep stdout and stderr separate without writing a file in a dry run.
-      marker='
-berthy_ingress_result='
-      newline='
-'
-      captured=$(
-        { err=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>&1 1>&3); code=$?
-          printf '\nberthy_ingress_result=%%s\n%%s\n.' "$code" "$err"
-        } 3>&1
-      )
-      result=${captured#*"$marker"}
-      code=${result%%%%"$newline"*}
-      if [ "$code" -eq 0 ] 2>/dev/null; then
-        echo "ingress_subnets=${captured%%%%"$marker"*}"
+      if subnets=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>/dev/null); then
+        echo "ingress_subnets=$subnets"
       else
-        err=${result#*"$newline"}
-        err=${err%%%%"$newline"*}
-        [ -n "$err" ] || err="inspect exited $code"
-        echo "ingress_error=$err"
+        echo "ingress_error=yes"
       fi
     fi
     out=$($t docker network inspect -f '{{.Driver}} {{.Scope}} {{.Attachable}} {{.Name}} {{json .IPAM.Config}}' %s 2>&1)
@@ -104,7 +89,7 @@ berthy_ingress_result='
     else
       case "$out" in
         *"No such network"*|*"not found"*) ;;
-        *) echo "network_error=$(echo "$out" | head -n 1)" ;;
+        *) echo "network_error=yes" ;;
       esac
     fi
   fi
@@ -136,11 +121,7 @@ func Probe(ctx context.Context, r Runner, network string) (*Facts, error) {
 	if res.Code != 0 {
 		return nil, fmt.Errorf("could not read the state of %s: %s", r.Target(), failureText(res))
 	}
-	facts := ParseFacts(string(res.Stdout))
-	if facts.NetworkFound && facts.NetworkName != network {
-		facts.NetworkError = "inspected network name does not match the requested name"
-	}
-	return facts, nil
+	return ParseFacts(string(res.Stdout)), nil
 }
 
 // ParseFacts reads the key=value lines of the probe. Lines it does not know, or cannot split, are ignored.
@@ -204,9 +185,9 @@ func ParseFacts(out string) *Facts {
 		case "ingress_subnets":
 			f.IngressSubnets = parseSubnets(value)
 		case "ingress_error":
-			f.IngressError = value
+			f.IngressInspectFailed = value != ""
 		case "network_error":
-			f.NetworkError = value
+			f.NetworkInspectFailed = value != ""
 		case "bin_sha":
 			f.BinSHA = value
 		case "user":
