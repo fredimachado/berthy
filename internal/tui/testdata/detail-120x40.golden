@@ -7,6 +7,7 @@
 │   web  2/2 running                                                                                                   │
 │   ├── ● running · healthy · restarts 0 · sha256:abcdef01 · aaaaaaaaaaaa                                              │
 │   ╰── ● running · healthy · restarts 2 · sha256:abcdef01 · bbbbbbbbbbbb                                              │
+│     Docker name: demo-prod-api-web                                                                                   │
 │                                                                                                                      │
 │ Recent deploys  last 3                                                                                               │
 │   ✔ 10m ago   v1.0.2 · sha256:abcdef01 commit c3                                                                     │
@@ -22,7 +23,6 @@
 │ Backups  1 backup                                                                                                    │
 │   main-db  volume data  0 */6 * * *                                                                                  │
 │       ✔ last success 3h ago · 3.0 MiB                                                                                │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

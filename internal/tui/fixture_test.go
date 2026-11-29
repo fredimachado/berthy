@@ -39,7 +39,7 @@ func tptr(t time.Time) *time.Time { return &t }
 const digestA = "127.0.0.1:15001/app@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 
 func fixtureApps() []api.App {
-	return []api.App{
+	apps := []api.App{
 		{
 			Ref: api.AppRef{Kind: "image", Name: "api"},
 			Roles: []api.Role{{Name: "web", Desired: u64(2), Running: 2, Replicas: []api.Replica{
@@ -65,6 +65,22 @@ func fixtureApps() []api.App {
 			},
 		},
 	}
+	for i := range apps {
+		apps[i].Managed = boolp(true)
+		apps[i].AppKey = apps[i].Ref.Name
+		if apps[i].Ref.Kind == "compose" {
+			apps[i].DockerName = apps[i].Ref.Name
+		} else {
+			for j := range apps[i].Roles {
+				apps[i].Roles[j].DockerName = "demo-prod-" + apps[i].Ref.Name + "-" + apps[i].Roles[j].Name
+			}
+			if len(apps[i].Roles) == 1 {
+				apps[i].DockerName = apps[i].Roles[0].DockerName
+			}
+		}
+	}
+	return apps
+
 }
 
 func fixtureHistory() []historyRow {

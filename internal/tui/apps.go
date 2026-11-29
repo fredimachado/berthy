@@ -161,6 +161,7 @@ type appsModel struct {
 	apps      []api.App
 	shown     []int
 	loaded    bool
+	all       bool
 }
 
 func newAppsModel(st styles) appsModel {
@@ -205,12 +206,14 @@ func (a *appsModel) refilter() {
 		query = a.filter.Value()
 	}
 	a.shown = a.shown[:0]
-	for i, app := range a.apps {
-		if matches(app.Ref.Name, query) {
+	indices, _ := api.InventoryRows(a.apps, a.all)
+	for _, i := range indices {
+		app := a.apps[i]
+		if matches(app.DisplayName(), query) || matches(app.DisplayDockerName(), query) {
 			a.shown = append(a.shown, i)
 		}
 	}
-	sort.SliceStable(a.shown, func(i, j int) bool { return a.apps[a.shown[i]].Ref.Name < a.apps[a.shown[j]].Ref.Name })
+	sort.SliceStable(a.shown, func(i, j int) bool { return a.apps[a.shown[i]].DisplayName() < a.apps[a.shown[j]].DisplayName() })
 	// The table needs to know how many rows there are for its cursor; refresh draws them.
 	a.table.SetRows(make([]table.Row, len(a.shown)))
 	if a.table.Cursor() >= len(a.shown) {
@@ -224,7 +227,7 @@ func appColumns(w int) []table.Column {
 	wide := w >= 100
 	cols := []table.Column{{Title: "", Width: 3}, {Title: "App"}}
 	if wide {
-		cols = append(cols, table.Column{Title: "Kind", Width: 10}, table.Column{Title: "Roles"})
+		cols = append(cols, table.Column{Title: "Kind", Width: 10}, table.Column{Title: "Roles"}, table.Column{Title: "Docker name"})
 	}
 	cols = append(cols,
 		table.Column{Title: "Replicas", Width: 10},
@@ -242,12 +245,14 @@ func appColumns(w int) []table.Column {
 		switch cols[i].Title {
 		case "App":
 			if wide {
-				cols[i].Width = max(free*55/100, 12)
+				cols[i].Width = max(free*30/100, 12)
 			} else {
 				cols[i].Width = max(free, 12)
 			}
 		case "Roles":
-			cols[i].Width = max(free-free*55/100, 8)
+			cols[i].Width = max(free*20/100, 8)
+		case "Docker name":
+			cols[i].Width = max(free-free*30/100-free*20/100, 12)
 		}
 		if cols[i].Title != "" {
 			cols[i].Title = " " + cols[i].Title
@@ -293,9 +298,9 @@ func (a *appsModel) rows(st styles, now time.Time, cols []table.Column) []table.
 		case sum.hasBackup:
 			backupText, backupStyle = api.HumanAge(sum.backupAge), st.text
 		}
-		row := table.Row{marker, cell(st.text, sanitize(app.Ref.Name))}
+		row := table.Row{marker, cell(st.text, sanitize(app.DisplayName()))}
 		if wide {
-			row = append(row, cell(st.muted, app.Ref.Kind), cell(st.muted, sanitize(sum.roles)))
+			row = append(row, cell(st.muted, app.Ref.Kind), cell(st.muted, sanitize(sum.roles)), cell(st.muted, sanitize(app.DisplayDockerName())))
 		}
 		row = append(row,
 			cell(rs, replicas),
@@ -354,6 +359,19 @@ func (a *appsModel) update(msg tea.Msg, k keyMap) (cmd tea.Cmd, used bool) {
 	}
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
+		case key.Matches(km, k.ToggleScope):
+			prev, had := a.selected()
+			a.all = !a.all
+			a.refilter()
+			if had {
+				for i, idx := range a.shown {
+					if appKey(a.apps[idx]) == appKey(prev) {
+						a.table.SetCursor(i)
+						break
+					}
+				}
+			}
+			return nil, true
 		case key.Matches(km, k.Filter):
 			a.filtering = true
 			return a.filter.Focus(), true
@@ -383,7 +401,8 @@ func (a *appsModel) view(st styles, w, h int) string {
 	default:
 		healthy, bad := 0, 0
 		now := time.Time{}
-		for _, app := range a.apps {
+		for _, idx := range a.shown {
+			app := a.apps[idx]
 			switch summarize(app, now).health {
 			case healthBad:
 				bad++
@@ -391,15 +410,17 @@ func (a *appsModel) view(st styles, w, h int) string {
 				healthy++
 			}
 		}
-		foot = st.muted.Render(plural(len(a.apps), "app")) + st.faint.Render(" "+glyphDot+" ") + st.ok.Render(fmt.Sprintf("%d healthy", healthy))
+		foot = st.muted.Render(plural(len(a.shown), "app")) + st.faint.Render(" "+glyphDot+" ") + st.ok.Render(fmt.Sprintf("%d healthy", healthy))
 		if bad > 0 {
 			foot += st.faint.Render(" "+glyphDot+" ") + st.err.Render(fmt.Sprintf("%d unhealthy", bad))
 		}
 	}
 	if len(a.shown) == 0 {
 		msg := st.muted.Render("No apps deployed yet.")
-		if len(a.apps) > 0 {
+		if a.query != "" || (a.filtering && a.filter.Value() != "") {
 			msg = st.muted.Render("No app matches the filter.")
+		} else if _, showingAll := api.InventoryRows(a.apps, a.all); !showingAll {
+			msg = st.muted.Render("No managed apps deployed yet.")
 		}
 		body := lipgloss.Place(w, max(h-1, 1), lipgloss.Center, lipgloss.Center, msg)
 		return body + "\n " + foot

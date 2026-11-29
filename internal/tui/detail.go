@@ -57,9 +57,14 @@ func (d *detailModel) content(st styles, now time.Time, w int) string {
 	line := func(s string) { b.WriteString(" " + s + "\n") }
 	app := d.app
 	sum := summarize(app, now)
-	line(st.bold.Render(sanitize(app.Ref.Name)) + st.faint.Render("  ") + st.muted.Render(app.Ref.Kind) + st.faint.Render("  "+glyphDot+"  ") +
+	line(st.bold.Render(sanitize(app.DisplayName())) + st.faint.Render("  ") + st.muted.Render(app.Ref.Kind) + st.faint.Render("  "+glyphDot+"  ") +
 		st.healthStyle(sum.health).Render(sum.health.glyph()+" "+sum.health.label()) + st.faint.Render("  "+glyphDot+"  ") +
 		st.muted.Render(fmt.Sprintf("%d/%d running", sum.running, sum.desired)) + st.faint.Render("  "+glyphDot+"  ") + st.muted.Render(sanitize(sum.version)))
+	if app.Ref.Kind == "compose" && app.DisplayDockerName() != "-" {
+		for _, part := range wrapIndent("Docker name: "+app.DisplayDockerName(), max(w-3, 10), 0) {
+			line("  " + st.muted.Render(part))
+		}
+	}
 	b.WriteString("\n")
 
 	// Roles and their replicas.
@@ -83,6 +88,11 @@ func (d *detailModel) content(st styles, now time.Time, w int) string {
 		}
 		for _, l := range strings.Split(t.String(), "\n") {
 			line("  " + l)
+		}
+		if role.DockerName != "" {
+			for _, part := range wrapIndent("Docker name: "+role.DockerName, max(w-5, 10), 0) {
+				line("    " + st.muted.Render(part))
+			}
 		}
 	}
 	b.WriteString("\n")

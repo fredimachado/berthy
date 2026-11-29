@@ -2,6 +2,7 @@
  ▐ 1 Apps ▌  2 Logs   3 Server   4 Approvals  1                                                                  ? help 
 ╭─ Apps → blog ────────────────────────────────────────────────────────────────────────────────────────────────── 100% ╮
 │ blog  compose  ·  ✖ unhealthy  ·  2/2 running  ·  mixed (2)                                                          │
+│   Docker name: blog                                                                                                  │
 │                                                                                                                      │
 │ Roles  2 roles                                                                                                       │
 │   web  1/1 running                                                                                                   │
@@ -21,7 +22,6 @@
 │                                                                                                                      │
 │ Backups  0 backups                                                                                                   │
 │   no backups                                                                                                         │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

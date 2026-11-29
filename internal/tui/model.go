@@ -1009,7 +1009,7 @@ func (m *Model) body(w, h int) string {
 		if d := m.detail; d != nil {
 			d.render(st, m.now())
 			pct := fmt.Sprintf("%3.0f%%", d.vp.ScrollPercent()*100)
-			return st.pane("Apps "+glyphArrow+" "+sanitize(d.app.Ref.Name), st.faint.Render(pct), d.vp.View(), w, h)
+			return st.pane("Apps "+glyphArrow+" "+sanitize(d.app.DisplayName()), st.faint.Render(pct), d.vp.View(), w, h)
 		}
 		if !m.apps.loaded {
 			return st.pane("Apps", "", m.loadingView(iw, ih, "Reading the apps…"), w, h)
@@ -1019,7 +1019,12 @@ func (m *Model) body(w, h int) string {
 		if len(m.apps.shown) > 0 {
 			right = st.faint.Render(fmt.Sprintf("%d/%d", m.apps.table.Cursor()+1, len(m.apps.shown)))
 		}
-		return st.pane("Apps", right, m.apps.view(st, iw, ih), w, h)
+		_, showingAll := api.InventoryRows(m.apps.apps, m.apps.all)
+		scope := "managed"
+		if showingAll {
+			scope = "all"
+		}
+		return st.pane("Apps · "+scope, right, m.apps.view(st, iw, ih), w, h)
 	case tabLogs:
 		spin := m.status.spin.View()
 		if m.logs.app == "" {
