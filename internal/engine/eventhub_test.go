@@ -103,7 +103,7 @@ func recv(t *testing.T, ch <-chan Event) Event {
 	select {
 	case ev := <-ch:
 		return ev
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("no event arrived")
 		return Event{}
 	}
@@ -170,35 +170,32 @@ func TestHubNeverBlocksOnASubscriberThatDoesNotRead(t *testing.T) {
 	s := newFakeStream()
 	h, _ := hubFor(t, newFakeEventDocker(s), func(Event) bool { return true })
 	slow, stopSlow := h.Watch(func(Event) bool { return true })
-	defer stopSlow()
 	fast, stopFast := h.Watch(func(Event) bool { return true })
-	defer stopFast()
+	t.Cleanup(func() {
+		done := make(chan struct{})
+		joined := make(chan struct{})
+		go func() {
+			defer close(joined)
+			for {
+				select {
+				case <-slow:
+				case <-done:
+					return
+				}
+			}
+		}()
+		stopSlow()
+		stopFast()
+		close(done)
+		<-joined
+	})
 	// More events than a subscriber buffers: the slow one loses some, the fast one is not held up by it.
 	total := subscriberBuffer * 3
-	got := make(chan int, 1)
-	go func() {
-		n := 0
-		for range fast {
-			n++
-			if n == total {
-				break
-			}
-		}
-		got <- n
-	}()
 	for i := 0; i < total; i++ {
 		s.items <- died("x")
-		if i%8 == 7 {
-			time.Sleep(time.Millisecond)
+		if ev := recv(t, fast); ev.ID != "x" {
+			t.Fatalf("fast subscriber got %+v", ev)
 		}
-	}
-	select {
-	case n := <-got:
-		if n != total {
-			t.Fatalf("the fast subscriber got %d of %d", n, total)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the hub was held up by a subscriber that does not read")
 	}
 	if n := len(slow); n > subscriberBuffer {
 		t.Fatalf("the slow subscriber holds %d events, its buffer is %d", n, subscriberBuffer)

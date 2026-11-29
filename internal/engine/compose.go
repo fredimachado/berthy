@@ -160,7 +160,7 @@ func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]Compo
 		if _, err = pathID(c.Id); err != nil {
 			return nil, err
 		}
-		number, _ := strconv.Atoi(c.Labels["com.docker.compose.container-number"])
+		number, _ := strconv.Atoi(c.Labels["com.docker.compose.container-number"]) //nolint:errcheck // The parsed number is used for ordering even when the label is malformed.
 		out = append(out, ComposeContainer{
 			State:      c.State,
 			Number:     number,

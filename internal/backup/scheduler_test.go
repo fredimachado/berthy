@@ -321,9 +321,17 @@ func TestScheduledRunsAreAuditedAsTheBackup(t *testing.T) {
 func TestStoppingTheSchedulerCutsARunShortAsAgentStopped(t *testing.T) {
 	g := newScheduleRig(t, "* * * * *")
 	ctx, cancel := context.WithCancel(context.Background())
-	g.docker.stdout = io.MultiReader(strings.NewReader("part"), blockedReader{ctx})
+	defer cancel()
+	entered := make(chan struct{})
+	g.docker.stdout = io.MultiReader(strings.NewReader("part"), signallingBlockedReader{ctx, entered})
 	g.sched.Step(ctx)
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		cancel()
+		g.sched.Wait()
+		t.Fatal("archive did not reach the blocked read")
+	}
 	cancel()
 	g.sched.Wait()
 	runs := g.runs()
@@ -364,4 +372,16 @@ func TestSchedulerReadsTheManifestEachMinuteAndToleratesNone(t *testing.T) {
 	if !strings.Contains(g.logged(), "manifest unavailable") {
 		t.Fatalf("log: %q", g.logged())
 	}
+}
+
+// signallingBlockedReader reports when the archive has reached the blocked read.
+type signallingBlockedReader struct {
+	ctx     context.Context
+	entered chan struct{}
+}
+
+func (b signallingBlockedReader) Read([]byte) (int, error) {
+	close(b.entered)
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
 }

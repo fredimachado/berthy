@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -173,26 +174,36 @@ func TestEventsRefusedWhenDockerAnswersAnError(t *testing.T) {
 }
 
 func TestEventsStreamOutlivesTheClientTimeout(t *testing.T) {
-	// The engine's client times a request out after seconds. A stream is meant to stay open far longer, so it must not
-	// inherit that timeout.
-	e, _ := eventsServer(t, []string{dieLine}, true)
-	e.client.Timeout = 50 * time.Millisecond
-	st, err := e.Events(context.Background(), time.Time{}, EventFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if _, err = st.Next(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(150 * time.Millisecond)
-	done := make(chan error, 1)
-	go func() { _, err := st.Next(); done <- err }()
-	select {
-	case err := <-done:
-		t.Fatalf("the stream ended after the client timeout: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		reader, writer := io.Pipe()
+		var producer sync.WaitGroup
+		e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+			producer.Add(1)
+			go func() {
+				defer producer.Done()
+				select {
+				case <-time.After(150 * time.Millisecond):
+					_, _ = io.WriteString(writer, dieLine+"\n")
+					_ = writer.Close()
+				case <-r.Context().Done():
+					_ = writer.CloseWithError(r.Context().Err())
+				}
+			}()
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: reader}, nil
+		})
+		e.client.Timeout = 50 * time.Millisecond
+		defer func() { cancel(); _ = reader.Close(); producer.Wait() }()
+		st, err := e.Events(ctx, time.Time{}, EventFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		ev, err := st.Next()
+		if err != nil || ev.Type != "container" || ev.Action != "die" || ev.ID != "c1" {
+			t.Fatalf("event after client timeout: %+v, %v", ev, err)
+		}
+	})
 }
 
 func TestEventsEndsWhenTheContextEnds(t *testing.T) {

@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -71,7 +70,7 @@ func (s *spyEngine) CreateContainer(ctx context.Context, name string, spec json.
 }
 
 func (s *spyEngine) StartContainer(ctx context.Context, id string) error {
-	d, err := s.Engine.InspectContainerDetail(ctx, id)
+	d, err := s.InspectContainerDetail(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -87,7 +86,7 @@ func buildHelperImage(t *testing.T, ctx context.Context, e *engine.Engine) strin
 	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
-		goBin = filepath.Join(runtime.GOROOT(), "bin", "go")
+		t.Fatalf("find go: %v", err)
 	}
 	bin := filepath.Join(t.TempDir(), "berthy")
 	cmd := exec.Command(goBin, "build", "-o", bin, "berthy/cmd/berthy")

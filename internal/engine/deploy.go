@@ -121,7 +121,7 @@ func (e *Engine) request(ctx context.Context, method, path string, body []byte, 
 	if stream {
 		client = &http.Client{Transport: e.client.Transport}
 		if _, ok := ctx.Deadline(); !ok {
-			return nil, fmt.Errorf("Docker stream requires a deadline")
+			return nil, fmt.Errorf("Docker stream requires a deadline") //nolint:staticcheck // Docker is a proper name.
 		}
 	}
 	resp, err := doDocker(client, req)
@@ -129,10 +129,10 @@ func (e *Engine) request(ctx context.Context, method, path string, body []byte, 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("Docker unavailable")
+		return nil, fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close()
+		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
 		return nil, &StatusError{Code: resp.StatusCode}
 	}
 	return resp, nil
@@ -149,10 +149,10 @@ func (e *Engine) jsonRequest(ctx context.Context, method, path string, body []by
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDockerResponse+1))
 	if err != nil {
-		return fmt.Errorf("Docker response read failed")
+		return fmt.Errorf("Docker response read failed") //nolint:staticcheck // Docker is a proper name.
 	}
 	if len(b) > maxDockerResponse {
-		return fmt.Errorf("Docker response too large")
+		return fmt.Errorf("Docker response too large") //nolint:staticcheck // Docker is a proper name.
 	}
 	if err = json.Unmarshal(b, out); err != nil {
 		return fmt.Errorf("invalid Docker response")
@@ -229,7 +229,7 @@ func (e *Engine) ResolveImage(ctx context.Context, ref string, auth *RegistryAut
 		return "", err
 	}
 	if x.Descriptor.Digest == "" {
-		return "", fmt.Errorf("Docker returned no digest")
+		return "", fmt.Errorf("Docker returned no digest") //nolint:staticcheck // Docker is a proper name.
 	}
 	return x.Descriptor.Digest, nil
 }
@@ -258,7 +258,7 @@ func (e *Engine) PullImage(ctx context.Context, ref string, auth *RegistryAuth) 
 			return fmt.Errorf("invalid Docker pull response")
 		}
 		if x.Error != "" || x.ErrorDetail.Message != "" {
-			return fmt.Errorf("Docker image pull failed")
+			return fmt.Errorf("Docker image pull failed") //nolint:staticcheck // Docker is a proper name.
 		}
 	}
 }
@@ -285,7 +285,7 @@ func (e *Engine) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceT
 	if _, err := pathID(serviceID); err != nil {
 		return nil, err
 	}
-	f, _ := json.Marshal(map[string][]string{"service": {serviceID}})
+	f, _ := json.Marshal(map[string][]string{"service": {serviceID}}) //nolint:errcheck // A map of strings always marshals successfully.
 	q := url.Values{"filters": {string(f)}}
 	var all []struct {
 		ID, ServiceID, NodeID, DesiredState string
@@ -524,7 +524,7 @@ func (e *Engine) WaitContainer(ctx context.Context, id string) (int, error) {
 		return 0, fmt.Errorf("invalid Docker wait response")
 	}
 	if x.Error != nil && x.Error.Message != "" {
-		return 0, fmt.Errorf("Docker container wait failed")
+		return 0, fmt.Errorf("Docker container wait failed") //nolint:staticcheck // Docker is a proper name.
 	}
 	return x.StatusCode, nil
 }
@@ -567,7 +567,7 @@ func demux(r io.Reader, stdout, stderr io.Writer, limit int64) error {
 		}
 		size := int64(binary.BigEndian.Uint32(hdr[4:]))
 		if limit >= 0 && size > limit-total {
-			return fmt.Errorf("Docker output exceeds limit")
+			return fmt.Errorf("Docker output exceeds limit") //nolint:staticcheck // Docker is a proper name.
 		}
 		total += size
 		dst := stdout
@@ -644,7 +644,7 @@ func (e *Engine) ExecStream(ctx context.Context, id string, command []string, st
 	if err != nil {
 		return 0, "", err
 	}
-	defer s.Close()
+	defer s.Close() //nolint:errcheck // Stream and command results determine the outcome.
 	inErr, err := copyStream(s, stdin, stdout, tail)
 	if err != nil {
 		return 0, tail.String(), err
@@ -670,7 +670,7 @@ func (e *Engine) AttachStream(ctx context.Context, id string, stdin io.Reader, s
 	if err != nil {
 		return "", nil, err
 	}
-	defer s.Close()
+	defer s.Close() //nolint:errcheck // Stream and command results determine the outcome.
 	if err = start(); err != nil {
 		return "", nil, err
 	}
@@ -695,7 +695,7 @@ func copyStream(s *Stream, stdin io.Reader, stdout io.Writer, tail *TailBuffer) 
 	go func() {
 		_, err := io.Copy(s, src)
 		if src.err != nil {
-			s.Close()
+			s.Close() //nolint:errcheck // The stdin read error determines the outcome.
 		} else if err == nil {
 			err = s.CloseWrite()
 		}
@@ -703,7 +703,7 @@ func copyStream(s *Stream, stdin io.Reader, stdout io.Writer, tail *TailBuffer) 
 	}()
 	outErr := demux(s, stdout, tail, -1)
 	// The output has ended or failed. Dropping the connection unblocks a copy of the input that is still writing.
-	s.Close()
+	s.Close() //nolint:errcheck // Output and input errors determine the outcome.
 	inErr = <-sent
 	switch {
 	case src.err != nil:
@@ -787,7 +787,7 @@ func (e *Engine) exec(ctx context.Context, id string, command []string, consume 
 		return 0, err
 	}
 	err = consume(resp.Body)
-	resp.Body.Close()
+	resp.Body.Close() //nolint:errcheck // The output read and exec exit status determine the result.
 	if err != nil {
 		return 0, err
 	}
@@ -837,7 +837,7 @@ func (e *Engine) ExecExitCode(ctx context.Context, execID string) (int, error) {
 		return 0, err
 	}
 	if status.Running || status.ExitCode == nil {
-		return 0, fmt.Errorf("Docker exec has no exit status")
+		return 0, fmt.Errorf("Docker exec has no exit status") //nolint:staticcheck // Docker is a proper name.
 	}
 	return *status.ExitCode, nil
 }
@@ -904,7 +904,7 @@ func (e *Engine) ImportImage(ctx context.Context, repo, tag string, changes []st
 			return fmt.Errorf("invalid Docker import response")
 		}
 		if x.Error != "" || x.ErrorDetail.Message != "" {
-			return fmt.Errorf("Docker image import failed")
+			return fmt.Errorf("Docker image import failed") //nolint:staticcheck // Docker is a proper name.
 		}
 	}
 }

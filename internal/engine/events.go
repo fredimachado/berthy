@@ -60,7 +60,7 @@ func (e *Engine) LastContainerExitCode(ctx context.Context, id string, since, un
 	if err != nil {
 		return 0, false, err
 	}
-	defer st.Close()
+	defer st.Close() //nolint:errcheck // The event reads determine the history result.
 	var last Event
 	for {
 		ev, err := st.Next()
@@ -112,10 +112,10 @@ func (e *Engine) openEvents(ctx context.Context, since, until time.Time, filters
 	}
 	resp, err := doDocker(client, req)
 	if err != nil {
-		return nil, fmt.Errorf("Docker unavailable: %w", err)
+		return nil, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
+		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
 		return nil, &StatusError{Code: resp.StatusCode}
 	}
 	return &eventStream{body: resp.Body, dec: json.NewDecoder(resp.Body)}, nil

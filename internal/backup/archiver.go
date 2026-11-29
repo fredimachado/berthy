@@ -153,11 +153,11 @@ func (a *Archiver) extract(ctx context.Context, volume string, r io.Reader, veri
 	// Reading stdout to the end drains the multiplexed stream, including stderr.
 	drained := make(chan struct{})
 	go func() {
-		io.Copy(io.Discard, out)
+		io.Copy(io.Discard, out) //nolint:errcheck // Helper exit and checksum verification decide the restore result.
 		close(drained)
 	}()
 	defer func() {
-		out.Close()
+		out.Close() //nolint:errcheck // The restore result is decided by the helper and checksum verification.
 		<-drained
 	}()
 	if err = a.Engine.StartContainer(ctx, id); err != nil {
