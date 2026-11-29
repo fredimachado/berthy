@@ -82,7 +82,7 @@ func TestFetchesDecodeTypedMessages(t *testing.T) {
 	if m, ok := c.fetchApps()().(appsMsg); !ok || len(m.apps) != 1 || m.apps[0].Ref.Name != "api" {
 		t.Errorf("apps: %#v", m)
 	}
-	if m, ok := c.fetchLock()().(lockMsg); !ok || !m.Locked || m.Holder != "ci" {
+	if m, ok := c.fetchLock()().(lockMsg); !ok || !m.Locked || m.Holder == nil || *m.Holder != "ci" {
 		t.Errorf("lock: %#v", m)
 	}
 	if m, ok := c.fetchPending()().(pendingMsg); !ok || m.n != 1 {

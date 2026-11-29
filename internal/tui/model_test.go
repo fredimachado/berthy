@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/logs"
 	"berthy/internal/metrics"
 
@@ -697,5 +698,31 @@ func TestCountsGroupThousands(t *testing.T) {
 		if got := grouped(n); got != want {
 			t.Errorf("grouped(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+func TestLockStatusOptionalFields(t *testing.T) {
+	holder, reason, empty := "ci", "maintenance", ""
+	for _, tc := range []struct {
+		name   string
+		status api.LockStatus
+		want   string
+	}{
+		{"both absent", api.LockStatus{Locked: true}, "locked by "},
+		{"holder absent", api.LockStatus{Locked: true, Reason: &reason}, "locked by : maintenance"},
+		{"reason absent", api.LockStatus{Locked: true, Holder: &holder}, "locked by ci"},
+		{"empty reason", api.LockStatus{Locked: true, Holder: &holder, Reason: &empty}, "locked by ci"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := loadedModel(t, 120, 40)
+			send(m, lockMsg(tc.status))
+			out := plain(m)
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("status lacks %q:\n%s", tc.want, out)
+			}
+			if (tc.name == "reason absent" || tc.name == "empty reason") && strings.Contains(out, "locked by ci:") {
+				t.Fatalf("unexpected reason: %s", out)
+			}
+		})
 	}
 }

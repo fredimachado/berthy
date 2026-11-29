@@ -29,7 +29,7 @@ type statusModel struct {
 	errs        map[string]string
 	lastOK      time.Time
 
-	lock         lockInfo
+	lock         api.LockStatus
 	lockKnown    bool
 	pending      int
 	pendingKnown bool
@@ -138,9 +138,12 @@ func (s *statusModel) view(st styles, now time.Time, w int, backups backupSummar
 	switch {
 	case !s.lockKnown:
 	case s.lock.Locked:
-		text := glyphLock + " locked by " + sanitize(s.lock.Holder)
-		if s.lock.Reason != "" {
-			text += ": " + sanitize(s.lock.Reason)
+		text := glyphLock + " locked by "
+		if s.lock.Holder != nil {
+			text += sanitize(*s.lock.Holder)
+		}
+		if s.lock.Reason != nil && *s.lock.Reason != "" {
+			text += ": " + sanitize(*s.lock.Reason)
 		}
 		segs = append(segs, segment{st.warn.Render(clip(text, 48)), 2})
 	default:
