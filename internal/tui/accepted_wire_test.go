@@ -35,7 +35,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		"/v1/projects/demo/environments/prod/approvals":    jsonReply(read("approval-list-deploy.golden")),
 	})
 	op, ok := c.send(1, "prune", nil)().(sentMsg)
-	if !ok || op.op != "0123456789abcdef0123456789abcdef" || !strings.HasSuffix(op.events, "/events") {
+	if !ok || op.op != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("operation %+v", op)
 	}
 	held, ok := c.send(1, "lock/acquire", nil)().(sentMsg)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -784,18 +785,61 @@ func checkExact(t *testing.T, m *Model, w, h int) {
 }
 
 func TestSendRefusesAnEventsURLTheAgentDoesNotOwn(t *testing.T) {
-	for _, events := range []string{"/v1/projects/demo/environments/other/operations/op1/events", "//evil.example/operations/op1/events", "/v1/projects/demo/environments/prod/operations/op1/../op2/events"} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusAccepted)
-			fmt.Fprintf(w, `{"operation_id":"op1","events_url":%q}`, events)
-		}))
-		base, _ := url.Parse(srv.URL)
-		c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: "/v1/projects/demo/environments/prod/", Token: actionToken})
-		msg := c.send(7, "restart", map[string]any{"app": "api"})()
-		srv.Close()
-		if e, ok := msg.(actionErrMsg); !ok || e.id != 7 || !strings.Contains(e.text, "invalid operation events URL") {
-			t.Errorf("%s: %#v", events, msg)
-		}
+	const scoped = actionTestPrefix + "operations/op1/events"
+	const escaped = actionTestPrefix + "operations/op%2Fa%252Fb%20%3F/events"
+	for _, tc := range []struct {
+		name, id, advertised, wire string
+	}{
+		{"scoped", "op1", scoped, "/base" + scoped},
+		{"target prefixed", "op1", "/base" + scoped, "/base" + scoped},
+		{"escaped ID", "op/a%2Fb ?", "/base" + escaped, "/base" + escaped},
+		{"wrong environment", "op1", "/v1/projects/demo/environments/other/operations/op1/events", ""},
+		{"wrong operation", "op1", actionTestPrefix + "operations/op2/events", ""},
+		{"external", "op1", "http://evil.example" + scoped, ""},
+		{"authority", "op1", "//evil.example" + scoped, ""},
+		{"unclean path", "op1", actionTestPrefix + "operations/op1/../op1/events", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var requests []string
+				transport := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+					requests = append(requests, r.Method+" "+r.URL.RequestURI())
+					if r.URL.Host != "agent.invalid" || r.Header.Get("Authorization") != "Bearer "+actionToken {
+						t.Error("request did not use the selected agent and bearer")
+					}
+					if r.Method == http.MethodPost {
+						body, err := json.Marshal(api.OperationAccepted{OperationID: tc.id, EventsURL: tc.advertised})
+						if err != nil {
+							return nil, err
+						}
+						return actionTestResponse(http.StatusAccepted, string(body))
+					}
+					return actionTestResponse(http.StatusOK, "event: terminal\ndata: {\"status\":\"succeeded\"}\n\n")
+				})
+				c := actionTestClient(t.Context(), "/base", transport, transport)
+				msg := c.send(7, "restart", api.CompactActionRequest{App: "api"})()
+				wantRequests := []string{"POST /base" + actionTestPrefix + "restart"}
+				var messages []tea.Msg
+				if op, ok := msg.(sentMsg); ok {
+					c.followOperation(t.Context(), op.id, op.op, func(m tea.Msg) { messages = append(messages, m) })
+				}
+				if tc.wire == "" {
+					if msg != (actionErrMsg{id: 7, text: "invalid operation events URL"}) {
+						t.Errorf("admission response %#v", msg)
+					}
+				} else {
+					op, ok := msg.(sentMsg)
+					want := []tea.Msg{opDoneMsg{id: 7, state: "succeeded"}}
+					if !ok || op.op != tc.id || !reflect.DeepEqual(messages, want) {
+						t.Errorf("admission response %#v, follow messages %#v", msg, messages)
+					}
+					wantRequests = append(wantRequests, "GET "+tc.wire)
+				}
+				if !reflect.DeepEqual(requests, wantRequests) {
+					t.Errorf("requests %q, want %q", requests, wantRequests)
+				}
+			})
+		})
 	}
 }
 
@@ -806,33 +850,252 @@ func TestEventTextOfACheckIsItsLine(t *testing.T) {
 	}
 }
 
-func TestFollowReconnectsWithoutShowingEventsTwice(t *testing.T) {
-	var mu sync.Mutex
-	streams := 0
-	prefix := "/v1/projects/demo/environments/prod/"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch r.URL.Path {
-		case prefix + "operations/op1/events":
-			streams++
-			fmt.Fprint(w, "event: step\ndata: {\"step\":\"one\"}\n\n")
-			if streams > 1 {
-				fmt.Fprint(w, "event: step\ndata: {\"step\":\"two\"}\n\n")
-				fmt.Fprint(w, "event: terminal\ndata: {\"status\":\"succeeded\",\"operation\":{\"state\":\"succeeded\"}}\n\n")
-			}
-		case prefix + "operations/op1":
-			fmt.Fprint(w, `{"state":"running"}`)
-		}
-	}))
-	defer srv.Close()
-	base, _ := url.Parse(srv.URL)
-	c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: prefix, Token: actionToken})
-	var got []tea.Msg
-	c.followOperation(t.Context(), 3, "op1", prefix+"operations/op1/events", func(m tea.Msg) { got = append(got, m) })
-	if len(got) != 3 || got[0] != (opEventMsg{id: 3, text: "one"}) || got[1] != (opEventMsg{id: 3, text: "two"}) || got[2] != (opDoneMsg{id: 3, state: "succeeded"}) {
-		t.Fatalf("messages %#v", got)
+type actionTestTransport func(*http.Request) (*http.Response, error)
+
+func (f actionTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+const actionTestPrefix = "/v1/projects/demo/environments/prod/"
+
+func actionTestClient(ctx context.Context, mount string, httpTransport, streamTransport actionTestTransport) *client {
+	base, _ := url.Parse("http://agent.invalid" + mount)
+	return &client{
+		ctx: ctx, target: &agentclient.Target{Project: "demo", Env: "prod", Base: base, Prefix: mount + actionTestPrefix, Token: actionToken},
+		http: &http.Client{Transport: httpTransport}, stream: &http.Client{Transport: streamTransport},
 	}
+}
+
+func actionTestResponse(status int, body string) (*http.Response, error) {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestFollowOperationKeepsOverlayWaitPolicy(t *testing.T) {
+	const statusPath = actionTestPrefix + "operations/op1"
+	const events = statusPath + "/events"
+	t.Run("running resets consecutive failures", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			type read struct {
+				path string
+				at   time.Duration
+			}
+			var reads []read
+			statuses := []int{403, 0, 200, 503, 0, 403}
+			statusReads := 0
+			transport := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+				reads = append(reads, read{r.URL.RequestURI(), time.Since(start)})
+				if r.URL.Path == events {
+					return actionTestResponse(403, `{"message":"stream refused"}`)
+				}
+				if statusReads >= len(statuses) {
+					t.Error("unexpected extra status read")
+					return actionTestResponse(200, `{"state":"failed"}`)
+				}
+				status := statuses[statusReads]
+				statusReads++
+				if status == 0 {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return actionTestResponse(status, `{"state":"running"}`)
+			})
+			c := actionTestClient(t.Context(), "", transport, transport)
+			var got []tea.Msg
+			c.followOperation(t.Context(), 3, "op1", func(m tea.Msg) { got = append(got, m) })
+			var wantReads []read
+			for i := range statuses {
+				at := time.Duration(i) * time.Second
+				wantReads = append(wantReads, read{events, at}, read{statusPath, at})
+			}
+			want := []tea.Msg{actionErrMsg{id: 3, text: "the operation's outcome is unknown", lost: true}}
+			if !reflect.DeepEqual(reads, wantReads) || !reflect.DeepEqual(got, want) || time.Since(start) != 5*time.Second {
+				t.Fatalf("reads=%v messages=%#v elapsed=%v", reads, got, time.Since(start))
+			}
+		})
+	})
+	for _, tc := range []struct {
+		name       string
+		cancel     bool
+		mustFinish time.Duration
+	}{
+		{"overlay cancels blocked stream", true, 0},
+		{"stream deadline leaves overlay live", false, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				started, released, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				start := time.Now()
+				var statusReads int
+				var streamErr error
+				var messageTime, statusTime, finishedTime time.Duration
+				var got []tea.Msg
+				stream := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+					if r.URL.RequestURI() != events {
+						t.Errorf("unexpected events GET %q", r.URL.RequestURI())
+					}
+					select {
+					case <-started:
+						t.Error("unexpected stream retry")
+						return nil, io.ErrUnexpectedEOF
+					default:
+						close(started)
+					}
+					select {
+					case <-r.Context().Done():
+						streamErr = r.Context().Err()
+						return nil, streamErr
+					case <-released:
+						return nil, io.ErrUnexpectedEOF
+					}
+				})
+				status := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+					if err := r.Context().Err(); err != nil {
+						return nil, err
+					}
+					statusReads++
+					statusTime = time.Since(start)
+					if r.URL.RequestURI() != statusPath || r.Context() != ctx {
+						t.Errorf("unexpected status request %q or context", r.URL.RequestURI())
+					}
+					return actionTestResponse(200, `{"state":"failed","reason":"boom","error":"fallback"}`)
+				})
+				c := actionTestClient(ctx, "", status, stream)
+				go func() {
+					defer close(done)
+					c.followOperation(ctx, 3, "op1", func(m tea.Msg) {
+						got = append(got, m)
+						messageTime = time.Since(start)
+					})
+					finishedTime = time.Since(start)
+				}()
+				defer func() { cancel(); close(released); <-done }()
+				synctest.Wait()
+				select {
+				case <-started:
+				default:
+					t.Fatal("stream did not start")
+				}
+				if tc.cancel {
+					cancel()
+				}
+				select {
+				case <-done:
+				case <-time.After(time.Minute):
+					t.Fatal("follower did not return")
+				}
+				if finishedTime != tc.mustFinish {
+					t.Fatalf("follower returned at %v, want %v", finishedTime, tc.mustFinish)
+				}
+				if tc.cancel {
+					if streamErr != context.Canceled || statusReads != 0 || len(got) != 0 {
+						t.Fatalf("stream err=%v live status reads=%d messages=%#v", streamErr, statusReads, got)
+					}
+					return
+				}
+				want := []tea.Msg{opDoneMsg{id: 3, state: "failed", reason: "boom"}}
+				if streamErr != context.DeadlineExceeded || statusReads != 1 || statusTime != 30*time.Second || messageTime != statusTime || !reflect.DeepEqual(got, want) {
+					t.Fatalf("stream err=%v status reads=%d at %v messages=%#v at %v", streamErr, statusReads, statusTime, got, messageTime)
+				}
+			})
+		})
+	}
+}
+
+func TestFollowReconnectsWithoutShowingEventsTwice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const one = "id: 1\nevent: step\ndata: {\"step\":\"one\"}\n\n"
+		const two = "id: 2\nevent: step\ndata: {\"step\":\"two\"}\n\n"
+		const terminal = "event: terminal\ndata: {\"status\":\"succeeded\",\"operation\":{\"state\":\"succeeded\"}}\n\n"
+		const statusPath = actionTestPrefix + "operations/op1"
+		const events = statusPath + "/events"
+		ctx, cancel := context.WithCancel(t.Context())
+		released, done := make(chan struct{}), make(chan struct{})
+		body := &openOperationStream{frames: strings.NewReader(one + two + terminal), released: released}
+		var requests []string
+		streams, statusReads := 0, 0
+		transport := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+			requests = append(requests, r.URL.RequestURI())
+			switch r.URL.Path {
+			case events:
+				streams++
+				switch streams {
+				case 1:
+					if len(r.Header.Values("Last-Event-ID")) != 0 {
+						t.Error("initial events GET carried a resume cursor")
+					}
+					return actionTestResponse(http.StatusOK, one+two[:len(two)-1])
+				case 2:
+					if got := r.Header.Get("Last-Event-ID"); got != "1" {
+						t.Errorf("resume cursor = %q, want 1", got)
+					}
+					body.ctx = r.Context()
+					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+				}
+			case statusPath:
+				statusReads++
+				if statusReads == 1 {
+					return actionTestResponse(http.StatusOK, `{"state":"running"}`)
+				}
+			}
+			t.Errorf("unexpected extra request %q", r.URL.RequestURI())
+			return actionTestResponse(http.StatusOK, `{"state":"failed"}`)
+		})
+		c := actionTestClient(ctx, "", transport, transport)
+		start := time.Now()
+		var doneAt, returnedAt time.Time
+		var got []tea.Msg
+		go func() {
+			defer close(done)
+			c.followOperation(ctx, 3, "op1", func(m tea.Msg) {
+				got = append(got, m)
+				if _, ok := m.(opDoneMsg); ok {
+					doneAt = time.Now()
+				}
+			})
+			returnedAt = time.Now()
+		}()
+		defer func() { cancel(); close(released); <-done }()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("follower did not return while the terminal response was open")
+		}
+		want := []tea.Msg{opEventMsg{id: 3, text: "one"}, opEventMsg{id: 3, text: "two"}, opDoneMsg{id: 3, state: "succeeded"}}
+		if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(requests, []string{events, statusPath, events}) {
+			t.Fatalf("messages %#v, requests %q", got, requests)
+		}
+		if !body.closed || body.deliveredAt.Sub(start) != time.Second || doneAt != body.deliveredAt || returnedAt != doneAt {
+			t.Fatalf("closed=%t terminal at %v, done at %v, returned at %v", body.closed, body.deliveredAt.Sub(start), doneAt.Sub(start), returnedAt.Sub(start))
+		}
+	})
+}
+
+type openOperationStream struct {
+	frames      *strings.Reader
+	ctx         context.Context
+	released    <-chan struct{}
+	deliveredAt time.Time
+	closed      bool
+}
+
+func (b *openOperationStream) Read(p []byte) (int, error) {
+	if b.frames.Len() > 0 {
+		n, err := b.frames.Read(p)
+		if b.frames.Len() == 0 {
+			b.deliveredAt = time.Now()
+		}
+		return n, err
+	}
+	select {
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	case <-b.released:
+		return 0, io.EOF
+	}
+}
+
+func (b *openOperationStream) Close() error {
+	b.closed = true
+	return nil
 }
 
 func TestFollowEndsWhenTheStreamEndsAndTheOperationDid(t *testing.T) {
@@ -846,7 +1109,7 @@ func TestFollowEndsWhenTheStreamEndsAndTheOperationDid(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: prefix, Token: actionToken})
 	var got []tea.Msg
-	c.followOperation(t.Context(), 3, "op1", prefix+"operations/op1/events", func(m tea.Msg) { got = append(got, m) })
+	c.followOperation(t.Context(), 3, "op1", func(m tea.Msg) { got = append(got, m) })
 	if len(got) != 1 || got[0] != (opDoneMsg{id: 3, state: "failed", reason: "boom"}) {
 		t.Fatalf("messages %#v", got)
 	}
@@ -885,7 +1148,7 @@ func TestFollowUsesFinalStatusAfterMalformedTerminal(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: prefix, Token: actionToken})
 	var got []tea.Msg
-	c.followOperation(t.Context(), 3, "op1", prefix+"operations/op1/events", func(m tea.Msg) { got = append(got, m) })
+	c.followOperation(t.Context(), 3, "op1", func(m tea.Msg) { got = append(got, m) })
 	if statusReads != 1 || len(got) != 1 || got[0] != (opDoneMsg{id: 3, state: "failed", reason: "boom"}) {
 		t.Fatalf("status reads %d, messages %#v", statusReads, got)
 	}
@@ -914,7 +1177,7 @@ func TestFollowReportsUnknownWhenTerminalAndStatusAreUnreadable(t *testing.T) {
 	base, _ := url.Parse(srv.URL)
 	c := newClient(t.Context(), &agentclient.Target{Env: "prod", Base: base, Prefix: prefix, Token: actionToken})
 	var got []tea.Msg
-	c.followOperation(t.Context(), 3, "op1", prefix+"operations/op1/events", func(m tea.Msg) { got = append(got, m) })
+	c.followOperation(t.Context(), 3, "op1", func(m tea.Msg) { got = append(got, m) })
 	if len(got) != 1 {
 		t.Fatalf("messages %#v", got)
 	}

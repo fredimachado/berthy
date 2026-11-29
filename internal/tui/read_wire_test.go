@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"berthy/internal/api"
 )
 
 func TestReadResponseWire(t *testing.T) {
@@ -31,7 +34,11 @@ func TestReadResponseWire(t *testing.T) {
 		t.Fatal("missing terminal frame")
 	}
 	terminal, _, _ = strings.Cut(terminal, "\n")
-	done, err := c.doneMsg(1, terminal)
+	var result api.TerminalEvent
+	if err := json.Unmarshal([]byte(terminal), &result); err != nil {
+		t.Fatal(err)
+	}
+	done, err := c.doneMsg(1, result)
 	if err != nil || done.state != "failed" || done.reason != "role web failed" {
 		t.Fatalf("terminal: %+v %v", done, err)
 	}
