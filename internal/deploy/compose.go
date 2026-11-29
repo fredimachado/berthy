@@ -851,7 +851,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	}
 	var reserved reservation
 	defer func() {
-		settleCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		c.dropReservation(settleCtx, reserved)
 	}()

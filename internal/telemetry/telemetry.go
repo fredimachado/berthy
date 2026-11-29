@@ -7,14 +7,16 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
+	"github.com/go-logr/logr"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -156,7 +158,6 @@ func (e *Exporter) start(ctx context.Context, cfg Config) (*pipeline, error) {
 	reader := sdkmetric.NewPeriodicReader(&reporter{
 		Exporter: exporter,
 		endpoint: metricsURL,
-		secrets:  slices.Collect(maps.Values(p.cfg.Headers)),
 		report:   func(err error) { e.report(p, err) },
 	}, sdkmetric.WithInterval(e.exportInterval()), sdkmetric.WithTimeout(exportTimeout))
 	p.provider = sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader))
@@ -316,46 +317,50 @@ func sameConfig(a, b Config) bool {
 // because the SDK hands them to the global error handler, which may print them.
 type reporter struct {
 	sdkmetric.Exporter
-	endpoint string   // the full metrics URL, which an error may name
-	secrets  []string // header values, which an error must not contain
+	endpoint string
 	report   func(error)
 }
 
 func (r *reporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
 	err := r.Exporter.Export(ctx, rm)
 	if err != nil {
-		err = errors.New(redact(err.Error(), r.endpoint, r.secrets))
+		err = metricFailure(err, r.endpoint)
 	}
 	r.report(err)
 	return err
 }
 
-// maxErrorText bounds an export error that is kept for Status or logged. A collector can answer with a long body, and the
-// SDK copies that body into its error.
-const maxErrorText = 300
+type metricExportFailure struct{ status int }
 
-// redact replaces the metrics URL in an error text with its scheme and host, and every header value with a marker. The
-// longest values go first, so a value that contains another does not leave part of it behind. The result is one line,
-// bounded in length. The values are removed before the bound is applied, so a cut never leaves part of one.
-func redact(msg, metricsURL string, values []string) string {
-	if metricsURL != "" {
-		msg = strings.ReplaceAll(msg, metricsURL, endpointTarget(metricsURL))
+func (e metricExportFailure) Error() string {
+	if e.status == 0 {
+		return "metrics export failed"
 	}
-	sorted := slices.Clone(values)
-	slices.SortFunc(sorted, func(a, b string) int { return len(b) - len(a) })
-	for _, v := range sorted {
-		if v != "" {
-			msg = strings.ReplaceAll(msg, v, "[redacted]")
+	return fmt.Sprintf("metrics export failed (HTTP %d)", e.status)
+}
+
+func metricFailure(err error, endpoint string) metricExportFailure {
+	// The pinned SDK puts the status immediately after the request URL in this error.
+	// The reason phrase and body are controlled by the receiver.
+	const prefix = "failed to upload metrics: failed to send metrics to "
+	status, ok := strings.CutPrefix(err.Error(), prefix+endpoint+": ")
+	if ok && len(status) > 3 && status[3] == ' ' {
+		code, err := strconv.Atoi(status[:3])
+		if err == nil && code >= 100 && code <= 599 {
+			return metricExportFailure{status: code}
 		}
 	}
-	msg = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
+	return metricExportFailure{}
+}
+
+// InstallSDKLogging discards internal SDK logs, which may include headers.
+// Export failures have their own reporter. Other SDK errors receive a fixed notice.
+func InstallSDKLogging(log func(string)) {
+	otel.SetLogger(logr.Discard())
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		var reported metricExportFailure
+		if log != nil && !errors.As(err, &reported) {
+			log("telemetry: SDK failure")
 		}
-		return r
-	}, msg)
-	if len(msg) > maxErrorText {
-		msg = msg[:maxErrorText] + "..."
-	}
-	return msg
+	}))
 }

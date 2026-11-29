@@ -46,6 +46,7 @@ type agentFake struct {
 	prevBin, prevCfg bool  // what the swap finds already installed
 	waits            []int // exit codes of the successive restart-and-wait scripts; the rest are 0
 	journal          string
+	journalStderr    string
 	corrupt          bool // the upload arrives with another hash
 	healthCode       int  // exit code of a health check alone
 	doctorCode       int
@@ -140,7 +141,7 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 		}
 		return Result{Code: code}, nil
 	case strings.HasPrefix(script, "journalctl"):
-		return Result{Stdout: []byte(f.journal)}, nil
+		return Result{Stdout: []byte(f.journal), Stderr: []byte(f.journalStderr)}, nil
 	case strings.HasPrefix(script, "# prepare setup probe"):
 		return Result{}, nil
 	case strings.Contains(script, "agent setup-probe doctor"):
@@ -343,6 +344,10 @@ func TestFreshServerSetsUpTheAgent(t *testing.T) {
 		t.Fatalf("token = %q live=%v", s.Token, s.TokenLive)
 	}
 	assertNoToken(t, f, got, s.Token)
+	if upload, ok := f.find("cat > " + configPath + ".new"); !ok ||
+		bytes.Contains(upload.stdin, []byte(`"log_format"`)) || bytes.Contains(upload.stdin, []byte(`"log_level"`)) {
+		t.Fatal("fresh setup must write an agent config with logging settings omitted")
+	}
 
 	// The changes come in this order.
 	_, clusterKey := clusterPaths()
@@ -752,6 +757,7 @@ func TestConfigMergeKeepsWhatSetupDoesNotOwn(t *testing.T) {
 		c.DockerSocket = "/run/custom.sock"
 		c.Tokens = append(c.Tokens, agent.Token{Name: "ci", Digest: strings.Repeat("d", 64), Scope: "deploy"}, agent.Token{Name: "bot", Digest: strings.Repeat("e", 64), Scope: "read", Agent: true})
 	})
+	f.config = strings.Replace(f.config, "{", `{"log_format":"json","log_level":"debug",`, 1)
 	f.probe = with(without(f.probe, "network="), `network=overlay swarm true newnet [{"Subnet":"10.253.0.0/24"}]`)
 	s := agentSession(t, f, exe, false, func(o *Options) { o.Network = "newnet"; o.Protected = false })
 	got, ok := runSteps(s)
@@ -765,6 +771,9 @@ func TestConfigMergeKeepsWhatSetupDoesNotOwn(t *testing.T) {
 	file, err := agent.ParseFile(c.stdin)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if file.LogFormat != "json" || file.LogLevel != "debug" {
+		t.Fatalf("setup wrote log format %q and level %q", file.LogFormat, file.LogLevel)
 	}
 	cfg := file.Configs()[0]
 	oldFile, err := agent.ParseFile([]byte(f.config))

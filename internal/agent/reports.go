@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	"berthy/internal/deploy"
+	"berthy/internal/logctx"
 	"berthy/internal/monitor"
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -25,7 +27,7 @@ type Reports struct {
 	cfg   Config
 	store *state.Store
 	logs  *telemetry.Logs
-	log   func(string)
+	log   *slog.Logger
 	wg    sync.WaitGroup
 
 	wakeAppChecks func()
@@ -33,7 +35,7 @@ type Reports struct {
 
 // NewReports returns the observer of an agent with state. log receives operational messages, which never contain a secret; it
 // may be nil.
-func NewReports(c Config, s *state.Store, log func(string)) *Reports {
+func NewReports(c Config, s *state.Store, log *slog.Logger) *Reports {
 	return &Reports{
 		cfg:   c,
 		store: s,
@@ -54,33 +56,34 @@ func (r *Reports) Run(ctx context.Context) { r.logs.Run(ctx) }
 func (r *Reports) Wait() { r.wg.Wait() }
 
 // OperationStarted queues the start record of an operation.
-func (r *Reports) OperationStarted(_ context.Context, e deploy.OperationEvent) {
-	r.logs.Emit(operationRecord(r.cfg.ID(), e, e.Started, e.Kind+" started"))
+func (r *Reports) OperationStarted(ctx context.Context, e deploy.OperationEvent) {
+	r.logs.Emit(ctx, operationRecord(r.cfg.ID(), e, e.Started, e.Kind+" started"))
 }
 
 // OperationEnded queues the end record of an operation and, for a deploy or rollback the policy lets through, sends the
 // message. An operation that already ended as recovery_required and is decided later has its second end recorded and not
 // alerted: the channel heard of the failure when it first ended.
-func (r *Reports) OperationEnded(_ context.Context, e deploy.OperationEvent) {
+func (r *Reports) OperationEnded(ctx context.Context, e deploy.OperationEvent) {
 	// Docker may have sent all its events before the applied release and bindings were committed.
 	if r.wakeAppChecks != nil && (e.Kind == "deploy" || e.Kind == "rollback") && e.State != "recovery_required" {
 		r.wakeAppChecks()
 	}
-	r.logs.Emit(operationRecord(r.cfg.ID(), e, e.Ended, e.Kind+" "+strings.ReplaceAll(e.State, "_", " ")))
+	r.logs.Emit(ctx, operationRecord(r.cfg.ID(), e, e.Ended, e.Kind+" "+strings.ReplaceAll(e.State, "_", " ")))
 	if !alertableKind(e) {
 		return
 	}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		r.alert(e)
+		r.alert(ctx, e)
 	}()
 }
 
 // alert sends the message of e when the manifest that decides it asks for one.
-func (r *Reports) alert(e deploy.OperationEvent) {
-	ctx, cancel := context.WithTimeout(context.Background(), alertTimeout)
+func (r *Reports) alert(ctx context.Context, e deploy.OperationEvent) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), alertTimeout)
 	defer cancel()
+	logger := logctx.From(ctx, r.log)
 	m := e.Manifest
 	if m == nil {
 		latest, err := settingsManifest(ctx, r.store)
@@ -88,7 +91,7 @@ func (r *Reports) alert(e deploy.OperationEvent) {
 		case errors.Is(err, sql.ErrNoRows):
 			return
 		case err != nil:
-			r.logf("deploy alert not sent: " + errAlertConfig.Error())
+			logger.InfoContext(ctx, "deploy alert not sent: "+errAlertConfig.Error())
 			return
 		}
 		m = &latest
@@ -102,13 +105,7 @@ func (r *Reports) alert(e deploy.OperationEvent) {
 	}
 	// The failure names the channel, never its URL or token.
 	if err := notifiers.Notify(ctx, deployAlert(r.cfg.ID(), e)); err != nil {
-		r.logf("deploy alert not sent: " + err.Error())
-	}
-}
-
-func (r *Reports) logf(msg string) {
-	if r.log != nil {
-		r.log(msg)
+		logger.InfoContext(ctx, "deploy alert not sent: "+err.Error())
 	}
 }
 

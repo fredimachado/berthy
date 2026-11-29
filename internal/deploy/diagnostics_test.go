@@ -1,10 +1,12 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -800,14 +802,16 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 	}
 	f.diagnose = exitedContainers(2, "starting")
 	c, s := diagController(t, f)
-	if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil)); op.State != "succeeded" {
+	first := Request{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}
+	if op := admitAndDrain(t, c, first); op.State != "succeeded" {
 		t.Fatalf("first: %+v", op)
 	}
 	c.Engine = failingRestoreEngine{f}
-	var logMu sync.Mutex
-	var logs []string
-	c.Log = func(message string) { logMu.Lock(); defer logMu.Unlock(); logs = append(logs, message) }
-	op := deployWeb(t, c, s, "second", "b", webManifest("1m", withStartAttempts(2)))
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "test")
+	c.Log = logger
+	second := Request{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: webManifest("1m", withStartAttempts(2))}
+	op := admitAndDrain(t, c, second)
 	if op.State != "recovery_required" || op.Reason != "role web: task exited with code 1 (gave up after 2 failed starts)" {
 		t.Fatalf("operation: %+v", op)
 	}
@@ -816,9 +820,7 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 		t.Fatalf("lock: %+v, %v", lock, err)
 	}
 	const want = "compensation: restore update failed"
-	logMu.Lock()
-	logged := strings.Join(logs, "\n")
-	logMu.Unlock()
+	logged := output.String()
 	diagnostics := storedDiagnostics(t, s, op.ID)
 	public, err := json.Marshal(struct {
 		Operation   state.Operation
@@ -830,9 +832,11 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 	if strings.Contains(logged, "private docker error") || strings.Contains(string(public), "private docker error") {
 		t.Fatalf("private Docker error leaked: log %q, public %s", logged, public)
 	}
-	if !strings.Contains(logged, want) {
-		t.Fatalf("missing compensation category in log: %q", logged)
+	records := localLogs(t, &output, want)
+	if len(records) != 1 {
+		t.Fatalf("want one compensation record, got %q", logged)
 	}
+	assertLocalOperation(t, records[0], op, "proj", "test", "admin", "")
 	found := false
 	for _, d := range diagnostics {
 		if d.Error == want {

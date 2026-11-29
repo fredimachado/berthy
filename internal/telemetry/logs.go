@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"log/slog"
 	"net/http"
 	"os"
-	"slices"
 	"sync"
 	"time"
+
+	"berthy/internal/logctx"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -72,7 +73,7 @@ type Logs struct {
 	// Config returns the export settings. It is the function the metrics exporter uses.
 	Config func(ctx context.Context) (*Config, error)
 	// Log receives operational messages. They never contain a header value. Nil discards them.
-	Log func(string)
+	Log *slog.Logger
 
 	once    sync.Once
 	queue   chan LogRecord
@@ -87,7 +88,7 @@ func (l *Logs) q() chan LogRecord {
 }
 
 // Emit queues a record. It returns at once: a record that finds the queue full is dropped and counted.
-func (l *Logs) Emit(r LogRecord) {
+func (l *Logs) Emit(ctx context.Context, r LogRecord) {
 	select {
 	case l.q() <- r:
 		return
@@ -98,7 +99,7 @@ func (l *Logs) Emit(r LogRecord) {
 	l.dropped++
 	l.mu.Unlock()
 	if first {
-		l.log("telemetry: log queue is full, records are dropped")
+		logctx.From(ctx, l.Log).InfoContext(ctx, "telemetry: log queue is full, records are dropped")
 	}
 }
 
@@ -164,9 +165,8 @@ func (l *Logs) send(batch []LogRecord) {
 		l.failed(err.Error())
 		return
 	}
-	secrets := slices.Collect(maps.Values(cfg.Headers))
 	if err := l.post(url, cfg.Headers, l.request(batch)); err != nil {
-		l.failed(redact(err.Error(), url, secrets))
+		l.failed(err.Error())
 		return
 	}
 	l.mu.Lock()
@@ -218,7 +218,7 @@ func attrValue(a Attr) *commonpb.KeyValue {
 	return &commonpb.KeyValue{Key: a.Key, Value: v}
 }
 
-// post sends the request to url with the headers. Its errors may name the URL; the caller redacts them.
+// post sends the request to url with the headers and returns safe failure categories.
 func (l *Logs) post(url string, headers map[string]string, req *collogspb.ExportLogsServiceRequest) error {
 	body, err := proto.Marshal(req)
 	if err != nil {
@@ -236,7 +236,7 @@ func (l *Logs) post(url string, headers map[string]string, req *collogspb.Export
 	hr.Header.Set("Content-Type", "application/x-protobuf")
 	resp, err := http.DefaultClient.Do(hr)
 	if err != nil {
-		return err
+		return errors.New("log export transport failed")
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // Draining only permits connection reuse; the status determines export success.
@@ -259,6 +259,6 @@ func (l *Logs) failed(msg string) {
 
 func (l *Logs) log(msg string) {
 	if l.Log != nil {
-		l.Log(msg)
+		l.Log.Info(msg)
 	}
 }

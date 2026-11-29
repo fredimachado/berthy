@@ -110,7 +110,7 @@ func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string,
 		return
 	case err != nil:
 		// A refusal was recorded as a failed run; anything else is not worth a record.
-		s.logf("backups: %s at %s: cannot start: %v", name, at.Format("15:04"), err)
+		s.logf("backups: %s at %s: cannot start", name, at.Format("15:04"))
 		return
 	}
 	s.wg.Add(1)
@@ -126,6 +126,6 @@ func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string,
 func (s *Scheduler) audit(ctx context.Context, name, outcome string) {
 	actor := "backup:" + name
 	if err := s.Store.RecordAudit(context.WithoutCancel(ctx), state.Actor{ID: actor, Name: actor}, "backup_run:"+name, outcome); err != nil {
-		s.logf("backups: cannot audit the run of %s: %v", name, err)
+		s.logf("backups: cannot audit the run of %s", name)
 	}
 }

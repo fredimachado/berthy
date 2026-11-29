@@ -58,7 +58,6 @@ func jobScheduler(s *state.Store, exec jobs.Runner) *jobs.Scheduler {
 			return runningManifest(ctx, s)
 		},
 		Runner: exec,
-		Log:    func(string) {},
 	}
 }
 
@@ -607,13 +606,13 @@ func TestJobRunWithoutASchedulerIsUnavailable(t *testing.T) {
 
 func TestNewJobsNeedsStateAndDocker(t *testing.T) {
 	s := openIngressStore(t)
-	if NewJobs(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {}) != nil {
+	if NewJobs(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, nil) != nil {
 		t.Fatal("scheduler without Docker")
 	}
-	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), nil, func(string) {}) != nil {
+	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), nil, nil) != nil {
 		t.Fatal("scheduler without state")
 	}
-	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), &deploy.Controller{Store: s, Environment: "lab"}, func(string) {}) == nil {
+	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), &deploy.Controller{Store: s, Environment: "lab"}, nil) == nil {
 		t.Fatal("no scheduler with state and Docker")
 	}
 }

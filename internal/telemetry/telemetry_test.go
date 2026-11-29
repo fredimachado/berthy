@@ -4,18 +4,26 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -552,38 +560,121 @@ func TestOffIsReportedOnlyOnceTheLastPipelineHasShutDown(t *testing.T) {
 
 func TestFailureIsReportedWithoutHeaderValues(t *testing.T) {
 	const header = "Bearer TEST-ONLY-SECRET-42"
+	const privateBody = "private-collector-response"
+	const failure = "metrics export failed (HTTP 500)"
 	rc := newReceiver(t)
-	rc.setStatus(http.StatusInternalServerError, "rejected "+header)
+	rc.setStatus(http.StatusInternalServerError, privateBody+" "+header)
 	logs := &logSink{}
 	cfg := &Config{Endpoint: rc.srv.URL, Headers: map[string]string{"authorization": header}}
-	e := &Exporter{Env: "lab", Collector: testCollector(t), Config: fixedConfig(cfg), exportEvery: 20 * time.Millisecond, configEvery: time.Hour, Log: logs.add}
+	e := &Exporter{Env: "lab", Collector: testCollector(t), Config: fixedConfig(cfg), exportEvery: time.Hour, configEvery: time.Hour, Log: logs.add}
 	startExporter(t, e)
-	waitFor(t, "a recorded failure", func() bool { _, lastErr, _ := e.Status(); return lastErr != "" })
+	for range 2 {
+		if err := e.Flush(t.Context()); err == nil || err.Error() != failure {
+			t.Errorf("flush returned %q, want %q", err, failure)
+		}
+	}
 
 	configured, lastErr, lastOK := e.Status()
 	if !configured || !lastOK.IsZero() {
 		t.Fatalf("configured %v, lastOK %v after a failed export", configured, lastOK)
 	}
-	if !strings.Contains(lastErr, "500") {
-		t.Fatalf("failure does not name the status: %q", lastErr)
-	}
-	if strings.Contains(lastErr, "/v1/metrics") {
-		t.Fatalf("failure names the metrics path: %q", lastErr)
-	}
-	for _, text := range append(logs.lines(), lastErr) {
-		if strings.Contains(text, "TEST-ONLY-SECRET-42") {
-			t.Fatalf("a header value reached an error or a log line: %q", text)
-		}
-	}
-	if len(logs.lines()) == 0 {
-		t.Fatal("the failure was not logged")
+	if lastErr != failure {
+		t.Errorf("last error %q, want %q", lastErr, failure)
 	}
 	if e.Target() != rc.srv.URL {
 		t.Fatalf("target %q, want %q", e.Target(), rc.srv.URL)
 	}
 
 	rc.setStatus(0, "")
-	waitFor(t, "recovery", func() bool { _, lastErr, lastOK := e.Status(); return lastErr == "" && !lastOK.IsZero() })
+	if err := e.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, lastErr, lastOK := e.Status(); lastErr != "" || lastOK.IsZero() {
+		t.Errorf("status after recovery: last error %q, last OK %v", lastErr, lastOK)
+	}
+	want := []string{"telemetry: exporting metrics to " + rc.srv.URL, "telemetry: export failed: " + failure, "telemetry: export succeeded again"}
+	if got := logs.lines(); !slices.Equal(got, want) {
+		t.Errorf("logs %q, want %q", got, want)
+	}
+}
+
+type failingMetricExporter struct {
+	heldExporter
+	err error
+}
+
+func (f failingMetricExporter) Export(context.Context, *metricdata.ResourceMetrics) error {
+	return f.err
+}
+func (f failingMetricExporter) Shutdown(context.Context) error { return nil }
+
+func TestSDKDoesNotPrintReportedMetricFailures(t *testing.T) {
+	const childMode = "BERTHY_TEST_METRIC_SDK"
+	const privateBody = "private-periodic-collector-response"
+	const privateSDK = "private-unrelated-sdk-error"
+	const privateHeader = "private-sdk-header-bearer"
+	if os.Getenv(childMode) == "1" {
+		logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+		sink := func(msg string) { logger.Info(msg) }
+		InstallSDKLogging(sink)
+		t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer%20"+privateHeader+"-common%ZZ")
+		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "Authorization=Bearer%20"+privateHeader+"-metrics%ZZ")
+		exporter, err := otlpmetrichttp.New(t.Context(), otlpmetrichttp.WithEndpointURL("http://127.0.0.1:1/v1/metrics"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := exporter.Shutdown(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			p := &pipeline{}
+			e := &Exporter{live: p, Log: sink}
+			const endpoint = "http://collector.test/v1/metrics"
+			r := &reporter{
+				Exporter: &failingMetricExporter{err: errors.New("failed to upload metrics: failed to send metrics to " + endpoint + ": 500 Internal Server Error (body: " + privateBody + ")")},
+				endpoint: endpoint,
+				report:   func(err error) { e.report(p, err) },
+			}
+			reader := sdkmetric.NewPeriodicReader(r, sdkmetric.WithInterval(time.Second))
+			p.provider = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			defer e.stop(p)
+			// Advance the fake clock across a periodic export, then wait for the SDK to handle its error.
+			<-time.NewTimer(time.Second).C
+			synctest.Wait()
+			otel.Handle(fmt.Errorf("wrapped export: %w", metricExportFailure{status: 500}))
+			otel.Handle(fmt.Errorf("outer: %w", errors.New(privateSDK)))
+		})
+		if !t.Failed() {
+			os.Exit(0)
+		}
+		return
+	}
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSDKDoesNotPrintReportedMetricFailures$")
+	child.Env = append(os.Environ(), childMode+"=1")
+	output, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("SDK subprocess: %v\n%s", err, output)
+	}
+	var messages []string
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var record struct {
+			Message string `json:"msg"`
+		}
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Errorf("non-JSON output: %s", line)
+			continue
+		}
+		messages = append(messages, record.Message)
+	}
+	want := []string{"telemetry: export failed: metrics export failed (HTTP 500)", "telemetry: SDK failure"}
+	if !slices.Equal(messages, want) || bytes.Contains(output, []byte(privateBody)) ||
+		bytes.Contains(output, []byte(privateSDK)) || bytes.Contains(output, []byte(privateHeader)) {
+		t.Errorf("SDK output %s, want only %q", output, want)
+	}
 }
 
 func TestConfigErrorsAreReportedAndExportNothing(t *testing.T) {

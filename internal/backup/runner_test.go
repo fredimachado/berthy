@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"berthy/internal/jobs"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/objectstore"
 	"berthy/internal/state"
@@ -173,15 +175,17 @@ type rig struct {
 	jobs   *fakeJobs
 	m      manifest.Manifest
 	clock  time.Time
-	logged []string
-	logMu  sync.Mutex
 }
 
 func openState(t *testing.T) *state.Store { return openStateEnv(t, "prod") }
 
 func openStateEnv(t *testing.T, env string) *state.Store {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "private")
+	return openStateAt(t, filepath.Join(t.TempDir(), "private"), env)
+}
+
+func openStateAt(t *testing.T, dir, env string) *state.Store {
+	t.Helper()
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +230,6 @@ func newRig(t *testing.T) *rig {
 		Project: "demo",
 		Env:     "prod",
 		Now:     func() time.Time { g.clock = g.clock.Add(time.Minute); return g.clock },
-		Log:     func(s string) { g.logMu.Lock(); g.logged = append(g.logged, s); g.logMu.Unlock() },
 	}
 	return g
 }
@@ -338,6 +341,8 @@ func TestAFailedArchiveLeavesNoSidecarAndIsRecorded(t *testing.T) {
 	g := newRig(t)
 	g.archive("partial")
 	g.docker.exit = 1
+	const privateStderr = "private-archive-helper-path"
+	g.docker.stderr = privateStderr
 	res := g.run("uploads")
 	if res.Run.Status != "failed" || !strings.HasPrefix(res.Run.Detail, "archive failed") {
 		t.Fatalf("result: %+v", res.Run)
@@ -349,9 +354,44 @@ func TestAFailedArchiveLeavesNoSidecarAndIsRecorded(t *testing.T) {
 	if rec.Status != "failed" || !strings.HasPrefix(rec.Detail, "archive failed") {
 		t.Fatalf("recorded run: %+v", rec)
 	}
-	// The helper's own words stay in the agent's log.
-	if strings.Contains(rec.Detail, "helper said") {
+	if strings.Contains(rec.Detail, privateStderr) {
 		t.Fatalf("detail: %q", rec.Detail)
+	}
+}
+
+func TestBackupHookFailureKeepsOperationIdentity(t *testing.T) {
+	const privateStderr = "private-backup-hook-helper-output"
+	for _, trigger := range []string{"hook", "manual"} {
+		t.Run(trigger, func(t *testing.T) {
+			g := newRig(t)
+			g.archive("partial")
+			g.docker.exit = 3
+			g.docker.stderr = privateStderr
+			var output bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "prod")
+			g.runner.Archiver.Log = logger
+			ctx := t.Context()
+			if trigger == "hook" {
+				ctx = logctx.With(ctx, logger.With("operation_id", "deploy-7", "operation_kind", "deploy", "actor", "admin"))
+			}
+			res, err := g.runner.Run(ctx, g.m, "uploads", trigger)
+			if err != nil || res.Run.Trigger != trigger || res.Run.Status != "failed" || !strings.HasPrefix(res.Run.Detail, "archive failed") {
+				t.Fatalf("backup run: %+v, %v", res.Run, err)
+			}
+			var record map[string]string
+			if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != "volume archive failed (helper exit 3)" {
+				t.Fatalf("expected one safe archive notice, got %q: %v", output.String(), err)
+			}
+			if record["project"] != "demo" || record["environment"] != "prod" || strings.Contains(output.String(), privateStderr) {
+				t.Errorf("wrong scope or private helper output: %s", output.String())
+			}
+			for key, want := range map[string]string{"operation_id": "deploy-7", "operation_kind": "deploy", "actor": "admin"} {
+				got, exists := record[key]
+				if trigger == "hook" && got != want || trigger == "manual" && exists {
+					t.Errorf("%s notice has wrong %s: %s", trigger, key, output.String())
+				}
+			}
+		})
 	}
 }
 
@@ -746,6 +786,9 @@ func TestRestoreIsRefusedForASidecarOfAnotherBackup(t *testing.T) {
 
 func TestStorageErrorsReachCallersAsFixedRefusals(t *testing.T) {
 	g := newRig(t)
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "prod")
+	g.runner.Log = logger
 	g.runner.Objects = func(context.Context, manifest.Destination) (objectstore.Store, error) {
 		return failingStore{newMemStore()}, nil
 	}
@@ -753,8 +796,15 @@ func TestStorageErrorsReachCallersAsFixedRefusals(t *testing.T) {
 		t.Fatalf("list: %v", err)
 	}
 	var refusal Refusal
-	if err := g.runner.Restore(context.Background(), g.m, "demo/prod/files/uploads/uploads/20260101T000000Z-1.tar.gz", "x", "op-1"); !errors.As(err, &refusal) {
+	ctx := logctx.With(t.Context(), logger.With("operation_id", "op-1", "operation_kind", "restore", "actor", "admin"))
+	if err := g.runner.Restore(ctx, g.m, "demo/prod/files/uploads/uploads/20260101T000000Z-1.tar.gz", "x", "op-1"); !errors.Is(err, ErrStorage) || !errors.As(err, &refusal) {
 		t.Fatalf("restore: %v", err)
+	}
+	logs := output.String()
+	if !strings.Contains(logs, `"msg":"backup uploads: listing storage failed"`) ||
+		!strings.Contains(logs, `"msg":"backup uploads: reading the sidecar failed"`) ||
+		!strings.Contains(logs, `"operation_id":"op-1"`) || strings.Contains(logs, "X-Amz-Signature") {
+		t.Errorf("expected safe storage notices, including a scoped restore notice, got %s", logs)
 	}
 	if !PublicRefusal(ErrNotFound.Error()) || PublicRefusal("backup lost: volume ghost is not mounted by app files") {
 		t.Fatal("PublicRefusal accepts the wrong texts")

@@ -81,7 +81,7 @@ func (b *Backups) startState(p *statebackup.Pending, actor state.Actor) {
 // auditState records one step of a state backup in the audit log.
 func (b *Backups) auditState(ctx context.Context, actor state.Actor, outcome string) {
 	if err := b.store.RecordAudit(context.WithoutCancel(ctx), actor, "state_backup", outcome); err != nil {
-		b.logf("state backup: cannot audit the run: %v", err)
+		b.logf("state backup: cannot audit the run")
 	}
 }
 

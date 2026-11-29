@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,7 +22,7 @@ import (
 
 // NewJobs returns the scheduler of an agent with state and Docker, or nil for an agent without either. Its jobs come from
 // the running manifest. log receives operational messages, which never contain secrets.
-func NewJobs(c Config, e *engine.Engine, d *deploy.Controller, log func(string)) *jobs.Scheduler {
+func NewJobs(c Config, e *engine.Engine, d *deploy.Controller, log *slog.Logger) *jobs.Scheduler {
 	if e == nil || d == nil || d.Store == nil {
 		return nil
 	}

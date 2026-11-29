@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
 )
@@ -134,7 +138,12 @@ func TestOpenRuntimeStartsNothing(t *testing.T) {
 	sh, c := runtimeConfig(t)
 	var mu sync.Mutex
 	var lines []string
-	sh.Log = func(line string) { mu.Lock(); defer mu.Unlock(); lines = append(lines, line) }
+	sh.Log = testMessageLogger(func(line string) { mu.Lock(); defer mu.Unlock(); lines = append(lines, line) })
+	var requestLogger *slog.Logger
+	c.clusterCheckRows = func(ctx context.Context) ([]clusterCheckRow, error) {
+		requestLogger = logctx.From(ctx, nil)
+		return nil, nil
+	}
 	r, err := OpenRuntime(sh, c)
 	if err != nil {
 		t.Fatal(err)
@@ -152,15 +161,29 @@ func TestOpenRuntimeStartsNothing(t *testing.T) {
 	// The notifier runs only after the monitor has recorded this check's warning.
 	recorded := make(chan struct{})
 	var once sync.Once
+	var workerLogger *slog.Logger
 	r.monitoring.mon.Checks = func(context.Context) []monitor.Check { return []monitor.Check{runtimeCheck{}} }
-	r.monitoring.mon.Notifier = func(context.Context) (monitor.Notifier, time.Duration, error) {
-		once.Do(func() { close(recorded) })
+	r.monitoring.mon.Notifier = func(ctx context.Context) (monitor.Notifier, time.Duration, error) {
+		once.Do(func() {
+			workerLogger = logctx.From(ctx, nil)
+			close(recorded)
+		})
 		return nil, 0, nil
 	}
-	if err := r.Start(context.Background()); err != nil {
+	ctx := logctx.With(t.Context(), sh.Log)
+	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	<-recorded
+	if workerLogger != r.log {
+		t.Error("standalone worker did not inherit the environment logger")
+	}
+	w := httptest.NewRecorder()
+	req := newGet(c.ID().APIPath()+"cluster/checks", apReadToken)
+	r.Handler.ServeHTTP(w, req.WithContext(ctx))
+	if w.Code != http.StatusOK || requestLogger != r.log {
+		t.Errorf("runtime request did not receive the environment logger, status %d", w.Code)
+	}
 	rows, err = r.deployment.Store.Checks(context.Background())
 	if err != nil || len(rows) != 1 || rows[0].Name != "runtime-test" {
 		t.Fatalf("checks after start: %+v %v", rows, err)
@@ -235,5 +258,60 @@ func TestRecoveryNoticeNamesResolveCommand(t *testing.T) {
 	}
 	if got := recoveryNotice(""); !strings.Contains(got, "berthy recovery resolve OPERATION_ID -m REASON") || strings.Contains(got, "\n") {
 		t.Fatalf("notice without id: %q", got)
+	}
+}
+
+func TestRestartScopesPendingRecoveryNotice(t *testing.T) {
+	sh, c := runtimeConfig(t)
+	ctx := t.Context()
+	s, err := state.Open(c.StateDir, c.KeyFile, c.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "pending", ActorID: "id-ci", ActorName: "ci", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIntent(ctx, op.ID, state.Intent{Kind: "fixture-unresolved", Desired: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(ctx, op.ID, state.Outcome{State: "recovery_required", Err: "fixture pending"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	var output bytes.Buffer
+	sh.Log = slog.New(slog.NewJSONHandler(&output, nil)).With("fixture", true, "attempt", 1)
+	rt, err := OpenRuntime(sh, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startErr := rt.Start(ctx)
+	rt.Close()
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	var notices int
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["msg"] != recoveryNotice(op.ID) {
+			continue
+		}
+		notices++
+		for key, want := range map[string]string{
+			"project": c.Project, "environment": c.Environment, "operation_id": op.ID,
+			"operation_kind": op.Kind, "actor": op.ActorName,
+		} {
+			if record[key] != want || bytes.Count(line, []byte(`"`+key+`":`)) != 1 {
+				t.Errorf("recovery instruction needs one %s=%q: %s", key, want, line)
+			}
+		}
+	}
+	if notices != 1 {
+		t.Errorf("got %d recovery instructions, want one: %s", notices, output.String())
 	}
 }

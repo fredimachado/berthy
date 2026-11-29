@@ -1,11 +1,13 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1707,8 +1709,8 @@ func TestValidInterpolatedComposeCollisionNeverDisclosesSecret(t *testing.T) {
 	req := composeReq("private-conflict", composeFileOne, m)
 	claim := state.Claim{Kind: state.ClaimNetwork, Name: secret}
 	c.Foreign = func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }
-	var log []string
-	c.Log = func(s string) { log = append(log, s) }
+	var log bytes.Buffer
+	c.Log = slog.New(slog.NewJSONHandler(&log, nil))
 	want := "Compose networks.backend name is taken by another project or environment on this server"
 	for _, admit := range []bool{false, true} {
 		var err error
@@ -1740,8 +1742,8 @@ func TestValidInterpolatedComposeCollisionNeverDisclosesSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Err != want || !PublicMessage(want) || PublicMessage(want+" extra") || strings.Contains(string(body), secret) || strings.Contains(strings.Join(log, "\n"), secret) {
-		t.Fatalf("out=%+v record=%s logs=%v", out, body, log)
+	if out.Err != want || !PublicMessage(want) || PublicMessage(want+" extra") || strings.Contains(string(body), secret) || strings.Contains(log.String(), secret) {
+		t.Fatalf("out=%+v record=%s logs=%s", out, body, &log)
 	}
 }
 

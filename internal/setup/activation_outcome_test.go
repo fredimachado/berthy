@@ -1,14 +1,19 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"berthy/internal/agent"
 	"berthy/internal/credstore/credtest"
 )
 
@@ -24,10 +29,132 @@ type journalExitRunner struct {
 }
 
 func TestJournalTailKeepsStartupDiagnosticsLocal(t *testing.T) {
-	r := &agentFake{journal: "shop/lab: cannot open state [startup detail] open /private/key: no such file\nserving stopped\n"}
-	text, err := journalTail(context.Background(), r)
-	if err != nil || text != "shop/lab: cannot open state | serving stopped" {
-		t.Fatalf("journal tail = %q, %v", text, err)
+	const diagnostic = "shop/lab: cannot open state" + agent.StartupDiagnosticSeparator + "open /private/key: no such file"
+	const want = "shop/lab: cannot open state | serving stopped"
+	for _, tc := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"json", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			logger := slog.New(tc.handler(&output)).With("source", "private metadata", "msg", "metadata named like the message")
+			logger.Info(diagnostic)
+			logger.Info("serving stopped")
+			r := &agentFake{journal: output.String()}
+			if got, err := journalTail(t.Context(), r); err != nil || got != want {
+				t.Fatalf("journal tail = %q, %v, want %q", got, err, want)
+			}
+		})
+	}
+	r := &agentFake{journal: diagnostic + "\nserving stopped\n"}
+	if got, err := journalTail(t.Context(), r); err != nil || got != want {
+		t.Fatalf("plain journal tail = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestJournalTailReturnsOnlyPublicMessages(t *testing.T) {
+	var bind, stopped bytes.Buffer
+	const bindFailure = `listen tcp 127.0.0.1:7710: bind: cannot assign requested address for "local\agent"` + "\ncheck listen address"
+	const plain = "berthy.service: Failed with result 'exit-code'."
+	slog.New(slog.NewJSONHandler(&bind, nil)).Info(bindFailure, "source", "private metadata")
+	slog.New(slog.NewTextHandler(&stopped, nil)).Info("stopped", "source", "private metadata")
+	r := &agentFake{journal: bind.String() + plain + "\n", journalStderr: stopped.String()}
+	want := strings.ReplaceAll(bindFailure, "\n", " ") + " | " + plain + " | stopped"
+	if got, err := journalTail(t.Context(), r); err != nil || got != want {
+		t.Fatalf("journal tail = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestJournalTailOfStartupStateFailures(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		for _, tc := range []struct {
+			name, public string
+		}{
+			{"hosted database", "shop/lab: cannot open state"},
+			{"cluster database", "cannot open cluster state"},
+			{"cluster missing key", "cannot open cluster state"},
+		} {
+			t.Run(format+"/"+tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				clusterDir, appDir := filepath.Join(root, "cluster"), filepath.Join(root, "app")
+				clusterKey, appKey := filepath.Join(root, "cluster-key"), filepath.Join(root, "app-key")
+				for _, dir := range []string{clusterDir, appDir} {
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, key := range []string{clusterKey, appKey} {
+					if tc.name == "cluster missing key" && key == clusterKey {
+						continue
+					}
+					if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.HasSuffix(tc.name, "database") {
+					dir := clusterDir
+					if tc.name == "hosted database" {
+						dir = appDir
+					}
+					if err := os.WriteFile(filepath.Join(dir, "state.db"), bytes.Repeat([]byte("invalid fixture\n"), 256), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f := agent.File{
+					Listen: "127.0.0.1:7710", LogFormat: format,
+					Cluster: agent.ClusterConfig{StateDir: clusterDir, KeyFile: clusterKey},
+					Environments: []agent.Hosted{{Project: "shop", Environment: "lab", StateDir: appDir, KeyFile: appKey,
+						Tokens: []agent.Token{{Digest: agent.Digest("fixture"), Scope: "admin"}}}},
+				}
+				var output bytes.Buffer
+				logger := f.NewLogger(&output)
+				h, err := agent.Open(agent.Shared{Log: logger}, f)
+				if tc.name == "hosted database" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.Close()
+				} else {
+					if err == nil {
+						h.Close()
+						t.Fatal("cluster startup unexpectedly succeeded")
+					}
+					if tc.name == "cluster missing key" {
+						_, detail, marked := strings.Cut(err.Error(), agent.StartupDiagnosticSeparator)
+						if !marked || detail == "" || !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("missing key did not stay in a marked local detail: %v", err)
+						}
+					}
+					// The agent command logs the error returned by Open.
+					logger.Info(err.Error())
+				}
+				journal := output.String()
+				if strings.Contains(journal, "file is not a database") || strings.Contains(journal, "SQLITE_NOTADB") {
+					t.Errorf("driver detail reached the journal: %s", journal)
+				}
+				if got, err := journalTail(t.Context(), &agentFake{journal: journal}); err != nil || got != tc.public {
+					t.Errorf("journal tail = %q, %v, want %q", got, err, tc.public)
+				}
+			})
+		}
+	}
+}
+
+func TestJournalTailDropsMalformedMarkedRecords(t *testing.T) {
+	private := agent.StartupDiagnosticSeparator + "open /private/key"
+	var valid bytes.Buffer
+	slog.New(slog.NewTextHandler(&valid, nil)).Info("serving stopped")
+	for _, malformed := range []string{
+		`{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"broken` + private,
+		`time=2026-01-01T00:00:00Z level=INFO msg="broken` + private,
+	} {
+		r := &agentFake{journal: malformed + "\n", journalStderr: valid.String()}
+		if got, err := journalTail(t.Context(), r); err != nil || got != "serving stopped" {
+			t.Errorf("journal tail = %q, %v, want only the valid message", got, err)
+		}
 	}
 }
 

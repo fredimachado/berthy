@@ -3,12 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"berthy/internal/api"
+	"berthy/internal/logctx"
 	"berthy/internal/metrics"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
@@ -37,11 +37,11 @@ type Cluster struct {
 func OpenCluster(sh Shared, f File) (*Cluster, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
-		return nil, fmt.Errorf("read server hostname: %w", err)
+		return nil, startupError{public: "cannot read server hostname", cause: err}
 	}
 	s, err := state.Open(f.Cluster.StateDir, f.Cluster.KeyFile, ClusterEnvironment)
 	if err != nil {
-		return nil, fmt.Errorf("open cluster state: %w", err)
+		return nil, startupError{public: "cannot open cluster state", cause: err}
 	}
 	cluster := &Cluster{
 		store: s, alerts: f.Cluster.Alerts, alertConfig: Config{TelegramAPIURL: f.TelegramAPIURL, Listen: f.Listen}, hostname: hostname, shared: sh,
@@ -51,7 +51,7 @@ func OpenCluster(sh Shared, f File) (*Cluster, error) {
 	}
 	if err := s.Claim(context.Background(), ClusterProject); err != nil {
 		cluster.Close()
-		return nil, fmt.Errorf("claim cluster state: %w", err)
+		return nil, startupError{public: "cannot claim cluster state", cause: err}
 	}
 	return cluster, nil
 }
@@ -114,9 +114,9 @@ func (c *Cluster) Start(ctx context.Context) {
 	if c == nil || c.done != nil {
 		return
 	}
-	ctx, c.cancel = context.WithCancel(ctx)
+	ctx, c.cancel = context.WithCancel(logctx.With(ctx, c.shared.Log))
 	c.done = make(chan struct{})
-	c.mon = &monitor.Monitor{Server: c.hostname, Store: c.store, Checks: c.checks, Notifier: c.notifier, Log: c.shared.Log}
+	c.mon = &monitor.Monitor{Server: c.hostname, Store: c.store, Checks: c.checks, Notifier: c.notifier, Log: infoSink(c.shared.Log)}
 	go func() {
 		defer close(c.done)
 		c.mon.Run(ctx)

@@ -3,7 +3,9 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"berthy/internal/deploy"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -246,7 +249,7 @@ func TestDeployReportsFollowTheManifestOfTheEvent(t *testing.T) {
 	// Nothing applied and no request manifest: no alerts are configured, so nothing is sent and nothing is logged.
 	tg = newReportsTelegram(t)
 	var logged []string
-	r = NewReports(monitoringConfig(tg.srv.URL), openIngressStore(t), func(s string) { logged = append(logged, s) })
+	r = NewReports(monitoringConfig(tg.srv.URL), openIngressStore(t), testMessageLogger(func(s string) { logged = append(logged, s) }))
 	r.OperationEnded(context.Background(), failedDeploy())
 	r.Wait()
 	if got := tg.texts(); len(got) != 0 || len(logged) != 0 {
@@ -257,22 +260,25 @@ func TestDeployReportsFollowTheManifestOfTheEvent(t *testing.T) {
 func TestDeployReportsLogATelegramFailureWithoutTheToken(t *testing.T) {
 	tg := newReportsTelegram(t)
 	tg.status.Store(http.StatusUnauthorized)
-	var mu sync.Mutex
-	var logged []string
-	r := NewReports(monitoringConfig(tg.srv.URL), alertStore(t, ""), func(s string) {
-		mu.Lock()
-		defer mu.Unlock()
-		logged = append(logged, s)
-	})
-	r.OperationEnded(context.Background(), failedDeploy())
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "prod")
+	r := NewReports(monitoringConfig(tg.srv.URL), alertStore(t, ""), logger)
+	event := failedDeploy()
+	ctx, cancel := context.WithCancel(t.Context())
+	ctx = logctx.With(ctx, logger.With("operation_id", event.OperationID, "operation_kind", event.Kind, "actor", event.Actor))
+	cancel()
+	r.OperationEnded(ctx, event)
 	r.Wait()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(logged) != 1 || !strings.Contains(logged[0], "deploy alert") || !strings.Contains(logged[0], "telegram returned HTTP 401") {
-		t.Fatalf("logged %q", logged)
+	var record map[string]string
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil || !strings.Contains(record["msg"], "deploy alert") || !strings.Contains(record["msg"], "telegram returned HTTP 401") {
+		t.Fatalf("expected one Telegram delivery failure, got %q: %v", output.String(), err)
 	}
-	if strings.Contains(logged[0], reportsBotToken) || strings.Contains(logged[0], "TEST-bot-token") || strings.Contains(logged[0], tg.srv.URL) {
-		t.Fatalf("the log line leaks the token or the URL: %q", logged[0])
+	if record["operation_id"] != event.OperationID || record["operation_kind"] != event.Kind || record["actor"] != event.Actor ||
+		record["project"] != "demo" || record["environment"] != "prod" {
+		t.Errorf("Telegram failure lost operation identity: %s", output.String())
+	}
+	if strings.Contains(output.String(), "TEST-bot-token") || strings.Contains(output.String(), tg.srv.URL) {
+		t.Fatal("the log line leaks the token or the URL")
 	}
 }
 
@@ -281,7 +287,7 @@ func TestDeployReportsLogAMissingBotTokenSecret(t *testing.T) {
 	s := openIngressStore(t)
 	recordRelease(t, s, "alerts", monitoredManifest(`,"alerts":{"telegram":{"bot_token_secret":"TELEGRAM_BOT_TOKEN","chat_id":"-1001234567890"}}`))
 	var logged []string
-	r := NewReports(monitoringConfig(tg.srv.URL), s, func(s string) { logged = append(logged, s) })
+	r := NewReports(monitoringConfig(tg.srv.URL), s, testMessageLogger(func(s string) { logged = append(logged, s) }))
 	r.OperationEnded(context.Background(), failedDeploy())
 	r.Wait()
 	if len(tg.texts()) != 0 || len(logged) != 1 || !strings.Contains(logged[0], "deploy alert not sent") {

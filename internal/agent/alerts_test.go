@@ -200,11 +200,11 @@ func TestWebhookFailuresAreLoggedWithoutTheURLOrTheHeaders(t *testing.T) {
 		var logged []string
 		cfg := monitoringConfig(tg.srv.URL)
 		cfg.dial = dialtest.Dial
-		r := NewReports(cfg, bothChannelsStore(t, url, "", ""), func(s string) {
+		r := NewReports(cfg, bothChannelsStore(t, url, "", ""), testMessageLogger(func(s string) {
 			mu.Lock()
 			defer mu.Unlock()
 			logged = append(logged, s)
-		})
+		}))
 		r.OperationEnded(context.Background(), failedDeploy())
 		r.Wait()
 		mu.Lock()

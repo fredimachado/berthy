@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"regexp"
 	"slices"
@@ -22,6 +23,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/jobs"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/objectstore"
 	"berthy/internal/scope"
@@ -164,7 +166,7 @@ type Runner struct {
 	Resolve      func(ctx context.Context, m manifest.Manifest, b manifest.Backup) (dockerVolume string, err error)
 	Project, Env string
 	Now          func() time.Time
-	Log          func(string)
+	Log          *slog.Logger
 
 	mu     sync.Mutex
 	active map[string]bool // Docker volume, or command backup's name -> a backup of it is running; one at a time
@@ -206,10 +208,8 @@ func (r *Runner) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (r *Runner) logf(format string, args ...any) {
-	if r.Log != nil {
-		r.Log(fmt.Sprintf(format, args...))
-	}
+func (r *Runner) logf(ctx context.Context, format string, args ...any) {
+	logctx.From(ctx, r.Log).InfoContext(ctx, fmt.Sprintf(format, args...))
 }
 
 // objectDir is the prefix of a backup's objects, without a trailing slash: <project>/<environment>/, then the manifest's
@@ -334,7 +334,7 @@ func (r *Runner) recordRefused(ctx context.Context, b manifest.Backup, name, tri
 	if err != nil {
 		return err
 	}
-	r.finish(id, "failed", 0, "", why.Error())
+	r.finish(ctx, id, "failed", 0, "", why.Error())
 	return nil
 }
 
@@ -389,7 +389,7 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 	}
 	key := archiveKey(dir, started, id, suffix)
 	if err = r.Store.SetBackupObjectKey(ctx, id, key); err != nil {
-		r.finish(id, "failed", 0, "", "state unavailable")
+		r.finish(ctx, id, "failed", 0, "", "state unavailable")
 		r.unclaim(claim)
 		return nil, err
 	}
@@ -417,11 +417,11 @@ func (r *Runner) unclaim(what string) {
 }
 
 // finish records the outcome of a run, even when the agent is stopping.
-func (r *Runner) finish(id int64, status string, size int64, sum, detail string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
+func (r *Runner) finish(ctx context.Context, id int64, status string, size int64, sum, detail string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
 	if err := r.Store.FinishBackup(ctx, id, status, size, sum, detail); err != nil {
-		r.logf("backup: cannot record the result of run %d: %v", id, err)
+		r.logf(ctx, "backup: cannot record the result of run %d", id)
 		return false
 	}
 	return true
@@ -444,7 +444,7 @@ func (p *Pending) Execute(ctx context.Context) Result {
 		case cause != nil:
 			detail += ": " + cause.Error()
 		}
-		p.r.finish(run.ID, "failed", 0, "", detail)
+		p.r.finish(ctx, run.ID, "failed", 0, "", detail)
 		run.Status, run.Detail, run.Finished = "failed", detail, p.r.now()
 		return Result{Run: run, Key: p.key}
 	}
@@ -469,11 +469,11 @@ func (p *Pending) Execute(ctx context.Context) Result {
 	sidecar := Sidecar{Format: format, Project: p.r.Project, Environment: p.r.Env, Backup: run.Backup, App: run.App, Volume: run.Volume, DockerVolume: p.dockerVolume,
 		Size: size, SHA256: sum, Started: run.Started, Finished: finished, RunID: run.ID}
 	if err = p.writeSidecar(ctx, sidecar); err != nil {
-		p.discardArchive()
+		p.discardArchive(ctx)
 		return fail("sidecar failed", err)
 	}
 	run.Status, run.Size, run.SHA256, run.Finished = "succeeded", size, sum, finished
-	p.r.finish(run.ID, "succeeded", size, sum, "")
+	p.r.finish(ctx, run.ID, "succeeded", size, sum, "")
 	p.r.retain(ctx, p.store, run.Backup, p.dir, p.backup)
 	return Result{Run: run, Key: p.key}
 }
@@ -486,7 +486,7 @@ func (p *Pending) prepare(ctx context.Context) (func(), error) {
 	job, release, err := p.r.Jobs.RunHeld(ctx, p.backup.Before)
 	if err != nil {
 		if ctx.Err() == nil {
-			p.r.logf("backup %s: preparation job %s could not run: %v", p.run.Backup, p.backup.Before, err)
+			p.r.logf(ctx, "backup %s: preparation job %s could not run", p.run.Backup, p.backup.Before)
 		}
 		return nil, errors.New("job could not run")
 	}
@@ -655,11 +655,11 @@ func (p *Pending) writeSidecar(ctx context.Context, s Sidecar) error {
 
 // discardArchive removes the archive of a backup whose sidecar could not be written. Without a sidecar it is never listed
 // and never restorable, so this only gives the space back.
-func (p *Pending) discardArchive() {
-	ctx, cancel := context.WithTimeout(context.Background(), cleanupLimit)
+func (p *Pending) discardArchive(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupLimit)
 	defer cancel()
 	if err := p.store.Delete(ctx, p.key); err != nil {
-		p.r.logf("backup %s: archive %s was not removed after its sidecar failed: %v", p.run.Backup, p.key, err)
+		p.r.logf(ctx, "backup %s: archive was not removed after its sidecar failed", p.run.Backup)
 	}
 }
 
@@ -750,7 +750,7 @@ func (r *Runner) retain(ctx context.Context, store objectstore.Store, name, dir 
 	defer cancel()
 	all, err := r.sidecars(ctx, store, name, dir)
 	if err != nil {
-		r.logf("backup %s: retention could not list storage: %v", name, err)
+		r.logf(ctx, "backup %s: retention could not list storage", name)
 		return
 	}
 	if len(all) <= keep {
@@ -758,11 +758,11 @@ func (r *Runner) retain(ctx context.Context, store objectstore.Store, name, dir 
 	}
 	for _, old := range all[keep:] {
 		if err = store.Delete(ctx, old.archiveKey); err != nil {
-			r.logf("backup %s: retention could not delete %s: %v", name, old.archiveKey, err)
+			r.logf(ctx, "backup %s: retention could not delete archive", name)
 			continue
 		}
 		if err = store.Delete(ctx, old.sidecarKey); err != nil {
-			r.logf("backup %s: retention could not delete %s: %v", name, old.sidecarKey, err)
+			r.logf(ctx, "backup %s: retention could not delete sidecar", name)
 		}
 	}
 }
@@ -791,7 +791,7 @@ func (r *Runner) List(ctx context.Context, m manifest.Manifest, name string) ([]
 		}
 		list, err := r.sidecars(ctx, store, n, dir)
 		if err != nil {
-			r.logf("backup %s: listing storage failed: %v", n, err)
+			r.logf(ctx, "backup %s: listing storage failed", n)
 			return nil, ErrStorage
 		}
 		for _, s := range list {
@@ -879,7 +879,7 @@ func (r *Runner) locate(ctx context.Context, m manifest.Manifest, key string) (l
 		case errors.Is(err, ErrInvalidSidecar):
 			return located{}, ErrInvalidSidecar
 		case err != nil:
-			r.logf("backup %s: reading the sidecar of %s failed: %v", name, key, err)
+			r.logf(ctx, "backup %s: reading the sidecar failed", name)
 			return located{}, ErrStorage
 		case sc.Backup != name:
 			return located{}, ErrInvalidSidecar
@@ -926,7 +926,7 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 		return ErrNotFound
 	}
 	if err != nil {
-		r.logf("restore of %s: reading the archive failed: %v", key, err)
+		r.logf(ctx, "restore: reading the archive failed")
 		return ErrStorage
 	}
 	defer body.Close()
@@ -967,7 +967,7 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 		return jobs.Outcome{}, ErrNotFound
 	}
 	if err != nil {
-		r.logf("restore of %s: reading the backup failed: %v", key, err)
+		r.logf(ctx, "restore: reading the backup failed")
 		return jobs.Outcome{}, ErrStorage
 	}
 	defer body.Close()
@@ -989,7 +989,7 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	case err != nil && ctx.Err() != nil:
 		return out, ctx.Err()
 	case err != nil:
-		r.logf("restore of %s: the command could not be run: %v", key, err)
+		r.logf(ctx, "restore: the command could not be run")
 		return out, Refusal("restore command could not be run")
 	case out.Exit == nil || *out.Exit != 0 || out.TimedOut:
 		return out, &CommandError{Outcome: out, Timeout: limit}
@@ -1011,7 +1011,7 @@ func (r *Runner) verify(ctx context.Context, loc located, key string) error {
 		return ErrNotFound
 	}
 	if err != nil {
-		r.logf("restore of %s: reading the backup failed: %v", key, err)
+		r.logf(ctx, "restore: reading the backup failed")
 		return ErrStorage
 	}
 	defer body.Close()
@@ -1021,7 +1021,7 @@ func (r *Runner) verify(ctx context.Context, loc located, key string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		r.logf("restore of %s: reading the backup failed: %v", key, err)
+		r.logf(ctx, "restore: reading the backup failed")
 		return ErrStorage
 	}
 	if counted.n != loc.sidecar.Size || hex.EncodeToString(hash.Sum(nil)) != loc.sidecar.SHA256 {

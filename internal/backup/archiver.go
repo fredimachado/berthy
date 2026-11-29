@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/scope"
 	"berthy/internal/volarchive"
 )
@@ -26,7 +28,7 @@ const (
 	// cleanupTimeout bounds the removal of a container or a volume after a run, which must not depend on the run's context:
 	// that is often the very reason for the removal.
 	cleanupTimeout = 30 * time.Second
-	// drainTimeout is how long a restore waits for the helper's last words after it exited.
+	// drainTimeout bounds the wait for the restore output stream to drain after the helper exits.
 	drainTimeout = 5 * time.Second
 )
 
@@ -53,15 +55,12 @@ type Archiver struct {
 	// Image returns the helper image: the agent's static binary as a one-file image.
 	Image        func(ctx context.Context) (string, error)
 	Project, Env string
-	// Log receives what a helper said on stderr when a run fails, and a container that could not be removed. It may be nil.
-	// The text can name files, so it goes to the agent's log and never into an error that API callers see.
-	Log func(string)
+	// Log receives failure and cleanup notices. It may be nil.
+	Log *slog.Logger
 }
 
-func (a *Archiver) log(format string, args ...any) {
-	if a.Log != nil {
-		a.Log(fmt.Sprintf(format, args...))
-	}
+func (a *Archiver) log(ctx context.Context, format string, args ...any) {
+	logctx.From(ctx, a.Log).InfoContext(ctx, fmt.Sprintf(format, args...))
 }
 
 // Archive streams the volume's tar.gz to w and returns the bytes written. A volume that does not exist is an error: Docker
@@ -82,7 +81,7 @@ func (a *Archiver) Archive(ctx context.Context, volume string, w io.Writer) (int
 		return 0, err
 	}
 	defer a.removeContainer(ctx, id)
-	out, _, stderr, err := a.Engine.Attach(ctx, id, false)
+	out, _, _, err := a.Engine.Attach(ctx, id, false)
 	if err != nil {
 		return 0, fmt.Errorf("helper attach failed: %w", err)
 	}
@@ -92,7 +91,7 @@ func (a *Archiver) Archive(ctx context.Context, volume string, w io.Writer) (int
 	}
 	n, err := io.Copy(w, out)
 	if err != nil {
-		a.log("archive of %s stopped: %v: helper said %q", volume, err, stderr.String())
+		a.log(ctx, "volume archive stream failed")
 		return n, fmt.Errorf("volume archive stream failed: %w", err)
 	}
 	code, err := a.Engine.WaitContainer(ctx, id)
@@ -100,7 +99,7 @@ func (a *Archiver) Archive(ctx context.Context, volume string, w io.Writer) (int
 		return n, fmt.Errorf("helper wait failed: %w", err)
 	}
 	if code != 0 {
-		a.log("archive of %s: helper exited %d: %q", volume, code, stderr.String())
+		a.log(ctx, "volume archive failed (helper exit %d)", code)
 		return n, fmt.Errorf("volume archive failed (helper exit %d)", code)
 	}
 	return n, nil
@@ -147,11 +146,11 @@ func (a *Archiver) extract(ctx context.Context, volume string, r io.Reader, veri
 		return err
 	}
 	defer a.removeContainer(ctx, id)
-	out, in, stderr, err := a.Engine.Attach(ctx, id, true)
+	out, in, _, err := a.Engine.Attach(ctx, id, true)
 	if err != nil {
 		return fmt.Errorf("helper attach failed: %w", err)
 	}
-	// The helper's stdout is empty, but reading it to the end is what delivers its stderr.
+	// Reading stdout to the end drains the multiplexed stream, including stderr.
 	drained := make(chan struct{})
 	go func() {
 		io.Copy(io.Discard, out)
@@ -169,7 +168,7 @@ func (a *Archiver) extract(ctx context.Context, volume string, r io.Reader, veri
 		err = cerr
 	}
 	if err != nil {
-		a.log("restore into %s stopped: %v: helper said %q", volume, err, stderr.String())
+		a.log(ctx, "volume restore stream failed")
 		return fmt.Errorf("volume restore stream failed: %w", err)
 	}
 	code, err := a.Engine.WaitContainer(ctx, id)
@@ -181,7 +180,7 @@ func (a *Archiver) extract(ctx context.Context, volume string, r io.Reader, veri
 	case <-time.After(drainTimeout):
 	}
 	if code != 0 {
-		a.log("restore into %s: helper exited %d: %q", volume, code, stderr.String())
+		a.log(ctx, "volume restore failed (helper exit %d)", code)
 		return fmt.Errorf("volume restore failed (helper exit %d)", code)
 	}
 	if err = verify(); err != nil {
@@ -238,11 +237,11 @@ func (a *Archiver) RemoveLeftovers(ctx context.Context) (int, error) {
 		if err := a.Engine.RemoveContainer(ctx, c.ID); err != nil {
 			var status *engine.StatusError
 			if !errors.As(err, &status) || status.Code != 404 {
-				a.log("leftover helper container %s was not removed: %v", name, err)
+				a.log(ctx, "leftover helper container %s was not removed", name)
 			}
 			continue
 		}
-		a.log("removed leftover helper container %s (%s, %s)", name, c.Labels["berthy.helper"], c.State)
+		a.log(ctx, "removed leftover helper container %s (%s, %s)", name, c.Labels["berthy.helper"], c.State)
 		removed++
 	}
 	return removed, nil
@@ -255,7 +254,7 @@ func (a *Archiver) removeContainer(ctx context.Context, id string) {
 	if err := a.Engine.RemoveContainer(ctx, id); err != nil {
 		var status *engine.StatusError
 		if !errors.As(err, &status) || status.Code != 404 {
-			a.log("helper container %s was not removed: %v", id, err)
+			a.log(ctx, "helper container %s was not removed", id)
 		}
 	}
 }
@@ -266,7 +265,7 @@ func (a *Archiver) removeVolume(ctx context.Context, volume string) bool {
 	if err := a.Engine.RemoveVolume(ctx, volume); err != nil {
 		var status *engine.StatusError
 		if !errors.As(err, &status) || status.Code != 404 {
-			a.log("volume %s was not removed: %v", volume, err)
+			a.log(ctx, "volume %s was not removed", volume)
 			return false
 		}
 	}

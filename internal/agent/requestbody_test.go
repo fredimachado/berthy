@@ -2,11 +2,13 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -322,6 +324,81 @@ func TestABodyThatIsNotAnObjectIsRefused(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAgentLogOmitsRequestSecrets(t *testing.T) {
+	const secret = "fixture-agent-log-secret-value"
+	const requestMarker = "fixture-agent-log-request-body"
+	const unknownKey = "fixture_agent_log_unknown_key"
+	const unknownValue = "fixture-agent-log-rejected-value"
+	f := newApprovalFixture(t, false, nil)
+	engine := &finalReasonEngine{store: f.s, foreign: true}
+	f.ctrl.Engine = engine
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", f.cfg.Project, "environment", f.cfg.Environment)
+	f.ctrl.Log = logger
+	reports := NewReports(f.cfg, f.s, logger)
+	f.ctrl.Observer = reports
+
+	synctest.Test(t, func(t *testing.T) {
+		defer func() {
+			if err := f.ctrl.Drain(context.Background()); err != nil {
+				t.Error(err)
+			}
+			reports.Wait()
+		}()
+		if w := f.call("POST", "/secrets", apAdminToken, `{"name":"API_KEY","value":"`+secret+`"}`); w.Code != http.StatusOK {
+			t.Fatalf("secret setup failed with status %d", w.Code)
+		}
+		one := 1
+		m := manifest.Manifest{Project: "demo", Network: "overlay", Apps: map[string]manifest.App{"web": {
+			Kind: "image", Image: "example/web",
+			Env:   manifest.Env{Plain: map[string]string{"NOTE": requestMarker}, Secret: []manifest.SecretVar{{Var: "API_KEY", Secret: "API_KEY"}}},
+			Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}},
+		}}}
+		body, err := json.Marshal(deploy.Request{RequestID: "privacy-check", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := f.call("POST", "/deploys", apAdminToken, string(body))
+		var accepted struct {
+			ID string `json:"operation_id"`
+		}
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.ID == "" {
+			t.Fatalf("deploy admission failed with status %d", w.Code)
+		}
+		if err := f.ctrl.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reports.Wait()
+		if !bytes.Contains(engine.spec, []byte("API_KEY="+secret)) {
+			t.Error("the deploy did not use the fixture secret")
+		}
+		before := output.Len()
+		w = f.call("POST", "/deploys", apAdminToken, `{"`+unknownKey+`":"`+unknownValue+`"}`)
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"code":"bad_request","message":"invalid request"}` {
+			t.Errorf("malformed request returned status %d, want the standard refusal", w.Code)
+		}
+		if err := f.ctrl.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reports.Wait()
+		if output.Len() != before {
+			t.Error("the refused request emitted a log record")
+		}
+		if !bytes.Contains(output.Bytes(), []byte(`"msg":"operation started"`)) ||
+			!bytes.Contains(output.Bytes(), []byte(`"operation_id":"`+accepted.ID+`"`)) {
+			t.Error("the capture lacks a lifecycle record for the admitted operation")
+		}
+		for _, marker := range []struct{ name, value string }{
+			{"bearer token", apAdminToken}, {"secret value", secret}, {"request body", requestMarker},
+			{"unknown key", unknownKey}, {"rejected value", unknownValue},
+		} {
+			if strings.Contains(output.String(), marker.value) {
+				t.Errorf("the capture contains the %s", marker.name)
+			}
+		}
+	})
 }
 
 func TestSetDryRunFindsTheTagNameBeforeTheComma(t *testing.T) {

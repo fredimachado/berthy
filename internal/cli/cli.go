@@ -6,6 +6,7 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/keycopy"
+	"berthy/internal/logctx"
 	"berthy/internal/logs"
 	"berthy/internal/manifest"
 	"berthy/internal/mcp"
@@ -13,6 +14,7 @@ import (
 	"berthy/internal/monitor"
 	"berthy/internal/probehelper"
 	"berthy/internal/scope"
+	"berthy/internal/telemetry"
 	"berthy/internal/tui"
 	"berthy/internal/version"
 	"berthy/internal/volarchive"
@@ -206,8 +208,12 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			fmt.Fprintln(errout, err)
 			return 1
 		}
+		logger := f.NewLogger(errout)
+		log := func(msg string) { logger.Info(msg) }
+		telemetry.InstallSDKLogging(log)
 		ctx, cancel := commandContext()
 		defer cancel()
+		ctx = logctx.With(ctx, logger)
 		eng := engine.New(f.DockerSocket)
 		// The one reader of Docker's event feed. It wakes the monitor and the rollouts early; their own reads still decide.
 		events := engine.NewEventHub(eng)
@@ -219,20 +225,20 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		defer func() { cancel(); <-eventsDone }()
 		collector := metrics.New(metrics.NewHostReader(), eng)
 		// The server listens after the startup result for every hosted environment is settled.
-		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: func(msg string) { fmt.Fprintln(errout, msg) }}, f)
+		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: logger}, f)
 		if err != nil {
-			fmt.Fprintln(errout, err)
+			log(err.Error())
 			return 1
 		}
 		defer func() { cancel(); host.Close() }()
 		go collector.Run(ctx)
 		if err = host.Start(ctx); err != nil {
-			fmt.Fprintln(errout, err)
+			log(err.Error())
 			return 1
 		}
 		if path := os.Getenv("BERTHY_STARTUP_RESULT"); path != "" {
 			if err := publishStartupResult(host, path, os.Getenv("INVOCATION_ID")); err != nil {
-				fmt.Fprintln(errout, "publishing startup result:", err)
+				log("publishing startup result: " + err.Error())
 				return 1
 			}
 		}
@@ -246,16 +252,16 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		go func() {
 			defer close(shutdown)
 			<-ctx.Done()
-			shutdownCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdownCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer done()
 			// http.Server.Shutdown does not track a connection a handler took over, so the open sessions are closed here: the containers
 			// of run sessions are stopped and removed before the agent exits.
 			host.CloseSessions(shutdownCtx)
 			_ = server.Shutdown(shutdownCtx)
 		}()
-		fmt.Fprintf(errout, "berthy agent %s listening on %s\n", version.String(), f.Listen)
+		log(fmt.Sprintf("berthy agent %s listening on %s", version.String(), f.Listen))
 		if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			fmt.Fprintln(errout, err)
+			log(err.Error())
 			return 1
 		}
 		<-shutdown

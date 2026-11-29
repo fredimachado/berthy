@@ -280,14 +280,22 @@ out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 elapsed=$((SECONDS - start))
 expect_code "a failing deploy with the webhook down still ends the same way" 1 "$code" "$out"
 if [ "$elapsed" -lt 60 ]; then pass "the deploy did not wait for the webhook (${elapsed}s)"; else fail "the deploy did not wait for the webhook" "took ${elapsed}s"; fi
+failed_id=$(printf '%s\n' "$out" | grep -oE '\b[0-9a-f]{32}\b' | head -n 1)
+if [ -z "$failed_id" ]; then
+  fail "the failed deploy returns an operation ID" "no operation ID in the CLI result"
+  finish
+fi
+failed_deploy_notice() {
+  grep -F 'deploy alert not sent' "$LOG/agent.log" | grep -F " operation_id=$failed_id "
+}
 for i in $(seq 1 40); do
-  [ "$(tg_count "web v1 (failed|rolled back):")" -ge 1 ] && grep -q 'deploy alert not sent' "$LOG/agent.log" && break
+  [ "$(tg_count "web v1 (failed|rolled back):")" -ge 1 ] && failed_deploy_notice >/dev/null && break
   sleep 0.25
 done
 expect_tg_count "Telegram still gets the message" 1 "web v1 (failed|rolled back):"
-line=$(grep 'deploy alert not sent' "$LOG/agent.log" | tail -n 1)
-echo "  log line: $line"
+line=$(failed_deploy_notice | tail -n 1)
 expect_contains "the agent logs the webhook failure" "$line" "webhook: webhook unavailable"
+expect_contains "the webhook failure carries the failed deploy's identity" "$line" " project=$PROJECT environment=$ENVN operation_id=$failed_id operation_kind=deploy actor=admin"
 start_hook || fail "the fake webhook restarts" "it did not answer"
 
 # 6. The doctor checks that the secrets of every channel are stored.

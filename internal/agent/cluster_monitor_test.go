@@ -261,12 +261,12 @@ func TestSetupCredentialCorrectionRetriesPendingHostWarning(t *testing.T) {
 		f.Cluster.Alerts = &ClusterAlerts{Reminder: "0s", Webhook: &manifest.Webhook{URLSecret: "HOOK"}}
 		deliveries := make(chan clusterDelivery, 16)
 		logs := make(chan string, 16)
-		sh := Shared{Log: func(s string) {
+		sh := Shared{Log: testMessageLogger(func(s string) {
 			select {
 			case logs <- s:
 			default:
 			}
-		}}
+		})}
 		initial := openCutoverCluster(t, sh, f, deliveries)
 		initial.Close()
 		cutoverCredential(t, f.Cluster, "HOOK", "http://failed.example.test/hook")

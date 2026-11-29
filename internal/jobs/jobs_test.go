@@ -1,17 +1,20 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -131,7 +134,6 @@ func (r *rig) newScheduler(store *state.Store, exec Runner) *Scheduler {
 		},
 		Runner: exec,
 		Now:    r.clock.Now,
-		Log:    func(string) {},
 		tick:   5 * time.Millisecond,
 	}
 }
@@ -163,8 +165,8 @@ func TestJobRetriesManifestWithinTheMinute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, map[string]manifest.Job{"tick": tickJob()})
 			reads := 0
-			var logs []string
-			r.sched.Log = func(s string) { logs = append(logs, s) }
+			var logs bytes.Buffer
+			r.sched.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 			r.sched.Manifest = func(context.Context) (manifest.Manifest, error) {
 				reads++
 				if reads == 1 {
@@ -184,8 +186,15 @@ func TestJobRetriesManifestWithinTheMinute(t *testing.T) {
 			} else if runs[0].Status != "succeeded" || !runs[0].Scheduled.Equal(time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)) {
 				t.Errorf("run: %+v", runs[0])
 			}
-			if got := strings.Join(logs, "\n"); got != tc.log {
-				t.Errorf("log: got %q, want %q", got, tc.log)
+			if tc.log == "" {
+				if logs.Len() != 0 {
+					t.Errorf("unexpected log: %q", logs.String())
+				}
+			} else {
+				var record map[string]string
+				if err := json.Unmarshal(logs.Bytes(), &record); err != nil || record["msg"] != tc.log {
+					t.Errorf("log: got %q, want message %q: %v", logs.String(), tc.log, err)
+				}
 			}
 		})
 	}
@@ -458,6 +467,109 @@ func TestRunsAreAuditedAsTheJob(t *testing.T) {
 	}
 	if a := rows[1]; a.ActorID != "job:tick" || a.Outcome != "succeeded" {
 		t.Fatalf("first audit row: %+v", a)
+	}
+}
+
+func TestHeldJobNoticeKeepsCallerIdentity(t *testing.T) {
+	store, dir, _ := openTestStore(t)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER fail_job_audit BEFORE INSERT ON audit
+		WHEN NEW.action='job_run:prepare' BEGIN SELECT RAISE(ABORT,'private-job-audit-error'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "test")
+	ctx := logctx.With(t.Context(), logger.With("operation_id", "deploy-7", "operation_kind", "deploy", "actor", "admin"))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m := testManifest(map[string]manifest.Job{"prepare": tickJob()})
+	s := &Scheduler{
+		Env: "test", Store: store, Manifest: func(context.Context) (manifest.Manifest, error) { return m, nil },
+		Runner: runnerFunc(func(context.Context, manifest.Job) (Outcome, error) {
+			cancel()
+			return Outcome{Exit: intp(0)}, nil
+		}),
+		Log: logger,
+	}
+	run, release, err := s.RunHeld(ctx, "prepare")
+	if release != nil {
+		defer release()
+	}
+	if err != nil || release == nil || run.Status != "succeeded" || run.Trigger != "backup" {
+		t.Fatalf("held job: %+v, %v", run, err)
+	}
+	runs, err := store.JobRuns(t.Context(), "prepare", 1)
+	if err != nil || len(runs) != 1 || runs[0].ID != run.ID || runs[0].Status != "succeeded" {
+		t.Fatalf("recorded held job: %+v, %v", runs, err)
+	}
+	var record map[string]string
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != "jobs: cannot audit the run of prepare" {
+		t.Errorf("expected one safe audit notice, got %q: %v", output.String(), err)
+	}
+	if record["project"] != "demo" || record["environment"] != "test" ||
+		record["operation_id"] != "deploy-7" || record["operation_kind"] != "deploy" || record["actor"] != "admin" {
+		t.Errorf("audit notice lost caller identity: %s", output.String())
+	}
+}
+
+func TestSchedulerStoreFailureNoticesOmitDriverText(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, notice string
+	}{
+		{"startup", "UPDATE", "jobs: cannot fail interrupted runs"},
+		{"scheduled", "INSERT", "jobs: cannot record the run of tick"},
+		{"skipped", "INSERT", "jobs: cannot record the skipped run of tick"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const marker = "private-scheduler-store-error"
+			store, dir, _ := openTestStore(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			at := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+			job := tickJob()
+			m := testManifest(map[string]manifest.Job{"tick": job})
+			if tc.name == "startup" {
+				if _, err := store.StartJobRun(ctx, state.JobRun{Job: "tick", App: job.App, Trigger: "manual", Started: at}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(ctx, `CREATE TRIGGER fail_scheduler_write BEFORE `+tc.event+` ON job_runs
+				BEGIN SELECT RAISE(ABORT,'`+marker+`'); END`); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			s := &Scheduler{
+				Store: store, Now: func() time.Time { return at }, Log: slog.New(slog.NewJSONHandler(&output, nil)),
+				Manifest: func(context.Context) (manifest.Manifest, error) {
+					cancel()
+					return manifest.Manifest{}, sql.ErrNoRows
+				},
+			}
+			switch tc.name {
+			case "startup":
+				s.Run(ctx)
+			case "scheduled":
+				s.occur(ctx, m, "tick", job, at)
+			case "skipped":
+				s.claim("tick")
+				defer s.release("tick")
+				s.occur(ctx, m, "tick", job, at)
+			}
+			s.Wait()
+			var record map[string]string
+			if err := json.Unmarshal(output.Bytes(), &record); err != nil || record["msg"] != tc.notice || bytes.Contains(output.Bytes(), []byte(marker)) {
+				t.Errorf("want one safe notice %q, got %s (%v)", tc.notice, output.String(), err)
+			}
+		})
 	}
 }
 

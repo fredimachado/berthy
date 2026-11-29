@@ -1,6 +1,8 @@
 package telemetry
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -115,19 +117,27 @@ func TestEndpointTargetHasNoPath(t *testing.T) {
 	}
 }
 
-func TestRedactRemovesURLPathAndHeaderValues(t *testing.T) {
-	msg := `failed to send metrics to http://10.0.0.5:4318/v1/metrics: 500 Internal Server Error (body: rejected token SECRET-ABC and SECRET-ABCDEF)`
-	got := redact(msg, "http://10.0.0.5:4318/v1/metrics", []string{"SECRET-ABC", "SECRET-ABCDEF"})
-	want := `failed to send metrics to http://10.0.0.5:4318: 500 Internal Server Error (body: rejected token [redacted] and [redacted])`
-	if got != want {
-		t.Fatalf("got  %s\nwant %s", got, want)
-	}
-	if redact("plain", "", nil) != "plain" {
-		t.Fatal("text without a URL or values changed")
-	}
-	long := redact("line one\nline two\tend "+strings.Repeat("a", 2000), "", nil)
-	if len(long) > maxErrorText+len("...") || strings.ContainsAny(long, "\n\t") || !strings.HasSuffix(long, "...") {
-		t.Fatalf("long or multi-line text kept: %d bytes, %q", len(long), long[:40])
+func TestReporterKeepsOnlyAKnownHTTPStatus(t *testing.T) {
+	const endpoint = "http://10.0.0.5:4318/v1/metrics"
+	const prefix = "failed to upload metrics: failed to send metrics to "
+	for _, tc := range []struct{ name, sdkError, want string }{
+		{"known status", prefix + endpoint + ": 500 private-reason (body: private-response)", "metrics export failed (HTTP 500)"},
+		{"status in body", "failed to upload metrics: body: " + prefix + endpoint + ": 502 Bad Gateway", "metrics export failed"},
+		{"different endpoint", prefix + endpoint + "-other: 500 private-reason", "metrics export failed"},
+		{"malformed status", prefix + endpoint + ": 5000 private-reason", "metrics export failed"},
+		{"out of range", prefix + endpoint + ": 600 private-reason", "metrics export failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reported error
+			r := &reporter{
+				Exporter: &failingMetricExporter{err: errors.New(tc.sdkError)},
+				endpoint: endpoint,
+				report:   func(err error) { reported = err },
+			}
+			if err := r.Export(context.Background(), nil); err == nil || err.Error() != tc.want || reported != err {
+				t.Fatalf("returned %q, reported %q, want %q", err, reported, tc.want)
+			}
+		})
 	}
 }
 
