@@ -68,8 +68,21 @@ func (w *watchRender) accept(ev operationEvent) {
 	if err != nil {
 		return
 	}
-	var detail api.VerifyEvent
-	_ = json.Unmarshal(ev.Data, &detail)
+	var step, role, status string
+	switch ev.Kind {
+	case "rollout":
+		var event api.RolloutEvent
+		_ = json.Unmarshal(ev.Data, &event)
+		role, status = event.Role, event.Status
+	case "step":
+		var event api.StepEvent
+		_ = json.Unmarshal(ev.Data, &event)
+		step = event.Step
+	case "verify":
+		var event api.VerifyEvent
+		_ = json.Unmarshal(ev.Data, &event)
+		step, role, status = event.Step, event.Role, event.Status
+	}
 	if ev.ID != 0 {
 		switch ev.Kind {
 		case "succeeded", "failed", "rolled_back", "interrupted", "recovery_required":
@@ -83,18 +96,18 @@ func (w *watchRender) accept(ev operationEvent) {
 		w.terminalShown = true
 	}
 	if ev.Kind == "rollout" {
-		if w.progress.enabled && (w.cmd == "deploy" || w.cmd == "rollback") && detail.Role != "" {
-			switch detail.Status {
+		if w.progress.enabled && (w.cmd == "deploy" || w.cmd == "rollback") && role != "" {
+			switch status {
 			case "started":
-				if w.started[detail.Role] {
+				if w.started[role] {
 					return
 				}
-				w.started[detail.Role] = true
+				w.started[role] = true
 			case "ready":
-				if w.ready[detail.Role] {
+				if w.ready[role] {
 					return
 				}
-				w.started[detail.Role], w.ready[detail.Role] = true, true
+				w.started[role], w.ready[role] = true, true
 			default:
 				return
 			}
@@ -106,15 +119,15 @@ func (w *watchRender) accept(ev operationEvent) {
 		}
 		return
 	}
-	if ev.Kind == "verify" && detail.Step != "" {
+	if ev.Kind == "verify" && step != "" {
 		w.checks = append(w.checks, safeData)
 	}
-	if detail.Step != "" && ((w.interactive && (ev.Kind == "step" || ev.Kind == "verify")) || (!w.interactive && showsText(w.cmd, ev.Kind))) {
+	if step != "" && ((w.interactive && (ev.Kind == "step" || ev.Kind == "verify")) || (!w.interactive && showsText(w.cmd, ev.Kind))) {
 		if !w.asJSON {
-			line := safeSecretText(detail.Step, w.redact...)
+			line := safeSecretText(step, w.redact...)
 			if w.interactive && ev.Kind == "verify" {
-				if marker := verifyMarker(detail.Status); marker != "" {
-					line = styleFor(w.out, true).paint(statusTone(detail.Status), marker) + " " + line
+				if marker := verifyMarker(status); marker != "" {
+					line = styleFor(w.out, true).paint(statusTone(status), marker) + " " + line
 				}
 			}
 			w.progress.Message(func() { fmt.Fprintln(w.out, "  "+line) })

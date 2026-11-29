@@ -267,33 +267,43 @@ func eventText(event, data string) string {
 	if json.Unmarshal([]byte(data), &legacy) != nil {
 		return sanitize(event)
 	}
-	var detail api.VerifyEvent
-	var reason api.ReasonEvent
-	var outcome api.OutcomeEvent
-	_ = json.Unmarshal([]byte(data), &detail)
-	_ = json.Unmarshal([]byte(data), &reason)
-	_ = json.Unmarshal([]byte(data), &outcome)
-	if detail.Step != "" {
-		return sanitize(detail.Step)
+	legacyString := func(key string) string {
+		value, _ := legacy[key].(string)
+		return value
 	}
-	if message, ok := legacy["message"].(string); ok && message != "" {
-		return sanitize(message)
+	step, role, reason, state := legacyString("step"), legacyString("role"), legacyString("reason"), legacyString("state")
+	switch event {
+	case "rollout":
+		var v api.RolloutEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		role = v.Role
+	case "step":
+		var v api.StepEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		step = v.Step
+	case "verify":
+		var v api.VerifyEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		step, role = v.Step, v.Role
+	case "blocked", "conflict":
+		var v api.ReasonEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		reason = v.Reason
+	case "succeeded", "failed", "rolled_back", "interrupted", "recovery_required":
+		var v api.OutcomeEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		reason, state = v.Reason, v.State
 	}
-	if reason.Reason != "" {
-		return sanitize(reason.Reason)
-	}
-	if text, ok := legacy["detail"].(string); ok && text != "" {
-		return sanitize(text)
+	for _, text := range []string{step, legacyString("message"), reason, legacyString("detail")} {
+		if text != "" {
+			return sanitize(text)
+		}
 	}
 	text := sanitize(strings.ReplaceAll(event, "_", " "))
-	if detail.Role != "" {
-		text += " " + sanitize(detail.Role)
-	}
-	if name, ok := legacy["name"].(string); ok && name != "" {
-		text += " " + sanitize(name)
-	}
-	if outcome.State != "" {
-		text += " " + sanitize(outcome.State)
+	for _, value := range []string{role, legacyString("name"), state} {
+		if value != "" {
+			text += " " + sanitize(value)
+		}
 	}
 	return text
 }
