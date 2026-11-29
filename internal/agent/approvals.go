@@ -184,10 +184,7 @@ func (g *approvalGate) plan(r *http.Request, actor deploy.Actor, rest []string, 
 func redactApprovalPlan(rest []string, method string, plan []byte, redact func(string) string) (json.RawMessage, error) {
 	kind := routeKind(rest, method)
 	if kind == "deploy" {
-		var decision struct {
-			Image string `json:"image"`
-			Tag   string `json:"tag"`
-		}
+		var decision api.DeployPlan
 		if json.Unmarshal(plan, &decision) != nil || redact(decision.Image) != decision.Image || redact(decision.Tag) != decision.Tag {
 			return nil, errors.New("image selection unavailable")
 		}
