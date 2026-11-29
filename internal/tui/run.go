@@ -7,9 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -25,7 +22,7 @@ const usage = "usage: ui -e ENV [--project NAME] [--config CONFIG]"
 // Run is "berthy ui -e ENV [--project NAME] [--config CONFIG]": it opens the interface on the terminal and returns when the
 // person quits. It refuses to run when the standard input or output is not a terminal, and it reads the configuration first, so
 // a missing file is named even then. No line it prints holds the token.
-func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var env, config, project string
 	var projectGiven, envGiven bool
 	for i := 0; i < len(args); i++ {
@@ -69,7 +66,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	target, err := agentclient.Resolve(path, agentclient.Selector{Project: project, Environment: env, ManifestDir: manifest.DefaultDir()})
+	target, err := agentclient.ResolveContext(ctx, path, agentclient.Selector{Project: project, Environment: env, ManifestDir: manifest.DefaultDir()})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -78,12 +75,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "berthy ui needs a terminal")
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	model := NewModel(newClient(ctx, target), env, time.Now)
-	program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(stdin), tea.WithOutput(stdout))
+	program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithoutSignalHandler(), tea.WithInput(stdin), tea.WithOutput(stdout))
 	_, err = program.Run()
 	model.shutdown()
+	if model.interrupted {
+		return 130
+	}
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, tea.ErrProgramKilled) {
 		fmt.Fprintln(stderr, "ui stopped:", target.Redact(err.Error()))
 		return 1

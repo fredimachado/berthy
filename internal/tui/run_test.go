@@ -35,7 +35,7 @@ func TestRunRefusesBadArguments(t *testing.T) {
 		"bad env":       {"-e", "Prod!", "--config", "x"},
 	} {
 		var out, errs bytes.Buffer
-		if code := Run(args, strings.NewReader(""), &out, &errs); code != 2 {
+		if code := Run(t.Context(), args, strings.NewReader(""), &out, &errs); code != 2 {
 			t.Errorf("%s: code %d, stderr %q", name, code, errs.String())
 		}
 	}
@@ -50,7 +50,7 @@ func TestRunTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	if code := Run([]string{"--config", cfg}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
+	if code := Run(t.Context(), []string{"--config", cfg}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 }
@@ -67,7 +67,7 @@ func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 	}
 	// Without a terminal the UI stops after the configuration is read, so the message shows that the file was found.
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
+	if code := Run(t.Context(), []string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 }
@@ -76,7 +76,7 @@ func TestRunNamesTheMissingDefaultFile(t *testing.T) {
 	dir := isolatedUserConfig(t)
 	var out, errs bytes.Buffer
 	want := filepath.Join(dir, "berthy", "config.json")
-	if code := Run([]string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), want) {
+	if code := Run(t.Context(), []string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), want) {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 }
@@ -89,7 +89,7 @@ func TestRunNeedsATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	code := Run([]string{"-e", "prod", "--config", cfg}, strings.NewReader(""), &out, &errs)
+	code := Run(t.Context(), []string{"-e", "prod", "--config", cfg}, strings.NewReader(""), &out, &errs)
 	if code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
@@ -110,7 +110,7 @@ func TestRunLooksForTheProjectInTheCurrentDirectory(t *testing.T) {
 	}
 	t.Chdir(dir)
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "prod", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no environment prod for project other in the CLI configuration") {
+	if code := Run(t.Context(), []string{"-e", "prod", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no environment prod for project other in the CLI configuration") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 }

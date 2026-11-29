@@ -27,7 +27,7 @@ import (
 // runStateRestore runs "state-restore": it rebuilds an agent's state from a snapshot in object storage, with the saved key. It
 // needs no agent, so it works when the server is gone. The credentials come from BERTHY_S3_ACCESS_KEY and BERTHY_S3_SECRET_KEY
 // and never from a flag, so they stay out of shell history and the process list.
-func runStateRestore(args []string, out, errout io.Writer) int {
+func runStateRestore(args []string, out, errout io.Writer) (code int) {
 	fs := flag.NewFlagSet("state-restore", flag.ContinueOnError)
 	fs.SetOutput(errout)
 	projectFlag := fs.String("project", "", "project the snapshot belongs to")
@@ -60,7 +60,7 @@ func runStateRestore(args []string, out, errout io.Writer) int {
 		return 2
 	}
 	ctx, stop := commandContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	store, err := objectstore.New(objectstore.Config{Endpoint: *endpoint, Region: *region, Bucket: *bucket, AccessKey: access, SecretKey: secret})
 	if err != nil {
 		fmt.Fprintln(errout, err)

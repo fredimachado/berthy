@@ -84,6 +84,7 @@ type Model struct {
 	overlay   overlay
 
 	lastRefresh time.Time
+	interrupted bool
 }
 
 // NewModel makes the interface for an agent. now is the clock, which the tests fix.
@@ -701,6 +702,7 @@ func (m *Model) typing() bool {
 func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	k := m.keys
 	if msg.String() == "ctrl+c" {
+		m.interrupted = true
 		m.shutdown()
 		return tea.Quit
 	}

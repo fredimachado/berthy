@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -148,14 +149,26 @@ def read_terminal(owned):
         return json.loads(response.read())
 
 
-def run_watch(watch):
-    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Proxy) as server:
+@contextlib.contextmanager
+def loopback_proxy(watch, handler):
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
         server.daemon_threads = False
         server.watch = watch
-        fixture_config = 'admin.json' if watch.mode == 'cli' else 'ci.json'
+        fixture_config = 'ci.json' if watch.mode.startswith('mcp-') else 'admin.json'
         config = json.loads((run / fixture_config).read_text(encoding='utf-8'))
         config['projects'][project]['environments'][environment]['url'] = f'http://127.0.0.1:{server.server_port}'
         watch.config.write_text(json.dumps(config), encoding='utf-8')
+        proxy = threading.Thread(target=server.serve_forever)
+        proxy.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            proxy.join()
+
+
+def run_watch(watch):
+    with loopback_proxy(watch, Proxy):
         scope = ['-e', environment, '--project', project, '--config', str(watch.config), '--manifest-dir', manifest]
         if watch.mode == 'cli':
             args = [binary, 'deploy', 'web', '--version', digest, '--request-id', watch.request_id, '--json', *scope]
@@ -165,19 +178,13 @@ def run_watch(watch):
                                            'args': {'command': 'restart', 'resource_name': 'web'}}]), encoding='utf-8')
             args = [mcp_driver, '--command', ' '.join(map(shlex.quote, [binary, 'mcp', *scope])),
                     '--script', str(script), '--out', str(run / f'{watch.mode}-results.json'), '--timeout', '90s']
-        proxy = threading.Thread(target=server.serve_forever)
-        proxy.start()
-        try:
-            # Waiting on the child also reports the baseline's early exit,
-            # when retry four can never arrive.
-            return subprocess.run(
-                args,
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=watchdog,
-                env={**os.environ, 'NO_PROXY': '127.0.0.1'},
-            )
-        finally:
-            server.shutdown()
-            proxy.join()
+        # Waiting on the child also reports the baseline's early exit,
+        # when retry four can never arrive.
+        return subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=watchdog,
+            env={**os.environ, 'NO_PROXY': '127.0.0.1'},
+        )
 
 
 def running_owned_operation(watch):
@@ -271,10 +278,44 @@ def check_mcp_watch(mode):
         print('  PASS  MCP: one refused status GET, unknown outcome with recovery commands', flush=True)
 
 
+def check_ps_interrupt(as_json):
+    arrived, release = threading.Event(), threading.Event()
+
+    class PSProxy(Proxy):
+        def do_GET(self):
+            if self.path != prefix + 'apps':
+                self.send_error(404)
+                return
+            arrived.set()
+            release.wait()
+
+    watch = Watch('ps')
+    with loopback_proxy(watch, PSProxy):
+        args = [binary, 'ps', '-e', environment, '--project', project, '--config', str(watch.config)]
+        if as_json:
+            args.append('--json')
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                assert arrived.wait(watchdog), 'ps did not request apps'
+                child.send_signal(signal.SIGINT)
+                stdout, stderr = child.communicate(timeout=watchdog)
+            finally:
+                release.set()
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+    mode = 'JSON' if as_json else 'text'
+    assert child.returncode == 130, f'ps ({mode}) exited {child.returncode} on SIGINT'
+    assert not stdout and not stderr, f'ps ({mode}) printed output after SIGINT'
+    print(f'  PASS  ps ({mode}): SIGINT exits 130 with no diagnostic', flush=True)
+
+
 try:
     check_cli_watch()
     check_mcp_watch('mcp-recovered')
     check_mcp_watch('mcp-refused')
+    for as_json in (False, True):
+        check_ps_interrupt(as_json)
 except AssertionError as error:
     print(f'  FAIL  operation watch: {error}', flush=True)
     sys.exit(1)

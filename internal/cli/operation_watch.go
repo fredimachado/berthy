@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -57,7 +56,7 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 	interrupted := func() int {
 		progress.Close()
 		render.recovery("interrupted")
-		if s, ok := context.Cause(ctx).(commandSignal); ok && s.Signal != os.Interrupt {
+		if s, ok := context.Cause(ctx).(commandSignal); ok {
 			return s.exitCode()
 		}
 		return 1

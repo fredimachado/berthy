@@ -427,7 +427,7 @@ var captureDeployCheckout = gitcheck.Capture
 
 // runDeployment runs a command of deploymentCommands. dir is where the project is looked for when the line has no --manifest-dir.
 // intent is non-nil for an expanded alias: after ordinary validation, the parsed selectors must match it.
-func runDeployment(cmd string, args []string, out, errout io.Writer, dir string, intent *aliasIntent) int {
+func runDeployment(cmd string, args []string, out, errout io.Writer, dir string, intent *aliasIntent) (code int) {
 	if (cmd == "versions" || cmd == "promote") && slices.Contains(args, "--") {
 		fmt.Fprintf(errout, "%s accepts no arguments after --\n", cmd)
 		return 2
@@ -555,7 +555,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		return printResponse(out, errout, b, f.json)
 	}
 	ctx, stop := commandContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	var checkoutBefore gitcheck.Identity
 	// A mutable tag needs the identity from before target resolution or manifest loading reads the checkout.
 	if cmd == "deploy" && len(f.pos) == 1 && len(f.versions) == 1 && !strings.Contains(f.versions[0], "@") && !bareSHA256(f.versions[0]) {

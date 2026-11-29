@@ -822,7 +822,7 @@ func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 	var stderr lockedBuffer
 	done := make(chan int, 1)
 	go func() {
-		code := Run([]string{"-e", "prod", "--project", "sliceup", "--config", cfg, "--manifest-dir", dir}, inR, outW, &stderr)
+		code := Run(t.Context(), []string{"-e", "prod", "--project", "sliceup", "--config", cfg, "--manifest-dir", dir}, inR, outW, &stderr)
 		outW.Close()
 		done <- code
 	}()
@@ -844,7 +844,7 @@ func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 	}
 
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") || out.Len() != 0 {
+	if code := Run(t.Context(), []string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") || out.Len() != 0 {
 		t.Fatalf("invalid project: exit %d, stderr %q", code, errs.String())
 	}
 }

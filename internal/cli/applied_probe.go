@@ -5,19 +5,17 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"os/user"
 	"path"
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"berthy/internal/scope"
 	"berthy/internal/state"
 )
 
-func runHasAppliedApps(args []string, out, errout io.Writer) int {
+func runHasAppliedApps(args []string, out, errout io.Writer) (code int) {
 	if len(args) != 3 || !scope.ValidProject(args[0]) || !scope.ValidEnvironment(args[1]) ||
 		!path.IsAbs(args[2]) || path.Clean(args[2]) != args[2] || strings.ContainsRune(args[2], 0) {
 		fmt.Fprintln(errout, "has-applied-apps: expected a project, an environment and an absolute clean state path")
@@ -37,8 +35,8 @@ func runHasAppliedApps(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, "has-applied-apps: must run as the agent user")
 		return 1
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+	ctx, stop := commandContext()
+	defer finishInterrupt(ctx, stop, &code)
 	return printAppliedApps(ctx, args[2], id, out, errout)
 }
 

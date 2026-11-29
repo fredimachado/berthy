@@ -174,6 +174,9 @@ func TestQuit(t *testing.T) {
 		if _, ok := cmd().(tea.QuitMsg); !ok {
 			t.Fatalf("%s did not quit", k)
 		}
+		if m.interrupted != (k == "ctrl+c") {
+			t.Errorf("%s set interrupted=%t", k, m.interrupted)
+		}
 	}
 }
 

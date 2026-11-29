@@ -369,14 +369,14 @@ func TestTheUIReachesTheProjectOfTheFlag(t *testing.T) {
 	}
 	t.Chdir(dir)
 	var out, errs strings.Builder
-	code := Run([]string{"-e", "prod", "--project", "sliceup", "--config", cfg}, strings.NewReader(""), &out, &errs)
+	code := Run(t.Context(), []string{"-e", "prod", "--project", "sliceup", "--config", cfg}, strings.NewReader(""), &out, &errs)
 	if code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
 	}
 	if cardio.Load() != 0 || slice.Load() != 0 {
 		t.Fatalf("Run reached the agent before the terminal check: cardio %d slice %d", cardio.Load(), slice.Load())
 	}
-	if code := Run([]string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") {
+	if code := Run(t.Context(), []string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") {
 		t.Fatalf("invalid project: exit %d, stderr %q", code, errs.String())
 	}
 

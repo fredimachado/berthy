@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/manifest"
@@ -28,7 +25,7 @@ func (nopCloser) Close() error { return nil }
 // Run is "berthy mcp -e ENV [--project NAME] [--config CONFIG] [--manifest-dir DIR]": it serves MCP over stdin and stdout until
 // stdin ends or the process is stopped. Nothing but protocol messages goes to stdout; every other line goes to stderr, and none
 // holds the token.
-func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var env, config, project string
 	var projectGiven bool
 	dir := manifest.DefaultDir()
@@ -77,8 +74,6 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	server := NewServer(Config{Target: target, ConfigPath: config, ManifestDir: dir, Version: Version})
 	err = server.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(stdin), Writer: nopCloser{stdout}})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {

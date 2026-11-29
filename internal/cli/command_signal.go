@@ -14,6 +14,19 @@ func (s commandSignal) Error() string { return s.Signal.String() }
 
 func (s commandSignal) exitCode() int { return 128 + int(s.Signal) }
 
+func isInterrupt(ctx context.Context) bool {
+	s, ok := context.Cause(ctx).(commandSignal)
+	return ok && s.Signal == os.Interrupt
+}
+
+// finishInterrupt checks the signal after stop has accounted for any queued delivery.
+func finishInterrupt(ctx context.Context, stop func() bool, code *int) {
+	stop()
+	if isInterrupt(ctx) {
+		*code = 130
+	}
+}
+
 // commandContext unregisters before publishing cancellation so another signal
 // can end a command that is still cleaning up.
 func commandContext() (context.Context, func() bool) {

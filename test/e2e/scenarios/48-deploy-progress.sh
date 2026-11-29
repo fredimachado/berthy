@@ -124,7 +124,7 @@ cat > "$RUN/progress-steps.json" <<'JSON'
   {"keys":["ctrl+c"]},
   {"wait_text":"fixture-watcher-exited", "timeout":"100s"},
   {"snapshot":"interrupted"},
-  {"expect_exit":1, "timeout":"100s"}
+  {"expect_exit":130, "timeout":"100s"}
 ]
 JSON
 stamp=$(date +%s)

@@ -142,7 +142,7 @@ cat > "$private/cancel.json" <<'JSON'
  {"wait_text":"connect (", "timeout":"100s"},
  {"snapshot":"pending"},
  {"keys":["ctrl+c"]},
- {"expect_exit":1, "timeout":"100s"},
+ {"expect_exit":130, "timeout":"100s"},
  {"snapshot":"cancelled"}
 ]
 JSON

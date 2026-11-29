@@ -42,7 +42,7 @@ func Run(args []string, out, errout io.Writer) int { return runIn(args, out, err
 
 // runIn is Run for a command line that may have come from an alias. Expanded commands inherit the alias's manifest directory.
 // intent is non-nil only for an expanded alias: the dispatcher checks the real parsers against it before resolving a target.
-func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent) int {
+func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent) (code int) {
 	if len(args) == 0 {
 		fmt.Fprintf(errout, "usage: berthy <%s>\n", strings.Join(publicCommands, "|"))
 		return 2
@@ -86,13 +86,13 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Only the restore container runs it, with the new volume at /target and the archive on stdin.
 		return runVolumeExtract(os.Stdin, volarchive.TargetDir, errout)
 	}
-	if cmd == "mcp" {
-		// It serves MCP on stdin and stdout, so nothing else may be printed to out.
-		return mcp.Run(args, os.Stdin, out, errout)
-	}
-	if cmd == "ui" {
-		// It takes over the terminal: it needs the real standard input and output.
-		return tui.Run(args, os.Stdin, out, errout)
+	if cmd == "mcp" || cmd == "ui" {
+		ctx, stop := commandContext()
+		defer finishInterrupt(ctx, stop, &code)
+		if cmd == "mcp" {
+			return mcp.Run(ctx, args, os.Stdin, out, errout)
+		}
+		return tui.Run(ctx, args, os.Stdin, out, errout)
 	}
 	if cmd == "setup" {
 		// Local to the operator: it reaches a server over ssh, or runs on it, and needs no agent or config.
@@ -212,7 +212,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		log := func(msg string) { logger.Info(msg) }
 		telemetry.InstallSDKLogging(log)
 		ctx, cancel := commandContext()
-		defer cancel()
+		defer finishInterrupt(ctx, cancel, &code)
 		ctx = logctx.With(ctx, logger)
 		eng := engine.New(f.DockerSocket)
 		// The one reader of Docker's event feed. It wakes the monitor and the rollouts early; their own reads still decide.
@@ -293,7 +293,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		return 1
 	}
 	ctx, stop := commandContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	target, err := agentclient.ResolveContext(ctx, path, agentclient.Selector{Project: project, Environment: env, ManifestDir: dir})
 	if err != nil {
 		fmt.Fprintln(errout, err)
@@ -388,6 +388,9 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	resp, err := agentclient.Send(ctx, client, "GET", u.String(), token, nil)
 	if err != nil {
 		progress.Close()
+		if isInterrupt(ctx) {
+			return 130
+		}
 		printAgentRequestError(out, errout, agentclient.Target{Base: u, Token: token}, err, jsonOutput)
 		return 1
 	}
@@ -398,6 +401,9 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	progress.Close()
+	if isInterrupt(ctx) {
+		return 130
+	}
 	if err != nil {
 		fmt.Fprintln(errout, "agent response could not be read")
 		return 1
@@ -510,9 +516,9 @@ func validDoctorKeyID(id string) bool {
 
 // runProbeHelper serves the overlay helper's probes until it is stopped. Its token comes from the environment, and the
 // process never prints it.
-func runProbeHelper(errout io.Writer) int {
+func runProbeHelper(errout io.Writer) (code int) {
 	ctx, stop := commandContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	if err := probehelper.Serve(ctx, net.JoinHostPort("0.0.0.0", strconv.Itoa(monitor.HelperPort)), os.Getenv(monitor.HelperTokenEnv)); err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
@@ -802,10 +808,11 @@ func readStream(ctx context.Context, r io.Reader, out, errout io.Writer, jsonOut
 		return nil
 	})
 	switch {
+	case isInterrupt(ctx):
+		return 130
 	case err == nil:
 		return 0
 	case ctx.Err() != nil:
-		// The user interrupted (Ctrl-C) and the request context was canceled: a normal exit.
 		return 0
 	case failed:
 		fmt.Fprintln(errout, "agent stream failed")
