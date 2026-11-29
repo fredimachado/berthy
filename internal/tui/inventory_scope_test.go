@@ -176,3 +176,29 @@ func TestComposeDetailWrapsDockerNameAt80Columns(t *testing.T) {
 		t.Errorf("Compose name not reachable: %s", all.String())
 	}
 }
+
+func TestAppsFilterByRoleDockerNameOpensDetail(t *testing.T) {
+	yes := true
+	app := api.App{Ref: api.AppRef{Kind: "image", Name: "web"}, Managed: &yes, AppKey: "web", Roles: []api.Role{{Name: "main", DockerName: "demo-prod-web-main"}, {Name: "worker", DockerName: "demo-prod-web-worker"}}}
+	m := newTestModel(t, 120, 40)
+	send(m, appsMsg{apps: []api.App{app}})
+	keys(m, "/")
+	for _, r := range "demo-prod-web-worker" {
+		keys(m, string(r))
+	}
+	keys(m, "enter", "enter")
+	view := plain(m)
+	if !strings.Contains(view, "Apps → web") || !strings.Contains(view, "demo-prod-web-worker") {
+		t.Errorf("worker service filter did not open web details:\n%s", view)
+	}
+}
+
+func TestAppsUnmanagedOnlyToggleOpensBeforeRender(t *testing.T) {
+	no := false
+	m := newTestModel(t, 120, 40)
+	send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Managed: &no, DockerName: "foreign"}}})
+	keys(m, "a", "enter")
+	if view := plain(m); !strings.Contains(view, "Apps → foreign") {
+		t.Errorf("unmanaged detail not opened:\n%s", view)
+	}
+}

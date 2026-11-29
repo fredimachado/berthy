@@ -209,15 +209,19 @@ func (a *appsModel) refilter() {
 	indices, _ := api.InventoryRows(a.apps, a.all)
 	for _, i := range indices {
 		app := a.apps[i]
-		if matches(app.DisplayName(), query) || matches(app.DisplayDockerName(), query) {
+		matched := matches(app.DisplayName(), query) || matches(app.DisplayDockerName(), query)
+		for _, role := range app.Roles {
+			matched = matched || matches(role.DockerName, query)
+		}
+		if matched {
 			a.shown = append(a.shown, i)
 		}
 	}
 	sort.SliceStable(a.shown, func(i, j int) bool { return a.apps[a.shown[i]].DisplayName() < a.apps[a.shown[j]].DisplayName() })
 	// The table needs to know how many rows there are for its cursor; refresh draws them.
 	a.table.SetRows(make([]table.Row, len(a.shown)))
-	if a.table.Cursor() >= len(a.shown) {
-		a.table.SetCursor(max(len(a.shown)-1, 0))
+	if len(a.shown) > 0 {
+		a.table.SetCursor(max(0, min(a.table.Cursor(), len(a.shown)-1)))
 	}
 }
 
