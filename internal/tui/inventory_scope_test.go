@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,16 @@ import (
 func TestAppsScopeToggleAndRefresh(t *testing.T) {
 	yes, no := true, false
 	apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "zeta"}, Managed: &yes, AppKey: "zeta", DockerName: "adopted-service"}, {Ref: api.AppRef{Kind: "compose", Name: "custom-project"}, Managed: &yes, AppKey: "database", DockerName: "custom-project"}, {Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Managed: &no, DockerName: "foreign"}}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(apps) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/apps"):
+			_ = json.NewEncoder(w).Encode(apps)
+		case strings.HasSuffix(r.URL.Path, "/lock"):
+			_, _ = w.Write([]byte(`{"locked":false}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
 	defer srv.Close()
 	base, _ := url.Parse(srv.URL)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -36,12 +46,12 @@ func TestAppsScopeToggleAndRefresh(t *testing.T) {
 		t.Errorf("all: %s", view)
 	}
 	keys(m, "a", "down", "a")
-	if selected, _ := m.apps.selected(); selected.Ref.Name != "zeta" {
-		t.Errorf("toggle lost selection: %+v", selected)
+	if view := plain(m); !regexp.MustCompile(`(?m)│ ▌\s+zeta\s+image`).MatchString(view) {
+		t.Errorf("toggle lost highlight: %s", view)
 	}
 	keys(m, "a")
-	if selected, _ := m.apps.selected(); selected.Ref.Name != "zeta" {
-		t.Errorf("toggle back lost selection: %+v", selected)
+	if view := plain(m); !regexp.MustCompile(`(?m)│ ▌\s+zeta\s+image`).MatchString(view) {
+		t.Errorf("toggle back lost highlight: %s", view)
 	}
 	keys(m, "/", "a", "d", "o", "p", "t", "e", "d", "enter")
 	if view := plain(m); !strings.Contains(view, "zeta") || strings.Contains(view, "database") {
@@ -49,39 +59,48 @@ func TestAppsScopeToggleAndRefresh(t *testing.T) {
 	}
 	keys(m, "esc")
 	keys(m, "/", "d", "a", "t", "a", "b", "a", "s", "e", "enter")
-	if !strings.Contains(plain(m), "database") || strings.Contains(plain(m), "zeta") {
-		t.Errorf("filter: %s", plain(m))
+	keys(m, "enter")
+	view = plain(m)
+	if !strings.Contains(view, "Apps → database") || !strings.Contains(view, "Docker name: custom-project") {
+		t.Fatalf("filtered Compose detail: %s", view)
 	}
-	keys(m, "esc", "down")
-	selected, _ := m.apps.selected()
-	if selected.Ref.Name != "zeta" {
-		t.Fatalf("selected %+v", selected)
+	keys(m, "esc", "esc", "down")
+	if view = plain(m); !regexp.MustCompile(`(?m)│ ▌\s+zeta\s+image`).MatchString(view) {
+		t.Fatalf("highlight before refresh: %s", view)
 	}
 	apps = append(apps, api.App{Ref: api.AppRef{Kind: "image", Name: "alpha"}, Managed: &yes, AppKey: "alpha", DockerName: "new-service"})
+	m.status.spinning = true // The test drives network commands, not animation ticks.
 	_, cmd := m.Update(keypress("r"))
 	if cmd == nil {
 		t.Fatal("refresh returned no command")
 	}
-	outer := expandCmds(cmd())
-	if len(outer) == 0 {
-		t.Fatal("refresh batch missing")
+	var drive func(tea.Cmd)
+	drive = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if batch := expandCmds(msg); batch != nil {
+			for _, child := range batch {
+				drive(child)
+			}
+			return
+		}
+		if msg != nil {
+			m.Update(msg)
+		}
 	}
-	inner := expandCmds(outer[0]())
-	if len(inner) == 0 {
-		t.Fatal("apps fetch missing")
-	}
-	msg := inner[0]()
-	if _, ok := msg.(appsMsg); !ok {
-		t.Fatalf("apps fetch: %T", msg)
-	}
-	m.Update(msg)
+	drive(cmd)
 	view = plain(m)
 	if !strings.Contains(view, "alpha") || !strings.Contains(view, "3 apps") {
 		t.Errorf("refresh: %s", view)
 	}
+	if !regexp.MustCompile(`(?m)│ ▌\s+zeta\s+image`).MatchString(view) {
+		t.Fatalf("highlight after refresh: %s", view)
+	}
 	keys(m, "enter")
-	if m.detail == nil || m.detail.app.Ref.Name != "zeta" {
-		t.Fatalf("selection after refresh: %+v", m.detail)
+	if view = plain(m); !strings.Contains(view, "Apps → zeta") || !strings.Contains(view, "zeta  image") {
+		t.Fatalf("detail after refresh: %s", view)
 	}
 }
 

@@ -188,6 +188,10 @@ func (a *appsModel) setApps(apps []api.App) {
 	prev, had := a.selected()
 	a.apps = apps
 	a.loaded = true
+	a.refilterAndRestore(prev, had)
+}
+
+func (a *appsModel) refilterAndRestore(prev api.App, had bool) {
 	a.refilter()
 	if had {
 		for i, idx := range a.shown {
@@ -366,15 +370,7 @@ func (a *appsModel) update(msg tea.Msg, k keyMap) (cmd tea.Cmd, used bool) {
 		case key.Matches(km, k.ToggleScope):
 			prev, had := a.selected()
 			a.all = !a.all
-			a.refilter()
-			if had {
-				for i, idx := range a.shown {
-					if appKey(a.apps[idx]) == appKey(prev) {
-						a.table.SetCursor(i)
-						break
-					}
-				}
-			}
+			a.refilterAndRestore(prev, had)
 			return nil, true
 		case key.Matches(km, k.Filter):
 			a.filtering = true
