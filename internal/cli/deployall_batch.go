@@ -203,7 +203,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 
 func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, steps []deployStep, out, errout io.Writer) (bool, int) {
 	stop := func(i int, err error, older bool) (bool, int) {
-		code := reportDeployFieldError(errout, target, err, older, !f.json)
+		code := reportDeployFieldRequestError(out, errout, target, err, older, f.json)
 		printDeployBatchStop(errout, target, steps, i, 0)
 		return true, code
 	}
@@ -218,6 +218,7 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 				return stop(i, err, older)
 			}
 			step.previewErr, step.previewOlder = err.Error(), older
+			step.previewFieldErr = err
 			continue
 		}
 		step.diffPreview = preview

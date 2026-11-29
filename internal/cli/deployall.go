@@ -70,18 +70,19 @@ func parseAllVersions(m *manifest.Manifest, values []string) (allVersions, error
 
 // deployStep is one app of a deploy without an app: its request, ready to send, and what its header says about the version.
 type deployStep struct {
-	app          string
-	req          api.DeployRequest
-	header       string
-	tag          string
-	image        string
-	appliedID    int64
-	preview      []byte
-	previewErr   string
-	previewOlder bool
-	diffPreview  *deployDiffPreview
-	diffBlockers deployPlanBlockers
-	diffShown    *deploy.Diff
+	app             string
+	req             api.DeployRequest
+	header          string
+	tag             string
+	image           string
+	appliedID       int64
+	preview         []byte
+	previewErr      string
+	previewFieldErr error
+	previewOlder    bool
+	diffPreview     *deployDiffPreview
+	diffBlockers    deployPlanBlockers
+	diffShown       *deploy.Diff
 }
 
 // deployAllEntry is what the --json document of a deploy without an app says about one app: how its deploy ended and what
@@ -227,7 +228,11 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		}
 		code := 0
 		if f.dry && step.previewErr != "" {
-			printAgentRefusal(errout, safeSecretText(step.previewErr, target.Token), !f.json, step.previewOlder)
+			if step.previewFieldErr != nil {
+				reportDeployFieldRequestError(stdout, errout, target, step.previewFieldErr, step.previewOlder, f.json)
+			} else {
+				printAgentRefusal(errout, safeSecretText(step.previewErr, target.Token), !f.json, step.previewOlder)
+			}
 			code = 1
 		} else if f.wantsDeployFieldPreview() {
 			code = runDeployFieldStep(ctx, client, target, f, step, stdout, errout)
@@ -314,7 +319,7 @@ func runDeployFieldStep(ctx context.Context, client *http.Client, target *agentc
 		var older bool
 		preview, older, err = requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout, !f.json)
 		if err != nil && !errors.As(err, &blockers) {
-			return reportDeployFieldError(errout, target, err, older, !f.json)
+			return reportDeployFieldRequestError(out, errout, target, err, older, f.json)
 		}
 	}
 	if f.detailedExitCode {

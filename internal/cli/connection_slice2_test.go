@@ -2,6 +2,7 @@ package cli
 
 import (
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/dialtest"
 	"berthy/internal/manifest"
 	"bytes"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -214,6 +216,82 @@ func TestGuideDoesNotExposeEarlierSecretOnConnectionFailure(t *testing.T) {
 	for _, text := range []string{`first\secret`, `first\\secret`, "reflect"} {
 		if strings.Contains(out.String()+errs.String(), text) {
 			t.Errorf("output exposes %q", text)
+		}
+	}
+}
+
+func TestFieldPreviewReportsConnectionFailure(t *testing.T) {
+	for _, mode := range []string{"named", "project", "protected project"} {
+		batch, protected := mode != "named", mode == "protected project"
+		for _, asJSON := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/json=%v", mode, asJSON), func(t *testing.T) {
+				var calls atomic.Int32
+				agent := &fakeDeployAgent{protected: protected}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "/images/resolve") {
+						fmt.Fprintf(w, `{"image":%q,"tag":"v1"}`, fieldDiffImage)
+						return
+					}
+					if strings.HasSuffix(r.URL.Path, "/deploys") {
+						calls.Add(1)
+						var req api.DeployRequest
+						if json.NewDecoder(r.Body).Decode(&req) != nil || !req.DryRun || r.URL.RawQuery != "diff=fields" {
+							t.Errorf("unexpected preview request: %s dry=%v", r.URL.String(), req.DryRun)
+						}
+						conn, _, err := http.NewResponseController(w).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+						return
+					}
+					agent.serve(w, r)
+				}))
+				defer server.Close()
+				cfg := ingressCLIConfig(t, server.URL)
+				args := []string{"deploy"}
+				version := "v1"
+				if batch {
+					version = "api=v1"
+				} else {
+					args = append(args, "api")
+				}
+				args = append(args, "--version", version, "--dry-run", "--detailed-exitcode", "-e", "dev", "--config", cfg, "--manifest-dir", apiManifestDir(t))
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errs bytes.Buffer
+				code := Run(args, &out, &errs)
+				u, _ := url.Parse(server.URL)
+				reason := "agent connection failed at " + u.Host + ": connection failed"
+				if code != 1 || calls.Load() != 1 {
+					t.Errorf("exit %d calls %d stdout %q stderr %q", code, calls.Load(), &out, &errs)
+				}
+				if !batch {
+					checkConnectionResult(t, code, &out, &errs, asJSON, u.Host, "connection failed")
+					return
+				}
+				if asJSON {
+					var doc struct {
+						Apps []deployAllEntry `json:"apps"`
+					}
+					var result struct {
+						Code   string `json:"code"`
+						Reason string `json:"reason"`
+					}
+					raw, err := capturedDocument(out.Bytes())
+					if err != nil || json.Unmarshal(raw, &doc) != nil || len(doc.Apps) != 1 {
+						t.Fatalf("invalid project JSON: %q, %v", &out, err)
+					}
+					entry := doc.Apps[0]
+					if entry.App != "api" || entry.Exit == nil || *entry.Exit != 1 || json.Unmarshal(entry.Result, &result) != nil || result.Code != "agent_connection_failed" || result.Reason != reason || errs.Len() != 0 {
+						t.Errorf("entry %+v result %+v stderr %q", entry, result, &errs)
+					}
+				} else if !strings.Contains(out.String(), "api  failed") || errs.String() != reason+"\n" {
+					t.Errorf("stdout %q stderr %q", &out, &errs)
+				}
+			})
 		}
 	}
 }

@@ -205,6 +205,11 @@ func showDeployFieldPreview(out io.Writer, target *agentclient.Target, app strin
 	return raw.Diff, writeDeployOutput(out, &buf)
 }
 
+type deployFieldRequestError struct{ err error }
+
+func (e *deployFieldRequestError) Error() string { return e.err.Error() }
+func (e *deployFieldRequestError) Unwrap() error { return e.err }
+
 // requestDeployFieldPreview validates the plan before binding req to its comparison.
 func requestDeployFieldPreview(ctx context.Context, client *http.Client, target *agentclient.Target, req *api.DeployRequest, appliedID int64, keptTag string, errout io.Writer, human bool) (*deployDiffPreview, bool, error) {
 	m := &req.Manifest
@@ -238,7 +243,10 @@ func requestDeployFieldPreview(ctx context.Context, client *http.Client, target 
 	result, err := agentclient.DoResult(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "diff=fields", payload)
 	progress.Close()
 	if err != nil {
-		return nil, false, fmt.Errorf("deploy preview failed: %w", err)
+		if errors.Is(err, agentclient.ErrInvalidResponse) {
+			return nil, false, fmt.Errorf("deploy preview failed: %w", err)
+		}
+		return nil, false, &deployFieldRequestError{err}
 	}
 	if result.Status != http.StatusOK {
 		return nil, result.Older, errors.New(agentclient.Message(result.Status, result.Data))
@@ -319,12 +327,21 @@ func finishDetailedPreview(out, errout io.Writer, target *agentclient.Target, ap
 	return 0
 }
 
+func reportDeployFieldRequestError(out, errout io.Writer, target *agentclient.Target, err error, older, asJSON bool) int {
+	var requestErr *deployFieldRequestError
+	if errors.As(err, &requestErr) {
+		printAgentRequestError(out, errout, *target, requestErr.err, asJSON)
+		return 1
+	}
+	return reportDeployFieldError(errout, target, err, older, !asJSON)
+}
+
 func runDeployFieldPreview(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, req api.DeployRequest, confirm bool, out, errout io.Writer) int {
 	fail := func(err error) int { return reportDeployFieldError(errout, target, err, false, !f.json) }
 	preview, older, err := requestDeployFieldPreview(ctx, client, target, &req, 0, "", errout, !f.json)
 	var blockers deployPlanBlockers
 	if err != nil && !errors.As(err, &blockers) {
-		return reportDeployFieldError(errout, target, err, older, !f.json)
+		return reportDeployFieldRequestError(out, errout, target, err, older, f.json)
 	}
 	if f.detailedExitCode {
 		return finishDetailedPreview(out, errout, target, req.App, preview, blockers, f.json)
