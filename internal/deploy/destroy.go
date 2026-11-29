@@ -17,27 +17,8 @@ import (
 	"berthy/internal/state"
 )
 
-// TunnelPlan is what a destroy does with the Cloudflare tunnel. Delete is true only when every condition holds; otherwise
-// Reasons says which do not.
-type TunnelPlan struct {
-	Name    string   `json:"name,omitempty"`
-	ID      string   `json:"id,omitempty"`
-	Delete  bool     `json:"delete"`
-	Reasons []string `json:"reasons,omitempty"`
-}
-
-// DestroyPlan is what destroying an environment removes and what it leaves. Building it changes nothing. The volumes each
-// app would delete or keep are in the app's own plan.
-type DestroyPlan struct {
-	Apps            []RemovePlan    `json:"apps,omitempty"`
-	Ingress         []IngressChange `json:"ingress,omitempty"` // routes and records no app's removal covers
-	RemoveConnector bool            `json:"remove_connector,omitempty"`
-	Helpers         []string        `json:"helpers,omitempty"`  // helper containers to remove
-	OneOffs         []string        `json:"one_offs,omitempty"` // finished hook and migration containers to remove
-	Images          []string        `json:"images,omitempty"`   // acquired images that nothing will use
-	Tunnel          *TunnelPlan     `json:"tunnel,omitempty"`
-	Blockers        []string        `json:"blockers,omitempty"`
-}
+type TunnelPlan = api.TunnelPlan
+type DestroyPlan = api.DestroyPlan
 
 const (
 	errDestroyAdmin       Refusal = "destroying an environment requires administrator access"

@@ -1,0 +1,1 @@
+{"app":"api","image":"ghcr.io/acme/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","roles":["web"],"diff":{"new":true},"release_diff":{"base":0,"fields":[]}}

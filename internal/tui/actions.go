@@ -1155,9 +1155,7 @@ func (o *actionOverlay) resultLines(st styles, iw int) []string {
 
 // planRoles are the roles a plan names.
 func planRoles(raw []byte) ([]string, error) {
-	var p struct {
-		Roles []string `json:"roles"`
-	}
+	var p api.DeployPlan
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}

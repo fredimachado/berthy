@@ -67,47 +67,10 @@ type Actor struct {
 	// Agent marks an AI agent's token. On a protected environment its changes are held until a person approves them.
 	Agent bool
 }
-type Plan struct {
-	App   string `json:"app"`
-	Image string `json:"image"`
-	// Tag is the tag the deploy asked for, shown in the plan and recorded with the release. Empty for a digest.
-	Tag          string               `json:"tag,omitempty"`
-	Roles        []string             `json:"roles"`
-	Blockers     []string             `json:"blockers,omitempty"`
-	SchemaRevert *SchemaRevertSummary `json:"schema_revert,omitempty"`
-	Ingress      *IngressPlan         `json:"ingress,omitempty"`
-	Compose      *ComposePlan         `json:"compose,omitempty"`
-	Remove       *RemovePlan          `json:"remove,omitempty"`
-	Destroy      *DestroyPlan         `json:"destroy,omitempty"`
-	Restore      *RestorePlan         `json:"restore,omitempty"`
-	// Command is what an exec would run, so the person who approves it sees the command and not only the app.
-	Command []string `json:"command,omitempty"`
-	// Exec says where an exec runs: the Swarm service of the role, or the Compose project and service. The container itself
-	// is chosen when the command runs, so the plan stays the same between a hold and its approval.
-	Exec *ExecPlan `json:"exec,omitempty"`
-	// Changes lists what the next deploy will change on an adopted service, one line per difference.
-	Changes []string `json:"changes,omitempty"`
-	// Notes says what the deploy will do that the person may not expect: one line per role that is stopped before its new
-	// version starts, with the reason.
-	Notes []string `json:"notes,omitempty"`
-	// Diff says what a deploy or rollback of the app changes compared with the release the app runs now. A plan of either has it;
-	// an adoption has Changes instead.
-	Diff *Diff `json:"diff,omitempty"`
-	// DiffBase identifies the applied release used for Diff. Zero means a first deploy.
-	DiffBase *int64 `json:"-"`
-}
-type ExecPlan struct {
-	// Target is the Swarm service of the role for an image app, and the Compose project and service, such as shop-db/postgres,
-	// for a Compose app.
-	Target string `json:"target"`
-}
-type SchemaRevertSummary struct {
-	SourceOperation string `json:"source_operation"`
-	SourceImage     string `json:"source_image"`
-	From            string `json:"from,omitempty"`
-	Target          string `json:"target"`
-	RollbackRelease int64  `json:"rollback_release,omitempty"`
-}
+type Plan = api.DeployPlan
+type ExecPlan = api.ExecPlan
+type SchemaRevertSummary = api.SchemaRevertSummary
+
 type Engine interface {
 	InspectService(context.Context, string) (engine.ServiceSnapshot, error)
 	CreateService(context.Context, json.RawMessage, *engine.RegistryAuth) (string, error)

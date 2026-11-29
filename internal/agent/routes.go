@@ -100,7 +100,7 @@ func declaredRoutes() []envRoute {
 		jsonRoute[api.ImageLookup](envRoute{pattern: "images/resolve", method: "POST", scope: "admin"}, (*routeRuntime).handleImageResolve),
 		jsonRoute[imageTagsLookup](envRoute{pattern: "images/tags", method: "POST", scope: "admin"}, (*routeRuntime).handleImageTags),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "deploys", method: "POST", scope: "deploy", kind: "deploy", gateDryRun: true, summary: summarizeDeploy}, (*routeRuntime).handleAdmission),
-		jsonRoute[deploy.ApplyRequest](envRoute{pattern: "apply", method: "POST", scope: "deploy", kind: "apply", gateDryRun: true, summary: fixedSummary("apply the environment settings")}, (*routeRuntime).handleApply),
+		jsonRoute[api.ApplyRequest](envRoute{pattern: "apply", method: "POST", scope: "deploy", kind: "apply", gateDryRun: true, summary: fixedSummary("apply the environment settings")}, (*routeRuntime).handleApply),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "rollback", method: "POST", scope: "deploy", kind: "rollback", gateDryRun: true, summary: summarizeRollback}, (*routeRuntime).handleAdmission),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "restart", method: "POST", scope: "deploy", kind: "restart", gateDryRun: true, summary: summarizeApp}, (*routeRuntime).handleAdmission),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "scale", method: "POST", scope: "deploy", kind: "scale", gateDryRun: true, summary: summarizeScale}, (*routeRuntime).handleAdmission),
@@ -149,7 +149,7 @@ func declaredRoutes() []envRoute {
 		{pattern: "backups/{name}/run", method: "POST", scope: "deploy", kind: "backup run", summary: summarizeTarget, describeTarget: true, handle: (*routeRuntime).handleBackupRun},
 		{pattern: "state-backup", method: "POST", scope: "admin", kind: "state backup run", summary: summarizeKind, handle: (*routeRuntime).handleStateBackupRun},
 		{pattern: "state-backup/runs", method: "GET", scope: "read", handle: (*routeRuntime).handleStateBackupRuns},
-		jsonRoute[restoreBody](envRoute{pattern: "restore", method: "POST", scope: "admin", kind: "restore", gateDryRun: true, summary: summarizeRestore}, (*routeRuntime).handleRestore),
+		jsonRoute[api.RestoreRequest](envRoute{pattern: "restore", method: "POST", scope: "admin", kind: "restore", gateDryRun: true, summary: summarizeRestore}, (*routeRuntime).handleRestore),
 		jsonRoute[api.DryRunRequest](envRoute{pattern: "key/rotate", method: "POST", scope: "admin"}, (*routeRuntime).serveKeyRotate),
 		jsonRoute[session.Request](envRoute{pattern: "sessions", method: "POST", scope: "admin", lane: sessionRoute}, (*routeRuntime).serveSession),
 		{pattern: "alerts/test", method: "POST", scope: "deploy", kind: "alerts test", summary: summarizeKind, handle: (*routeRuntime).handleAlertsTest},
@@ -201,20 +201,6 @@ func matchesRoute(pattern string, rest []string) bool {
 		i++
 	}
 	return i == len(rest)
-}
-
-type restoreBody struct {
-	Key string `json:"key"`
-	// Into is the new volume a volume backup fills. App, Service or Role, Command and Timeout name the command a
-	// command backup is fed to, and where it runs.
-	Into      string   `json:"into"`
-	App       string   `json:"app"`
-	Service   string   `json:"service"`
-	Role      string   `json:"role"`
-	Command   []string `json:"command"`
-	Timeout   string   `json:"timeout"`
-	DryRun    bool     `json:"dry_run"`
-	RequestID string   `json:"request_id"`
 }
 
 type summaryBody struct {

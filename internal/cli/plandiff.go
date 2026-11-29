@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -73,14 +74,15 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 			Note   json.RawMessage `json:"note"`
 		} `json:"fields"`
 	}
-	var compact deploy.Diff
-	if strictjson.Unmarshal(raw, &detail) != nil || detail.Base == nil || *detail.Base < 0 || detail.Fields == nil ||
+	var compact api.Diff
+	var shared api.ReleaseDiff
+	if strictjson.Unmarshal(raw, &detail) != nil || json.Unmarshal(raw, &shared) != nil || detail.Base == nil || *detail.Base < 0 || shared.Base != *detail.Base || detail.Fields == nil || shared.Fields == nil || len(shared.Fields) != len(detail.Fields) ||
 		!validImageDiff(plan["diff"]) || json.Unmarshal(plan["diff"], &compact) != nil ||
 		compact.New != (*detail.Base == 0) || (*detail.Base == 0 && len(detail.Fields) != 0) {
 		return deployDiffPreview{}, invalid
 	}
-	preview := deployDiffPreview{Base: *detail.Base, Fields: make([]deploy.DiffField, 0, len(detail.Fields))}
-	for _, field := range detail.Fields {
+	preview := deployDiffPreview{Base: shared.Base, Fields: make([]deploy.DiffField, 0, len(detail.Fields))}
+	for i, field := range detail.Fields {
 		if len(field.Path) == 0 || len(field.Path) > deploy.MaxDiffFieldPathDepth {
 			return deployDiffPreview{}, invalid
 		}
@@ -89,7 +91,10 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 				return deployDiffPreview{}, invalid
 			}
 		}
-		row := deploy.DiffField{Path: field.Path}
+		row := shared.Fields[i]
+		if !slices.Equal(row.Path, field.Path) {
+			return deployDiffPreview{}, invalid
+		}
 		if field.Before != nil && (json.Unmarshal(field.Before, &row.Before) != nil || row.Before == nil) ||
 			field.After != nil && (json.Unmarshal(field.After, &row.After) != nil || row.After == nil) {
 			return deployDiffPreview{}, invalid
@@ -160,7 +165,7 @@ func showDeployFieldPreview(out io.Writer, target *agentclient.Target, app strin
 	if err != nil {
 		return nil, err
 	}
-	var raw struct{ Diff *deploy.Diff }
+	var raw api.DeployPlan
 	if json.Unmarshal(preview.Plan, &raw) != nil || raw.Diff == nil {
 		return nil, errors.New("invalid agent deploy plan")
 	}
@@ -264,7 +269,7 @@ func requestDeployFieldPreview(ctx context.Context, client *http.Client, target 
 	}
 	if preview.Base >= 0 {
 		if selected != nil && image == "" {
-			var plan struct{ Image string }
+			var plan api.DeployPlan
 			if json.Unmarshal(preview.Plan, &plan) != nil {
 				return nil, false, errors.New("invalid agent deploy plan")
 			}

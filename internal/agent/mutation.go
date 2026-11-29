@@ -384,7 +384,7 @@ func (rt *routeRuntime) handleAdmission(call routeCall, read readRouteBody[api.D
 	rt.planOrAdmit(call, req)
 }
 
-func (rt *routeRuntime) handleApply(call routeCall, read readRouteBody[deploy.ApplyRequest]) {
+func (rt *routeRuntime) handleApply(call routeCall, read readRouteBody[api.ApplyRequest]) {
 	w := call.w
 	req, err := read()
 	if err != nil {
@@ -399,15 +399,24 @@ func (rt *routeRuntime) handleApply(call routeCall, read readRouteBody[deploy.Ap
 	json.NewEncoder(w).Encode(result) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleRestore(call routeCall, read readRouteBody[restoreBody]) {
+func (rt *routeRuntime) handleRestore(call routeCall, read readRouteBody[api.RestoreRequest]) {
 	w := call.w
 	body, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
-	req := api.DeployRequest{Kind: "restore", RestoreKey: body.Key, RestoreInto: body.Into, App: body.App, Service: body.Service, Role: body.Role,
-		Command: body.Command, Timeout: body.Timeout, DryRun: body.DryRun, RequestID: body.RequestID}
+	req := api.DeployRequest{Kind: "restore", RestoreKey: body.Key, RestoreInto: body.Into, App: body.App,
+		Command: body.Command, DryRun: body.DryRun, RequestID: body.RequestID}
+	if body.Service != nil {
+		req.Service = *body.Service
+	}
+	if body.Role != nil {
+		req.Role = *body.Role
+	}
+	if body.Timeout != nil {
+		req.Timeout = *body.Timeout
+	}
 	if !req.DryRun && req.RequestID == "" {
 		var random [16]byte
 		if _, err := rand.Read(random[:]); err != nil {
@@ -816,7 +825,7 @@ func secretImportError(w http.ResponseWriter, err error) {
 	operationError(w, err)
 }
 
-func writeDeployFieldPreview(w http.ResponseWriter, plan deploy.Plan) {
+func writeDeployFieldPreview(w http.ResponseWriter, plan api.DeployPlan) {
 	if plan.DiffBase == nil || plan.Diff == nil {
 		writeError(w, http.StatusBadRequest, "operation_failed", "deploy field comparison unavailable")
 		return
@@ -825,15 +834,7 @@ func writeDeployFieldPreview(w http.ResponseWriter, plan deploy.Plan) {
 	if fields == nil {
 		fields = []deploy.DiffField{}
 	}
-	response := struct {
-		deploy.Plan
-		ReleaseDiff struct {
-			Base   int64              `json:"base"`
-			Fields []deploy.DiffField `json:"fields"`
-		} `json:"release_diff"`
-	}{Plan: plan}
-	response.ReleaseDiff.Base = *plan.DiffBase
-	response.ReleaseDiff.Fields = fields
+	response := api.DeployFieldPreview{DeployPlan: plan, ReleaseDiff: api.ReleaseDiff{Base: *plan.DiffBase, Fields: fields}}
 	data, err := json.Marshal(response)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "operation_failed", "deploy field comparison unavailable")

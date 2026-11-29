@@ -36,25 +36,9 @@ type composeEngine interface {
 	VolumeExists(context.Context, string) (bool, error)
 }
 
-// ComposeService is one planned change to a Compose service: create, recreate, keep or remove.
-type ComposeService struct {
-	Name   string `json:"name"`
-	Action string `json:"action"`
-}
-
-// ComposeVolume is one planned change to a named volume: create or keep.
-type ComposeVolume struct {
-	Name   string `json:"name"`
-	Action string `json:"action"`
-}
-
-// ComposePlan is what a Compose deploy would change. Blockers stop a deploy before anything changes.
-type ComposePlan struct {
-	Project  string           `json:"project"`
-	Services []ComposeService `json:"services"`
-	Volumes  []ComposeVolume  `json:"volumes"`
-	Blockers []string         `json:"blockers,omitempty"`
-}
+type ComposeService = api.ComposeService
+type ComposeVolume = api.ComposeVolume
+type ComposePlan = api.ComposePlan
 
 const (
 	composeSourceOrdinal  = 9001

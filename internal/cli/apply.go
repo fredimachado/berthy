@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 )
 
 // printApply prints what berthy apply changed in the environment's settings, or with a dry run would change, one line each.
 // Nothing to change prints "no changes".
 func printApply(out, errout io.Writer, data []byte, dry bool) int {
-	var result deploy.ApplyResult
+	var result api.ApplyResult
 	if json.Unmarshal(data, &result) != nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1

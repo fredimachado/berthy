@@ -797,7 +797,7 @@ func TestBuildComposePlanActionsAndVolumes(t *testing.T) {
 		},
 		VolumeExists: map[string]bool{"shop-test-db_data": true, "shop-test-db_uploads": false, "shop-test-db_unlisted": true},
 	})
-	wantServices := []ComposeService{{"api", "keep"}, {"cache", "recreate"}, {"web", "create"}, {"retired", "remove"}}
+	wantServices := []ComposeService{{Name: "api", Action: "keep"}, {Name: "cache", Action: "recreate"}, {Name: "web", Action: "create"}, {Name: "retired", Action: "remove"}}
 	if len(plan.Services) != len(wantServices) {
 		t.Fatalf("services %+v", plan.Services)
 	}
@@ -806,7 +806,7 @@ func TestBuildComposePlanActionsAndVolumes(t *testing.T) {
 			t.Fatalf("service %d: %+v, want %+v", i, plan.Services[i], s)
 		}
 	}
-	wantVolumes := []ComposeVolume{{"shop-test-db_data", "keep"}, {"shop-test-db_unlisted", "keep"}, {"shop-test-db_uploads", "create"}}
+	wantVolumes := []ComposeVolume{{Name: "shop-test-db_data", Action: "keep"}, {Name: "shop-test-db_unlisted", Action: "keep"}, {Name: "shop-test-db_uploads", Action: "create"}}
 	if len(plan.Volumes) != len(wantVolumes) {
 		t.Fatalf("volumes %+v", plan.Volumes)
 	}

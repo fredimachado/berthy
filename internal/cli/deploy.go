@@ -795,7 +795,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		}
 		method = "POST"
 		endpoint = "apply"
-		body = deploy.ApplyRequest{Manifest: *m, Commit: stamp.Commit, Modified: stamp.Modified, DryRun: f.dry}
+		body = api.ApplyRequest{Manifest: *m, Commit: stamp.Commit, Modified: stamp.Modified, DryRun: f.dry}
 	case "restore":
 		// A restore fills a new volume, or feeds a command in a running container: exactly one of the two.
 		if len(f.pos) != 1 || f.pos[0] == "" || (f.into == "") == (f.exec == "") || f.exec != "" && len(f.command) == 0 {
@@ -819,9 +819,9 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		method = "POST"
 		endpoint = "restore"
 		if f.exec != "" {
-			body = map[string]any{"key": f.pos[0], "app": f.exec, "service": f.service, "role": f.role, "command": f.command, "timeout": f.timeout, "dry_run": f.dry, "request_id": id}
+			body = api.RestoreRequest{Key: f.pos[0], App: f.exec, Service: &f.service, Role: &f.role, Command: f.command, Timeout: &f.timeout, DryRun: f.dry, RequestID: id}
 		} else {
-			body = map[string]any{"key": f.pos[0], "into": f.into, "dry_run": f.dry, "request_id": id}
+			body = api.RestoreRequest{Key: f.pos[0], Into: f.into, DryRun: f.dry, RequestID: id}
 		}
 	case "history", "wait":
 		if cmd == "history" && f.diff != "" {
