@@ -49,7 +49,18 @@
   does, no sleep. Wait for the event itself.
 - Code that gives up after a timeout is tested inside `testing/synctest`: the
   timer is fake, and `synctest.Wait()` replaces waiting long enough. A 1 ms
-  timer is still the real clock.
+  timer is still the real clock. A test that sets `deploy_timeout` and asserts
+  another result still keeps that deadline off the real clock: remove the
+  explicit timeout if possible, or control its clock and wait for the intended
+  event. A real 200 ms timeout can beat a task-exit reason on a loaded runner.
+- Clear a fake before the action, then wait for the event that action sends.
+  A pseudo-terminal test writes a marker from the peer and reads through it:
+  echo can arrive in pieces, and a missing byte can block a fixed-size read.
+  Wait for every child process before removing its temp directory, especially
+  on Windows.
+- A channel wait for success also has a generous failure-only watchdog. The
+  event establishes success. If the watchdog fires, fail the test and release
+  what the fixture holds unconditionally.
 - A fixture's cleanup never waits for an event the code under test might skip.
   Release it unconditionally and assert the event in the test body; otherwise
   a regression hangs the package until the 10-minute `go test` timeout instead
@@ -68,6 +79,9 @@
   until a follow-up makes it blocking.
 - CI reports errcheck and staticcheck findings without blocking until a
   follow-up resolves them. Explain intentional error discards at the call.
+- Decode JSON log records into a struct or `map[string]any`: slog attributes
+  can be numbers or booleans. An errcheck `//nolint` reason names the step or
+  earlier error that determines the result the caller sees.
 - Windows and macOS file systems ignore case; Linux does not. A lookup that
   opens a file by a name the user typed, such as a time zone, can pass there
   and fail on Linux. Check the spelling against the canonical name instead.
@@ -86,14 +100,38 @@
   before the action it watches, and reads attributes such as the image from
   the event itself. A watcher started in the background can miss a one-shot
   event, and a live `docker inspect` fails once the container is gone.
+- Select alerts, webhooks and Telegram messages by text or kind before counting
+  them. Host checks such as `public_ports` can send unrelated messages in CI.
+  A failing scenario that stopped the agent leaves it stopped, so a new process
+  cannot overwrite `agent.pid` before teardown.
+- When one environment cannot open its state, assert HTTP 503 with
+  `environment_failed` for that environment while the agent keeps serving.
+  Setup fixtures use Docker supplied by the fakeserver image or installed
+  through `install-docker`.
+- `adm` injects `--config "$RUN/admin.json"`. Invoke `"$BIN"` directly for
+  commands such as `config show` that refuse that flag. Read disk, memory,
+  Docker storage, public ports and reboot checks with `berthy checks --cluster`.
+- Wait for the operation's terminal event before reading state its terminal
+  write releases, including the deploy lock. CLI or TUI cancellation can return
+  at acceptance. Stop the agent before preparing a filesystem or other fixture
+  it samples, and finish preparing it before restarting the agent.
 - The harness builds the working tree. To check committed work while someone
   else edits the checkout, run it from a clean clone of HEAD.
 
 ## Design rules
 
 - Blocking funlen limits functions to 580 counted lines.
+- A rebase changes only what its conflicts require. Preserve both sides'
+  behavior when resolving a conflict. Put a behavior change discovered during
+  the rebase in its own commit with its own test and review.
 
-- During automatic `cli_key` download, the encryption key crosses SSH and sudo only wrapped for a key pair that lives in one setup run (`internal/keywrap`). No script reads, hashes or prints it for transport, and what the hand-over prints never reaches `failureText` or a step detail.
+- During automatic `cli_key` download, the encryption key crosses SSH and sudo
+  only wrapped for a key pair that lives in one setup run (`internal/keywrap`).
+  No script reads, hashes or prints it for transport. Keep secrets off a sudo
+  command's standard input because `log_input` can record it. A credential
+  transferred over stdin ends with a completion marker, and the writer commits
+  only after receiving the complete value. What the `cli_key` hand-over prints
+  never reaches `failureText` or a step detail.
 - While `<key>.next` exists the key file may be stale. Code that takes a key off the server reads it with `state.ReadSettledKey`.
 - A file that holds a secret on the operator’s machine is written through `internal/keycopy`: pinned directories, checks on the opened handle, never replaced.
 
@@ -103,6 +141,14 @@
 - PowerShell ends a string it pipes to a native program with CRLF. Input read
   from standard input, such as a token or a secret, accepts one trailing LF or
   CRLF and refuses any other line break.
+- Classify SSH exit 255 as a transport failure in one place. Decode exit codes
+  as `*int` to distinguish absence from success. Merge redaction spans on the
+  original bytes before truncation or UTF-8 repair.
+- Collapse repeated identical Docker inspect entries before judging the
+  result. Docker 28 can report the same published binding twice. When changing
+  the agent restart policy, keep the activation guard deciding candidate health
+  over its observation window. With `Restart=always` and no start limit,
+  systemd may never reach a terminal state.
 - A plan must come out byte-identical when it is re-planned at approval time.
   Name services and image digests, never container ids.
   The gate asks a route for its plan out of band (`asPlan`), never by rewriting
@@ -143,6 +189,19 @@
   or values checked against their domain grammar. Keep diagnostics in the
   wrapped cause. Match the typed error before matching wrapped causes such as
   `sql.ErrNoRows`.
+- Agent connection diagnostics use fixed text for transport and parser
+  failures. Validate a URL segment against its domain grammar before including
+  it in a public message. Malformed input gets a fixed message.
+- The agent journal, OTLP records and public API errors use fixed categories
+  for external failures. Keep the action, scope and available numeric status.
+  SQLite and Docker errors, helper stderr, collector responses and SDK logs can
+  carry data. Configure both `otel.SetLogger` and `otel.SetErrorHandler`.
+  Setup step results go to the operator running setup over their own SSH
+  session. A failed `docker network inspect` may show Docker's diagnostic
+  there so the operator can see why setup stopped. Secret-bearing output never
+  reaches `failureText` or a step detail.
+- Run history maintenance at the terminal write. Report maintenance failure
+  independently so it cannot block admission or fail the operation.
 - A new state column needs a numbered schema step that alters an existing
   database, not only the schema for a new one; otherwise an agent upgraded in
   place cannot open its state. Two branches that both bump the schema version
@@ -179,9 +238,10 @@
 
 - `docs/user-guide.md` repeats exact CLI output, such as the next steps that
   `berthy setup` prints. When a message changes, search `docs/` for its old
-  text. For marked output, run `go test ./internal/cli -run
-  'TestCLIOutput/CASE' -args -update`, review the golden diff, and update
-  the guide separately.
+  text. A marked guide fence quotes its named golden, including any selected
+  lines. Change the fixture input, run `go test ./internal/cli -run
+  'TestCLIOutput/NAME' -args -update`, review the golden diff, and update the
+  guide fence to match.
 - berthy-web builds its Docs pages from `docs/user-guide.md` and
   `docs/spec-v1.md` on `main` every day, one page per heading. Renaming or
   renumbering a `##` or `###` heading, or an anchor a link points to, breaks
