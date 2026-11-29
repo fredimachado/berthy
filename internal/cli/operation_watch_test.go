@@ -85,6 +85,11 @@ func TestWatchLosesUnreachableOperation(t *testing.T) {
 		var first, ended time.Time
 		client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == events {
+				// The status budget starts after the initial stream drops.
+				select {
+				case <-time.After(7 * time.Second):
+				case <-r.Context().Done():
+				}
 				return nil, io.ErrUnexpectedEOF
 			}
 			attempts++

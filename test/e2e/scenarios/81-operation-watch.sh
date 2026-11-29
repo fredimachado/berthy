@@ -189,6 +189,7 @@ def check_watch():
     )
     result = json.loads(child.stdout)
     assert (result['id'], result['state']) == (operation, state), 'CLI result differs from the recorded operation'
+    assert b'incomplete event delivery' not in child.stderr, 'CLI reported incomplete delivery after resuming events'
     print(f'  PASS  one admission, four failed status GETs, cursor {cursor} resumed, state {state}', flush=True)
 
 
