@@ -318,7 +318,18 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 
 var errListenerClose = errors.New("listener close failed")
 
-type failingCloseListener struct{ net.Listener }
+type failingCloseListener struct {
+	net.Listener
+	accepting chan struct{}
+}
+
+func (l failingCloseListener) Accept() (net.Conn, error) {
+	select {
+	case l.accepting <- struct{}{}:
+	default:
+	}
+	return l.Listener.Accept()
+}
 
 func (l failingCloseListener) Close() error {
 	_ = l.Listener.Close()
@@ -332,20 +343,25 @@ func TestServeReportsShutdownFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveListener(ctx, failingCloseListener{l}, testToken) }()
+	accepting := make(chan struct{}, 1)
+	go func() { done <- serveListener(ctx, failingCloseListener{l, accepting}, testToken) }()
 	joined := false
 	defer func() {
 		cancel()
 		l.Close()
 		if !joined {
-			<-done
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("server did not stop during cleanup")
+			}
 		}
 	}()
-	resp, err := http.Get("http://" + l.Addr().String() + "/")
-	if err != nil {
-		t.Fatal(err)
+	select {
+	case <-accepting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not enter Accept")
 	}
-	resp.Body.Close()
 	cancel()
 	select {
 	case err := <-done:
