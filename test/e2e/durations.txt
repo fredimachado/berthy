@@ -29,12 +29,12 @@
 25-timezone 18
 26-job-container 108
 27-app-down 477
-27-setup-token 23
+27b-setup-token 23
 28-alert-webhook 181
 29-host-checks 10
 30-drift 75
 31-hand-update 47
-31-reachability 58
+31b-reachability 58
 32-command-backup 133
 33-cancel 99
 34-events 214
@@ -55,7 +55,7 @@
 47-promote 95
 48-deploy-progress 111
 49-approval-gate 50
-49-setup-lost-connection 400
+49b-setup-lost-connection 400
 50-rollout-stability 32
 51-setup-no-downgrade 41
 52-compose-stability 11
@@ -75,4 +75,9 @@
 68-history-retention 65
 68b-compose-history-retention 80
 69-host-alert-recovery 15
+71-cluster-alerts 50
 74-stats-watch 13
+75-agent-errors 3
+76-agent-http-timeouts 105
+77-disk-inodes 13
+78-agent-logging 125

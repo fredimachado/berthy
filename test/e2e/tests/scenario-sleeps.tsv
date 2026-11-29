@@ -1,0 +1,104 @@
+test/e2e/scenarios/03b-compose-log-limit.sh	16	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/03b-compose-log-limit.sh	19	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/04-identity-env.sh	116	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/07-min-version.sh	36	    sleep 0.25	Poll for the previous agent process to exit.
+test/e2e/scenarios/08a-compose-exec.sh	18	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/08a-compose-exec.sh	45	  sleep 1	Poll until the compose service accepts exec.
+test/e2e/scenarios/08b-run.sh	58	out=$(adm run web --timeout 2s -- sleep 30 2>&1); code=$?	Keep the run command alive past its timeout.
+test/e2e/scenarios/08c-interactive.sh	46	    sleep 0.25	Poll for a running session container.
+test/e2e/scenarios/08c-interactive.sh	48	  sleep 1	Allow the session to settle after its container appears.
+test/e2e/scenarios/08c-interactive.sh	56	    sleep 0.25	Poll until session containers disappear.
+test/e2e/scenarios/08c-interactive.sh	65	  {"sleep": "500ms"},	Allow the interactive shell to settle before typing.
+test/e2e/scenarios/08c-interactive.sh	71	  {"resize": "100x30"}, {"sleep": "500ms"},	Allow the terminal resize to reach the shell.
+test/e2e/scenarios/08c-interactive.sh	86	  {"sleep": "500ms"},	Allow the interactive shell to settle before typing.
+test/e2e/scenarios/08c-interactive.sh	91	  {"resize": "100x30"}, {"sleep": "500ms"},	Allow the terminal resize to reach the shell.
+test/e2e/scenarios/08c-interactive.sh	105	out=$(drive run-left "$BIN run web -i -e $ENVN --config $RUN/admin.json -- sleep 300" <<'JSON'	Keep the run session alive until the driver disconnects.
+test/e2e/scenarios/08c-interactive.sh	107	  {"sleep": "3s"},	Allow the run session to start before disconnecting.
+test/e2e/scenarios/08c-interactive.sh	123	  sleep 1	Poll until the service accepts interactive exec.
+test/e2e/scenarios/08c-interactive.sh	153	out=$(adm run web -i --timeout 2s -- sleep 30 </dev/null 2>&1); code=$?	Keep the interactive run alive past its timeout.
+test/e2e/scenarios/08c-interactive.sh	162	adm exec web -i -- sleep 20 </dev/null >/dev/null 2>&1 &	Keep an exec session active during a deploy.
+test/e2e/scenarios/08c-interactive.sh	164	sleep 2	Allow the exec session to start before deploying.
+test/e2e/scenarios/08c-interactive.sh	190	adm run web -i -- sleep 300 </dev/null >"$LOG/stopping.out" 2>&1 &	Keep a run session active while stopping the agent.
+test/e2e/scenarios/08c-interactive.sh	203	adm run web -i -- sleep 300 </dev/null >/dev/null 2>&1 &	Keep a run session active while killing the agent.
+test/e2e/scenarios/08c-interactive.sh	208	sleep 1	Allow the killed agent to exit before restart.
+test/e2e/scenarios/09a-secret-mapping.sh	65	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/11-deploy-reports.sh	56	    sleep 0.25	Poll for deploy report messages.
+test/e2e/scenarios/11-deploy-reports.sh	58	  sleep 3	Allow any additional report messages to arrive.
+test/e2e/scenarios/11-deploy-reports.sh	73	    sleep 0.25	Poll for the expected telemetry records.
+test/e2e/scenarios/11-deploy-reports.sh	165	sleep 1	Allow any extra restart records to arrive.
+test/e2e/scenarios/16-spec-from-release.sh	67	  sleep 1	Poll for the manually created service to become healthy.
+test/e2e/scenarios/18-env-settings.sh	48	    sleep 3	Poll for the named monitor check.
+test/e2e/scenarios/18-env-settings.sh	97	sleep 65	Wait through a monitor rebuild to check rollback persistence.
+test/e2e/scenarios/19-tokens.sh	85	sleep 62	Wait for the token expiry before checking it.
+test/e2e/scenarios/22-env-template.sh	57	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/25-timezone.sh	84	  sleep 3	Poll for the scheduled job to succeed.
+test/e2e/scenarios/26-job-container.sh	45	    command: ["sh", "-c", "echo working; sleep 60"]	Keep the slow job running to exercise its timeout.
+test/e2e/scenarios/26-job-container.sh	56	    command: ["sh", "-c", "sleep 30; echo finished"]	Keep the long job running for container inspection.
+test/e2e/scenarios/26-job-container.sh	112	  sleep 3	Poll for the failing job check.
+test/e2e/scenarios/26-job-container.sh	160	  sleep 1	Poll for the missed job warning.
+test/e2e/scenarios/26-job-container.sh	189	  sleep 1	Poll for the long job container.
+test/e2e/scenarios/27-app-down.sh	23	    sleep 1	Poll for the requested app-down check state.
+test/e2e/scenarios/27-app-down.sh	36	    sleep 1	Poll for the expected app-down messages.
+test/e2e/scenarios/27-app-down.sh	71	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/27-app-down.sh	92	  sleep 1	Poll until the compose job exits.
+test/e2e/scenarios/27-app-down.sh	113	sleep 30	Observe the stopped app for an unwanted duplicate alert.
+test/e2e/scenarios/27-app-down.sh	130	sleep 10	Allow the post-deploy monitor state to settle.
+test/e2e/scenarios/28-alert-webhook.sh	77	    sleep 0.5	Poll for the heartbeat state.
+test/e2e/scenarios/28-alert-webhook.sh	87	    sleep 0.25	Poll for webhook posts.
+test/e2e/scenarios/28-alert-webhook.sh	235	sleep 28	Observe heartbeat GET frequency over a fixed interval.
+test/e2e/scenarios/28-alert-webhook.sh	259	sleep 30	Observe the unknown heartbeat for unwanted alerts.
+test/e2e/scenarios/28-alert-webhook.sh	268	sleep 3	Allow the agent to stop before clearing webhook posts.
+test/e2e/scenarios/28-alert-webhook.sh	270	sleep 25	Wait for missing heartbeat pings after the agent stops.
+test/e2e/scenarios/28-alert-webhook.sh	293	  sleep 0.25	Poll for the failed deploy notification.
+test/e2e/scenarios/29-host-checks.sh	50	  --entrypoint sleep "$REG/e2e/web@$WEB_V1_DIGEST" 3600 2>&1); code=$?	Keep the public-port fixture container running.
+test/e2e/scenarios/29-host-checks.sh	87	    sleep 3	Poll for the host check to appear.
+test/e2e/scenarios/30-drift.sh	18	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/30-drift.sh	70	  sleep 1	Poll for the replica drift warning.
+test/e2e/scenarios/32-command-backup.sh	84	    command: ["sh", "-c", "echo data; sleep 12; echo late"]	Keep the backup container alive to inspect its log driver and label.
+test/e2e/scenarios/32-command-backup.sh	89	    command: ["sh", "-c", "echo started; sleep 60"]	Keep the command running past the asserted three-second timeout.
+test/e2e/scenarios/32-command-backup.sh	129	  sleep 1	Poll until Postgres accepts connections.
+test/e2e/scenarios/32-command-backup.sh	171	  sleep 3	Poll for the broken backup check.
+test/e2e/scenarios/32-command-backup.sh	242	  sleep 0.5	Poll for a backup container.
+test/e2e/scenarios/32-command-backup.sh	305	    sleep 0.25	Poll until S3 reports a blocked UploadPart.
+test/e2e/scenarios/33-cancel.sh	48	    command: ["sh", "-c", "echo working; sleep 60"]	Keep the job running until it is cancelled.
+test/e2e/scenarios/33-cancel.sh	63	    sleep 0.5	Space attempts in the condition polling helper.
+test/e2e/scenarios/33-cancel.sh	81	manifest true 1s '["sleep","60"]' "" | write_manifest	Keep the pre-deploy hook running for cancellation.
+test/e2e/scenarios/33-cancel.sh	115	sleep 3	Allow the deployment to remain in its health window.
+test/e2e/scenarios/33-cancel.sh	128	manifest true 1s "" '["sleep","8"]' | write_manifest	Keep the post-deploy hook running for the cancellation refusal.
+test/e2e/scenarios/33-cancel.sh	151	adm run web -- sleep 60 > "$LOG/cancel-run.out" 2>&1 &	Keep the run command active for cancellation.
+test/e2e/scenarios/33-cancel.sh	188	manifest true 1s '["sleep","60"]' "" protected | write_manifest	Keep the protected pre-deploy hook active for cancellation.
+test/e2e/scenarios/33-cancel.sh	197	  {"sleep": "2s"},	Allow the terminal cancellation flow to start.
+test/e2e/scenarios/33-cancel.sh	212	  {"sleep": "500ms"},	Allow the terminal cancellation result to settle.
+test/e2e/scenarios/34-events.sh	39	    sleep 0.5	Space attempts while observing an event.
+test/e2e/scenarios/34-events.sh	77	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/34-events.sh	85	    entrypoint: ["sh", "-c", "sleep 3; exit 3"]	Delay the container crash to exercise restart alerts.
+test/e2e/scenarios/34-events.sh	134	  sleep 1	Poll for a restart alert.
+test/e2e/scenarios/35-compose-one-shot.sh	31	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/35-compose-one-shot.sh	89	    entrypoint: ["sh", "-c", "sleep 2"]	Delay the one-shot migration so deploy must wait for it.
+test/e2e/scenarios/35-compose-one-shot.sh	92	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/36a-workload-names.sh	45	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/36b-retained-compose-volume.sh	26	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/37-projects.sh	50	    command: ["sh", "-c", "trap 'exit 1' TERM; touch /data/ready; while [ ! -e /data/go ]; do sleep 1 & wait \$!; done"]	Space file checks while the held job waits for release.
+test/e2e/scenarios/37-projects.sh	71	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/37-projects.sh	158	    sleep 0.5	Poll for project statistics.
+test/e2e/scenarios/37-projects.sh	291	  sleep 0.5	Poll until the first project job is ready.
+test/e2e/scenarios/37-projects.sh	327	  sleep 0.5	Poll until the second project job is ready.
+test/e2e/scenarios/41-secret-generate-declared.sh	111	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	277	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	287	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	306	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	322	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	389	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/46-protected-tag.sh	170	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/49-approval-gate.sh	54	    sleep 0.5	Space attempts in the approval condition polling helper.
+test/e2e/scenarios/49-approval-gate.sh	124	        - run: ["sleep", "60"]	Keep the pre-deploy hook active for approval checks.
+test/e2e/scenarios/49b-setup-lost-connection.sh	147	 sleep 3	Poll for activation guard and timer completion.
+test/e2e/scenarios/49b-setup-lost-connection.sh	153	if d exec "$server" systemctl restart berthy && d exec "$server" sh -c 'i=0; while [ "$i" -lt 30 ]; do curl -fsS http://"$1":7710/healthz >/dev/null && exit 0; sleep 1; i=$((i+1)); done; exit 1' sh "$ip"; then pass "restored agent answers"; else fail "restored agent answers" "health check failed"; fi	Poll the restored agent health endpoint after restart.
+test/e2e/scenarios/50-rollout-stability.sh	23	        entrypoint: ["sh", "-c", "mkfifo /tmp/probe; read signal < /tmp/probe; sleep 3; exit 1"]	Delay the crash after the health probe is released.
+test/e2e/scenarios/52-compose-stability.sh	107	write_compose 'sleep 3; exit 3' || exit 1	Delay the crash to exercise compose stability.
+test/e2e/scenarios/59-deploy-field-diff.sh	48	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/62-rollout-progress.sh	154	        entrypoint: ["sh", "-ec", "trap '' TERM QUIT; while :; do sleep 60 & wait $!; done"]	Keep the workload running while ignoring termination signals.
+test/e2e/scenarios/68b-compose-history-retention.sh	24	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/71-cluster-alerts.sh	166	  -p '0.0.0.0::80' --entrypoint sleep "$REG/e2e/web@$WEB_V1_DIGEST" infinity > "$private/marker-id"	Keep the public-port marker container running.
+test/e2e/scenarios/77-disk-inodes.sh	75	for i in $(seq 1 180); do ready && break; sleep 1; done	Space attempts while waiting for inode check discovery.
+test/e2e/scenarios/77-disk-inodes.sh	111	for i in $(seq 1 180); do inode_metrics_exported && break; sleep 1; done	Space attempts while waiting for inode metrics export.

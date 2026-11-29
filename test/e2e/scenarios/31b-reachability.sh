@@ -1,5 +1,5 @@
 #!/bin/bash
-# 31-reachability proves the checks at the end of a deploy, on the real Swarm. A role whose port answers on the shared
+# 31b-reachability proves the checks at the end of a deploy, on the real Swarm. A role whose port answers on the shared
 # network deploys with one line saying so, and the overlay helper that made the check is running afterwards. A role whose
 # port is not the one the app listens on still deploys, exits 0 and prints the warning that names the port and asks whether
 # the app listens on 127.0.0.1. deploy.verify: false prints nothing about the checks, and --json carries the lines as
