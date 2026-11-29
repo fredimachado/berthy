@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1083,6 +1082,7 @@ func prepareSecretImport(ctx context.Context, f commandFlags, errout io.Writer) 
 // operation to watch to its end, or a result to print. It is what runDeployment does once it has built the request. base is
 // the agent's URL, which it does not change.
 func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix, token, method, endpoint string, body any, f commandFlags, cmd string, out, errout io.Writer, enteredValues ...string) int {
+	target := &agentclient.Target{Base: base, Prefix: prefix, Token: token, Env: f.env, Project: f.project}
 	for _, value := range append([]string(nil), enteredValues...) {
 		enteredValues = append(enteredValues, wireSecret(value))
 	}
@@ -1121,7 +1121,7 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 	progress.Close()
 	if err != nil {
 		extra := append([]string{f.redactToken}, enteredValues...)
-		printAgentRequestError(out, errout, agentclient.Target{Base: base, Token: token}, err, f.json, extra...)
+		printAgentRequestError(out, errout, *target, err, f.json, extra...)
 		return 1
 	}
 	status, data, older := result.Status, result.Data, result.Older
@@ -1151,18 +1151,17 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 			fmt.Fprintln(errout, "invalid operation response")
 			return 1
 		}
-		expected := prefix + "operations/" + url.PathEscape(accepted.OperationID) + "/events"
-		if accepted.EventsURL != expected || strings.HasPrefix(accepted.EventsURL, "//") || path.Clean(accepted.EventsURL) != accepted.EventsURL {
+		if !agentclient.ValidOperationEventsURL(target, accepted) {
 			fmt.Fprintln(errout, "invalid operation events URL")
 			return 1
 		}
-		return watchOperation(ctx, client, u, token, prefix, accepted.OperationID, accepted.EventsURL, out, errout, f.json, cmd, f.env, f.project, operationWatchOptions{config: f.config, extraTokens: append([]string{f.redactToken}, enteredValues...)})
+		return watchOperation(ctx, client, target, accepted.OperationID, out, errout, f.json, cmd, operationWatchOptions{config: f.config, extraTokens: append([]string{f.redactToken}, enteredValues...)})
 	}
 	if status != http.StatusOK {
 		values := append([]string{token, f.redactToken}, enteredValues...)
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), values...), !f.json, older)
 		if payload != nil && agentclient.InvalidRequest(status, data) {
-			if hint := agentclient.OlderAgentHint(ctx, client, &agentclient.Target{Env: f.env, Base: base, Prefix: prefix, Token: token}); hint != "" {
+			if hint := agentclient.OlderAgentHint(ctx, client, target); hint != "" {
 				fmt.Fprintln(errout, styleFor(errout, !f.json).paint(toneInfo, terminalSafe(hint)))
 			}
 		}

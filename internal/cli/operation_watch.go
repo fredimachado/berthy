@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -34,9 +33,9 @@ func watchHasOutput(cmd string) bool {
 	return cmd == "exec" || cmd == "run"
 }
 
-func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, prefix, id, events string, out, errout io.Writer, asJSON bool, cmd, env, project string, options ...operationWatchOptions) int {
+func watchOperation(ctx context.Context, c *http.Client, target *agentclient.Target, id string, out, errout io.Writer, asJSON bool, cmd string, options ...operationWatchOptions) int {
 	var config string
-	redact := []string{token}
+	redact := []string{target.Token}
 	for _, opt := range options {
 		config = opt.config
 		redact = append(redact, opt.extraTokens...)
@@ -49,7 +48,7 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 	}
 	render := watchRender{
 		out: out, errout: errout, progress: progress,
-		cmd: cmd, env: env, project: project, config: config, id: id,
+		cmd: cmd, env: target.Env, project: target.Project, config: config, id: id,
 		redact: redact, asJSON: asJSON, interactive: interactive,
 		finals: make(map[string]bool), started: make(map[string]bool), ready: make(map[string]bool),
 	}
@@ -68,7 +67,6 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 		return exitOutcomeUnknown
 	}
 	var cursor uint64
-	target := &agentclient.Target{Base: base, Prefix: prefix, Token: token}
 	reader := watchReader{client: c, target: target, id: id}
 	requestProgress := progress.enabled && (cmd == "deploy" || cmd == "rollback")
 	for {
