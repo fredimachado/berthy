@@ -155,17 +155,19 @@ func TestDeployProgressCancellationNamesOperation(t *testing.T) {
 
 func TestWatchOperationTerminationStatus(t *testing.T) {
 	type testCase struct {
-		name  string
-		cause error
-		code  int
+		name    string
+		cause   error
+		code    int
+		backoff bool
 	}
 	cases := []testCase{
-		{"TERM", commandSignal{syscall.SIGTERM}, 143},
-		{"INT", commandSignal{syscall.SIGINT}, 1},
-		{"plain cancellation", nil, 1},
+		{"TERM", commandSignal{syscall.SIGTERM}, 143, false},
+		{"INT", commandSignal{syscall.SIGINT}, 130, false},
+		{"INT during backoff", commandSignal{syscall.SIGINT}, 130, true},
+		{"plain cancellation", nil, 1, false},
 	}
 	if runtime.GOOS != "windows" {
-		cases = append(cases, testCase{"HUP", commandSignal{syscall.SIGHUP}, 129})
+		cases = append(cases, testCase{"HUP", commandSignal{syscall.SIGHUP}, 129, false})
 	}
 	const wantHints = "watch interrupted; operation op may continue\n" +
 		"inspect: berthy diagnostics op -e dev --project demo --config 'selected config.json'\n" +
@@ -173,35 +175,52 @@ func TestWatchOperationTerminationStatus(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			forceStderrTerminal(t, false)
-			arrived := make(chan struct{}, 1)
-			ctx, cancel := context.WithCancelCause(context.Background())
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/operations/op/events" {
-					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusBadRequest)
-					return
+			synctest.Test(t, func(t *testing.T) {
+				const events = "/v1/operations/op/events"
+				arrived := make(chan struct{}, 1)
+				ctx, cancel := context.WithCancelCause(t.Context())
+				base, _ := url.Parse("http://agent.invalid")
+				client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == events {
+						return nil, io.ErrUnexpectedEOF
+					}
+					select {
+					case arrived <- struct{}{}:
+					default:
+					}
+					if tc.backoff {
+						return nil, io.ErrUnexpectedEOF
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})}
+				var errs bytes.Buffer
+				var code int
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					code = watchOperation(ctx, client, base, "token", "/v1/", "op", events,
+						io.Discard, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: "selected config.json"})
+				}()
+				defer func() { cancel(nil); <-done }()
+				select {
+				case <-arrived:
+				case <-done:
+					t.Fatalf("watch exited %d before requesting status", code)
+				case <-time.After(5 * time.Minute):
+					t.Fatal("watch did not request status")
 				}
-				arrived <- struct{}{}
-				<-r.Context().Done()
-			}))
-			defer server.Close()
-			defer cancel(nil)
-			base, _ := url.Parse(server.URL)
-			var errs bytes.Buffer
-			done := make(chan int, 1)
-			go func() {
-				done <- watchOperation(ctx, server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events",
-					io.Discard, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: "selected config.json"})
-			}()
-			select {
-			case <-arrived:
-			case code := <-done:
-				t.Fatalf("watch exited %d before requesting events", code)
-			}
-			cancel(tc.cause)
-			if code := <-done; code != tc.code || errs.String() != wantHints {
-				t.Errorf("exit %d, want %d; stderr %q, want %q", code, tc.code, errs.String(), wantHints)
-			}
+				synctest.Wait()
+				cancel(tc.cause)
+				select {
+				case <-done:
+				case <-time.After(5 * time.Minute):
+					t.Fatal("watch did not stop after cancellation")
+				}
+				if code != tc.code || errs.String() != wantHints {
+					t.Errorf("exit %d, want %d; stderr %q, want %q", code, tc.code, errs.String(), wantHints)
+				}
+			})
 		})
 	}
 }
@@ -362,7 +381,8 @@ func TestDeployProgressStreamNotFound(t *testing.T) {
 				if got != 0 || streams != 2 || statuses != 1 || !strings.Contains(errs.String(), "incomplete") || !json.Valid(out.Bytes()) {
 					t.Fatalf("exit=%d streams=%d statuses=%d out=%q err=%q", got, streams, statuses, out.String(), errs.String())
 				}
-			} else if got != 1 || streams != 1 || statuses != 0 || out.Len() != 0 || errs.String() != "agent returned HTTP 404: missing [redacted]\n" {
+			} else if got != 4 || streams != 1 || statuses != 0 || out.Len() != 0 ||
+				!strings.HasPrefix(errs.String(), "agent returned HTTP 404: missing [redacted]\nwatch lost; operation op may continue\n") {
 				t.Fatalf("exit=%d streams=%d statuses=%d out=%q err=%q", got, streams, statuses, out.String(), errs.String())
 			}
 		})
@@ -606,7 +626,9 @@ func TestDeployOperationRedactsBothTokensInStreamError(t *testing.T) {
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
 	code := watchOperation(context.Background(), server.Client(), base, "dest-secret", "/v1/", "op-real", "/v1/operations/op-real/events", &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{extraTokens: []string{"source-secret"}})
-	if code != 1 || errs.String() != "agent returned HTTP 404: [redacted] [redacted]\n" || out.Len() != 0 {
+	want := "agent returned HTTP 404: [redacted] [redacted]\nwatch lost; operation op-real may continue\n" +
+		"inspect: berthy diagnostics op-real -e dev --project demo\ncancel: berthy cancel op-real -e dev --project demo\n"
+	if code != 4 || errs.String() != want || out.Len() != 0 {
 		t.Fatalf("exit=%d out=%q err=%q", code, out.String(), errs.String())
 	}
 }
@@ -614,6 +636,13 @@ func TestDeployOperationRedactsBothTokensInStreamError(t *testing.T) {
 type cancelAtEOF struct {
 	io.Reader
 	cancel context.CancelFunc
+}
+
+func interruptAtEOF(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	t.Cleanup(func() { cancel(nil) })
+	return ctx, func() { cancel(commandSignal{syscall.SIGINT}) }
 }
 
 func (r cancelAtEOF) Read(p []byte) (int, error) {
@@ -635,8 +664,7 @@ func TestDeployInterruptIncludesExplicitConfig(t *testing.T) {
 		{"", "--config"},
 	} {
 		t.Run(tc.config, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			ctx, cancel := interruptAtEOF(t)
 			client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 				var body io.Reader = strings.NewReader(`{"operation_id":"op1","events_url":"/v1/operations/op1/events"}`)
 				status := http.StatusAccepted
@@ -653,7 +681,7 @@ func TestDeployInterruptIncludesExplicitConfig(t *testing.T) {
 			if tc.config == "" {
 				wantCount = 0
 			}
-			if got != 1 || strings.Count(errs.String(), tc.want) != wantCount {
+			if got != 130 || strings.Count(errs.String(), tc.want) != wantCount {
 				t.Fatalf("exit=%d diagnostic=%q", got, errs.String())
 			}
 		})
@@ -679,8 +707,7 @@ func TestDeployTerminalStatusSurvivesCancelAfterRead(t *testing.T) {
 }
 
 func TestApproveInterruptIncludesConfig(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := interruptAtEOF(t)
 	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(cancelAtEOF{strings.NewReader(": heartbeat\n\n"), cancel}), Header: make(http.Header), Request: r}, nil
 	})}
@@ -693,7 +720,7 @@ func TestApproveInterruptIncludesConfig(t *testing.T) {
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
 	got := runApprove(ctx, call, client, commandFlags{pos: []string{"ap1"}, config: "/tmp/private config.json", env: "dev", project: "demo"}, base, "/v1/", "token", &out, &errs)
-	if got != 1 || strings.Count(errs.String(), `--config '/tmp/private config.json'`) != 2 {
+	if got != 130 || strings.Count(errs.String(), `--config '/tmp/private config.json'`) != 2 {
 		t.Fatalf("exit=%d diagnostic=%q", got, errs.String())
 	}
 }
@@ -707,8 +734,7 @@ func TestDeployInterruptQuotesWindowsConfigForPowerShell(t *testing.T) {
 		{"all", "'\u2018\u2019\u201a\u201b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			ctx, cancel := interruptAtEOF(t)
 			client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(cancelAtEOF{strings.NewReader(": heartbeat\n\n"), cancel}), Header: make(http.Header), Request: r}, nil
 			})}
@@ -717,7 +743,7 @@ func TestDeployInterruptQuotesWindowsConfigForPowerShell(t *testing.T) {
 			config := `C:\Users\O` + tc.mark + `Brien\private ` + string(rune(0x60)) + `$config.json`
 			got := watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: config})
 			lines := strings.Split(errs.String(), "\n")
-			if got != 1 || len(lines) < 3 {
+			if got != 130 || len(lines) < 3 {
 				t.Fatalf("exit=%d diagnostic=%q", got, errs.String())
 			}
 			var prior string
@@ -739,11 +765,10 @@ func TestDeployInterruptQuotesWindowsConfigForPowerShell(t *testing.T) {
 
 func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	forceStderrTerminal(t, true)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := interruptAtEOF(t)
 	id := "op a';&\u2018"
 	events := "/v1/operations/" + url.PathEscape(id) + "/events"
-	statusPath := "/v1/operations/" + url.PathEscape(id)
+	statusPath := "/v1/operations/" + id
 	var requests []string
 	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 		requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
@@ -756,7 +781,7 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
 	got := watchOperation(ctx, client, base, "token", "/v1/", id, events, &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: "/tmp/private config.json"})
-	if got != 1 || len(requests) != 2 || requests[0] != events+"?progress=1" || requests[1] != statusPath+"?" {
+	if got != 130 || len(requests) != 2 || requests[0] != events+"?progress=1" || requests[1] != statusPath+"?" {
 		t.Fatalf("exit=%d requests=%q", got, requests)
 	}
 	lines := strings.Split(errs.String(), "\n")
@@ -780,14 +805,6 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 		actual, err := command.CombinedOutput()
 		if err != nil || string(actual) != id {
 			t.Fatalf("shell received %q, err %v, argument %q", actual, err, argument)
-		}
-	}
-}
-
-func TestOperationHintLeavesSafeIDsUnchanged(t *testing.T) {
-	for _, id := range []string{"op", "op-real", "0123456789abcdef0123456789abcdef"} {
-		if got := operationHintArg(id, false); got != id {
-			t.Errorf("operationHintArg(%q) = %q", id, got)
 		}
 	}
 }

@@ -139,15 +139,6 @@ func TestWrongTokenIsRefusalNotOutage(t *testing.T) {
 	}
 }
 
-func TestBackoff(t *testing.T) {
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 15 * time.Second}
-	for i, w := range want {
-		if got := backoff(i + 1); got != w {
-			t.Errorf("backoff(%d) = %v, want %v", i+1, got, w)
-		}
-	}
-}
-
 // collect reads messages from a stream until n of them satisfy stop.
 func collect(t *testing.T, ch <-chan tea.Msg, stop func(tea.Msg) bool) []tea.Msg {
 	t.Helper()
@@ -378,14 +369,14 @@ func TestTheUIReachesTheProjectOfTheFlag(t *testing.T) {
 	}
 	t.Chdir(dir)
 	var out, errs strings.Builder
-	code := Run([]string{"-e", "prod", "--project", "sliceup", "--config", cfg}, strings.NewReader(""), &out, &errs)
+	code := Run(t.Context(), []string{"-e", "prod", "--project", "sliceup", "--config", cfg}, strings.NewReader(""), &out, &errs)
 	if code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
 	}
 	if cardio.Load() != 0 || slice.Load() != 0 {
 		t.Fatalf("Run reached the agent before the terminal check: cardio %d slice %d", cardio.Load(), slice.Load())
 	}
-	if code := Run([]string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") {
+	if code := Run(t.Context(), []string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") {
 		t.Fatalf("invalid project: exit %d, stderr %q", code, errs.String())
 	}
 

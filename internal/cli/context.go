@@ -142,7 +142,7 @@ func parseToken(data []byte) (string, error) {
 
 // saveContextToken reads a token from the terminal or standard input and stores it under the entry's key. The configuration
 // entry is already written; a refusal or store failure leaves it and returns a non-zero exit.
-func saveContextToken(project, env string, entry agentclient.Environment, out, errout io.Writer) int {
+func saveContextToken(project, env string, entry agentclient.Environment, out, errout io.Writer) (code int) {
 	read, interactive := hiddenInput()
 	var data []byte
 	var err error
@@ -150,7 +150,7 @@ func saveContextToken(project, env string, entry agentclient.Environment, out, e
 		data, err = io.ReadAll(os.Stdin)
 	}
 	ctx, stop := contextStoreContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	if interactive {
 		fmt.Fprintf(errout, "Token of %s/%s (hidden): ", project, env)
 		data, err = read(ctx)
@@ -184,7 +184,7 @@ func saveContextToken(project, env string, entry agentclient.Environment, out, e
 	return 0
 }
 
-func runContextList(args []string, out, errout io.Writer) int {
+func runContextList(args []string, out, errout io.Writer) (code int) {
 	fset := flag.NewFlagSet("context list", flag.ContinueOnError)
 	fset.SetOutput(errout)
 	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
@@ -224,7 +224,7 @@ func runContextList(args []string, out, errout io.Writer) int {
 	}
 	slices.Sort(projects)
 	ctx, stop := contextStoreContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	store := agentclient.Tokens(ctx)
 	progress := startWait(errout, !*asJSON, "checking credentials")
 	for _, project := range projects {
@@ -291,7 +291,7 @@ func runContextList(args []string, out, errout io.Writer) int {
 	return 0
 }
 
-func runContextRemove(args []string, out, errout io.Writer) int {
+func runContextRemove(args []string, out, errout io.Writer) (code int) {
 	fset := flag.NewFlagSet("context remove", flag.ContinueOnError)
 	fset.SetOutput(errout)
 	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
@@ -331,7 +331,7 @@ func runContextRemove(args []string, out, errout io.Writer) int {
 			return 1
 		}
 		ctx, stop := contextStoreContext()
-		defer stop()
+		defer finishInterrupt(ctx, stop, &code)
 		store := agentclient.Tokens(ctx)
 		progress := startWait(errout, true, "deleting credential")
 		removed, err := store.Delete(agentclient.StoreKey(*project, *env, entry))

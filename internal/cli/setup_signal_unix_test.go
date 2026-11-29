@@ -14,24 +14,36 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/credstore/credtest"
 	"berthy/internal/setup"
 )
 
-func TestRunSetupSIGTERMReportsRetainedToken(t *testing.T) {
-	const childMode = "BERTHY_TEST_SETUP_SIGTERM"
-	if os.Getenv(childMode) != "1" {
-		child := exec.Command(os.Args[0], "-test.run=^TestRunSetupSIGTERMReportsRetainedToken$")
-		child.Env = append(os.Environ(), childMode+"=1", "TMPDIR="+t.TempDir())
-		if err := child.Run(); err != nil {
-			t.Fatalf("setup child did not confirm recovery: %v", err)
+func TestRunSetupSignalReportsRetainedToken(t *testing.T) {
+	const childMode = "BERTHY_TEST_SETUP_SIGNAL"
+	mode := os.Getenv(childMode)
+	if mode == "" {
+		for _, name := range []string{"TERM", "INT"} {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunSetupSignalReportsRetainedToken$")
+				child.Env = append(os.Environ(), childMode+"="+name, "TMPDIR="+t.TempDir())
+				if output, err := child.CombinedOutput(); err != nil {
+					t.Fatalf("setup child did not confirm recovery: %v\n%s", err, output)
+				}
+			})
 		}
 		return
 	}
 
-	signal.Reset(syscall.SIGTERM)
+	sig, wantExit := syscall.SIGTERM, 1
+	if mode == "INT" {
+		sig, wantExit = syscall.SIGINT, 130
+	}
+	signal.Reset(sig)
 	t.Setenv("HOME", t.TempDir())
 	base := freshServer(t, "ops@s1")
 	withSetupRunner(t, base)
@@ -41,7 +53,7 @@ func TestRunSetupSIGTERMReportsRetainedToken(t *testing.T) {
 		if len(server.staged) == 0 || ctx.Done() == nil {
 			return errors.New("fixture did not reach restart with a cancellable context and staged configuration")
 		}
-		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		if err := syscall.Kill(os.Getpid(), sig); err != nil {
 			return err
 		}
 		<-ctx.Done()
@@ -61,8 +73,11 @@ func TestRunSetupSIGTERMReportsRetainedToken(t *testing.T) {
 		OK    bool   `json:"ok"`
 		Token string `json:"token"`
 	}
-	if !sawCancellation || code != 1 || json.Unmarshal(out.Bytes(), &report) != nil || report.OK ||
+	if code != wantExit {
+		t.Errorf("setup interrupted by SIG%s exited %d, want %d", mode, code, wantExit)
+	}
+	if !sawCancellation || json.Unmarshal(out.Bytes(), &report) != nil || report.OK ||
 		!strings.HasPrefix(report.Token, "bty.shop.p5.") || server.sawHash || store.Calls() != 0 {
-		t.Fatal("SIGTERM setup did not report the retained token without storing it")
+		t.Fatal("interrupted setup did not report the retained token without storing it")
 	}
 }

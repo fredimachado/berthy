@@ -261,12 +261,6 @@ func listen(ch <-chan tea.Msg, kind string, gen int) tea.Cmd {
 	}
 }
 
-// backoff is the wait before retry number n (1 is the first): 1s, 2s, 4s, 8s, then 15s.
-func backoff(n int) time.Duration {
-	d := time.Second << min(max(n-1, 0), 4)
-	return min(d, 15*time.Second)
-}
-
 // follow reads a stream of events from the agent until ctx ends, and reconnects with a growing wait when it drops. query is
 // asked for on each connection, so a reconnection can ask for what it missed. on handles one event.
 func (c *client) follow(ctx context.Context, kind string, gen int, path string, query func() string, on func(event, data string) error, send func(tea.Msg)) {
@@ -289,7 +283,7 @@ func (c *client) follow(ctx context.Context, kind string, gen int, path string, 
 			return
 		}
 		failures++
-		wait := backoff(failures)
+		wait := agentclient.RetryBackoff(failures)
 		state(streamRetrying, c.target.Redact(text), wait)
 		select {
 		case <-ctx.Done():

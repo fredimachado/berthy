@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"runtime"
-	"strings"
 
+	"berthy/internal/agentclient"
 	"berthy/internal/api"
 )
 
@@ -20,27 +19,6 @@ type watchRender struct {
 	asJSON, interactive, terminalShown bool
 	finals, started, ready             map[string]bool
 	checks                             []json.RawMessage
-}
-
-var powerShellSingleQuotes = strings.NewReplacer(
-	"'", "''",
-	"\u2018", "\u2018\u2018",
-	"\u2019", "\u2019\u2019",
-	"\u201a", "\u201a\u201a",
-	"\u201b", "\u201b\u201b",
-)
-
-func operationHintArg(word string, config bool) string {
-	if runtime.GOOS == "windows" {
-		if !config && word != "" && strings.Trim(word, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == "" {
-			return word
-		}
-		return "'" + powerShellSingleQuotes.Replace(word) + "'"
-	}
-	if !config && strings.Contains(word, "~") {
-		return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
-	}
-	return shellWord(word)
 }
 
 func verifyMarker(status string) string {
@@ -137,16 +115,9 @@ func (w *watchRender) accept(ev operationEvent) {
 	}
 }
 
-func (w *watchRender) interrupted() int {
-	w.progress.Close()
-	suffix := fmt.Sprintf(" -e %s --project %s", safeSecretText(w.env, w.redact...), safeSecretText(w.project, w.redact...))
-	if w.config != "" {
-		suffix += " --config " + operationHintArg(safeSecretText(w.config, w.redact...), true)
-	}
-	shownID := safeSecretText(w.id, w.redact...)
-	argID := operationHintArg(shownID, false)
-	fmt.Fprintf(w.errout, "watch interrupted; operation %s may continue\ninspect: berthy diagnostics %s%s\ncancel: berthy cancel %s%s\n", shownID, argID, suffix, argID, suffix)
-	return 1
+func (w *watchRender) recovery(reason string) {
+	safe := func(text string) string { return safeSecretText(text, w.redact...) }
+	fmt.Fprint(w.errout, agentclient.OperationWatchHint(reason, safe(w.id), safe(w.env), safe(w.project), safe(w.config)))
 }
 
 func (w *watchRender) printResult(data []byte) {

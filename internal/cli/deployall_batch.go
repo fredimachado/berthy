@@ -189,6 +189,9 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 		}
 	}
 	yes, err := confirmDeploy(ctx, os.Stdin, out)
+	if errors.Is(err, errConfirmInterrupted) {
+		return true, 130
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -249,6 +252,9 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 		}
 	}
 	yes, err := confirmDeploy(ctx, os.Stdin, out)
+	if errors.Is(err, errConfirmInterrupted) {
+		return true, 130
+	}
 	if err != nil {
 		return true, reportDeployFieldError(errout, target, err, false)
 	}

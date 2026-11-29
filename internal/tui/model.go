@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"berthy/internal/agentclient"
 	"berthy/internal/api"
 	"berthy/internal/metrics"
 	"berthy/internal/scope"
@@ -83,6 +84,7 @@ type Model struct {
 	overlay   overlay
 
 	lastRefresh time.Time
+	interrupted bool
 }
 
 // NewModel makes the interface for an agent. now is the clock, which the tests fix.
@@ -391,7 +393,7 @@ func (m *Model) failed(e errMsg) {
 	if e.network {
 		s.failures++
 		s.unreachable = true
-		s.retryAt = m.now().Add(backoff(s.failures))
+		s.retryAt = m.now().Add(agentclient.RetryBackoff(s.failures))
 		return
 	}
 	if e.text == "stopped" {
@@ -700,6 +702,7 @@ func (m *Model) typing() bool {
 func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	k := m.keys
 	if msg.String() == "ctrl+c" {
+		m.interrupted = true
 		m.shutdown()
 		return tea.Quit
 	}

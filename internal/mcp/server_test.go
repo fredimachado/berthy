@@ -12,11 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -123,11 +125,10 @@ func (f *fakeAgent) only(t *testing.T) request {
 
 func testConfig(u *url.URL, dir string) Config {
 	return Config{
-		Target:        &agentclient.Target{Project: "demo", Env: "dev", Base: u, Prefix: base, Token: testToken},
-		ManifestDir:   dir,
-		Version:       "test",
-		PollInterval:  2 * time.Millisecond,
-		OperationWait: 3 * time.Second,
+		Target:       &agentclient.Target{Project: "demo", Env: "dev", Base: u, Prefix: base, Token: testToken},
+		ManifestDir:  dir,
+		Version:      "test",
+		PollInterval: 2 * time.Millisecond,
 	}
 }
 
@@ -442,20 +443,169 @@ func TestExecuteReportsAFailedOperationWithItsReason(t *testing.T) {
 	}
 }
 
+type watchTransport func(*http.Request) (*http.Response, error)
+
+func (f watchTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// watchConfig admits one restart and gives the test control of each status GET.
+func watchConfig(t *testing.T, read func(*http.Request) (reply, error)) (Config, *int) {
+	t.Helper()
+	u, _ := url.Parse("http://agent.invalid")
+	cfg := testConfig(u, "")
+	cfg.PollInterval = 2 * time.Second
+	cfg.OperationWait = 3 * time.Minute
+	admissions := 0
+	cfg.HTTP = &http.Client{Transport: watchTransport(func(r *http.Request) (*http.Response, error) {
+		var rep reply
+		if r.Header.Get("Authorization") != "Bearer "+testToken {
+			t.Error("watch request used the wrong credentials")
+		}
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "POST " + base + "restart":
+			admissions++
+			var req api.DeployRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.App != "api" || req.Role != "web" || req.RequestID == "" {
+				t.Error("restart request did not carry the requested app, role, and request ID")
+			}
+			rep = reply{Status: 202, Body: `{"operation_id":"op2"}`}
+		case "GET " + base + "operations/op2":
+			var err error
+			rep, err = read(r)
+			if err != nil {
+				return nil, err
+			}
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: rep.Status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(rep.Body))}, nil
+	})}
+	return cfg, &admissions
+}
+
+func executeWatch(t *testing.T, cfg Config) *sdk.CallToolResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	cs := connect(t, cfg)
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "execute_resource_command", Arguments: map[string]any{
+		"resource_name": "api", "command": "restart", "role": "web",
+	}})
+	if err != nil {
+		t.Fatalf("watch tool call: %v", err)
+	}
+	synctest.Wait()
+	return res
+}
+
+func TestExecuteRecoversAfterAgentOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var reads []time.Duration
+		cfg, admissions := watchConfig(t, func(r *http.Request) (reply, error) {
+			reads = append(reads, time.Since(start))
+			if len(reads) <= 4 {
+				return reply{}, io.ErrUnexpectedEOF
+			}
+			return reply{Status: 200, Body: `{"id":"op2","state":"failed","error":"restart failed"}`}, nil
+		})
+		res := executeWatch(t, cfg)
+		want := []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second}
+		if *admissions != 1 || !slices.Equal(reads, want) {
+			t.Fatalf("admissions=%d status GETs=%v result=%q", *admissions, reads, text(t, res))
+		}
+		got := structured(t, res)
+		if !res.IsError || got["operation_id"] != "op2" || got["state"] != "failed" || got["reason"] != "restart failed" ||
+			!strings.Contains(text(t, res), "restart failed") {
+			t.Fatalf("is_error=%t result=%v text=%q", res.IsError, got, text(t, res))
+		}
+	})
+}
+
+func TestExecuteReportsUnknownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		bound, want time.Duration
+		status      int
+		message     string
+	}{
+		{name: "retry budget", bound: 3 * time.Minute, want: 2 * time.Minute, message: "operation status unavailable"},
+		{name: "tool bound", bound: 25 * time.Second, want: 25 * time.Second, message: "operation status unavailable"},
+		{name: "HTTP refusal", status: 403, message: "agent returned HTTP 403: bad token [redacted]"},
+		{name: "invalid response", status: 200, message: "invalid agent response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				reads := 0
+				cfg, admissions := watchConfig(t, func(r *http.Request) (reply, error) {
+					reads++
+					switch tc.status {
+					case 403:
+						return reply{Status: 403, Body: `{"message":"bad token ` + testToken + `"}`}, nil
+					case 200:
+						return reply{Status: 200, Body: `{"state":"succeeded"}{}`}, nil
+					}
+					switch reads {
+					case 1:
+						select {
+						case <-time.After(5 * time.Second):
+						case <-r.Context().Done():
+						}
+					case 4:
+						<-r.Context().Done()
+					}
+					return reply{}, io.ErrUnexpectedEOF
+				})
+				cfg.OperationWait = tc.bound
+				cfg.ConfigPath = "private config.json"
+				res := executeWatch(t, cfg)
+				out := text(t, res)
+				got, _ := res.StructuredContent.(map[string]any)
+				if !res.IsError || got["operation_id"] != "op2" || got["state"] != "unknown" {
+					t.Fatalf("admissions=%d reads=%d elapsed=%v is_error=%t result=%v text=%q", *admissions, reads, time.Since(start), res.IsError, got, out)
+				}
+				wantReads := 1
+				if tc.status == 0 {
+					wantReads = 4
+				}
+				if *admissions != 1 || reads != wantReads || time.Since(start) != tc.want {
+					t.Fatalf("admissions=%d reads=%d elapsed=%v", *admissions, reads, time.Since(start))
+				}
+				for _, line := range []string{tc.message, "watch lost; operation op2 may continue",
+					"inspect: berthy diagnostics op2 -e dev --project demo --config 'private config.json'",
+					"cancel: berthy cancel op2 -e dev --project demo --config 'private config.json'"} {
+					if !strings.Contains(out, line) {
+						t.Errorf("missing %q in %q", line, out)
+					}
+				}
+				if strings.Contains(out, testToken) {
+					t.Error("watch diagnostic disclosed the bearer token")
+				}
+			})
+		})
+	}
+}
+
 func TestExecuteStopsWaitingAfterTheBound(t *testing.T) {
-	agent, u := newFakeAgent(t)
-	agent.on("POST", "restart", 202, `{"operation_id":"op2","events_url":"x"}`)
-	agent.on("GET", "operations/op2", 200, `{"id":"op2","state":"running"}`)
-	cfg := testConfig(u, t.TempDir())
-	cfg.OperationWait = 30 * time.Millisecond
-	res := okResult(t, call(t, connect(t, cfg), "execute_resource_command", map[string]any{"resource_name": "api", "command": "restart", "role": "web"}))
-	got := structured(t, res)
-	if got["state"] != "running" || got["operation_id"] != "op2" || !strings.Contains(text(t, res), "still running") {
-		t.Fatalf("%v %q", got, text(t, res))
-	}
-	if body := agent.requests()[0].Body; body["app"] != "api" || body["role"] != "web" {
-		t.Fatalf("restart request %v", body)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var reads []time.Duration
+		cfg, admissions := watchConfig(t, func(*http.Request) (reply, error) {
+			reads = append(reads, time.Since(start))
+			return reply{Status: 200, Body: `{"id":"op2","state":"running"}`}, nil
+		})
+		cfg.OperationWait = 5 * time.Second
+		res := okResult(t, executeWatch(t, cfg))
+		got := structured(t, res)
+		if got["state"] != "running" || got["operation_id"] != "op2" || !strings.Contains(text(t, res), "still running") {
+			t.Fatalf("%v %q", got, text(t, res))
+		}
+		want := []time.Duration{0, 2 * time.Second, 4 * time.Second}
+		if *admissions != 1 || !slices.Equal(reads, want) || time.Since(start) != cfg.OperationWait {
+			t.Fatalf("admissions=%d status GETs=%v elapsed=%v", *admissions, reads, time.Since(start))
+		}
+	})
 }
 
 func TestExecuteHeldOnAProtectedEnvironment(t *testing.T) {
@@ -672,7 +822,7 @@ func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 	var stderr lockedBuffer
 	done := make(chan int, 1)
 	go func() {
-		code := Run([]string{"-e", "prod", "--project", "sliceup", "--config", cfg, "--manifest-dir", dir}, inR, outW, &stderr)
+		code := Run(t.Context(), []string{"-e", "prod", "--project", "sliceup", "--config", cfg, "--manifest-dir", dir}, inR, outW, &stderr)
 		outW.Close()
 		done <- code
 	}()
@@ -694,7 +844,7 @@ func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 	}
 
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") || out.Len() != 0 {
+	if code := Run(t.Context(), []string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") || out.Len() != 0 {
 		t.Fatalf("invalid project: exit %d, stderr %q", code, errs.String())
 	}
 }

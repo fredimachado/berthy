@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -72,16 +71,11 @@ func TestMultilineSSEOutputsOneJSONLine(t *testing.T) {
 		t.Fatalf("not one compact line: %q", out.String())
 	}
 }
-func TestReadStreamInterruptedExitsZero(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	pr, pw := io.Pipe()
-	go func() {
-		pw.Write([]byte("event: log\ndata: {\"role\":\"web\",\"replica\":\"r\",\"container_id\":\"c\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"stream\":\"stdout\",\"message\":\"hi\"}\n\n"))
-		cancel()
-		pw.CloseWithError(context.Canceled)
-	}()
+func TestReadStreamInterruptedExits130(t *testing.T) {
+	ctx, cancel := interruptAtEOF(t)
+	stream := cancelAtEOF{strings.NewReader("event: log\ndata: {\"message\":\"hi\"}\n\n"), cancel}
 	var out, errs bytes.Buffer
-	if code := readStream(ctx, pr, &out, &errs, true); code != 0 {
+	if code := readStream(ctx, stream, &out, &errs, true); code != 130 {
 		t.Fatalf("interrupted stream exited %d", code)
 	}
 	if errs.Len() != 0 {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/credstore/credtest"
@@ -64,13 +66,13 @@ func TestRunRefusesBadArguments(t *testing.T) {
 		{"missing config file", []string{"-e", "dev", "--config", filepath.Join(t.TempDir(), "none.json")}, 1, "cannot read config"},
 	} {
 		var out, errs bytes.Buffer
-		if code := Run(tc.args, strings.NewReader(""), &out, &errs); code != tc.code || !strings.Contains(errs.String(), tc.want) || out.Len() != 0 || strings.Contains(errs.String(), testToken) {
+		if code := Run(t.Context(), tc.args, strings.NewReader(""), &out, &errs); code != tc.code || !strings.Contains(errs.String(), tc.want) || out.Len() != 0 || strings.Contains(errs.String(), testToken) {
 			t.Errorf("%s: exit %d stdout %q stderr %q", tc.name, code, out.String(), errs.String())
 		}
 	}
 	t.Setenv("BERTHY_MCP_TEST_TOKEN", "")
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "dev", "--config", good}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no token for demo/dev: its token variable is empty") {
+	if code := Run(t.Context(), []string{"-e", "dev", "--config", good}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no token for demo/dev: its token variable is empty") {
 		t.Errorf("empty token: exit %d %q", code, errs.String())
 	}
 }
@@ -80,7 +82,7 @@ func TestRunIgnoresBerthyEnv(t *testing.T) {
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	good := writeConfig(t, "http://127.0.0.1:1")
 	var out, errs bytes.Buffer
-	if code := Run([]string{"--config", good}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid -e environment required") || out.Len() != 0 {
+	if code := Run(t.Context(), []string{"--config", good}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid -e environment required") || out.Len() != 0 {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out.String(), errs.String())
 	}
 }
@@ -117,7 +119,7 @@ func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "dev"}, strings.NewReader(""), &out, &errs); code != 0 || errs.Len() != 0 {
+	if code := Run(t.Context(), []string{"-e", "dev"}, strings.NewReader(""), &out, &errs); code != 0 || errs.Len() != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
 	}
 }
@@ -126,7 +128,7 @@ func TestRunNamesTheMissingDefaultFile(t *testing.T) {
 	dir := isolatedUserConfig(t)
 	var out, errs bytes.Buffer
 	want := filepath.Join(dir, "berthy", "config.json")
-	if code := Run([]string{"-e", "dev"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), want) || out.Len() != 0 {
+	if code := Run(t.Context(), []string{"-e", "dev"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), want) || out.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 }
@@ -143,7 +145,7 @@ func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
 	var wire, stderr lockedBuffer
 	done := make(chan int, 1)
 	go func() {
-		code := Run([]string{"-e", "dev", "--config", config, "--manifest-dir", dir}, inR, outW, &stderr)
+		code := Run(t.Context(), []string{"-e", "dev", "--config", config, "--manifest-dir", dir}, inR, outW, &stderr)
 		outW.Close()
 		done <- code
 	}()
@@ -176,6 +178,41 @@ func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
 	}
 }
 
+func TestRunStopsOnContextCancellation(t *testing.T) {
+	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	config := writeConfig(t, "http://127.0.0.1:1")
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		var errs bytes.Buffer
+		done := make(chan struct{})
+		var code int
+		go func() {
+			defer close(done)
+			code = Run(ctx, []string{"-e", "dev", "--config", config}, inR, outW, &errs)
+		}()
+		defer func() { cancel(); inW.Close(); outR.Close(); <-done }()
+		client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "v1"}, nil)
+		setupCtx, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+		cs, err := client.Connect(setupCtx, &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer func() { inW.Close(); outR.Close(); cs.Close() }()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("MCP stayed open with stdin held open after cancellation")
+		}
+		if code != 0 || errs.Len() != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, errs.String())
+		}
+	})
+}
+
 func TestRunLooksForTheProjectInTheManifestDirectory(t *testing.T) {
 	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
 	good := writeConfig(t, "http://127.0.0.1:1")
@@ -184,7 +221,7 @@ func TestRunLooksForTheProjectInTheManifestDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	if code := Run([]string{"-e", "dev", "--config", good, "--manifest-dir", dir}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no environment dev for project other in the CLI configuration") || out.Len() != 0 {
+	if code := Run(t.Context(), []string{"-e", "dev", "--config", good, "--manifest-dir", dir}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no environment dev for project other in the CLI configuration") || out.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 }
@@ -198,7 +235,7 @@ func TestRunNeverUsesTheStoredToken(t *testing.T) {
 	agentclient.TokenStore = s
 	t.Cleanup(func() { agentclient.TokenStore = old })
 	var out, errs bytes.Buffer
-	code := Run([]string{"-e", "dev", "--config", writeConfig(t, "http://127.0.0.1:1")}, strings.NewReader(""), &out, &errs)
+	code := Run(t.Context(), []string{"-e", "dev", "--config", writeConfig(t, "http://127.0.0.1:1")}, strings.NewReader(""), &out, &errs)
 	want := "no token for demo/dev: its token variable is empty (berthy context list names it)\nberthy mcp reads the token variable only: give it an agent token made with berthy token create --agent\n"
 	if code != 1 || errs.String() != want || s.Calls() != before {
 		t.Fatalf("exit %d stderr %q store calls %d", code, errs.String(), s.Calls()-before)

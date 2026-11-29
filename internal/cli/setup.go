@@ -82,9 +82,9 @@ type setupReport struct {
 // runSetup runs "setup": it connects to a server over ssh, or runs on it, and gets it ready for the agent. Exit 0 means every
 // step is ok or changed (or would change, in a dry run), 1 that a step failed or the manifest could not be loaded (before
 // setup starts), 2 that the command line is wrong (usage is printed).
-func runSetup(args []string, out, errout io.Writer) int {
+func runSetup(args []string, out, errout io.Writer) (code int) {
 	ctx, stop := commandContext()
-	defer stop()
+	defer finishInterrupt(ctx, stop, &code)
 	return runSetupWithContext(ctx, args, out, errout)
 }
 
