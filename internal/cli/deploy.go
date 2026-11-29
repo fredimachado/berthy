@@ -117,7 +117,7 @@ func withRemoteFlags(extra ...string) []string {
 var changeFlags = map[string][]string{
 	"versions":                 withRemoteFlags("--manifest-dir"),
 	"promote":                  withRemoteFlags("--manifest-dir", "--from", "--dry-run", "--request-id", "--commit"),
-	"deploy":                   withRemoteFlags("--dry-run", "--diff", "--request-id", "--manifest-dir", "--version", "--commit", "--adopt", "--replace-existing", "--allow-recreate"),
+	"deploy":                   withRemoteFlags("--dry-run", "--diff", "--detailed-exitcode", "--request-id", "--manifest-dir", "--version", "--commit", "--adopt", "--replace-existing", "--allow-recreate"),
 	"apply":                    withRemoteFlags("--dry-run", "--manifest-dir", "--commit"),
 	"rollback":                 withRemoteFlags("--dry-run", "--request-id", "--to", "--revert-schema", "--adopt", "--replace-existing", "--allow-recreate"),
 	"restart":                  withRemoteFlags("--dry-run", "--request-id", "--role"),
@@ -172,6 +172,7 @@ type commandFlags struct {
 	// replaceGenerated is --replace of secret generate: it replaces a stored secret. It is not replace, which is --replace-existing.
 	replaceGenerated bool
 	deployDiff       bool
+	detailedExitCode bool
 	shownDeployDiff  *deploy.Diff
 	envFromVariable  bool
 	// dirSet is true only when --manifest-dir's value was assigned. An incomplete --manifest-dir leaves it false even if the
@@ -181,7 +182,7 @@ type commandFlags struct {
 }
 
 func (f commandFlags) wantsDeployFieldPreview() bool {
-	return f.deployDiff && !f.json
+	return f.detailedExitCode || (f.deployDiff && !f.json)
 }
 
 func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
@@ -200,6 +201,8 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 			continue
 		}
 		switch a {
+		case "--detailed-exitcode":
+			f.detailedExitCode = true
 		case "--json":
 			f.json = true
 		case "--dry-run":
@@ -429,6 +432,19 @@ func refusedFlag(cmd string, f commandFlags) (flag, key string) {
 // captureDeployCheckout is the first checkout read for a single mutable-tag deploy.
 var captureDeployCheckout = gitcheck.Capture
 
+func deployDiffFlagError(f commandFlags) string {
+	if f.detailedExitCode && !f.dry {
+		return "--detailed-exitcode requires --dry-run"
+	}
+	if f.detailedExitCode && f.adopt {
+		return "--detailed-exitcode with --adopt is unsupported"
+	}
+	if f.deployDiff && f.adopt {
+		return "--diff with --adopt is unsupported"
+	}
+	return ""
+}
+
 // runDeployment runs a command of deploymentCommands. dir is where the project is looked for when the line has no --manifest-dir.
 // intent is non-nil for an expanded alias: after ordinary validation, the parsed selectors must match it.
 func runDeployment(cmd string, args []string, out, errout io.Writer, dir string, intent *aliasIntent) (code int) {
@@ -483,8 +499,8 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		printRefusal(errout, fmt.Sprintf("%s is not a flag of %s", flag, key), !f.json)
 		return 2
 	}
-	if f.deployDiff && f.adopt {
-		printRefusal(errout, "--diff with --adopt is unsupported", !f.json)
+	if msg := deployDiffFlagError(f); msg != "" {
+		printRefusal(errout, msg, !f.json)
 		return 2
 	}
 	if cmd == "secret" && len(f.pos) == 1 && (f.pos[0] == "generate" || f.pos[0] == "set") && len(f.command) > 0 {

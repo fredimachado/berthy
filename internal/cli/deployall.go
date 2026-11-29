@@ -305,21 +305,21 @@ func runDeployFieldStep(ctx context.Context, client *http.Client, target *agentc
 	if preview == nil {
 		var err error
 		var older bool
-		preview, older, err = requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout)
+		preview, older, err = requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout, !f.json)
 		if err != nil && !errors.As(err, &blockers) {
-			return reportDeployFieldError(errout, target, err, older)
+			return reportDeployFieldError(errout, target, err, older, !f.json)
 		}
 	}
 	f.shownDeployDiff = step.diffShown
 	if f.shownDeployDiff == nil {
 		shown, err := renderDeployFieldPreview(out, target, step.app, preview, blockers, f.dry)
 		if err != nil {
-			return reportDeployFieldError(errout, target, err, false)
+			return reportDeployFieldError(errout, target, err, false, !f.json)
 		}
 		f.shownDeployDiff = shown
 	}
 	if len(blockers) != 0 && (!f.dry || step.diffPreview != nil) {
-		return reportDeployFieldError(errout, target, blockers, false)
+		return reportDeployFieldError(errout, target, blockers, false, !f.json)
 	}
 	if f.dry {
 		return 0

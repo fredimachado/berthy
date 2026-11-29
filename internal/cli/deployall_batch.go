@@ -203,7 +203,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 
 func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, steps []deployStep, out, errout io.Writer) (bool, int) {
 	stop := func(i int, err error, older bool) (bool, int) {
-		code := reportDeployFieldError(errout, target, err, older)
+		code := reportDeployFieldError(errout, target, err, older, !f.json)
 		printDeployBatchStop(errout, target, steps, i, 0)
 		return true, code
 	}
@@ -212,7 +212,7 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 		if step.previewErr != "" {
 			continue
 		}
-		preview, older, err := requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout)
+		preview, older, err := requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout, !f.json)
 		if err != nil && !errors.As(err, &step.diffBlockers) {
 			if !f.dry {
 				return stop(i, err, older)
@@ -256,7 +256,7 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 		return true, 130
 	}
 	if err != nil {
-		return true, reportDeployFieldError(errout, target, err, false)
+		return true, reportDeployFieldError(errout, target, err, false, !f.json)
 	}
 	if !yes || ctx.Err() != nil {
 		return true, 1
