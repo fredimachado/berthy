@@ -76,7 +76,7 @@ func (c *capture) replay(w http.ResponseWriter) {
 		w.Header()[k] = v
 	}
 	w.WriteHeader(c.status())
-	_, _ = w.Write(c.body.Bytes())
+	_, _ = w.Write(c.body.Bytes()) //nolint:errcheck // The captured status is already sent and no later response can report a write failure.
 }
 
 // restOf splits a path relative to the environment, as mount gives it to a handler, into segments for route matching.
@@ -133,7 +133,7 @@ func isDryRun(rest []string, method string, body []byte) bool {
 		return false
 	}
 	var v api.DryRunRequest
-	_ = json.Unmarshal(body, &v)
+	_ = json.Unmarshal(body, &v) //nolint:errcheck // The route validates the body; a failed probe does not request a dry run.
 	return v.DryRun
 }
 
@@ -151,7 +151,7 @@ func canonicalJSON(b []byte) (json.RawMessage, error) {
 // captured answer and no plan.
 func (g *approvalGate) plan(r *http.Request, actor deploy.Actor, rest []string, method, path string, body []byte) (json.RawMessage, *capture) {
 	if !supportsDryRun(rest, method) {
-		b, _ := json.Marshal(describe(rest, method))
+		b, _ := json.Marshal(describe(rest, method)) //nolint:errcheck // The description contains only strings.
 		return b, nil
 	}
 	rec := newCapture()

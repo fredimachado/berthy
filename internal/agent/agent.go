@@ -300,7 +300,7 @@ func (rt *routeRuntime) serveRead(call routeCall) {
 
 func (rt *routeRuntime) handleAgent(call routeCall) {
 	c, deployment := rt.c, rt.d
-	host, _ := os.Hostname()
+	host, _ := os.Hostname() //nolint:errcheck // An unavailable hostname is represented by the empty name.
 	var effective *bool
 	if c.Protected || (deployment != nil && deployment.Protected) {
 		value := true
@@ -421,10 +421,10 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	w, r, ctx := call.w, call.r, call.readCtx
 	c, e, deployment, tel := rt.c, rt.e, rt.d, rt.tel
 	var err error
-	host, _ := os.Hostname()
+	host, _ := os.Hostname() //nolint:errcheck // An unavailable hostname is represented by the empty name.
 	checks := []api.Check{{Name: "agent", OK: true, Critical: true, Detail: version.String()}, {Name: "host", OK: host != "", Critical: true, Detail: host}}
 	var keyID string
-	mounts, _ := hostDisk()
+	mounts, _ := hostDisk() //nolint:errcheck // rootDiskCheck reports a missing root mount as unavailable.
 	checks = append(checks, rootDiskCheck(mounts))
 	var dockerVersion struct {
 		APIVersion    string
@@ -543,8 +543,8 @@ func writeAPIError(w http.ResponseWriter, err error) {
 
 func compareVersion(a, b string) int {
 	var am, an, bm, bn int
-	fmt.Sscanf(a, "%d.%d", &am, &an)
-	fmt.Sscanf(b, "%d.%d", &bm, &bn)
+	fmt.Sscanf(a, "%d.%d", &am, &an) //nolint:errcheck // Docker API versions use numeric major.minor components; missing components remain zero.
+	fmt.Sscanf(b, "%d.%d", &bm, &bn) //nolint:errcheck // The comparison target is the fixed numeric API version 1.44.
 	if am != bm {
 		return am - bm
 	}

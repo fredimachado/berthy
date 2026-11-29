@@ -217,14 +217,14 @@ func (rt *routeRuntime) handleJobCancel(call routeCall) {
 		writeError(w, 404, "not_found", "not found")
 		return
 	case errors.Is(err, jobs.ErrJobNotRunning):
-		_ = d.Store.RecordAudit(ctx, actor, "job_cancel:"+rest[1], "refused")
+		_ = d.Store.RecordAudit(ctx, actor, "job_cancel:"+rest[1], "refused") //nolint:errcheck // The scheduler refusal determines the response.
 		writeError(w, 409, "cancel_refused", "job is not running")
 		return
 	case err != nil:
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
-	_ = d.Store.RecordAudit(ctx, actor, "job_cancel:"+rest[1], "accepted")
+	_ = d.Store.RecordAudit(ctx, actor, "job_cancel:"+rest[1], "accepted")    //nolint:errcheck // Cancellation has already been accepted.
 	json.NewEncoder(w).Encode(api.JobCancelled{Job: rest[1], Accepted: true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
@@ -248,7 +248,7 @@ func (rt *routeRuntime) handleJobRun(call routeCall) {
 		return
 	}
 	// The run itself is audited as the job; this records who asked for it.
-	_ = d.Store.RecordAudit(ctx, actor, "job_start:"+rest[1], "started")
+	_ = d.Store.RecordAudit(ctx, actor, "job_start:"+rest[1], "started") //nolint:errcheck // The scheduler has already started the job.
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(api.JobStarted{RunID: id}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }

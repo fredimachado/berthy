@@ -193,10 +193,10 @@ func (w *Monitoring) checks(ctx context.Context) []monitor.Check {
 // otherwise. The probes report the outcome, so nothing is returned.
 func (w *Monitoring) maintainHelper(ctx context.Context, m *manifest.Manifest) {
 	if m != nil && hasServiceProbe(m.Probes) {
-		_ = w.helper.ensure(ctx, m.NetworkName(w.cfg.Environment))
+		_ = w.helper.ensure(ctx, m.NetworkName(w.cfg.Environment)) //nolint:errcheck // Service probes report helper availability.
 		return
 	}
-	_ = w.helper.remove(ctx)
+	_ = w.helper.remove(ctx) //nolint:errcheck // A later maintenance pass retries removal.
 }
 
 // hasServiceProbe reports whether any probe runs against a service name.
@@ -579,7 +579,7 @@ func monitoringChecks(ctx context.Context, c Config, s *state.Store, e *engine.E
 	if err != nil {
 		return nil
 	}
-	stored, _ := s.Checks(ctx)
+	stored, _ := s.Checks(ctx) //nolint:errcheck // Missing stored checks are represented as not checked yet or checked live.
 	states := make(map[string]state.CheckState, len(stored))
 	for _, c := range stored {
 		states[c.Name] = c

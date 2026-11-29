@@ -222,13 +222,13 @@ func summarize(rest []string, method string, body []byte) string {
 	switch row.body {
 	case reflect.TypeFor[api.DeployRequest]():
 		var r api.DeployRequest
-		_ = json.Unmarshal(body, &r)
+		_ = json.Unmarshal(body, &r) //nolint:errcheck // The route validates the body; this decode only builds a summary.
 		b.App, b.Version, b.KeepDigest, b.Role = r.App, r.Version, r.KeepDigest, r.Role
 		b.KeepVersion, b.Volumes, b.Replicas, b.TargetRelease = r.KeepVersion, r.Volumes, r.Replicas, r.TargetRelease
 		b.Service = r.Service
 	case reflect.TypeFor[api.RestoreRequest]():
 		var r api.RestoreRequest
-		_ = json.Unmarshal(body, &r)
+		_ = json.Unmarshal(body, &r) //nolint:errcheck // The route validates the body; this decode only builds a summary.
 		b.App, b.Key, b.Into, b.HasCommand = r.App, r.Key, r.Into, len(r.Command) > 0
 		if r.Role != nil {
 			b.Role = *r.Role
@@ -238,17 +238,17 @@ func summarize(rest []string, method string, body []byte) string {
 		}
 	case reflect.TypeFor[api.SecretRequest]():
 		var r api.SecretRequest
-		_ = json.Unmarshal(body, &r)
+		_ = json.Unmarshal(body, &r) //nolint:errcheck // The route validates the body; this decode only builds a summary.
 		if r.Name != nil {
 			b.Name = *r.Name
 		}
 	case reflect.TypeFor[api.SecretGenerate]():
 		var r api.SecretGenerate
-		_ = json.Unmarshal(body, &r)
+		_ = json.Unmarshal(body, &r) //nolint:errcheck // The route validates the body; this decode only builds a summary.
 		b.Name = r.Name
 	case reflect.TypeFor[api.SecretImport]():
 		var r api.SecretImport
-		_ = json.Unmarshal(body, &r)
+		_ = json.Unmarshal(body, &r) //nolint:errcheck // The route validates the body; this decode only builds a summary.
 		b.SecretCount = len(r.Secrets)
 	}
 	return row.summary(row.kind, rest, b)

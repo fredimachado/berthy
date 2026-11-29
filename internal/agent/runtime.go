@@ -299,7 +299,7 @@ func (r *Runtime) closeStore() {
 	// The store is closed only when no operation is left running: one that is would write to a closed store. It is left open
 	// otherwise, as it is when the agent is killed, and the next start recovers the operation.
 	if r.opsEnded {
-		r.deployment.Store.Close()
+		r.deployment.Store.Close() //nolint:errcheck // Operations have ended and shutdown has no caller to report to.
 		return
 	}
 	logctx.From(context.Background(), r.log).Info("operations still running at exit: they are recovered at the next start")
@@ -331,7 +331,7 @@ func retryRecovery(ctx context.Context, interval time.Duration, active func(cont
 			attempt, done := context.WithTimeout(ctx, 30*time.Second)
 			op, err := active(attempt)
 			if err == nil && op.State == "recovery_required" {
-				_ = recover(attempt)
+				_ = recover(attempt) //nolint:errcheck // A later tick retries while the operation still requires recovery.
 			}
 			done()
 		}
