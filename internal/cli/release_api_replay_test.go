@@ -338,6 +338,11 @@ func releaseApprovalPlan(t *testing.T, path string) {
 	if !bytes.Equal(x.Plan, y.Plan) || !bytes.Contains(x.Plan, []byte("[redacted]")) {
 		t.Fatalf("approval plans differ: %s / %s", x.Plan, y.Plan)
 	}
+	var plan map[string]json.RawMessage
+	var message string
+	if json.Unmarshal(y.Plan, &plan) != nil || json.Unmarshal(plan["message"], &message) != nil || !strings.Contains(message, "[redacted]") {
+		t.Fatalf("historical plan missing redacted message: %s", y.Plan)
+	}
 	t.Setenv("BERTHY_TOKEN_STORE", "none")
 	config := envCLIConfig(t, "http://127.0.0.1:1", "lab")
 	var calls int
@@ -351,8 +356,11 @@ func releaseApprovalPlan(t *testing.T, path string) {
 	var out, errs bytes.Buffer
 	code := Run([]string{"lock", "acquire", "-e", "lab", "--config", config, "--message", "freeze"}, &out, &errs)
 	text := out.String() + errs.String()
-	if code != 3 || calls != 1 || !strings.Contains(text, y.ID) || !strings.Contains(text, "lock acquire") || !strings.Contains(text, "[redacted]") {
+	if code != 3 || calls != 1 || !strings.Contains(text, y.ID) || !strings.Contains(text, "lock acquire") {
 		t.Fatalf("lock exit %d calls %d stdout %q stderr %q", code, calls, out.String(), errs.String())
+	}
+	if !slices.Contains(strings.Split(out.String(), "\n"), "  message: "+message) {
+		t.Fatalf("lock output missing complete message %q: %q", message, out.String())
 	}
 }
 func releasePublicErrors(t *testing.T, path string) {
