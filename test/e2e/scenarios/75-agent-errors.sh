@@ -87,7 +87,7 @@ for dry_run in true false; do
     reply=${resp%$'\n'*}
     expect_eq "project $submitted dry_run=$dry_run returns 400" 400 "${resp##*$'\n'}"
     expect_eq "project $submitted dry_run=$dry_run reports the public refusal" \
-      "{\"code\":\"operation_failed\",\"message\":\"$message\"}" "$reply"
+      "{\"code\":\"operation_failed\",\"message\":\"$message\"}"$'\n' "$reply"
     if [ "$mismatch" = malformed ]; then
       expect_not_contains "malformed project dry_run=$dry_run is private" "$reply" 'project-marker'
     fi
