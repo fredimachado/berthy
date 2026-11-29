@@ -16,6 +16,7 @@ func TestActivationScriptsContainNoDownloaders(t *testing.T) {
 		stage  string
 	}{
 		{"restart", Staged{}, "up"},
+		{"failed restart", Staged{}, "recover"},
 		{"binary", Staged{Binary: true}, "up"},
 		{"config", Staged{Config: true}, "up"},
 		{"binary and config", Staged{Binary: true, Config: true}, "up"},
@@ -38,14 +39,18 @@ func TestActivationScriptsContainNoDownloaders(t *testing.T) {
 				}
 			}
 			if tc.stage == "recover" {
+				want := "/bin/sh " + guardPath + " no yes now"
+				if !tc.staged.Config {
+					want = "systemctl stop berthy"
+				}
 				found := false
 				for _, command := range r.calls {
-					if strings.HasPrefix(command, "/bin/sh "+guardPath+" no yes now") {
+					if strings.HasPrefix(command, want) {
 						found = true
 					}
 				}
 				if !found {
-					t.Error("immediate recovery guard was not sent")
+					t.Errorf("recovery command %q was not sent", want)
 				}
 			}
 			for i, command := range r.calls {
