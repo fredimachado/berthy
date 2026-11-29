@@ -106,7 +106,7 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
 		}
-		return nil, nil, nil, fmt.Errorf("Docker unavailable")
+		return nil, nil, nil, fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	fail := func(err error) (net.Conn, *bufio.Reader, func() bool, error) {
@@ -118,12 +118,12 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 		return nil, nil, nil, err
 	}
 	if err = req.Write(conn); err != nil {
-		return fail(fmt.Errorf("Docker unavailable"))
+		return fail(fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name.
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		return fail(fmt.Errorf("Docker unavailable"))
+		return fail(fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name.
 	}
 	status = resp.StatusCode
 	resp.Body.Close()

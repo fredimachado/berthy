@@ -112,7 +112,7 @@ func (e *Engine) openEvents(ctx context.Context, since, until time.Time, filters
 	}
 	resp, err := doDocker(client, req)
 	if err != nil {
-		return nil, fmt.Errorf("Docker unavailable: %w", err)
+		return nil, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()

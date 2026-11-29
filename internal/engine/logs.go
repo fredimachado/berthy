@@ -31,7 +31,7 @@ func (e *Engine) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 	client := http.Client{Transport: e.client.Transport}
 	resp, err := doDocker(&client, req)
 	if err != nil {
-		return nil, false, fmt.Errorf("Docker unavailable: %w", err)
+		return nil, false, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()

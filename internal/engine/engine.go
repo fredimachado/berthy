@@ -61,7 +61,7 @@ func (e *Engine) Get(ctx context.Context, path string, out any) error {
 	}
 	resp, err := doDocker(e.client, req)
 	if err != nil {
-		return fmt.Errorf("Docker unavailable: %w", err)
+		return fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
