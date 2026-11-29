@@ -50,8 +50,8 @@ out=$(adm deploy "${args[@]}" --dry-run --detailed-exitcode 2>&1); code=$?
 expect_code "detailed unchanged preview" 0 "$code" "$out"
 
 manifest 2 | write_manifest
-out=$(adm deploy "${args[@]}" --dry-run --detailed-exitcode 2>&1); code=$?
-expect_code "replica comparison changed" 5 "$code" "$out"
+out=$(adm deploy --manifest-dir "$MAN" --version "web=$WEB_V1_DIGEST" --dry-run --detailed-exitcode 2>&1); code=$?
+expect_code "project replica comparison changed" 5 "$code" "$out"
 expect_eq "preview leaves baseline replicas running" 1 "$(service_spec "$PROJECT-$ENVN-web-main" | jq -r '.Mode.Replicated.Replicas')"
 
 manifest 2 dependent | write_manifest
