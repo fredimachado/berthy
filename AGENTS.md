@@ -49,12 +49,10 @@
   does, no sleep. Wait for the event itself.
 - Code that gives up after a timeout is tested inside `testing/synctest`: the
   timer is fake, and `synctest.Wait()` replaces waiting long enough. A 1 ms
-  timer is still the real clock.
-- A test that sets `deploy_timeout` keeps it off the real clock. Use
-  `testing/synctest` when the test needs the deadline, including expiry tests.
-  When asserting another result, remove the explicit timeout if possible, or
-  control its clock and wait for the intended event. A real 200 ms timeout can
-  beat a task-exit reason on a loaded runner.
+  timer is still the real clock. A test that sets `deploy_timeout` and asserts
+  another result still keeps that deadline off the real clock: remove the
+  explicit timeout if possible, or control its clock and wait for the intended
+  event. A real 200 ms timeout can beat a task-exit reason on a loaded runner.
 - Clear a fake before the action, then wait for the event that action sends.
   A pseudo-terminal test writes a marker from the peer and reads through it:
   echo can arrive in pieces, and a missing byte can block a fixed-size read.
@@ -132,8 +130,8 @@
   No script reads, hashes or prints it for transport. Keep secrets off a sudo
   command's standard input because `log_input` can record it. A credential
   transferred over stdin ends with a completion marker, and the writer commits
-  only after receiving the complete value. Secret-bearing output never reaches
-  `failureText` or a step detail.
+  only after receiving the complete value. What the `cli_key` hand-over prints
+  never reaches `failureText` or a step detail.
 - While `<key>.next` exists the key file may be stale. Code that takes a key off the server reads it with `state.ReadSettledKey`.
 - A file that holds a secret on the operator’s machine is written through `internal/keycopy`: pinned directories, checks on the opened handle, never replaced.
 
