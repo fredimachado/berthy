@@ -33,4 +33,13 @@ func TestReadResponseWire(t *testing.T) {
 	if err != nil || protection != ProtectionUnprotected {
 		t.Fatalf("protection %v %v", protection, err)
 	}
+	protectedBody, err := os.ReadFile(filepath.Join("..", "api", "testdata", "read8-agent-configured.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = strings.ReplaceAll(strings.ReplaceAll(string(protectedBody), "{{HOST}}", "box"), "{{VERSION}}", "v1.2.3")
+	if !AgentProtected(context.Background(), http.DefaultClient, target) {
+		t.Fatal("configured protection was not read")
+	}
+
 }
