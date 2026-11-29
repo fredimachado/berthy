@@ -140,6 +140,10 @@ expect_code "exec -i with stdout and stderr" 0 "$code"
 expect_eq "stdout holds only the command's stdout" "out" "$(cat "$LOG/split.out")"
 expect_eq "stderr holds only the command's stderr" "err" "$(cat "$LOG/split.err")"
 
+adm exec web -i -- echo output </dev/null >/dev/full 2>"$LOG/full.err"; code=$?
+expect_code "exec -i reports a failed CLI output write" 1 "$code" "$(cat "$LOG/full.err")"
+expect_contains "session write failure is reported" "$(cat "$LOG/full.err")" "cannot write session output"
+
 adm exec web -i -- sh -c 'exit 9' </dev/null >/dev/null 2>&1; code=$?
 expect_code "exec -i exits with the command's own code" 9 "$code"
 

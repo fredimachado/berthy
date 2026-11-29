@@ -44,6 +44,9 @@ expect_contains "the error lists the sections" "$out" "backups"
 # --- the schema.
 "$BIN" config schema > schema.json 2> schema.err; code=$?
 expect_code "config schema needs no -e" 0 "$code" "$(cat schema.err)"
+"$BIN" config schema > /dev/full 2> schema-full.err; code=$?
+expect_code "config schema reports a failed output write" 1 "$code" "$(cat schema-full.err)"
+expect_contains "schema write failure is reported" "$(cat schema-full.err)" "cannot write schema"
 "$BIN" config schema --overlay > overlay.json 2> overlay.err; code=$?
 expect_code "config schema --overlay" 0 "$code" "$(cat overlay.err)"
 expect_contains "the schema is draft-07" "$(cat schema.json)" '"$schema": "http://json-schema.org/draft-07/schema#"'
