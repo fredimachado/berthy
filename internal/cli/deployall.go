@@ -213,6 +213,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 
 	results := make([]deployAllEntry, len(steps))
 	failed, stoppedAt := false, -1
+	changed := false
 	exit := 0
 	for i, step := range steps {
 		stdout := out
@@ -242,6 +243,10 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		} else {
 			code = sendCommand(ctx, client, base, prefix, token, "POST", "deploys", step.req, f, "deploy", stdout, errout)
 		}
+		if f.detailedExitCode && code == exitDeployChanged {
+			changed = true
+			code = 0
+		}
 		result, capturedErr := capturedDocument(captured.Bytes())
 		if capturedErr != nil && code == 0 {
 			fmt.Fprintf(errout, "app %s: %v\n", target.Redact(step.app), capturedErr)
@@ -260,6 +265,8 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 	}
 	if f.dry && failed {
 		exit = 1
+	} else if changed {
+		exit = exitDeployChanged
 	}
 
 	if stoppedAt >= 0 {
@@ -309,6 +316,9 @@ func runDeployFieldStep(ctx context.Context, client *http.Client, target *agentc
 		if err != nil && !errors.As(err, &blockers) {
 			return reportDeployFieldError(errout, target, err, older, !f.json)
 		}
+	}
+	if f.detailedExitCode {
+		return finishDetailedPreview(out, errout, target, step.app, preview, blockers, f.json)
 	}
 	f.shownDeployDiff = step.diffShown
 	if f.shownDeployDiff == nil {
