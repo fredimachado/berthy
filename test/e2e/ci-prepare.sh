@@ -9,7 +9,7 @@ for name in "$@"; do
   file="$DIR/scenarios/$name.sh"
   [ -f "$file" ] || { echo "Unknown scenario: $name" >&2; exit 2; }
   # shellcheck disable=SC2016 # Match the literal variable reference in the scenario.
-  if grep -Eq 'fakeserver|FS_IMAGE|\$BIN"?[[:space:]]+setup([[:space:]]|$)' "$file"; then
+  if grep -Eq 'fakeserver|FS_IMAGE|setup-v080-fixture\.sh|\$BIN"?[[:space:]]+setup([[:space:]]|$)' "$file"; then
     needs_fakeserver=true
   fi
 done

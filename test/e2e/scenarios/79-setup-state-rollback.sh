@@ -109,7 +109,7 @@ stamped "$upgrade" v0.9.0 "$SRC"
 current_schema=$(sed -nE 's/^[[:space:]]*([0-9]+):.*/\1/p' "$SRC/internal/state/schema.go" | tail -n1)
 next_schema=$((current_schema+1))
 build_candidate current "$next_schema"
-build_candidate tagged 21
+build_candidate tagged "$current_schema"
 
 phase() {
   local phase=$1 installed=$2 installer=$3 migrated=$4 previous=$5
@@ -195,7 +195,7 @@ db_path() {
 set +e
 (set -e; phase current "$BIN" "$BIN" "$next_schema" "$current_schema")
 current_result=$?
-(set -e; phase tagged "$old" "$upgrade" 21 19)
+(set -e; phase tagged "$old" "$upgrade" "$current_schema" 19)
 tagged_result=$?
 set -e
 if [ "$current_result" -ne 0 ]; then fail "current-schema rollback" "phase failed"; fi
