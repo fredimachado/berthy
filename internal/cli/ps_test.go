@@ -119,7 +119,7 @@ func TestPSHelpExplainsScope(t *testing.T) {
 	if code := Run([]string{"ps", "--help"}, &out, &errs); code != 0 {
 		t.Fatalf("exit %d: %s", code, &errs)
 	}
-	for _, want := range []string{"--all", "--json", "managed", "Docker name", "App"} {
+	for _, want := range []string{"--all", "--json", "managed apps", "App is the Berthy key for managed apps", "Docker name for unmanaged workloads", "service or Compose project", "N services", "describe"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help missing %q: %s", want, &out)
 		}

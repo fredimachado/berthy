@@ -183,7 +183,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			jsonOutput = true
 		case "--help":
 			if cmd == "ps" {
-				fmt.Fprintln(out, "usage: berthy ps [--all] [--json] [-e ENV] [--project PROJECT] [--config FILE]\nLists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key; Docker name identifies the service or Compose project.\nUse --json for managed apps or --all --json for all visible workloads.")
+				fmt.Fprintln(out, "usage: berthy ps [--all] [--json] [-e ENV] [--project PROJECT] [--config FILE]\nLists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
 				return 0
 			}
 			fmt.Fprintln(errout, "unknown flag --help")
