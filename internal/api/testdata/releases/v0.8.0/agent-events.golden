@@ -1,0 +1,11 @@
+id: 1
+event: accepted
+data: {}
+
+id: 2
+event: failed
+data: {}
+
+event: terminal
+data: {"status":"failed","operation":{"id":"576605a0067e03f1915086478f82bb9d","state":"failed","kind":"deploy","app":"api","commit":"abc123","started":"2026-11-29T15:15:21.974Z","error":"deployment preflight failed"}}
+

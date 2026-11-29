@@ -1,0 +1,62 @@
+{
+  "tag": "v0.8.0",
+  "commit": "2cee3440fa4f4f29dbb970dd398843ba64bc133d",
+  "artifacts": [
+    {
+      "file": "cli-deploy.golden",
+      "producer": "cli",
+      "method": "POST",
+      "route": "/v1/projects/demo/environments/lab/deploys"
+    },
+    {
+      "file": "agent-accepted.golden",
+      "producer": "agent",
+      "method": "POST",
+      "route": "/v1/projects/demo/environments/lab/deploys",
+      "status": 202,
+      "location": "/v1/projects/demo/environments/lab/operations/576605a0067e03f1915086478f82bb9d/events",
+      "content_type": "application/json"
+    },
+    {
+      "file": "agent-events.golden",
+      "producer": "agent",
+      "method": "GET",
+      "route": "/v1/projects/demo/environments/lab/operations/{id}/events",
+      "status": 200,
+      "content_type": "text/event-stream"
+    },
+    {
+      "file": "agent-operation.golden",
+      "producer": "agent",
+      "method": "GET",
+      "route": "/v1/projects/demo/environments/lab/operations/{id}",
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "file": "agent-held.golden",
+      "producer": "agent",
+      "method": "POST",
+      "route": "/v1/projects/demo/environments/lab/lock/acquire",
+      "status": 202,
+      "berthy_approval": "pending",
+      "content_type": "application/json"
+    },
+    {
+      "file": "agent-bad-request.golden",
+      "producer": "agent",
+      "method": "POST",
+      "route": "/v1/projects/demo/environments/lab/deploys",
+      "status": 400,
+      "content_type": "application/json"
+    },
+    {
+      "file": "agent-forbidden.golden",
+      "producer": "agent",
+      "method": "POST",
+      "route": "/v1/projects/demo/environments/lab/deploys",
+      "status": 403,
+      "content_type": "application/json"
+    }
+  ]
+}
