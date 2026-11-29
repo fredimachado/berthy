@@ -478,7 +478,7 @@ func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
 	path := apiPrefix(rt.c) + "operations/" + op.ID + "/events"
 	w.Header().Set("Location", path)
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(map[string]string{"operation_id": op.ID, "events_url": path}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.OperationAccepted{OperationID: op.ID, EventsURL: path}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleOperation(call routeCall) {

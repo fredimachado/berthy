@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	pathpkg "path"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +20,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 )
+
+// hasApprovalMarker recognizes even a held response with an empty ID, so it can be rejected as malformed.
+func hasApprovalMarker(data []byte) bool {
+	field, _ := reflect.TypeFor[api.ApprovalHeld]().FieldByName("ID")
+	return bytes.Contains(data, []byte(strconv.Quote(field.Tag.Get("json"))))
+}
 
 // The requests of the actions: the changes the person confirms in the overlay, and the reads they need.
 
@@ -124,28 +132,22 @@ func (c *client) send(id int, path string, body any) tea.Cmd {
 			return c.actionFail(id, err)
 		}
 		switch {
-		case status == http.StatusAccepted && (header.Get("Berthy-Approval") == "pending" || bytes.Contains(data, []byte(`"approval_id"`))):
-			var held struct {
-				ID      string    `json:"approval_id"`
-				Expires time.Time `json:"expires"`
-			}
+		case status == http.StatusAccepted && (header.Get("Berthy-Approval") == "pending" || hasApprovalMarker(data)):
+			var held api.ApprovalHeld
 			if json.Unmarshal(data, &held) != nil || held.ID == "" {
 				return actionErrMsg{id: id, text: "invalid agent response"}
 			}
 			return sentMsg{id: id, held: held.ID, expires: held.Expires}
 		case status == http.StatusAccepted:
-			var accepted struct {
-				ID     string `json:"operation_id"`
-				Events string `json:"events_url"`
-			}
-			if json.Unmarshal(data, &accepted) != nil || accepted.ID == "" {
+			var accepted api.OperationAccepted
+			if json.Unmarshal(data, &accepted) != nil || accepted.OperationID == "" {
 				return actionErrMsg{id: id, text: "invalid operation response"}
 			}
-			expected := c.target.Prefix + "operations/" + url.PathEscape(accepted.ID) + "/events"
-			if accepted.Events != expected || strings.HasPrefix(accepted.Events, "//") || pathpkg.Clean(accepted.Events) != accepted.Events {
+			expected := c.target.Prefix + "operations/" + url.PathEscape(accepted.OperationID) + "/events"
+			if accepted.EventsURL != expected || strings.HasPrefix(accepted.EventsURL, "//") || pathpkg.Clean(accepted.EventsURL) != accepted.EventsURL {
 				return actionErrMsg{id: id, text: "invalid operation events URL"}
 			}
-			return sentMsg{id: id, op: accepted.ID, events: accepted.Events}
+			return sentMsg{id: id, op: accepted.OperationID, events: accepted.EventsURL}
 		case status == http.StatusOK:
 			return sentMsg{id: id, done: true, body: data}
 		}
@@ -161,10 +163,8 @@ func (c *client) cancelOperation(id int, opID string) tea.Cmd {
 			return cancelMsg{id: id, kind: cancelUnreachable, text: "the agent cannot be reached: nothing was cancelled that the agent has not confirmed"}
 		}
 		switch {
-		case status == http.StatusAccepted && (header.Get("Berthy-Approval") == "pending" || bytes.Contains(data, []byte(`"approval_id"`))):
-			var held struct {
-				ID string `json:"approval_id"`
-			}
+		case status == http.StatusAccepted && (header.Get("Berthy-Approval") == "pending" || hasApprovalMarker(data)):
+			var held api.ApprovalHeld
 			if json.Unmarshal(data, &held) != nil || held.ID == "" {
 				return cancelMsg{id: id, kind: cancelUnreachable, text: "invalid agent response"}
 			}

@@ -170,9 +170,7 @@ func runBackupRun(ctx context.Context, client *http.Client, base *url.URL, prefi
 	if code, held := reportHeldWithRedactor(data, out, errout, asJSON, nil, redact); held {
 		return code
 	}
-	var started struct {
-		RunID int64 `json:"backup_run_id"`
-	}
+	var started api.BackupStarted
 	if json.Unmarshal(data, &started) != nil || started.RunID == 0 {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1

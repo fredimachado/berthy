@@ -411,31 +411,12 @@ func (g *approvalGate) hold(w http.ResponseWriter, r *http.Request, actor deploy
 	}
 	w.Header().Set("Berthy-Approval", "pending")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(struct { //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
-		ID      string          `json:"approval_id"`
-		Expires time.Time       `json:"expires"`
-		Plan    json.RawMessage `json:"plan"`
-	}{held.ID, held.Expires, held.Plan})
+	_ = json.NewEncoder(w).Encode(api.ApprovalHeld{ID: held.ID, Expires: held.Expires, Plan: held.Plan}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 	return true
 }
 
-// approvalView is what the approvals route shows of an approval. It never shows the request, which can hold a secret value.
-type approvalView struct {
-	ID        string          `json:"id"`
-	Actor     string          `json:"actor"`
-	Kind      string          `json:"kind"`
-	Summary   string          `json:"summary"`
-	Plan      json.RawMessage `json:"plan,omitempty"`
-	Created   time.Time       `json:"created"`
-	Expires   time.Time       `json:"expires"`
-	Status    string          `json:"status"`
-	DecidedBy string          `json:"decided_by,omitempty"`
-	DecidedAt *time.Time      `json:"decided_at,omitempty"`
-	Result    string          `json:"result,omitempty"`
-}
-
-func viewApproval(a state.Approval) approvalView {
-	v := approvalView{ID: a.ID, Actor: a.ActorName, Kind: routeKind(restOf(a.Path), a.Method), Summary: a.Summary, Plan: a.Plan, Created: a.Created, Expires: a.Expires,
+func viewApproval(a state.Approval) api.ApprovalInfo {
+	v := api.ApprovalInfo{ID: a.ID, Actor: a.ActorName, Kind: routeKind(restOf(a.Path), a.Method), Summary: a.Summary, Plan: a.Plan, Created: a.Created, Expires: a.Expires,
 		Status: a.Status, DecidedBy: a.DecidedBy, Result: a.Result}
 	if !a.DecidedAt.IsZero() {
 		t := a.DecidedAt
@@ -469,7 +450,7 @@ func (rt *routeRuntime) handleApprovals(call routeCall) {
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
-	out := make([]approvalView, 0, len(rows))
+	out := make([]api.ApprovalInfo, 0, len(rows))
 	for _, a := range rows {
 		v := viewApproval(a)
 		v.Plan = nil
@@ -574,7 +555,7 @@ func (g *approvalGate) reject(w http.ResponseWriter, r *http.Request, decider st
 		return
 	}
 	if g.decide(w, r, decider, a.ID, "rejected", req.Reason) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": a.ID, "status": "rejected"}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+		_ = json.NewEncoder(w).Encode(api.ApprovalRejected{ID: a.ID, Status: "rejected"}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 	}
 }
 
@@ -668,11 +649,17 @@ func approvalResult(c *capture) string {
 	dec.UseNumber()
 	var raw map[string]any
 	if dec.Decode(&raw) == nil {
-		if id, ok := raw["operation_id"].(string); ok && id != "" {
+		// Preserve the original number text while taking envelope keys from the shared contracts.
+		name := func(typ reflect.Type, field string) string {
+			f, _ := typ.FieldByName(field)
+			key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			return key
+		}
+		if id, ok := raw[name(reflect.TypeFor[api.OperationAccepted](), "OperationID")].(string); ok && id != "" {
 			return "operation " + id
 		}
-		for _, k := range []string{"run_id", "backup_run_id", "state_backup_run_id"} {
-			if n, ok := raw[k].(json.Number); ok {
+		for _, typ := range []reflect.Type{reflect.TypeFor[api.JobStarted](), reflect.TypeFor[api.BackupStarted](), reflect.TypeFor[api.StateBackupStarted]()} {
+			if n, ok := raw[name(typ, "RunID")].(json.Number); ok {
 				return "run " + n.String()
 			}
 		}
@@ -715,12 +702,12 @@ func routeKind(rest []string, method string) string {
 }
 
 // describe is the plan of a held request whose route has no dry run.
-func describe(rest []string, method string) map[string]string {
-	out := map[string]string{"action": ""}
+func describe(rest []string, method string) api.ActionPlan {
+	var out api.ActionPlan
 	if row := findEnvRoute(rest, method, true); row != nil {
-		out["action"] = row.kind
+		out.Action = row.kind
 		if row.describeTarget {
-			out["target"] = rest[1]
+			out.Target = rest[1]
 		}
 	}
 	return out

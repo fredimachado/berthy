@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -345,7 +346,17 @@ func redactDeployValue(value any, text bool, tokens ...string) (any, error) {
 
 // safePromotionResponse keeps protocol identities intact while redacting decoded metadata.
 func safePromotionResponse(data []byte, tokens ...string) ([]byte, error) {
-	if _, err := exactFields(data, "approval_id", "expires", "plan", "operation_id", "events_url"); err != nil {
+	fieldName := func(typ reflect.Type, name string) string {
+		field, _ := typ.FieldByName(name)
+		return field.Tag.Get("json")
+	}
+	heldType := reflect.TypeFor[api.ApprovalHeld]()
+	acceptedType := reflect.TypeFor[api.OperationAccepted]()
+	approvalID := fieldName(heldType, "ID")
+	planKey := fieldName(heldType, "Plan")
+	operationID := fieldName(acceptedType, "OperationID")
+	eventsURL := fieldName(acceptedType, "EventsURL")
+	if _, err := exactFields(data, approvalID, fieldName(heldType, "Expires"), planKey, operationID, eventsURL); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -386,7 +397,7 @@ func safePromotionResponse(data []byte, tokens ...string) ([]byte, error) {
 		case map[string]any:
 			for key, item := range x {
 				switch strings.ToLower(key) {
-				case "operation_id", "events_url", "approval_id", "app", "image", "tag", "roles", "blockers", "compose":
+				case operationID, eventsURL, approvalID, "app", "image", "tag", "roles", "blockers", "compose":
 					if containsSecret(item) {
 						return false
 					}
@@ -405,13 +416,13 @@ func safePromotionResponse(data []byte, tokens ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if envelope, ok := safe.(map[string]any); ok && envelope["approval_id"] != nil && envelope["plan"] != nil {
+	if envelope, ok := safe.(map[string]any); ok && envelope[approvalID] != nil && envelope[planKey] != nil {
 		var original map[string]json.RawMessage
 		if json.Unmarshal(data, &original) != nil {
 			return nil, errors.New("invalid agent response")
 		}
 		var originalPlan any
-		planDecoder := json.NewDecoder(bytes.NewReader(original["plan"]))
+		planDecoder := json.NewDecoder(bytes.NewReader(original[planKey]))
 		planDecoder.UseNumber()
 		if planDecoder.Decode(&originalPlan) != nil {
 			return nil, errors.New("invalid agent response")
@@ -420,7 +431,7 @@ func safePromotionResponse(data []byte, tokens ...string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		envelope["plan"] = plan
+		envelope[planKey] = plan
 	}
 	encoded, err := json.Marshal(safe)
 	if err != nil {

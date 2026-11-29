@@ -586,31 +586,23 @@ func (t *tools) execute(ctx context.Context, _ *sdk.CallToolRequest, in executeI
 		}
 		return nil, nil, t.fail("%s", msg)
 	}
-	var held struct {
-		ID      string          `json:"approval_id"`
-		Expires time.Time       `json:"expires"`
-		Plan    json.RawMessage `json:"plan"`
-	}
+	var held api.ApprovalHeld
 	if json.Unmarshal(data, &held) == nil && held.ID != "" {
 		return t.output(withChanges(fmt.Sprintf("held for approval %s: a person must run berthy approve %s (or berthy reject %s); nothing has changed yet", held.ID, held.ID, held.ID), held.Plan),
 			map[string]any{"status": "held for approval", "approval_id": held.ID, "expires": held.Expires, "plan": held.Plan})
 	}
 	if in.Command == "backup_run" {
-		var started struct {
-			RunID int64 `json:"backup_run_id"`
-		}
+		var started api.BackupStarted
 		if json.Unmarshal(data, &started) != nil || started.RunID == 0 {
 			return nil, nil, t.fail("invalid agent response")
 		}
 		return t.followBackup(ctx, in.BackupName, started.RunID)
 	}
-	var started struct {
-		ID string `json:"operation_id"`
-	}
-	if json.Unmarshal(data, &started) != nil || started.ID == "" {
+	var started api.OperationAccepted
+	if json.Unmarshal(data, &started) != nil || started.OperationID == "" {
 		return nil, nil, t.fail("invalid agent response")
 	}
-	return t.followOperation(ctx, change.what, in.Command, started.ID)
+	return t.followOperation(ctx, change.what, in.Command, started.OperationID)
 }
 
 // withChanges adds to a summary what the plan says the deploy changes, one line each, as the CLI prints it. A plan without a

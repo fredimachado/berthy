@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/jobs"
 	"berthy/internal/manifest"
@@ -221,3 +222,14 @@ func TestApprovalResultWire(t *testing.T) {
 	}
 }
 
+func TestAcceptedSharedContracts(t *testing.T) {
+	var _ func(state.Approval) api.ApprovalInfo = viewApproval
+	var _ func([]string, string) api.ActionPlan = describe
+	_ = api.OperationAccepted{}
+	_ = api.ApprovalHeld{}
+	_ = api.ApprovalRejected{}
+	_ = api.JobStarted{}
+	_ = api.BackupStarted{}
+	_ = api.StateBackupStarted{}
+	_ = api.JobCancelled{}
+}

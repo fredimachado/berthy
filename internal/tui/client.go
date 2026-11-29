@@ -63,18 +63,7 @@ func (h historyRow) commitText(n int) string {
 	return text
 }
 
-type approvalRow struct {
-	ID        string          `json:"id"`
-	Actor     string          `json:"actor"`
-	Kind      string          `json:"kind"`
-	Summary   string          `json:"summary"`
-	Plan      json.RawMessage `json:"plan"`
-	Created   time.Time       `json:"created"`
-	Expires   time.Time       `json:"expires"`
-	Status    string          `json:"status"`
-	DecidedBy string          `json:"decided_by"`
-	Result    string          `json:"result"`
-}
+type approvalRow = api.ApprovalInfo
 
 type dfInfo struct {
 	Host         []metrics.Mount `json:"host"`
