@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -300,11 +301,48 @@ func (t *tools) listConsoleLogs(ctx context.Context, _ *sdk.CallToolRequest, in 
 	stampKey, _, _ := strings.Cut(stampField.Tag.Get("json"), ",")
 	timestamps := make([]string, len(rawRecords))
 	for i, item := range rawRecords {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(item, &records[i]) != nil || json.Unmarshal(item, &fields) != nil {
+		// Keep the original timestamp text, including values a time.Time cannot parse.
+		if bytes.Equal(bytes.TrimSpace(item), []byte("null")) {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(item))
+		token, err := dec.Token()
+		if err != nil || token != json.Delim('{') {
 			return nil, nil, t.fail("invalid agent response")
 		}
-		if stamp := fields[stampKey]; stamp != nil && json.Unmarshal(stamp, &timestamps[i]) != nil {
+		var remaining bytes.Buffer
+		remaining.WriteByte('{')
+		first := true
+		for dec.More() {
+			token, err := dec.Token()
+			key, ok := token.(string)
+			if err != nil || !ok {
+				return nil, nil, t.fail("invalid agent response")
+			}
+			var value json.RawMessage
+			if dec.Decode(&value) != nil {
+				return nil, nil, t.fail("invalid agent response")
+			}
+			if strings.EqualFold(key, stampKey) {
+				if json.Unmarshal(value, &timestamps[i]) != nil {
+					return nil, nil, t.fail("invalid agent response")
+				}
+				continue
+			}
+			if !first {
+				remaining.WriteByte(',')
+			}
+			first = false
+			encodedKey, _ := json.Marshal(key) //nolint:errcheck // A string always marshals.
+			remaining.Write(encodedKey)
+			remaining.WriteByte(':')
+			remaining.Write(value)
+		}
+		if token, err = dec.Token(); err != nil || token != json.Delim('}') {
+			return nil, nil, t.fail("invalid agent response")
+		}
+		remaining.WriteByte('}')
+		if json.Unmarshal(remaining.Bytes(), &records[i]) != nil {
 			return nil, nil, t.fail("invalid agent response")
 		}
 	}
