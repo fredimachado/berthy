@@ -75,19 +75,7 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		}()
 	}
 	// A read of the terminal cannot be cancelled, so this goroutine may outlive the session; the process exits with it.
-	go func() {
-		buf := make([]byte, stdinChunk)
-		for {
-			n, err := stdin.Read(buf)
-			if n > 0 && w.Frame(session.Stdin, buf[:n]) != nil {
-				return
-			}
-			if err != nil {
-				_ = w.Frame(session.CloseStdin, nil)
-				return
-			}
-		}
-	}()
+	go forwardSessionInput(stdin, w, conn)
 	for {
 		kind, payload, err := session.ReadFrame(br)
 		if err != nil {
@@ -119,6 +107,22 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		case session.Failure:
 			fmt.Fprintln(errout, string(payload))
 			return 1
+		}
+	}
+}
+
+func forwardSessionInput(stdin io.Reader, w *session.Writer, conn io.Closer) {
+	buf := make([]byte, stdinChunk)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 && w.Frame(session.Stdin, buf[:n]) != nil {
+			return
+		}
+		if err != nil {
+			if w.Frame(session.CloseStdin, nil) != nil {
+				conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
+			}
+			return
 		}
 	}
 }

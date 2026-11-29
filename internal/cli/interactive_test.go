@@ -28,6 +28,18 @@ func TestInteractiveReportsOutputFailure(t *testing.T) {
 	}
 }
 
+type recordingSessionClose struct{ closed bool }
+
+func (c *recordingSessionClose) Close() error { c.closed = true; return nil }
+
+func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
+	conn := &recordingSessionClose{}
+	forwardSessionInput(strings.NewReader(""), session.NewWriter(confirmationWriter{errors.New("write failed")}), conn)
+	if !conn.closed {
+		t.Fatal("failed close-stdin frame left the session open")
+	}
+}
+
 // sessionAgent is an agent that serves one interactive session: it records the request and the frames the client sends, and
 // plays script on the connection.
 type sessionAgent struct {
