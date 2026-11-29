@@ -272,3 +272,30 @@ func TestDoctorChecksTheDefaultNetwork(t *testing.T) {
 		t.Fatalf("network: %+v found %v, asked %v", c, ok, asked())
 	}
 }
+
+func TestDoctorRejectsMissingDockerMinimumVersion(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("no Unix sockets here: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			w.Write([]byte(`{"ApiVersion":"1.50"}`))
+			return
+		}
+		http.NotFound(w, r)
+	})}
+	go srv.Serve(listener)
+	t.Cleanup(func() { srv.Close() })
+	checks := doctorChecks(t, Handler(monitoringConfig(""), engine.New(sock)))
+	c, ok := findCheck(checks, "docker_api")
+	if !ok || c.OK || !c.Critical {
+		t.Fatalf("docker_api: %+v", c)
+	}
+}
