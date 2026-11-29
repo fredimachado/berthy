@@ -81,3 +81,4 @@
 76-agent-http-timeouts 105
 77-disk-inodes 13
 78-agent-logging 125
+80-setup-v080-config 90
