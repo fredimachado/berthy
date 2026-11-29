@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,6 +162,9 @@ func captureAgentResponsesChecked(t *testing.T, request []byte, check func(state
 		select {
 		case <-done:
 			responses["agent-events.golden"] = record(w)
+			if err := validateReleaseReads(admission.ID, responses["agent-operation.golden"], responses["agent-events.golden"]); err != nil {
+				t.Fatal(err)
+			}
 		default:
 			t.Fatal("terminal stream did not finish")
 		}
@@ -180,6 +184,47 @@ func captureAgentResponsesChecked(t *testing.T, request []byte, check func(state
 		t.Fatal("unexpected refusal status")
 	}
 	return responses
+}
+
+func validateReleaseReads(id string, operation, events releaseResponse) error {
+	if operation.Status != http.StatusOK {
+		return fmt.Errorf("operation status %d, want 200", operation.Status)
+	}
+	var doc struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(operation.Body, &doc) != nil || id == "" || doc.ID != id {
+		return fmt.Errorf("operation id does not match admission")
+	}
+	if events.Status != http.StatusOK {
+		return fmt.Errorf("events status %d, want 200", events.Status)
+	}
+	media, _, err := mime.ParseMediaType(events.ContentType)
+	if err != nil || media != "text/event-stream" {
+		return fmt.Errorf("invalid events content type")
+	}
+	terminalCount := 0
+	terminalID := ""
+	_, err = readOperationEvents(bytes.NewReader(events.Body), 0, func(event operationEvent) {
+		if event.Kind == "terminal" {
+			terminalCount++
+			var payload struct {
+				Operation struct {
+					ID string `json:"id"`
+				} `json:"operation"`
+			}
+			if json.Unmarshal(event.Data, &payload) == nil {
+				terminalID = payload.Operation.ID
+			}
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("invalid events stream: %w", err)
+	}
+	if terminalCount != 1 || terminalID != id {
+		return fmt.Errorf("terminal event does not match admission")
+	}
+	return nil
 }
 
 // Capture a new release with: bash internal/cli/testdata/capture-release-api.sh v0.9.0
