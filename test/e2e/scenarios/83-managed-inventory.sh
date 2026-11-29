@@ -199,7 +199,7 @@ out=$(drive inventory "$BIN ui -e $ENVN --project $PROJECT --config $RUN/admin.j
   {"wait_text":"Apps · managed", "timeout":"30s"},
   {"wait_text":"web", "timeout":"30s"},
   {"snapshot":"managed"},
-  {"keys":["a"]}, {"wait_text":"Apps · all"},
+  {"keys":["a"]}, {"wait_text":"Apps · all"}, {"resize":"1000x40"},
   {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"filter: $foreign"}, {"snapshot":"foreign"},
   {"keys":["esc","/"]}, {"type":"$similar"}, {"keys":["enter"]}, {"wait_text":"filter: $similar"}, {"snapshot":"similar"},
   {"keys":["esc","/"]}, {"type":"$foreign_project"}, {"keys":["enter"]}, {"wait_text":"filter: $foreign_project"}, {"snapshot":"foreign-compose"},
@@ -224,16 +224,15 @@ rows = re.findall(r"│ [▌ ]  (\S+)", text)
 sys.exit(1 if any(name.startswith(row.rstrip("…")) for row in rows for name in sys.argv[2:]) else 0)
 PY
   then pass "terminal managed scope excludes unmanaged rows"; else fail "terminal managed scope excludes unmanaged rows" "$managed"; fi
-  for pair in "foreign:$foreign" "similar:$similar" "foreign-compose:$foreign_project"; do
-    file=${pair%%:*}; name=${pair#*:}
-    if python3 - "$LOG/tui-inventory/out/$file.txt" "$name" <<'PY'
+  for pair in "foreign:swarm:$foreign" "similar:swarm:$similar" "foreign-compose:compose:$foreign_project"; do
+    file=${pair%%:*}; rest=${pair#*:}; kind=${rest%%:*}; name=${rest#*:}
+    if python3 - "$LOG/tui-inventory/out/$file.txt" "$name" "$kind" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
-rows = re.findall(r"│ [▌ ]  (\S+)", text)
-name = sys.argv[2]
-sys.exit(0 if any(name.startswith(row.rstrip("…")) for row in rows) else 1)
+rows = re.findall(r"│ [▌ ]\s+\S+\s+(image|compose|swarm)\s+\S+\s+(\S+)", text)
+sys.exit(0 if (sys.argv[3], sys.argv[2]) in rows else 1)
 PY
-    then pass "terminal all scope shows $name"; else fail "terminal all scope shows $name" "no matching row"; fi
+    then pass "terminal all scope shows $kind $name"; else fail "terminal all scope shows $kind $name" "no matching row"; fi
   done
 fi
 
