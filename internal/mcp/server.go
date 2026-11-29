@@ -695,13 +695,13 @@ func (t *tools) lostOperation(id, diagnostic string) (*sdk.CallToolResult, any, 
 // checks collects complete verify frames from a bounded snapshot of a finished operation.
 func (t *tools) checks(ctx context.Context, id string) []string {
 	var lines []string
-	_, _, _ = agentclient.ReadOperationEvents(ctx, t.http, t.c.Target, id, agentclient.OperationEventOptions{Snapshot: true}, func(event agentclient.OperationEvent) error {
+	_, _, _ = agentclient.ReadOperationEvents(ctx, t.http, t.c.Target, id, agentclient.OperationEventOptions{Snapshot: true}, func(event agentclient.OperationEvent) error { //nolint:errcheck // The already-read operation state decides the result if the snapshot fails or is refused.
 		var v api.VerifyEvent
 		if event.Kind == "verify" && json.Unmarshal(event.Data, &v) == nil && v.Step != "" {
 			lines = append(lines, v.Step)
 		}
 		return nil
-	}) //nolint:errcheck // The operation state decides the result; complete checks preceding a parse error still warn.
+	})
 	return lines
 }
 
