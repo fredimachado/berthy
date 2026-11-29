@@ -304,6 +304,9 @@ func runPromote(ctx context.Context, c *http.Client, dst *agentclient.Target, cf
 		return 0
 	}
 	yes, err := confirmDeploy(ctx, os.Stdin, out)
+	if errors.Is(err, errConfirmInterrupted) {
+		return 130
+	}
 	if err != nil {
 		return fail(err)
 	}

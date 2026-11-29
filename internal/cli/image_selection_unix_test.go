@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"berthy/internal/api"
 
@@ -25,10 +26,11 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "")
 	for _, tc := range []struct {
+		name                 string
 		answer               string
 		wantCode, admissions int
-	}{{"n\n", 1, 0}, {"y\n", 0, 1}} {
-		t.Run(strings.TrimSpace(tc.answer), func(t *testing.T) {
+	}{{"decline", "n\n", 1, 0}, {"Ctrl-D", "\x04", 1, 0}, {"Ctrl-C", "\x03", 130, 0}, {"confirm", "y\n", 0, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
 			a := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
 			b := "docker.io/library/alpine@sha256:" + strings.Repeat("b", 64)
 			var resolved atomic.Value
@@ -48,7 +50,11 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					requests <- req
+					select {
+					case requests <- req:
+					default:
+						t.Error("too many deploy requests")
+					}
 					if req.DryRun {
 						fmt.Fprintf(w, `{"app":"api","image":%q,"tag":"stable","roles":["web"],"notes":["start\u001b[2Kend","\u0074est-token"]}`, req.Version)
 					} else {
@@ -65,15 +71,16 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer master.Close()
 			defer tty.Close()
 			previous := os.Stdin
 			os.Stdin = tty
 			defer func() { os.Stdin = previous }()
 			var errs bytes.Buffer
-			done := make(chan int, 1)
+			done := make(chan struct{})
+			var code int
 			go func() {
-				done <- Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "stable"}, tty, &errs)
+				defer close(done)
+				code = Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "stable"}, tty, &errs)
 			}()
 			// Drain the preview and wait for the prompt, without a clock-based sleep.
 			type promptResult struct {
@@ -81,7 +88,9 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 				err  error
 			}
 			prompt := make(chan promptResult, 1)
+			promptDone := make(chan struct{})
 			go func() {
+				defer close(promptDone)
 				reader := bufio.NewReader(master)
 				var seen strings.Builder
 				for !strings.Contains(seen.String(), "Proceed with this deploy? [y/N] ") {
@@ -93,6 +102,11 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 					seen.WriteByte(c)
 				}
 				prompt <- promptResult{text: seen.String()}
+			}()
+			defer func() {
+				_ = master.Close()
+				<-done
+				<-promptDone
 			}()
 			select {
 			case result := <-prompt:
@@ -110,8 +124,10 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 				if strings.ContainsRune(safe, '\x1b') || strings.Contains(result.text, "test-token") || !strings.Contains(result.text, "[redacted]") || !strings.Contains(result.text, `start\x1b[2Kend`) {
 					t.Errorf("interactive preview contains unsafe response text: %q", result.text)
 				}
-			case code := <-done:
+			case <-done:
 				t.Fatalf("deploy exited %d before confirmation: %s", code, errs.String())
+			case <-time.After(time.Minute):
+				t.Fatal("deploy did not show the confirmation prompt")
 			}
 			resolved.Store(b)
 			if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
@@ -120,9 +136,19 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 			if _, err := io.WriteString(master, tc.answer); err != nil {
 				t.Fatal(err)
 			}
-			code := <-done
+			select {
+			case <-done:
+			case <-time.After(time.Minute):
+				t.Fatal("deploy did not finish after confirmation input")
+			}
 			if code != tc.wantCode || lookups.Load() != 1 {
 				t.Fatalf("exit %d lookup %d stderr %q", code, lookups.Load(), errs.String())
+			}
+			if tc.name == "Ctrl-D" && errs.String() != "EOF\n" {
+				t.Fatalf("Ctrl-D diagnostic %q", errs.String())
+			}
+			if got := len(requests); got != 1+tc.admissions {
+				t.Fatalf("got %d requests, want one preview and %d admissions", got, tc.admissions)
 			}
 			first := <-requests
 			if !first.DryRun || first.Version != a || first.VersionTag != "stable" || first.Commit != head || first.Modified {

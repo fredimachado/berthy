@@ -11,6 +11,8 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
+var errConfirmInterrupted = errors.New("deploy confirmation interrupted")
+
 func confirmDeploy(ctx context.Context, in *os.File, out io.Writer) (bool, error) {
 	screen, ok := out.(*os.File)
 	if in == nil || !ok || screen == nil || !term.IsTerminal(in.Fd()) || !term.IsTerminal(screen.Fd()) {
@@ -56,7 +58,9 @@ func (l *confirmationLine) add(c byte, out io.Writer) (bool, error) {
 	case '\r', '\n':
 		_, err := io.WriteString(out, "\r\n")
 		return true, err
-	case 3, 4:
+	case 3:
+		return true, errConfirmInterrupted
+	case 4:
 		return true, io.EOF
 	case 8, 127:
 		if len(l.text) > 0 {

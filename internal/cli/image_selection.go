@@ -665,6 +665,9 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 		return 0
 	}
 	yes, err := confirmDeploy(ctx, os.Stdin, out)
+	if errors.Is(err, errConfirmInterrupted) {
+		return 130
+	}
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
