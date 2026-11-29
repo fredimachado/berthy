@@ -39,7 +39,7 @@ func (a App) DisplayDockerName() string {
 	if a.DockerName != "" {
 		return a.DockerName
 	}
-	if a.Ref.Kind == "image" && len(a.Roles) > 1 {
+	if a.Ref.Kind == "image" && a.Managed != nil && len(a.Roles) > 1 {
 		return fmt.Sprintf("%d services", len(a.Roles))
 	}
 	if a.Ref.Kind == "swarm" || a.Ref.Kind == "compose" {
