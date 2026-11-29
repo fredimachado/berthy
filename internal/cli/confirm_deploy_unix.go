@@ -16,19 +16,19 @@ func readDeployConfirmation(ctx context.Context, in *os.File, out io.Writer) (st
 	if err != nil {
 		return "", err
 	}
-	defer term.Restore(in.Fd(), state)
+	defer term.Restore(in.Fd(), state) //nolint:errcheck // The entered confirmation, cancellation, or input error determines the result.
 	var p [2]int
 	if err := unix.Pipe(p[:]); err != nil {
 		return "", err
 	}
 	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { defer close(done); _, _ = unix.Write(p[1], []byte{1}) })
+	stop := context.AfterFunc(ctx, func() { defer close(done); _, _ = unix.Write(p[1], []byte{1}) }) //nolint:errcheck // The pipe stays open and empty until this single wake byte; cancellation determines the result.
 	defer func() {
 		if !stop() {
 			<-done
 		}
-		unix.Close(p[0])
-		unix.Close(p[1])
+		unix.Close(p[0]) //nolint:errcheck // The poll and input result is already known before releasing this read handle.
+		unix.Close(p[1]) //nolint:errcheck // The callback has finished and the poll result is already known.
 	}()
 	if err := writeDeployPrompt(ctx, out); err != nil {
 		return "", err
