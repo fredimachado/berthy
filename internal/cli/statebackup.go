@@ -189,9 +189,7 @@ func runStateBackup(ctx context.Context, client *http.Client, base *url.URL, pre
 	if code, held := reportHeldMarkers(data, out, errout, asJSON, nil, token); held {
 		return code
 	}
-	var started struct {
-		RunID int64 `json:"state_backup_run_id"`
-	}
+	var started api.StateBackupStarted
 	if json.Unmarshal(data, &started) != nil || started.RunID == 0 {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1

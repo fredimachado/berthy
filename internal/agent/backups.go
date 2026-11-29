@@ -414,7 +414,7 @@ func (rt *routeRuntime) handleBackupRun(call routeCall) {
 	}
 	b.start(p, actor, rest[1])
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(map[string]int64{"backup_run_id": p.ID()}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.BackupStarted{RunID: p.ID()}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func backupRunStatus(r state.BackupRun) api.BackupRun {

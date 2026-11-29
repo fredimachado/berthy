@@ -225,7 +225,7 @@ func (rt *routeRuntime) handleJobCancel(call routeCall) {
 		return
 	}
 	_ = d.Store.RecordAudit(ctx, actor, "job_cancel:"+rest[1], "accepted")
-	json.NewEncoder(w).Encode(map[string]any{"job": rest[1], "accepted": true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.JobCancelled{Job: rest[1], Accepted: true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleJobRun(call routeCall) {
@@ -250,5 +250,5 @@ func (rt *routeRuntime) handleJobRun(call routeCall) {
 	// The run itself is audited as the job; this records who asked for it.
 	_ = d.Store.RecordAudit(ctx, actor, "job_start:"+rest[1], "started")
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(map[string]int64{"run_id": id}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.JobStarted{RunID: id}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }

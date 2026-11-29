@@ -180,9 +180,7 @@ func runJobRun(ctx context.Context, client *http.Client, base *url.URL, prefix, 
 		printAgentRequestError(out, errout, agentclient.Target{Base: base, Token: token}, err, asJSON)
 		return 1
 	}
-	var started struct {
-		RunID int64 `json:"run_id"`
-	}
+	var started api.JobStarted
 	if status != http.StatusAccepted {
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), token), !asJSON, result.Older)
 		return 1

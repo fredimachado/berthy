@@ -1124,20 +1124,17 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 		if code, held := reportHeldPlan(data, out, errout, f.json, promotionMarkers, redact, f.shownDeployDiff); held {
 			return code
 		}
-		var accepted struct {
-			ID     string `json:"operation_id"`
-			Events string `json:"events_url"`
-		}
-		if json.Unmarshal(data, &accepted) != nil || accepted.ID == "" {
+		var accepted api.OperationAccepted
+		if json.Unmarshal(data, &accepted) != nil || accepted.OperationID == "" {
 			fmt.Fprintln(errout, "invalid operation response")
 			return 1
 		}
-		expected := prefix + "operations/" + url.PathEscape(accepted.ID) + "/events"
-		if accepted.Events != expected || strings.HasPrefix(accepted.Events, "//") || path.Clean(accepted.Events) != accepted.Events {
+		expected := prefix + "operations/" + url.PathEscape(accepted.OperationID) + "/events"
+		if accepted.EventsURL != expected || strings.HasPrefix(accepted.EventsURL, "//") || path.Clean(accepted.EventsURL) != accepted.EventsURL {
 			fmt.Fprintln(errout, "invalid operation events URL")
 			return 1
 		}
-		return watchOperation(ctx, client, u, token, prefix, accepted.ID, accepted.Events, out, errout, f.json, cmd, f.env, f.project, operationWatchOptions{config: f.config, extraTokens: append([]string{f.redactToken}, enteredValues...)})
+		return watchOperation(ctx, client, u, token, prefix, accepted.OperationID, accepted.EventsURL, out, errout, f.json, cmd, f.env, f.project, operationWatchOptions{config: f.config, extraTokens: append([]string{f.redactToken}, enteredValues...)})
 	}
 	if status != http.StatusOK {
 		values := append([]string{token, f.redactToken}, enteredValues...)

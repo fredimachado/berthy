@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/version"
 )
 
@@ -145,10 +146,7 @@ func TestRouteLookupCompatibility(t *testing.T) {
 			if dryRun := supportsDryRun(rest, tc.method); dryRun != tc.dryRun {
 				t.Errorf("supportsDryRun = %t, want %t", dryRun, tc.dryRun)
 			}
-			wantDescription := map[string]string{"action": tc.kind}
-			if tc.target != "" {
-				wantDescription["target"] = tc.target
-			}
+			wantDescription := api.ActionPlan{Action: tc.kind, Target: tc.target}
 			if description := describe(rest, tc.method); !reflect.DeepEqual(description, wantDescription) {
 				t.Errorf("describe = %v, want %v", description, wantDescription)
 			}
