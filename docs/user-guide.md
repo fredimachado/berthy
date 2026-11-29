@@ -1340,9 +1340,25 @@ berthy deploy -e dev --version api=1.4.2 --diff
 
 The first command previews a single app. The second prints the field comparison before rollout and then reports the deploy outcome. An unchanged comparison still deploys and records a release. The third deploys the project in dependency order and shows each app's field comparison when it reaches that app. Add `--dry-run` to preview every app. If execution fails or is held for approval, Berthy stops and names the remaining apps.
 
+For CI, add `--detailed-exitcode` to `--dry-run`. It requests the field comparison and exits `0` when every selected app has an applied release with no field changes, `5` when all comparisons succeed and at least one app is new or changed, and `1` when a comparison fails, is unavailable or invalid, or has blockers. A failure takes precedence over changes in another app. It cannot be used with `--adopt`. Ordinary previews keep their existing exit status. With `--json`, the preview keeps its existing plan shape; each successfully planned app in a project has `exit: 0`, even when the process exits `5`.
+
+For example, with `IMAGE_DIGEST` set to the pipeline's image digest:
+
+```sh
+status=0
+berthy deploy api -e prod --version "$IMAGE_DIGEST" \
+  --dry-run --detailed-exitcode || status=$?
+
+case "$status" in
+  0) echo "Already up to date" ;;
+  5) berthy deploy api -e prod --version "$IMAGE_DIGEST" ;;
+  *) echo "Deploy comparison failed (exit $status)" >&2; exit "$status" ;;
+esac
+```
+
 A protected project deploy using tags checks every app before asking for one confirmation. The confirmation shows the first app's field diff and a compact plan for the later apps, with their pinned digests or Compose service actions. If you accept, each later app gets its field diff when rollout reaches it. Execution uses the release and image checked in the preview. If the applied release changes before admission, the deploy stops with a conflict.
 
-When an older agent returns only the compact plan, a dry run shows that plan and says field detail is unavailable. To deploy with the field diff, upgrade the agent. You can also run the deploy without `--diff`. With `--json`, adding `--diff` preserves the existing JSON output. `--diff` cannot be combined with `--adopt`.
+When an older agent returns only the compact plan, an ordinary `--diff` dry run shows that plan and says field detail is unavailable. A detailed preview fails because it cannot establish the comparison. To deploy with the field diff, upgrade the agent. You can also run the deploy without `--diff`. With `--json`, adding `--diff` preserves the existing JSON output. `--diff` cannot be combined with `--adopt`.
 
 `berthy rollback <app> --dry-run` shows the same lines for the release that runs now and the one it returns to. An `--adopt` dry run keeps its own list of differences.
 
@@ -3057,8 +3073,8 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 
 | Command | Scope | Flags it reads | What it does |
 | --- | --- | --- | --- |
-| `deploy <app>` | deploy | `--dry-run`, `--diff`, `--request-id`, `--manifest-dir`, `--version`, `--commit`, `--adopt`, `--replace-existing`, `--allow-recreate` | Deploy an image app or a Compose app. `--diff` shows a field comparison in a dry run or before rollout. On a protected environment a human admin may give a tag. After checkout is frozen the CLI resolves that tag, shows the pinned digest and plan, and asks before admission. CI and agent tokens still give a digest. |
-| `deploy` (no app) | deploy | `--dry-run`, `--diff`, `--manifest-dir`, `--version` (repeatable, `<app>=<ref>`), `--commit` | Deploy every app of the manifest in `depends_on` order and stop at the first failure or hold. An image app given no version keeps the one it runs. `--diff` shows the field comparison for each app as it is reached. An interactive protected selection checks every plan before one confirmation. Refuses `--adopt`, `--replace-existing`, `--allow-recreate` and `--request-id`. |
+| `deploy <app>` | deploy | `--dry-run`, `--diff`, `--detailed-exitcode`, `--request-id`, `--manifest-dir`, `--version`, `--commit`, `--adopt`, `--replace-existing`, `--allow-recreate` | Deploy an image app or a Compose app. `--diff` shows a field comparison in a dry run or before rollout. On a protected environment a human admin may give a tag. After checkout is frozen the CLI resolves that tag, shows the pinned digest and plan, and asks before admission. CI and agent tokens still give a digest. |
+| `deploy` (no app) | deploy | `--dry-run`, `--diff`, `--detailed-exitcode`, `--manifest-dir`, `--version` (repeatable, `<app>=<ref>`), `--commit` | Deploy every app of the manifest in `depends_on` order and stop at the first failure or hold. An image app given no version keeps the one it runs. `--diff` shows the field comparison for each app as it is reached. An interactive protected selection checks every plan before one confirmation. Refuses `--adopt`, `--replace-existing`, `--allow-recreate` and `--request-id`. |
 | `promote <app>` | deploy | `--from` (required), `--dry-run`, `--request-id`, `--manifest-dir`, `--commit` | Deploy the applied release of the same app in `--from` to this environment after a pinned preview and confirmation. |
 | `apply` | deploy | `--dry-run`, `--manifest-dir`, `--commit` | Apply the environment settings of the manifest (probes, peers, alerts, destinations, telemetry and the rest) without deploying an app. Prints the changes, or `no changes`. Refused while the lock is held. |
 | `rollback <app>` | deploy | `--dry-run`, `--request-id`, `--to`, `--revert-schema`, `--adopt`, `--replace-existing`, `--allow-recreate` | Return to the previous release, or the one named by `--to`. The environment's settings stay as they are. |
@@ -3100,7 +3116,7 @@ The read commands in the tables above (`wait`, `history`, `audit`, `lock status`
 
 Using `--allow-recreate`, `--adopt`, `--replace-existing` or `--revert-schema` also needs an `admin` token, whatever command carries it.
 
-Flags that belong to one command only: `--revert-schema` (`rollback`), `--commit` (`deploy`, `apply`, `ingress apply` and `promote`), `--version` (`deploy`), `--from` (`promote`), `--to` (`rollback`), `--confirm` and `--tunnel` (`destroy`), `--into` and `--exec` (`restore`), `--registry` (`secret set <NAME>`), `--replace`, `--bytes` and `--format` (`secret generate <NAME>`), `--replicas` (`scale`), `--run` (`job logs`), `--volumes` (`remove` and `destroy`), `--all` (`approvals`), `--backup` (`backup list`), `--scope`, `--agent` and `--expires` (`token create`).
+Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--revert-schema` (`rollback`), `--commit` (`deploy`, `apply`, `ingress apply` and `promote`), `--version` (`deploy`), `--from` (`promote`), `--to` (`rollback`), `--confirm` and `--tunnel` (`destroy`), `--into` and `--exec` (`restore`), `--registry` (`secret set <NAME>`), `--replace`, `--bytes` and `--format` (`secret generate <NAME>`), `--replicas` (`scale`), `--run` (`job logs`), `--volumes` (`remove` and `destroy`), `--all` (`approvals`), `--backup` (`backup list`), `--scope`, `--agent` and `--expires` (`token create`).
 
 `--dry-run` prints the plan and changes nothing. It is available only where the table lists it. For `secret generate <NAME>`, a dry run also says when a real run would be refused without `--replace`. `backup run`, `job run`, `job cancel`, `state-backup`, `alerts test`, `approve` and `reject` have no dry run, so they refuse it. `--request-id` is for retries; the CLI makes a fresh one for each command.
 
@@ -3129,10 +3145,12 @@ Flags that belong to one command only: `--revert-schema` (`rollback`), `--commit
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Done. For `deploy`, `rollback`, `restart` and the like: the operation `succeeded`. For `job run`, `backup run`, `state-backup`: the run succeeded. For `doctor`: no critical check failed. |
-| `1` | Failed: the operation `failed`, `rolled_back`, `interrupted` or needs `recovery_required`; the agent refused (the message says why); the agent could not be reached; the CLI configuration file could not be read (the message names it); a setup step failed; setup could not load the manifest (before any step runs). |
+| `0` | Done. For `deploy`, `rollback`, `restart` and the like: the operation `succeeded`. For `job run`, `backup run`, `state-backup`: the run succeeded. For `doctor`: no critical check failed. For a detailed deploy preview: all selected apps are unchanged. |
+| `1` | Failed: the operation `failed`, `rolled_back`, `interrupted` or needs `recovery_required`; the agent refused (the message says why); the agent could not be reached; the CLI configuration file could not be read (the message names it); a setup step failed; setup could not load the manifest (before any step runs); a detailed deploy comparison failed, was unavailable or invalid, or had blockers. |
 | `2` | The command line is wrong: an unknown flag, a missing argument, a missing `-e`. Setup prints usage with the refusal. |
 | `3` | Held for approval: an AI agent's token asked for a change on a protected environment. Not done, not failed. |
+| `4` | The outcome of an admitted operation is unknown. |
+| `5` | A detailed deploy preview succeeded and found a new or changed app. |
 
 ### Manifest keys
 

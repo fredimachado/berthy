@@ -70,18 +70,19 @@ func parseAllVersions(m *manifest.Manifest, values []string) (allVersions, error
 
 // deployStep is one app of a deploy without an app: its request, ready to send, and what its header says about the version.
 type deployStep struct {
-	app          string
-	req          api.DeployRequest
-	header       string
-	tag          string
-	image        string
-	appliedID    int64
-	preview      []byte
-	previewErr   string
-	previewOlder bool
-	diffPreview  *deployDiffPreview
-	diffBlockers deployPlanBlockers
-	diffShown    *deploy.Diff
+	app             string
+	req             api.DeployRequest
+	header          string
+	tag             string
+	image           string
+	appliedID       int64
+	preview         []byte
+	previewErr      string
+	previewFieldErr error
+	previewOlder    bool
+	diffPreview     *deployDiffPreview
+	diffBlockers    deployPlanBlockers
+	diffShown       *deploy.Diff
 }
 
 // deployAllEntry is what the --json document of a deploy without an app says about one app: how its deploy ended and what
@@ -213,6 +214,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 
 	results := make([]deployAllEntry, len(steps))
 	failed, stoppedAt := false, -1
+	changed := false
 	exit := 0
 	for i, step := range steps {
 		stdout := out
@@ -226,9 +228,13 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		}
 		code := 0
 		if f.dry && step.previewErr != "" {
-			printAgentRefusal(errout, safeSecretText(step.previewErr, target.Token), !f.json, step.previewOlder)
+			if step.previewFieldErr != nil {
+				reportDeployFieldRequestError(stdout, errout, target, step.previewFieldErr, step.previewOlder, f.json)
+			} else {
+				printAgentRefusal(errout, safeSecretText(step.previewErr, target.Token), !f.json, step.previewOlder)
+			}
 			code = 1
-		} else if f.deployDiff && !f.json {
+		} else if f.wantsDeployFieldPreview() {
 			code = runDeployFieldStep(ctx, client, target, f, step, stdout, errout)
 		} else if f.dry && step.preview != nil {
 			heading := ""
@@ -241,6 +247,10 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 			}
 		} else {
 			code = sendCommand(ctx, client, base, prefix, token, "POST", "deploys", step.req, f, "deploy", stdout, errout)
+		}
+		if f.detailedExitCode && code == exitDeployChanged {
+			changed = true
+			code = 0
 		}
 		result, capturedErr := capturedDocument(captured.Bytes())
 		if capturedErr != nil && code == 0 {
@@ -260,6 +270,8 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 	}
 	if f.dry && failed {
 		exit = 1
+	} else if changed {
+		exit = exitDeployChanged
 	}
 
 	if stoppedAt >= 0 {
@@ -305,21 +317,24 @@ func runDeployFieldStep(ctx context.Context, client *http.Client, target *agentc
 	if preview == nil {
 		var err error
 		var older bool
-		preview, older, err = requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout)
+		preview, older, err = requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout, !f.json)
 		if err != nil && !errors.As(err, &blockers) {
-			return reportDeployFieldError(errout, target, err, older)
+			return reportDeployFieldRequestError(out, errout, target, err, older, f.json)
 		}
+	}
+	if f.detailedExitCode {
+		return finishDetailedPreview(out, errout, target, step.app, preview, blockers, f.json)
 	}
 	f.shownDeployDiff = step.diffShown
 	if f.shownDeployDiff == nil {
 		shown, err := renderDeployFieldPreview(out, target, step.app, preview, blockers, f.dry)
 		if err != nil {
-			return reportDeployFieldError(errout, target, err, false)
+			return reportDeployFieldError(errout, target, err, false, !f.json)
 		}
 		f.shownDeployDiff = shown
 	}
 	if len(blockers) != 0 && (!f.dry || step.diffPreview != nil) {
-		return reportDeployFieldError(errout, target, blockers, false)
+		return reportDeployFieldError(errout, target, blockers, false, !f.json)
 	}
 	if f.dry {
 		return 0

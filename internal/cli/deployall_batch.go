@@ -59,7 +59,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 	if protected && !f.dry && !interactiveDeploy(f, out) {
 		return fail("deploy confirmation requires terminal input and preview output; run interactively or deploy an explicit digest")
 	}
-	fieldDiff := f.deployDiff && !f.json
+	fieldDiff := f.wantsDeployFieldPreview()
 	if !protected && (policy != agentclient.ProtectionLegacyUnprotected || fieldDiff) {
 		return false, 0
 	}
@@ -203,7 +203,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 
 func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, steps []deployStep, out, errout io.Writer) (bool, int) {
 	stop := func(i int, err error, older bool) (bool, int) {
-		code := reportDeployFieldError(errout, target, err, older)
+		code := reportDeployFieldRequestError(out, errout, target, err, older, f.json)
 		printDeployBatchStop(errout, target, steps, i, 0)
 		return true, code
 	}
@@ -212,12 +212,13 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 		if step.previewErr != "" {
 			continue
 		}
-		preview, older, err := requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout)
+		preview, older, err := requestDeployFieldPreview(ctx, client, target, &step.req, step.appliedID, step.tag, errout, !f.json)
 		if err != nil && !errors.As(err, &step.diffBlockers) {
 			if !f.dry {
 				return stop(i, err, older)
 			}
 			step.previewErr, step.previewOlder = err.Error(), older
+			step.previewFieldErr = err
 			continue
 		}
 		step.diffPreview = preview
@@ -256,7 +257,7 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 		return true, 130
 	}
 	if err != nil {
-		return true, reportDeployFieldError(errout, target, err, false)
+		return true, reportDeployFieldError(errout, target, err, false, !f.json)
 	}
 	if !yes || ctx.Err() != nil {
 		return true, 1
@@ -410,7 +411,7 @@ func guardTaggedKept(ctx context.Context, client *http.Client, target *agentclie
 		switch {
 		case m.Protected || policy == agentclient.ProtectionProtected || policy == agentclient.ProtectionLegacyProtected:
 			guardErr = fmt.Errorf("image app %s keeps a tagged digest; deploy an explicit digest", step.app)
-		case policy == agentclient.ProtectionLegacyUnprotected && (!f.deployDiff || f.json):
+		case policy == agentclient.ProtectionLegacyUnprotected && !f.wantsDeployFieldPreview():
 			guard := step.req
 			guard.DryRun = true
 			guard.Modified = guard.Modified || len(co.Changed) > 0

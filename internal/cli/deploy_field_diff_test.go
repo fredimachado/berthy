@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -389,5 +390,100 @@ func TestDeployDiffUsesPreviewForAdmission(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeployChangedPreviewCompatibility(t *testing.T) {
+	for _, flag := range []string{"", "--diff"} {
+		t.Run("diff="+flag, func(t *testing.T) {
+			cfg, _ := planDiffAgent(t, fieldImagePlan("v1", changedFieldDiff, replicaFieldDiff))
+			args := []string{"deploy", "api", "--version", "v1", "--dry-run", "-e", "dev", "--config", cfg, "--manifest-dir", apiManifestDir(t)}
+			if flag != "" {
+				args = append(args, flag)
+			}
+			var out, errs bytes.Buffer
+			if code := Run(args, &out, &errs); code != 0 || !strings.Contains(out.String(), "replicas") {
+				t.Fatalf("exit %d stdout %q stderr %q", code, &out, &errs)
+			}
+		})
+	}
+}
+
+func TestDeployDetailedExitCode(t *testing.T) {
+	const reason = "stateful app db would recreate database; deploy with --allow-recreate and an admin token"
+	compose := fmt.Sprintf(`{"app":"db","image":"","roles":[],"compose":{"project":"demo-dev-db","services":[{"name":"database","action":"recreate"}],"volumes":[]},"diff":{"changes":[{"area":"compose","change":"recreate database"}]},"release_diff":{"base":2,"fields":[{"path":["compose","database"],"note":"recreate database"}]}}`)
+	blocked := fmt.Sprintf(`{"app":"db","image":"","roles":[],"blockers":[%q],"compose":{"project":"demo-dev-db","services":[{"name":"database","action":"recreate"}],"volumes":[],"blockers":[%q]},"diff":{"changes":[{"area":"compose","change":"recreate database"}]},"release_diff":{"base":2,"fields":[{"path":["compose","database"],"note":"recreate database"}]}}`, reason, reason)
+	for _, tc := range []struct {
+		name, plan, diagnostic string
+		want                   int
+		compose, json, refusal bool
+	}{
+		{"first", fieldImagePlan("v1", `{"new":true}`, `{"base":0,"fields":[]}`), "new app", 5, false, false, false},
+		{"unchanged", fieldImagePlan("v1", sameFieldDiff, `{"base":17,"fields":[]}`), "no changes", 0, false, false, false},
+		{"field despite compact same", fieldImagePlan("v1", sameFieldDiff, replicaFieldDiff), "replicas", 5, false, false, false},
+		{"json", fieldImagePlan("v1", changedFieldDiff, replicaFieldDiff), `"app": "api"`, 5, false, true, false},
+		{"compose", compose, "recreate database", 5, true, false, false},
+		{"blocked", blocked, reason, 1, true, false, false},
+		{"compact only", fieldImagePlan("v1", changedFieldDiff, ""), "deploy field comparison unavailable", 1, false, false, false},
+		{"malformed", "{", "invalid agent response", 1, false, false, false},
+		{"refusal", "", "agent returned HTTP 400", 1, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if answerCapablePolicy(w, r) {
+					return
+				}
+				calls.Add(1)
+				var req api.DeployRequest
+				if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/deploys") || r.URL.RawQuery != "diff=fields" || json.NewDecoder(r.Body).Decode(&req) != nil || !req.DryRun {
+					t.Errorf("unexpected request: %s %s dry %v", r.Method, r.URL.String(), req.DryRun)
+				}
+				if tc.refusal {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"error":"operation unavailable or invalid"}`)
+					return
+				}
+				fmt.Fprint(w, tc.plan)
+			}))
+			defer server.Close()
+			cfg := ingressCLIConfig(t, server.URL)
+			app, dir := "api", apiManifestDir(t)
+			args := []string{"deploy", app, "--version", "v1"}
+			if tc.compose {
+				app = "db"
+				dir = writeComposeProject(t, composeManifest, "services:\n  database:\n    image: postgres:16\n")
+				args = []string{"deploy", app}
+			}
+			args = append(args, "--dry-run", "--detailed-exitcode", "-e", "dev", "--config", cfg, "--manifest-dir", dir)
+			if tc.json {
+				args = append(args, "--json")
+			}
+			var out, errs bytes.Buffer
+			code := Run(args, &out, &errs)
+			if code != tc.want || calls.Load() != 1 || !strings.Contains(out.String()+errs.String(), tc.diagnostic) {
+				t.Fatalf("exit %d calls %d stdout %q stderr %q", code, calls.Load(), &out, &errs)
+			}
+			if tc.json {
+				var got, want any
+				gotErr := json.Unmarshal(out.Bytes(), &got)
+				wantErr := json.Unmarshal([]byte(fieldImagePlan("v1", changedFieldDiff, "")), &want)
+				if gotErr != nil || wantErr != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("JSON plan %s, want %s (decode: %v / %v)", &out, fieldImagePlan("v1", changedFieldDiff, ""), gotErr, wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestDeployDetailedExitCodeRequiresDryRun(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	var out, errs bytes.Buffer
+	code := Run([]string{"deploy", "api", "--detailed-exitcode", "-e", "dev", "--config", cfg, "--manifest-dir", apiManifestDir(t)}, &out, &errs)
+	if code != 2 || !strings.Contains(errs.String(), "--dry-run") || calls.Load() != 0 {
+		t.Fatalf("exit %d calls %d stderr %q", code, calls.Load(), &errs)
 	}
 }

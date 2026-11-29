@@ -84,3 +84,4 @@
 79-setup-state-rollback 180
 80-setup-v080-config 90
 81-operation-watch 165
+82-deploy-comparison-exit 60

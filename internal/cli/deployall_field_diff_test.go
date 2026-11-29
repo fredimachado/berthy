@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -88,6 +89,59 @@ func assertFieldProjectCalls(t *testing.T, agent *fakeDeployAgent, want ...strin
 	}
 	if !slices.Equal(calls, want) {
 		t.Errorf("deploy calls %v, want %v", calls, want)
+	}
+}
+
+func TestProjectDeployDetailedExitCode(t *testing.T) {
+	for _, mode := range []string{"unchanged", "changed", "changed json", "later refusal"} {
+		t.Run(mode, func(t *testing.T) {
+			agent, args := fieldProjectFixture(t, false)
+			for app, base := range map[string]string{"api": "17", "redis": "4", "zstack": "9"} {
+				plan := agent.fieldPlans[app]
+				plan = plan[:strings.Index(plan, `,"release_diff":`)] + `,"release_diff":{"base":` + base + `,"fields":[]}}`
+				agent.fieldPlans[app] = plan
+			}
+			want := 0
+			if mode != "unchanged" {
+				agent.fieldPlans["api"] = strings.Replace(agent.fieldPlans["api"], `{"base":17,"fields":[]}`, replicaFieldDiff, 1)
+				want = 5
+			}
+			if mode == "later refusal" {
+				want = 1
+				agent.mixedPlans = false
+				delete(agent.fieldPlans, "redis")
+				delete(agent.plans, "redis")
+				agent.failPlan = map[string]bool{"redis": true}
+			}
+			args = append(args, "--dry-run", "--detailed-exitcode")
+			if mode == "changed json" {
+				args = append(args, "--json")
+			}
+			var out, errs bytes.Buffer
+			code := Run(args, &out, &errs)
+			if code != want {
+				t.Errorf("exit %d, want %d: stdout %q stderr %q", code, want, &out, &errs)
+			}
+			assertFieldProjectCalls(t, agent, "preview api?diff=fields", "preview redis?diff=fields", "preview zstack?diff=fields")
+			if mode == "later refusal" && (!strings.Contains(errs.String(), "plan refused for redis") || !strings.Contains(out.String(), "api  planned") || !strings.Contains(out.String(), "redis  failed")) {
+				t.Errorf("missing failure or summary: stdout %q stderr %q", &out, &errs)
+			}
+			if mode == "changed json" {
+				raw, err := capturedDocument(out.Bytes())
+				var doc struct{ Apps []deployAllEntry }
+				if err != nil || json.Unmarshal(raw, &doc) != nil || len(doc.Apps) != 3 {
+					t.Fatalf("expected one batch JSON document: %q, %v", &out, err)
+				}
+				for i, entry := range doc.Apps {
+					var got, want any
+					gotErr := json.Unmarshal(entry.Result, &got)
+					wantErr := json.Unmarshal([]byte(agent.plans[entry.App]), &want)
+					if entry.App != []string{"api", "redis", "zstack"}[i] || entry.Exit == nil || *entry.Exit != 0 || gotErr != nil || wantErr != nil || !reflect.DeepEqual(got, want) {
+						t.Errorf("invalid result: %+v, got %s, want %s (decode: %v / %v)", entry, entry.Result, agent.plans[entry.App], gotErr, wantErr)
+					}
+				}
+			}
+		})
 	}
 }
 

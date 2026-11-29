@@ -85,7 +85,7 @@ var changeCommands = []changeCommand{
 
 // changeFlagArgs is every flag a change command can be given, with the value it takes. -e is left out: every command reads it.
 var changeFlagArgs = [][]string{
-	{"--config", "cfg.json"}, {"--json"}, {"--dry-run"}, {"--adopt"}, {"--healthy"}, {"--replace-existing"},
+	{"--config", "cfg.json"}, {"--detailed-exitcode"}, {"--json"}, {"--dry-run"}, {"--adopt"}, {"--healthy"}, {"--replace-existing"},
 	{"--allow-recreate"}, {"--volumes"}, {"--tunnel"}, {"--all"}, {"--revert-schema"},
 	{"--confirm", "demo/dev"}, {"--backup", "main-db"}, {"--into", "volume"}, {"--exec", "db"}, {"--manifest-dir", "dir"},
 	{"--from", "stage"}, {"--version", "v1"}, {"--commit", "abc123"}, {"--request-id", "r1"}, {"--role", "web"}, {"--service", "postgres"}, {"--timeout", "1m"},
