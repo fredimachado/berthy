@@ -67,6 +67,32 @@ func (c *Controller) reportHistoryMaintenance(ctx context.Context, err error) er
 	return nil
 }
 
+func (c *Controller) runtimeRecovery(ctx context.Context, phase, publicErr string, cause error) state.Outcome {
+	var journalErr intentJournalError
+	if errors.As(cause, &journalErr) {
+		phase = "journal"
+	}
+	category := "failed"
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		category = "deadline_exceeded"
+	case errors.Is(ctx.Err(), context.Canceled):
+		category = "canceled"
+	case errors.Is(cause, errServiceChangedBeforeUpdate):
+		category = "service_changed"
+	case errors.Is(cause, errServiceUpdateUncertain):
+		category = "outcome_uncertain"
+	case errors.Is(cause, errNativeUpdateIncomplete):
+		category = "native_update_incomplete"
+	case phase == "journal":
+		category = "state_write_failed"
+	case phase == "drain" || phase == "completion":
+		category = "inspection_failed"
+	}
+	logctx.From(ctx, c.Log).InfoContext(ctx, "service operation requires recovery", "phase", phase, "error_category", category)
+	return state.Outcome{State: "recovery_required", Err: publicErr}
+}
+
 // reportEnd logs the committed end and tells the observer. op is the operation as it was before the end.
 func (c *Controller) reportEnd(ctx context.Context, op state.Operation, o state.Outcome, t target) {
 	logctx.From(ctx, c.Log).InfoContext(ctx, "operation ended", "state", o.State)

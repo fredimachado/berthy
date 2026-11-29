@@ -307,16 +307,22 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	deadline, _ := ctx.Deadline()
 	i := state.Intent{Ordinal: 1, Kind: "update", Role: b.Role, Name: b.Name, ServiceID: b.ServiceID, SeenVersion: live.Version, Generation: op.ID, Deadline: deadline, Before: live.Spec, Desired: desired, Uptime: uptime}
 	if err = applyIntent(ctx, c.Store, c.Engine, op.ID, i, auth); err != nil {
-		return state.Outcome{State: "recovery_required", Err: "service update requires recovery"}
+		return c.runtimeRecovery(ctx, "update", "service update requires recovery", err)
 	}
 	if _, err = waitHealthy(ctx, c.Engine, b.ServiceID, op.ID, n, startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
-		return state.Outcome{State: "recovery_required", Err: "service health requires recovery"}
+		return c.runtimeRecovery(ctx, "health", "service health requires recovery", err)
 	}
 	if err = waitDrain(ctx, c.Engine, b.ServiceID, op.ID); err != nil {
-		return state.Outcome{State: "recovery_required", Err: "service drain requires recovery"}
+		return c.runtimeRecovery(ctx, "drain", "service drain requires recovery", err)
+	}
+	// Scaling to or from zero leaves Swarm with no tasks to replace and no update status to wait for.
+	if n > 0 && updateHasTasks(i.Before) {
+		if err = waitUpdate(ctx, c.Engine, b.Name, b.ServiceID); err != nil {
+			return c.runtimeRecovery(ctx, "completion", "service update requires recovery", err)
+		}
 	}
 	if err = c.Store.MarkStep(ctx, op.ID, i.Ordinal, "verified", json.RawMessage(`{}`)); err != nil {
-		return state.Outcome{State: "recovery_required", Err: "service journal requires recovery"}
+		return c.runtimeRecovery(ctx, "journal", "service journal requires recovery", err)
 	}
 	return state.Outcome{State: "succeeded"}
 }

@@ -94,12 +94,23 @@ type beforeServiceMutation struct{ err error }
 func (e beforeServiceMutation) Error() string { return e.err.Error() }
 func (e beforeServiceMutation) Unwrap() error { return e.err }
 
+type intentJournalError struct{ err error }
+
+func (e intentJournalError) Error() string { return e.err.Error() }
+func (e intentJournalError) Unwrap() error { return e.err }
+
+var (
+	errServiceChangedBeforeUpdate = errors.New("service changed before update")
+	errServiceUpdateUncertain     = errors.New("service update outcome is uncertain")
+	errNativeUpdateIncomplete     = errors.New("native update did not complete")
+)
+
 func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i state.Intent, auth *engine.RegistryAuth) error {
 	if err := ctx.Err(); err != nil {
 		return beforeServiceMutation{err}
 	}
 	if err := j.RecordIntent(ctx, op, i); err != nil {
-		return beforeServiceMutation{err}
+		return beforeServiceMutation{intentJournalError{err}}
 	}
 	if err := ctx.Err(); err != nil {
 		return beforeServiceMutation{err}
@@ -118,18 +129,21 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 			return beforeServiceMutation{err}
 		}
 		if err != nil || live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
-			return beforeServiceMutation{errors.New("service changed before update")}
+			return beforeServiceMutation{errServiceChangedBeforeUpdate}
 		}
 		if err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth); err != nil {
 			live, inspectErr := e.InspectService(ctx, i.Name)
 			if inspectErr != nil || live.ID != i.ServiceID || !matchesStoredSpec(i.Desired, live.Spec) {
-				return errors.New("service update outcome is uncertain")
+				return errServiceUpdateUncertain
 			}
 		}
 	} else {
 		return beforeServiceMutation{errors.New("invalid service intent")}
 	}
-	return j.MarkStep(ctx, op, i.Ordinal, "issued", json.RawMessage(`{}`))
+	if err := j.MarkStep(ctx, op, i.Ordinal, "issued", json.RawMessage(`{}`)); err != nil {
+		return intentJournalError{err}
+	}
+	return nil
 }
 
 // compensate touches only a service that still exactly matches the journaled target.
@@ -619,7 +633,7 @@ func waitUpdate(ctx context.Context, e serviceMutator, name, id string) error {
 		case "completed":
 			return nil
 		case "rollback_started", "rollback_paused", "rollback_completed", "paused":
-			return errors.New("native update did not complete")
+			return errNativeUpdateIncomplete
 		}
 		if !pace.wait(ctx) {
 			return errors.New("update completion deadline exceeded")
