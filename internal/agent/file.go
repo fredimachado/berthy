@@ -66,24 +66,37 @@ type Hosted struct {
 var ErrOldLayout = errors.New("agent.json is in the layout of an earlier Berthy release: set the server up again with berthy setup")
 
 func ParseFile(b []byte) (File, error) {
+	f, _, err := ParseFileWithClusterPresence(b)
+	return f, err
+}
+
+// ParseFileWithClusterPresence also reports whether the input contained a cluster member, including a null value.
+func ParseFileWithClusterPresence(b []byte) (File, bool, error) {
 	var keys map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(b))
 	if err := dec.Decode(&keys); err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	if _, ok := keys["environment"]; ok {
-		return File{}, ErrOldLayout
+		return File{}, false, ErrOldLayout
+	}
+	hasCluster := false
+	for key := range keys {
+		if strings.EqualFold(key, "cluster") {
+			hasCluster = true
+			break
+		}
 	}
 	var f File
 	dec = json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
-		return File{}, err
+		return File{}, false, err
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return File{}, fmt.Errorf("invalid trailing JSON")
+		return File{}, false, fmt.Errorf("invalid trailing JSON")
 	}
-	return f, nil
+	return f, hasCluster, nil
 }
 
 func LoadFile(path string) (File, error) {

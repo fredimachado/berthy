@@ -238,6 +238,25 @@ func TestRemovalStagesOnlyConfigAndConfirmsProcessHealth(t *testing.T) {
 	r.checkMutations("record:pending,stage,probe,swap,restart,record:confirmed")
 }
 
+func TestRemovalRefusesMissingCluster(t *testing.T) {
+	r, opts := newRemovalRunner(t)
+	r.live = []byte(configWithoutCluster(t, string(r.live)))
+	original := bytes.Clone(r.live)
+	var failed StepResult
+	ok := Run(context.Background(), &Session{R: r, Opts: opts}, RemovalSteps(false), func(res StepResult) {
+		if res.Status == StatusFailed {
+			failed = res
+		}
+	})
+	if ok || failed.Step != "check" || failed.Detail != missingClusterError {
+		t.Fatalf("removal = %+v, want live config refusal at check", failed)
+	}
+	r.checkMutations("")
+	if !bytes.Equal(r.live, original) {
+		t.Fatal("removal changed the live config")
+	}
+}
+
 func TestRemovalRollbackLeavesTargetUsable(t *testing.T) {
 	for _, tt := range []struct {
 		name                     string
