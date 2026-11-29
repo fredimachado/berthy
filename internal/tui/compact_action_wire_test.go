@@ -32,28 +32,32 @@ func TestCompactRollbackWire(t *testing.T) {
 
 func checkCompactActionWire(t *testing.T, path string, kind actionKind, role, preview, execute string) {
 	t.Helper()
-	bodies := make(chan string, 2)
-	c, _ := agentServer(t, map[string]http.HandlerFunc{
-		"/v1/projects/demo/environments/prod/" + path: func(w http.ResponseWriter, r *http.Request) {
-			raw, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-			}
-			bodies <- string(raw)
-			_, _ = w.Write([]byte(`{}`)) // The fixture already recorded the body under test.
-		},
-	})
-	o := &actionOverlay{c: c, kind: kind, app: "api", role: role, dryID: "p", reqID: "r"}
 	for _, tc := range []struct {
 		name, id, want string
-		cmd            func() tea.Cmd
+		cmd            func(*actionOverlay) tea.Cmd
 		dry            bool
 	}{
-		{"preview", "p", preview, o.startPlan, true},
-		{"execution", "r", execute, o.run, false},
+		{"preview", "p", preview, (*actionOverlay).startPlan, true},
+		{"execution", "r", execute, (*actionOverlay).run, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.cmd()().(tea.BatchMsg)[1]()
+			bodies := make(chan string, 1)
+			c, _ := agentServer(t, map[string]http.HandlerFunc{
+				"/v1/projects/demo/environments/prod/" + path: func(w http.ResponseWriter, r *http.Request) {
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					select {
+					case bodies <- string(raw):
+					default:
+						t.Errorf("unexpected duplicate POST %s", r.URL.Path)
+					}
+					_, _ = w.Write([]byte(`{}`)) // The fixture already recorded the body under test.
+				},
+			})
+			o := &actionOverlay{c: c, kind: kind, app: "api", role: role, dryID: "p", reqID: "r"}
+			tc.cmd(o)().(tea.BatchMsg)[1]()
 			var got string
 			select {
 			case got = <-bodies:
