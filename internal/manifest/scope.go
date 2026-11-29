@@ -162,7 +162,7 @@ func pointerChange[V any](name string, prev, next *V) []string {
 }
 
 func sameJSON(a, b any) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
+	x, _ := json.Marshal(a) //nolint:errcheck // Validated environment settings contain only JSON values.
+	y, _ := json.Marshal(b) //nolint:errcheck // Validated environment settings contain only JSON values.
 	return bytes.Equal(x, y)
 }
