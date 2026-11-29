@@ -34,7 +34,7 @@ func (e *Engine) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 		return nil, false, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
+		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
 		return nil, false, &StatusError{Code: resp.StatusCode}
 	}
 	return resp.Body, info.Config.Tty, nil

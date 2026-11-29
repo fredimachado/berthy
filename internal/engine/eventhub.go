@@ -99,7 +99,7 @@ func (h *EventHub) Run(ctx context.Context) {
 		go func() {
 			select {
 			case <-ctx.Done():
-				stream.Close()
+				stream.Close() //nolint:errcheck // Cancellation ends the feed.
 			case <-over:
 			}
 		}()
@@ -117,7 +117,7 @@ func (h *EventHub) Run(ctx context.Context) {
 		}
 		close(over)
 		h.live.Store(false)
-		stream.Close()
+		stream.Close() //nolint:errcheck // The ended feed triggers reconnect or cancellation.
 		if ctx.Err() != nil {
 			return
 		}

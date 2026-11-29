@@ -108,10 +108,10 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 		}
 		return nil, nil, nil, fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stop := context.AfterFunc(ctx, func() { conn.Close() }) //nolint:errcheck // Context cancellation determines the stream error.
 	fail := func(err error) (net.Conn, *bufio.Reader, func() bool, error) {
 		stop()
-		conn.Close()
+		conn.Close() //nolint:errcheck // The handshake error or cancellation determines the result.
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
 		}
@@ -126,7 +126,7 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 		return fail(fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name.
 	}
 	status = resp.StatusCode
-	resp.Body.Close()
+	resp.Body.Close() //nolint:errcheck // The upgrade status determines the result.
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return fail(fmt.Errorf("invalid Docker attach response"))
