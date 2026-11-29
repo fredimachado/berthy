@@ -312,7 +312,7 @@ func (rt *routeRuntime) changeSecret(call routeCall, read readRouteBody[api.Secr
 		}
 	}
 	if refreshErr != nil || len(refreshed) > 0 {
-		d.Store.RecordAudit(ctx, sa, "registry_auth_refresh:"+req.Registry, outcome) //nolint:errcheck // The completed registry refresh determines the response.
+		recordRouteAudit(ctx, d.Store, sa, "registry_auth_refresh:"+req.Registry, outcome, "registry_auth_refresh")
 	}
 	json.NewEncoder(w).Encode(answer) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }

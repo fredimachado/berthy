@@ -12,6 +12,7 @@ import (
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
+	"berthy/internal/logctx"
 	"berthy/internal/metrics"
 	"berthy/internal/session"
 	"berthy/internal/state"
@@ -49,6 +50,12 @@ type routeCall struct {
 
 func (call routeCall) stateActor() state.Actor {
 	return state.Actor{ID: call.actor.ID, Name: call.actor.Name, Remote: call.actor.Remote}
+}
+
+func recordRouteAudit(ctx context.Context, store *state.Store, actor state.Actor, action, outcome, route string) {
+	if err := store.RecordAudit(ctx, actor, action, outcome); err != nil {
+		logctx.From(ctx, nil).WarnContext(ctx, "audit record failed", "route", route)
+	}
 }
 
 type routeRuntime struct {

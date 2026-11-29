@@ -3,9 +3,12 @@ package agent
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
@@ -700,5 +704,40 @@ func TestDescribeIncludesTheAppsJobs(t *testing.T) {
 	w = serveRequest(t, h, http.MethodGet, "/v1/projects/demo/environments/lab/apps/api", monitoringToken("a"))
 	if w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"jobs"`)) {
 		t.Fatalf("app without jobs: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestJobCancelLogsAuditFailureAndKeepsRefusal(t *testing.T) {
+	_, cfg := runtimeConfig(t)
+	s, err := state.Open(cfg.StateDir, cfg.KeyFile, cfg.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	recordRelease(t, s, "release-jobs", jobsManifest)
+	db, err := sql.Open("sqlite", filepath.Join(cfg.StateDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'private-audit-detail'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	ctx := logctx.With(t.Context(), slog.New(slog.NewJSONHandler(&log, nil)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/projects/demo/environments/lab/jobs/tick/cancel", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+monitoringToken("b"))
+	rec := httptest.NewRecorder()
+	h := NewDeploymentHandlerWithJobs(monitoringConfig(""), nil, nil, &deploy.Controller{Store: s, Environment: "lab"}, nil, jobScheduler(s, &blockingExec{}))
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "job is not running") {
+		t.Fatalf("response: %d %s", rec.Code, rec.Body.String())
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(log.Bytes(), &entry); err != nil {
+		t.Fatalf("log %q: %v", log.String(), err)
+	}
+	if entry["msg"] != "audit record failed" || entry["route"] != "job_cancel" || strings.Contains(log.String(), "private-audit-detail") {
+		t.Fatalf("log: %s", log.String())
 	}
 }

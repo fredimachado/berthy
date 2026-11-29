@@ -95,16 +95,16 @@ func (rt *routeRuntime) serveSession(call routeCall, read readRouteBody[session.
 	}
 	conn, brw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		_ = closeSession()                                                                        //nolint:errcheck // The failed hijack determines the response.
-		_ = d.Store.RecordAudit(ctx, sa, action, "ended: the connection could not be taken over") //nolint:errcheck // The failed hijack determines the response.
+		_ = closeSession() //nolint:errcheck // The failed hijack determines the response.
+		recordRouteAudit(ctx, d.Store, sa, action, "ended: the connection could not be taken over", "session")
 		writeError(w, 500, "internal", "session unavailable")
 		return
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Time{}) //nolint:errcheck // A closed connection is handled by the subsequent upgrade write.
 	if _, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+session.Upgrade+"\r\n\r\n"); err != nil {
-		_ = closeSession()                                                     //nolint:errcheck // The failed upgrade write already identifies the disconnect.
-		_ = d.Store.RecordAudit(ctx, sa, action, "ended: client disconnected") //nolint:errcheck // The client has disconnected and cannot receive an audit error.
+		_ = closeSession() //nolint:errcheck // The failed upgrade write already identifies the disconnect.
+		recordRouteAudit(ctx, d.Store, sa, action, "ended: client disconnected", "session")
 		return
 	}
 	outcome, end := bridge(ctx, s, conn, brw.Reader)
@@ -113,7 +113,7 @@ func (rt *routeRuntime) serveSession(call routeCall, read readRouteBody[session.
 		outcome += " (cleanup failed)"
 	}
 	// The session is over and the client has been told; a failure to record its end has nobody left to be reported to.
-	_ = d.Store.RecordAudit(context.WithoutCancel(ctx), sa, action, "ended: "+outcome) //nolint:errcheck // The client has already received the terminal frame.
+	recordRouteAudit(context.WithoutCancel(ctx), d.Store, sa, action, "ended: "+outcome, "session")
 	end()
 }
 
