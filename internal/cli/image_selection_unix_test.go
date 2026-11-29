@@ -89,6 +89,7 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 			}
 			prompt := make(chan promptResult, 1)
 			promptDone := make(chan struct{})
+			const stopMarker = "fixture ends prompt read"
 			go func() {
 				defer close(promptDone)
 				reader := bufio.NewReader(master)
@@ -100,13 +101,22 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 						return
 					}
 					seen.WriteByte(c)
+					if strings.HasSuffix(seen.String(), stopMarker) {
+						return
+					}
 				}
 				prompt <- promptResult{text: seen.String()}
 			}()
 			defer func() {
+				select {
+				case <-promptDone:
+				default:
+					// Closing a PTY master may leave a blocking read in progress.
+					_, _ = io.WriteString(tty, stopMarker)
+					<-promptDone
+				}
 				_ = master.Close()
 				<-done
-				<-promptDone
 			}()
 			select {
 			case result := <-prompt:
