@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,16 @@ import (
 	"berthy/internal/agentclient"
 	"berthy/internal/session"
 )
+
+func TestInteractiveReportsOutputFailure(t *testing.T) {
+	a := newSessionAgent(t, play(frame(session.Stdout, "private payload"), frame(session.Exit, `{"code":0}`)))
+	cfg := ingressCLIConfig(t, a.URL)
+	var stderr bytes.Buffer
+	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, confirmationWriter{errors.New("write failed")}, &stderr)
+	if code != 1 || stderr.Len() == 0 || strings.Contains(stderr.String(), "private payload") {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+}
 
 // sessionAgent is an agent that serves one interactive session: it records the request and the frames the client sends, and
 // plays script on the connection.

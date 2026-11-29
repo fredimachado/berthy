@@ -100,9 +100,15 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		}
 		switch kind {
 		case session.Stdout:
-			_, _ = out.Write(payload)
+			if _, err := out.Write(payload); err != nil {
+				fmt.Fprintln(errout, "cannot write session output")
+				return 1
+			}
 		case session.Stderr:
-			_, _ = errout.Write(payload)
+			if _, err := errout.Write(payload); err != nil {
+				fmt.Fprintln(errout, "cannot write session output")
+				return 1
+			}
 		case session.Exit:
 			var status session.ExitStatus
 			if json.Unmarshal(payload, &status) != nil || status.Code < 0 {
