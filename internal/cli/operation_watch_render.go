@@ -50,15 +50,15 @@ func (w *watchRender) accept(ev agentclient.OperationEvent) {
 	switch ev.Kind {
 	case "rollout":
 		var event api.RolloutEvent
-		_ = json.Unmarshal(ev.Data, &event)
+		_ = json.Unmarshal(ev.Data, &event) //nolint:errcheck // These fields only decorate progress; the operation status determines the result.
 		role, status = event.Role, event.Status
 	case "step":
 		var event api.StepEvent
-		_ = json.Unmarshal(ev.Data, &event)
+		_ = json.Unmarshal(ev.Data, &event) //nolint:errcheck // The step is optional progress; the operation status determines the result.
 		step = event.Step
 	case "verify":
 		var event api.VerifyEvent
-		_ = json.Unmarshal(ev.Data, &event)
+		_ = json.Unmarshal(ev.Data, &event) //nolint:errcheck // These fields only decorate progress; the operation status determines the result.
 		step, role, status = event.Step, event.Role, event.Status
 	}
 	if ev.ID != 0 {
@@ -137,13 +137,13 @@ func (w *watchRender) finish(state string, data []byte, output *watchOutput) int
 	var doc any
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	_ = dec.Decode(&doc)
+	_ = dec.Decode(&doc) //nolint:errcheck // ReadOperationWithRetry has already validated the status document.
 	if w.asJSON {
 		doc = redactOperationJSON(doc, w.redact...)
 	} else {
 		doc = safeJSONValue(doc, w.redact...)
 	}
-	data, _ = json.Marshal(doc)
+	data, _ = json.Marshal(doc) //nolint:errcheck // Redaction preserves the JSON types decoded from the validated status.
 	if output == nil && watchHasOutput(w.cmd) {
 		w.printResult(data)
 		return 1
@@ -162,7 +162,7 @@ func (w *watchRender) finish(state string, data []byte, output *watchOutput) int
 			outputField, _ := typ.FieldByName("Output")
 			exitField, _ := typ.FieldByName("ExitCode")
 			object[outputField.Tag.Get("json")], object[exitField.Tag.Get("json")] = output.Output, output.ExitCode
-			data, _ = json.Marshal(object)
+			data, _ = json.Marshal(object) //nolint:errcheck // The decoded JSON object gains only a string and an integer.
 		} else {
 			fmt.Fprint(w.out, output.Output)
 		}

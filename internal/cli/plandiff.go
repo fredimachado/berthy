@@ -102,7 +102,7 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 	}
 	preview := deployDiffPreview{Base: shared.Base, Fields: shared.Fields}
 	delete(plan, releaseDiffKey)
-	preview.Plan, _ = json.Marshal(plan)
+	preview.Plan, _ = json.Marshal(plan) //nolint:errcheck // Every raw member was decoded from the validated JSON object.
 	return preview, nil
 }
 

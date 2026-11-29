@@ -89,7 +89,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 			guard := step.req
 			guard.DryRun = true
 			guard.Modified = guard.Modified || len(co.Changed) > 0
-			payload, _ := json.Marshal(guard)
+			payload, _ := json.Marshal(guard) //nolint:errcheck // The prepared request contains the validated manifest and scalar request fields.
 			progress.Start("Checking legacy agent")
 			data, status, e := agentclient.Do(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 			progress.Close()
@@ -421,7 +421,7 @@ func guardTaggedKept(ctx context.Context, client *http.Client, target *agentclie
 			guard := step.req
 			guard.DryRun = true
 			guard.Modified = guard.Modified || len(co.Changed) > 0
-			payload, _ := json.Marshal(guard)
+			payload, _ := json.Marshal(guard) //nolint:errcheck // The prepared request contains the validated manifest and scalar request fields.
 			data, status, err := agentclient.Do(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 			switch {
 			case err != nil:
