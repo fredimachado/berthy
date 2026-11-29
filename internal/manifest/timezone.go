@@ -48,7 +48,7 @@ func canonicalZoneName(name string) bool {
 		if seg == "" || seg[0] < 'A' || seg[0] > 'Z' {
 			return false
 		}
-		if len(segments) > 1 && !(i > 0 && segments[0] == "Etc") && !upperSegments[seg] && !strings.ContainsFunc(seg, func(r rune) bool { return r >= 'a' && r <= 'z' }) {
+		if len(segments) > 1 && (i == 0 || segments[0] != "Etc") && !upperSegments[seg] && !strings.ContainsFunc(seg, func(r rune) bool { return r >= 'a' && r <= 'z' }) {
 			return false
 		}
 	}
