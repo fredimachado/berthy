@@ -17,10 +17,12 @@ From inside WSL:
 CI runs the harness in six shards for relevant changes on ready (non-draft) pull requests and on every push to `main`.
 Run one shard locally against the
 configured fixture with `mapfile -t scenarios < <(bash test/e2e/shard.sh 1 6); bash test/e2e/run.sh "${scenarios[@]}"`.
-`durations.txt` records seconds between scenario starts in Actions run 46096508758, including fixture setup; the last
-scenario in each shard ends at the summary. Give a new scenario an estimated duration, including fixture setup, when a
-main-run measurement is unavailable; replace the estimate with a later main-run measurement. The shard script retains a
-median fallback and assigns the longest scenarios to the lightest shard, then runs each shard in name order.
+`durations.txt` uses Actions run 46096508758 as its original baseline. Scenarios 71 and 75–78 use main run 46209424070
+at `7ae1558`. The measurements include fixture setup and run from each scenario's start to the next scenario's start.
+For the last scenario in a shard, the original baseline ends at the summary and the later run ends at its PASS line.
+When a main-run measurement is unavailable, use a timed harness run including fixture setup, then replace it with a later
+main-run measurement. The shard script retains a median fallback and assigns the longest scenarios to the lightest shard,
+then runs each shard in name order.
 
 With no scenario names, every `scenarios/*.sh` runs in name order. `--no-build` reuses the binaries already in
 `$E2E_ROOT/bin`. `--keep` leaves the agent and the fakes running after the run; stop them with `stop.sh`. The exit code
