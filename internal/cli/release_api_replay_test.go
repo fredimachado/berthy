@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -189,9 +190,14 @@ func releaseCLIDeploy(t *testing.T, path string) {
 		})
 		var out, errs bytes.Buffer
 		code := Run(args, &out, &errs)
-		all := out.String() + errs.String()
-		if code != 1 || !strings.Contains(all, id) || !strings.Contains(all, "failed") || !strings.Contains(all, "deployment preflight failed") {
+		if code != 1 {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+		}
+		lines := strings.Split(out.String(), "\n")
+		for _, want := range []string{"id: " + id, "state: failed", "error: deployment preflight failed"} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("summary missing line %q: stdout %q, stderr %q", want, out.String(), errs.String())
+			}
 		}
 	})
 	want := []string{"POST " + releasePrefix + "deploys", "GET " + events, "GET " + releasePrefix + "operations/" + id}
