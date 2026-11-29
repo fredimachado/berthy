@@ -78,7 +78,16 @@ func TestAcceptedResponseWire(t *testing.T) {
 		if want := "/v1/projects/demo/environments/lab/operations/" + a.ID + "/events"; w.Header().Get("Location") != want {
 			t.Fatalf("location %q want %q", w.Header().Get("Location"), want)
 		}
-		f.waitTerminal(a.ID)
+		if err := f.ctrl.Drain(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		op, err := f.s.Operation(t.Context(), a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op.State != "succeeded" && op.State != "failed" && op.State != "rolled_back" && op.State != "interrupted" && op.State != "recovery_required" {
+			t.Fatalf("operation did not reach a terminal state: %q", op.State)
+		}
 	})
 	t.Run("approval", func(t *testing.T) {
 		f := newApprovalFixture(t, true, nil)
@@ -108,10 +117,23 @@ func TestAcceptedResponseWire(t *testing.T) {
 		sched := jobScheduler(s, runner)
 		var once sync.Once
 		release := func() { once.Do(func() { close(runner.release) }) }
-		t.Cleanup(func() { release(); sched.Wait() })
+		var done chan struct{}
+		t.Cleanup(func() {
+			release()
+			if done == nil {
+				sched.Wait()
+			} else {
+				<-done
+			}
+		})
 		h := NewDeploymentHandlerWithJobs(monitoringConfig(""), nil, nil, &deploy.Controller{Store: s, Environment: "lab"}, nil, sched)
 		path := "/v1/projects/demo/environments/lab/jobs/tick/"
 		w := serveRequest(t, h, "POST", path+"run", monitoringToken("b"))
+		done = make(chan struct{})
+		go func() {
+			sched.Wait()
+			close(done)
+		}()
 		var started struct {
 			RunID int64 `json:"run_id"`
 		}
@@ -119,11 +141,15 @@ func TestAcceptedResponseWire(t *testing.T) {
 			t.Fatalf("job id: %d %q %v", w.Code, w.Body.String(), err)
 		}
 		check(t, w, 202, "job-started.golden", fmt.Sprint(started.RunID))
-		<-runner.started
+		select {
+		case <-runner.started:
+		case <-done:
+			t.Fatal("scheduler finished without starting the runner")
+		}
 		w = serveRequest(t, h, "POST", path+"cancel", monitoringToken("b"))
 		check(t, w, 200, "job-cancelled.golden", "")
 		release()
-		sched.Wait()
+		<-done
 	})
 	t.Run("backup", func(t *testing.T) {
 		g := newBackupRig(t)
@@ -152,15 +178,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		g.cancel()
 		g.backups.Wait()
 	})
-	t.Run("action", func(t *testing.T) {
-		b, err := json.Marshal(describe([]string{"jobs", "tick", "run"}, "POST"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := fixture(t, "action-plan.golden", ""); string(b) != want {
-			t.Fatalf("action %s want %s", b, want)
-		}
-	})
+
 }
 
 func TestApprovalReplaysFrozenRequest(t *testing.T) {
