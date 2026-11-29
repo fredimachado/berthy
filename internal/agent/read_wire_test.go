@@ -9,9 +9,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+
+	"berthy/internal/engine"
 
 	"berthy/internal/state"
 )
+
+type wireWaitEngine struct{ gateEngine }
+
+func (wireWaitEngine) InspectService(context.Context, string) (engine.ServiceSnapshot, error) {
+	return engine.ServiceSnapshot{ID: "service1", Spec: json.RawMessage(`{"Name":"demo-api-web","TaskTemplate":{"ContainerSpec":{"Labels":{}}},"Mode":{"Replicated":{"Replicas":0}}}`)}, nil
+}
 
 func wireReadCheck(t *testing.T, name string, w *httptest.ResponseRecorder, ids ...string) {
 	t.Helper()
@@ -73,7 +82,7 @@ func TestHistoryReadWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.Finish(ctx, success.ID, state.Outcome{State: "succeeded", SchemaBefore: "v0", SchemaAfter: "v1", Release: &state.Release{App: "api", Digest: "sha256:wire", Commit: "abc", Tag: "v1", Manifest: []byte(`{}`)}}); err != nil {
+	if err := f.s.Finish(ctx, success.ID, state.Outcome{State: "succeeded", SchemaBefore: "v0", SchemaAfter: "v1", Release: &state.Release{App: "api", Digest: "sha256:wire", Commit: "abc", Tag: "v1", Manifest: []byte(apManifestSource), Bindings: []state.Binding{{App: "api", Role: "web", Name: "demo-api-web", ServiceID: "service1"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	failed, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire-fail", ActorID: "ci", ActorName: "ci", Kind: "deploy", App: "api", Commit: "def", Modified: true, PublicRequest: []byte(`{}`)})
@@ -101,4 +110,20 @@ func TestHistoryReadWire(t *testing.T) {
 	} {
 		wireReadCheck(t, tc.name, f.call("GET", tc.path, tc.token, ""), success.ID, failed.ID)
 	}
+	f.ctrl.Engine = wireWaitEngine{}
+	synctest.Test(t, func(t *testing.T) {
+		wireReadCheck(t, "wait-read.golden", f.call("GET", "/wait/api", apReadToken, ""))
+	})
+	empty, _, err := f.s.Admit(ctx, state.Admission{RequestID: "empty-digest", ActorID: "ci", Kind: "deploy", App: "empty", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Finish(ctx, empty.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "empty", Manifest: []byte(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE releases SET created=1700000000000 WHERE app='empty'`); err != nil {
+		t.Fatal(err)
+	}
+	wireReadCheck(t, "history-empty-digest.golden", f.call("GET", "/history/empty", apReadToken, ""), empty.ID)
+
 }
