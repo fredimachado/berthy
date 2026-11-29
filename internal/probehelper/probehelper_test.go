@@ -289,12 +289,18 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 	joined := false
 	defer func() {
 		cancel()
+		l.Close()
 		if !joined {
-			l.Close()
-			<-done
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("server did not stop during cleanup")
+			}
 		}
 	}()
-	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/probe", strings.NewReader(`{"kind":"tcp","target":"127.0.0.1:1","timeout_ms":1000}`))
+	requestCtx, cancelRequest := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRequest()
+	req, _ := http.NewRequestWithContext(requestCtx, http.MethodPost, "http://"+addr+"/probe", strings.NewReader(`{"kind":"tcp","target":"127.0.0.1:1","timeout_ms":1000}`))
 	req.Header.Set("Authorization", "Bearer "+testToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
