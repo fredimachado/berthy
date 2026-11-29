@@ -108,7 +108,7 @@ func fromSDK(rm metricdata.ResourceMetrics) map[string][]point {
 		attrs := map[string]string{}
 		for it := set.Iter(); it.Next(); {
 			kv := it.Attribute()
-			attrs[string(kv.Key)] = kv.Value.Emit()
+			attrs[string(kv.Key)] = kv.Value.String()
 		}
 		out[name] = append(out[name], point{attrs, v})
 	}

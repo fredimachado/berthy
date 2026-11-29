@@ -127,7 +127,7 @@ func newRigOwned(t *testing.T, keep int, owner string) *rig {
 func (g *rig) newRunner(store *state.Store, wrap ...func(objectstore.Store) objectstore.Store) *Runner {
 	return &Runner{Store: store, Project: "demo", Env: "prod", Dir: g.stateDir, Now: g.clock.Now,
 		Objects: func(context.Context, manifest.Destination) (objectstore.Store, error) {
-			var s objectstore.Store = g.objects
+			var s = g.objects
 			for _, w := range wrap {
 				s = w(s)
 			}

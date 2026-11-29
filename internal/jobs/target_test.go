@@ -61,11 +61,11 @@ func TestStatusesListJobsWithNextAndLastRun(t *testing.T) {
 	if dump.Target != "postgres" {
 		t.Fatalf("dump: %+v", dump)
 	}
-	one, err := Statuses(ctx, store, m, "solo", now)
+	var one []api.JobStatus
+	one, err = Statuses(ctx, store, m, "solo", now)
 	if err != nil || len(one) != 1 || one[0].Name != "tick" {
 		t.Fatalf("filtered statuses: %+v %v", one, err)
 	}
-	var _ []api.JobStatus = one
 }
 
 // TestPickComposeContainerChoosesWhatAJobOrAnExecRunsIn: the running, non-one-off container of the named service, or of the

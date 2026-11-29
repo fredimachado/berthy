@@ -447,8 +447,8 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	failedAt := t.failedAt
 	m.mu.Unlock()
 	failing := cur.State == Warning || cur.State == Critical
-	alert := cur.State != "" && cur.State != Unknown && cur.State != cur.NotifiedState && !(cur.State == OK && (cur.NotifiedState == "" || cur.NotifiedState == OK))
-	if !alert && !(failing && cur.NotifiedState == cur.State) {
+	alert := cur.State != "" && cur.State != Unknown && cur.State != cur.NotifiedState && (cur.State != OK || (cur.NotifiedState != "" && cur.NotifiedState != OK))
+	if !alert && (!failing || cur.NotifiedState != cur.State) {
 		return
 	}
 	if !failedAt.IsZero() && now.Sub(failedAt) < retryAfter {
