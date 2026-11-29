@@ -191,7 +191,7 @@ func cloudflareGuide(name, token string, dns bool) secretGuide {
 	if dns {
 		perms = append(perms, cloudflarePermission{Key: cloudflareDNSPermission, Type: "edit"})
 	}
-	keys, _ := json.Marshal(perms) // a list of plain strings always marshals
+	keys, _ := json.Marshal(perms) //nolint:errcheck // A list of strings always marshals to JSON.
 	link := cloudflareTokenTemplate + url.QueryEscape(string(keys)) + "&name=" + url.QueryEscape(token)
 	intro := []string{name + " is the Cloudflare API token for managed ingress."}
 	if dns {
@@ -395,9 +395,9 @@ func askSecret(ctx context.Context, g secretGuide, prompt string, read func() ([
 }
 
 func wireSecret(value string) string {
-	encoded, _ := json.Marshal(value)
+	encoded, _ := json.Marshal(value) //nolint:errcheck // A string always marshals to JSON.
 	var wire string
-	_ = json.Unmarshal(encoded, &wire)
+	_ = json.Unmarshal(encoded, &wire) //nolint:errcheck // The preceding marshal produced a JSON string.
 	return wire
 }
 

@@ -467,7 +467,7 @@ func legacyKeptPlan(data []byte, m *manifest.Manifest, step deployStep) error {
 	if json.Unmarshal(data, &plan) != nil {
 		return invalid
 	}
-	plan[api.JSONField[api.DeployPlan]("Image")], _ = json.Marshal(canonical)
+	plan[api.JSONField[api.DeployPlan]("Image")], _ = json.Marshal(canonical) //nolint:errcheck // A string always marshals to JSON.
 	normalized, err := json.Marshal(plan)
 	if err != nil || imagePlan(normalized, m, step.req, canonical, tag) != nil {
 		return invalid

@@ -44,7 +44,7 @@ func redactDiagnosticJSONWith(data []byte, registryOnly bool, redact func(string
 			if !registryOnly || path == "diagnostic" {
 				safe := redact(v)
 				if safe != v {
-					encoded, _ := json.Marshal(safe)
+					encoded, _ := json.Marshal(safe) //nolint:errcheck // A string always marshals to JSON.
 					edits = append(edits, edit{start, int(dec.InputOffset()), []byte(escapeJSONC1(string(encoded)))})
 				}
 			}
