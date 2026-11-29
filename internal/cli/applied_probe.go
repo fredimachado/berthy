@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -35,7 +36,7 @@ func runHasAppliedApps(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, "has-applied-apps: must run as the agent user")
 		return 1
 	}
-	ctx, stop := commandContext()
+	ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
 	defer finishInterrupt(ctx, stop, &code)
 	return printAppliedApps(ctx, args[2], id, out, errout)
 }

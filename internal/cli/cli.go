@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -87,7 +88,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		return runVolumeExtract(os.Stdin, volarchive.TargetDir, errout)
 	}
 	if cmd == "mcp" || cmd == "ui" {
-		ctx, stop := commandContext()
+		ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
 		defer finishInterrupt(ctx, stop, &code)
 		if cmd == "mcp" {
 			return mcp.Run(ctx, args, os.Stdin, out, errout)

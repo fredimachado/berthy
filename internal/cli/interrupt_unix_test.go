@@ -116,11 +116,19 @@ func TestPSInterruptExits130(t *testing.T) {
 	}
 }
 
-func TestMCPInterruptExits130(t *testing.T) {
+func TestMCPSignalExit(t *testing.T) {
 	if os.Getenv(interruptChild) == "1" {
+		signal.Reset(syscall.SIGHUP)
 		runInterruptChild()
 	}
-	child := newInterruptChild(t, "TestMCPInterruptExits130", "http://127.0.0.1:1", "mcp")
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) { testMCPSignalExit(t, sig) })
+	}
+}
+
+func testMCPSignalExit(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	child := newInterruptChild(t, "TestMCPSignalExit", "http://127.0.0.1:1", "mcp")
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +164,19 @@ func TestMCPInterruptExits130(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("MCP did not answer initialize")
 	}
-	requireInterruptExit(t, child, func() { _ = stdin.Close() })
+	release := func() { _ = stdin.Close() }
+	if sig == syscall.SIGINT {
+		requireInterruptExit(t, child, release)
+	} else {
+		if err := child.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		err := waitForSignalChild(t, child, release, "MCP did not exit on SIGHUP")
+		status := child.ProcessState.Sys().(syscall.WaitStatus)
+		if !status.Signaled() || status.Signal() != sig {
+			t.Errorf("MCP wait status=%v exit=%d (%v), want termination by SIGHUP", status, child.ProcessState.ExitCode(), err)
+		}
+	}
 	if errs.Len() != 0 {
 		t.Errorf("interrupted MCP: stderr=%q", errs.String())
 	}
