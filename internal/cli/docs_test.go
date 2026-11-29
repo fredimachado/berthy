@@ -3,11 +3,20 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"berthy/internal/manifest"
 )
+
+func TestConfigSchemaReportsOutputFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	code := Run([]string{"config", "schema"}, confirmationWriter{errors.New("write failed")}, &stderr)
+	if code != 1 || stderr.Len() == 0 || strings.Contains(stderr.String(), "$schema") {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+}
 
 // runCLI runs the CLI with args and returns its exit code and what it printed to each stream.
 func runCLI(args ...string) (code int, out, errs string) {
