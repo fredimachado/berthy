@@ -386,6 +386,29 @@ func TestAgentUnreachableIsAToolError(t *testing.T) {
 	}
 }
 
+func TestMalformedAgentStatusIsAFixedToolError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = fmt.Fprint(buf, "HTTP/1.1 malformed-status invalid\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	t.Cleanup(server.Close)
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, connect(t, testConfig(u, t.TempDir())), "list_resources", nil)
+	want := "agent connection failed at " + u.Host + ": connection failed\n"
+	if !res.IsError || text(t, res) != want {
+		t.Fatalf("%v %q", res.IsError, text(t, res))
+	}
+}
+
 func TestExecuteDeployReadsTheManifestAndFollowsTheOperation(t *testing.T) {
 	agent, u := newFakeAgent(t)
 	agent.on("POST", "deploys", 202, `{"operation_id":"op1","events_url":"/v1/projects/demo/environments/dev/operations/op1/events"}`)
