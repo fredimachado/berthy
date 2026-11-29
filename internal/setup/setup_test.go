@@ -88,10 +88,7 @@ func dockerSteps() []Step { return Steps()[:5] }
 const listenIP = "172.31.250.10"
 
 func base() []string {
-	p := setuptest.NewProbeFacts("p5net")
-	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network", "ingress_subnets"} {
-		p[key] = []string{""}
-	}
+	p := setuptest.NewProbeFacts("p5net").NoDocker()
 	p["addr"] = []string{"127.0.0.1", listenIP + "/24"}
 	return p.Lines()
 }
@@ -567,7 +564,10 @@ func TestInstallFailureShowsTheLastLines(t *testing.T) {
 }
 
 func TestInstallUsesWgetWithoutCurl(t *testing.T) {
-	probe := probeWith(map[string]string{"arch": "aarch64", "addr": listenIP, "curl": "", "wget": "/usr/bin/wget", "docker": "", "docker_client_version": "", "docker_active": "", "docker_enabled": "", "docker_version": "", "swarm": "", "network": "", "ingress_subnets": ""})
+	p := setuptest.NewProbeFacts("p5net").NoDocker()
+	p["arch"], p["addr"] = []string{"aarch64"}, []string{listenIP}
+	p["curl"], p["wget"] = []string{""}, []string{"/usr/bin/wget"}
+	probe := p.Lines()
 	f := newServer(probe)
 	g := &sequenceServer{fakeServer: f, outputs: [][]string{probe, setUpServer()}}
 	got, _ := func() ([]StepResult, bool) {

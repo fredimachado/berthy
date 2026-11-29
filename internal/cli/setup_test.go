@@ -134,11 +134,7 @@ func (s *setupServer) ran(marker string) bool {
 func renderProbe(p setuptest.ProbeFacts) string { return strings.Join(p.Lines(), "\n") + "\n" }
 
 func freshProbe() string {
-	p := setuptest.NewProbeFacts(requestedNetwork)
-	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network", "ingress_subnets"} {
-		p[key] = []string{""}
-	}
-	return renderProbe(p)
+	return renderProbe(setuptest.NewProbeFacts(requestedNetwork).NoDocker())
 }
 
 // elfBinary writes the header of an executable ELF file for x86-64 and returns its path.

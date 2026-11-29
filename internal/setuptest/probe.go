@@ -20,6 +20,14 @@ func NewProbeFacts(network string) ProbeFacts {
 	}
 }
 
+// NoDocker sets the facts a host reports before Docker is installed.
+func (p ProbeFacts) NoDocker() ProbeFacts {
+	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network", "ingress_subnets"} {
+		p[key] = []string{""}
+	}
+	return p
+}
+
 // Installed adds the facts for an installed and running agent.
 func (p ProbeFacts) Installed(binSHA, unitSHA string) ProbeFacts {
 	for key, value := range map[string]string{
