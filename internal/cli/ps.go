@@ -19,7 +19,7 @@ func printPS(out, errout io.Writer, body []byte, asJSON, all bool) int {
 	}
 	apps := make([]api.App, len(records))
 	for i, record := range records {
-		if len(bytes.TrimSpace(record)) == 0 || bytes.TrimSpace(record)[0] != '{' || json.Unmarshal(record, &apps[i]) != nil {
+		if len(bytes.TrimSpace(record)) == 0 || bytes.TrimSpace(record)[0] != '{' || json.Unmarshal(record, &apps[i]) != nil || !apps[i].Ref.Complete() {
 			fmt.Fprintln(errout, "invalid agent response")
 			return 1
 		}

@@ -164,3 +164,20 @@ func TestPSOperationalColumns(t *testing.T) {
 		t.Errorf("stopped image shown as running: %s", &out)
 	}
 }
+
+func TestPSRejectsInventoryWithoutReference(t *testing.T) {
+	for _, body := range []string{`[{"error":"inventory unavailable"}]`, `[{"managed":false,"ref":{"kind":"swarm"}}]`, `[{"ref":{"name":"missing-kind"}}]`, `[{"ref":{"kind":"image","name":"valid"}},{"managed":false}]`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+			defer srv.Close()
+			cfg := ingressCLIConfig(t, srv.URL)
+			for _, flags := range [][]string{nil, {"--json"}} {
+				var out, errs bytes.Buffer
+				args := append([]string{"ps", "-e", "dev", "--config", cfg}, flags...)
+				if code := Run(args, &out, &errs); code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), "invalid agent response") {
+					t.Errorf("%v: exit %d stdout %q stderr %q", flags, code, &out, &errs)
+				}
+			}
+		})
+	}
+}

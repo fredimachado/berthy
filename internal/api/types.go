@@ -9,6 +9,10 @@ type AppRef struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 }
+
+// Complete reports whether the reference identifies an inventory row.
+func (r AppRef) Complete() bool { return r.Kind != "" && r.Name != "" }
+
 type App struct {
 	Managed    *bool       `json:"managed,omitempty"`
 	AppKey     string      `json:"app_key,omitempty"`
