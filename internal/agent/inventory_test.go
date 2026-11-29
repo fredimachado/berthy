@@ -22,37 +22,123 @@ import (
 )
 
 func TestLogicalInventoryPreservesForeignAndGroupsBindings(t *testing.T) {
-	apps := []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "legacy-web"}, Roles: []api.Role{{Name: "legacy-web", Running: 2}}}, {Ref: api.AppRef{Kind: "swarm", Name: "worker-svc"}, Roles: []api.Role{{Name: "worker-svc", Running: 1}}}, {Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Roles: []api.Role{{Name: "foreign"}}}, {Ref: api.AppRef{Kind: "compose", Name: "other"}}}
-	bindings := []state.Binding{{App: "api", Role: "web", Name: "legacy-web", ServiceID: "a"}, {App: "api", Role: "worker", Name: "worker-svc", ServiceID: "b"}}
-	out := logicalInventory(apps, bindings, map[string]string{"legacy-web": "a", "worker-svc": "b"})
-	if len(out) != 3 {
-		t.Fatalf("apps %v", out)
+	zero := uint64(0)
+	apps := []api.App{
+		{Ref: api.AppRef{Kind: "swarm", Name: "legacy-web"}, Roles: []api.Role{{Name: "legacy-web", Running: 2}}},
+		{Ref: api.AppRef{Kind: "swarm", Name: "worker-svc"}, Roles: []api.Role{{Name: "worker-svc", Desired: &zero}}},
+		{Ref: api.AppRef{Kind: "swarm", Name: "connector-svc"}, Roles: []api.Role{{Name: "connector-svc", Running: 1}}},
+		{Ref: api.AppRef{Kind: "swarm", Name: "legacy-web-extra"}},
+		{Ref: api.AppRef{Kind: "compose", Name: "other"}},
 	}
-	var image api.App
-	foreign := false
-	for _, a := range out {
-		if a.Ref.Kind == "image" && a.Ref.Name == "api" {
-			image = a
-		}
-		if a.Ref.Name == "foreign" {
-			foreign = true
-		}
+	bindings := []state.Binding{{App: "api", Role: "web", Name: "legacy-web", ServiceID: "a"}, {App: "api", Role: "worker", Name: "worker-svc", ServiceID: "b"}, {App: "ingress", Role: "connector", Name: "connector-svc", ServiceID: "c"}}
+	out := logicalInventory(apps, bindings, map[string]string{"legacy-web": "a", "worker-svc": "b", "connector-svc": "c"}, nil)
+	if len(out) != 4 {
+		t.Fatalf("apps: %+v", out)
 	}
-	if !foreign || len(image.Roles) != 2 || image.Roles[0].Name != "web" || image.Roles[0].Running != 2 || image.Roles[1].Name != "worker" {
-		t.Fatalf("image %v foreign %v", image, foreign)
+	for _, app := range out {
+		switch app.Ref.Name {
+		case "api":
+			if app.Managed == nil || !*app.Managed || app.AppKey != "api" || app.DockerName != "" || len(app.Roles) != 2 {
+				t.Fatalf("api: %+v", app)
+			}
+			if app.Roles[0].Name != "web" || app.Roles[0].DockerName != "legacy-web" || app.Roles[0].Running != 2 || app.Roles[1].Name != "worker" || app.Roles[1].DockerName != "worker-svc" || app.Roles[1].Desired == nil || *app.Roles[1].Desired != 0 || app.Roles[1].Running != 0 {
+				t.Errorf("roles: %+v", app.Roles)
+			}
+		case "ingress":
+			if app.Managed == nil || !*app.Managed || app.AppKey != "ingress" || app.DockerName != "connector-svc" || len(app.Roles) != 1 || app.Roles[0].DockerName != "connector-svc" {
+				t.Errorf("connector: %+v", app)
+			}
+		case "legacy-web-extra", "other":
+			if app.Managed == nil || *app.Managed || app.DockerName != app.Ref.Name {
+				t.Errorf("unmanaged: %+v", app)
+			}
+		default:
+			t.Errorf("unexpected app: %+v", app)
+		}
 	}
 }
 func TestLogicalInventoryNeverBindsMismatchedServiceID(t *testing.T) {
-	apps := []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "svc"}, Roles: []api.Role{{Name: "svc"}}}}
+	apps := []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "svc"}, Roles: []api.Role{{Name: "svc", Running: 1, Replicas: []api.Replica{{TaskID: "foreign"}}}}}}
 	bindings := []state.Binding{{App: "app", Role: "web", Name: "svc", ServiceID: "expected"}}
-	out := logicalInventory(apps, bindings, map[string]string{"svc": "foreign"})
-	for _, a := range out {
-		if a.Ref.Kind == "image" && len(a.Roles) > 0 && len(a.Roles[0].Replicas) > 0 {
-			t.Fatal("bound foreign service")
+	out := logicalInventory(apps, bindings, map[string]string{"svc": "foreign"}, nil)
+	if len(out) != 2 {
+		t.Fatalf("foreign inventory lost: %+v", out)
+	}
+	for _, app := range out {
+		switch app.Ref.Kind {
+		case "image":
+			if app.Managed == nil || !*app.Managed || app.AppKey != "app" || app.DockerName != "svc" || len(app.Roles) != 1 || app.Roles[0].DockerName != "svc" || app.Roles[0].Running != 0 || len(app.Roles[0].Replicas) != 0 {
+				t.Errorf("bound app: %+v", app)
+			}
+		case "swarm":
+			if app.Managed == nil || *app.Managed || app.DockerName != "svc" || app.Roles[0].Running != 1 {
+				t.Errorf("foreign service: %+v", app)
+			}
+		default:
+			t.Errorf("unexpected app: %+v", app)
 		}
 	}
-	if len(out) != 2 {
-		t.Fatalf("foreign inventory lost: %v", out)
+}
+
+func TestInventoryUsesAppliedComposeProject(t *testing.T) {
+	id := scope.ID{Project: "demo", Environment: "lab"}
+	sh, f := hostedFile(t, id)
+	sh.Engine = inventoryEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/v1.44") {
+		case "/containers/json":
+			fmt.Fprint(w, `[{"Id":"ours","State":"exited","Status":"Exited (0)","Labels":{"com.docker.compose.project":"custom-db","com.docker.compose.service":"db"}},{"Id":"foreign","State":"exited","Labels":{"com.docker.compose.project":"unrelated","com.docker.compose.service":"db"}}]`)
+		case "/services":
+			fmt.Fprint(w, `[]`)
+		case "/containers/ours/json", "/containers/foreign/json":
+			fmt.Fprint(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	h, err := Open(sh, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	recordBoundRelease(t, h.runtimes[id].deployment.Store, "compose", `{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yml","project_name":"custom-db"}}}`, nil)
+	for _, path := range []string{"apps", "apps/compose:custom-db"} {
+		w := serve(h, http.MethodGet, id.APIPath()+path, adminOf(f, 0), "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		var apps []api.App
+		if path == "apps" {
+			err = json.Unmarshal(w.Body.Bytes(), &apps)
+		} else {
+			var app api.App
+			err = json.Unmarshal(w.Body.Bytes(), &app)
+			apps = []api.App{app}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == "apps" && len(apps) != 2 {
+			t.Fatalf("apps: %+v", apps)
+		}
+		seen := map[string]bool{}
+		for _, app := range apps {
+			seen[app.Ref.Name] = true
+			switch app.Ref.Name {
+			case "custom-db":
+				if app.Ref.Kind != "compose" || app.Managed == nil || !*app.Managed || app.AppKey != "db" || app.DockerName != "custom-db" || len(app.Roles) != 1 || app.Roles[0].Running != 0 || len(app.Roles[0].Replicas) != 1 {
+					t.Errorf("%s managed: %+v", path, app)
+				}
+			case "unrelated":
+				if app.Managed == nil || *app.Managed || app.AppKey != "" || app.DockerName != "unrelated" {
+					t.Errorf("%s unrelated: %+v", path, app)
+				}
+			default:
+				t.Errorf("%s unexpected: %+v", path, app)
+			}
+		}
+		if !seen["custom-db"] || (path == "apps" && !seen["unrelated"]) {
+			t.Errorf("%s missing projects: %+v", path, apps)
+		}
 	}
 }
 

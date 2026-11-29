@@ -117,4 +117,30 @@ else
   fail "default inventory contains managed refs and excludes unmanaged fixtures" "$json"
 fi
 
+main_name=$(d service inspect -f '{{.Spec.Name}}' "$PROJECT-$ENVN-web-main"); code=$?
+expect_code "inspect main Docker service name" 0 "$code"
+worker_name=$(d service inspect -f '{{.Spec.Name}}' "$PROJECT-$ENVN-web-worker"); code=$?
+expect_code "inspect worker Docker service name" 0 "$code"
+compose_id=$(d ps -aq --filter "label=com.docker.compose.project=$managed_project" --filter label=com.docker.compose.service=db); code=$?
+expect_code "find managed Compose container" 0 "$code"
+compose_name=$(d inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$compose_id"); code=$?
+expect_code "inspect managed Compose project label" 0 "$code"
+if jq -e --arg main "$main_name" --arg worker "$worker_name" --arg project "$compose_name" '
+  any(.[]; .ref.kind == "image" and .ref.name == "web" and .managed == true and .app_key == "web" and
+    any(.roles[]; .name == "main" and .docker_name == $main) and
+    any(.roles[]; .name == "worker" and .docker_name == $worker)) and
+  any(.[]; .ref.kind == "compose" and .ref.name == $project and .managed == true and .app_key == "db" and .docker_name == $project)
+' <<< "$json" >/dev/null; then
+  pass "inventory names the recorded Docker services and Compose project"
+else
+  fail "inventory names the recorded Docker services and Compose project" "$json"
+fi
+detail=$(adm describe "compose:$managed_project" --json 2>"$RUN/inventory-describe.err"); code=$?
+expect_code "describe the managed Compose project by canonical ref" 0 "$code" "$(cat "$RUN/inventory-describe.err")"
+if [ "$code" -eq 0 ] && jq -e --arg project "$compose_name" '.ref.kind == "compose" and .ref.name == $project and .app_key == "db" and .docker_name == $project' <<< "$detail" >/dev/null; then
+  pass "Compose detail preserves the canonical project ref"
+else
+  fail "Compose detail preserves the canonical project ref" "$detail"
+fi
+
 finish
