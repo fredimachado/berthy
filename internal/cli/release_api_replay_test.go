@@ -161,32 +161,32 @@ func releaseCLIDeploy(t *testing.T, path string) {
 	id, events := releaseAccepted(t, old["agent-accepted.golden"])
 	args := releaseCLIArgs(t)
 	var calls []string
-	releaseClient(t, func(r *http.Request) releaseResponse {
-		calls = append(calls, r.Method+" "+r.URL.Path)
-		switch r.Method + " " + r.URL.Path {
-		case "POST " + releasePrefix + "deploys":
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-			}
-			releaseEqualJSON(t, body, bodies["cli-deploy.golden"])
-			obj := releaseObject(t, body)
-			for _, key := range []string{"dry_run", "expected_applied"} {
-				if _, ok := obj[key]; ok {
-					t.Errorf("request contains %s", key)
-				}
-			}
-			return old["agent-accepted.golden"]
-		case "GET " + events:
-			return old["agent-events.golden"]
-		case "GET " + releasePrefix + "operations/" + id:
-			return old["agent-operation.golden"]
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			return releaseResponse{Status: 500}
-		}
-	})
 	synctest.Test(t, func(t *testing.T) {
+		releaseClient(t, func(r *http.Request) releaseResponse {
+			calls = append(calls, r.Method+" "+r.URL.Path)
+			switch r.Method + " " + r.URL.Path {
+			case "POST " + releasePrefix + "deploys":
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				releaseEqualJSON(t, body, bodies["cli-deploy.golden"])
+				obj := releaseObject(t, body)
+				for _, key := range []string{"dry_run", "expected_applied"} {
+					if _, ok := obj[key]; ok {
+						t.Errorf("request contains %s", key)
+					}
+				}
+				return old["agent-accepted.golden"]
+			case "GET " + events:
+				return old["agent-events.golden"]
+			case "GET " + releasePrefix + "operations/" + id:
+				return old["agent-operation.golden"]
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				return releaseResponse{Status: 500}
+			}
+		})
 		var out, errs bytes.Buffer
 		code := Run(args, &out, &errs)
 		all := out.String() + errs.String()
