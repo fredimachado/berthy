@@ -27,6 +27,21 @@ func (s Staged) prepareProbeInSwap() bool {
 
 // State paths are interpreted from /, the system service's working directory.
 const stateDirectory = `
+case "$1" in /*) dir=$1;; *) dir=/$1;; esac
+[ ! -L "$dir" ] || exit 1
+`
+
+const stageStateFiles = `
+stage=$(mktemp -d '.state-setup.XXXXXX') || exit 1
+trap 'rm -f -- "$stage/state.db" "$stage/state.db-wal" "$stage/manifest"; rmdir -- "$stage"' EXIT
+stage_file() {
+  [ -f "$1" ] && [ ! -L "$1" ] && cp -- "$1" "$stage/$2" && chmod 0600 "$stage/$2"
+}
+`
+
+// Publish the manifest last so it describes a complete capture. Keep one
+// even for an absent database so the guard can undo candidate-created state.
+const captureState = stateDirectory + `
 state_absent() {
   detail=$(LC_ALL=C stat -- "$1" 2>&1) && return 1
   case "$detail" in
@@ -35,56 +50,52 @@ state_absent() {
   printf '%s\n' "$detail" >&2
   return 1
 }
-case "$1" in /*) dir=$1;; *) dir=/$1;; esac
-[ ! -L "$dir" ] || exit 1
+umask 077
 if ! cd "$dir" 2>/dev/null; then
-  state_absent "$dir"
-  exit "$?"
+  state_absent "$dir" && mkdir -p -- "$dir" && cd "$dir" || exit 1
 fi
 [ -x "." ] || exit 1
-`
-
-const stageStateFiles = `
-umask 077
-stage=$(mktemp -d '.state-setup.XXXXXX') || exit 1
-trap 'rm -f -- "$stage/state.db" "$stage/state.db-wal"; rmdir -- "$stage"' EXIT
-stage_file() {
-  [ -f "$1" ] && [ ! -L "$1" ] && cp -- "$1" "$stage/$2" && chmod 0600 "$stage/$2"
-}
-`
-
-const captureState = stateDirectory + `
-if [ ! -e "state.db" ] && [ ! -L "state.db" ]; then
-  state_absent "state.db" || exit 1
-  rm -f -- "state.db.prev" "state.db-wal.prev"
-  exit "$?"
-fi
 ` + stageStateFiles + `
-stage_file "state.db" "state.db" || exit 1
-if [ -e "state.db-wal" ] || [ -L "state.db-wal" ]; then
-  stage_file "state.db-wal" "state.db-wal" || exit 1
-  mv -fT -- "$stage/state.db-wal" "state.db-wal.prev" || exit 1
+if [ ! -e "state.db" ] && [ ! -L "state.db" ]; then
+  state_absent "state.db" && state_absent "state.db-wal" || exit 1
+  rm -f -- "state.db.prev" "state.db-wal.prev" || exit 1
+  captured=absent
 else
-  state_absent "state.db-wal" && rm -f -- "state.db-wal.prev" || exit 1
+  stage_file "state.db" "state.db" || exit 1
+  if [ -e "state.db-wal" ] || [ -L "state.db-wal" ]; then
+    stage_file "state.db-wal" "state.db-wal" || exit 1
+    mv -fT -- "$stage/state.db-wal" "state.db-wal.prev" || exit 1
+    captured=db+wal
+  else
+    state_absent "state.db-wal" && rm -f -- "state.db-wal.prev" || exit 1
+    captured=db
+  fi
+  mv -fT -- "$stage/state.db" "state.db.prev" || exit 1
 fi
-mv -fT -- "$stage/state.db" "state.db.prev"
+printf '%s\n' "$captured" > "$stage/manifest" && chmod 0600 "$stage/manifest" &&
+  mv -fT -- "$stage/manifest" "state.db.prev.manifest"
 `
 
 const restoreState = stateDirectory + `
-if [ ! -e "state.db.prev" ] && [ ! -L "state.db.prev" ]; then
-  state_absent "state.db.prev"
-  exit "$?"
-fi
+cd "$dir" || exit 1
+[ -f "state.db.prev.manifest" ] && [ ! -L "state.db.prev.manifest" ] || exit 1
+captured=$(cat -- "state.db.prev.manifest") || exit 1
+case "$captured" in
+  absent)
+    rm -f -- "state.db" "state.db-wal" "state.db-shm" "state.db-journal"
+    exit "$?";;
+  db|db+wal) ;;
+  *) exit 1;;
+esac
+umask 077
 ` + stageStateFiles + `
 stage_file "state.db.prev" "state.db" || exit 1
-if [ -e "state.db-wal.prev" ] || [ -L "state.db-wal.prev" ]; then
+if [ "$captured" = db+wal ]; then
   stage_file "state.db-wal.prev" "state.db-wal" || exit 1
-else
-  state_absent "state.db-wal.prev" || exit 1
 fi
 rm -f -- "state.db-wal" "state.db-shm" "state.db-journal" || exit 1
 mv -fT -- "$stage/state.db" "state.db" || exit 1
-if [ -f "$stage/state.db-wal" ]; then mv -fT -- "$stage/state.db-wal" "state.db-wal" || exit 1; fi
+if [ "$captured" = db+wal ]; then mv -fT -- "$stage/state.db-wal" "state.db-wal" || exit 1; fi
 `
 
 func stateWork(dirs []string, script, failure string) string {

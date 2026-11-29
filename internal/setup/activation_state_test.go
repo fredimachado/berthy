@@ -327,18 +327,23 @@ func TestActivationSQLiteChild(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestActivationRestoresCommittedStateAfterSchemaUpgrade(t *testing.T) {
-	f := newStateActivationFixture(t)
-	quoted := f.dirs[1]
+func writeActivationWAL(t *testing.T, dir string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestActivationSQLiteChild$")
-	cmd.Env = append(os.Environ(), "BERTHY_TEST_ACTIVATION_WAL="+quoted)
+	cmd.Env = append(os.Environ(), "BERTHY_TEST_ACTIVATION_WAL="+dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WAL writer: %v: %s", err, out)
 	}
+}
+
+func TestActivationRestoresCommittedStateAfterSchemaUpgrade(t *testing.T) {
+	f := newStateActivationFixture(t)
+	quoted := f.dirs[1]
+	writeActivationWAL(t, quoted)
 	oldWAL := f.read(filepath.Join(quoted, "state.db-wal"))
 	f.swap(f.session())
 	saved, err := os.ReadFile(filepath.Join(quoted, "state.db-wal.prev"))
@@ -394,6 +399,56 @@ func TestStateRestoreFailureLeavesAgentStopped(t *testing.T) {
 	if res.Code == 0 || !strings.Contains(string(res.Stdout), "guard=restore-failed") ||
 		stop < 0 || strings.Contains(calls, "started ") || f.read(f.cfg) != "candidate config" {
 		t.Fatalf("want stopped service and candidate config after failed state restore: %d %q\n%s", res.Code, res.Stdout, calls)
+	}
+}
+
+func TestStateRestoreRequiresSavedWAL(t *testing.T) {
+	f := newStateActivationFixture(t)
+	writeActivationWAL(t, f.dirs[1])
+	f.swap(f.session())
+	if err := os.Remove(filepath.Join(f.dirs[1], "state.db-wal.prev")); err != nil {
+		t.Fatal(err)
+	}
+	res := f.recover()
+	calls := f.read(f.calls)
+	if res.Code == 0 || !strings.Contains(string(res.Stdout), "guard=restore-failed") ||
+		strings.Contains(calls, "started ") || f.read(f.cfg) != "candidate config" {
+		t.Fatalf("missing saved WAL should leave the service stopped: %d %q\n%s", res.Code, res.Stdout, calls)
+	}
+}
+
+func TestStateRestoreRemovesDatabaseCreatedByCandidate(t *testing.T) {
+	for _, directoryExists := range []bool{true, false} {
+		t.Run(fmt.Sprintf("directory exists=%t", directoryExists), func(t *testing.T) {
+			f := newStateActivationFixture(t)
+			dir := f.dirs[1]
+			db := filepath.Join(dir, "state.db")
+			if directoryExists {
+				if err := os.Remove(db); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(dir, dir+".unused"); err != nil {
+				t.Fatal(err)
+			}
+			f.swap(f.session())
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			activationSQL(t, dir, "CREATE TABLE candidate (value TEXT)")
+			for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+				f.write(db+suffix, "candidate")
+			}
+
+			res := f.recover()
+			if res.Code != 0 || !strings.Contains(string(res.Stdout), "guard=restored") {
+				t.Fatalf("restore = %d %q", res.Code, res.Stdout)
+			}
+			for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+				if _, err := os.Lstat(db + suffix); !os.IsNotExist(err) {
+					t.Errorf("candidate file %s survived rollback: %v", db+suffix, err)
+				}
+			}
+		})
 	}
 }
 

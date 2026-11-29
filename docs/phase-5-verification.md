@@ -226,9 +226,9 @@ berthy setup -e prod --host ops@10.0.0.5 --config $CFG
 berthy setup -e prod --host ops@10.0.0.5 --config $CFG --binary ./berthy-linux-amd64
 ```
 
-Only the agent's process restarts, and the apps keep running (D1e: same container id and start time). The previous binary is
-kept as `/usr/local/bin/berthy.prev`. If the new agent does not answer `/healthz` within 30 seconds, setup puts the previous one
-back and says so. `berthy doctor` prints a note when the agent and the CLI have different versions.
+In D1e, only the agent's process restarted and the app kept its container ID and start time. That build saved the previous
+binary as `/usr/local/bin/berthy.prev` and used a 30-second health wait. The current upgrade and rollback order is in the
+[setup specification](spec-v1.md#what-it-does). `berthy doctor` prints a note when the agent and CLI have different versions.
 
 ## Rerun
 
