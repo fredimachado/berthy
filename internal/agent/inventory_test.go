@@ -186,6 +186,9 @@ func TestInventoryLeavesOutWhatOtherEnvironmentsHold(t *testing.T) {
 		if a.Ref.Name == "foreign" || a.Ref.Name == "foreign-compose" {
 			t.Fatalf("foreign app visible: %+v", apps)
 		}
+		if a.Managed == nil || *a.Managed || a.DockerName != a.Ref.Name {
+			t.Errorf("discovery-only app lacks unmanaged metadata: %+v", a)
+		}
 	}
 	if len(apps) != 2 {
 		t.Fatalf("unclaimed apps lost: %+v", apps)
