@@ -123,8 +123,8 @@ func declaredRoutes() []envRoute {
 		{pattern: "applied/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleApplied},
 		{pattern: "audit", method: "GET", scope: "read", handle: (*routeRuntime).handleAudit},
 		{pattern: "lock", method: "GET", scope: "read", handle: (*routeRuntime).handleLockStatus},
-		jsonRoute[lockBody](envRoute{pattern: "lock/acquire", method: "POST", scope: "deploy", kind: "lock acquire", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockAcquire),
-		jsonRoute[lockBody](envRoute{pattern: "lock/release", method: "POST", scope: "deploy", kind: "lock release", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockRelease),
+		jsonRoute[api.LockRequest](envRoute{pattern: "lock/acquire", method: "POST", scope: "deploy", kind: "lock acquire", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockAcquire),
+		jsonRoute[api.LockRequest](envRoute{pattern: "lock/release", method: "POST", scope: "deploy", kind: "lock release", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockRelease),
 
 		// For other methods on the collection, the expected method is POST.
 		{pattern: "secrets", method: "GET", scope: "admin", handle: (*routeRuntime).handleSecretList},
@@ -220,11 +220,6 @@ type restoreBody struct {
 type resolveBody struct {
 	Reason string `json:"reason"`
 	DryRun bool   `json:"dry_run"`
-}
-
-type lockBody struct {
-	Message string `json:"message"`
-	DryRun  bool   `json:"dry_run"`
 }
 
 type secretBody struct {

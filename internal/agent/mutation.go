@@ -144,29 +144,29 @@ func (rt *routeRuntime) handleLockStatus(call routeCall) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	l, err := d.Store.Lock(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
-		json.NewEncoder(w).Encode(map[string]bool{"locked": false}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+		json.NewEncoder(w).Encode(api.LockStatus{Locked: false}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
 	if err != nil {
 		operationError(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"locked": true, "holder": l.Holder, "reason": l.Reason, "acquired": l.Acquired, "operation_id": l.OperationID}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.LockStatus{Acquired: &l.Acquired, Holder: &l.Holder, Locked: true, OperationID: &l.OperationID, Reason: &l.Reason}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleLockAcquire(call routeCall, read readRouteBody[lockBody]) {
-	rt.changeLock(call, read, func(req lockBody) error {
+func (rt *routeRuntime) handleLockAcquire(call routeCall, read readRouteBody[api.LockRequest]) {
+	rt.changeLock(call, read, func(req api.LockRequest) error {
 		return rt.d.Store.AcquireManual(call.r.Context(), call.stateActor(), call.actor.Name, req.Message)
 	})
 }
 
-func (rt *routeRuntime) handleLockRelease(call routeCall, read readRouteBody[lockBody]) {
-	rt.changeLock(call, read, func(lockBody) error {
+func (rt *routeRuntime) handleLockRelease(call routeCall, read readRouteBody[api.LockRequest]) {
+	rt.changeLock(call, read, func(api.LockRequest) error {
 		return rt.d.Store.ReleaseManual(call.r.Context(), call.stateActor())
 	})
 }
 
-func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[lockBody], change func(lockBody) error) {
+func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[api.LockRequest], change func(api.LockRequest) error) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	req, err := read()
 	if err != nil {
@@ -179,10 +179,7 @@ func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[lockBody],
 			operationError(w, lockErr)
 			return
 		}
-		plan := map[string]any{"action": call.row.kind, "currently_locked": lockErr == nil}
-		if req.Message != "" {
-			plan["message"] = req.Message
-		}
+		plan := api.LockPlan{Action: call.row.kind, CurrentlyLocked: lockErr == nil, Message: req.Message}
 		json.NewEncoder(w).Encode(plan) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
@@ -191,7 +188,7 @@ func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[lockBody],
 		operationError(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]bool{"ok": true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.OK{OK: true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleSecretList(call routeCall) {

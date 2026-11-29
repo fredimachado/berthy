@@ -244,8 +244,18 @@ func (c *client) fetchApps() tea.Cmd {
 
 func (c *client) fetchLock() tea.Cmd {
 	return c.fetch("lock", "lock", "", func(b []byte) (tea.Msg, error) {
-		v, err := decodeJSON[lockInfo](b)
-		return lockMsg(v), err
+		v, err := decodeJSON[api.LockStatus](b)
+		info := lockInfo{Locked: v.Locked}
+		if v.Holder != nil {
+			info.Holder = *v.Holder
+		}
+		if v.Reason != nil {
+			info.Reason = *v.Reason
+		}
+		if v.Acquired != nil {
+			info.Acquired = *v.Acquired
+		}
+		return lockMsg(info), err
 	})
 }
 
