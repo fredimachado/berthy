@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"berthy/internal/api"
 	"berthy/internal/state"
 )
 
@@ -41,15 +42,7 @@ type CancelRefused string
 
 func (e CancelRefused) Error() string { return string(e) }
 
-// CancelPlan is what a cancel does, or would do: the operation, and whether the cancel is accepted. A cancel that is not
-// accepted says why.
-type CancelPlan struct {
-	OperationID string `json:"operation_id"`
-	Kind        string `json:"kind"`
-	App         string `json:"app,omitempty"`
-	Accepted    bool   `json:"accepted"`
-	Reason      string `json:"reason,omitempty"`
-}
+type CancelPlan = api.CancelPlan
 
 // The reasons a cancel is refused, apart from the kind of the operation and the one its point of no return records.
 const (

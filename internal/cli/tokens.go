@@ -50,17 +50,6 @@ func parseExpires(s string, now time.Time) (time.Time, error) {
 	return at.UTC(), nil
 }
 
-// tokenRow is one token as the agent lists it.
-type tokenRow struct {
-	Name     string     `json:"name"`
-	Scope    string     `json:"scope"`
-	Agent    bool       `json:"agent"`
-	Origin   string     `json:"origin"`
-	Created  *time.Time `json:"created"`
-	Expires  *time.Time `json:"expires"`
-	LastUsed *time.Time `json:"last_used"`
-}
-
 // runTokenCommand runs "token create NAME", "token list" and "token revoke NAME".
 func runTokenCommand(ctx context.Context, f commandFlags, base *url.URL, prefix, token string, out, errout io.Writer) int {
 	usage := func() int {
@@ -78,7 +67,7 @@ func runTokenCommand(ctx context.Context, f commandFlags, base *url.URL, prefix,
 		method, endpoint = "GET", "tokens"
 	case sub == "revoke" && len(args) == 1 && args[0] != "":
 		method, endpoint = "DELETE", "tokens/"+url.PathEscape(args[0])
-		body = map[string]any{"dry_run": f.dry}
+		body = api.DryRunRequest{DryRun: f.dry}
 	case sub == "create" && len(args) == 1:
 		if !agent.ValidTokenName(args[0]) {
 			fmt.Fprintln(errout, "invalid name: use letters, digits, dots, dashes and underscores")
@@ -92,14 +81,14 @@ func runTokenCommand(ctx context.Context, f commandFlags, base *url.URL, prefix,
 			fmt.Fprintln(errout, "invalid scope: use read, deploy or admin")
 			return 2
 		}
-		req := map[string]any{"name": args[0], "scope": scope, "agent": f.agent, "dry_run": f.dry}
+		req := api.TokenCreateRequest{Name: args[0], Scope: scope, Agent: f.agent, DryRun: f.dry}
 		if f.expires != "" {
 			at, err := parseExpires(f.expires, tokensNow())
 			if err != nil {
 				fmt.Fprintln(errout, err)
 				return 2
 			}
-			req["expires"] = at.Format(time.RFC3339)
+			req.Expires = at.Format(time.RFC3339)
 		}
 		method, endpoint, body = "POST", "tokens", req
 	default:
@@ -130,28 +119,24 @@ func runTokenCommand(ctx context.Context, f commandFlags, base *url.URL, prefix,
 		if f.dry {
 			verb = "would revoke"
 		}
-		var plan struct {
-			Name  string `json:"name"`
-			Scope string `json:"scope"`
-		}
-		if json.Unmarshal(data, &plan) != nil {
-			fmt.Fprintln(errout, "invalid agent response")
-			return 1
-		}
 		if f.dry {
+			var plan api.TokenRevokePlan
+			if json.Unmarshal(data, &plan) != nil {
+				fmt.Fprintln(errout, "invalid agent response")
+				return 1
+			}
 			fmt.Fprintf(out, "%s token %s (%s)\n", verb, terminalSafe(plan.Name), terminalSafe(plan.Scope))
 		} else {
-			fmt.Fprintf(out, "%s token %s\n", verb, terminalSafe(plan.Name))
+			var result api.TokenRevoked
+			if json.Unmarshal(data, &result) != nil {
+				fmt.Fprintln(errout, "invalid agent response")
+				return 1
+			}
+			fmt.Fprintf(out, "%s token %s\n", verb, terminalSafe(result.Name))
 		}
 		return 0
 	}
-	var made struct {
-		Name    string     `json:"name"`
-		Scope   string     `json:"scope"`
-		Agent   bool       `json:"agent"`
-		Expires *time.Time `json:"expires"`
-		Token   string     `json:"token"`
-	}
+	var made api.TokenCreateResult
 	if json.Unmarshal(data, &made) != nil || f.dry == (made.Token != "") {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
@@ -173,7 +158,7 @@ func runTokenCommand(ctx context.Context, f commandFlags, base *url.URL, prefix,
 
 // printTokens prints the tokens as a table.
 func printTokens(out, errout io.Writer, data []byte) int {
-	var rows []tokenRow
+	var rows []api.TokenInfo
 	if json.Unmarshal(data, &rows) != nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1

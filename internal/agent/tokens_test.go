@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/monitor"
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -62,14 +63,14 @@ func (f *approvalFixture) makeToken(body string) createdToken {
 	return got
 }
 
-func (f *approvalFixture) listTokens(token string) map[string]tokenView {
+func (f *approvalFixture) listTokens(token string) map[string]api.TokenInfo {
 	f.t.Helper()
 	w := f.call("GET", "/tokens", token, "")
-	var rows []tokenView
+	var rows []api.TokenInfo
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil {
 		f.t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
-	out := map[string]tokenView{}
+	out := map[string]api.TokenInfo{}
 	for _, r := range rows {
 		out[r.Name] = r
 	}

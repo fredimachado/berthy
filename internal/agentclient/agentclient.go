@@ -347,9 +347,7 @@ func DoResult(ctx context.Context, client *http.Client, base *url.URL, prefix, t
 
 // Message describes a refused agent request. The agent message is shown only when it is safe to print.
 func Message(status int, body []byte) string {
-	var reply struct {
-		Message string `json:"message"`
-	}
+	var reply api.Error
 	if json.Unmarshal(body, &reply) == nil && PrintableMessage(reply.Message) {
 		return fmt.Sprintf("agent returned HTTP %d: %s", status, reply.Message)
 	}

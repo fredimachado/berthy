@@ -31,6 +31,10 @@ func TestAgentRefusalContract(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := f.call(tc.method, tc.path, tc.token, tc.body)
 			assertErrorResponse(t, w, tc.status, tc.code, tc.message)
+			want := fmt.Sprintf("{\"code\":%q,\"message\":%q}\n", tc.code, tc.message)
+			if w.Body.String() != want {
+				t.Errorf("body = %q, want %q", w.Body.String(), want)
+			}
 		})
 	}
 }

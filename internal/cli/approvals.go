@@ -231,7 +231,7 @@ func runApprovalCommand(ctx context.Context, cmd string, f commandFlags, base *u
 	case "reject":
 		var body []byte
 		if f.message != "" {
-			body, _ = json.Marshal(map[string]string{"reason": f.message})
+			body, _ = json.Marshal(api.RejectRequest{Reason: f.message})
 		}
 		result, err := call("POST", "approvals/"+url.PathEscape(f.pos[0])+"/reject", "", body)
 		data, status := result.Data, result.Status

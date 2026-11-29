@@ -63,9 +63,7 @@ func (c *capture) status() int {
 
 // message is the message of an error answer, or "" when it has none.
 func (c *capture) message() string {
-	var e struct {
-		Message string `json:"message"`
-	}
+	var e api.Error
 	if json.Unmarshal(c.body.Bytes(), &e) != nil {
 		return ""
 	}
@@ -134,7 +132,7 @@ func isDryRun(rest []string, method string, body []byte) bool {
 	if !supportsDryRun(rest, method) {
 		return false
 	}
-	var v dryRunBody
+	var v api.DryRunRequest
 	_ = json.Unmarshal(body, &v)
 	return v.DryRun
 }
@@ -493,7 +491,7 @@ func (rt *routeRuntime) handleApprove(call routeCall) {
 	}
 }
 
-func (rt *routeRuntime) handleReject(call routeCall, read readRouteBody[rejectBody]) {
+func (rt *routeRuntime) handleReject(call routeCall, read readRouteBody[api.RejectRequest]) {
 	decider, a, ok := rt.gate.pendingDecision(call)
 	if ok {
 		rt.gate.reject(call.w, call.r, decider, a, read)
@@ -565,7 +563,7 @@ func (g *approvalGate) decide(w http.ResponseWriter, r *http.Request, decider st
 	return false
 }
 
-func (g *approvalGate) reject(w http.ResponseWriter, r *http.Request, decider state.Actor, a state.Approval, read readRouteBody[rejectBody]) {
+func (g *approvalGate) reject(w http.ResponseWriter, r *http.Request, decider state.Actor, a state.Approval, read readRouteBody[api.RejectRequest]) {
 	req, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
