@@ -1521,17 +1521,17 @@ berthy ps       -e prod
 berthy describe api -e prod
 ```
 
-`ps` lists every app: its kind, roles, desired and running replicas, health and the running image, plus how old each backup is. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). When a name is ambiguous (a Swarm service and a Compose project with the same name), write `image:api`, `swarm:api` or `compose:api`.
+`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Berthy app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). When a name is ambiguous (a Swarm service and a Compose project with the same name), write `image:api`, `swarm:api` or `compose:api`.
 
-For example, this excerpt shows the reference of an image app named `web`:
+For example, this table shows an image app named `web` scaled to zero:
 
-<!-- berthy-output: ps.golden lines=2-3 -->
+<!-- berthy-output: ps.golden -->
 ```text
-  kind: image
-  name: web
+App  Kind   Roles  Docker name        Replicas  Health  Running image  Backup age
+web  image  main   demo-dev-web-main  0/0       -       -              -
 ```
 
-The text output is `key: value` lines. Add `--json` for JSON that scripts and AI agents can parse. It is the same for every command.
+Scripts that parsed the former `ps` key-value output can use `ps --json` for managed apps or `ps --all --json` for the former full scope. Other commands also accept `--json` for machine-readable output.
 
 #### Logs
 
@@ -1556,7 +1556,7 @@ Each line is the time in UTC, the source and the message. The source is the role
 | `--since <when>` | A duration (`10m`, `2h`) or an RFC 3339 time. |
 | `--grep <regex>` | Only lines that match this regular expression. |
 | `--role <name>` | Only one role of an image app. |
-| `--replica <id>` | Only one replica. Use the task id or the container id that `ps` or `describe` shows, or a prefix of at least 6 characters of either, such as the 12 characters a log line shows. A prefix that matches more than one replica is refused: give more characters. |
+| `--replica <id>` | Only one replica. Use the task id or the container id that `describe` shows, or a prefix of at least 6 characters of either, such as the 12 characters a log line shows. A prefix that matches more than one replica is refused: give more characters. |
 
 Berthy reads logs straight from Docker and stores none. Anything that looks like a managed secret value is shown as `[redacted]`. For history and search, send logs to a log backend from your apps.
 
@@ -2535,7 +2535,7 @@ Every backup of the deployed manifest has a check, `backup:<name>`, that runs ev
 - **Overdue:** a scheduled backup is late (critical). An hourly backup is overdue after two hours; a daily one an hour after it should have run.
 - **Size drop:** the newest backup is under half the size of the one before (warning).
 
-`ps` and `describe` show each backup's `last_success`, `age`, `size` and `last_status`.
+The `ps` table summarizes backup ages. `describe` shows each backup’s `last_success`, `age`, `size` and `last_status`.
 
 #### Restore into a new volume
 
@@ -2795,7 +2795,7 @@ The tools:
 
 | Tool | Same as | Inputs |
 | --- | --- | --- |
-| `list_resources` | `ps` | none |
+| `list_resources` | `ps --all` | none |
 | `describe_resource` | `describe` | `resource_name` (`image:`, `swarm:` or `compose:` prefix when ambiguous) |
 | `list_console_logs` | `logs` (no follow) | `resource_name`; `role`, `since`, `grep`, `tail` (default 200, at most 1000) |
 | `get_stats` | `stats` and `df` | none |
@@ -3049,7 +3049,7 @@ Scope is the least token that may run the command. `read` < `deploy` < `admin`.
 
 | Command | Scope | Flags and arguments | What it does |
 | --- | --- | --- | --- |
-| `ps` | read | | Apps, roles, replicas, health, running version, backup ages. |
+| `ps` | read | `--all`, `--json` | Managed apps, roles, Docker names, replicas, health, running images and backup ages. `--all` includes other visible workloads. |
 | `describe <app>` | read | | One app in full: roles, tasks, last deploys, job results, and the drift from its applied release. |
 | `logs <app>` | read | `--follow`/`-f`, `--tail <n>`, `--since <duration or time>`, `--grep <regex>`, `--role <name>`, `--replica <id>` | Container logs, read from Docker. |
 | `stats` | read | `--watch`, `--since <duration up to 1h>` | Server and container metrics. |

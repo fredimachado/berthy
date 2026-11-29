@@ -167,6 +167,10 @@ func aliasAgent(t *testing.T) (*httptest.Server, func() []aliasRequest) {
 			fmt.Fprint(w, "event: done\ndata: {\"complete\":true}\n\n")
 			return
 		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/apps") {
+			fmt.Fprint(w, `[]`)
+			return
+		}
 		fmt.Fprint(w, `{}`)
 	}))
 	t.Cleanup(srv.Close)

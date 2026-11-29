@@ -131,7 +131,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	var config, env, project string
 	var jsonOutput, watch, projectGiven, configGiven, envGiven bool
 	var since, tail, grep, role, replica string
-	var follow, cluster bool
+	var follow, cluster, all bool
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -181,6 +181,19 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			since = args[i]
 		case "--json":
 			jsonOutput = true
+		case "--help":
+			if cmd == "ps" {
+				fmt.Fprintln(out, "usage: berthy ps [--all] [--json] [-e ENV] [--project PROJECT] [--config FILE]\nLists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key; Docker name identifies the service or Compose project.\nUse --json for managed apps or --all --json for all visible workloads.")
+				return 0
+			}
+			fmt.Fprintln(errout, "unknown flag --help")
+			return 2
+		case "--all":
+			if cmd != "ps" {
+				fmt.Fprintln(errout, "unknown flag --all")
+				return 2
+			}
+			all = true
 		case "--cluster":
 			if cmd != "checks" {
 				fmt.Fprintln(errout, "unknown flag --cluster")
@@ -367,7 +380,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 		u.RawQuery = q.Encode()
 	}
-	return runReadRequest(ctx, newReadClient(cmd, watch || follow), &u, token, cmd, scope.ID{Project: target.Project, Environment: target.Env}, watch || follow, jsonOutput, cluster, out, errout)
+	return runReadRequest(ctx, newReadClient(cmd, watch || follow), &u, token, cmd, scope.ID{Project: target.Project, Environment: target.Env}, watch || follow, jsonOutput, cluster, all, out, errout)
 }
 
 // newReadClient is the HTTP client for a read command. Doctor uses the agent's check budget; streaming reads keep headers
@@ -384,7 +397,7 @@ func newReadClient(cmd string, stream bool) *http.Client {
 	return client
 }
 
-func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token, cmd string, id scope.ID, stream, jsonOutput, cluster bool, out, errout io.Writer) int {
+func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token, cmd string, id scope.ID, stream, jsonOutput, cluster, all bool, out, errout io.Writer) int {
 	progress := startWait(errout, !jsonOutput && !stream, "reading "+cmd)
 	resp, err := agentclient.Send(ctx, client, "GET", u.String(), token, nil)
 	if err != nil {
@@ -412,6 +425,9 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	if resp.StatusCode != 200 {
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(resp.StatusCode, body), token), !jsonOutput, agentclient.IsOlderAgent(resp))
 		return 1
+	}
+	if cmd == "ps" {
+		return printPS(out, errout, body, jsonOutput, all)
 	}
 	if cmd == "checks" {
 		return printChecks(out, errout, body, jsonOutput, cluster)
@@ -455,8 +471,6 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 		switch cmd {
 		case "doctor":
 			shape = shapeDoctor
-		case "ps":
-			shape = shapeApps
 		case "describe":
 			shape = shapeApp
 		case "df":
@@ -535,7 +549,6 @@ const (
 	shapeDoctor
 	shapeChecks
 	shapeCheck
-	shapeApps
 	shapeApp
 	shapeRoles
 	shapeRole
@@ -566,7 +579,7 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 	switch x := v.(type) {
 	case map[string]any:
 		switch shape {
-		case shapeAudit, shapeStatsSamples, shapeHistory, shapeSecrets, shapeChecks, shapeApps, shapeRoles, shapeReplicas, shapeContainers:
+		case shapeAudit, shapeStatsSamples, shapeHistory, shapeSecrets, shapeChecks, shapeRoles, shapeReplicas, shapeContainers:
 			shape = shapeGeneric
 		}
 		keys := make([]string, 0, len(x))
@@ -656,8 +669,6 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 			child = shapeSecretRow
 		case shapeChecks:
 			child = shapeCheck
-		case shapeApps:
-			child = shapeApp
 		case shapeRoles:
 			child = shapeRole
 		case shapeReplicas:

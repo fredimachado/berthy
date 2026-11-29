@@ -1033,7 +1033,7 @@ Tool names follow those of the Aspire MCP server, so an AI agent can ask a deplo
 
 | Tool | Maps to | Inputs |
 | --- | --- | --- |
-| `list_resources` | `ps` | none |
+| `list_resources` | `ps --all` | none |
 | `describe_resource` | `describe` | `resource_name`, which may be `image:NAME`, `swarm:NAME` or `compose:NAME` |
 | `list_console_logs` | `logs`, without `--follow` | `resource_name`; `role`, `since`, `grep`; `tail` (default 200, at most 1000) |
 | `get_stats` | `stats` and `df` | none; the result has `stats` and `df` |

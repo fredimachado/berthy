@@ -1,10 +1,2 @@
-ref: 
-  kind: image
-  name: web
-roles: 
-  desired: 0
-  name: main
-  replicas: 
-  running: 0
-
-
+App  Kind   Roles  Docker name        Replicas  Health  Running image  Backup age
+web  image  main   demo-dev-web-main  0/0       -       -              -

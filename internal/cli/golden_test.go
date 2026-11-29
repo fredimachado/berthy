@@ -75,7 +75,8 @@ func TestCLIOutput(t *testing.T) {
 		"ps.golden": func(t *testing.T) string {
 			t.Setenv("NO_COLOR", "1")
 			zero := uint64(0)
-			apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "web"}, Roles: []api.Role{{Name: "main", Desired: &zero, Replicas: []api.Replica{}}}}}
+			managed := true
+			apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "web"}, Managed: &managed, AppKey: "web", DockerName: "demo-dev-web-main", Roles: []api.Role{{Name: "main", Desired: &zero, Replicas: []api.Replica{}}}}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/projects/demo/environments/dev/apps" {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
