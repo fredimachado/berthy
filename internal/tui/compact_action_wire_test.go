@@ -7,17 +7,21 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/strictjson"
 )
 
 func TestCompactRestartWire(t *testing.T) {
-	checkCompactActionWire(t, "restart", actRestart, "web",
-		`{"app":"api","dry_run":true,"request_id":"p","role":"web"}`,
-		`{"app":"api","dry_run":false,"request_id":"r","role":"web"}`)
-	checkCompactActionWire(t, "restart", actRestart, "",
-		`{"app":"api","dry_run":true,"request_id":"p"}`,
-		`{"app":"api","dry_run":false,"request_id":"r"}`)
+	t.Run("with role", func(t *testing.T) {
+		checkCompactActionWire(t, "restart", actRestart, "web",
+			`{"app":"api","dry_run":true,"request_id":"p","role":"web"}`,
+			`{"app":"api","dry_run":false,"request_id":"r","role":"web"}`)
+	})
+	t.Run("without role", func(t *testing.T) {
+		checkCompactActionWire(t, "restart", actRestart, "",
+			`{"app":"api","dry_run":true,"request_id":"p"}`,
+			`{"app":"api","dry_run":false,"request_id":"r"}`)
+	})
 }
 
 func TestCompactRollbackWire(t *testing.T) {
@@ -36,7 +40,7 @@ func checkCompactActionWire(t *testing.T, path string, kind actionKind, role, pr
 				t.Error(err)
 			}
 			bodies <- string(raw)
-			_, _ = w.Write([]byte(`{}`))
+			_, _ = w.Write([]byte(`{}`)) // The fixture already recorded the body under test.
 		},
 	})
 	o := &actionOverlay{c: c, kind: kind, app: "api", role: role, dryID: "p", reqID: "r"}
@@ -59,7 +63,7 @@ func checkCompactActionWire(t *testing.T, path string, kind actionKind, role, pr
 			if got != tc.want {
 				t.Fatalf("body %q, want %q", got, tc.want)
 			}
-			var req deploy.Request
+			var req api.DeployRequest
 			if err := strictjson.Unmarshal([]byte(got), &req); err != nil {
 				t.Fatal(err)
 			}

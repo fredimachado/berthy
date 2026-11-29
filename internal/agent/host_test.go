@@ -1129,7 +1129,7 @@ func TestDeployFailureKeepsVolumeWhileConcurrentJobUsesIt(t *testing.T) {
 		return added, nil
 	}
 	m.Apps["api"] = manifest.App{Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}, Volumes: []string{"shared:/data"}}}}
-	req := deploy.Request{RequestID: "deploy", App: "api", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}
+	req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: "deploy", App: "api", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}}
 	op, _, err := c.Admit(ctx, deploy.Actor{ID: "actor"}, req)
 	if err != nil {
 		t.Fatal(err)
@@ -1273,7 +1273,7 @@ func TestDestroySweepKeepsTheNetworkAndActiveLeases(t *testing.T) {
 	}
 	destroy := func(request string) {
 		t.Helper()
-		op, _, err := c.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, deploy.Request{RequestID: request, Kind: "destroy", Confirm: id.String()})
+		op, _, err := c.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, deploy.Request{DeployRequest: api.DeployRequest{RequestID: request, Kind: "destroy", Confirm: id.String()}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1331,7 +1331,7 @@ func TestRepeatedRemoveReleasesClaimAfterLeaseEnds(t *testing.T) {
 	}
 	remove := func(request string) {
 		t.Helper()
-		op, _, err := c.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, deploy.Request{RequestID: request, Kind: "remove", App: "web", Volumes: true})
+		op, _, err := c.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, deploy.Request{DeployRequest: api.DeployRequest{RequestID: request, Kind: "remove", App: "web", Volumes: true}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
@@ -154,7 +155,7 @@ func TestRestartJournalAndRecoveryLock(t *testing.T) {
 			}
 			f := &runtimeEngine{store: s, op: op.ID, fail: fail, spec: json.RawMessage(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
 			c := Controller{Store: s, Engine: f, Environment: "stage"}
-			out := c.runOperation(ctx, op, Actor{}, Request{Kind: "restart", App: "app"})
+			out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
 			want := "succeeded"
 			if fail {
 				want = "recovery_required"
@@ -209,7 +210,7 @@ func TestRestartRefusesAServiceOfAnotherProjectThanTheAppliedRelease(t *testing.
 			spec := `{"Name":"app-web","Labels":{"berthy.project":"` + label + `"},"TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`
 			f := &runtimeEngine{store: s, op: op.ID, spec: json.RawMessage(spec)}
 			c := Controller{Store: s, Engine: f, Environment: "stage"}
-			out := c.runOperation(ctx, op, Actor{}, Request{Kind: "restart", App: "app"})
+			out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
 			if out.State != want || (want == "failed") != (f.updates == 0) {
 				t.Fatalf("%s updates=%d: %s", out.State, f.updates, out.Err)
 			}
@@ -241,7 +242,7 @@ func TestScaleToZeroStopsTheRole(t *testing.T) {
 	f := &runtimeEngine{store: s, op: op.ID, spec: json.RawMessage(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
 	zero := 0
-	out := c.runOperation(ctx, op, Actor{}, Request{Kind: "scale", App: "app", Replicas: &zero})
+	out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "app", Replicas: &zero}})
 	if out.State != "succeeded" || f.updates != 1 {
 		t.Fatalf("%s %s updates=%d", out.State, out.Err, f.updates)
 	}
@@ -298,7 +299,7 @@ func TestExecStoresRedactedOutputPrivately(t *testing.T) {
 	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":%q}}}}`, op.ID)
 	f := &runtimeEngine{store: s, op: op.ID, spec: []byte(spec)}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
-	out := c.runExec(ctx, op, Actor{Admin: true}, Request{App: "app", Command: []string{"echo", "one arg"}})
+	out := c.runExec(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{App: "app", Command: []string{"echo", "one arg"}}})
 	if out.State != "failed" {
 		t.Fatalf("outcome %v", out)
 	}
@@ -389,7 +390,7 @@ func TestPruneProtectsContainersAndRetainedReleases(t *testing.T) {
 	}
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{{ID: "id-old", RepoDigests: []string{"old"}}, {ID: "id-used", RepoDigests: []string{"used"}}, {ID: "id-current", RepoDigests: []string{"current"}}}, containers: []engine.InventoryContainer{{ImageID: "id-used"}}}
 	c := Controller{Store: s, Engine: f}
-	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 1 || f.removed[0] != "old" {
 		t.Fatalf("outcome %v removed %v", out, f.removed)
 	}
@@ -443,7 +444,7 @@ func BenchmarkPruneAfter5000Deploys(b *testing.B) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM releases`).Scan(&releases); err != nil {
 		b.Fatal(err)
 	}
-	actor, request := Actor{Admin: true}, Request{Kind: "prune"}
+	actor, request := Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}}
 	for b.Loop() {
 		if _, err := c.planOperation(ctx, actor, request); err != nil {
 			b.Fatal(err)
@@ -487,7 +488,7 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 		{ID: "helper", ImageID: "id-helper", Labels: map[string]string{"berthy.helper": "probe", "berthy.environment": "stage"}},
 	}}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
-	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 1 || f.removed[0] != "old" {
 		t.Fatalf("outcome %v removed %v", out, f.removed)
 	}
@@ -565,7 +566,7 @@ func TestPruneRemovesOnlyJournaledStoppedHook(t *testing.T) {
 	}
 	f := &hookPruneEngine{pruneEngine: &pruneEngine{runtimeEngine: &runtimeEngine{}}, container: engine.ContainerSnapshot{ID: "hook", Labels: map[string]string{"berthy.environment": "stage", "berthy.operation": previous.ID, "berthy.oneoff": "pre_hook"}}}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
-	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.deleted) != 1 || f.deleted[0] != "hook" {
 		t.Fatalf("outcome %v deleted %v", out, f.deleted)
 	}
@@ -681,7 +682,7 @@ func TestPruneProceedsPastAnUnresolvableServiceImage(t *testing.T) {
 		{ID: "gone-current", Spec: spec("also-gone"), PreviousSpec: spec("prev")},
 	}}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
-	out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 1 || f.removed[0] != "old" {
 		t.Fatalf("outcome %+v removed %v: only the unreferenced image may go", out, f.removed)
 	}
@@ -703,7 +704,7 @@ func TestPruneFailureCategoriesAreDistinct(t *testing.T) {
 			f := &pruneEngine{runtimeEngine: &runtimeEngine{}}
 			tc.set(f)
 			c := Controller{Store: s, Engine: f, Environment: "stage"}
-			out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{Kind: "prune"})
+			out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 			if out.State != "failed" || out.Err != tc.want || len(f.removed) != 0 {
 				t.Fatalf("outcome %+v removed %v, want %q", out, f.removed, tc.want)
 			}
@@ -731,7 +732,7 @@ func TestExecPlanNamesTheCommandSoAPersonCanReviewIt(t *testing.T) {
 	}
 	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":%q}}}}`, first.ID)
 	c := Controller{Store: s, Engine: &runtimeEngine{store: s, op: first.ID, spec: []byte(spec)}, Environment: "stage"}
-	plan, err := c.Plan(ctx, Actor{Admin: true}, Request{Kind: "exec", App: "app", Command: []string{"rm", "-rf", "/data"}})
+	plan, err := c.Plan(ctx, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "exec", App: "app", Command: []string{"rm", "-rf", "/data"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +763,7 @@ func TestPruneKeepsAnImageAnotherEnvironmentRetains(t *testing.T) {
 		images, err := otherController.RetainedImages(ctx)
 		return Foreign{Images: images}, err
 	}}
-	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 2 || f.removed[0] == "old" || f.removed[1] == "old" {
 		t.Fatalf("outcome %+v removed %v", out, f.removed)
 	}
@@ -772,7 +773,7 @@ func TestPruneFailsWhenTheOthersRetainedImagesCannotBeRead(t *testing.T) {
 	s, op := pruneFixture(t)
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{{ID: "id-old", RepoDigests: []string{"old"}}, {ID: "id-prev", RepoDigests: []string{"prev"}}, {ID: "id-current", RepoDigests: []string{"current"}}}}
 	c := Controller{Store: s, Engine: f, Foreign: func(context.Context) (Foreign, error) { return Foreign{}, errors.New("unavailable") }}
-	out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "failed" || out.Err != "release history unavailable" || len(f.removed) != 0 {
 		t.Fatalf("outcome %+v removed %v", out, f.removed)
 	}

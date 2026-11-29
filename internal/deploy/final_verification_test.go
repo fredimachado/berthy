@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -139,7 +140,7 @@ func finalFixture(t *testing.T, fault string, roles int) (*Controller, *state.St
 func finalDeploy(t *testing.T, c *Controller, s *state.Store, request, digit string, m manifest.Manifest) state.Operation {
 	t.Helper()
 	ctx := context.Background()
-	op, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{RequestID: request, App: "web", Version: digestOfLetter(digit), Manifest: m})
+	op, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: request, App: "web", Version: digestOfLetter(digit), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}

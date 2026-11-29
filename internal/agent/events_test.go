@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -245,9 +246,9 @@ func TestDeployWakesMonitorAfterDockerEventRebuilds(t *testing.T) {
 			}
 			r.reports.Wait()
 		}()
-		op, _, err := c.Admit(ctx, deploy.Actor{ID: "ci", Admin: true}, deploy.Request{
+		op, _, err := c.Admit(ctx, deploy.Actor{ID: "ci", Admin: true}, deploy.Request{DeployRequest: api.DeployRequest{
 			RequestID: "first-web-deploy", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: *m,
-		})
+		}})
 		if err != nil {
 			t.Fatal(err)
 		}

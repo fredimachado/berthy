@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -29,7 +29,7 @@ func TestProtectedTagDryRunPinsBeforePreview(t *testing.T) {
 			fmt.Fprintf(w, `{"image":%q,"tag":"stable"}`, digest)
 		case strings.HasSuffix(r.URL.Path, "/deploys"):
 			plans++
-			var req deploy.Request
+			var req api.DeployRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Error(err)
 				return
@@ -338,7 +338,7 @@ func TestProtectedTagPreviewRefusesRedactionCollisions(t *testing.T) {
 func TestImagePlanAllowsOnlyOmittedOrValidEmptyTag(t *testing.T) {
 	m := &manifest.Manifest{Apps: map[string]manifest.App{"api": {Kind: "image", Image: "alpine", Roles: map[string]manifest.Role{"web": {}}}}}
 	image := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
-	req := deploy.Request{App: "api"}
+	req := api.DeployRequest{App: "api"}
 	for _, tc := range []struct {
 		name, field string
 		valid       bool
@@ -400,7 +400,7 @@ func TestImagePlanAcceptsPlannerShapes(t *testing.T) {
 	image := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
 	for _, diff := range []string{"", `,"diff":{"new":true}`, `,"diff":{"same":true}`, `,"diff":{"changes":[{"area":"image","change":"old -> new"}]}`} {
 		data := fmt.Sprintf(`{"app":"api","image":%q,"tag":"stable","roles":["worker","web"]%s}`, image, diff)
-		if err := imagePlan([]byte(data), m, deploy.Request{App: "api"}, image, "stable"); err != nil {
+		if err := imagePlan([]byte(data), m, api.DeployRequest{App: "api"}, image, "stable"); err != nil {
 			t.Errorf("valid planner shape %q rejected: %v", diff, err)
 		}
 	}
@@ -414,12 +414,12 @@ func TestImagePlanAcceptsAdoptionAndIngressShapes(t *testing.T) {
 		`,"ingress":{"tunnel":"t","tunnel_id":"id","dns":true,"changes":[{"hostname":"one.example","app":"api","role":"web","route":"add","dns":"adopt","target":"http://api-web:80"},{"hostname":"old.example","app":"api","role":"former","route":"release","dns":"release","previous":"http://old:80"}]}`,
 	} {
 		data := fmt.Sprintf(`{"app":"api","image":%q,"tag":"stable","roles":["web"]%s}`, image, extra)
-		if err := imagePlan([]byte(data), m, deploy.Request{App: "api"}, image, "stable"); err != nil {
+		if err := imagePlan([]byte(data), m, api.DeployRequest{App: "api"}, image, "stable"); err != nil {
 			t.Errorf("valid ingress rejected: %v", err)
 		}
 	}
 	data := fmt.Sprintf(`{"app":"api","image":%q,"roles":["web"],"changes":["web: replicas 2 -> 1"]}`, image)
-	if err := imagePlan([]byte(data), m, deploy.Request{App: "api", Adopt: true}, image, ""); err != nil {
+	if err := imagePlan([]byte(data), m, api.DeployRequest{App: "api", Adopt: true}, image, ""); err != nil {
 		t.Errorf("valid adoption rejected: %v", err)
 	}
 }

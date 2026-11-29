@@ -15,7 +15,7 @@ import (
 	"testing"
 
 	"berthy/internal/agentclient"
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
 	"berthy/internal/version"
@@ -126,7 +126,7 @@ func TestF12KeptVersionDiagnosticRedactsOnce(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var errs bytes.Buffer
-	code := checkKeptVersions(context.Background(), server.Client(), &agentclient.Target{Base: base, Token: "redact"}, []deployStep{{app: "api", req: deploy.Request{KeepVersion: true}}}, &errs, false)
+	code := checkKeptVersions(context.Background(), server.Client(), &agentclient.Target{Base: base, Token: "redact"}, []deployStep{{app: "api", req: api.DeployRequest{KeepVersion: true}}}, &errs, false)
 	if code != 1 || errs.String() != "agent returned HTTP 403: [redacted] (nothing was deployed)\n" {
 		t.Error("kept-version diagnostic rescanned a replacement")
 	}
@@ -147,7 +147,7 @@ func TestF12BatchPreflightRedactsOnce(t *testing.T) {
 			base, _ := url.Parse(server.URL)
 			m := &manifest.Manifest{Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example.com/api"}}}
 			var out, errs bytes.Buffer
-			handled, code := prepareBatchTags(context.Background(), server.Client(), &agentclient.Target{Base: base, Prefix: "/", Project: "demo", Env: "dev", Token: "redact"}, commandFlags{}, m, gitcheck.Checkout{}, []deployStep{{app: "api", req: deploy.Request{App: "api"}}}, map[string]string{"api": "stable"}, &out, &errs)
+			handled, code := prepareBatchTags(context.Background(), server.Client(), &agentclient.Target{Base: base, Prefix: "/", Project: "demo", Env: "dev", Token: "redact"}, commandFlags{}, m, gitcheck.Checkout{}, []deployStep{{app: "api", req: api.DeployRequest{App: "api"}}}, map[string]string{"api": "stable"}, &out, &errs)
 			if !handled || code != 1 || !strings.Contains(errs.String(), "[redacted]") || strings.Contains(errs.String(), "[[redacted]") {
 				t.Error("batch preflight rescanned a replacement")
 			}

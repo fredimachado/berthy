@@ -369,7 +369,7 @@ func (rt *routeRuntime) handleAlertsTest(call routeCall) {
 	json.NewEncoder(w).Encode(map[string][]channelResult{"channels": results}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleAdmission(call routeCall, read readRouteBody[deploy.Request]) {
+func (rt *routeRuntime) handleAdmission(call routeCall, read readRouteBody[api.DeployRequest]) {
 	w := call.w
 	req, err := read()
 	if err != nil {
@@ -406,7 +406,7 @@ func (rt *routeRuntime) handleRestore(call routeCall, read readRouteBody[restore
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
-	req := deploy.Request{Kind: "restore", RestoreKey: body.Key, RestoreInto: body.Into, App: body.App, Service: body.Service, Role: body.Role,
+	req := api.DeployRequest{Kind: "restore", RestoreKey: body.Key, RestoreInto: body.Into, App: body.App, Service: body.Service, Role: body.Role,
 		Command: body.Command, Timeout: body.Timeout, DryRun: body.DryRun, RequestID: body.RequestID}
 	if !req.DryRun && req.RequestID == "" {
 		var random [16]byte
@@ -419,7 +419,7 @@ func (rt *routeRuntime) handleRestore(call routeCall, read readRouteBody[restore
 	rt.planOrAdmit(call, req)
 }
 
-func (rt *routeRuntime) handleIngressApply(call routeCall, read readRouteBody[deploy.Request]) {
+func (rt *routeRuntime) handleIngressApply(call routeCall, read readRouteBody[api.DeployRequest]) {
 	w := call.w
 	req, err := read()
 	if err != nil {
@@ -444,7 +444,8 @@ func (rt *routeRuntime) handleIngressStatus(call routeCall) {
 	json.NewEncoder(call.w).Encode(status) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) planOrAdmit(call routeCall, req deploy.Request) {
+func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
+	req := deploy.Request{DeployRequest: body}
 	w, r, actor := call.w, call.r, call.actor
 	ctx := r.Context()
 	if req.DryRun {

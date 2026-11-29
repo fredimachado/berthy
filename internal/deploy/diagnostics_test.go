@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -191,7 +192,7 @@ func webManifest(timeout string, hooks func(*manifest.App)) manifest.Manifest {
 
 func deployWeb(t *testing.T, c *Controller, s *state.Store, request, digest string, m manifest.Manifest) state.Operation {
 	t.Helper()
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{RequestID: request, App: "web", Version: "sha256:" + strings.Repeat(digest, 64), Manifest: m})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: request, App: "web", Version: "sha256:" + strings.Repeat(digest, 64), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +451,7 @@ func TestFailedHookDiagnosticCarriesExitCodeAndOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{App: "web", Manifest: webManifest(testDeployTimeout, nil)}}
+	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: webManifest(testDeployTimeout, nil)}}}
 	name := fmt.Sprintf("berthy-pre_hook-.test-%s-10000", op.ID)
 	f.diagnose = map[string]engine.ContainerDiagnosis{name: {State: "exited", ExitCode: 3}}
 	f.tails = map[string]string{name: "2026-11-16T10:00:01Z stderr migration 0042 failed: column exists\n"}
@@ -495,7 +496,7 @@ func TestTimedOutOneOffKeepsItsOutputAndIsNotStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{App: "web", Manifest: webManifest(testDeployTimeout, nil)}}
+	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: webManifest(testDeployTimeout, nil)}}}
 	name := fmt.Sprintf("berthy-migration_apply-.test-%s-10001", op.ID)
 	f.diagnose = map[string]engine.ContainerDiagnosis{name: {State: "running"}}
 	f.tails = map[string]string{name: "2026-11-16T10:00:01Z stdout still migrating\n"}
@@ -802,7 +803,7 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 	}
 	f.diagnose = exitedContainers(2, "starting")
 	c, s := diagController(t, f)
-	first := Request{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}
+	first := Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}}
 	if op := admitAndDrain(t, c, first); op.State != "succeeded" {
 		t.Fatalf("first: %+v", op)
 	}
@@ -810,7 +811,7 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "test")
 	c.Log = logger
-	second := Request{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: webManifest("1m", withStartAttempts(2))}
+	second := Request{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: webManifest("1m", withStartAttempts(2))}}
 	op := admitAndDrain(t, c, second)
 	if op.State != "recovery_required" || op.Reason != "role web: task exited with code 1 (gave up after 2 failed starts)" {
 		t.Fatalf("operation: %+v", op)
@@ -939,7 +940,7 @@ func TestInterruptedRolloutOmitsReadyUptimeSibling(t *testing.T) {
 		}
 		m := uptimeManifest("20s", "1m")
 		m.Apps["web"].Roles["worker"] = m.Apps["web"].Roles["web"]
-		req := Request{App: "web", Manifest: m}
+		req := Request{DeployRequest: api.DeployRequest{App: "web", Manifest: m}}
 		d := deployRun{opID: op.ID, prepared: preparedPlan{Request: req}}
 		for ordinal, role := range []string{"worker", "web"} {
 			if !c.planRoleWork(ctx, &d, engine.Image{}, nil, ordinal, role) {

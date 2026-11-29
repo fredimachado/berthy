@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -165,7 +166,7 @@ func connectorRequest(m manifest.Manifest, from Request, environment string, wit
 		app.Env.Secret = nil
 	}
 	synth := manifest.Manifest{Project: m.Project, Network: m.NetworkName(environment), Protected: m.Protected, Registries: m.Registries, Apps: map[string]manifest.App{manifest.ConnectorAppName: app}, Connector: true}
-	return Request{App: manifest.ConnectorAppName, Version: version, Commit: from.Commit, Modified: from.Modified, Manifest: synth, Kind: "deploy"}, nil
+	return Request{DeployRequest: api.DeployRequest{App: manifest.ConnectorAppName, Version: version, Commit: from.Commit, Modified: from.Modified, Manifest: synth, Kind: "deploy"}}, nil
 }
 
 // tokenStored reports whether the connector's tunnel token is already in the secret store.

@@ -9,20 +9,21 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
 
 func admissionSample() Request {
 	applied, replicas := int64(12), 3
-	return Request{
+	return Request{DeployRequest: api.DeployRequest{
 		App: "web", Version: "digest", VersionTag: "tag", ExpectedApplied: &applied,
 		Commit: "commit", Modified: true, RequestID: "request", Manifest: manifest.Manifest{Project: "shop"},
 		DryRun: true, Adopt: true, Kind: "deploy", TargetRelease: 5, Role: "web", Replicas: &replicas,
 		RevertSchema: true, Command: []string{"echo"}, Service: "service", Timeout: "30m",
 		ReplaceExisting: true, ComposeFile: "compose", AllowRecreate: true, Volumes: true,
 		Confirm: "test", Tunnel: true, RestoreKey: "key", RestoreInto: "volume", KeepVersion: true, KeepDigest: "digest",
-	}
+	}}
 }
 
 // Visibility must be decided for each exported request field.
@@ -37,7 +38,7 @@ var publicAdmissionFields = map[string]bool{
 
 func admissionFields(t *testing.T) []reflect.StructField {
 	t.Helper()
-	sample := reflect.ValueOf(admissionSample())
+	sample := reflect.ValueOf(admissionSample().DeployRequest)
 	var fields []reflect.StructField
 	for i := 0; i < sample.NumField(); i++ {
 		field := sample.Type().Field(i)
@@ -102,7 +103,7 @@ func TestAdmissionHashCoversRequestFields(t *testing.T) {
 		}
 		t.Run(field.Name, func(t *testing.T) {
 			changed := req
-			v := reflect.ValueOf(&changed).Elem().FieldByIndex(field.Index)
+			v := reflect.ValueOf(&changed.DeployRequest).Elem().FieldByIndex(field.Index)
 			v.SetZero()
 			_, _, err := c.Admit(context.Background(), actor, changed)
 			if !errors.Is(err, state.ErrConflict) {
@@ -152,8 +153,8 @@ func TestPublicAdmissionCoversRequestFields(t *testing.T) {
 	for _, field := range fields {
 		t.Run(field.Name, func(t *testing.T) {
 			var req Request
-			v := reflect.ValueOf(&req).Elem().FieldByIndex(field.Index)
-			v.Set(reflect.ValueOf(sample).FieldByIndex(field.Index))
+			v := reflect.ValueOf(&req.DeployRequest).Elem().FieldByIndex(field.Index)
+			v.Set(reflect.ValueOf(sample.DeployRequest).FieldByIndex(field.Index))
 			want := make(map[string]any, len(zero)+1)
 			for k, value := range zero {
 				want[k] = value

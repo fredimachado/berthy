@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -346,7 +347,7 @@ func TestDeployRenewsDeadlineForHealthyReplicas(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openStore(t)
 			f := &budgetEngine{boundFake: &boundFake{}, samples: map[string][]healthSample{"new-1": fourReplicaProgress(tc.last)}}
-			op, _ := budgetDeploy(t, f, s, Request{RequestID: "replica-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(4, false)})
+			op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "replica-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(4, false)}})
 			ended := f.finished
 			if !f.healthStopped.IsZero() {
 				ended = f.healthStopped
@@ -369,7 +370,7 @@ func TestDeployRenewsDeadlineOnlyForMoreCoverage(t *testing.T) {
 		{after: 57 * time.Second, slots: 1},
 		{after: time.Hour},
 	}}}
-	op, _ := budgetDeploy(t, f, s, Request{RequestID: "coverage-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(4, false)})
+	op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "coverage-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(4, false)}})
 	if got := f.healthStopped.Sub(f.start); got != 100*time.Second {
 		t.Errorf("health wait expired at %v, want 100s", got)
 	}
@@ -380,7 +381,7 @@ func TestVerifiedRoleStartsTheNextProgressWindow(t *testing.T) {
 	s := openStore(t)
 	firstHealthy := []healthSample{{after: 40 * time.Second, slots: 1}}
 	f := &budgetEngine{boundFake: &boundFake{}, samples: map[string][]healthSample{"new-1": firstHealthy, "new-2": firstHealthy}}
-	op, intents := budgetDeploy(t, f, s, Request{RequestID: "role-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(1, true)})
+	op, intents := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "role-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(1, true)}})
 	if got := f.secondStarted.Sub(f.start); got != 45*time.Second {
 		t.Errorf("second role started at %v, want 45s", got)
 	}
@@ -448,7 +449,7 @@ func TestRolloutDoesNotBankUnusedGrace(t *testing.T) {
 	t.Run("second role", func(t *testing.T) {
 		s := openStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, secondReady: 16 * time.Second}
-		op, _ := budgetDeploy(t, f, s, Request{RequestID: "budget", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "budget", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
 		if len(f.createdSpecs()) != 2 {
 			t.Fatalf("created %d roles, want two before the second cutoff", len(f.createdSpecs()))
@@ -473,7 +474,7 @@ func TestRolloutDoesNotBankUnusedGrace(t *testing.T) {
 		s := openStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, nativeSlow: true, secondReady: 27 * time.Second}
 		seedBudgetUpdate(t, s, f)
-		op, _ := budgetDeploy(t, f, s, Request{RequestID: "native", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "native", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
 		if !f.updated {
 			t.Fatal("first role did not update")
@@ -500,7 +501,7 @@ func TestDeployReservesMonitorTimeForEachRole(t *testing.T) {
 	t.Run("confirmation and final verification", func(t *testing.T) {
 		s := openStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, secondReady: 14500 * time.Millisecond, confirmSlow: true, finalSlow: true}
-		op, intents := budgetDeploy(t, f, s, Request{RequestID: "reserve", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		op, intents := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "reserve", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
 		if got := f.secondStarted.Sub(f.start); got != 5*time.Second {
 			t.Fatalf("second role started at %v, want 5s", got)
@@ -538,7 +539,7 @@ func TestDeployReservesMonitorTimeForEachRole(t *testing.T) {
 	t.Run("never healthy", func(t *testing.T) {
 		s := openStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, never: true}
-		op, _ := budgetDeploy(t, f, s, Request{RequestID: "never", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "never", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
 		if len(f.createdSpecs()) != 2 {
 			t.Fatalf("created %d roles before the unhealthy wait", len(f.createdSpecs()))
@@ -553,7 +554,7 @@ func TestDeployReservesMonitorTimeForEachRole(t *testing.T) {
 	t.Run("coverage lost after startup cutoff", func(t *testing.T) {
 		s := openStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, secondReady: 14500 * time.Millisecond, dropAfter: 25500 * time.Millisecond}
-		op, _ := budgetDeploy(t, f, s, Request{RequestID: "lost", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "lost", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
 		if op.State != "failed" || op.Reason != "deploy deadline exceeded before the task was healthy" {
 			t.Fatalf("operation %s %q", op.State, op.Reason)
@@ -591,7 +592,7 @@ func TestNativeCompletionUsesTheExtendedRoleDeadline(t *testing.T) {
 			app.Deploy.DrainTimeout = ""
 			delete(app.Roles, "b")
 			m.Apps["web"] = app
-			op, intents := budgetDeploy(t, f, s, Request{RequestID: "native-deadline", App: "web", Version: digestOfLetter("a"), Manifest: m})
+			op, intents := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "native-deadline", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 			if !f.updated {
 				t.Fatal("candidate update never started")
 			}
@@ -656,7 +657,7 @@ func TestDeployBoundsDrainSeparately(t *testing.T) {
 				app := m.Apps["web"]
 				app.Deploy.DrainTimeout = "45s"
 				m.Apps["web"] = app
-				op, intents := budgetDeploy(t, f, s, Request{RequestID: "separate-drain", App: "web", Version: digestOfLetter("a"), Manifest: m})
+				op, intents := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "separate-drain", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 				requireBudgetStarted(t, f, op)
 				barrier := false
 				for _, intent := range intents {
@@ -743,7 +744,7 @@ func TestDeployUnwindsAHealthyTaskThatThenFails(t *testing.T) {
 					}
 				}()
 				if kind == "update" {
-					prior, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{RequestID: "prior", App: "web", Version: digestOfLetter("a"), Manifest: m})
+					prior, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "prior", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -759,7 +760,7 @@ func TestDeployUnwindsAHealthyTaskThatThenFails(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				op, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{RequestID: "candidate", App: "web", Version: digestOfLetter("b"), Manifest: m})
+				op, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "candidate", App: "web", Version: digestOfLetter("b"), Manifest: m}})
 				if err != nil {
 					t.Fatal(err)
 				}

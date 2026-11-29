@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -50,7 +51,7 @@ func planOf(t *testing.T, change func(*manifest.App)) Plan {
 	m.Apps["web"] = app
 	s := openStore(t)
 	c := &Controller{Engine: tagResolver{Engine: &boundFake{}, digest: "sha256:" + strings.Repeat("c", 64)}, Store: s, Environment: "test"}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: "v1.0.2", DryRun: true, Manifest: m})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: "v1.0.2", DryRun: true, Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}

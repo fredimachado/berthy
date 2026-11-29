@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/manifest"
 )
@@ -19,7 +20,7 @@ func deployBodyWith(t *testing.T, dry bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := json.Marshal(deploy.Request{App: "api", Version: apDigest, Manifest: *m, RequestID: "req-1", DryRun: dry})
+	b, err := json.Marshal(api.DeployRequest{App: "api", Version: apDigest, Manifest: *m, RequestID: "req-1", DryRun: dry})
 	if err != nil {
 		t.Fatal(err)
 	}

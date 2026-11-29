@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -42,10 +43,10 @@ func (c *Controller) ApplySettings(ctx context.Context, actor Actor, req ApplyRe
 	if err := req.Manifest.Validate(); err != nil {
 		return ApplyResult{}, err
 	}
-	if err := c.refuseLocalChanges(ctx, Request{Manifest: req.Manifest, Modified: req.Modified}); err != nil {
+	if err := c.refuseLocalChanges(ctx, Request{DeployRequest: api.DeployRequest{Manifest: req.Manifest, Modified: req.Modified}}); err != nil {
 		return ApplyResult{}, err
 	}
-	if err := c.checkProject(ctx, Request{Manifest: req.Manifest}); err != nil {
+	if err := c.checkProject(ctx, Request{DeployRequest: api.DeployRequest{Manifest: req.Manifest}}); err != nil {
 		return ApplyResult{}, err
 	}
 	if c.Engine != nil {
@@ -55,7 +56,7 @@ func (c *Controller) ApplySettings(ctx context.Context, actor Actor, req ApplyRe
 			return ApplyResult{}, errors.New("overlay network unavailable")
 		}
 	}
-	namesReq := Request{Kind: "apply", Manifest: req.Manifest}
+	namesReq := Request{DeployRequest: api.DeployRequest{Kind: "apply", Manifest: req.Manifest}}
 	if err := c.checkNames(ctx, namesReq); err != nil {
 		return ApplyResult{}, err
 	}

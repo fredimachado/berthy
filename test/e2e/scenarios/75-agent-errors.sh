@@ -1,5 +1,5 @@
 #!/bin/bash
-# Check the public error from a dry run and the recorded failure from an admitted deploy.
+# Check public API refusals and the recorded failure from an admitted deploy.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -72,5 +72,26 @@ reply=${resp%$'\n'*}
 expect_eq 'malformed token name returns 404' 404 "${resp##*$'\n'}"
 expect_eq 'malformed token name gets the fixed refusal' true "$(json_error "$reply" not_found 'not found')"
 expect_not_contains 'malformed token name is private' "$reply" "$marker"
+
+for dry_run in true false; do
+  for mismatch in malformed valid; do
+    submitted="$PROJECT-other"
+    message="environment $ENVN runs project $PROJECT; this manifest is for project $submitted"
+    if [ "$mismatch" = malformed ]; then
+      submitted=bad/project-marker
+      message='invalid manifest project'
+    fi
+    body=$(deploy_body "project-$dry_run-$mismatch" "$dry_run" |
+      jq -c --arg project "$submitted" '.manifest.project = $project') || exit 1
+    resp=$(request -w '\n%{http_code}' -H 'Content-Type: application/json' --data-binary "$body" "$agent$scope_path/deploys") || exit 1
+    reply=${resp%$'\n'*}
+    expect_eq "project $submitted dry_run=$dry_run returns 400" 400 "${resp##*$'\n'}"
+    expect_eq "project $submitted dry_run=$dry_run reports the public refusal" \
+      "{\"code\":\"operation_failed\",\"message\":\"$message\"}" "$reply"
+    if [ "$mismatch" = malformed ]; then
+      expect_not_contains "malformed project dry_run=$dry_run is private" "$reply" 'project-marker'
+    fi
+  done
+done
 
 finish

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/backup"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
@@ -41,7 +42,7 @@ func execRestoreController(t *testing.T, r *fakeRestorer) (*Controller, *jobFake
 }
 
 func execRestoreRequest(id string) Request {
-	return Request{RequestID: id, Kind: "restore", RestoreKey: dumpKey, App: "db", Service: "postgres", Command: []string{"pg_restore", "--clean", "-d", "scratch"}}
+	return Request{DeployRequest: api.DeployRequest{RequestID: id, Kind: "restore", RestoreKey: dumpKey, App: "db", Service: "postgres", Command: []string{"pg_restore", "--clean", "-d", "scratch"}}}
 }
 
 func TestRestoreIntoACommandRunsUnderTheLockAndAuditedAndFeedsTheCommand(t *testing.T) {
@@ -51,7 +52,7 @@ func TestRestoreIntoACommandRunsUnderTheLockAndAuditedAndFeedsTheCommand(t *test
 	if err != nil || !created || op.Kind != "restore" {
 		t.Fatalf("admit: %+v %v %v", op, created, err)
 	}
-	if _, _, err = admit(t, c, context.Background(), restoreAdmin, Request{RequestID: "x2", Kind: "prune"}); !errors.Is(err, state.ErrConflict) {
+	if _, _, err = admit(t, c, context.Background(), restoreAdmin, Request{DeployRequest: api.DeployRequest{RequestID: "x2", Kind: "prune"}}); !errors.Is(err, state.ErrConflict) {
 		t.Fatalf("a second operation during the restore: %v", err)
 	}
 	close(r.block)
@@ -83,7 +84,7 @@ func TestRestoreIntoACommandRunsUnderTheLockAndAuditedAndFeedsTheCommand(t *test
 func TestRestoreIntoACommandOfAnImageAppNamesItsRole(t *testing.T) {
 	r := &fakeRestorer{}
 	c, _ := execRestoreController(t, r)
-	req := Request{RequestID: "x1", Kind: "restore", RestoreKey: dumpKey, App: "web", Role: "web", Command: []string{"restore-tool"}, Timeout: "2h"}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "x1", Kind: "restore", RestoreKey: dumpKey, App: "web", Role: "web", Command: []string{"restore-tool"}, Timeout: "2h"}}
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, req)
 	if err != nil {
 		t.Fatal(err)

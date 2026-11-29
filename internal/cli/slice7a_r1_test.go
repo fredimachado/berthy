@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"berthy/internal/agentclient"
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -275,7 +275,7 @@ func TestR1KeptVersionRefusalStyle(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var errs bytes.Buffer
-	code := checkKeptVersions(context.Background(), server.Client(), &agentclient.Target{Base: base}, []deployStep{{app: "api", req: deploy.Request{KeepVersion: true}}}, &errs, false)
+	code := checkKeptVersions(context.Background(), server.Client(), &agentclient.Target{Base: base}, []deployStep{{app: "api", req: api.DeployRequest{KeepVersion: true}}}, &errs, false)
 	if code != 1 || !strings.Contains(errs.String(), "\x1b[31m") || !strings.Contains(errs.String(), "(nothing was deployed)") {
 		t.Error("kept version refusal was not styled at destination")
 	}

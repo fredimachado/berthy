@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -19,7 +20,7 @@ func TestUptimePlanIsStableAndShowsThreshold(t *testing.T) {
 	c := &Controller{Store: s, Engine: &boundFake{}, Environment: "test"}
 	ctx := context.Background()
 	actor := Actor{ID: "admin", Admin: true}
-	req := Request{App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: m}}
 	want := []string{
 		`role aux: uptime 12s`,
 		`role web: uptime 20s`,
@@ -51,7 +52,7 @@ func TestUptimePlanIsStableAndShowsThreshold(t *testing.T) {
 	}
 	t.Run("update", func(t *testing.T) { check(t, req) })
 	t.Run("rollback", func(t *testing.T) {
-		check(t, Request{App: "web", Kind: "rollback", TargetRelease: predecessor.ID, DryRun: true})
+		check(t, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "rollback", TargetRelease: predecessor.ID, DryRun: true}})
 	})
 }
 

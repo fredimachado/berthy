@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
 )
@@ -40,7 +40,7 @@ func CheckManifestProject(dir, have, want string) error {
 // Compose app, its Compose file. req.App and req.Version are set. It refuses an image app without a version (unless it keeps
 // the version it runs, req.KeepVersion, which the agent resolves), a Compose app with one, and an image that the manifest
 // does not allow for the app. Then it stamps the request from the checkout (see StampCheckout) and returns what git said.
-func PrepareDeploy(ctx context.Context, dir, env string, req *deploy.Request) (gitcheck.Checkout, error) {
+func PrepareDeploy(ctx context.Context, dir, env string, req *api.DeployRequest) (gitcheck.Checkout, error) {
 	m, err := manifest.Load(dir, env)
 	if err != nil {
 		return gitcheck.Checkout{}, err
@@ -52,16 +52,16 @@ func PrepareDeploy(ctx context.Context, dir, env string, req *deploy.Request) (g
 	} else if err := checkImageVersion(m, req); err != nil {
 		return gitcheck.Checkout{}, err
 	}
-	return PrepareDeployFiles(ctx, dir, env, m, []*deploy.Request{req})
+	return PrepareDeployFiles(ctx, dir, env, m, []*api.DeployRequest{req})
 }
 
 // inspectDeployFiles permits a deterministic checkout switch during status in tests.
 var inspectDeployFiles = gitcheck.Inspect
 
 // PrepareDeployFiles freezes the manifest, selected Compose files and checkout facts for a batch.
-func PrepareDeployFiles(ctx context.Context, dir, env string, m *manifest.Manifest, reqs []*deploy.Request) (gitcheck.Checkout, error) {
+func PrepareDeployFiles(ctx context.Context, dir, env string, m *manifest.Manifest, reqs []*api.DeployRequest) (gitcheck.Checkout, error) {
 	files := append([]string{}, manifest.Files(env)...)
-	paths := make(map[*deploy.Request]string)
+	paths := make(map[*api.DeployRequest]string)
 	for _, req := range reqs {
 		req.Manifest = *m
 		if app := m.Apps[req.App]; app.Kind == "compose" {
@@ -100,7 +100,7 @@ func PrepareDeployFiles(ctx context.Context, dir, env string, m *manifest.Manife
 // PrepareDeployFilesChecked completes a capture begun before manifest.Load. Callers must pass the
 // identity from before reading any manifest or Compose input; changed checkout identity refuses the request.
 // Discard the prepared requests if this returns an error.
-func PrepareDeployFilesChecked(ctx context.Context, dir, env string, m *manifest.Manifest, reqs []*deploy.Request, before gitcheck.Identity) (gitcheck.Checkout, error) {
+func PrepareDeployFilesChecked(ctx context.Context, dir, env string, m *manifest.Manifest, reqs []*api.DeployRequest, before gitcheck.Identity) (gitcheck.Checkout, error) {
 	co, err := PrepareDeployFiles(ctx, dir, env, m, reqs)
 	if err != nil {
 		return co, err
@@ -117,7 +117,7 @@ func PrepareDeployFilesChecked(ctx context.Context, dir, env string, m *manifest
 
 // PrepareCapturedDeployFiles checks the exact bytes loaded after before was captured.
 // loaded must be the result of manifest.LoadDetailed for dir and env. Discard requests on error.
-func PrepareCapturedDeployFiles(ctx context.Context, dir, env string, loaded *manifest.Loaded, reqs []*deploy.Request, before gitcheck.Identity) (gitcheck.Checkout, error) {
+func PrepareCapturedDeployFiles(ctx context.Context, dir, env string, loaded *manifest.Loaded, reqs []*api.DeployRequest, before gitcheck.Identity) (gitcheck.Checkout, error) {
 	if loaded == nil || loaded.Manifest == nil {
 		return gitcheck.Checkout{}, errors.New("captured manifest unavailable")
 	}
@@ -178,7 +178,7 @@ func PrepareCapturedDeployFiles(ctx context.Context, dir, env string, loaded *ma
 }
 
 // checkImageVersion refuses an image app's deploy without a version, or with one its manifest does not allow.
-func checkImageVersion(m *manifest.Manifest, req *deploy.Request) error {
+func checkImageVersion(m *manifest.Manifest, req *api.DeployRequest) error {
 	if req.Version == "" {
 		if req.KeepVersion {
 			// The agent resolves the version from the app's applied release.
@@ -193,7 +193,7 @@ func checkImageVersion(m *manifest.Manifest, req *deploy.Request) error {
 // StampCheckout asks git about the manifest files for env in dir, and about extra (the files of dir the request reads
 // besides them), and sets the request's commit and modified flag from the answer. The commit is HEAD unless the request
 // already names one. Outside a work tree, or with git missing, the request keeps no commit and is not modified.
-func StampCheckout(ctx context.Context, dir, env string, req *deploy.Request, extra ...string) (gitcheck.Checkout, error) {
+func StampCheckout(ctx context.Context, dir, env string, req *api.DeployRequest, extra ...string) (gitcheck.Checkout, error) {
 	files := append(manifest.Files(env), extra...)
 	co, err := gitcheck.Inspect(ctx, dir, files)
 	if err != nil {

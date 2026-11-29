@@ -52,7 +52,7 @@ func TestFullDeployRequestWire(t *testing.T) {
 					t.Error(err)
 				}
 				bodies <- string(b)
-				_, _ = io.WriteString(w, `{}`)
+				_, _ = io.WriteString(w, `{}`) // Run reports a failed response.
 			}))
 			t.Cleanup(srv.Close)
 			args := []string{"-e", "lab", "--config", envCLIConfig(t, srv.URL, "lab"), "--json", "--dry-run", "--request-id", "r"}

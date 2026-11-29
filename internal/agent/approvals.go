@@ -363,7 +363,7 @@ func (g *approvalGate) hold(w http.ResponseWriter, r *http.Request, actor deploy
 			writeError(w, 400, "bad_request", "invalid request")
 			return true
 		}
-		var req deploy.Request
+		var req api.DeployRequest
 		if err := decodeBody(w, withBody(r, r.Method, r.URL.Path, body), &req); err != nil {
 			writeError(w, 400, "bad_request", "invalid request")
 			return true

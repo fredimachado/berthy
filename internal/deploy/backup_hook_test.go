@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/backup"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -88,7 +89,7 @@ func backupHookRigWithApp(t *testing.T, result BackupResult, target manifest.App
 	c := &Controller{Engine: f, Store: s, Environment: "stage", Backups: fb}
 	m := manifest.Manifest{Project: "proj", Apps: map[string]manifest.App{"app": {}, "db": {Kind: "compose"}},
 		Backups: map[string]manifest.Backup{"main-db": {App: "db", Volume: "dumps", Destination: "offsite"}}}
-	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{App: "app", Manifest: m}}
+	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{DeployRequest: api.DeployRequest{App: "app", Manifest: m}}}
 	return c, f, fb, op.ID, p
 }
 

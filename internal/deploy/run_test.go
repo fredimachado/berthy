@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -133,7 +134,7 @@ func runFixture(t *testing.T, m manifest.Manifest) (*Controller, *runFake, *stat
 var runAdmin = Actor{ID: "admin", Admin: true}
 
 func runRequest(id string, command ...string) Request {
-	return Request{RequestID: id, App: "web", Kind: "run", Command: command}
+	return Request{DeployRequest: api.DeployRequest{RequestID: id, App: "web", Kind: "run", Command: command}}
 }
 
 // runOutput is the output receipt of a finished run operation.
@@ -318,14 +319,14 @@ func TestRunNeedsAnAdministrator(t *testing.T) {
 	if got := waitOperation(t, s, op.ID); got.State != "failed" || len(f.specs) != 0 {
 		t.Fatalf("outcome %s with %d containers", got.State, len(f.specs))
 	}
-	if _, err = c.Plan(context.Background(), Actor{ID: "dev"}, Request{App: "web", Kind: "run", Command: []string{"true"}}); err == nil {
+	if _, err = c.Plan(context.Background(), Actor{ID: "dev"}, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "run", Command: []string{"true"}}}); err == nil {
 		t.Fatal("a plan was given to a non-administrator")
 	}
 }
 
 func TestRunPlanNamesTheImageAndRoleAndIsStable(t *testing.T) {
 	c, f, _ := runFixture(t, runManifest("main"))
-	req := Request{App: "web", Kind: "run", Command: []string{"rake", "db:seed"}}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Kind: "run", Command: []string{"rake", "db:seed"}}}
 	first, err := c.Plan(context.Background(), runAdmin, req)
 	if err != nil {
 		t.Fatal(err)

@@ -70,13 +70,10 @@ func (c *client) readFail(id int, err error) tea.Msg {
 }
 
 // dryRun asks the agent for the plan of a change: the same request with dry_run set.
-func (c *client) dryRun(id int, path string, body map[string]any) tea.Cmd {
+func (c *client) dryRun(id int, path string, body api.CompactActionRequest) tea.Cmd {
+	body.DryRun = true
 	return func() tea.Msg {
-		req := map[string]any{"dry_run": true}
-		for k, v := range body {
-			req[k] = v
-		}
-		data, status, _, err := c.post(path, req)
+		data, status, _, err := c.post(path, body)
 		if err != nil {
 			return c.actionFail(id, err)
 		}

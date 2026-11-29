@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/strictjson"
 
@@ -207,7 +208,7 @@ func showDeployFieldPreview(out io.Writer, target *agentclient.Target, app strin
 }
 
 // requestDeployFieldPreview validates the plan before binding req to its comparison.
-func requestDeployFieldPreview(ctx context.Context, client *http.Client, target *agentclient.Target, req *deploy.Request, appliedID int64, keptTag string, errout io.Writer) (*deployDiffPreview, bool, error) {
+func requestDeployFieldPreview(ctx context.Context, client *http.Client, target *agentclient.Target, req *api.DeployRequest, appliedID int64, keptTag string, errout io.Writer) (*deployDiffPreview, bool, error) {
 	m := &req.Manifest
 	var selected reference.Named
 	var image, tag string
@@ -295,7 +296,7 @@ func reportDeployFieldError(errout io.Writer, target *agentclient.Target, err er
 	return 1
 }
 
-func runDeployFieldPreview(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, req deploy.Request, confirm bool, out, errout io.Writer) int {
+func runDeployFieldPreview(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, req api.DeployRequest, confirm bool, out, errout io.Writer) int {
 	fail := func(err error) int { return reportDeployFieldError(errout, target, err, false) }
 	preview, older, err := requestDeployFieldPreview(ctx, client, target, &req, 0, "", errout)
 	var blockers deployPlanBlockers

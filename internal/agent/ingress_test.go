@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare/cftest"
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
@@ -55,7 +56,7 @@ func ingressTestRequest(t *testing.T, replace bool) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(deploy.Request{Manifest: *m, RequestID: "ingress-test", DryRun: true, ReplaceExisting: replace})
+	body, err := json.Marshal(api.DeployRequest{Manifest: *m, RequestID: "ingress-test", DryRun: true, ReplaceExisting: replace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +237,7 @@ func TestIngressRejectsAnotherProjectsManifest(t *testing.T) {
 	token := "bty.demo.lab." + strings.Repeat("c", 64)
 	cfg := Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(token), Scope: "admin"}}}
 	h := NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Store: s, Environment: "lab", Project: "demo"})
-	var req deploy.Request
+	var req api.DeployRequest
 	if err := json.Unmarshal(ingressTestRequest(t, false), &req); err != nil {
 		t.Fatal(err)
 	}

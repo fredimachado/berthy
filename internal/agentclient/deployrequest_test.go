@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
 )
@@ -53,7 +53,7 @@ func git(t *testing.T, dir string, args ...string) string {
 
 func TestPrepareDeployRecordsHeadOfACleanCheckout(t *testing.T) {
 	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
-	req := deploy.Request{App: "api", Version: "1.0"}
+	req := api.DeployRequest{App: "api", Version: "1.0"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
 	if err != nil || req.Commit != head || req.Modified || !co.InWorkTree || len(co.Changed) != 0 {
 		t.Fatalf("clean checkout: %v %+v %+v", err, req, co)
@@ -64,17 +64,17 @@ func TestDeployPreparationHonorsCanceledContext(t *testing.T) {
 	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
 	for _, tc := range []struct {
 		name    string
-		prepare func(context.Context, string, string, *deploy.Request) (gitcheck.Checkout, error)
+		prepare func(context.Context, string, string, *api.DeployRequest) (gitcheck.Checkout, error)
 	}{
 		{"PrepareDeploy", PrepareDeploy},
-		{"StampCheckout", func(ctx context.Context, dir, env string, req *deploy.Request) (gitcheck.Checkout, error) {
+		{"StampCheckout", func(ctx context.Context, dir, env string, req *api.DeployRequest) (gitcheck.Checkout, error) {
 			return StampCheckout(ctx, dir, env, req)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			req := deploy.Request{App: "api", Version: "1.0", Modified: true}
+			req := api.DeployRequest{App: "api", Version: "1.0", Modified: true}
 			_, err := tc.prepare(ctx, dir, "dev", &req)
 			if !errors.Is(err, context.Canceled) || req.Commit != "" || !req.Modified {
 				t.Fatalf("canceled preparation: error=%v, commit=%q, modified=%v; want context.Canceled and no checkout stamp", err, req.Commit, req.Modified)
@@ -88,7 +88,7 @@ func TestPrepareDeployMarksAnEditedManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(imageManifest+"# edit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	req := deploy.Request{App: "api", Version: "1.0"}
+	req := api.DeployRequest{App: "api", Version: "1.0"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
 	if err != nil || req.Commit != head || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.yml"}) {
 		t.Fatalf("edited manifest: %v %+v %+v", err, req, co)
@@ -97,7 +97,7 @@ func TestPrepareDeployMarksAnEditedManifest(t *testing.T) {
 
 func TestPrepareDeployKeepsAGivenCommit(t *testing.T) {
 	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
-	req := deploy.Request{App: "api", Version: "1.0", Commit: "deadbeef"}
+	req := api.DeployRequest{App: "api", Version: "1.0", Commit: "deadbeef"}
 	if _, err := PrepareDeploy(context.Background(), dir, "dev", &req); err != nil || req.Commit != "deadbeef" || req.Modified {
 		t.Fatalf("given commit: %v %+v (HEAD is %s)", err, req, head)
 	}
@@ -108,7 +108,7 @@ func TestPrepareDeployChecksTheOverlayAndTheComposeFileOfTheApp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	req := deploy.Request{App: "db"}
+	req := api.DeployRequest{App: "db"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
 	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
 		t.Fatalf("untracked overlay: %v %+v %+v", err, req, co)
@@ -116,7 +116,7 @@ func TestPrepareDeployChecksTheOverlayAndTheComposeFileOfTheApp(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {x: {}}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	req = deploy.Request{App: "db"}
+	req = api.DeployRequest{App: "db"}
 	co, err = PrepareDeploy(context.Background(), dir, "dev", &req)
 	if err != nil || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml", "compose.yaml"}) || req.ComposeFile != "services: {x: {}}\n" {
 		t.Fatalf("compose file: %v %+v %+v", err, req, co)
@@ -125,7 +125,7 @@ func TestPrepareDeployChecksTheOverlayAndTheComposeFileOfTheApp(t *testing.T) {
 
 func TestPrepareDeployOutsideAWorkTreeChangesNothing(t *testing.T) {
 	dir := writeComposeProject(t, imageManifest, "")
-	req := deploy.Request{App: "api", Version: "1.0"}
+	req := api.DeployRequest{App: "api", Version: "1.0"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
 	if err != nil || req.Commit != "" || req.Modified || co.InWorkTree {
 		t.Fatalf("outside a work tree: %v %+v %+v", err, req, co)
@@ -142,13 +142,13 @@ func TestPrepareDeployFilesAttributesComposeChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {x: {}}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	image := deploy.Request{App: "api"}
-	compose := deploy.Request{App: "db"}
-	co, err := PrepareDeployFiles(context.Background(), dir, "dev", m, []*deploy.Request{&image, &compose})
+	image := api.DeployRequest{App: "api"}
+	compose := api.DeployRequest{App: "db"}
+	co, err := PrepareDeployFiles(context.Background(), dir, "dev", m, []*api.DeployRequest{&image, &compose})
 	if err != nil || image.Modified || !compose.Modified || compose.ComposeFile != "services: {x: {}}\n" || len(co.Changed) != 1 {
 		t.Fatalf("preparation: %+v %+v %+v %v", image, compose, co, err)
 	}
-	strict := deploy.Request{App: "db"}
+	strict := api.DeployRequest{App: "db"}
 	co, err = PrepareDeploy(context.Background(), dir, "dev", &strict)
 	if err != nil || !strict.Modified || strict.ComposeFile != "services: {x: {}}\n" || len(co.Changed) != 1 {
 		t.Fatalf("strict preparation: %+v %+v %v", strict, co, err)
@@ -178,8 +178,8 @@ func TestPrepareDeployFilesCheckedKeepsStableCheckoutFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := deploy.Request{App: "api", Version: "v1", Commit: "explicit"}
-			co, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api", Version: "v1", Commit: "explicit"}
+			co, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*api.DeployRequest{&req}, before)
 			if err != nil || co.Head != head || req.Commit != "explicit" || co.InWorkTree == tc.noGit {
 				t.Fatalf("checkout %+v request %+v err %v", co, req, err)
 			}
@@ -206,8 +206,8 @@ func TestPrepareDeployFilesCheckedRejectsWorktreeReplacement(t *testing.T) {
 	if got := git(t, dir, "rev-parse", "HEAD"); got != head {
 		t.Fatal("replacement checkout has wrong revision")
 	}
-	req := deploy.Request{App: "api", Version: "v1"}
-	if _, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*deploy.Request{&req}, before); err == nil || !strings.Contains(err.Error(), "checkout changed") {
+	req := api.DeployRequest{App: "api", Version: "v1"}
+	if _, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*api.DeployRequest{&req}, before); err == nil || !strings.Contains(err.Error(), "checkout changed") {
 		t.Fatalf("replacement not refused: %v", err)
 	}
 }
@@ -229,8 +229,8 @@ func TestPrepareDeployFilesCheckedRejectsCheckoutAppearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, dir, "init", "-q")
-	req := deploy.Request{App: "api", Version: "v1"}
-	if _, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*deploy.Request{&req}, before); err == nil || !strings.Contains(err.Error(), "checkout changed") {
+	req := api.DeployRequest{App: "api", Version: "v1"}
+	if _, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*api.DeployRequest{&req}, before); err == nil || !strings.Contains(err.Error(), "checkout changed") {
 		t.Fatalf("new checkout not refused: %v", err)
 	}
 }
@@ -260,8 +260,8 @@ func TestPrepareDeployFilesCheckedRejectsSwitchDuringStatus(t *testing.T) {
 		return co, err
 	}
 	defer func() { inspectDeployFiles = previous }()
-	req := deploy.Request{App: "api", Version: "v1"}
-	if _, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*deploy.Request{&req}, before); err == nil || !strings.Contains(err.Error(), "checkout changed") {
+	req := api.DeployRequest{App: "api", Version: "v1"}
+	if _, err := PrepareDeployFilesChecked(context.Background(), dir, "dev", m, []*api.DeployRequest{&req}, before); err == nil || !strings.Contains(err.Error(), "checkout changed") {
 		t.Fatalf("checkout switch was not refused: %v", err)
 	}
 }
@@ -280,8 +280,8 @@ func TestCheckedCapturedOverlayRestoredBeforeStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, dir, "checkout", "--", "berthy.dev.yml")
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", m, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", m, []*api.DeployRequest{&req}, before)
 	if err == nil && (!req.Modified || len(co.Changed) == 0) {
 		t.Fatalf("stale overlay attributed clean: %+v %+v", req, co)
 	}
@@ -306,8 +306,8 @@ func TestCapturedComposeRestoredBeforeStatus(t *testing.T) {
 		return previous(ctx, dir, files)
 	}
 	defer func() { inspectDeployFiles = previous }()
-	req := deploy.Request{App: "db"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "db"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"compose.yaml"}) || req.ComposeFile != "services: {x: {}}\n" {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
@@ -337,8 +337,8 @@ func TestCapturedOverlayAbsence(t *testing.T) {
 			if tracked {
 				git(t, dir, "checkout", "--", "berthy.dev.yml")
 			}
-			req := deploy.Request{App: "api"}
-			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api"}
+			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 			if err != nil || req.Modified != tracked || (len(co.Changed) != 0) != tracked {
 				t.Fatalf("%+v %+v %v", req, co, err)
 			}
@@ -367,8 +367,8 @@ func TestCapturedCRLFAndNoGit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := deploy.Request{App: "api", Commit: "explicit"}
-			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api", Commit: "explicit"}
+			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 			if err != nil || req.Modified || req.Commit != "explicit" || len(co.Changed) != 0 {
 				t.Fatalf("%+v %+v %v", req, co, err)
 			}
@@ -395,8 +395,8 @@ func TestCapturedInputsInsideRepositorySubdirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), sub, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), sub, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || req.Modified || len(co.Changed) != 0 {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
@@ -418,8 +418,8 @@ func TestCapturedUntrackedOverlayRemovedBeforeStatus(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
 		t.Fatal(err)
 	}
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
@@ -447,8 +447,8 @@ func TestCapturedIdentOverlayRestoredBeforeStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, dir, "checkout", "--", "berthy.dev.yml")
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
@@ -473,8 +473,8 @@ func TestCapturedCRLFBlobRestoredCheckout(t *testing.T) {
 	if string(loaded.Files["berthy.yml"].Bytes) != crlf {
 		t.Fatal("checkout did not preserve CRLF")
 	}
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || req.Modified || len(co.Changed) != 0 {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
@@ -495,8 +495,8 @@ func TestCapturedCheckoutConversionFailureRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := deploy.Request{App: "api"}
-			_, err = PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api"}
+			_, err = PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 			if err == nil || !strings.Contains(err.Error(), "checkout input conversion unavailable") {
 				t.Fatalf("failed checkout conversion: %v", err)
 			}
@@ -535,8 +535,8 @@ func TestCapturedAttributesPinnedToHead(t *testing.T) {
 				t.Fatal(err)
 			}
 			git(t, dir, "checkout", "--", "berthy.dev.yml")
-			req := deploy.Request{App: "api"}
-			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api"}
+			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 			if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
 				t.Fatalf("attributes changed: modified %v, paths %v, err %v", req.Modified, co.Changed, err)
 			}
@@ -562,8 +562,8 @@ func TestCapturedCommittedIdentCheckout(t *testing.T) {
 	if value := loaded.Manifest.Apps["api"].Env.Plain["BUILD"]; !strings.HasPrefix(value, "$Id: ") {
 		t.Fatalf("ident was not expanded: %q", value)
 	}
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || req.Modified || len(co.Changed) != 0 {
 		t.Fatalf("committed ident: modified %v, paths %v, err %v", req.Modified, co.Changed, err)
 	}
@@ -606,8 +606,8 @@ func TestCapturedRelativeGitConversionConfig(t *testing.T) {
 			if !filter && !strings.HasPrefix(loaded.Manifest.Apps["api"].Env.Plain["BUILD"], "$Id: ") {
 				t.Fatal("relative attributes were not applied")
 			}
-			req := deploy.Request{App: "api"}
-			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api"}
+			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 			if err != nil || req.Modified || len(co.Changed) != 0 {
 				t.Fatalf("conversion: modified %v, paths %v, err %v", req.Modified, co.Changed, err)
 			}
@@ -651,8 +651,8 @@ func TestCapturedDoesNotRunLinkedWorktreeIndexHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := deploy.Request{App: "api"}
-	_, err = PrepareCapturedDeployFiles(context.Background(), linked, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	_, err = PrepareCapturedDeployFiles(context.Background(), linked, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,8 +708,8 @@ func TestCapturedFilterSeesSourceGitContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := deploy.Request{App: "api"}
-	co, err := PrepareCapturedDeployFiles(context.Background(), linked, "dev", loaded, []*deploy.Request{&req}, before)
+	req := api.DeployRequest{App: "api"}
+	co, err := PrepareCapturedDeployFiles(context.Background(), linked, "dev", loaded, []*api.DeployRequest{&req}, before)
 	if err != nil || req.Modified || len(co.Changed) != 0 {
 		t.Fatalf("filter context: modified %v paths %v err %v", req.Modified, co.Changed, err)
 	}
@@ -747,8 +747,8 @@ func TestCapturedWindowsRootedAttributesFile(t *testing.T) {
 			if value := loaded.Manifest.Apps["api"].Env.Plain["BUILD"]; !strings.HasPrefix(value, "$Id: ") {
 				t.Fatalf("rooted attributes did not apply: %q", value)
 			}
-			req := deploy.Request{App: "api"}
-			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*deploy.Request{&req}, before)
+			req := api.DeployRequest{App: "api"}
+			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
 			if err != nil || req.Modified || len(co.Changed) != 0 {
 				t.Fatalf("rooted attributes: modified %v paths %v err %v", req.Modified, co.Changed, err)
 			}

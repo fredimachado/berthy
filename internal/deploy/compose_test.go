@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -262,7 +263,7 @@ func composeApp(stateful bool) manifest.Manifest {
 }
 
 func composeReq(id, file string, m manifest.Manifest) Request {
-	return Request{RequestID: id, App: "db", Kind: "deploy", Manifest: m, ComposeFile: file}
+	return Request{DeployRequest: api.DeployRequest{RequestID: id, App: "db", Kind: "deploy", Manifest: m, ComposeFile: file}}
 }
 
 // waitComposeOperation waits until the operation leaves the running state.
@@ -511,7 +512,7 @@ func TestComposeRefusesFileWithoutContentOrForImageApps(t *testing.T) {
 		}
 	}
 	image := manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {}}}}}
-	req := Request{RequestID: "img", App: "web", Kind: "deploy", Version: "sha256:" + strings.Repeat("a", 64), Manifest: image, ComposeFile: composeFileOne}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "img", App: "web", Kind: "deploy", Version: "sha256:" + strings.Repeat("a", 64), Manifest: image, ComposeFile: composeFileOne}}
 	if _, err := c.Plan(ctx, Actor{ID: "ci"}, req); !errors.Is(err, errComposeNotCompose) {
 		t.Fatalf("image app with compose file: %v", err)
 	}
@@ -582,7 +583,7 @@ func TestComposeRollbackRedeploysStoredFile(t *testing.T) {
 	if runner.upFile != composeFileTwo {
 		t.Fatalf("second deploy ran %q", runner.upFile)
 	}
-	op, _, err := admit(t, c, ctx, admin, Request{RequestID: "back", App: "db", Kind: "rollback", Manifest: composeApp(false)})
+	op, _, err := admit(t, c, ctx, admin, Request{DeployRequest: api.DeployRequest{RequestID: "back", App: "db", Kind: "rollback", Manifest: composeApp(false)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,10 +644,10 @@ func TestComposeRestartRunsRestartAndRefusesScale(t *testing.T) {
 	if err = os.MkdirAll(filepath.Join(c.StateDir, "compose", "shop-test-db"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.Plan(ctx, Actor{ID: "ci"}, Request{App: "db", Kind: "restart", DryRun: true}); err != nil {
+	if _, err = c.Plan(ctx, Actor{ID: "ci"}, Request{DeployRequest: api.DeployRequest{App: "db", Kind: "restart", DryRun: true}}); err != nil {
 		t.Fatalf("restart plan: %v", err)
 	}
-	op, _, err := admit(t, c, ctx, Actor{ID: "ci"}, Request{RequestID: "restart", App: "db", Kind: "restart"})
+	op, _, err := admit(t, c, ctx, Actor{ID: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "restart", App: "db", Kind: "restart"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,13 +663,13 @@ func TestComposeRestartRunsRestartAndRefusesScale(t *testing.T) {
 	if !restarted || runner.upRuns() != 0 {
 		t.Fatalf("runs %+v", runner.runs)
 	}
-	if _, _, err = admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{RequestID: "scale", App: "db", Kind: "scale", Replicas: new(int)}); !errors.Is(err, errScaleCompose) {
+	if _, _, err = admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "scale", App: "db", Kind: "scale", Replicas: new(int)}}); !errors.Is(err, errScaleCompose) {
 		t.Fatalf("scale: %v", err)
 	}
-	if _, _, err = admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{RequestID: "exec", App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}); !errors.Is(err, errComposeRole) {
+	if _, _, err = admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "exec", App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}}); !errors.Is(err, errComposeRole) {
 		t.Fatalf("exec with a role: %v", err)
 	}
-	if _, err = c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{App: "db", Kind: "scale", Replicas: new(int), DryRun: true}); !errors.Is(err, errScaleCompose) {
+	if _, err = c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db", Kind: "scale", Replicas: new(int), DryRun: true}}); !errors.Is(err, errScaleCompose) {
 		t.Fatalf("scale plan: %v", err)
 	}
 }
@@ -1191,7 +1192,7 @@ func TestComposeExecRunsInTheNamedServiceAndStoresTheReceipt(t *testing.T) {
 	)
 	docker.output = "42"
 	ctx := context.Background()
-	op, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{RequestID: "exec", App: "db", Kind: "exec", Service: "postgres", Command: []string{"psql", "-tAc", "select 40+2"}})
+	op, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "exec", App: "db", Kind: "exec", Service: "postgres", Command: []string{"psql", "-tAc", "select 40+2"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1215,7 +1216,7 @@ func TestComposeExecPlanNamesTheServiceAndIsStableAcrossContainers(t *testing.T)
 		engine.ComposeContainer{ID: "side-1", Service: "side", State: "running", Number: 1},
 	)
 	ctx := context.Background()
-	req := Request{App: "db", Kind: "exec", Service: "postgres", Command: []string{"psql", "-c", "select 1"}}
+	req := Request{DeployRequest: api.DeployRequest{App: "db", Kind: "exec", Service: "postgres", Command: []string{"psql", "-c", "select 1"}}}
 	first, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req)
 	if err != nil || first.Exec == nil || first.Exec.Target != "shop-test-db/postgres" {
 		t.Fatalf("plan %+v: %v", first, err)
@@ -1248,10 +1249,10 @@ func TestComposeExecNeedsAServiceWhenTheAppHasSeveral(t *testing.T) {
 	)
 	ctx := context.Background()
 	var r Refusal
-	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{App: "db", Kind: "exec", Command: []string{"true"}}); !errors.As(err, &r) || r != errExecServices {
+	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db", Kind: "exec", Command: []string{"true"}}}); !errors.As(err, &r) || r != errExecServices {
 		t.Fatalf("plan: %v", err)
 	}
-	op, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{RequestID: "exec", App: "db", Kind: "exec", Command: []string{"true"}})
+	op, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "exec", App: "db", Kind: "exec", Command: []string{"true"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1270,7 +1271,7 @@ func TestComposeExecNamesAServiceWithNoRunningContainer(t *testing.T) {
 		engine.ComposeContainer{ID: "side-1", Service: "side", State: "running", Number: 1},
 	)
 	var r Refusal
-	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "db", Kind: "exec", Service: "postgres", Command: []string{"true"}}); !errors.As(err, &r) || r != "no running container for db/postgres" {
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db", Kind: "exec", Service: "postgres", Command: []string{"true"}}}); !errors.As(err, &r) || r != "no running container for db/postgres" {
 		t.Fatalf("plan: %v", err)
 	}
 }
@@ -1281,17 +1282,17 @@ func TestExecRefusesAFlagTheAppKindDoesNotTake(t *testing.T) {
 	ctx := context.Background()
 	c, _, _ := execComposeController(t)
 	admin := Actor{ID: "admin", Admin: true}
-	if _, _, err := admit(t, c, ctx, admin, Request{RequestID: "role", App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}); !errors.Is(err, errComposeRole) {
+	if _, _, err := admit(t, c, ctx, admin, Request{DeployRequest: api.DeployRequest{RequestID: "role", App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}}); !errors.Is(err, errComposeRole) {
 		t.Fatalf("compose app with a role, admit: %v", err)
 	}
-	if _, err := c.Plan(ctx, admin, Request{App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}); !errors.Is(err, errComposeRole) {
+	if _, err := c.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}}); !errors.Is(err, errComposeRole) {
 		t.Fatalf("compose app with a role, plan: %v", err)
 	}
 	image := Controller{rolloutHold: zeroTestRolloutHold(), Store: openStore(t), Engine: &positiveEngine{}, Environment: "test"}
-	if _, _, err := admit(t, &image, ctx, admin, Request{RequestID: "svc", App: "app", Kind: "exec", Service: "postgres", Command: []string{"true"}}); !errors.Is(err, errExecServiceImage) {
+	if _, _, err := admit(t, &image, ctx, admin, Request{DeployRequest: api.DeployRequest{RequestID: "svc", App: "app", Kind: "exec", Service: "postgres", Command: []string{"true"}}}); !errors.Is(err, errExecServiceImage) {
 		t.Fatalf("image app with a service, admit: %v", err)
 	}
-	if _, err := image.Plan(ctx, admin, Request{App: "app", Kind: "exec", Service: "postgres", Command: []string{"true"}}); !errors.Is(err, errExecServiceImage) {
+	if _, err := image.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{App: "app", Kind: "exec", Service: "postgres", Command: []string{"true"}}}); !errors.Is(err, errExecServiceImage) {
 		t.Fatalf("image app with a service, plan: %v", err)
 	}
 }
@@ -1442,7 +1443,7 @@ func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 		}
 		return claims, nil
 	}
-	req := Request{RequestID: "rollback-old-network", App: "db", Kind: "rollback", Manifest: current}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "rollback-old-network", App: "db", Kind: "rollback", Manifest: current}}
 	if _, err := c.Plan(ctx, admin, req); err != nil {
 		t.Fatalf("plan: %v", err)
 	}
@@ -1521,7 +1522,7 @@ func TestComposeRollbackRefusesMissingExternalNetworkBeforeReplacingFiles(t *tes
 	c.Engine = missingExternalComposeNetwork{newComposeDocker()}
 	calls := 0
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) { calls++; return claims, nil }
-	req := Request{RequestID: "missing-network", App: "db", Kind: "rollback", Manifest: composeApp(false)}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "missing-network", App: "db", Kind: "rollback", Manifest: composeApp(false)}}
 	if _, err := c.Plan(ctx, actor, req); err == nil || err.Error() != string(errComposeNetwork) {
 		t.Fatalf("plan: %v", err)
 	}

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"berthy/internal/agentclient"
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"github.com/creack/pty"
 )
 
@@ -38,7 +38,7 @@ func TestPromoteWatchesProgressOnRealTerminal(t *testing.T) {
 			w.WriteHeader(404)
 			fmt.Fprint(w, `{"code":"not_deployed","message":"not deployed"}`)
 		case strings.HasSuffix(r.URL.Path, "/deploys"):
-			var req deploy.Request
+			var req api.DeployRequest
 			if json.NewDecoder(r.Body).Decode(&req) != nil {
 				t.Error("bad request")
 				return

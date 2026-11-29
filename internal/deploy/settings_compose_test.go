@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -26,7 +27,7 @@ func TestAComposeDeployWritesTheSettingsAndItsRollbackDoesNot(t *testing.T) {
 			t.Fatalf("chat after %s: %s", tc.id, got)
 		}
 	}
-	op, _, err := admit(t, c, ctx, admin, Request{RequestID: "back", App: "db", Kind: "rollback", Manifest: composeApp(false)})
+	op, _, err := admit(t, c, ctx, admin, Request{DeployRequest: api.DeployRequest{RequestID: "back", App: "db", Kind: "rollback", Manifest: composeApp(false)}})
 	if err != nil {
 		t.Fatal(err)
 	}

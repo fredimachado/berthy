@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
 	"berthy/internal/manifest"
@@ -70,7 +71,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 	if !ok {
 		return jobs.Outcome{}, errors.New("one-off containers unavailable")
 	}
-	t, p, reserved, err := c.prepareRun(ctx, Request{App: job.App, Role: job.Role, Command: job.Command, Timeout: job.Timeout})
+	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: job.App, Role: job.Role, Command: job.Command, Timeout: job.Timeout}})
 	if err != nil {
 		var r Refusal
 		if errors.As(err, &r) {

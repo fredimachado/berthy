@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/state"
 )
@@ -142,7 +143,7 @@ func TestReceiptInspectionStopsAtStartupCutoff(t *testing.T) {
 			}
 			c := &Controller{Store: s, Engine: f, Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
-				c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{RequestID: "receipt", App: "web", Version: digestOfLetter("a"), Manifest: m})
+				c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "receipt", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 			})
 			if f.blockedAt.IsZero() {
 				t.Fatal("receipt inspection never started after mutation")

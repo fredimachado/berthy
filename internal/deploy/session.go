@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/session"
 )
@@ -212,7 +213,7 @@ func (c *Controller) openExecSession(ctx context.Context, s *Session, req sessio
 	if !ok {
 		return errors.New("interactive sessions unavailable")
 	}
-	container, target, err := c.execTarget(ctx, Request{App: req.App, Role: req.Role, Service: req.Service, Command: req.Command})
+	container, target, err := c.execTarget(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Service: req.Service, Command: req.Command}})
 	if err != nil {
 		return publicOr(err, errSessionTarget)
 	}
@@ -256,7 +257,7 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 	if !ok {
 		return errors.New("interactive sessions unavailable")
 	}
-	t, p, reserved, err := c.prepareRun(ctx, Request{App: req.App, Role: req.Role, Command: req.Command, Timeout: req.Timeout})
+	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Command: req.Command, Timeout: req.Timeout}})
 	if err != nil {
 		return publicOr(err, errRunPrepare)
 	}

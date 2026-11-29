@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -115,7 +116,7 @@ func TestOperationExposesFinalVerificationReason(t *testing.T) {
 			m := manifest.Manifest{Project: "demo", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
-				op, _, err := c.Admit(ctx, deploy.Actor{ID: "a", Admin: true}, deploy.Request{RequestID: "candidate", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m})
+				op, _, err := c.Admit(ctx, deploy.Actor{ID: "a", Admin: true}, deploy.Request{DeployRequest: api.DeployRequest{RequestID: "candidate", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 				if err != nil {
 					t.Fatal(err)
 				}

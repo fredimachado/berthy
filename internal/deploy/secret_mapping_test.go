@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -31,7 +32,7 @@ func TestMappedSecretGivesItsVariableTheSecretsValue(t *testing.T) {
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
 	m := mappedManifest(manifest.SecretVar{Var: "DATABASE_URL", Secret: "API_DATABASE_URL"})
-	op := runBound(t, s, c, Request{RequestID: "mapped", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "mapped", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -56,7 +57,7 @@ func TestMappedSecretMustBeStoredBeforeThePlan(t *testing.T) {
 	s := openStore(t)
 	ctx := context.Background()
 	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
-	req := Request{App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mappedManifest(manifest.SecretVar{Var: "DATABASE_URL", Secret: "API_DATABASE_URL"})}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mappedManifest(manifest.SecretVar{Var: "DATABASE_URL", Secret: "API_DATABASE_URL"})}}
 	admin := Actor{ID: "admin", Admin: true}
 	if _, err := c.Plan(ctx, admin, req); err == nil || err.Error() != "secret API_DATABASE_URL is not set" {
 		t.Fatalf("plan without the secret: %v", err)

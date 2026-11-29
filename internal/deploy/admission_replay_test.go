@@ -1,8 +1,6 @@
 package deploy
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestAdmissionReplaysFrozenHash(t *testing.T) {
 	// These are the bytes hashed by Admit before DeployRequest moved to api.

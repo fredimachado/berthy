@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -99,7 +100,7 @@ func TestDeployGivesNewServicesDefaultLogRotation(t *testing.T) {
 	s := openStore(t)
 	pe := &positiveEngine{}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: loggingDockerSpecs{dockerSpecs{pe}, "json-file", nil}, Store: s, Environment: "test"}
-	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)})
+	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +123,8 @@ func TestDeployReplacesLogRotationWithTheRolesLogging(t *testing.T) {
 	r.Logging = &manifest.Logging{Driver: "json-file", Options: map[string]string{"max-size": "50m", "max-file": "5"}}
 	withLogging.Apps["web"].Roles["web"] = r
 	for _, req := range []Request{
-		{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)},
-		{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: withLogging},
+		{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}},
+		{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: withLogging}},
 	} {
 		op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, req)
 		if err != nil {
@@ -146,7 +147,7 @@ func TestDeployFailsWithoutTheDaemonLogDriver(t *testing.T) {
 	s := openStore(t)
 	pe := &positiveEngine{}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: loggingDockerSpecs{dockerSpecs{pe}, "", errors.New("daemon down")}, Store: s, Environment: "test"}
-	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{RequestID: "no-driver", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)})
+	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "no-driver", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func adoptedService(t *testing.T, role manifest.Role, daemonDriver string) json.
 }
 
 func adoptionRequest(role manifest.Role) Request {
-	return Request{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}
+	return Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}}
 }
 
 func TestAdoptionPlanNamesTheLogRotationItWillChange(t *testing.T) {

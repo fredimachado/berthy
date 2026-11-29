@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"berthy/internal/api"
-	"berthy/internal/deploy"
 )
 
 var fieldDiffImage = "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
@@ -34,7 +33,7 @@ const fieldHeading = "Deploy demo/dev app api\n"
 
 type fieldDeployCall struct {
 	query string
-	req   deploy.Request
+	req   api.DeployRequest
 }
 
 func TestDeployDiffFlagArity(t *testing.T) {
@@ -49,7 +48,7 @@ func TestDeployDiffFlagArity(t *testing.T) {
 		defer callsMu.Unlock()
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/deploys"):
-			var req deploy.Request
+			var req api.DeployRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Error(err)
 				return
@@ -304,7 +303,7 @@ func TestDeployDiffUsesPreviewForAdmission(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case prefix + "deploys":
-					var req deploy.Request
+					var req api.DeployRequest
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						t.Error(err)
 						return

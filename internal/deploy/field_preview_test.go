@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/state"
 )
@@ -46,7 +47,7 @@ func TestFieldPreviewAdmissionRejectsChangedBase(t *testing.T) {
 	for _, name := range []string{"image", "first image", "kept version", "compose", "first compose"} {
 		t.Run(name, func(t *testing.T) {
 			var c *Controller
-			req := Request{RequestID: "preview", App: "web", Version: imageDigest, Manifest: dockerManifest(nil)}
+			req := Request{DeployRequest: api.DeployRequest{RequestID: "preview", App: "web", Version: imageDigest, Manifest: dockerManifest(nil)}}
 			digest := imageDigest
 			switch name {
 			case "compose", "first compose":
@@ -112,7 +113,7 @@ func TestFieldPreviewAdmissionUsesFrozenSelection(t *testing.T) {
 				moving := &movingPreviewTag{positiveEngine: &positiveEngine{}, digest: digestOfLetter("a")}
 				var c *Controller
 				var runner *fakeCompose
-				req := Request{RequestID: "preview", App: "web", Version: "v1", Manifest: dockerManifest(nil)}
+				req := Request{DeployRequest: api.DeployRequest{RequestID: "preview", App: "web", Version: "v1", Manifest: dockerManifest(nil)}}
 				if mode == "compose" {
 					runner = &fakeCompose{config: configOne, hashes: hashOne}
 					c, _ = composeController(t, runner, newComposeDocker())

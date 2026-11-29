@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/manifest"
 )
@@ -18,16 +19,16 @@ import (
 const registryRefusalHost = "ghcr.io"
 const registryRefusalPassword = "fixture-private-registry-password"
 
-func registryDeployRequest(t *testing.T, requestID string, dryRun bool) deploy.Request {
+func registryDeployRequest(t *testing.T, requestID string, dryRun bool) api.DeployRequest {
 	t.Helper()
 	m, err := manifest.DecodeJSON([]byte(registryManifest(registryRefusalHost)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return deploy.Request{Kind: "deploy", App: "api", Version: apDigest, Manifest: *m, RequestID: requestID, DryRun: dryRun}
+	return api.DeployRequest{Kind: "deploy", App: "api", Version: apDigest, Manifest: *m, RequestID: requestID, DryRun: dryRun}
 }
 
-func registryDeployBody(t *testing.T, req deploy.Request) string {
+func registryDeployBody(t *testing.T, req api.DeployRequest) string {
 	t.Helper()
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -55,7 +56,7 @@ func TestRegistryCredentialRefusalThroughAgent(t *testing.T) {
 				}
 			}
 			if tc.storedHost == "" {
-				if _, err := f.ctrl.Plan(t.Context(), deploy.Actor{ID: "admin", Admin: true}, req); !errors.Is(err, sql.ErrNoRows) {
+				if _, err := f.ctrl.Plan(t.Context(), deploy.Actor{ID: "admin", Admin: true}, deploy.Request{DeployRequest: req}); !errors.Is(err, sql.ErrNoRows) {
 					t.Errorf("Plan error = %v, want sql.ErrNoRows in its chain", err)
 				}
 			}

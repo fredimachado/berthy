@@ -19,8 +19,8 @@ import (
 	"testing/synctest"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/credstore/credtest"
-	"berthy/internal/deploy"
 	"berthy/internal/manifest"
 )
 
@@ -241,7 +241,7 @@ func TestRunPromotePreview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			var sent []deploy.Request
+			var sent []api.DeployRequest
 			src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer source-secret" {
 					t.Error("wrong source credential")
@@ -258,7 +258,7 @@ func TestRunPromotePreview(t *testing.T) {
 					w.WriteHeader(404)
 					fmt.Fprint(w, `{"code":"not_deployed","message":"not deployed"}`)
 				case strings.HasSuffix(r.URL.Path, "/deploys"):
-					var req deploy.Request
+					var req api.DeployRequest
 					if json.NewDecoder(r.Body).Decode(&req) != nil {
 						t.Error("invalid request")
 					}
@@ -303,7 +303,7 @@ func TestRunPromotePreview(t *testing.T) {
 				t.Fatalf("exit %d, stderr %s", code, errout.String())
 			}
 			mu.Lock()
-			requests := append([]deploy.Request(nil), sent...)
+			requests := append([]api.DeployRequest(nil), sent...)
 			mu.Unlock()
 			if tc.name == "noninteractive" {
 				if len(requests) != 0 {

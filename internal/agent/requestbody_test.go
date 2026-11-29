@@ -55,7 +55,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			var payload any = body
 			switch kind {
 			case "deploy", "rollback", "restart", "scale", "exec", "run", "prune", "remove", "destroy", "ingress apply":
-				payload = &deploy.Request{}
+				payload = &api.DeployRequest{}
 			case "lock acquire", "lock release":
 				payload = &api.LockRequest{}
 			case "cancel":
@@ -138,7 +138,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			body  any
 			field string
 		}{
-			{"/deploys", deploy.Request{App: "api", Version: apDigest, RequestID: "r", Manifest: *m, DryRun: true}, `"image":`},
+			{"/deploys", api.DeployRequest{App: "api", Version: apDigest, RequestID: "r", Manifest: *m, DryRun: true}, `"image":`},
 			{"/apply", deploy.ApplyRequest{Manifest: *m, Commit: "c", DryRun: true}, `"changes":`},
 		} {
 			b, err := json.Marshal(tc.body)
@@ -364,7 +364,7 @@ func TestAgentLogOmitsRequestSecrets(t *testing.T) {
 			Env:   manifest.Env{Plain: map[string]string{"NOTE": requestMarker}, Secret: []manifest.SecretVar{{Var: "API_KEY", Secret: "API_KEY"}}},
 			Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}},
 		}}}
-		body, err := json.Marshal(deploy.Request{RequestID: "privacy-check", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m})
+		body, err := json.Marshal(api.DeployRequest{RequestID: "privacy-check", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -410,7 +410,7 @@ func TestAgentLogOmitsRequestSecrets(t *testing.T) {
 }
 
 func TestSetDryRunFindsTheTagNameBeforeTheComma(t *testing.T) {
-	a, b := &deploy.Request{}, &deploy.ApplyRequest{}
+	a, b := &api.DeployRequest{}, &deploy.ApplyRequest{}
 	c, d, e := &api.SecretImport{}, &api.SecretGenerate{}, &api.SecretsGenerateDeclared{}
 	f := &struct {
 		DryRun bool `json:"dry_run"`

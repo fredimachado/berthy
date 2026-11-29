@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -62,7 +63,7 @@ var cancelAdmin = Actor{ID: "tok-id", Name: "tok", Admin: true}
 // deployCancellable admits a deploy of web at the digest made of the character d.
 func deployCancellable(t *testing.T, c *Controller, id, d string, m manifest.Manifest) state.Operation {
 	t.Helper()
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{RequestID: id, App: "web", Version: "sha256:" + strings.Repeat(d, 64), Manifest: m})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: id, App: "web", Version: "sha256:" + strings.Repeat(d, 64), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}
