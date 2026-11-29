@@ -310,8 +310,7 @@ func (t *tools) listConsoleLogs(ctx context.Context, _ *sdk.CallToolRequest, in 
 		if err != nil || token != json.Delim('{') {
 			return nil, nil, t.fail("invalid agent response")
 		}
-		var remaining bytes.Buffer
-		remaining.WriteByte('{')
+		remaining := []byte{'{'}
 		first := true
 		for dec.More() {
 			token, err := dec.Token()
@@ -330,19 +329,19 @@ func (t *tools) listConsoleLogs(ctx context.Context, _ *sdk.CallToolRequest, in 
 				continue
 			}
 			if !first {
-				remaining.WriteByte(',')
+				remaining = append(remaining, ',')
 			}
 			first = false
 			encodedKey, _ := json.Marshal(key) //nolint:errcheck // A string always marshals.
-			remaining.Write(encodedKey)
-			remaining.WriteByte(':')
-			remaining.Write(value)
+			remaining = append(remaining, encodedKey...)
+			remaining = append(remaining, ':')
+			remaining = append(remaining, value...)
 		}
 		if token, err = dec.Token(); err != nil || token != json.Delim('}') {
 			return nil, nil, t.fail("invalid agent response")
 		}
-		remaining.WriteByte('}')
-		if json.Unmarshal(remaining.Bytes(), &records[i]) != nil {
+		remaining = append(remaining, '}')
+		if json.Unmarshal(remaining, &records[i]) != nil {
 			return nil, nil, t.fail("invalid agent response")
 		}
 	}
