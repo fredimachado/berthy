@@ -216,9 +216,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 		data, status, e := agentclient.Do(ctx, c.http, c.target.Base, c.target.Prefix, c.target.Token, "GET", "operations/"+url.PathEscape(opID), "", nil)
 		if e == nil && status == http.StatusOK {
 			failures = 0
-			var op struct {
-				State string `json:"state"`
-			}
+			var op api.Operation
 			if json.Unmarshal(data, &op) != nil || op.State == "" {
 				send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
 				return
@@ -245,14 +243,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 
 // doneMsg reads the end of an operation from the terminal event, or from the operation itself.
 func (c *client) doneMsg(id int, data string) (opDoneMsg, error) {
-	var v struct {
-		Status    string `json:"status"`
-		Operation struct {
-			State  string `json:"state"`
-			Reason string `json:"reason"`
-			Error  string `json:"error"`
-		} `json:"operation"`
-	}
+	var v api.TerminalEvent
 	if err := json.Unmarshal([]byte(data), &v); err != nil {
 		return opDoneMsg{}, err
 	}
@@ -272,19 +263,46 @@ func (c *client) doneMsg(id int, data string) (opDoneMsg, error) {
 
 // eventText is one line for an event of an operation: its name, and the step or reason it carries.
 func eventText(event, data string) string {
-	var v map[string]any
-	if json.Unmarshal([]byte(data), &v) != nil {
+	var legacy map[string]any
+	if json.Unmarshal([]byte(data), &legacy) != nil {
 		return sanitize(event)
 	}
-	for _, k := range []string{"step", "message", "reason", "detail"} {
-		if s, ok := v[k].(string); ok && s != "" {
-			return sanitize(s)
+	legacyString := func(key string) string {
+		value, _ := legacy[key].(string)
+		return value
+	}
+	step, role, reason, state := legacyString("step"), legacyString("role"), legacyString("reason"), legacyString("state")
+	switch event {
+	case "rollout":
+		var v api.RolloutEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		role = v.Role
+	case "step":
+		var v api.StepEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		step = v.Step
+	case "verify":
+		var v api.VerifyEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		step, role = v.Step, v.Role
+	case "blocked", "conflict":
+		var v api.ReasonEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		reason = v.Reason
+	case "succeeded", "failed", "rolled_back", "interrupted", "recovery_required":
+		var v api.OutcomeEvent
+		_ = json.Unmarshal([]byte(data), &v)
+		reason, state = v.Reason, v.State
+	}
+	for _, text := range []string{step, legacyString("message"), reason, legacyString("detail")} {
+		if text != "" {
+			return sanitize(text)
 		}
 	}
 	text := sanitize(strings.ReplaceAll(event, "_", " "))
-	for _, k := range []string{"role", "name", "state"} {
-		if s, ok := v[k].(string); ok && s != "" {
-			text += " " + sanitize(s)
+	for _, value := range []string{role, legacyString("name"), state} {
+		if value != "" {
+			text += " " + sanitize(value)
 		}
 	}
 	return text

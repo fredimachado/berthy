@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"berthy/internal/api"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -369,7 +371,11 @@ func (s *Store) Admit(ctx context.Context, a Admission) (Operation, bool, error)
 	if err != nil {
 		return Operation{}, false, ErrConflict
 	}
-	if err = eventTx(ctx, tx, id, "accepted", json.RawMessage(`{}`)); err != nil {
+	emptyEvent, err := json.Marshal(api.EmptyEvent{})
+	if err != nil {
+		return Operation{}, false, err
+	}
+	if err = eventTx(ctx, tx, id, "accepted", emptyEvent); err != nil {
 		return Operation{}, false, err
 	}
 	if err = auditTxAt(ctx, tx, s.env, id, a, "accepted", started); err != nil {
@@ -656,9 +662,13 @@ func (s *Store) Finish(ctx context.Context, id string, o Outcome) error {
 		return errors.New("invalid outcome")
 	}
 	if len(o.Event) == 0 {
-		o.Event = json.RawMessage(`{}`)
+		emptyEvent, err := json.Marshal(api.EmptyEvent{})
+		if err != nil {
+			return err
+		}
+		o.Event = emptyEvent
 		if o.Reason != "" {
-			event, e := json.Marshal(map[string]string{"state": o.State, "reason": o.Reason})
+			event, e := json.Marshal(api.OutcomeEvent{State: o.State, Reason: o.Reason})
 			if e != nil {
 				return e
 			}
@@ -766,7 +776,7 @@ func (s *Store) ResolveRecovery(ctx context.Context, actor Actor, id, reason str
 	if _, err = tx.ExecContext(ctx, `UPDATE operations SET state=?,error=? WHERE environment=? AND id=?`, "failed", "recovery resolved by admin", s.env, id); err != nil {
 		return err
 	}
-	data, err := json.Marshal(map[string]string{"state": "failed", "reason": reason})
+	data, err := json.Marshal(api.OutcomeEvent{State: "failed", Reason: reason})
 	if err != nil {
 		return err
 	}

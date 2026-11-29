@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -265,15 +264,16 @@ func (c *Controller) recordRunOutput(ctx context.Context, e runEngine, opID stri
 	if err = c.Store.RecordIntent(ctx, opID, intent); err != nil {
 		return err
 	}
-	receipt, err := json.Marshal(struct {
-		Output   string `json:"output"`
-		ExitCode int    `json:"exit_code"`
-	}{output, exit})
+	receipt, err := json.Marshal(api.OperationOutput{Output: output, ExitCode: exit})
 	if err != nil {
 		return err
 	}
 	if err = c.Store.MarkStep(ctx, opID, intent.Ordinal, "finished", receipt); err != nil {
 		return err
 	}
-	return c.Store.AppendEvent(ctx, opID, state.Event{Kind: "exec_finished", Data: json.RawMessage(fmt.Sprintf(`{"exit_code":%d}`, exit))})
+	data, err := json.Marshal(api.ExitCodeEvent{ExitCode: exit})
+	if err != nil {
+		return err
+	}
+	return c.Store.AppendEvent(ctx, opID, state.Event{Kind: "exec_finished", Data: data})
 }

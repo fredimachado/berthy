@@ -177,7 +177,7 @@ func (c *Controller) planRestore(ctx context.Context, actor Actor, req Request) 
 // under way. Failure leaves no volume: the restorer removes the one it created.
 func (c *Controller) runRestore(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
 	step := func(text string) {
-		if data, err := json.Marshal(map[string]string{"step": text}); err == nil {
+		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
 			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
 		}
 	}

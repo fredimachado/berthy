@@ -1,0 +1,15 @@
+id: 1
+event: accepted
+data: {}
+
+id: 2
+event: verify
+data: {"step":"ready","app":"legacy","status":"ok","role":"web","check":"network"}
+
+id: 3
+event: failed
+data: {"reason":"role web failed","state":"failed"}
+
+event: terminal
+data: {"status":"failed","operation":{"id":"{{SUCCESS}}","state":"failed","kind":"deploy","app":"api","commit":"","started":"2023-11-14T22:13:20Z","error":"rollout failed and was cleaned up","reason":"role web failed"}}
+

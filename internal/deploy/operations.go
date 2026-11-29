@@ -6,12 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
 	"berthy/internal/manifest"
@@ -801,17 +801,18 @@ func (c *Controller) runExec(ctx context.Context, op state.Operation, actor Acto
 	if err != nil {
 		return state.Outcome{State: "recovery_required", Err: "exec outcome uncertain"}
 	}
-	receipt, err := json.Marshal(struct {
-		Output   string `json:"output"`
-		ExitCode int    `json:"exit_code"`
-	}{redactOutput(result.Output, secrets), result.ExitCode})
+	receipt, err := json.Marshal(api.OperationOutput{Output: redactOutput(result.Output, secrets), ExitCode: result.ExitCode})
 	if err != nil {
 		return state.Outcome{State: "recovery_required", Err: "exec result unavailable"}
 	}
 	if err = c.Store.MarkStep(ctx, op.ID, intent.Ordinal, "finished", receipt); err != nil {
 		return state.Outcome{State: "recovery_required", Err: "exec result unavailable"}
 	}
-	if err = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "exec_finished", Data: json.RawMessage(fmt.Sprintf(`{"exit_code":%d}`, result.ExitCode))}); err != nil {
+	event, err := json.Marshal(api.ExitCodeEvent{ExitCode: result.ExitCode})
+	if err != nil {
+		return state.Outcome{State: "recovery_required", Err: "exec result unavailable"}
+	}
+	if err = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "exec_finished", Data: event}); err != nil {
 		return state.Outcome{State: "recovery_required", Err: "exec result unavailable"}
 	}
 	if result.ExitCode != 0 {

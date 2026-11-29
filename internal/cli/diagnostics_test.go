@@ -135,9 +135,14 @@ func TestDiagnosticsCommandShowsFailedComposeUp(t *testing.T) {
 			if code := Run(append(args, "--json"), &out, &errs); code != 0 {
 				t.Fatalf("JSON diagnostics exit %d: %s", code, errs.String())
 			}
-			var report diagnosticReport
-			if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.OperationID != op.ID || len(report.Diagnostics) != 1 || report.Diagnostics[0].Kind != "compose" || report.Diagnostics[0].Name != "up" || report.Diagnostics[0].Logs != tc.want {
-				t.Errorf("JSON diagnostics %q: %v", out.String(), err)
+			var report api.Diagnostics
+			var itemFromResponse api.Diagnostic
+			decodeErr := json.Unmarshal(out.Bytes(), &report)
+			if decodeErr == nil && len(report.Diagnostics) == 1 {
+				decodeErr = json.Unmarshal(report.Diagnostics[0], &itemFromResponse)
+			}
+			if decodeErr != nil || report.OperationID != op.ID || len(report.Diagnostics) != 1 || itemFromResponse.Kind != "compose" || itemFromResponse.Name != "up" || itemFromResponse.Logs != tc.want {
+				t.Errorf("JSON diagnostics %q: %v", out.String(), decodeErr)
 			}
 			items, err := s.Diagnostics(ctx, op.ID)
 			if err != nil || len(items) != 1 {

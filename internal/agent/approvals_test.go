@@ -1210,7 +1210,7 @@ func TestSuccessfulHistoryCarriesOperationID(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].OperationID != op.ID || rows[0].Tag != "v1" {
 		t.Fatalf("history response %d: %s", w.Code, w.Body.String())
 	}
-	if _, present := publicRelease(state.Release{App: "api"})["operation_id"]; present {
+	if publicRelease(state.Release{App: "api"}).OperationID != "" {
 		t.Fatal("legacy history exposed an empty operation ID")
 	}
 }

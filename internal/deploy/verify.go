@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -156,7 +157,7 @@ func (c *Controller) askOutside(ctx context.Context, role, host string) verifyRe
 
 // verifyEvent records the result of one check. status is ok, warn or unknown, and text is the line people read.
 func (c *Controller) verifyEvent(ctx context.Context, opID, role, check, status, text string) {
-	data, err := json.Marshal(map[string]string{"role": role, "check": check, "status": status, "step": text})
+	data, err := json.Marshal(api.VerifyEvent{Role: role, Check: check, Status: status, Step: text})
 	if err != nil {
 		return
 	}

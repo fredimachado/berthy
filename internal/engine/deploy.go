@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/dockername"
 )
 
@@ -399,11 +400,7 @@ func (e *Engine) InspectContainerHealth(ctx context.Context, id string) (string,
 }
 
 // HealthProbe is one result of a container's health check.
-type HealthProbe struct {
-	Start    time.Time `json:"start"`
-	ExitCode int       `json:"exit_code"`
-	Output   string    `json:"output,omitempty"`
-}
+type HealthProbe = api.HealthProbe
 
 // ContainerDiagnosis is what Docker knows about why a container is not running or not healthy.
 type ContainerDiagnosis struct {

@@ -27,19 +27,7 @@ type agentInfo struct {
 }
 
 // historyRow is one line of an app's deploy history: a release that was deployed, or a deploy that failed with its reason.
-type historyRow struct {
-	ID          int64     `json:"id"`
-	Tag         string    `json:"tag"`
-	Digest      string    `json:"digest"`
-	Commit      string    `json:"commit"`
-	Created     time.Time `json:"created"`
-	OperationID string    `json:"operation_id"`
-	Kind        string    `json:"kind"`
-	State       string    `json:"state"`
-	Reason      string    `json:"reason"`
-	// Modified is set when the deploy came from a checkout with local changes, so Commit does not hold what was deployed.
-	Modified bool `json:"modified"`
-}
+type historyRow api.HistoryEntry
 
 // failed is true for a deploy that did not end well.
 func (h historyRow) failed() bool {

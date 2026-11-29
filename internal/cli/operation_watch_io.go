@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 )
 
 type watchReader struct {
@@ -19,10 +20,7 @@ type watchReader struct {
 	token, prefix, id, events string
 }
 
-type watchOutput struct {
-	Output   string `json:"output"`
-	ExitCode int    `json:"exit_code"`
-}
+type watchOutput = api.OperationOutput
 
 func (r watchReader) stream(ctx context.Context, after uint64, progress bool, accept func(operationEvent)) (last uint64, refusal string, older bool, err error) {
 	streamURL := *r.base
@@ -72,9 +70,7 @@ func (r watchReader) status(ctx context.Context) (state string, data []byte) {
 	}
 	data, err = io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	resp.Body.Close()
-	var v struct {
-		State string `json:"state"`
-	}
+	var v api.Operation
 	if err == nil && len(data) <= 1<<20 && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &v) == nil {
 		switch v.State {
 		case "running", "succeeded", "failed", "rolled_back", "interrupted", "recovery_required":

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -133,7 +134,7 @@ func (c *Controller) runRetrying(parent context.Context, opID string, p prepared
 		if errors.Is(err, ErrOneOffUncertain) || attempt >= retries {
 			return v, err
 		}
-		data, _ := json.Marshal(map[string]string{"step": fmt.Sprintf("%s failed; retrying (attempt %d of %d)", oneOffLabel(kind, commandIndex(kind, first)), attempt+2, retries+1)})
+		data, _ := json.Marshal(api.StepEvent{Step: fmt.Sprintf("%s failed; retrying (attempt %d of %d)", oneOffLabel(kind, commandIndex(kind, first)), attempt+2, retries+1)})
 		_ = c.Store.AppendEvent(parent, opID, state.Event{Kind: "step", Data: data})
 		// A cancel ends the wait too: the next attempt then stops at once with the *Cancelled.
 		waitCtx, stop := interruptible(parent)

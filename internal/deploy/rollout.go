@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/state"
 )
@@ -18,7 +19,7 @@ type journal interface {
 
 // rolloutMilestone is a role started/ready event persisted inside a journal transaction.
 func rolloutMilestone(role, status string) state.Event {
-	data, err := json.Marshal(map[string]string{"role": role, "status": status})
+	data, err := json.Marshal(api.RolloutEvent{Role: role, Status: status})
 	if err != nil {
 		return state.Event{}
 	}
