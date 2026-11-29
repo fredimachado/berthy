@@ -183,7 +183,7 @@ func TestWatchJSONWithoutProgress(t *testing.T) {
 		})}
 		base, _ := url.Parse("http://agent.invalid")
 		go func() {
-			done <- watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, true, "deploy")
 		}()
 		defer func() { cancel(); writer.Close(); <-done }()
 		synctest.Wait()

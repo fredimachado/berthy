@@ -133,7 +133,7 @@ func TestLegacyOperationStreamRefusal(t *testing.T) {
 			base, _ := url.Parse(srv.URL)
 			var out, errs bytes.Buffer
 			slice5Destination(t, &errs)
-			code := watchOperation(context.Background(), srv.Client(), base, "fixture-token", "/v1/projects/demo/environments/dev/", "op1", "/v1/projects/demo/environments/dev/operations/op1/events", &out, &errs, false, "restart", "dev", "demo")
+			code := watchOperation(context.Background(), srv.Client(), watchTestTarget(base, "fixture-token", "/v1/projects/demo/environments/dev/"), "op1", &out, &errs, false, "restart")
 			lead := "agent returned HTTP 404: "
 			want := "\x1b[31m" + lead + agentclient.OlderAgentMessage + "\x1b[0m\n"
 			if confirmed {

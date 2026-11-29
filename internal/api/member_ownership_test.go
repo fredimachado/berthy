@@ -86,7 +86,7 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/deploy.go:changeKey:switch:token":                     1,
 		"cli/operation_watch.go:watchOperation:comparison:running": 2,
 		// SSE framing.
-		"cli/operation_events.go:readOperationEvents:switch:id": 1,
+		"agentclient/operation_events.go:readOperationEvents:switch:id": 1,
 		// MCP tool inputs, replies and backup query.
 		"mcp/server.go:NewServer:index:command":           1,
 		"mcp/server.go:check:list:role":                   1,

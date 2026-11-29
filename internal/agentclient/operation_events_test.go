@@ -1,4 +1,4 @@
-package cli
+package agentclient
 
 import (
 	"errors"
@@ -12,8 +12,8 @@ func TestReadOperationEventsCompleteFrames(t *testing.T) {
 	first := "id: 1\nevent: accepted\ndata: {}\n\n"
 	warning := "id: 2\nevent: verify\ndata: {\"status\":\"warn\"}\n"
 	for _, ending := range []string{"", "\r"} {
-		var got []operationEvent
-		last, err := readOperationEvents(strings.NewReader(first+warning+ending), 0, func(e operationEvent) { got = append(got, e) })
+		var got []OperationEvent
+		last, err := readOperationEvents(strings.NewReader(first+warning+ending), 0, func(e OperationEvent) error { got = append(got, e); return nil })
 		if !errors.Is(err, io.ErrUnexpectedEOF) || last != 1 || len(got) != 1 || got[0].Kind != "accepted" {
 			t.Fatalf("cut %q: last=%d events=%v err=%v", ending, last, got, err)
 		}
@@ -22,9 +22,9 @@ func TestReadOperationEventsCompleteFrames(t *testing.T) {
 		"id: 2\nevent: verify\ndata: {\"status\":\"warn\"}\n\n" +
 		"id: 3\nevent: succeeded\ndata: {}\n\n" +
 		"event: terminal\ndata: {\"status\":\"succeeded\"}\n\n"
-	var got []operationEvent
-	last, err := readOperationEvents(strings.NewReader(stream), 1, func(e operationEvent) { got = append(got, e) })
-	want := []operationEvent{{ID: 2, Kind: "verify", Data: []byte(`{"status":"warn"}`)}, {ID: 3, Kind: "succeeded", Data: []byte(`{}`)}, {Kind: "terminal", Data: []byte(`{"status":"succeeded"}`)}}
+	var got []OperationEvent
+	last, err := readOperationEvents(strings.NewReader(stream), 1, func(e OperationEvent) error { got = append(got, e); return nil })
+	want := []OperationEvent{{ID: 2, Kind: "verify", Data: []byte(`{"status":"warn"}`)}, {ID: 3, Kind: "succeeded", Data: []byte(`{}`)}, {Kind: "terminal", Data: []byte(`{"status":"succeeded"}`)}}
 	if err != nil || last != 3 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("last=%d events=%+v err=%v", last, got, err)
 	}
@@ -42,7 +42,7 @@ func TestReadOperationEventsRejectsInvalidFrames(t *testing.T) {
 	} {
 		t.Run(frameName(frame), func(t *testing.T) {
 			count := 0
-			last, err := readOperationEvents(strings.NewReader(frame), 7, func(operationEvent) { count++ })
+			last, err := readOperationEvents(strings.NewReader(frame), 7, func(OperationEvent) error { count++; return nil })
 			if err == nil || last != 7 || count != 0 {
 				t.Fatalf("last=%d count=%d err=%v", last, count, err)
 			}
@@ -62,13 +62,13 @@ func frameName(s string) string {
 
 func TestReadOperationEventsEOFAndCopiedData(t *testing.T) {
 	for _, input := range []string{"", "\n", ": heartbeat\n\n"} {
-		last, err := readOperationEvents(strings.NewReader(input), 9, func(operationEvent) { t.Fatal("unexpected event") })
+		last, err := readOperationEvents(strings.NewReader(input), 9, func(OperationEvent) error { t.Fatal("unexpected event"); return nil })
 		if err != nil || last != 9 {
 			t.Fatalf("%q: %d, %v", input, last, err)
 		}
 	}
-	var got []operationEvent
-	last, err := readOperationEvents(strings.NewReader("id: 1\nevent: verify\ndata: {}\n\nid: 2\nevent: verify\ndata: {\"value\":2}\n\n"), 0, func(e operationEvent) { got = append(got, e) })
+	var got []OperationEvent
+	last, err := readOperationEvents(strings.NewReader("id: 1\nevent: verify\ndata: {}\n\nid: 2\nevent: verify\ndata: {\"value\":2}\n\n"), 0, func(e OperationEvent) error { got = append(got, e); return nil })
 	if err != nil || last != 2 || string(got[0].Data) != "{}" {
 		t.Fatalf("last=%d events=%v err=%v", last, got, err)
 	}
@@ -83,7 +83,7 @@ func TestReadOperationEventsRejectsNumberedTerminalAndInvalidUTF8(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			count := 0
-			last, err := readOperationEvents(strings.NewReader(frame), 7, func(operationEvent) { count++ })
+			last, err := readOperationEvents(strings.NewReader(frame), 7, func(OperationEvent) error { count++; return nil })
 			if err == nil || err.Error() != "invalid operation event frame" || last != 7 || count != 0 {
 				t.Fatalf("last=%d count=%d err=%v", last, count, err)
 			}

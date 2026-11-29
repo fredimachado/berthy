@@ -34,7 +34,7 @@ func verifyMarker(status string) string {
 	}
 }
 
-func (w *watchRender) accept(ev operationEvent) {
+func (w *watchRender) accept(ev agentclient.OperationEvent) {
 	var payload any
 	dec := json.NewDecoder(bytes.NewReader(ev.Data))
 	dec.UseNumber()

@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"runtime"
 	"strings"
 	"time"
 
 	"berthy/internal/api"
+	"berthy/internal/scope"
 )
 
 const operationRetryBudget = 2 * time.Minute
@@ -20,13 +22,29 @@ const operationRetryBudget = 2 * time.Minute
 // ErrOperationUnreachable means the status retry budget expired without an answer.
 var ErrOperationUnreachable = errors.New("operation status unavailable")
 
+func operationURL(target *Target, id, suffix string) url.URL {
+	prefix := target.Prefix + "operations/"
+	address := *target.Base
+	address.Path = prefix + id + suffix
+	address.RawPath = (&url.URL{Path: prefix}).EscapedPath() + url.PathEscape(id) + suffix
+	address.RawQuery, address.ForceQuery = "", false
+	return address
+}
+
+// ValidOperationEventsURL checks that admission refers to the selected operation's events path.
+func ValidOperationEventsURL(target *Target, accepted api.OperationAccepted) bool {
+	events := accepted.EventsURL
+	if accepted.OperationID == "" || strings.HasPrefix(events, "//") || path.Clean(events) != events {
+		return false
+	}
+	scopePath := scope.ID{Project: target.Project, Environment: target.Env}.APIPath()
+	endpoint := "operations/" + url.PathEscape(accepted.OperationID) + "/events"
+	return events == scopePath+endpoint || events == target.Prefix+endpoint
+}
+
 // ReadOperation makes one status attempt. An HTTP refusal has a non-200 Result and no error.
 func ReadOperation(ctx context.Context, client *http.Client, target *Target, id string) (api.Operation, Result, error) {
-	path := target.Prefix + "operations/"
-	address := *target.Base
-	address.Path = path + id
-	address.RawPath = (&url.URL{Path: path}).EscapedPath() + url.PathEscape(id)
-	address.RawQuery, address.ForceQuery = "", false
+	address := operationURL(target, id, "")
 	resp, err := Send(ctx, client, http.MethodGet, address.String(), target.Token, nil)
 	if err != nil {
 		return api.Operation{}, Result{}, err

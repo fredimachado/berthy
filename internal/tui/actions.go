@@ -87,7 +87,6 @@ type (
 	sentMsg struct {
 		id      int
 		op      string
-		events  string
 		held    string
 		expires time.Time
 		done    bool
@@ -852,10 +851,10 @@ func (o *actionOverlay) sent(m sentMsg) tea.Cmd {
 	ctx, cancel := context.WithCancel(o.c.ctx)
 	o.cancel = cancel
 	o.ch = make(chan tea.Msg, 64)
-	ch, id, op, events := o.ch, o.id, m.op, m.events
+	ch, id, op := o.ch, o.id, m.op
 	go func() {
 		defer close(ch)
-		o.c.followOperation(ctx, id, op, events, channelSender(ctx, ch))
+		o.c.followOperation(ctx, id, op, channelSender(ctx, ch))
 	}()
 	return tea.Batch(o.spin.Tick, o.watch.Start(), waitFor(ch))
 }

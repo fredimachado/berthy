@@ -12,7 +12,13 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"berthy/internal/agentclient"
 )
+
+func watchTestTarget(base *url.URL, token, prefix string) *agentclient.Target {
+	return &agentclient.Target{Base: base, Prefix: prefix, Token: token, Env: "dev", Project: "demo"}
+}
 
 func watchResponse(r *http.Request, status int, body string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
@@ -58,7 +64,7 @@ func TestWatchRecoversAfterAgentOutage(t *testing.T) {
 					}
 				})}
 				base, _ := url.Parse("http://agent.invalid")
-				got := watchOperation(t.Context(), client, base, "token", "/v1/", "op", events, &out, &errs, false, "deploy", "dev", "demo")
+				got := watchOperation(t.Context(), client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
 				wantReads := 5
 				if recovered == "running" {
 					wantReads++
@@ -112,7 +118,7 @@ func TestWatchLosesUnreachableOperation(t *testing.T) {
 		var code int
 		go func() {
 			defer close(done)
-			code = watchOperation(ctx, client, base, "token", "/v1/", "op", events, &out, &errs, true, "deploy", "dev", "demo", operationWatchOptions{config: "private config.json"})
+			code = watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, true, "deploy", operationWatchOptions{config: "private config.json"})
 			ended = time.Now()
 		}()
 		released := false
@@ -173,7 +179,7 @@ func TestWatchStopsOnRefusedRead(t *testing.T) {
 				})}
 				base, _ := url.Parse("http://agent.invalid")
 				var out, errs bytes.Buffer
-				got := watchOperation(t.Context(), client, base, "secret", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo", operationWatchOptions{extraTokens: []string{"promotion-value"}})
+				got := watchOperation(t.Context(), client, watchTestTarget(base, "secret", "/v1/"), "op", &out, &errs, true, "deploy", operationWatchOptions{extraTokens: []string{"promotion-value"}})
 				wantCalls := 2
 				if tc.first {
 					wantCalls = 1

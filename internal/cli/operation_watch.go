@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -34,9 +33,9 @@ func watchHasOutput(cmd string) bool {
 	return cmd == "exec" || cmd == "run"
 }
 
-func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, prefix, id, events string, out, errout io.Writer, asJSON bool, cmd, env, project string, options ...operationWatchOptions) int {
+func watchOperation(ctx context.Context, c *http.Client, target *agentclient.Target, id string, out, errout io.Writer, asJSON bool, cmd string, options ...operationWatchOptions) int {
 	var config string
-	redact := []string{token}
+	redact := []string{target.Token}
 	for _, opt := range options {
 		config = opt.config
 		redact = append(redact, opt.extraTokens...)
@@ -49,7 +48,7 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 	}
 	render := watchRender{
 		out: out, errout: errout, progress: progress,
-		cmd: cmd, env: env, project: project, config: config, id: id,
+		cmd: cmd, env: target.Env, project: target.Project, config: config, id: id,
 		redact: redact, asJSON: asJSON, interactive: interactive,
 		finals: make(map[string]bool), started: make(map[string]bool), ready: make(map[string]bool),
 	}
@@ -68,17 +67,16 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 		return exitOutcomeUnknown
 	}
 	var cursor uint64
-	reader := watchReader{client: c, base: base, token: token, prefix: prefix, id: id, events: events}
-	target := &agentclient.Target{Base: base, Prefix: prefix, Token: token}
+	reader := watchReader{client: c, target: target, id: id}
 	requestProgress := progress.enabled && (cmd == "deploy" || cmd == "rollback")
 	for {
-		last, refusal, older, streamErr := reader.stream(ctx, cursor, requestProgress, render.accept)
+		last, stream, streamErr := reader.stream(ctx, cursor, requestProgress, render.accept)
 		cursor = last
 		if ctx.Err() != nil {
 			return interrupted()
 		}
-		if refusal != "" {
-			return lost(refusal, older)
+		if stream.Status != 0 && stream.Status != http.StatusOK {
+			return lost(agentclient.Message(stream.Status, stream.Data), stream.Older)
 		}
 		operation, status, statusErr := agentclient.ReadOperationWithRetry(ctx, c, target, id)
 		if statusErr != nil || status.Status != http.StatusOK {
@@ -95,9 +93,9 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 		}
 		if state := operation.State; state != "running" {
 			if streamErr != nil || !render.finals[state] {
-				last, _, _, replayErr := reader.stream(ctx, cursor, requestProgress, render.accept)
+				last, replay, replayErr := reader.stream(ctx, cursor, requestProgress, render.accept)
 				cursor = last
-				if replayErr != nil || !render.finals[state] {
+				if replayErr != nil || replay.Status != http.StatusOK || !render.finals[state] {
 					progress.Close()
 					fmt.Fprintf(errout, "incomplete event delivery for operation %s (state %s)\n", safeSecretText(id, redact...), state)
 				}

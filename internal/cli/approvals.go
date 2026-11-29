@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -276,13 +275,13 @@ func runApproveResult(ctx context.Context, call func(method, endpoint, query str
 	}
 	var accepted api.OperationAccepted
 	if status == http.StatusAccepted && json.Unmarshal(data, &accepted) == nil && accepted.OperationID != "" {
-		expected := prefix + "operations/" + url.PathEscape(accepted.OperationID) + "/events"
-		if accepted.EventsURL != expected || strings.HasPrefix(accepted.EventsURL, "//") || path.Clean(accepted.EventsURL) != accepted.EventsURL {
+		target := &agentclient.Target{Base: base, Prefix: prefix, Token: token, Env: f.env, Project: f.project}
+		if !agentclient.ValidOperationEventsURL(target, accepted) {
 			fmt.Fprintln(errout, "invalid operation events URL")
 			return 1
 		}
 		cmd, _, _ := strings.Cut(kind, " ")
-		return watchOperation(ctx, client, base, token, prefix, accepted.OperationID, accepted.EventsURL, out, errout, f.json, cmd, f.env, f.project, operationWatchOptions{config: f.config})
+		return watchOperation(ctx, client, target, accepted.OperationID, out, errout, f.json, cmd, operationWatchOptions{config: f.config})
 	}
 	if status != http.StatusOK && status != http.StatusAccepted {
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), token), !f.json, result.Older)

@@ -36,6 +36,7 @@ class Watch:
         self.request_id = f'{project}-{environment}-watch-{uuid.uuid4().hex}' if mode == 'cli' else None
         self.lock = threading.Lock()
         self.admissions = self.attempts = self.dropped = 0
+        self.follow_reads = 0
         self.operation = self.events = self.cursor = None
         self.resumed = []
         self.forwarded = []
@@ -60,7 +61,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 if watch.attempts < 5:
                     return
                 watch.resumed.append(self.headers.get('Last-Event-ID'))
-            if watch.operation and path == prefix + f'operations/{watch.operation}':
+            if watch.mode == 'mcp-invalid-events' and watch.operation:
+                watch.follow_reads += 1
+            elif watch.operation and path == prefix + f'operations/{watch.operation}':
                 watch.attempts += 1
                 if watch.mode == 'mcp-refused':
                     refused = True
@@ -107,9 +110,12 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                         candidate = accepted['operation_id']
                         assert re.fullmatch('[0-9a-f]{32}', candidate), 'invalid admitted operation ID'
                         assert accepted['events_url'] == prefix + f'operations/{candidate}/events', 'unexpected events path'
-                        # MCP starts polling as soon as it receives this acceptance.
+                        # Retain the genuine operation for direct teardown even if the client refuses the response.
                         with watch.lock:
                             watch.operation, watch.events = candidate, accepted['events_url']
+                        if watch.mode == 'mcp-invalid-events':
+                            accepted['events_url'] += '?unexpected=1'
+                            data = json.dumps(accepted).encode('utf-8')
                     self.send_response(response.status)
                     self.send_header('Content-Length', str(len(data)))
                     self.end_headers()
@@ -264,7 +270,7 @@ def check_mcp_watch(mode):
         assert result.get('reason', '') == (terminal.get('reason') or terminal.get('error', '')), 'MCP reason differs'
         assert answer['is_error'] == (terminal['state'] != 'succeeded'), 'MCP is_error differs from the recorded state'
         print(f"  PASS  MCP: one admission, four failed status GETs, state {terminal['state']}", flush=True)
-    else:
+    elif mode == 'mcp-refused':
         assert watch.attempts == 1 and not watch.forwarded, f'MCP made {watch.attempts} status reads after refusal'
         assert answer['is_error'] and answer.get('structured') == {'operation_id': watch.operation, 'state': 'unknown'}, (
             'MCP refused status did not produce a structured unknown outcome'
@@ -276,6 +282,10 @@ def check_mcp_watch(mode):
                     f'inspect: berthy diagnostics {scope}', f'cancel: berthy cancel {scope}')
         assert all(line in answer['text'].splitlines() for line in expected), 'MCP refusal lacked scoped recovery guidance'
         print('  PASS  MCP: one refused status GET, unknown outcome with recovery commands', flush=True)
+    else:
+        assert watch.follow_reads == 0, f'MCP made {watch.follow_reads} follow-up GETs after an invalid events URL'
+        assert answer['is_error'] and answer['text'] == 'invalid agent response', 'MCP did not reject the admission URL'
+        print('  PASS  MCP: one restart admitted, invalid events URL refused before any follow-up read', flush=True)
 
 
 def check_ps_interrupt(as_json):
@@ -314,6 +324,7 @@ try:
     check_cli_watch()
     check_mcp_watch('mcp-recovered')
     check_mcp_watch('mcp-refused')
+    check_mcp_watch('mcp-invalid-events')
     for as_json in (False, True):
         check_ps_interrupt(as_json)
 except AssertionError as error:

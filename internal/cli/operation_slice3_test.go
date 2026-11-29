@@ -41,7 +41,7 @@ func TestOperationTerminalStepMatrix(t *testing.T) {
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
 				})}
 				base, _ := url.Parse("http://agent.invalid")
-				code := watchOperation(context.Background(), client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, mode == "json", cmd, "dev", "demo")
+				code := watchOperation(context.Background(), client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, mode == "json", cmd)
 				if code != 0 {
 					t.Fatalf("exit %d: %s", code, errs.String())
 				}
@@ -107,7 +107,7 @@ func TestRollbackProgressLabel(t *testing.T) {
 		base, _ := url.Parse("http://agent.invalid")
 		var out, errs progressTestBuffer
 		go func() {
-			done <- watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "rollback", "dev", "demo")
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "rollback")
 		}()
 		synctest.Wait()
 		time.Sleep(250 * time.Millisecond)
@@ -146,7 +146,7 @@ func TestOperationReplayVisibleStepOnce(t *testing.T) {
 	})}
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
-	code := watchOperation(context.Background(), client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "ingress", "dev", "demo")
+	code := watchOperation(context.Background(), client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "ingress")
 	if code != 0 || streams != 2 || strings.Count(out.String(), "once") != 1 {
 		t.Fatalf("exit=%d streams=%d out=%q err=%q", code, streams, out.String(), errs.String())
 	}
@@ -168,7 +168,7 @@ func TestOperationVerifyMarkerColor(t *testing.T) {
 	})}
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
-	code := watchOperation(context.Background(), client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "restart", "dev", "demo")
+	code := watchOperation(context.Background(), client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "restart")
 	want := "  \x1b[32m✓\x1b[0m good\n  \x1b[33m!\x1b[0m careful\n  \x1b[2m?\x1b[0m unsure\n"
 	if code != 0 || !strings.HasPrefix(out.String(), want) {
 		t.Fatalf("exit=%d out=%q err=%q", code, out.String(), errs.String())

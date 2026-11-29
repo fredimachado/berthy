@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -44,7 +45,7 @@ func TestDeployProgressResumesAtCompleteEvent(t *testing.T) {
 				defer server.Close()
 				base, _ := url.Parse(server.URL)
 				var out, errs bytes.Buffer
-				got := watchOperation(context.Background(), server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, asJSON, "deploy", "dev", "demo")
+				got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, asJSON, "deploy")
 				want := 1
 				if state == "succeeded" {
 					want = 0
@@ -87,7 +88,7 @@ func TestDeployProgressReplayFailureKeepsStatus(t *testing.T) {
 			defer server.Close()
 			base, _ := url.Parse(server.URL)
 			var out, errs bytes.Buffer
-			got := watchOperation(context.Background(), server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+			got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, true, "deploy")
 			want := 1
 			if state == "succeeded" {
 				want = 0
@@ -121,7 +122,7 @@ func TestDeployProgressMalformedStreamAndRedaction(t *testing.T) {
 			defer server.Close()
 			base, _ := url.Parse(server.URL)
 			var out, errs bytes.Buffer
-			got := watchOperation(context.Background(), server.Client(), base, "secret", "/v1/", "op", "/v1/operations/op/events", &out, &errs, asJSON, "deploy", "dev", "demo")
+			got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "secret", "/v1/"), "op", &out, &errs, asJSON, "deploy")
 			if got != 0 || streams != 2 || strings.Contains(out.String()+errs.String(), "secret") || strings.Contains(out.String()+errs.String(), "\x1b") || !strings.Contains(out.String(), "[redacted]") {
 				t.Fatalf("exit=%d streams=%d out=%q err=%q", got, streams, out.String(), errs.String())
 			}
@@ -143,7 +144,7 @@ func TestDeployProgressCancellationNamesOperation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() {
-		done <- watchOperation(ctx, server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo")
+		done <- watchOperation(ctx, server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
 	}()
 	<-started
 	cancel()
@@ -199,8 +200,8 @@ func TestWatchOperationTerminationStatus(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					code = watchOperation(ctx, client, base, "token", "/v1/", "op", events,
-						io.Discard, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: "selected config.json"})
+					code = watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op",
+						io.Discard, &errs, false, "deploy", operationWatchOptions{config: "selected config.json"})
 				}()
 				defer func() { cancel(nil); <-done }()
 				select {
@@ -240,7 +241,7 @@ func TestDeployProgressTerminalMessages(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
-	got := watchOperation(context.Background(), server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo")
+	got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
 	if got != 0 || strings.Count(out.String(), "retry hook") != 1 || strings.Count(out.String(), "warning") != 1 || strings.Contains(out.String(), "rollout\n") || strings.Contains(out.String(), "terminal\n") {
 		t.Fatalf("exit=%d out=%q err=%q", got, out.String(), errs.String())
 	}
@@ -269,7 +270,7 @@ func TestDeployProgressReplaysCleanStreamWithoutFinal(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
-	got := watchOperation(context.Background(), server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo")
+	got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
 	if got != 0 || streams != 2 || strings.Count(out.String(), "terminal\n") != 1 || errs.Len() != 0 {
 		t.Fatalf("exit=%d streams=%d out=%q err=%q", got, streams, out.String(), errs.String())
 	}
@@ -288,7 +289,7 @@ func TestDeployProgressDoesNotTrustStreamOutcome(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
-	got := watchOperation(ctx, server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+	got := watchOperation(ctx, server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, true, "deploy")
 	if got != 1 || out.Len() != 0 || !strings.Contains(errs.String(), "may continue") {
 		t.Fatalf("exit=%d out=%q err=%q", got, out.String(), errs.String())
 	}
@@ -312,7 +313,7 @@ func TestDeployProgressPreservesRunOutput(t *testing.T) {
 			defer server.Close()
 			base, _ := url.Parse(server.URL)
 			var out, errs bytes.Buffer
-			got := watchOperation(context.Background(), server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, asJSON, "run", "dev", "demo")
+			got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, asJSON, "run")
 			if got != 1 || !strings.Contains(out.String(), "run output") || errs.Len() != 0 || (asJSON && !json.Valid(out.Bytes())) {
 				t.Fatalf("exit=%d out=%q err=%q", got, out.String(), errs.String())
 			}
@@ -349,7 +350,7 @@ func TestDeployProgressCancelledReplayKeepsKnownStatus(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
-	got := watchOperation(ctx, server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+	got := watchOperation(ctx, server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, true, "deploy")
 	if got != 0 || streams != 2 || !json.Valid(out.Bytes()) || !strings.Contains(errs.String(), "incomplete") || !strings.Contains(errs.String(), "succeeded") {
 		t.Fatalf("exit=%d streams=%d out=%q err=%q", got, streams, out.String(), errs.String())
 	}
@@ -376,7 +377,7 @@ func TestDeployProgressStreamNotFound(t *testing.T) {
 			defer server.Close()
 			base, _ := url.Parse(server.URL)
 			var out, errs bytes.Buffer
-			got := watchOperation(context.Background(), server.Client(), base, "secret", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+			got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "secret", "/v1/"), "op", &out, &errs, true, "deploy")
 			if replay {
 				if got != 0 || streams != 2 || statuses != 1 || !strings.Contains(errs.String(), "incomplete") || !json.Valid(out.Bytes()) {
 					t.Fatalf("exit=%d streams=%d statuses=%d out=%q err=%q", got, streams, statuses, out.String(), errs.String())
@@ -400,7 +401,7 @@ func TestDeployProgressJSONPreservesControls(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
-	got := watchOperation(context.Background(), server.Client(), base, "secret", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+	got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "secret", "/v1/"), "op", &out, &errs, true, "deploy")
 	var doc struct {
 		Reason string `json:"reason"`
 		Checks []struct {
@@ -437,7 +438,7 @@ func TestDeployProgressCountsRealRoles(t *testing.T) {
 		var errs progressTestBuffer
 		done := make(chan int, 1)
 		go func() {
-			done <- watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo")
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
 		}()
 		defer func() { cancel(); writer.Close(); <-done }()
 		write := func(id int, role, status string) {
@@ -501,7 +502,7 @@ func TestDeployProgressCompletedStreamMachineOutput(t *testing.T) {
 			defer server.Close()
 			base, _ := url.Parse(server.URL)
 			var out, errs bytes.Buffer
-			got := watchOperation(context.Background(), server.Client(), base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, asJSON, "deploy", "dev", "demo")
+			got := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, asJSON, "deploy")
 			want := "accepted\nsucceeded\nterminal\nstate: succeeded\n"
 			if asJSON {
 				want = "{\n  \"state\": \"succeeded\"\n}\n"
@@ -625,7 +626,7 @@ func TestDeployOperationRedactsBothTokensInStreamError(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
-	code := watchOperation(context.Background(), server.Client(), base, "dest-secret", "/v1/", "op-real", "/v1/operations/op-real/events", &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{extraTokens: []string{"source-secret"}})
+	code := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "dest-secret", "/v1/"), "op-real", &out, &errs, false, "deploy", operationWatchOptions{extraTokens: []string{"source-secret"}})
 	want := "agent returned HTTP 404: [redacted] [redacted]\nwatch lost; operation op-real may continue\n" +
 		"inspect: berthy diagnostics op-real -e dev --project demo\ncancel: berthy cancel op-real -e dev --project demo\n"
 	if code != 4 || errs.String() != want || out.Len() != 0 {
@@ -700,7 +701,7 @@ func TestDeployTerminalStatusSurvivesCancelAfterRead(t *testing.T) {
 	})}
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
-	got := watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, true, "deploy", "dev", "demo")
+	got := watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, true, "deploy")
 	if got != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), `"succeeded"`) || strings.Contains(errs.String(), "may continue") {
 		t.Fatalf("exit=%d out=%q err=%q", got, out.String(), errs.String())
 	}
@@ -741,7 +742,7 @@ func TestDeployInterruptQuotesWindowsConfigForPowerShell(t *testing.T) {
 			base, _ := url.Parse("http://agent.invalid")
 			var out, errs bytes.Buffer
 			config := `C:\Users\O` + tc.mark + `Brien\private ` + string(rune(0x60)) + `$config.json`
-			got := watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: config})
+			got := watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy", operationWatchOptions{config: config})
 			lines := strings.Split(errs.String(), "\n")
 			if got != 130 || len(lines) < 3 {
 				t.Fatalf("exit=%d diagnostic=%q", got, errs.String())
@@ -763,6 +764,42 @@ func TestDeployInterruptQuotesWindowsConfigForPowerShell(t *testing.T) {
 	}
 }
 
+func TestSendCommandFollowsMountedOperation(t *testing.T) {
+	const scoped = "/v1/projects/demo/environments/dev/"
+	const events = "operations/op/events"
+	for _, advertised := range []string{scoped + events, "/base" + scoped + events} {
+		t.Run(advertised, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prefix := "/base" + scoped
+				var requests []string
+				client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+					requests = append(requests, r.Method+" "+r.URL.RequestURI())
+					if r.Header.Get("Authorization") != "Bearer test-token" {
+						t.Error("request lacked the selected bearer")
+					}
+					status, body := http.StatusOK, `{"state":"succeeded"}`
+					switch r.URL.Path {
+					case prefix + "deploys":
+						status = http.StatusAccepted
+						body = fmt.Sprintf(`{"operation_id":"op","events_url":%q}`, advertised)
+					case prefix + events:
+						body = "id: 1\nevent: succeeded\ndata: {}\n\n"
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}
+				base, _ := url.Parse("http://agent.invalid/base")
+				var out, errs bytes.Buffer
+				flags := commandFlags{env: "dev", project: "demo", json: true}
+				code := sendCommand(t.Context(), client, base, prefix, "test-token", http.MethodPost, "deploys", nil, flags, "deploy", &out, &errs)
+				want := []string{"POST " + prefix + "deploys", "GET " + prefix + events, "GET " + prefix + "operations/op"}
+				if code != 0 || !slices.Equal(requests, want) {
+					t.Fatalf("exit=%d requests=%q stderr=%q", code, requests, errs.String())
+				}
+			})
+		})
+	}
+}
+
 func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	forceStderrTerminal(t, true)
 	ctx, cancel := interruptAtEOF(t)
@@ -771,7 +808,7 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	statusPath := "/v1/operations/" + id
 	var requests []string
 	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
-		requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
+		requests = append(requests, r.URL.RequestURI())
 		var body io.Reader = strings.NewReader("id: 1\nevent: accepted\ndata: {}\n\n")
 		if r.URL.Path == statusPath {
 			body = cancelAtEOF{strings.NewReader(`{"state":"running"}`), cancel}
@@ -780,8 +817,8 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	})}
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
-	got := watchOperation(ctx, client, base, "token", "/v1/", id, events, &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: "/tmp/private config.json"})
-	if got != 130 || len(requests) != 2 || requests[0] != events+"?progress=1" || requests[1] != statusPath+"?" {
+	got := watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), id, &out, &errs, false, "deploy", operationWatchOptions{config: "/tmp/private config.json"})
+	if got != 130 || len(requests) != 2 || requests[0] != events+"?progress=1" || requests[1] != strings.TrimSuffix(events, "/events") {
 		t.Fatalf("exit=%d requests=%q", got, requests)
 	}
 	lines := strings.Split(errs.String(), "\n")
@@ -837,7 +874,7 @@ func TestDeployRolloutProgressWithRedirectedStdout(t *testing.T) {
 		})}
 		base, _ := url.Parse("http://agent.invalid")
 		go func() {
-			done <- watchOperation(ctx, client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "deploy", "dev", "demo")
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
 		}()
 		defer func() { cancel(); writer.Close(); <-done }()
 		synctest.Wait()

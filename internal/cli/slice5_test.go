@@ -103,13 +103,13 @@ func TestKeyedTextStylesOnlySemanticFields(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
 	})}
 	base, _ := url.Parse("http://agent.invalid")
-	watchOperation(context.Background(), client, base, "token", "/v1/", "op", "/v1/operations/op/events", &out, &errs, false, "restart", "dev", "demo")
+	watchOperation(context.Background(), client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "restart")
 	if !strings.Contains(out.String(), "\x1b[31mfailed\x1b[0m") || !strings.Contains(out.String(), "\x1b[31mbad\\x1b\x1b[0m") || strings.Count(out.String(), "\x1b[31mfailed\x1b[0m") != 1 {
 		t.Errorf("operation: %q errors %q", out.String(), errs.String())
 	}
 	plain.Reset()
 	errs.Reset()
-	watchOperation(context.Background(), client, base, "token", "/v1/", "op", "/v1/operations/op/events", &plain, &errs, false, "restart", "dev", "demo")
+	watchOperation(context.Background(), client, watchTestTarget(base, "token", "/v1/"), "op", &plain, &errs, false, "restart")
 	if want := "nested: \n  state: failed\nreason: bad\\x1b\nstate: failed\n"; plain.String() != want {
 		t.Errorf("plain operation = %q, want %q", plain.String(), want)
 	}

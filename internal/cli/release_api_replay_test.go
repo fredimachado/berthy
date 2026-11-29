@@ -207,6 +207,21 @@ func releaseCLIDeploy(t *testing.T, path string) {
 	}
 }
 
+type operationEvent = agentclient.OperationEvent
+
+// The capture script copies its test file into older tags, which still provide this parser signature.
+func readOperationEvents(body io.Reader, after uint64, accept func(operationEvent)) (uint64, error) {
+	client := &http.Client{Transport: progressRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+	})}
+	target := &agentclient.Target{Base: &url.URL{Scheme: "http", Host: "release.invalid"}, Prefix: releasePrefix, Token: releaseReadToken}
+	cursor, _, err := agentclient.ReadOperationEvents(context.Background(), client, target, "op", agentclient.OperationEventOptions{After: after}, func(event operationEvent) error {
+		accept(event)
+		return nil
+	})
+	return cursor, err
+}
+
 type releaseExchange struct {
 	operation map[string]any
 	terminal  map[string]any

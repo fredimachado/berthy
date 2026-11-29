@@ -1,24 +1,79 @@
-package cli
+package agentclient
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-type operationEvent struct {
+// OperationEvent is one complete frame from an operation's event stream.
+type OperationEvent struct {
 	ID   uint64
 	Kind string
 	Data json.RawMessage
 }
 
+// OperationEventOptions selects the replay cursor, progress events and bounded snapshot mode.
+type OperationEventOptions struct {
+	After    uint64
+	Progress bool
+	Snapshot bool
+}
+
+// ReadOperationEvents makes one event stream attempt. Snapshot mode reads the entire bounded
+// body before delivering frames. An HTTP refusal has a non-200 Result and no error.
+func ReadOperationEvents(ctx context.Context, client *http.Client, target *Target,
+	id string, opts OperationEventOptions, accept func(OperationEvent) error,
+) (last uint64, result Result, err error) {
+	address := operationURL(target, id, "/events")
+	if opts.Progress {
+		address.RawQuery = "progress=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	if err != nil {
+		return opts.After, Result{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+target.Token)
+	if opts.After != 0 {
+		req.Header.Set("Last-Event-ID", strconv.FormatUint(opts.After, 10))
+	}
+	resp, err := SendRequest(ctx, client, req, target.Token)
+	if err != nil {
+		return opts.After, Result{}, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // The response read determines the result.
+	result = Result{Status: resp.StatusCode, Older: IsOlderAgent(resp)}
+	var body io.Reader = resp.Body
+	if result.Status != http.StatusOK || opts.Snapshot {
+		const limit = 1 << 20
+		data, err := io.ReadAll(io.LimitReader(body, limit+1))
+		if result.Status != http.StatusOK {
+			if err == nil && len(data) <= limit {
+				result.Data = data
+			}
+			return opts.After, result, nil
+		}
+		if err != nil {
+			return opts.After, result, err
+		}
+		if len(data) > limit {
+			return opts.After, result, ErrInvalidResponse
+		}
+		body = bytes.NewReader(data)
+	}
+	last, err = readOperationEvents(body, opts.After, accept)
+	return last, result, err
+}
+
 // readOperationEvents commits only frames terminated by a blank line.
-func readOperationEvents(r io.Reader, after uint64, accept func(operationEvent)) (last uint64, err error) {
+func readOperationEvents(r io.Reader, after uint64, accept func(OperationEvent) error) (last uint64, err error) {
 	const maxLine = 1 << 20
 	invalid := errors.New("invalid operation event frame")
 	oversized := errors.New("operation event line too large")
@@ -37,7 +92,7 @@ func readOperationEvents(r io.Reader, after uint64, accept func(operationEvent))
 		return 0, nil, nil
 	})
 	last = after
-	var event operationEvent
+	var event OperationEvent
 	var idSet, kindSet, dataSet, pending bool
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -48,13 +103,18 @@ func readOperationEvents(r io.Reader, after uint64, accept func(operationEvent))
 				}
 				if !idSet || event.ID > last {
 					event.Data = append(json.RawMessage(nil), event.Data...)
-					accept(event)
 					if idSet {
 						last = event.ID
 					}
+					if err := accept(event); err != nil {
+						if errors.Is(err, ErrStopEvents) {
+							return last, nil
+						}
+						return last, err
+					}
 				}
 			}
-			event = operationEvent{}
+			event = OperationEvent{}
 			idSet, kindSet, dataSet, pending = false, false, false, false
 			continue
 		}

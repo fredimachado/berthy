@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	pathpkg "path"
 	"reflect"
 	"sort"
 	"strconv"
@@ -143,11 +142,10 @@ func (c *client) send(id int, path string, body any) tea.Cmd {
 			if json.Unmarshal(data, &accepted) != nil || accepted.OperationID == "" {
 				return actionErrMsg{id: id, text: "invalid operation response"}
 			}
-			expected := c.target.Prefix + "operations/" + url.PathEscape(accepted.OperationID) + "/events"
-			if accepted.EventsURL != expected || strings.HasPrefix(accepted.EventsURL, "//") || pathpkg.Clean(accepted.EventsURL) != accepted.EventsURL {
+			if !agentclient.ValidOperationEventsURL(c.target, accepted) {
 				return actionErrMsg{id: id, text: "invalid operation events URL"}
 			}
-			return sentMsg{id: id, op: accepted.OperationID, events: accepted.EventsURL}
+			return sentMsg{id: id, op: accepted.OperationID}
 		case status == http.StatusOK:
 			return sentMsg{id: id, done: true, body: data}
 		}
@@ -179,60 +177,53 @@ func (c *client) cancelOperation(id int, opID string) tea.Cmd {
 // followOperation follows an operation until it ends and sends what happens: opEventMsg for each event and opDoneMsg at the
 // end. It reads the event stream and reconnects when it drops, skipping the events it has already shown; when a stream ends
 // without the operation's last event it asks for the operation's state, as the CLI does.
-func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL string, send func(tea.Msg)) {
-	seen, failures := 0, 0
+func (c *client) followOperation(ctx context.Context, id int, opID string, send func(tea.Msg)) {
+	var cursor uint64
+	failures := 0
+	lost := actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true}
 	for ctx.Err() == nil {
 		finished := false
-		u := *c.target.Base
-		u.Path, u.RawQuery = eventsURL, ""
 		streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		resp, err := agentclient.Send(streamCtx, c.stream, "GET", u.String(), c.target.Token, nil)
-		if err == nil {
-			if resp.StatusCode == http.StatusOK {
-				n := 0
-				_ = agentclient.ReadEvents(streamCtx, resp.Body, func(event, data string) error { //nolint:errcheck // A terminal event or the status lookup below decides completion.
-					n++
-					if n <= seen {
-						return nil
+		cursor, _, _ = agentclient.ReadOperationEvents(streamCtx, c.stream, c.target, opID, agentclient.OperationEventOptions{After: cursor}, func(event agentclient.OperationEvent) error {
+			if event.Kind == "terminal" {
+				var terminal api.TerminalEvent
+				if json.Unmarshal(event.Data, &terminal) == nil {
+					if done, err := c.doneMsg(id, terminal); err == nil {
+						finished = true
+						send(done)
 					}
-					seen = n
-					if event == "terminal" {
-						if done, err := c.doneMsg(id, data); err == nil {
-							finished = true
-							send(done)
-						}
-						return agentclient.ErrStopEvents
-					}
-					send(opEventMsg{id: id, text: c.target.Redact(eventText(event, data))})
-					return nil
-				})
-			}
-			resp.Body.Close() //nolint:errcheck // A terminal event or the status lookup decides completion.
-		}
-		cancel()
-		if finished {
-			return
-		}
-		data, status, e := agentclient.Do(ctx, c.http, c.target.Base, c.target.Prefix, c.target.Token, "GET", "operations/"+url.PathEscape(opID), "", nil)
-		if e == nil && status == http.StatusOK {
-			failures = 0
-			var op api.Operation
-			if json.Unmarshal(data, &op) != nil || op.State == "" {
-				send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
-				return
-			}
-			if op.State != "running" {
-				done, err := c.doneMsg(id, `{"operation":`+string(data)+`}`)
-				if err != nil {
-					send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
-					return
 				}
-				send(done)
+				return agentclient.ErrStopEvents
+			}
+			send(opEventMsg{id: id, text: c.target.Redact(eventText(event.Kind, string(event.Data)))})
+			return nil
+		}) //nolint:errcheck // A terminal event or the status lookup below decides completion.
+		cancel()
+		if finished || ctx.Err() != nil {
+			return
+		}
+		op, result, err := agentclient.ReadOperation(ctx, c.http, c.target, opID)
+		switch {
+		case errors.Is(err, agentclient.ErrInvalidResponse):
+			send(lost)
+			return
+		case err == nil && result.Status == http.StatusOK:
+			failures = 0
+			if op.State != "running" {
+				done, err := c.doneMsg(id, api.TerminalEvent{Operation: op})
+				if err != nil {
+					send(lost)
+				} else {
+					send(done)
+				}
 				return
 			}
-		} else if failures++; failures >= 3 {
-			send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
-			return
+		default:
+			failures++
+			if failures >= 3 {
+				send(lost)
+				return
+			}
 		}
 		select {
 		case <-time.After(time.Second):
@@ -242,11 +233,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 }
 
 // doneMsg reads the end of an operation from the terminal event, or from the operation itself.
-func (c *client) doneMsg(id int, data string) (opDoneMsg, error) {
-	var v api.TerminalEvent
-	if err := json.Unmarshal([]byte(data), &v); err != nil {
-		return opDoneMsg{}, err
-	}
+func (c *client) doneMsg(id int, v api.TerminalEvent) (opDoneMsg, error) {
 	state := v.Operation.State
 	if state == "" {
 		state = v.Status
