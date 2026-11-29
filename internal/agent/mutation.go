@@ -522,7 +522,7 @@ func (rt *routeRuntime) handleDiagnostics(call routeCall) {
 	}{op.ID, safeReason(op.Reason), items})
 }
 
-func (rt *routeRuntime) handleResolve(call routeCall, read readRouteBody[resolveBody]) {
+func (rt *routeRuntime) handleResolve(call routeCall, read readRouteBody[api.ResolveRequest]) {
 	w, ctx, id := call.w, call.r.Context(), call.rest[1]
 	d, actor := rt.d, call.actor
 	req, err := read()
@@ -542,7 +542,7 @@ func (rt *routeRuntime) handleResolve(call routeCall, read readRouteBody[resolve
 	json.NewEncoder(w).Encode(report) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleCancel(call routeCall, read readRouteBody[dryRunBody]) {
+func (rt *routeRuntime) handleCancel(call routeCall, read readRouteBody[api.DryRunRequest]) {
 	w, ctx, id := call.w, call.r.Context(), call.rest[1]
 	d, actor := rt.d, call.actor
 	req, err := read()

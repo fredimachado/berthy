@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/version"
 )
@@ -181,9 +182,6 @@ func AgentProtected(ctx context.Context, c *http.Client, t *Target) bool {
 // InvalidRequest reports whether an agent answer refuses a request as invalid: the agent could not decode the request's body,
 // which it does for a field it does not know.
 func InvalidRequest(status int, body []byte) bool {
-	var reply struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
+	var reply api.Error
 	return status == http.StatusBadRequest && json.Unmarshal(body, &reply) == nil && reply.Code == "bad_request" && reply.Message == "invalid request"
 }

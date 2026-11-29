@@ -870,7 +870,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		}
 		endpoint = "operations/" + url.PathEscape(f.pos[0]) + "/cancel"
 		method = "POST"
-		body = map[string]any{"dry_run": f.dry}
+		body = api.DryRunRequest{DryRun: f.dry}
 	case "recovery":
 		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" {
 			printRefusal(errout, "usage: recovery resolve OPERATION_ID -m REASON", !f.json)
@@ -882,7 +882,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		}
 		endpoint = "operations/" + url.PathEscape(f.pos[1]) + "/resolve"
 		method = "POST"
-		body = map[string]any{"reason": f.message, "dry_run": f.dry}
+		body = api.ResolveRequest{Reason: f.message, DryRun: f.dry}
 	case "ingress":
 		if len(f.pos) != 1 || (f.pos[0] != "apply" && f.pos[0] != "status") {
 			printRefusal(errout, "usage: ingress apply|status", !f.json)
@@ -933,7 +933,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	case "key":
 		endpoint = "key/rotate"
 		method = "POST"
-		body = map[string]any{"dry_run": f.dry}
+		body = api.DryRunRequest{DryRun: f.dry}
 	case "secret":
 		if len(f.pos) == 1 && f.pos[0] == "list" {
 			endpoint = "secrets"

@@ -114,9 +114,9 @@ func declaredRoutes() []envRoute {
 		{pattern: "operations/{id}/events", method: "GET", scope: "read", handle: (*routeRuntime).handleEvents},
 		// Failure evidence can contain the app's own output.
 		{pattern: "operations/{id}/diagnostics", method: "GET", scope: "deploy", handle: (*routeRuntime).handleDiagnostics},
-		jsonRoute[resolveBody](envRoute{pattern: "operations/{id}/resolve", method: "POST", scope: "admin", kind: "recovery resolve", gateDryRun: true, summary: summarizeTarget}, (*routeRuntime).handleResolve),
+		jsonRoute[api.ResolveRequest](envRoute{pattern: "operations/{id}/resolve", method: "POST", scope: "admin", kind: "recovery resolve", gateDryRun: true, summary: summarizeTarget}, (*routeRuntime).handleResolve),
 		// A cancel needs only the operation in the path.
-		jsonRoute[dryRunBody](envRoute{pattern: "operations/{id}/cancel", method: "POST", scope: "deploy", kind: "cancel", gateDryRun: true, summary: summarizeTarget, optionalBody: true}, (*routeRuntime).handleCancel),
+		jsonRoute[api.DryRunRequest](envRoute{pattern: "operations/{id}/cancel", method: "POST", scope: "deploy", kind: "cancel", gateDryRun: true, summary: summarizeTarget, optionalBody: true}, (*routeRuntime).handleCancel),
 		{pattern: "history/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleHistory},
 		{pattern: "history/{app}/diff", method: "GET", scope: "read", handle: (*routeRuntime).handleHistoryDiff},
 		{pattern: "wait/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleWait},
@@ -150,18 +150,18 @@ func declaredRoutes() []envRoute {
 		{pattern: "state-backup", method: "POST", scope: "admin", kind: "state backup run", summary: summarizeKind, handle: (*routeRuntime).handleStateBackupRun},
 		{pattern: "state-backup/runs", method: "GET", scope: "read", handle: (*routeRuntime).handleStateBackupRuns},
 		jsonRoute[restoreBody](envRoute{pattern: "restore", method: "POST", scope: "admin", kind: "restore", gateDryRun: true, summary: summarizeRestore}, (*routeRuntime).handleRestore),
-		jsonRoute[dryRunBody](envRoute{pattern: "key/rotate", method: "POST", scope: "admin"}, (*routeRuntime).serveKeyRotate),
+		jsonRoute[api.DryRunRequest](envRoute{pattern: "key/rotate", method: "POST", scope: "admin"}, (*routeRuntime).serveKeyRotate),
 		jsonRoute[session.Request](envRoute{pattern: "sessions", method: "POST", scope: "admin", lane: sessionRoute}, (*routeRuntime).serveSession),
 		{pattern: "alerts/test", method: "POST", scope: "deploy", kind: "alerts test", summary: summarizeKind, handle: (*routeRuntime).handleAlertsTest},
 
 		// For other methods on the collection, the expected method is POST.
 		{pattern: "tokens", method: "GET", scope: "admin", handle: (*routeRuntime).handleTokens},
-		jsonRoute[createTokenBody](envRoute{pattern: "tokens", method: "POST", scope: "admin"}, (*routeRuntime).handleTokenCreate),
-		jsonRoute[dryRunBody](envRoute{pattern: "tokens/{name}", method: "DELETE", scope: "admin", optionalBody: true}, (*routeRuntime).handleTokenRevoke),
+		jsonRoute[api.TokenCreateRequest](envRoute{pattern: "tokens", method: "POST", scope: "admin"}, (*routeRuntime).handleTokenCreate),
+		jsonRoute[api.DryRunRequest](envRoute{pattern: "tokens/{name}", method: "DELETE", scope: "admin", optionalBody: true}, (*routeRuntime).handleTokenRevoke),
 
 		{pattern: "approvals", method: "GET", scope: "read", lane: approvalRoute, handle: (*routeRuntime).handleApprovals},
 		{pattern: "approvals/{id}/approve", method: "POST", scope: "admin", lane: approvalRoute, handle: (*routeRuntime).handleApprove},
-		jsonRoute[rejectBody](envRoute{pattern: "approvals/{id}/reject", method: "POST", scope: "admin", lane: approvalRoute, optionalBody: true}, (*routeRuntime).handleReject),
+		jsonRoute[api.RejectRequest](envRoute{pattern: "approvals/{id}/reject", method: "POST", scope: "admin", lane: approvalRoute, optionalBody: true}, (*routeRuntime).handleReject),
 
 		{pattern: "agent", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleAgent},
 		{pattern: "apps", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleApps},
@@ -217,32 +217,11 @@ type restoreBody struct {
 	RequestID string   `json:"request_id"`
 }
 
-type resolveBody struct {
-	Reason string `json:"reason"`
-	DryRun bool   `json:"dry_run"`
-}
-
 type secretBody struct {
 	Name     string `json:"name"`
 	Value    string `json:"value"`
 	Registry string `json:"registry"`
 	DryRun   bool   `json:"dry_run"`
-}
-
-type dryRunBody struct {
-	DryRun bool `json:"dry_run"`
-}
-
-type createTokenBody struct {
-	Name    string `json:"name"`
-	Scope   string `json:"scope"`
-	Agent   bool   `json:"agent"`
-	Expires string `json:"expires"`
-	DryRun  bool   `json:"dry_run"`
-}
-
-type rejectBody struct {
-	Reason string `json:"reason"`
 }
 
 type summaryBody struct {

@@ -177,17 +177,6 @@ func tokenID(sum [32]byte) string {
 
 var errLastAdmin = errors.New("the last admin token")
 
-// tokenView is what the tokens route shows of a token. It never shows the digest.
-type tokenView struct {
-	Name     string     `json:"name"`
-	Scope    string     `json:"scope"`
-	Agent    bool       `json:"agent"`
-	Origin   string     `json:"origin"`
-	Created  *time.Time `json:"created,omitempty"`
-	Expires  *time.Time `json:"expires,omitempty"`
-	LastUsed *time.Time `json:"last_used,omitempty"`
-}
-
 func (rt *routeRuntime) tokenEntries(call routeCall) ([]tokenEntry, time.Time, bool) {
 	call.w.Header().Set("Cache-Control", "no-store")
 	entries, err := rt.tokens.entries(call.r.Context())
@@ -209,9 +198,9 @@ func (rt *routeRuntime) handleTokens(call routeCall) {
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
-	out := make([]tokenView, 0, len(entries))
+	out := make([]api.TokenInfo, 0, len(entries))
 	for _, e := range entries {
-		v := tokenView{Name: e.Name, Scope: e.Scope, Agent: e.Agent, Origin: e.origin, Expires: e.expires}
+		v := api.TokenInfo{Name: e.Name, Scope: e.Scope, Agent: e.Agent, Origin: e.origin, Expires: e.expires}
 		if !e.created.IsZero() {
 			created := e.created
 			v.Created = &created
@@ -224,21 +213,21 @@ func (rt *routeRuntime) handleTokens(call routeCall) {
 	_ = json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleTokenCreate(call routeCall, read readRouteBody[createTokenBody]) {
+func (rt *routeRuntime) handleTokenCreate(call routeCall, read readRouteBody[api.TokenCreateRequest]) {
 	entries, now, ok := rt.tokenEntries(call)
 	if ok {
 		createToken(call.w, call.r, rt.c, rt.d.Store, entries, call.stateActor(), now, read)
 	}
 }
 
-func (rt *routeRuntime) handleTokenRevoke(call routeCall, read readRouteBody[dryRunBody]) {
+func (rt *routeRuntime) handleTokenRevoke(call routeCall, read readRouteBody[api.DryRunRequest]) {
 	entries, now, ok := rt.tokenEntries(call)
 	if ok {
 		revokeToken(call.w, call.r, call.rest[1], rt.d.Store, entries, call.stateActor(), now, read)
 	}
 }
 
-func createToken(w http.ResponseWriter, r *http.Request, c Config, store *state.Store, entries []tokenEntry, sa state.Actor, now time.Time, read readRouteBody[createTokenBody]) {
+func createToken(w http.ResponseWriter, r *http.Request, c Config, store *state.Store, entries []tokenEntry, sa state.Actor, now time.Time, read readRouteBody[api.TokenCreateRequest]) {
 	req, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
@@ -272,12 +261,9 @@ func createToken(w http.ResponseWriter, r *http.Request, c Config, store *state.
 			return
 		}
 	}
-	answer := map[string]any{"name": req.Name, "scope": req.Scope, "agent": req.Agent}
-	if expires != nil {
-		answer["expires"] = expires
-	}
+	answer := api.TokenCreateResult{Name: req.Name, Scope: req.Scope, Agent: req.Agent, Expires: expires}
 	if req.DryRun {
-		answer["action"] = "token create"
+		answer.Action = "token create"
 		_ = json.NewEncoder(w).Encode(answer) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
@@ -295,11 +281,11 @@ func createToken(w http.ResponseWriter, r *http.Request, c Config, store *state.
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
-	answer["token"] = value
+	answer.Token = value
 	_ = json.NewEncoder(w).Encode(answer) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *state.Store, entries []tokenEntry, sa state.Actor, now time.Time, read readRouteBody[dryRunBody]) {
+func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *state.Store, entries []tokenEntry, sa state.Actor, now time.Time, read readRouteBody[api.DryRunRequest]) {
 	req, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
@@ -361,7 +347,7 @@ func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *sta
 			refuseLastAdmin(w, name)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"action": "token revoke", "name": name, "scope": target.Scope, "agent": target.Agent}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+		_ = json.NewEncoder(w).Encode(api.TokenRevokePlan{Action: "token revoke", Name: name, Scope: target.Scope, Agent: target.Agent}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
 	err = store.RevokeToken(r.Context(), sa, name, guard)
@@ -373,7 +359,7 @@ func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *sta
 	case err != nil:
 		writeError(w, 503, "state_unavailable", "state unavailable")
 	default:
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "name": name}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+		_ = json.NewEncoder(w).Encode(api.TokenRevoked{OK: true, Name: name}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 	}
 }
 

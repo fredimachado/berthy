@@ -58,6 +58,10 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 				payload = &deploy.Request{}
 			case "lock acquire", "lock release":
 				payload = &api.LockRequest{}
+			case "cancel":
+				payload = &api.DryRunRequest{}
+			case "recovery resolve":
+				payload = &api.ResolveRequest{}
 			case "apply":
 				payload = &deploy.ApplyRequest{}
 			case "secret import":
@@ -199,11 +203,11 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			}
 		}
 	})
-	t.Run("lock release map", func(t *testing.T) {
+	t.Run("lock release request", func(t *testing.T) {
 		row := rows["lock release"]
 		f := row.fixture(t)
 		row.setup(f)
-		b, err := json.Marshal(map[string]any{"message": "", "dry_run": true})
+		b, err := json.Marshal(api.LockRequest{DryRun: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,10 +273,10 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			}
 		})
 	}
-	t.Run("cancel map", func(t *testing.T) {
+	t.Run("cancel request", func(t *testing.T) {
 		f := newApprovalFixture(t, false, nil)
 		id, _ := runningRun(t, f)
-		body, err := json.Marshal(map[string]any{"dry_run": false})
+		body, err := json.Marshal(api.DryRunRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}

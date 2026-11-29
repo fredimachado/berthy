@@ -10,7 +10,7 @@ import (
 
 // serveKeyRotate replaces the key the state is sealed with, or with dry_run reports what it would do. The answer names the
 // keys by ID and never shows one.
-func (rt *routeRuntime) serveKeyRotate(call routeCall, read readRouteBody[dryRunBody]) {
+func (rt *routeRuntime) serveKeyRotate(call routeCall, read readRouteBody[api.DryRunRequest]) {
 	w := call.w
 	req, err := read()
 	if err != nil {

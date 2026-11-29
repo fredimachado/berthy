@@ -819,7 +819,7 @@ func (o *actionOverlay) run() tea.Cmd {
 	case actReject:
 		path = "approvals/" + url.PathEscape(o.appr.ID) + "/reject"
 		if o.reason != "" {
-			body = map[string]string{"reason": o.reason}
+			body = api.RejectRequest{Reason: o.reason}
 		}
 	}
 	return tea.Batch(o.spin.Tick, o.c.send(o.id, path, body))

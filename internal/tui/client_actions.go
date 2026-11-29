@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -158,7 +159,7 @@ func (c *client) send(id int, path string, body any) tea.Cmd {
 // cancelOperation asks the agent to cancel the operation that the overlay follows, and says how it answered.
 func (c *client) cancelOperation(id int, opID string) tea.Cmd {
 	return func() tea.Msg {
-		data, status, header, err := c.post("operations/"+url.PathEscape(opID)+"/cancel", map[string]any{"dry_run": false})
+		data, status, header, err := c.post("operations/"+url.PathEscape(opID)+"/cancel", api.DryRunRequest{DryRun: false})
 		if err != nil {
 			return cancelMsg{id: id, kind: cancelUnreachable, text: "the agent cannot be reached: nothing was cancelled that the agent has not confirmed"}
 		}
