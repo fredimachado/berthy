@@ -391,3 +391,19 @@ func TestDeployDiffUsesPreviewForAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestDeployChangedPreviewCompatibility(t *testing.T) {
+	for _, flag := range []string{"", "--diff"} {
+		t.Run("diff="+flag, func(t *testing.T) {
+			cfg, _ := planDiffAgent(t, fieldImagePlan("v1", changedFieldDiff, replicaFieldDiff))
+			args := []string{"deploy", "api", "--version", "v1", "--dry-run", "-e", "dev", "--config", cfg, "--manifest-dir", apiManifestDir(t)}
+			if flag != "" {
+				args = append(args, flag)
+			}
+			var out, errs bytes.Buffer
+			if code := Run(args, &out, &errs); code != 0 || !strings.Contains(out.String(), "replicas") {
+				t.Fatalf("exit %d stdout %q stderr %q", code, &out, &errs)
+			}
+		})
+	}
+}
