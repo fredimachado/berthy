@@ -164,7 +164,7 @@ func captureAgentResponses(t *testing.T, request []byte) map[string]releaseRespo
 	held := call(protected, "POST", "lock/acquire", releaseAgentToken, []byte(`{"message":"curl -H token:`+releaseSecret+` x"}`))
 	responses["agent-held.golden"] = record(held)
 	if held.Code != 202 || !strings.Contains(held.Body.String(), "lock acquire") || !strings.Contains(held.Body.String(), "[redacted]") {
-		t.Fatalf("held: %d %s", held.Code, held.Body.String())
+		t.Fatalf("held response missing redacted lock plan: status %d", held.Code)
 	}
 	responses["agent-bad-request.golden"] = record(call(h, "POST", "deploys", releaseDeployToken, []byte(`{`)))
 	responses["agent-forbidden.golden"] = record(call(h, "POST", "deploys", releaseReadToken, request))
