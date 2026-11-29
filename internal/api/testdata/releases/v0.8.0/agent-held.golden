@@ -1,0 +1,1 @@
+{"approval_id":"3c2611edb8f06c450654a66b717336fe","expires":"2026-11-29T15:30:21.993Z","plan":{"action":"lock acquire","currently_locked":false,"message":"curl -H token:[redacted] x"}}
