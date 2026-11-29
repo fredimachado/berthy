@@ -213,6 +213,16 @@ func TestReadAppliedStrictResponses(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unicode fold cannot override digest", func(t *testing.T) {
+		mu.Lock()
+		body, status = `{"id":1,"digest":"trusted","dige\u017ft":"untrusted"}`, http.StatusOK
+		mu.Unlock()
+		got, found, err := readApplied(context.Background(), http.DefaultClient, target, "api")
+		if err != nil || !found || got.Digest != "trusted" {
+			t.Fatalf("found=%t digest=%q err=%v", found, got.Digest, err)
+		}
+	})
+
 }
 
 func TestRunPromotePreview(t *testing.T) {

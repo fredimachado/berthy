@@ -63,10 +63,10 @@ func readApplied(ctx context.Context, c *http.Client, t *agentclient.Target, app
 		}
 		return result, false, errors.New(safeSecretText(agentclient.Message(resp.StatusCode, data), append([]string{t.Token}, extraTokens...)...))
 	}
-	if fields["code"] != nil || fields[idKey] == nil || fields[digestKey] == nil || bytes.Equal(bytes.TrimSpace(fields[idKey]), []byte("null")) || bytes.Equal(bytes.TrimSpace(fields[digestKey]), []byte("null")) || json.Unmarshal(data, &result) != nil || result.ID <= 0 || result.Digest == "" {
+	if fields["code"] != nil || fields[idKey] == nil || fields[digestKey] == nil || bytes.Equal(bytes.TrimSpace(fields[idKey]), []byte("null")) || bytes.Equal(bytes.TrimSpace(fields[digestKey]), []byte("null")) || json.Unmarshal(fields[idKey], &result.ID) != nil || result.ID <= 0 || json.Unmarshal(fields[digestKey], &result.Digest) != nil || result.Digest == "" {
 		return appliedRelease{}, false, agentclient.ErrInvalidResponse
 	}
-	if tag := fields[tagKey]; tag != nil && bytes.Equal(bytes.TrimSpace(tag), []byte("null")) {
+	if tag := fields[tagKey]; tag != nil && (bytes.Equal(bytes.TrimSpace(tag), []byte("null")) || json.Unmarshal(tag, &result.Tag) != nil) {
 		return appliedRelease{}, false, agentclient.ErrInvalidResponse
 	}
 	return result, true, nil
