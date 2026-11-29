@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -428,9 +430,128 @@ func TestExecuteDeployReportsWhatTheChecksFound(t *testing.T) {
 	}
 }
 
+func TestExecuteKeepsOperationResultWhenChecksAreIncomplete(t *testing.T) {
+	const frame = "id: 1\nevent: verify\ndata: {\"step\":\"web answers\"}\n\n"
+	const bound = 5 * time.Second
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   io.Reader
+		wait   error
+		checks []string
+	}{
+		{name: "refused", status: 403, body: strings.NewReader(frame)},
+		{name: "cut body", status: 200, body: io.MultiReader(strings.NewReader(frame), iotest.ErrReader(io.ErrUnexpectedEOF))},
+		{name: "oversized body", status: 200, body: io.MultiReader(strings.NewReader(frame), strings.NewReader(strings.Repeat(" ", 1<<20)))},
+		{name: "truncated frame", status: 200, body: strings.NewReader(frame + "id: 2\nevent: verify\ndata: {\"step\":\"cut\"}\n"), checks: []string{"web answers"}},
+		{name: "caller cancellation", wait: context.Canceled},
+		{name: "operation wait expires", wait: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := manifestDir(t)
+			synctest.Test(t, func(t *testing.T) {
+				u, _ := url.Parse("http://agent.invalid")
+				cfg := testConfig(u, dir)
+				cfg.OperationWait = bound
+				ctx, cancel := context.WithCancel(t.Context())
+				checksStarted, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				start := time.Now()
+				var requests []string
+				var checksErr error
+				var checksEnded time.Duration
+				cfg.HTTP = &http.Client{Transport: watchTransport(func(r *http.Request) (*http.Response, error) {
+					request := r.Method + " " + r.URL.RequestURI()
+					requests = append(requests, request)
+					if r.Header.Get("Authorization") != "Bearer "+testToken {
+						t.Error("operation request used the wrong bearer")
+					}
+					switch request {
+					case "POST " + base + "deploys":
+						return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(`{"operation_id":"op1","events_url":"` + base + `operations/op1/events"}`))}, nil
+					case "GET " + base + "operations/op1":
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"op1","state":"succeeded"}`))}, nil
+					case "GET " + base + "operations/op1/events":
+						if tc.wait == nil {
+							return &http.Response{StatusCode: tc.status, Body: io.NopCloser(tc.body)}, nil
+						}
+						select {
+						case <-checksStarted:
+							t.Error("checks GET was repeated")
+							return nil, io.ErrUnexpectedEOF
+						default:
+							close(checksStarted)
+						}
+						select {
+						case <-r.Context().Done():
+							checksErr = r.Context().Err()
+							checksEnded = time.Since(start)
+							return nil, checksErr
+						case <-release:
+							return nil, io.ErrUnexpectedEOF
+						}
+					}
+					t.Errorf("unexpected request %s", request)
+					return &http.Response{StatusCode: 403, Body: http.NoBody}, nil
+				})}
+				tool := &tools{c: cfg, http: cfg.HTTP}
+				var res *sdk.CallToolResult
+				var err error
+				go func() {
+					defer close(done)
+					res, _, err = tool.execute(ctx, nil, executeInput{Command: "deploy", ResourceName: "api", Version: "1.2.3"})
+				}()
+				defer func() { cancel(); close(release); <-done }()
+				if tc.wait != nil {
+					synctest.Wait()
+					select {
+					case <-checksStarted:
+					default:
+						t.Fatal("checks GET did not start")
+					}
+					if tc.wait == context.Canceled {
+						cancel()
+					}
+				}
+				select {
+				case <-done:
+				case <-time.After(time.Minute):
+					t.Fatal("tool did not finish")
+				}
+				wantRequests := []string{"POST " + base + "deploys", "GET " + base + "operations/op1", "GET " + base + "operations/op1/events"}
+				if !slices.Equal(requests, wantRequests) {
+					t.Fatalf("requests %q, want %q", requests, wantRequests)
+				}
+				switch tc.wait {
+				case context.Canceled:
+					if !errors.Is(err, context.Canceled) || !errors.Is(checksErr, context.Canceled) || res != nil || checksEnded != 0 {
+						t.Fatalf("tool error=%v checks error=%v checks ended at %v result present=%t", err, checksErr, checksEnded, res != nil)
+					}
+					return
+				case context.DeadlineExceeded:
+					if !errors.Is(checksErr, context.DeadlineExceeded) || checksEnded != bound || time.Since(start) != bound || ctx.Err() != nil {
+						t.Fatalf("checks error=%v checks ended at %v tool ended at %v caller error=%v", checksErr, checksEnded, time.Since(start), ctx.Err())
+					}
+				}
+				if err != nil || res == nil || res.IsError {
+					t.Fatalf("error=%v, result=%+v", err, res)
+				}
+				want := `{"operation_id":"op1","state":"succeeded"}`
+				summary := "deploy of api succeeded (operation op1)"
+				if len(tc.checks) != 0 {
+					want = `{"operation_id":"op1","state":"succeeded","checks":["web answers"]}`
+					summary += "\n" + strings.Join(tc.checks, "\n")
+				}
+				if got, ok := res.StructuredContent.(json.RawMessage); !ok || string(got) != want || text(t, res) != summary+"\n"+want+"\n" {
+					t.Fatalf("structured=%s, text=%q", got, text(t, res))
+				}
+			})
+		})
+	}
+}
+
 func TestExecuteReportsAFailedOperationWithItsReason(t *testing.T) {
 	agent, u := newFakeAgent(t)
-	agent.on("POST", "deploys", 202, `{"operation_id":"op9","events_url":"x"}`)
+	agent.on("POST", "deploys", 202, `{"operation_id":"op9","events_url":"`+base+`operations/op9/events"}`)
 	agent.on("GET", "operations/op9/events", 200, "event: terminal\ndata: {}\n\n")
 	agent.on("GET", "operations/op9", 200, `{"id":"op9","state":"rolled_back","reason":"task web.1 exited with code 1"}`)
 	res := call(t, connect(t, testConfig(u, manifestDir(t))), "execute_resource_command", map[string]any{"resource_name": "api", "command": "deploy", "version": "1.2.3"})
@@ -467,7 +588,7 @@ func watchConfig(t *testing.T, read func(*http.Request) (reply, error)) (Config,
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.App != "api" || req.Role != "web" || req.RequestID == "" {
 				t.Error("restart request did not carry the requested app, role, and request ID")
 			}
-			rep = reply{Status: 202, Body: `{"operation_id":"op2"}`}
+			rep = reply{Status: 202, Body: `{"operation_id":"op2","events_url":"` + base + `operations/op2/events"}`}
 		case "GET " + base + "operations/op2":
 			var err error
 			rep, err = read(r)
@@ -496,6 +617,27 @@ func executeWatch(t *testing.T, cfg Config) *sdk.CallToolResult {
 	}
 	synctest.Wait()
 	return res
+}
+
+func TestExecuteRejectsUnexpectedOperationEventsURL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		u, _ := url.Parse("http://agent.invalid")
+		cfg := testConfig(u, "")
+		var requests []string
+		cfg.HTTP = &http.Client{Transport: watchTransport(func(r *http.Request) (*http.Response, error) {
+			request := r.Method + " " + r.URL.RequestURI()
+			requests = append(requests, request)
+			if request == "POST "+base+"restart" {
+				body := `{"operation_id":"op2","events_url":"/v1/projects/demo/environments/other/operations/op2/events"}`
+				return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"op2","state":"succeeded"}`))}, nil
+		})}
+		res := executeWatch(t, cfg)
+		if !res.IsError || text(t, res) != "invalid agent response\n" || !slices.Equal(requests, []string{"POST " + base + "restart"}) {
+			t.Fatalf("is_error=%t text=%q requests=%q", res.IsError, text(t, res), requests)
+		}
+	})
 }
 
 func TestExecuteRecoversAfterAgentOutage(t *testing.T) {
@@ -676,8 +818,8 @@ func TestFullDeployRequestWire(t *testing.T) {
 
 func TestExecuteRollbackRestoreAndBackupRun(t *testing.T) {
 	agent, u := newFakeAgent(t)
-	agent.on("POST", "rollback", 202, `{"operation_id":"op3","events_url":"x"}`)
-	agent.on("POST", "restore", 202, `{"operation_id":"op4","events_url":"x"}`)
+	agent.on("POST", "rollback", 202, `{"operation_id":"op3","events_url":"`+base+`operations/op3/events"}`)
+	agent.on("POST", "restore", 202, `{"operation_id":"op4","events_url":"`+base+`operations/op4/events"}`)
 	agent.on("GET", "operations/op3/events", 200, "event: terminal\ndata: {}\n\n")
 	agent.on("GET", "operations/op3", 200, `{"id":"op3","state":"succeeded"}`)
 	agent.on("GET", "operations/op4", 200, `{"id":"op4","state":"succeeded"}`)

@@ -584,7 +584,7 @@ func (t *tools) execute(ctx context.Context, _ *sdk.CallToolRequest, in executeI
 		return t.followBackup(ctx, in.BackupName, started.RunID)
 	}
 	var started api.OperationAccepted
-	if json.Unmarshal(data, &started) != nil || started.OperationID == "" {
+	if json.Unmarshal(data, &started) != nil || !agentclient.ValidOperationEventsURL(t.c.Target, started) {
 		return nil, nil, t.fail("invalid agent response")
 	}
 	return t.followOperation(ctx, change.what, in.Command, started.OperationID)
@@ -692,21 +692,16 @@ func (t *tools) lostOperation(id, diagnostic string) (*sdk.CallToolResult, any, 
 	return t.outputWith(true, safe(diagnostic)+"\n"+strings.TrimSuffix(hint, "\n"), commandResult{OperationID: id, State: "unknown"})
 }
 
-// checks returns the lines that the checks at the end of an ended deploy recorded as verify events of the operation. It
-// returns none when the events cannot be read: the checks only warn.
+// checks collects complete verify frames from a bounded snapshot of a finished operation.
 func (t *tools) checks(ctx context.Context, id string) []string {
-	data, status, err := t.send(ctx, t.http, "GET", "operations/"+url.PathEscape(id)+"/events", "", nil)
-	if err != nil || status != http.StatusOK {
-		return nil
-	}
 	var lines []string
-	_ = agentclient.ReadEvents(ctx, strings.NewReader(string(data)), func(event, payload string) error { //nolint:errcheck // The operation state decides the result; observed checks only warn.
+	_, _, _ = agentclient.ReadOperationEvents(ctx, t.http, t.c.Target, id, agentclient.OperationEventOptions{Snapshot: true}, func(event agentclient.OperationEvent) error {
 		var v api.VerifyEvent
-		if event == "verify" && json.Unmarshal([]byte(payload), &v) == nil && v.Step != "" {
+		if event.Kind == "verify" && json.Unmarshal(event.Data, &v) == nil && v.Step != "" {
 			lines = append(lines, v.Step)
 		}
 		return nil
-	})
+	}) //nolint:errcheck // The operation state decides the result; complete checks preceding a parse error still warn.
 	return lines
 }
 
