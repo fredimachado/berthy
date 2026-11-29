@@ -263,14 +263,14 @@ func batchPlan(data []byte, m *manifest.Manifest, env string, req api.DeployRequ
 	if m.Apps[req.App].Kind != "compose" {
 		return imagePlan(data, m, req, image, tag)
 	}
-	fields, err := exactFields(data, jsonField[api.DeployPlan]("App"), jsonField[api.DeployPlan]("Image"), jsonField[api.DeployPlan]("Tag"), jsonField[api.DeployPlan]("Roles"), jsonField[api.DeployPlan]("Blockers"), jsonField[api.DeployPlan]("Compose"), jsonField[api.DeployPlan]("Diff"), jsonField[api.DeployPlan]("Remove"), jsonField[api.DeployPlan]("Destroy"), jsonField[api.DeployPlan]("Restore"), jsonField[api.DeployPlan]("Exec"), jsonField[api.DeployPlan]("Command"))
+	fields, err := exactFields(data, api.JSONField[api.DeployPlan]("App"), api.JSONField[api.DeployPlan]("Image"), api.JSONField[api.DeployPlan]("Tag"), api.JSONField[api.DeployPlan]("Roles"), api.JSONField[api.DeployPlan]("Blockers"), api.JSONField[api.DeployPlan]("Compose"), api.JSONField[api.DeployPlan]("Diff"), api.JSONField[api.DeployPlan]("Remove"), api.JSONField[api.DeployPlan]("Destroy"), api.JSONField[api.DeployPlan]("Restore"), api.JSONField[api.DeployPlan]("Exec"), api.JSONField[api.DeployPlan]("Command"))
 	if err != nil {
 		return invalid
 	}
-	if raw := fields[jsonField[api.DeployPlan]("Diff")]; raw != nil && !validImageDiff(raw) {
+	if raw := fields[api.JSONField[api.DeployPlan]("Diff")]; raw != nil && !validImageDiff(raw) {
 		return invalid
 	}
-	for _, key := range []string{jsonField[api.DeployPlan]("Remove"), jsonField[api.DeployPlan]("Destroy"), jsonField[api.DeployPlan]("Restore"), jsonField[api.DeployPlan]("Exec"), jsonField[api.DeployPlan]("Command")} {
+	for _, key := range []string{api.JSONField[api.DeployPlan]("Remove"), api.JSONField[api.DeployPlan]("Destroy"), api.JSONField[api.DeployPlan]("Restore"), api.JSONField[api.DeployPlan]("Exec"), api.JSONField[api.DeployPlan]("Command")} {
 		if raw := fields[key]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return invalid
 		}
@@ -278,30 +278,30 @@ func batchPlan(data []byte, m *manifest.Manifest, env string, req api.DeployRequ
 	var app string
 	var gotImage, gotTag *string
 	var roles []string
-	if json.Unmarshal(fields[jsonField[api.DeployPlan]("App")], &app) != nil || app != req.App || json.Unmarshal(fields[jsonField[api.DeployPlan]("Image")], &gotImage) != nil || gotImage == nil || *gotImage != "" || json.Unmarshal(fields[jsonField[api.DeployPlan]("Roles")], &roles) != nil || roles == nil || len(roles) != 0 {
+	if json.Unmarshal(fields[api.JSONField[api.DeployPlan]("App")], &app) != nil || app != req.App || json.Unmarshal(fields[api.JSONField[api.DeployPlan]("Image")], &gotImage) != nil || gotImage == nil || *gotImage != "" || json.Unmarshal(fields[api.JSONField[api.DeployPlan]("Roles")], &roles) != nil || roles == nil || len(roles) != 0 {
 		return invalid
 	}
-	if fields[jsonField[api.DeployPlan]("Tag")] != nil && (json.Unmarshal(fields[jsonField[api.DeployPlan]("Tag")], &gotTag) != nil || gotTag == nil || *gotTag != "") {
+	if fields[api.JSONField[api.DeployPlan]("Tag")] != nil && (json.Unmarshal(fields[api.JSONField[api.DeployPlan]("Tag")], &gotTag) != nil || gotTag == nil || *gotTag != "") {
 		return invalid
 	}
-	cf, err := exactFields(fields[jsonField[api.DeployPlan]("Compose")], jsonField[api.ComposePlan]("Project"), jsonField[api.ComposePlan]("Services"), jsonField[api.ComposePlan]("Volumes"), jsonField[api.ComposePlan]("Blockers"))
+	cf, err := exactFields(fields[api.JSONField[api.DeployPlan]("Compose")], api.JSONField[api.ComposePlan]("Project"), api.JSONField[api.ComposePlan]("Services"), api.JSONField[api.ComposePlan]("Volumes"), api.JSONField[api.ComposePlan]("Blockers"))
 	if err != nil {
 		return invalid
 	}
 	var plan deploy.ComposePlan
-	if json.Unmarshal(cf[jsonField[api.ComposePlan]("Project")], &plan.Project) != nil || plan.Project != m.ComposeProject(env, req.App) {
+	if json.Unmarshal(cf[api.JSONField[api.ComposePlan]("Project")], &plan.Project) != nil || plan.Project != m.ComposeProject(env, req.App) {
 		return invalid
 	}
-	for _, field := range []string{jsonField[api.ComposePlan]("Services"), jsonField[api.ComposePlan]("Volumes")} {
+	for _, field := range []string{api.JSONField[api.ComposePlan]("Services"), api.JSONField[api.ComposePlan]("Volumes")} {
 		names := make(map[string]bool)
 		var entries []json.RawMessage
 		if json.Unmarshal(cf[field], &entries) != nil || entries == nil {
 			return invalid
 		}
 		for _, entry := range entries {
-			nameKey, actionKey := jsonField[api.ComposeService]("Name"), jsonField[api.ComposeService]("Action")
-			if field == jsonField[api.ComposePlan]("Volumes") {
-				nameKey, actionKey = jsonField[api.ComposeVolume]("Name"), jsonField[api.ComposeVolume]("Action")
+			nameKey, actionKey := api.JSONField[api.ComposeService]("Name"), api.JSONField[api.ComposeService]("Action")
+			if field == api.JSONField[api.ComposePlan]("Volumes") {
+				nameKey, actionKey = api.JSONField[api.ComposeVolume]("Name"), api.JSONField[api.ComposeVolume]("Action")
 			}
 			item, err := exactFields(entry, nameKey, actionKey)
 			var name, action string
@@ -309,13 +309,13 @@ func batchPlan(data []byte, m *manifest.Manifest, env string, req api.DeployRequ
 				return invalid
 			}
 			names[name] = true
-			if field == jsonField[api.ComposePlan]("Services") {
+			if field == api.JSONField[api.ComposePlan]("Services") {
 				plan.Services = append(plan.Services, api.ComposeService{Name: name, Action: action})
 			} else {
 				plan.Volumes = append(plan.Volumes, api.ComposeVolume{Name: name, Action: action})
 			}
 		}
-		if field == jsonField[api.ComposePlan]("Volumes") && len(entries) == 0 {
+		if field == api.JSONField[api.ComposePlan]("Volumes") && len(entries) == 0 {
 			plan.Volumes = []api.ComposeVolume{}
 		}
 	}
@@ -323,11 +323,11 @@ func batchPlan(data []byte, m *manifest.Manifest, env string, req api.DeployRequ
 		return invalid
 	}
 
-	top, err := readDeployBlockers(fields[jsonField[api.DeployPlan]("Blockers")])
+	top, err := readDeployBlockers(fields[api.JSONField[api.DeployPlan]("Blockers")])
 	if err != nil {
 		return invalid
 	}
-	compose, err := readDeployBlockers(cf[jsonField[api.ComposePlan]("Blockers")])
+	compose, err := readDeployBlockers(cf[api.JSONField[api.ComposePlan]("Blockers")])
 	if err != nil {
 		return invalid
 	}
@@ -435,12 +435,12 @@ func guardTaggedKept(ctx context.Context, client *http.Client, target *agentclie
 
 func legacyKeptPlan(data []byte, m *manifest.Manifest, step deployStep) error {
 	invalid := errors.New("invalid legacy deploy plan; upgrade the agent or deploy an explicit digest")
-	fields, err := exactFields(data, jsonField[api.DeployPlan]("App"), jsonField[api.DeployPlan]("Image"), jsonField[api.DeployPlan]("Tag"), jsonField[api.DeployPlan]("Roles"), jsonField[api.DeployPlan]("Blockers"), jsonField[api.DeployPlan]("Compose"), jsonField[api.DeployPlan]("Diff"), jsonField[api.DeployPlan]("Remove"), jsonField[api.DeployPlan]("Destroy"), jsonField[api.DeployPlan]("Restore"), jsonField[api.DeployPlan]("Exec"), jsonField[api.DeployPlan]("Command"), jsonField[api.DeployPlan]("SchemaRevert"))
+	fields, err := exactFields(data, api.JSONField[api.DeployPlan]("App"), api.JSONField[api.DeployPlan]("Image"), api.JSONField[api.DeployPlan]("Tag"), api.JSONField[api.DeployPlan]("Roles"), api.JSONField[api.DeployPlan]("Blockers"), api.JSONField[api.DeployPlan]("Compose"), api.JSONField[api.DeployPlan]("Diff"), api.JSONField[api.DeployPlan]("Remove"), api.JSONField[api.DeployPlan]("Destroy"), api.JSONField[api.DeployPlan]("Restore"), api.JSONField[api.DeployPlan]("Exec"), api.JSONField[api.DeployPlan]("Command"), api.JSONField[api.DeployPlan]("SchemaRevert"))
 	if err != nil {
 		return invalid
 	}
 	var image string
-	if json.Unmarshal(fields[jsonField[api.DeployPlan]("Image")], &image) != nil {
+	if json.Unmarshal(fields[api.JSONField[api.DeployPlan]("Image")], &image) != nil {
 		return invalid
 	}
 	canonical, err := promotionImage(m, step.app, image)
@@ -448,7 +448,7 @@ func legacyKeptPlan(data []byte, m *manifest.Manifest, step deployStep) error {
 		return invalid
 	}
 	tag := step.tag
-	if raw := fields[jsonField[api.DeployPlan]("Tag")]; raw != nil {
+	if raw := fields[api.JSONField[api.DeployPlan]("Tag")]; raw != nil {
 		var present *string
 		if json.Unmarshal(raw, &present) != nil || present == nil || *present != tag {
 			return invalid
@@ -460,7 +460,7 @@ func legacyKeptPlan(data []byte, m *manifest.Manifest, step deployStep) error {
 	if json.Unmarshal(data, &plan) != nil {
 		return invalid
 	}
-	plan[jsonField[api.DeployPlan]("Image")], _ = json.Marshal(canonical)
+	plan[api.JSONField[api.DeployPlan]("Image")], _ = json.Marshal(canonical)
 	normalized, err := json.Marshal(plan)
 	if err != nil || imagePlan(normalized, m, step.req, canonical, tag) != nil {
 		return invalid

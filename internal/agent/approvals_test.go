@@ -1214,3 +1214,47 @@ func TestSuccessfulHistoryCarriesOperationID(t *testing.T) {
 		t.Fatal("legacy history exposed an empty operation ID")
 	}
 }
+
+func TestGenerationPlanReadsProducerExists(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		plan := api.SecretGeneratePlan{Action: "secret generate", Name: "PRIVATE", Format: "hex", Bytes: 32, Exists: exists}
+		var wire bytes.Buffer
+		if err := json.NewEncoder(&wire).Encode(plan); err != nil {
+			t.Fatal(err)
+		}
+		got, err := redactApprovalPlan([]string{"secrets", "generate"}, "POST", wire.Bytes(), func(string) string { return "[redacted]" })
+		plan.Name = "[redacted]"
+		var redacted api.SecretGeneratePlan
+		if err != nil || json.Unmarshal(got, &redacted) != nil || redacted != plan {
+			t.Fatalf("redacted generation plan %s: %v", got, err)
+		}
+	}
+}
+
+func TestGenerationPlanKeepsExistsValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields string
+		valid        bool
+	}{
+		{"absent", "", false},
+		{"null", `,"exists":null`, false},
+		{"false", `,"exists":false`, true},
+		{"wrong type before valid", `,"exists":"yes","EXISTS":true`, false},
+		{"null last", `,"exists":true,"EXISTS":null`, false},
+		{"false last", `,"exists":true,"EXISTS":false`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := []byte(`{"action":"secret generate","name":"SECRET","format":"hex","bytes":32` + tc.fields + "}")
+			got, err := redactApprovalPlan([]string{"secrets", "generate"}, "POST", wire, func(s string) string { return s })
+			if (err == nil) != tc.valid {
+				t.Fatalf("plan %s, error %v", got, err)
+			}
+			if tc.valid {
+				var plan api.SecretGeneratePlan
+				if json.Unmarshal(got, &plan) != nil || plan.Exists {
+					t.Fatalf("expected last false decision: %s", got)
+				}
+			}
+		})
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+
+	"berthy/internal/api"
 )
 
 // redactDiagnosticJSON preserves the original JSON and any trailing bytes, changing only selected string values.
@@ -15,6 +17,14 @@ func redactDiagnosticJSONWith(data []byte, registryOnly bool, redact func(string
 	type edit struct {
 		start, end int
 		value      []byte
+	}
+	diagnosticFields := []string{
+		api.JSONField[api.SecretSetResult]("Registry"),
+		api.JSONField[api.SecretSetResult]("ServicesError"),
+		api.JSONField[api.SecretSetResult]("Services"),
+		api.JSONField[api.SecretPlan]("Registry"),
+		api.JSONField[api.SecretPlan]("ServicesError"),
+		api.JSONField[api.SecretPlan]("Services"),
 	}
 	var edits []edit
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -54,7 +64,7 @@ func redactDiagnosticJSONWith(data []byte, registryOnly bool, redact func(string
 					if path == "diagnostic" {
 						child = "diagnostic"
 					} else if path == "root" {
-						for _, field := range []string{"registry", "services_error", "services"} {
+						for _, field := range diagnosticFields {
 							if strings.EqualFold(name, field) {
 								child = "diagnostic"
 								break

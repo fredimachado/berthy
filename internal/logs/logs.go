@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const TruncationMarker = " …[truncated]"
+const TruncationMarker = " â€¦[truncated]"
 
 const (
 	MaxSources    = 64
@@ -31,9 +31,12 @@ type Identity struct {
 	Replica     string `json:"replica"`
 	ContainerID string `json:"container_id"`
 }
-type Record struct {
+type Record = Row[time.Time]
+
+// Row shares the log wire fields across timestamp representations.
+type Row[Timestamp time.Time | string] struct {
 	Identity
-	Timestamp time.Time `json:"timestamp"`
+	Timestamp Timestamp `json:"timestamp"`
 	Stream    string    `json:"stream"`
 	Message   string    `json:"message"`
 	Truncated bool      `json:"-"`

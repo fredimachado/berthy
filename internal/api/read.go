@@ -101,10 +101,9 @@ type StatsSample = metrics.Sample
 type LogRecord = logs.Record
 
 // LogRecordText preserves timestamps that older agents returned as arbitrary text.
-type LogRecordText struct {
-	LogRecord
-	Timestamp string `json:"timestamp"`
-}
+type LogRecordText = logs.Row[string]
 type LogDone struct {
 	Complete bool `json:"complete"`
 }
+
+type StatsContainer = metrics.Container

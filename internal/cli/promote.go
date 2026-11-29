@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -52,18 +51,19 @@ func readApplied(ctx context.Context, c *http.Client, t *agentclient.Target, app
 		return result, false, errors.New(safeSecretText(agentclient.Message(resp.StatusCode, data), append([]string{t.Token}, extraTokens...)...))
 	}
 	idKey, digestKey, tagKey := appliedResponseKeys()
+	codeKey, messageKey := api.JSONField[api.Error]("Code"), api.JSONField[api.Error]("Message")
 	fields, ok := appliedFields(data)
 	if !ok {
 		return result, false, agentclient.ErrInvalidResponse
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		var code, message string
-		if v, ok := fields["code"]; ok && json.Unmarshal(v, &code) == nil && code == "not_deployed" && fields["message"] != nil && json.Unmarshal(fields["message"], &message) == nil && message != "" && fields[idKey] == nil && fields[digestKey] == nil && fields[tagKey] == nil {
+		if v, ok := fields[codeKey]; ok && json.Unmarshal(v, &code) == nil && code == "not_deployed" && fields[messageKey] != nil && json.Unmarshal(fields[messageKey], &message) == nil && message != "" && fields[idKey] == nil && fields[digestKey] == nil && fields[tagKey] == nil {
 			return result, false, nil
 		}
 		return result, false, errors.New(safeSecretText(agentclient.Message(resp.StatusCode, data), append([]string{t.Token}, extraTokens...)...))
 	}
-	if fields["code"] != nil || fields[idKey] == nil || fields[digestKey] == nil || bytes.Equal(bytes.TrimSpace(fields[idKey]), []byte("null")) || bytes.Equal(bytes.TrimSpace(fields[digestKey]), []byte("null")) || json.Unmarshal(fields[idKey], &result.ID) != nil || result.ID <= 0 || json.Unmarshal(fields[digestKey], &result.Digest) != nil || result.Digest == "" {
+	if fields[codeKey] != nil || fields[idKey] == nil || fields[digestKey] == nil || bytes.Equal(bytes.TrimSpace(fields[idKey]), []byte("null")) || bytes.Equal(bytes.TrimSpace(fields[digestKey]), []byte("null")) || json.Unmarshal(fields[idKey], &result.ID) != nil || result.ID <= 0 || json.Unmarshal(fields[digestKey], &result.Digest) != nil || result.Digest == "" {
 		return appliedRelease{}, false, agentclient.ErrInvalidResponse
 	}
 	if tag := fields[tagKey]; tag != nil && (bytes.Equal(bytes.TrimSpace(tag), []byte("null")) || json.Unmarshal(tag, &result.Tag) != nil) {
@@ -73,12 +73,7 @@ func readApplied(ctx context.Context, c *http.Client, t *agentclient.Target, app
 }
 
 func appliedResponseKeys() (string, string, string) {
-	name := func(field string) string {
-		f, _ := reflect.TypeFor[api.AppliedRelease]().FieldByName(field)
-		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		return key
-	}
-	return name("ID"), name("Digest"), name("Tag")
+	return api.JSONField[api.AppliedRelease]("ID"), api.JSONField[api.AppliedRelease]("Digest"), api.JSONField[api.AppliedRelease]("Tag")
 }
 
 func appliedFields(data []byte) (map[string]json.RawMessage, bool) {
@@ -93,6 +88,7 @@ func appliedFields(data []byte) (map[string]json.RawMessage, bool) {
 	fields := map[string]json.RawMessage{}
 	seen := map[string]bool{}
 	idKey, digestKey, tagKey := appliedResponseKeys()
+	known := []string{idKey, digestKey, tagKey, api.JSONField[api.Error]("Code"), api.JSONField[api.Error]("Message")}
 	for d.More() {
 		tok, err = d.Token()
 		if err != nil {
@@ -107,8 +103,10 @@ func appliedFields(data []byte) (map[string]json.RawMessage, bool) {
 			return nil, false
 		}
 		seen[folded] = true
-		if (folded == strings.ToLower(idKey) || folded == strings.ToLower(digestKey) || folded == strings.ToLower(tagKey) || folded == "code" || folded == "message") && key != folded {
-			return nil, false
+		for _, name := range known {
+			if folded == strings.ToLower(name) && key != name {
+				return nil, false
+			}
 		}
 		var value json.RawMessage
 		if d.Decode(&value) != nil {

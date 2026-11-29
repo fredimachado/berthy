@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/dialtest"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -778,5 +779,19 @@ func TestDeployVersionErrorsAreWordedForMCPNotTheCLI(t *testing.T) {
 		if got := strings.TrimSpace(text(t, res)); !res.IsError || got != tc.want {
 			t.Errorf("%s: %v %q", tc.name, res.IsError, got)
 		}
+	}
+}
+
+func TestListConsoleLogsReadsProducerTimestamp(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC)
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode([]api.LogRecord{{Timestamp: at, Message: "producer row"}}); err != nil {
+		t.Fatal(err)
+	}
+	agent, u := newFakeAgent(t)
+	agent.on("GET", "apps/api/logs", http.StatusOK, body.String())
+	res := okResult(t, call(t, connect(t, testConfig(u, t.TempDir())), "list_console_logs", map[string]any{"resource_name": "api"}))
+	if got := text(t, res); !strings.Contains(got, at.Format(time.RFC3339Nano)) || !strings.Contains(got, "producer row") {
+		t.Fatalf("console log %q", got)
 	}
 }
