@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -132,11 +133,11 @@ func TestProjectDeployDetailedExitCode(t *testing.T) {
 					t.Fatalf("expected one batch JSON document: %q, %v", &out, err)
 				}
 				for i, entry := range doc.Apps {
-					var plan struct {
-						App string `json:"app"`
-					}
-					if entry.App != []string{"api", "redis", "zstack"}[i] || entry.Exit == nil || *entry.Exit != 0 || json.Unmarshal(entry.Result, &plan) != nil || plan.App != entry.App {
-						t.Errorf("invalid result: %+v", entry)
+					var got, want any
+					gotErr := json.Unmarshal(entry.Result, &got)
+					wantErr := json.Unmarshal([]byte(agent.plans[entry.App]), &want)
+					if entry.App != []string{"api", "redis", "zstack"}[i] || entry.Exit == nil || *entry.Exit != 0 || gotErr != nil || wantErr != nil || !reflect.DeepEqual(got, want) {
+						t.Errorf("invalid result: %+v, got %s, want %s (decode: %v / %v)", entry, entry.Result, agent.plans[entry.App], gotErr, wantErr)
 					}
 				}
 			}
