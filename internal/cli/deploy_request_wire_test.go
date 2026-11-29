@@ -51,7 +51,11 @@ func TestFullDeployRequestWire(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 				}
-				bodies <- string(b)
+				select {
+				case bodies <- string(b):
+				default:
+					t.Errorf("unexpected duplicate POST %s", r.URL.Path)
+				}
 				_, _ = io.WriteString(w, `{}`) // Run reports a failed response.
 			}))
 			t.Cleanup(srv.Close)
