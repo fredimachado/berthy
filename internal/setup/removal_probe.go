@@ -39,7 +39,7 @@ func withoutHosted(raw []byte, id scope.ID) ([]byte, agent.Hosted, error) {
 		candidate := make([]byte, 0, len(raw)-(end-start))
 		candidate = append(candidate, raw[:start]...)
 		candidate = append(candidate, raw[end:]...)
-		if _, err := decodeAgentConfig(candidate); err != nil {
+		if _, _, err := decodeAgentConfig(candidate, false); err != nil {
 			return nil, agent.Hosted{}, errors.New("the agent configuration after removal would be invalid")
 		}
 		return candidate, target, nil

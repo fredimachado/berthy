@@ -1025,18 +1025,43 @@ func TestListenRules(t *testing.T) {
 
 func TestInvalidExistingConfigStopsWithoutPrintingIt(t *testing.T) {
 	exe := elfFile(t, emX86)
-	for name, content := range map[string]string{
-		"not json":      "not json at all SECRETVALUE",
-		"unknown field": `{"environments":[],"wat":"SECRETVALUE"}`,
-		"invalid":       `{"listen":"` + listenIP + `:7710","environments":[]}`,
+	current, _ := existingConfig(t, nil)
+	withCluster := func(name, value string) string {
+		return editConfigJSON(t, current, func(fields map[string]json.RawMessage) {
+			delete(fields, "cluster")
+			fields[name] = json.RawMessage(value)
+		})
+	}
+	badHosted := editConfigJSON(t, current, func(fields map[string]json.RawMessage) {
+		delete(fields, "cluster")
+		var hosted []map[string]json.RawMessage
+		if err := json.Unmarshal(fields["environments"], &hosted); err != nil {
+			t.Fatal(err)
+		}
+		delete(hosted[0], "key_file")
+		b, err := json.Marshal(hosted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields["environments"] = b
+	})
+	for _, tt := range []struct{ name, content, detail string }{
+		{"not json", "not json at all SECRETVALUE", configPath},
+		{"unknown field", `{"environments":[],"wat":"SECRETVALUE"}`, configPath},
+		{"invalid", `{"listen":"` + listenIP + `:7710","environments":[]}`, configPath},
+		{"null cluster", withCluster("cluster", "null"), missingClusterError},
+		{"capitalized null cluster", withCluster("Cluster", "null"), missingClusterError},
+		{"empty cluster", withCluster("cluster", "{}"), missingClusterError},
+		{"partial cluster", withCluster("cluster", `{"state_dir":"/var/lib/berthy/cluster/state"}`), missingClusterError},
+		{"missing cluster and hosted key", badHosted, "a hosted environment needs state_dir and key_file"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			f := setUpAgent(t, exe)
-			f.config = content
+			f.config = tt.content
 			got, ok := runSteps(agentSession(t, f, exe, false, nil))
 			r := lastResult(got)
-			if ok || r.Step != "check" || !strings.Contains(r.Detail, configPath) || strings.Contains(r.Detail, "SECRETVALUE") {
-				t.Fatalf("got %+v", got)
+			if ok || r.Step != "check" || r.Status != StatusFailed || !strings.Contains(r.Detail, tt.detail) || strings.Contains(r.Detail, "SECRETVALUE") {
+				t.Errorf("got %+v, want check failure containing %q", r, tt.detail)
 			}
 			for _, sc := range f.scripts() {
 				if agentChange(sc) {

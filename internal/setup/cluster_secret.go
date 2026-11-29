@@ -69,7 +69,7 @@ func clusterSecretCommand(ctx context.Context, r Runner, name string) (string, e
 	if err != nil || res.Code != 0 {
 		return "", errors.New("could not read the installed agent configuration")
 	}
-	f, err := decodeAgentConfig(res.Stdout)
+	f, _, err := decodeAgentConfig(res.Stdout, false)
 	if err != nil {
 		return "", err
 	}

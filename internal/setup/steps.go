@@ -152,6 +152,7 @@ type Session struct {
 
 	existing         *agent.File // the server's agent configuration, when there is one
 	existingRaw      []byte
+	clusterAdded     bool
 	configRead       bool
 	newToken         *agent.Token
 	hostedCount      int    // environments in the desired configuration

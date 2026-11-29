@@ -50,7 +50,7 @@ done
 		return nil, errors.New("could not verify the live agent configuration and its staging paths")
 	}
 	s.F = &Facts{AgentConfig: true}
-	return s.loadConfig(ctx)
+	return s.loadConfig(ctx, false)
 }
 
 func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string, error) {

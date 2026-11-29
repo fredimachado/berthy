@@ -27,24 +27,28 @@ const (
 )
 
 // decodeAgentConfig reads the agent's configuration the way the agent does: unknown fields and trailing data are refused, and
-// the result must validate. The errors never repeat a value of the file.
-func decodeAgentConfig(b []byte) (agent.File, error) {
-	c, err := agent.ParseFile(b)
+// the result must validate. An install may supply cluster paths for a v0.8.0 file with no cluster member.
+func decodeAgentConfig(b []byte, allowClusterUpgrade bool) (agent.File, bool, error) {
+	c, hasCluster, err := agent.ParseFileWithClusterPresence(b)
 	if errors.Is(err, agent.ErrOldLayout) {
-		return c, errors.New("this server has the agent of an earlier Berthy release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop berthy && sudo mv /etc/berthy /etc/berthy.pre-projects && sudo mv /var/lib/berthy /var/lib/berthy.pre-projects && sudo chmod 0700 /var/lib/berthy.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/berthy.pre-projects.")
+		return c, false, errors.New("this server has the agent of an earlier Berthy release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop berthy && sudo mv /etc/berthy /etc/berthy.pre-projects && sudo mv /var/lib/berthy /var/lib/berthy.pre-projects && sudo chmod 0700 /var/lib/berthy.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/berthy.pre-projects.")
 	}
 	if err != nil {
-		return c, fmt.Errorf("%s cannot be read as an agent configuration", configPath)
+		return c, false, fmt.Errorf("%s cannot be read as an agent configuration", configPath)
+	}
+	added := allowClusterUpgrade && !hasCluster
+	if added {
+		c.Cluster.StateDir, c.Cluster.KeyFile = clusterPaths()
 	}
 	if err := c.Validate(); err != nil {
-		return c, fmt.Errorf("%s is not a valid agent configuration: %v", configPath, err)
+		return c, false, fmt.Errorf("%s is not a valid agent configuration: %v", configPath, err)
 	}
-	return c, nil
+	return c, added, nil
 }
 
 // loadConfig reads the server's agent configuration once, into memory. It is never printed. The probe says whether there is
 // one.
-func (s *Session) loadConfig(ctx context.Context) (*agent.File, error) {
+func (s *Session) loadConfig(ctx context.Context, allowClusterUpgrade bool) (*agent.File, error) {
 	f, err := s.facts(ctx)
 	if err != nil {
 		return nil, err
@@ -52,7 +56,7 @@ func (s *Session) loadConfig(ctx context.Context) (*agent.File, error) {
 	if !f.AgentConfig {
 		return nil, nil
 	}
-	if s.configRead {
+	if s.configRead && (allowClusterUpgrade || !s.clusterAdded) {
 		return s.existing, nil
 	}
 	res, err := s.R.Run(ctx, "cat "+configPath, nil)
@@ -62,11 +66,11 @@ func (s *Session) loadConfig(ctx context.Context) (*agent.File, error) {
 	if res.Code != 0 {
 		return nil, fmt.Errorf("reading %s: %s", configPath, failureText(res))
 	}
-	c, err := decodeAgentConfig(res.Stdout)
+	c, added, err := decodeAgentConfig(res.Stdout, allowClusterUpgrade)
 	if err != nil {
 		return nil, err
 	}
-	s.existing, s.existingRaw, s.configRead = &c, bytes.Clone(res.Stdout), true
+	s.existing, s.existingRaw, s.clusterAdded, s.configRead = &c, bytes.Clone(res.Stdout), added, true
 	return s.existing, nil
 }
 
@@ -74,7 +78,7 @@ func (s *Session) loadConfig(ctx context.Context) (*agent.File, error) {
 // manifest's address:7710 when neither is set. A different --listen than the configuration's is refused, because setup does
 // not move the agent. A manifest address that is not the configuration's IP is refused so the overlay stays truthful.
 func (s *Session) resolveListen(ctx context.Context, f *Facts) error {
-	cfg, err := s.loadConfig(ctx)
+	cfg, err := s.loadConfig(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -387,7 +391,7 @@ func keyUploadScript(keyPath string) string {
 const adminTokenName = "admin"
 
 func tokenStep(ctx context.Context, s *Session) (string, string, error) {
-	if _, err := s.loadConfig(ctx); err != nil {
+	if _, err := s.loadConfig(ctx, true); err != nil {
 		return "", "", err
 	}
 	more := s.hosted() != nil
@@ -638,7 +642,7 @@ func configStep(ctx context.Context, s *Session) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := s.loadConfig(ctx); err != nil {
+	if _, err := s.loadConfig(ctx, true); err != nil {
 		return "", "", err
 	}
 	cfg, err := s.desiredFile(f)
@@ -656,7 +660,7 @@ func configStep(ctx context.Context, s *Session) (string, string, error) {
 	addsToken := s.newToken != nil || (s.DryRun && (s.hosted() == nil || s.Opts.NewToken))
 	s.hostedCount = len(cfg.Environments)
 	summary := fmt.Sprintf("%s (listen %s, %d %s)", configPath, cfg.Listen, s.hostedCount, plural(s.hostedCount, "environment", "environments"))
-	changed := s.existing == nil || addsToken
+	changed := s.existing == nil || s.clusterAdded || addsToken
 	if !changed {
 		have, err := marshalConfig(*s.existing)
 		if err != nil {
