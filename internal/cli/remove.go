@@ -5,15 +5,13 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 )
 
 // printRemovePlan shows what removing an app would delete and what it would leave. Every name comes from the agent, so it
 // is printed with control characters made visible.
 func printRemovePlan(out, errout io.Writer, data []byte) int {
-	var plan struct {
-		Remove *deploy.RemovePlan `json:"remove"`
-	}
+	var plan api.DeployPlan
 	if json.Unmarshal(data, &plan) != nil || plan.Remove == nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
@@ -58,9 +56,7 @@ func printRemovePlan(out, errout io.Writer, data []byte) int {
 // printDestroyPlan shows what destroying an environment would remove and what it would keep. Every name comes from the
 // agent, so it is printed with control characters made visible.
 func printDestroyPlan(out, errout io.Writer, data []byte, env string) int {
-	var plan struct {
-		Destroy *deploy.DestroyPlan `json:"destroy"`
-	}
+	var plan api.DeployPlan
 	if json.Unmarshal(data, &plan) != nil || plan.Destroy == nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
@@ -128,7 +124,7 @@ func printDestroyPlan(out, errout io.Writer, data []byte, env string) int {
 	return 0
 }
 
-func routeLine(ch deploy.IngressChange) string {
+func routeLine(ch api.IngressChange) string {
 	line := ch.Hostname + ": route " + ch.Route
 	if ch.DNS != "" {
 		line += ", DNS " + ch.DNS

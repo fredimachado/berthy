@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"bytes"
 	"context"
 	"database/sql"
@@ -20,31 +21,8 @@ import (
 // RouteWant is one hostname the environment's tunnel should route to a role's service.
 type RouteWant struct{ Hostname, App, Role, Service string } // Service e.g. "http://myapp-api-web:8080"
 
-// IngressChange is what the route and the DNS record of one hostname would do.
-type IngressChange struct {
-	Hostname string `json:"hostname"`
-	App      string `json:"app,omitempty"`
-	Role     string `json:"role,omitempty"`
-	Route    string `json:"route"`              // add, change, remove, release, adopt, keep; release leaves an adopted rule in the tunnel
-	DNS      string `json:"dns,omitempty"`      // add, change, remove, release, adopt, keep; release keeps an adopted record; empty when DNS is not managed
-	Target   string `json:"target,omitempty"`   // desired service
-	Previous string `json:"previous,omitempty"` // previous service when Route is change/remove
-}
-
-// IngressPlan is what an ingress apply would change. Building it writes nothing.
-type IngressPlan struct {
-	Tunnel             string          `json:"tunnel"`
-	TunnelID           string          `json:"tunnel_id,omitempty"`
-	CreateTunnel       bool            `json:"create_tunnel,omitempty"`
-	DNS                bool            `json:"dns"`
-	Connector          *Plan           `json:"connector,omitempty"`
-	ConnectorUnchanged bool            `json:"connector_unchanged,omitempty"`
-	RemoveConnector    bool            `json:"remove_connector,omitempty"`
-	Changes            []IngressChange `json:"changes"`
-	Conflicts          []string        `json:"conflicts,omitempty"`
-	// Notes are things the run leaves alone on purpose. They do not stop it.
-	Notes []string `json:"notes,omitempty"`
-}
+type IngressChange = api.IngressChange
+type IngressPlan = api.IngressPlan
 
 // dnsStep is the DNS work for one hostname. A step with remove set deletes the record of a hostname that is leaving
 // the tunnel, or releases it when Berthy adopted it. The other steps belong to wanted hostnames.

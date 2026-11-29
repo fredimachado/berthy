@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,17 +18,7 @@ import (
 	"berthy/internal/state"
 )
 
-// RemovePlan is what removing an app deletes and what it leaves in place. Building it changes nothing.
-type RemovePlan struct {
-	App         string          `json:"app"`
-	Kind        string          `json:"kind,omitempty"`         // image | compose; empty when the app is already removed
-	Services    []string        `json:"services,omitempty"`     // Swarm services to delete, or the Compose services that run
-	Project     string          `json:"project,omitempty"`      // Compose project to bring down
-	Volumes     []string        `json:"volumes,omitempty"`      // volumes to delete; only with --volumes
-	KeptVolumes []string        `json:"kept_volumes,omitempty"` // named volumes left in place
-	Ingress     []IngressChange `json:"ingress,omitempty"`      // route and record removals, and releases of adopted ones
-	Blockers    []string        `json:"blockers,omitempty"`
-}
+type RemovePlan = api.RemovePlan
 
 const (
 	removeServiceKind = "remove_service"

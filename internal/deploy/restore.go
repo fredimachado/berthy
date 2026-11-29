@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -16,22 +17,7 @@ import (
 	"berthy/internal/state"
 )
 
-// RestorePlan is what restoring a backup would do: which backup it is and the new volume it fills, or the command it feeds and
-// where that runs. Building it changes nothing.
-type RestorePlan struct {
-	Key    string `json:"key"`
-	Backup string `json:"backup"`
-	App    string `json:"app"`
-	// Volume is the volume a volume backup holds, and Into the new volume it fills. A command backup has neither.
-	Volume string `json:"volume,omitempty"`
-	Into   string `json:"into,omitempty"`
-	// Target says where the command of a restore into a command runs, such as "db service postgres", and Command is the command.
-	Target   string    `json:"target,omitempty"`
-	Command  []string  `json:"command,omitempty"`
-	Size     int64     `json:"size"`
-	SHA256   string    `json:"sha256"`
-	Finished time.Time `json:"finished"`
-}
+type RestorePlan = api.RestorePlan
 
 // VolumeRestorer reads backups from object storage and fills new volumes, or the input of a command, from them. The agent
 // supplies it.

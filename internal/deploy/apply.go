@@ -10,21 +10,8 @@ import (
 	"berthy/internal/state"
 )
 
-// ApplyRequest asks to apply the environment settings of a manifest without deploying an app.
-type ApplyRequest struct {
-	Manifest manifest.Manifest `json:"manifest"`
-	Commit   string            `json:"commit"`
-	// Modified marks a manifest from a checkout with local changes, so Commit does not hold what is applied. A protected
-	// environment refuses it.
-	Modified bool `json:"modified,omitempty"`
-	DryRun   bool `json:"dry_run,omitempty"`
-}
-
-// ApplyResult lists what the apply changes, or with a dry run would change, in the environment's settings. It is empty when
-// the settings are already what the manifest says.
-type ApplyResult struct {
-	Changes []string `json:"changes"`
-}
+type ApplyRequest = api.ApplyRequest
+type ApplyResult = api.ApplyResult
 
 // ApplySettings applies the environment scope of a manifest: the registries, destinations, state backup, telemetry, peers,
 // alerts and probes that name no app, and the rest the manifest sets for the environment. It deploys no app and starts no

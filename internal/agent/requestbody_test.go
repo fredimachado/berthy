@@ -62,8 +62,10 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 				payload = &api.DryRunRequest{}
 			case "recovery resolve":
 				payload = &api.ResolveRequest{}
+			case "restore":
+				payload = &api.RestoreRequest{}
 			case "apply":
-				payload = &deploy.ApplyRequest{}
+				payload = &api.ApplyRequest{}
 			case "secret set", "secret delete":
 				payload = &api.SecretRequest{}
 			case "secret import":
@@ -139,7 +141,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			field string
 		}{
 			{"/deploys", api.DeployRequest{App: "api", Version: apDigest, RequestID: "r", Manifest: *m, DryRun: true}, `"image":`},
-			{"/apply", deploy.ApplyRequest{Manifest: *m, Commit: "c", DryRun: true}, `"changes":`},
+			{"/apply", api.ApplyRequest{Manifest: *m, Commit: "c", DryRun: true}, `"changes":`},
 		} {
 			b, err := json.Marshal(tc.body)
 			if err != nil {
@@ -223,7 +225,8 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		f := row.fixture(t)
 		row.setup(f)
 		f.ctrl.Restorer = commandPlanRestorer{f.ctrl.Restorer}
-		body := map[string]any{"key": "backup.gz", "app": "api", "service": "", "role": "web", "command": []string{"cat"}, "timeout": "", "dry_run": true, "request_id": "r"}
+		empty, role := "", "web"
+		body := api.RestoreRequest{Key: "backup.gz", App: "api", Service: &empty, Role: &role, Command: []string{"cat"}, Timeout: &empty, DryRun: true, RequestID: "r"}
 		b, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
@@ -410,7 +413,7 @@ func TestAgentLogOmitsRequestSecrets(t *testing.T) {
 }
 
 func TestSetDryRunFindsTheTagNameBeforeTheComma(t *testing.T) {
-	a, b := &api.DeployRequest{}, &deploy.ApplyRequest{}
+	a, b := &api.DeployRequest{}, &api.ApplyRequest{}
 	c, d, e := &api.SecretImport{}, &api.SecretGenerate{}, &api.SecretsGenerateDeclared{}
 	f := &struct {
 		DryRun bool `json:"dry_run"`

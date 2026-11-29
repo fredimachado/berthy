@@ -64,45 +64,40 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 	if raw == nil {
 		return deployDiffPreview{Plan: data, Base: -1}, nil
 	}
-	var detail struct {
-		Base   *int64 `json:"base"`
-		Fields []struct {
-			Path   []string        `json:"path"`
-			Before json.RawMessage `json:"before"`
-			After  json.RawMessage `json:"after"`
-			Note   json.RawMessage `json:"note"`
-		} `json:"fields"`
-	}
-	var compact deploy.Diff
-	if strictjson.Unmarshal(raw, &detail) != nil || detail.Base == nil || *detail.Base < 0 || detail.Fields == nil ||
+	var shared api.ReleaseDiff
+	var members map[string]json.RawMessage
+	var compact api.Diff
+	if strictjson.Unmarshal(raw, &shared) != nil || json.Unmarshal(raw, &members) != nil || members["base"] == nil || bytes.Equal(bytes.TrimSpace(members["base"]), []byte("null")) || shared.Base < 0 || shared.Fields == nil ||
 		!validImageDiff(plan["diff"]) || json.Unmarshal(plan["diff"], &compact) != nil ||
-		compact.New != (*detail.Base == 0) || (*detail.Base == 0 && len(detail.Fields) != 0) {
+		compact.New != (shared.Base == 0) || (shared.Base == 0 && len(shared.Fields) != 0) {
 		return deployDiffPreview{}, invalid
 	}
-	preview := deployDiffPreview{Base: *detail.Base, Fields: make([]deploy.DiffField, 0, len(detail.Fields))}
-	for _, field := range detail.Fields {
-		if len(field.Path) == 0 || len(field.Path) > deploy.MaxDiffFieldPathDepth {
+	var fieldMembers []map[string]json.RawMessage
+	if json.Unmarshal(members["fields"], &fieldMembers) != nil || len(fieldMembers) != len(shared.Fields) {
+		return deployDiffPreview{}, invalid
+	}
+	for i, row := range shared.Fields {
+		if len(row.Path) == 0 || len(row.Path) > deploy.MaxDiffFieldPathDepth {
 			return deployDiffPreview{}, invalid
 		}
-		for _, component := range field.Path {
+		for _, component := range row.Path {
 			if component == "" {
 				return deployDiffPreview{}, invalid
 			}
 		}
-		row := deploy.DiffField{Path: field.Path}
-		if field.Before != nil && (json.Unmarshal(field.Before, &row.Before) != nil || row.Before == nil) ||
-			field.After != nil && (json.Unmarshal(field.After, &row.After) != nil || row.After == nil) {
+		fields := fieldMembers[i]
+		if fields["before"] != nil && row.Before == nil || fields["after"] != nil && row.After == nil {
 			return deployDiffPreview{}, invalid
 		}
-		if field.Note != nil {
-			if json.Unmarshal(field.Note, &row.Note) != nil || row.Note == "" || row.Before != nil || row.After != nil {
+		if fields["note"] != nil {
+			if row.Note == "" || row.Before != nil || row.After != nil {
 				return deployDiffPreview{}, invalid
 			}
 		} else if row.Before == nil && row.After == nil {
 			return deployDiffPreview{}, invalid
 		}
-		preview.Fields = append(preview.Fields, row)
 	}
+	preview := deployDiffPreview{Base: shared.Base, Fields: shared.Fields}
 	delete(plan, "release_diff")
 	preview.Plan, _ = json.Marshal(plan)
 	return preview, nil
@@ -160,7 +155,7 @@ func showDeployFieldPreview(out io.Writer, target *agentclient.Target, app strin
 	if err != nil {
 		return nil, err
 	}
-	var raw struct{ Diff *deploy.Diff }
+	var raw api.DeployPlan
 	if json.Unmarshal(preview.Plan, &raw) != nil || raw.Diff == nil {
 		return nil, errors.New("invalid agent deploy plan")
 	}
@@ -264,7 +259,7 @@ func requestDeployFieldPreview(ctx context.Context, client *http.Client, target 
 	}
 	if preview.Base >= 0 {
 		if selected != nil && image == "" {
-			var plan struct{ Image string }
+			var plan api.DeployPlan
 			if json.Unmarshal(preview.Plan, &plan) != nil {
 				return nil, false, errors.New("invalid agent deploy plan")
 			}

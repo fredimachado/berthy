@@ -16,7 +16,6 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
-	"berthy/internal/deploy"
 	"berthy/internal/logs"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -562,7 +561,7 @@ func (t *tools) execute(ctx context.Context, _ *sdk.CallToolRequest, in executeI
 		change = changeRequest{path: "backups/" + url.PathEscape(in.BackupName) + "/run", what: "backup run of " + in.BackupName}
 	case "restore":
 		change = changeRequest{path: "restore", what: "restore of " + in.BackupKey,
-			body: map[string]any{"key": in.BackupKey, "into": in.IntoVolume, "dry_run": in.DryRun, "request_id": id}}
+			body: api.RestoreRequest{Key: in.BackupKey, Into: in.IntoVolume, DryRun: in.DryRun, RequestID: id}}
 	}
 	data, status, err := t.send(ctx, t.http, "POST", change.path, "", change.body)
 	if err != nil {
@@ -617,10 +616,7 @@ func (t *tools) execute(ctx context.Context, _ *sdk.CallToolRequest, in executeI
 // withChanges adds to a summary what the plan says the deploy changes, one line each, as the CLI prints it. A plan without a
 // diff leaves the summary as it is. A line is text for a model and a person, so a control character in a value is shown as ?.
 func withChanges(summary string, plan []byte) string {
-	var p struct {
-		App  string       `json:"app"`
-		Diff *deploy.Diff `json:"diff"`
-	}
+	var p api.DeployPlan
 	if json.Unmarshal(plan, &p) != nil || p.Diff == nil {
 		return summary
 	}

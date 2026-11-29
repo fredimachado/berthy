@@ -1,0 +1,1 @@
+{"app":"api","image":"ghcr.io/acme/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","roles":["web"],"diff":{"changes":[{"area":"env","change":"+ FEATURE_X (plain)"}]},"release_diff":{"base":1,"fields":[{"path":["env","FEATURE_X"],"after":"1"}]}}

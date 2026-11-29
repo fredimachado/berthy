@@ -13,7 +13,6 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
-	"berthy/internal/deploy"
 )
 
 var (
@@ -102,9 +101,7 @@ func printBackupRun(out, errout io.Writer, run api.BackupRun, asJSON bool) int {
 // printRestorePlan shows what a restore would read and which volume it would create, or which command it would feed and where
 // that runs. Every text comes from the agent.
 func printRestorePlan(out, errout io.Writer, data []byte) int {
-	var plan struct {
-		Restore *deploy.RestorePlan `json:"restore"`
-	}
+	var plan api.DeployPlan
 	if json.Unmarshal(data, &plan) != nil || plan.Restore == nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1

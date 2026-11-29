@@ -16,36 +16,11 @@ import (
 	"berthy/internal/state"
 )
 
-// Diff compares an app's proposed release with its applied release. It uses manifest settings, image references and Compose
-// service decisions. Secret variables identify their sources by name.
-type Diff struct {
-	// New is true for the first deploy of an app: there is no release to compare with.
-	New bool `json:"new,omitempty"`
-	// Same reports whether the compact comparison found any changes.
-	Same bool `json:"same,omitempty"`
-	// Changes lists the differences in a fixed order, so two diffs of the same pair are equal.
-	Changes []DiffChange `json:"changes,omitempty"`
-	// Fields holds the structured comparison separately from the compact JSON.
-	Fields []DiffField `json:"-"`
-}
+type Diff = api.Diff
+type DiffField = api.DiffField
+type DiffChange = api.DiffChange
 
-// DiffField is a setting change or planner note at an app-relative path.
-type DiffField struct {
-	Path   []string `json:"path"`
-	Before *string  `json:"before,omitempty"`
-	After  *string  `json:"after,omitempty"`
-	Note   string   `json:"note,omitempty"`
-}
-
-// MaxDiffFieldPathDepth is the depth of a role's logging option, the longest field path.
-const MaxDiffFieldPathDepth = 5
-
-// DiffChange is one difference. Area is "image", "app", "roles", "deploy", "env", "hooks", "migrations", "ingress", "jobs",
-// "backups", "probes", "compose" or the name of a role; Change says what differs, such as "replicas 2 -> 3".
-type DiffChange struct {
-	Area   string `json:"area"`
-	Change string `json:"change"`
-}
+const MaxDiffFieldPathDepth = api.MaxDiffFieldPathDepth
 
 // ReleaseSide is what one release of an app runs. Manifest is the whole manifest of the release: only the part that belongs to
 // the app is compared. Image is the pinned image reference of an image app, or the digest of the Compose file of a Compose app.
@@ -56,9 +31,6 @@ type ReleaseSide struct {
 }
 
 const (
-	noChangeLine = "no changes: the same release would be recorded"
-	newAppLine   = "new app"
-	minAreaWidth = 8
 	// shortDigestLen is how many digits of a digest a line shows.
 	shortDigestLen = 12
 	// maxValueLen is how many characters of a plain value or a template a line shows.
@@ -88,43 +60,6 @@ func ReleaseDiff(app string, prev, next *ReleaseSide) Diff {
 	d.backups(pm.Backups, nm.Backups)
 	d.probes(pm.Probes, nm.Probes)
 	return Diff{Same: len(d.changes) == 0, Changes: d.changes, Fields: d.fields}
-}
-
-// WithCompose adds the services that the Compose plan creates, recreates or removes. A service it keeps is not a difference. The
-// diff of a new app stays as it is: the plan lists every service it creates.
-func (d Diff) WithCompose(plan ComposePlan) Diff {
-	if d.New {
-		return d
-	}
-	verbs := map[string]string{"create": "create", "recreate": "recreate", "remove": "remove"}
-	for _, s := range plan.Services {
-		if verb, ok := verbs[s.Action]; ok {
-			note := verb + " " + s.Name
-			d.Changes = append(d.Changes, DiffChange{Area: "compose", Change: note})
-			d.Fields = append(d.Fields, DiffField{Path: []string{"compose", s.Name}, Note: note})
-		}
-	}
-	d.Same = len(d.Changes) == 0
-	return d
-}
-
-// Lines is the diff as text, one line per change with the areas in a column, as `berthy deploy --dry-run` prints it.
-func (d Diff) Lines() []string {
-	switch {
-	case d.New:
-		return []string{newAppLine}
-	case len(d.Changes) == 0:
-		return []string{noChangeLine}
-	}
-	width := minAreaWidth
-	for _, c := range d.Changes {
-		width = max(width, len([]rune(c.Area)))
-	}
-	out := make([]string, len(d.Changes))
-	for i, c := range d.Changes {
-		out[i] = fmt.Sprintf("%-*s %s", width, c.Area, c.Change)
-	}
-	return out
 }
 
 // DiffReleases compares release id of app with release base, or with the release before it when base is 0: the diff says what

@@ -14,7 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 )
 
 // This file turns what an action will do into what the person reads before confirming: a small Markdown document that Glamour
@@ -56,7 +56,7 @@ func splitDiff(raw []byte) (lines []string, rest []byte) {
 		return nil, raw
 	}
 	diffRaw, ok := obj["diff"]
-	var d deploy.Diff
+	var d api.Diff
 	if !ok || json.Unmarshal(diffRaw, &d) != nil {
 		return nil, raw
 	}
