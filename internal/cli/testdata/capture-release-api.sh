@@ -39,7 +39,7 @@ PY
 (
   cd "$tmp/tree"
   BERTHY_RELEASE_CAPTURE_DIR="$tmp/stage" BERTHY_RELEASE_CAPTURE_TAG="$tag" BERTHY_RELEASE_CAPTURE_COMMIT="$commit" \
-  GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=off \
+  GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=mod GOPROXY=off GONOPROXY=none GOPRIVATE= GOSUMDB=off \
     go test -count=1 -ldflags "-X berthy/internal/version.Version=$tag" ./internal/cli -run '^TestCaptureReleaseAPI$' -v
 )
 python3 - "$tmp/stage" "$tag" "$commit" <<'PY'
