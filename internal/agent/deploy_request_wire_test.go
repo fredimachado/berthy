@@ -18,9 +18,10 @@ func TestDeployProjectMismatchWire(t *testing.T) {
 		name string
 		dry  bool
 	}{{"preview", true}, {"admission", false}} {
-		for _, tc := range []struct{ name, project, message string }{
-			{"malformed", "bad/project-marker", "invalid manifest project"},
-			{"valid", "other", "environment lab runs project demo; this manifest is for project other"},
+		for _, tc := range []struct{ name, project, token, message string }{
+			{"malformed", "bad/project-marker", apDeployToken, "invalid manifest project"},
+			{"malformed-agent-token", "bad/project-marker", apAgentDeploy, "operation unavailable or invalid"},
+			{"valid", "other", apDeployToken, "environment lab runs project demo; this manifest is for project other"},
 		} {
 			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
 				f := newApprovalFixture(t, false, nil)
@@ -36,7 +37,7 @@ func TestDeployProjectMismatchWire(t *testing.T) {
 				}
 				m.Project = tc.project
 				raw := mustJSON(t, api.DeployRequest{App: "api", Version: apDigest, RequestID: mode.name + "-" + tc.name, Manifest: *m, DryRun: mode.dry})
-				w := f.call("POST", "/deploys", apDeployToken, string(raw))
+				w := f.call("POST", "/deploys", tc.token, string(raw))
 				want := "{\"code\":\"operation_failed\",\"message\":\"" + tc.message + "\"}\n"
 				if w.Code != http.StatusBadRequest || w.Body.String() != want || strings.Contains(w.Body.String(), "project-marker") {
 					t.Fatalf("got %d %q, want 400 %q without the marker", w.Code, w.Body.String(), want)
