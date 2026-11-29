@@ -198,28 +198,44 @@ func (rt *routeRuntime) handleSecretList(call routeCall) {
 		operationError(w, err)
 		return
 	}
-	out := make([]map[string]string, 0, len(rows))
+	out := make([]api.SecretInfo, 0, len(rows))
 	for _, v := range rows {
-		out = append(out, map[string]string{"name": v.Name, "registry": v.Registry})
+		out = append(out, api.SecretInfo{Name: v.Name, Registry: v.Registry})
 	}
 	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleSecretSet(call routeCall, read readRouteBody[secretBody]) {
+func (rt *routeRuntime) handleSecretSet(call routeCall, read readRouteBody[api.SecretRequest]) {
 	rt.changeSecret(call, read, false)
 }
 
-func (rt *routeRuntime) handleSecretDelete(call routeCall, read readRouteBody[secretBody]) {
+func (rt *routeRuntime) handleSecretDelete(call routeCall, read readRouteBody[api.SecretRequest]) {
 	rt.changeSecret(call, read, true)
 }
 
-func (rt *routeRuntime) changeSecret(call routeCall, read readRouteBody[secretBody], deleting bool) {
+func (rt *routeRuntime) changeSecret(call routeCall, read readRouteBody[api.SecretRequest], deleting bool) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	sa := call.stateActor()
-	req, err := read()
+	wire, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
 		return
+	}
+	var req struct {
+		DryRun                bool
+		Name, Registry, Value string
+	}
+	if wire.DryRun != nil {
+		req.DryRun = *wire.DryRun
+	}
+	if wire.Name != nil {
+		req.Name = *wire.Name
+	}
+	if wire.Registry != nil {
+		req.Registry = *wire.Registry
+	}
+	if wire.Value != nil {
+		req.Value = *wire.Value
 	}
 	if deleting {
 		req.Name = call.rest[1]
@@ -251,14 +267,15 @@ func (rt *routeRuntime) changeSecret(call routeCall, read readRouteBody[secretBo
 		}
 	}
 	if req.DryRun {
-		plan := map[string]any{"action": call.row.kind, "name": req.Name, "exists": exists}
+		plan := api.SecretPlan{Action: call.row.kind, Name: req.Name, Exists: exists}
 		if !deleting {
-			plan["registry"] = req.Registry
+			plan.Registry = &req.Registry
 			if req.Registry != "" {
 				if names, listErr := d.RegistryServices(ctx, req.Registry); listErr != nil {
-					plan["services_error"] = listErr.Error()
+					plan.ServicesError = listErr.Error()
 				} else {
-					plan["services"] = append([]string{}, names...)
+					services := append([]string{}, names...)
+					plan.Services = &services
 				}
 			}
 		}
@@ -275,18 +292,19 @@ func (rt *routeRuntime) changeSecret(call routeCall, read readRouteBody[secretBo
 		return
 	}
 	if deleting || req.Registry == "" {
-		json.NewEncoder(w).Encode(map[string]bool{"ok": true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+		json.NewEncoder(w).Encode(api.SecretSetResult{OK: true}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
 	// A registry password: Swarm keeps its own copy with each service that pulls from the registry.
-	answer := map[string]any{"ok": true, "registry": req.Registry}
+	answer := api.SecretSetResult{OK: true, Registry: req.Registry}
 	refreshed, refreshErr := d.RefreshRegistryAuth(ctx, req.Registry)
 	outcome := "succeeded"
 	if refreshErr != nil {
-		answer["services_error"] = refreshErr.Error()
+		answer.ServicesError = refreshErr.Error()
 		outcome = "failed"
 	} else {
-		answer["services"] = append([]deploy.RegistryRefresh{}, refreshed...)
+		services := append([]api.RegistryRefresh{}, refreshed...)
+		answer.Services = &services
 		for _, s := range refreshed {
 			if !s.Updated {
 				outcome = "failed"

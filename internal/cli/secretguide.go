@@ -133,7 +133,7 @@ func guideSecrets(ctx context.Context, client *http.Client, target *agentclient.
 				remaining = append(remaining, n)
 				break
 			}
-			payload, _ := json.Marshal(map[string]string{"name": n.Name, "value": value, "registry": n.Registry})
+			payload, _ := json.Marshal(api.SecretRequest{Name: &n.Name, Value: &value, Registry: &n.Registry})
 			progress := startWait(errout, true, "storing secret")
 			agentResult, err := askAgent(ctx, client, endpoint, target.Token, http.MethodPost, payload)
 			progress.Close()
@@ -154,17 +154,14 @@ func guideSecrets(ctx context.Context, client *http.Client, target *agentclient.
 				return remaining, guideFailed
 			}
 			var ack struct {
-				Ok            bool            `json:"ok"`
-				Registry      json.RawMessage `json:"registry"`
-				Services      []secretService `json:"services"`
-				ServicesError string          `json:"services_error"`
+				api.SecretSetResult
+				Registry json.RawMessage `json:"registry"`
 			}
-			var registry string
-			if json.Unmarshal(data, &ack) != nil || !ack.Ok || (len(ack.Registry) != 0 && (string(ack.Registry) == "null" || json.Unmarshal(ack.Registry, &registry) != nil)) || registry != n.Registry {
+			if json.Unmarshal(data, &ack) != nil || !ack.OK || (len(ack.Registry) != 0 && (string(ack.Registry) == "null" || json.Unmarshal(ack.Registry, &ack.SecretSetResult.Registry) != nil)) || ack.SecretSetResult.Registry != n.Registry {
 				fmt.Fprintln(errout, "invalid agent response")
 				return remaining, guideFailed
 			}
-			reply := secretSetReply{Ok: ack.Ok, Registry: registry, Services: ack.Services, ServicesError: ack.ServicesError}
+			reply := ack.SecretSetResult
 			if n.Registry != "" {
 				if printRegistrySet(out, reply, value, wireSecret(value), target.Token) {
 					fmt.Fprintln(out, "Run berthy secret set NAME --registry HOST with the same targeting flags to retry the services that were not updated.")
@@ -299,9 +296,9 @@ func reportGuideHeld(data []byte, value, name, registry string, out io.Writer, t
 		return true
 	}
 	var plan struct {
+		api.SecretPlan
 		Action        *string         `json:"action"`
 		Name          *string         `json:"name"`
-		Registry      *string         `json:"registry"`
 		Exists        *bool           `json:"exists"`
 		Services      json.RawMessage `json:"services"`
 		ServicesError json.RawMessage `json:"services_error"`
@@ -309,24 +306,24 @@ func reportGuideHeld(data []byte, value, name, registry string, out io.Writer, t
 	if json.Unmarshal(h.Plan, &plan) != nil || plan.Action == nil || *plan.Action != "secret set" || plan.Name == nil || *plan.Name != name || plan.Registry == nil || *plan.Registry != registry || plan.Exists == nil {
 		return false
 	}
+	plan.SecretPlan.Action, plan.SecretPlan.Name, plan.SecretPlan.Exists = *plan.Action, *plan.Name, *plan.Exists
 	safe := map[string]any{
-		"action":   safeSecretText(*plan.Action, values...),
-		"name":     safeSecretText(*plan.Name, values...),
+		"action":   safeSecretText(plan.SecretPlan.Action, values...),
+		"name":     safeSecretText(plan.SecretPlan.Name, values...),
 		"registry": safeSecretText(*plan.Registry, values...),
-		"exists":   *plan.Exists,
+		"exists":   plan.SecretPlan.Exists,
 	}
 	if len(plan.ServicesError) != 0 {
-		var message string
-		if string(plan.ServicesError) == "null" || json.Unmarshal(plan.ServicesError, &message) != nil {
+		if string(plan.ServicesError) == "null" || json.Unmarshal(plan.ServicesError, &plan.SecretPlan.ServicesError) != nil {
 			return false
 		}
-		safe["services_error"] = safeSecretText(message, values...)
+		safe["services_error"] = safeSecretText(plan.SecretPlan.ServicesError, values...)
 	}
 	if len(plan.Services) != 0 {
-		var services []string
-		if json.Unmarshal(plan.Services, &services) != nil || services == nil {
+		if json.Unmarshal(plan.Services, &plan.SecretPlan.Services) != nil || plan.SecretPlan.Services == nil {
 			return false
 		}
+		services := *plan.SecretPlan.Services
 		for i := range services {
 			services[i] = safeSecretText(services[i], values...)
 		}
