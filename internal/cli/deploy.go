@@ -445,6 +445,8 @@ func deployDiffFlagError(f commandFlags) string {
 	return ""
 }
 
+var newDeploymentHTTPClient = agentclient.NewHTTPClient
+
 // runDeployment runs a command of deploymentCommands. dir is where the project is looked for when the line has no --manifest-dir.
 // intent is non-nil for an expanded alias: after ordinary validation, the parsed selectors must match it.
 func runDeployment(cmd string, args []string, out, errout io.Writer, dir string, intent *aliasIntent) (code int) {
@@ -636,7 +638,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "generate" {
 		return runSecretGenerateDeclared(ctx, f, target, f.dir, out, errout)
 	}
-	client := agentclient.NewHTTPClient()
+	client := newDeploymentHTTPClient()
 	if cmd == "promote" {
 		return runPromote(ctx, client, target, cfgPath, f.from, f, out, errout)
 	}
