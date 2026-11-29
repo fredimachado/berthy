@@ -4,7 +4,7 @@ data: {}
 
 id: 2
 event: verify
-data: {"check":"network","role":"web","status":"ok","step":"ready"}
+data: {"step":"ready","app":"legacy","status":"ok","role":"web","check":"network"}
 
 id: 3
 event: failed

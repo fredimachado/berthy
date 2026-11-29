@@ -50,10 +50,10 @@ func TestOperationReadWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.PutDiagnostics(ctx, op.ID, []json.RawMessage{json.RawMessage(`{"kind":"task","name":"api-web","role":"web","state":"failed","exit_code":1,"logs":"failed\n","captured":"2026-11-16T10:00:00Z"}`)}); err != nil {
+	if err := f.s.PutDiagnostics(ctx, op.ID, []json.RawMessage{json.RawMessage(`{"captured":"2026-11-16T10:00:00Z","legacy_note":"retained","logs":"failed\n","exit_code":1,"state":"failed","role":"web","name":"api-web","kind":"task"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.AppendEvent(ctx, op.ID, state.Event{Kind: "verify", Data: json.RawMessage(`{"check":"network","role":"web","status":"ok","step":"ready"}`)}); err != nil {
+	if err := f.s.AppendEvent(ctx, op.ID, state.Event{Kind: "verify", Data: json.RawMessage(`{"step":"ready","app":"legacy","status":"ok","role":"web","check":"network"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.Finish(ctx, op.ID, state.Outcome{State: "failed", Err: "rollout failed and was cleaned up", Reason: "role web failed"}); err != nil {

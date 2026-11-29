@@ -1,1 +1,1 @@
-{"operation_id":"{{SUCCESS}}","reason":"role web failed","diagnostics":[{"kind":"task","name":"api-web","role":"web","state":"failed","exit_code":1,"logs":"failed\n","captured":"2026-11-16T10:00:00Z"}]}
+{"operation_id":"{{SUCCESS}}","reason":"role web failed","diagnostics":[{"captured":"2026-11-16T10:00:00Z","legacy_note":"retained","logs":"failed\n","exit_code":1,"state":"failed","role":"web","name":"api-web","kind":"task"}]}
