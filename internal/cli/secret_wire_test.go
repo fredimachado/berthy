@@ -22,6 +22,8 @@ func TestSecretRequestWire(t *testing.T) {
 	}{
 		{"named", "secret-set-named.json", []string{"secret", "set", "API_KEY"}, false},
 		{"named preview", "secret-set-plain-preview.json", []string{"secret", "set", "API_KEY", "--dry-run"}, false},
+		{"named registry", "secret-set-registry.json", []string{"secret", "set", "GHCR_TOKEN", "--registry", "ghcr.io"}, false},
+		{"named registry preview", "secret-set-registry-preview.json", []string{"secret", "set", "GHCR_TOKEN", "--registry", "ghcr.io", "--dry-run"}, false},
 		{"delete", "secret-delete.json", []string{"secret", "delete", "API_KEY", "--dry-run"}, false},
 		{"guided", "secret-set-guide.json", []string{"secret", "set"}, true},
 	} {
