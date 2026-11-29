@@ -145,7 +145,7 @@ func reportHeldPlan(data []byte, out, errout io.Writer, asJSON bool, markers []c
 		if json.Unmarshal(h.Plan, &plan) == nil && validImageDiff(plan[diffKey]) &&
 			json.Unmarshal(plan[diffKey], &diff) == nil && shown.New == diff.New && shown.Same == diff.Same && slices.Equal(shown.Changes, diff.Changes) {
 			delete(plan, diffKey)
-			h.Plan, _ = json.Marshal(plan)
+			h.Plan, _ = json.Marshal(plan) //nolint:errcheck // The raw members were decoded from a valid JSON object.
 		}
 	}
 	printNamedPlanMarkers(out, redactDiagnosticJSONWith(h.Plan, false, redact), markers, heading)
@@ -214,7 +214,7 @@ func runApprovalCommand(ctx context.Context, cmd string, f commandFlags, base *u
 	case "reject":
 		var body []byte
 		if f.message != "" {
-			body, _ = json.Marshal(api.RejectRequest{Reason: f.message})
+			body, _ = json.Marshal(api.RejectRequest{Reason: f.message}) //nolint:errcheck // The request contains only a string.
 		}
 		result, err := call("POST", "approvals/"+url.PathEscape(f.pos[0])+"/reject", "", body)
 		data, status := result.Data, result.Status

@@ -227,7 +227,7 @@ func readHidden(ctx context.Context, fd uintptr) ([]byte, error) {
 	if err := setHiddenMode(fd); err != nil {
 		return nil, err
 	}
-	restore := restoreOnCommandSignal(ctx, func() { _ = term.Restore(fd, state) }, func() { fmt.Fprintln(os.Stderr) })
+	restore := restoreOnCommandSignal(ctx, func() { _ = term.Restore(fd, state) }, func() { fmt.Fprintln(os.Stderr) }) //nolint:errcheck // Input or interruption determines the result; restoration must not print the secret.
 	defer restore()
 	return readHiddenLine(fd)
 }

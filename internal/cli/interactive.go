@@ -51,7 +51,7 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() {
 		if _, signaled := context.Cause(ctx).(commandSignal); !req.TTY || !signaled {
-			conn.Close()
+			conn.Close() //nolint:errcheck // Cancellation already determines the interrupted result; close unblocks the frame reader.
 		}
 	})
 	defer stop()
@@ -62,9 +62,9 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 			fmt.Fprintln(errout, "cannot put the terminal in raw mode")
 			return 1
 		}
-		restore := func() { _ = term.Restore(in.Fd(), state) }
+		restore := func() { _ = term.Restore(in.Fd(), state) } //nolint:errcheck // The remote exit or interruption determines the session result.
 		// Remote output can block the frame loop even after the connection closes.
-		finish := restoreOnCommandSignal(ctx, restore, func() { _ = conn.Close() })
+		finish := restoreOnCommandSignal(ctx, restore, func() { _ = conn.Close() }) //nolint:errcheck // The signal determines the exit; close unblocks the frame reader.
 		defer finish()
 		go func() {
 			for range terminalResizes(ctx, screen.Fd()) {

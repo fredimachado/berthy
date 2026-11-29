@@ -20,10 +20,11 @@ func printAgentRequestError(out, errout io.Writer, target agentclient.Target, er
 	}
 	reason := agentclient.ConnectionMessage(target.Base, err, redact)
 	if asJSON {
+		//nolint:errcheck // The agent request has already failed and the caller returns a failure.
 		json.NewEncoder(out).Encode(struct {
 			Code   string `json:"code"`
 			Reason string `json:"reason"`
-		}{"agent_connection_failed", reason}) //nolint:errcheck // Output errors are handled consistently with the other CLI renderers.
+		}{"agent_connection_failed", reason})
 	} else {
 		fmt.Fprintln(errout, reason)
 	}

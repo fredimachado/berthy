@@ -271,7 +271,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			// http.Server.Shutdown does not track a connection a handler took over, so the open sessions are closed here: the containers
 			// of run sessions are stopped and removed before the agent exits.
 			host.CloseSessions(shutdownCtx)
-			_ = server.Shutdown(shutdownCtx)
+			_ = server.Shutdown(shutdownCtx) //nolint:errcheck // ListenAndServe determines the agent's exit; the shutdown deadline bounds handler cleanup.
 		}()
 		log(fmt.Sprintf("berthy agent %s listening on %s", version.String(), f.Listen))
 		if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

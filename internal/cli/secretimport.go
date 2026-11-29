@@ -77,7 +77,7 @@ func readSecretImport(ctx context.Context, dry bool) (api.SecretImport, error) {
 		return api.SecretImport{}, err
 	}
 	body := api.SecretImport{Secrets: entries, DryRun: dry}
-	if payload, _ := json.Marshal(body); len(payload) > api.MaxRequestBody {
+	if payload, _ := json.Marshal(body); len(payload) > api.MaxRequestBody { //nolint:errcheck // The import contains only strings and a boolean.
 		return api.SecretImport{}, errors.New("the import is too large: split it")
 	}
 	return body, nil
@@ -151,7 +151,7 @@ func runSecretList(ctx context.Context, f commandFlags, u *url.URL, prefix, toke
 	for i, item := range held {
 		safeHeld[i] = storedSecret{Name: terminalSafe(item.Name), Registry: terminalSafe(item.Registry)}
 	}
-	b, _ := json.Marshal(safeHeld)
+	b, _ := json.Marshal(safeHeld) //nolint:errcheck // The held inventory contains only strings.
 	if code := printResponseShape(out, errout, b, false, shapeSecrets); code != 0 {
 		return code
 	}

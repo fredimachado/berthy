@@ -16,7 +16,7 @@ func publishStartupResult(h *agent.Host, path, invocation string) error {
 	if err != nil {
 		return fmt.Errorf("opening startup directory: %w", err)
 	}
-	defer unix.Close(parent)
+	defer unix.Close(parent) //nolint:errcheck // The directory handle only pins the parent; the result file write and close determine success.
 	var info unix.Stat_t
 	if err = unix.Fstat(parent, &info); err != nil {
 		return err

@@ -96,7 +96,7 @@ func runTokenCommand(ctx context.Context, f commandFlags, base *url.URL, prefix,
 	}
 	var payload []byte
 	if body != nil {
-		payload, _ = json.Marshal(body)
+		payload, _ = json.Marshal(body) //nolint:errcheck // Both possible request types contain only strings and booleans.
 	}
 	result, err := askAgent(ctx, agentclient.NewHTTPClient(), agentURL(base, prefix, endpoint), token, method, payload)
 	if err != nil {
