@@ -12,14 +12,31 @@ managed_project="$PROJECT-$ENVN-customdb"
 
 # Labels permit cleanup even when a create succeeds but its command fails.
 cleanup_inventory() {
-  local name label id
-  for name in "$foreign" "$similar"; do
-    label=$(d service inspect -f '{{index .Spec.Labels "berthy.e2e.fixture"}}' "$name" 2>/dev/null || true)
-    [ "$label" != "$owner" ] || d service rm "$name" >/dev/null 2>&1 || true
-  done
-  for id in $(d ps -aq --filter "label=berthy.e2e.fixture=$owner" --filter "label=com.docker.compose.project=$foreign_project"); do
-    d rm -f "$id" >/dev/null 2>&1 || true
-  done
+  local status=$? failed=0 ids id
+  if ids=$(d service ls -q --filter "label=berthy.e2e.fixture=$owner"); then
+    for id in $ids; do
+      if ! d service rm "$id" >/dev/null; then
+        echo "failed to remove fixture service $id" >&2
+        failed=1
+      fi
+    done
+  else
+    echo "failed to list fixture services" >&2
+    failed=1
+  fi
+  if ids=$(d ps -aq --filter "label=berthy.e2e.fixture=$owner"); then
+    for id in $ids; do
+      if ! d rm -f "$id" >/dev/null; then
+        echo "failed to remove fixture container $id" >&2
+        failed=1
+      fi
+    done
+  else
+    echo "failed to list fixture containers" >&2
+    failed=1
+  fi
+  if [ "$status" -eq 0 ] && [ "$failed" -ne 0 ]; then status=1; fi
+  exit "$status"
 }
 trap cleanup_inventory EXIT
 
