@@ -4,14 +4,12 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -292,66 +290,17 @@ func (t *tools) listConsoleLogs(ctx context.Context, _ *sdk.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	var rawRecords []json.RawMessage
-	if json.Unmarshal(raw, &rawRecords) != nil {
+	var records []api.LogRecordText
+	if json.Unmarshal(raw, &records) != nil {
 		return nil, nil, t.fail("invalid agent response")
 	}
-	records := make([]api.LogRecord, len(rawRecords))
-	stampField, _ := reflect.TypeFor[api.LogRecord]().FieldByName("Timestamp")
-	stampKey, _, _ := strings.Cut(stampField.Tag.Get("json"), ",")
-	timestamps := make([]string, len(rawRecords))
-	for i, item := range rawRecords {
-		// Keep the original timestamp text, including values a time.Time cannot parse.
-		if bytes.Equal(bytes.TrimSpace(item), []byte("null")) {
-			continue
-		}
-		dec := json.NewDecoder(bytes.NewReader(item))
-		token, err := dec.Token()
-		if err != nil || token != json.Delim('{') {
-			return nil, nil, t.fail("invalid agent response")
-		}
-		remaining := []byte{'{'}
-		first := true
-		for dec.More() {
-			token, err := dec.Token()
-			key, ok := token.(string)
-			if err != nil || !ok {
-				return nil, nil, t.fail("invalid agent response")
-			}
-			var value json.RawMessage
-			if dec.Decode(&value) != nil {
-				return nil, nil, t.fail("invalid agent response")
-			}
-			if strings.EqualFold(key, stampKey) {
-				if json.Unmarshal(value, &timestamps[i]) != nil {
-					return nil, nil, t.fail("invalid agent response")
-				}
-				continue
-			}
-			if !first {
-				remaining = append(remaining, ',')
-			}
-			first = false
-			encodedKey, _ := json.Marshal(key) //nolint:errcheck // A string always marshals.
-			remaining = append(remaining, encodedKey...)
-			remaining = append(remaining, ':')
-			remaining = append(remaining, value...)
-		}
-		if token, err = dec.Token(); err != nil || token != json.Delim('}') {
-			return nil, nil, t.fail("invalid agent response")
-		}
-		remaining = append(remaining, '}')
-		if json.Unmarshal(remaining, &records[i]) != nil {
-			return nil, nil, t.fail("invalid agent response")
-		}
-	}
 	var lines strings.Builder
-	for i, r := range records {
+	for _, r := range records {
 		source := r.Role
 		if r.Replica != "" {
 			source += "/" + r.Replica
 		}
-		fmt.Fprintf(&lines, "%s [%s %s] %s\n", timestamps[i], source, r.Stream, strings.TrimRight(r.Message, "\r\n"))
+		fmt.Fprintf(&lines, "%s [%s %s] %s\n", r.Timestamp, source, r.Stream, strings.TrimRight(r.Message, "\r\n"))
 	}
 	res, _, err := t.output(plural(len(records), "log line", "log lines")+" of "+in.ResourceName, shape("records", raw))
 	if err != nil {

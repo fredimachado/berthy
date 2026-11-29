@@ -99,6 +99,12 @@ type IngressStatus struct {
 type SessionRequest = session.Request
 type StatsSample = metrics.Sample
 type LogRecord = logs.Record
+
+// LogRecordText preserves timestamps that older agents returned as arbitrary text.
+type LogRecordText struct {
+	LogRecord
+	Timestamp string `json:"timestamp"`
+}
 type LogDone struct {
 	Complete bool `json:"complete"`
 }
