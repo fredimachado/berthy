@@ -10,18 +10,16 @@ import (
 func TestReleaseAPI(t *testing.T) {
 	root := filepath.Join("..", "api", "testdata", "releases")
 	dirs, err := os.ReadDir(root)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatalf("read release corpus: %v", err)
 	}
-	found := false
+	tags := []string{"v0.8.0"}
 	for _, dir := range dirs {
-		if !dir.IsDir() {
-			continue
+		if dir.IsDir() && dir.Name() != "v0.8.0" {
+			tags = append(tags, dir.Name())
 		}
-		tag := dir.Name()
-		if tag == "v0.8.0" {
-			found = true
-		}
+	}
+	for _, tag := range tags {
 		t.Run(tag, func(t *testing.T) {
 			t.Run("provenance", func(t *testing.T) {
 				path := filepath.Join(root, tag)
@@ -66,8 +64,5 @@ func TestReleaseAPI(t *testing.T) {
 				}
 			})
 		})
-	}
-	if !found {
-		t.Error("missing v0.8.0 release corpus")
 	}
 }
