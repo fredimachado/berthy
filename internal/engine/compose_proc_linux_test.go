@@ -5,6 +5,7 @@ package engine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,7 +18,7 @@ import (
 )
 
 // The FIFO sends both PIDs only once the grandchild has started.
-const processScript = `sleep 30 & echo "$$ $!" > "$0"; wait`
+const processScript = `cat "$1" > /dev/null & echo "$$ $!" > "$0"; wait`
 
 func TestPrepareCommandSetsGroupAndParentDeathSignal(t *testing.T) {
 	cmd := exec.Command("true")
@@ -27,9 +28,9 @@ func TestPrepareCommandSetsGroupAndParentDeathSignal(t *testing.T) {
 	}
 }
 
-func processFIFO(t *testing.T) (string, *os.File) {
+func processFIFO(t *testing.T, dir, name string) (string, *os.File) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "ready")
+	path := filepath.Join(dir, name)
 	if err := unix.Mkfifo(path, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -79,19 +80,53 @@ func processDescriptor(t *testing.T, pid int) int {
 	return fd
 }
 
-func waitGone(t *testing.T, fd, pid int, what string) {
-	t.Helper()
+func waitProcess(fd int) error {
+	deadline := time.Now().Add(30 * time.Second)
 	p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(p, 30000)
-	if err != nil || n != 1 || p[0].Revents&unix.POLLIN == 0 {
-		t.Fatalf("%s (pid %d) did not exit: events %v, error %v", what, pid, p[0].Revents, err)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return errors.New("process exit timed out")
+		}
+		n, err := unix.Poll(p, int((remaining+time.Millisecond-1)/time.Millisecond))
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n == 1 && p[0].Revents&unix.POLLIN != 0 {
+			return nil
+		}
+		if n != 0 {
+			return fmt.Errorf("unexpected process events: %v", p[0].Revents)
+		}
 	}
 }
 
+func waitGone(t *testing.T, fd, pid int, what string) {
+	t.Helper()
+	if err := waitProcess(fd); err != nil {
+		t.Fatalf("%s (pid %d) did not exit: %v", what, pid, err)
+	}
+}
+
+func cleanProcesses(t *testing.T, shellFD, grandchildFD int) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = unix.PidfdSendSignal(shellFD, unix.SIGKILL, nil, 0)
+		_ = unix.PidfdSendSignal(grandchildFD, unix.SIGKILL, nil, 0)
+		if err := waitProcess(grandchildFD); err != nil {
+			t.Errorf("grandchild cleanup: %v", err)
+		}
+	})
+}
+
 func TestComposeCancelKillsTheWholeProcessGroup(t *testing.T) {
-	pidFile, ready := processFIFO(t)
-	dir := filepath.Dir(pidFile)
-	c := Compose{Command: []string{"sh", "-c", processScript, pidFile}, Host: "unix:///run/docker.sock"}
+	dir := t.TempDir()
+	pidFile, ready := processFIFO(t, dir, "ready")
+	hold, _ := processFIFO(t, dir, "hold")
+	c := Compose{Command: []string{"sh", "-c", processScript, pidFile, hold}, Host: "unix:///run/docker.sock"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -102,11 +137,7 @@ func TestComposeCancelKillsTheWholeProcessGroup(t *testing.T) {
 	}()
 	shell, grandchild := readPids(t, ready)
 	shellFD, grandchildFD := processDescriptor(t, shell), processDescriptor(t, grandchild)
-	t.Cleanup(func() {
-		_ = unix.PidfdSendSignal(shellFD, unix.SIGKILL, nil, 0)
-		_ = unix.PidfdSendSignal(grandchildFD, unix.SIGKILL, nil, 0)
-		_, _ = unix.Poll([]unix.PollFd{{Fd: int32(grandchildFD), Events: unix.POLLIN}}, 30000)
-	})
+	cleanProcesses(t, shellFD, grandchildFD)
 	cancel()
 	select {
 	case err := <-done:
@@ -135,13 +166,15 @@ func TestParentDeathHelper(t *testing.T) {
 		return
 	}
 	pidFile := os.Args[at+1]
-	c := Compose{Command: []string{"sh", "-c", processScript, pidFile}, Host: "unix:///run/docker.sock"}
+	c := Compose{Command: []string{"sh", "-c", processScript, pidFile, filepath.Join(filepath.Dir(pidFile), "hold")}, Host: "unix:///run/docker.sock"}
 	_, _, _ = c.Run(context.Background(), ComposeRun{Project: "shop-db", Dir: filepath.Dir(pidFile), Args: []string{"wait"}})
 	os.Exit(0)
 }
 
 func TestComposeChildDiesWithItsParent(t *testing.T) {
-	pidFile, ready := processFIFO(t)
+	dir := t.TempDir()
+	pidFile, ready := processFIFO(t, dir, "ready")
+	_, _ = processFIFO(t, dir, "hold")
 	helper := exec.Command(os.Args[0], "-test.run=^TestParentDeathHelper$", "--", "parent-death-helper", pidFile)
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
@@ -149,11 +182,7 @@ func TestComposeChildDiesWithItsParent(t *testing.T) {
 	t.Cleanup(func() { _ = helper.Process.Kill(); _, _ = helper.Process.Wait() })
 	shell, grandchild := readPids(t, ready)
 	shellFD, grandchildFD := processDescriptor(t, shell), processDescriptor(t, grandchild)
-	t.Cleanup(func() {
-		_ = unix.PidfdSendSignal(shellFD, unix.SIGKILL, nil, 0)
-		_ = unix.PidfdSendSignal(grandchildFD, unix.SIGKILL, nil, 0)
-		_, _ = unix.Poll([]unix.PollFd{{Fd: int32(grandchildFD), Events: unix.POLLIN}}, 30000)
-	})
+	cleanProcesses(t, shellFD, grandchildFD)
 	// The agent dies without any chance to clean up, as after SIGKILL or a crash.
 	if err := helper.Process.Kill(); err != nil {
 		t.Fatal(err)
