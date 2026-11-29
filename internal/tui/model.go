@@ -556,9 +556,7 @@ func (m *Model) stream(b batchMsg) tea.Cmd {
 		case logMsg:
 			m.logs.pending = append(m.logs.pending, x.rec)
 		case statsMsg:
-			for _, c := range m.server.addSamples(m.st, []metrics.Sample{x.sample}) {
-				cmds = append(cmds, c)
-			}
+			cmds = append(cmds, m.server.addSamples(m.st, []metrics.Sample{x.sample})...)
 		case streamStateMsg:
 			cmds = append(cmds, m.streamState(x))
 		}

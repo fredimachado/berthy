@@ -184,7 +184,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID string, send 
 	for ctx.Err() == nil {
 		finished := false
 		streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		cursor, _, _ = agentclient.ReadOperationEvents(streamCtx, c.stream, c.target, opID, agentclient.OperationEventOptions{After: cursor}, func(event agentclient.OperationEvent) error {
+		cursor, _, _ = agentclient.ReadOperationEvents(streamCtx, c.stream, c.target, opID, agentclient.OperationEventOptions{After: cursor}, func(event agentclient.OperationEvent) error { //nolint:errcheck // A dropped stream falls back to the authoritative status lookup below.
 			if event.Kind == "terminal" {
 				var terminal api.TerminalEvent
 				if json.Unmarshal(event.Data, &terminal) == nil {
@@ -197,7 +197,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID string, send 
 			}
 			send(opEventMsg{id: id, text: c.target.Redact(eventText(event.Kind, string(event.Data)))})
 			return nil
-		}) //nolint:errcheck // A terminal event or the status lookup below decides completion.
+		})
 		cancel()
 		if finished || ctx.Err() != nil {
 			return
@@ -262,23 +262,23 @@ func eventText(event, data string) string {
 	switch event {
 	case "rollout":
 		var v api.RolloutEvent
-		_ = json.Unmarshal([]byte(data), &v)
+		_ = json.Unmarshal([]byte(data), &v) //nolint:errcheck // Fields of the wrong type stay empty; valid string fields still display.
 		role = v.Role
 	case "step":
 		var v api.StepEvent
-		_ = json.Unmarshal([]byte(data), &v)
+		_ = json.Unmarshal([]byte(data), &v) //nolint:errcheck // Fields of the wrong type stay empty; valid string fields still display.
 		step = v.Step
 	case "verify":
 		var v api.VerifyEvent
-		_ = json.Unmarshal([]byte(data), &v)
+		_ = json.Unmarshal([]byte(data), &v) //nolint:errcheck // Fields of the wrong type stay empty; valid string fields still display.
 		step, role = v.Step, v.Role
 	case "blocked", "conflict":
 		var v api.ReasonEvent
-		_ = json.Unmarshal([]byte(data), &v)
+		_ = json.Unmarshal([]byte(data), &v) //nolint:errcheck // Fields of the wrong type stay empty; valid string fields still display.
 		reason = v.Reason
 	case "succeeded", "failed", "rolled_back", "interrupted", "recovery_required":
 		var v api.OutcomeEvent
-		_ = json.Unmarshal([]byte(data), &v)
+		_ = json.Unmarshal([]byte(data), &v) //nolint:errcheck // Fields of the wrong type stay empty; valid string fields still display.
 		reason, state = v.Reason, v.State
 	}
 	for _, text := range []string{step, legacyString(api.JSONField[api.LegacyEvent]("Message")), reason, legacyString(api.JSONField[api.LegacyEvent]("Detail"))} {
