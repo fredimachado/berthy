@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,8 +12,8 @@ import (
 	"testing"
 )
 
-// The scan targets member syntax. The inventory still has to distinguish local formats
-// from responses and follow keys passed through arbitrary variables.
+// The scan recognizes member syntax and single-write local string bindings.
+// Calls through arbitrary helpers still need review.
 func TestAgentJSONMemberOwnership(t *testing.T) {
 	fset := token.NewFileSet()
 	parse := func(dir string) []*ast.File {
@@ -23,10 +24,10 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		}
 		var files []*ast.File
 		for _, path := range paths {
-			if strings.HasSuffix(path, "_test.go") || (dir == "agent" && filepath.Base(path) != "routes.go" && filepath.Base(path) != "approvals.go") {
+			if strings.HasSuffix(path, "_test.go") || (dir == "agent" && filepath.Base(path) != "routes.go" && filepath.Base(path) != "approvals.go" && filepath.Base(path) != "requestbody.go") {
 				continue
 			}
-			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			file, err := parser.ParseFile(fset, path, nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,80 +47,81 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		}
 	}
 
-	// These keys belong to local formats. Scope exceptions to the file and use.
-	allowed := map[string]string{
-		"cli/backups.go:map key:backup":     "backup query parameter",
-		"cli/checkout.go:argument:modified": "checkout metadata",
-		"cli/context.go:tag:environment":    "CLI context output",
-		"cli/context.go:tag:project":        "CLI context output",
-		"cli/deploy.go:map key:destroy":     "CLI flag table",
-		"cli/deploy.go:map key:diagnostics": "CLI flag table",
-		"cli/deploy.go:map key:exec":        "CLI flag table",
-		"cli/deploy.go:map key:remove":      "CLI flag table",
-		"cli/deploy.go:map key:restore":     "CLI flag table",
-		"cli/deployall.go:map key:apps":     "CLI batch output",
-		"cli/operation_events.go:switch:id": "SSE framing field",
-		"cli/setup.go:tag:dry_run":          "CLI setup output",
-		"cli/setup.go:tag:environment":      "CLI setup output",
-		"cli/setup.go:tag:ok":               "CLI setup output",
-		"cli/setup.go:tag:project":          "CLI setup output",
-		"cli/setup.go:tag:remove":           "CLI setup output",
-		"cli/setup.go:tag:steps":            "CLI setup output",
-		"cli/setup.go:tag:target":           "CLI setup output",
-		"cli/setup.go:tag:token":            "CLI setup output",
-		"cli/version.go:tag:version":        "CLI version output",
-		"mcp/server.go:index:command":       "MCP input schema",
-		"mcp/server.go:list:role":           "MCP tool input",
-		"mcp/server.go:list:version":        "MCP tool input",
-		"mcp/server.go:map key:approval_id": "MCP tool input or output",
-		"mcp/server.go:map key:backup":      "backup query parameter",
-		"mcp/server.go:map key:dry_run":     "MCP tool input or output",
-		"mcp/server.go:map key:expires":     "MCP tool input or output",
-		"mcp/server.go:map key:plan":        "MCP tool input or output",
-		"mcp/server.go:map key:result":      "MCP tool input or output",
-		"mcp/server.go:map key:role":        "MCP tool input or output",
-		"mcp/server.go:map key:status":      "MCP tool input or output",
-		"mcp/server.go:map key:version":     "MCP tool input or output",
-		"mcp/server.go:tag:backup_run_id":   "MCP tool input or output",
-		"mcp/server.go:tag:checks":          "MCP tool input or output",
-		"mcp/server.go:tag:command":         "MCP tool input or output",
-		"mcp/server.go:tag:dry_run":         "MCP tool input or output",
-		"mcp/server.go:tag:key":             "MCP tool input or output",
-		"mcp/server.go:tag:operation_id":    "MCP tool input or output",
-		"mcp/server.go:tag:reason":          "MCP tool input or output",
-		"mcp/server.go:tag:role":            "MCP tool input or output",
-		"mcp/server.go:tag:since":           "MCP tool input or output",
-		"mcp/server.go:tag:state":           "MCP tool input or output",
-		"mcp/server.go:tag:timeout":         "MCP tool input or output",
-		"mcp/server.go:tag:version":         "MCP tool input or output",
-		"setup/facts.go:switch:docker":      "SSH fact protocol",
-		"setup/steps.go:map key:start":      "setup action verb",
-		"setup/steps.go:tag:detail":         "setup progress output",
-		"setup/steps.go:tag:status":         "setup progress output",
-		"setup/steps.go:tag:step":           "setup progress output",
-		"tui/model.go:index:apps":           "TUI polling task name",
-		"cli/agent_error.go:tag:code":       "CLI connection error",
-		"cli/agent_error.go:tag:reason":     "CLI connection error",
-		"cli/checkout.go:index:modified":    "checkout metadata",
-		"cli/checkout.go:index:commit":      "checkout metadata",
-		"cli/deploy.go:index:checks":        "CLI operation summary",
-		"cli/deployall.go:tag:app":          "CLI batch summary",
-		"cli/deployall.go:tag:state":        "CLI batch summary",
-		"cli/deployall.go:tag:result":       "CLI batch summary",
-		"cli/secretset.go:tag:key":          "local secret guide template",
-		"cli/secretset.go:tag:type":         "local secret guide template",
-		"cli/secretimport.go:tag:secrets":   "CLI import summary",
-		"cli/secretimport.go:tag:missing":   "CLI import summary",
-	}
-	report := func(n ast.Expr, use, name string) {
-		if name == "" || name == "-" || !owned[strings.ToLower(name)] {
-			return
-		}
-		pos := fset.Position(n.Pos())
-		path := strings.TrimPrefix(filepath.ToSlash(pos.Filename), "../")
-		if _, ok := allowed[path+":"+use+":"+name]; !ok {
-			t.Errorf("%s:%d: %s %q must use the shared API declaration", path, pos.Line, use, name)
-		}
+	// Each occurrence belongs to the named declaration's local format.
+	allowed := map[string]int{
+		// CLI arguments, query parameters and command output.
+		"cli/backups.go:runBackupCommand:map key:backup":       1,
+		"cli/context.go:runContextList:tag:environment":        1,
+		"cli/context.go:runContextList:tag:project":            1,
+		"cli/deploy.go:changeFlags:map key:destroy":            1,
+		"cli/deploy.go:changeFlags:map key:diagnostics":        1,
+		"cli/deploy.go:changeFlags:map key:exec":               1,
+		"cli/deploy.go:changeFlags:map key:remove":             1,
+		"cli/deploy.go:changeFlags:map key:restore":            1,
+		"cli/deploy.go:withChecks:index:checks":                1,
+		"cli/deployall.go:runDeployAll:map key:apps":           1,
+		"cli/deployall.go:deployAllEntry:tag:app":              1,
+		"cli/deployall.go:deployAllEntry:tag:result":           1,
+		"cli/deployall.go:deployAllEntry:tag:state":            1,
+		"cli/setup.go:setupReport:tag:dry_run":                 1,
+		"cli/setup.go:setupReport:tag:environment":             1,
+		"cli/setup.go:setupReport:tag:ok":                      1,
+		"cli/setup.go:setupReport:tag:project":                 1,
+		"cli/setup.go:setupReport:tag:remove":                  1,
+		"cli/setup.go:setupReport:tag:steps":                   1,
+		"cli/setup.go:setupReport:tag:target":                  1,
+		"cli/setup.go:setupReport:tag:token":                   1,
+		"cli/version.go:runVersion:tag:version":                1,
+		"cli/agent_error.go:printAgentRequestError:tag:code":   1,
+		"cli/agent_error.go:printAgentRequestError:tag:reason": 1,
+		"cli/secretset.go:cloudflarePermission:tag:key":        1,
+		"cli/secretset.go:cloudflarePermission:tag:type":       1,
+		"cli/secretimport.go:runSecretList:tag:secrets":        1,
+		"cli/secretimport.go:runSecretList:tag:missing":        1,
+		// CLI subcommands and operation state values.
+		"cli/deploy.go:changeKey:switch:ingress":                   1,
+		"cli/deploy.go:changeKey:switch:key":                       1,
+		"cli/deploy.go:changeKey:switch:job":                       1,
+		"cli/deploy.go:changeKey:switch:backup":                    1,
+		"cli/deploy.go:changeKey:switch:token":                     1,
+		"cli/operation_watch.go:watchOperation:comparison:running": 2,
+		// SSE framing.
+		"cli/operation_events.go:readOperationEvents:switch:id": 1,
+		// MCP tool inputs, replies and backup query.
+		"mcp/server.go:NewServer:index:command":           1,
+		"mcp/server.go:check:list:role":                   1,
+		"mcp/server.go:check:list:version":                1,
+		"mcp/server.go:check:map key:role":                1,
+		"mcp/server.go:check:map key:version":             1,
+		"mcp/server.go:execute:map key:approval_id":       1,
+		"mcp/server.go:execute:map key:dry_run":           1,
+		"mcp/server.go:execute:map key:expires":           1,
+		"mcp/server.go:execute:map key:plan":              2, // dry-run and held tool replies
+		"mcp/server.go:execute:map key:result":            1,
+		"mcp/server.go:execute:map key:status":            1,
+		"mcp/server.go:listBackups:map key:backup":        1,
+		"mcp/server.go:commandResult:tag:backup_run_id":   1,
+		"mcp/server.go:commandResult:tag:checks":          1,
+		"mcp/server.go:commandResult:tag:key":             1,
+		"mcp/server.go:commandResult:tag:operation_id":    1,
+		"mcp/server.go:commandResult:tag:reason":          1,
+		"mcp/server.go:commandResult:tag:state":           1,
+		"mcp/server.go:diagnosticsInput:tag:operation_id": 1,
+		"mcp/server.go:executeInput:tag:command":          1,
+		"mcp/server.go:executeInput:tag:dry_run":          1,
+		"mcp/server.go:executeInput:tag:role":             1,
+		"mcp/server.go:executeInput:tag:version":          1,
+		"mcp/server.go:logsInput:tag:role":                1,
+		"mcp/server.go:logsInput:tag:since":               1,
+		"mcp/server.go:waitInput:tag:role":                1,
+		"mcp/server.go:waitInput:tag:timeout":             1,
+		// SSH fact records, setup progress and TUI polling task names.
+		"setup/facts.go:ParseFacts:switch:docker": 1,
+		"setup/steps.go:pastTense:map key:start":  1,
+		"setup/steps.go:StepResult:tag:detail":    1,
+		"setup/steps.go:StepResult:tag:status":    1,
+		"setup/steps.go:StepResult:tag:step":      1,
+		"tui/model.go:poll:index:apps":            1,
 	}
 
 	// The text log row is a second view of the same agent contract.
@@ -129,7 +131,10 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 				if row, ok := typ.Type.(*ast.StructType); ok {
 					for _, field := range row.Fields.List {
 						if field.Tag != nil {
-							report(field.Tag, "tag", jsonTagName(field.Tag))
+							pos := fset.Position(field.Tag.Pos())
+							if name := jsonTagName(field.Tag); owned[strings.ToLower(name)] && name != "" && name != "-" {
+								t.Errorf("%s:%d: tag %q must use the shared API declaration", pos.Filename, pos.Line, name)
+							}
 						}
 					}
 				}
@@ -139,73 +144,118 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 	}
 	for _, dir := range []string{"cli", "mcp", "tui", "agentclient", "setup", "agent"} {
 		for _, file := range parse(dir) {
-			ast.Inspect(file, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.Field:
-					if n.Tag != nil {
-						report(n.Tag, "tag", jsonTagName(n.Tag))
+			checkMemberUses(fset, file, owned, allowed, t.Errorf)
+		}
+	}
+}
+
+func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool, allowed map[string]int, errorf func(string, ...any)) {
+	seen := map[string]int{}
+	report := func(owner string, n ast.Expr, use, name string) {
+		if name == "" || name == "-" || !owned[strings.ToLower(name)] {
+			return
+		}
+		pos := fset.Position(n.Pos())
+		path := strings.TrimPrefix(filepath.ToSlash(pos.Filename), "../")
+		id := path + ":" + owner + ":" + use + ":" + name
+		seen[id]++
+		if seen[id] > allowed[id] {
+			errorf("%s:%d: %s %q must use the shared API declaration", path, pos.Line, use, name)
+		}
+	}
+
+	bindings, members := memberBindings(file)
+	isMemberKey := func(expr ast.Expr) bool {
+		if c, ok := ast.Unparen(expr).(*ast.CallExpr); ok && callName(c.Fun) == "ToLower" && len(c.Args) == 1 {
+			expr = c.Args[0]
+		}
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		return members[id.Obj] || id.Name == "k" || id.Name == "key" || id.Name == "field" || id.Name == "folded"
+	}
+	spelling := func(expr ast.Expr) string {
+		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			binding := bindings[id.Obj]
+			if binding.pos < id.Pos() {
+				return binding.name
+			}
+		}
+		return stringLiteral(expr)
+	}
+	ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
+		owner := memberOwner(stack)
+		add := func(expr ast.Expr, use, name string) { report(owner, expr, use, name) }
+		switch n := n.(type) {
+		case *ast.Field:
+			if n.Tag != nil {
+				add(n.Tag, "tag", jsonTagName(n.Tag))
+			}
+		case *ast.IndexExpr:
+			add(n.Index, "index", spelling(n.Index))
+		case *ast.KeyValueExpr:
+			add(n.Key, "map key", spelling(n.Key))
+		case *ast.BinaryExpr:
+			if n.Op == token.EQL || n.Op == token.NEQ {
+				if isMemberKey(n.X) {
+					add(n.Y, "comparison", spelling(n.Y))
+				}
+				if isMemberKey(n.Y) {
+					add(n.X, "comparison", spelling(n.X))
+				}
+			}
+		case *ast.SwitchStmt:
+			if isMemberKey(n.Tag) {
+				for _, stmt := range n.Body.List {
+					for _, expr := range stmt.(*ast.CaseClause).List {
+						add(expr, "switch", spelling(expr))
 					}
-				case *ast.IndexExpr:
-					report(n.Index, "index", stringLiteral(n.Index))
-				case *ast.KeyValueExpr:
-					report(n.Key, "map key", stringLiteral(n.Key))
-				case *ast.BinaryExpr:
-					if n.Op == token.EQL || n.Op == token.NEQ {
-						if isMemberKey(n.X) {
-							report(n.Y, "comparison", stringLiteral(n.Y))
-						}
-						if isMemberKey(n.Y) {
-							report(n.X, "comparison", stringLiteral(n.X))
-						}
-					}
-				case *ast.SwitchStmt:
-					if isMemberKey(n.Tag) {
-						for _, stmt := range n.Body.List {
-							for _, expr := range stmt.(*ast.CaseClause).List {
-								report(expr, "switch", stringLiteral(expr))
-							}
-						}
-					}
-				case *ast.CallExpr:
-					if len(n.Args) == 0 {
-						break
-					}
-					switch callName(n.Fun) {
-					case "delete", "exactFields", "exactOnlyFields", "SplitJSONMembers":
-						for _, arg := range n.Args[1:] {
-							report(arg, "argument", stringLiteral(arg))
-							if list, ok := arg.(*ast.CompositeLit); ok {
-								for _, expr := range list.Elts {
-									report(expr, "argument", stringLiteral(expr))
-								}
-							}
-						}
-					case "legacyString":
-						report(n.Args[0], "argument", stringLiteral(n.Args[0]))
-					case "EqualFold":
-						if len(n.Args) == 2 && isMemberKey(n.Args[0]) {
-							report(n.Args[1], "comparison", stringLiteral(n.Args[1]))
-						}
-					}
-				case *ast.RangeStmt:
-					if list, ok := n.X.(*ast.CompositeLit); ok {
+				}
+			}
+		case *ast.CallExpr:
+			if len(n.Args) == 0 {
+				break
+			}
+			switch callName(n.Fun) {
+			case "delete", "exactFields", "exactOnlyFields", "SplitJSONMembers":
+				for _, arg := range n.Args[1:] {
+					add(arg, "argument", spelling(arg))
+					if list, ok := arg.(*ast.CompositeLit); ok {
 						for _, expr := range list.Elts {
-							report(expr, "list", stringLiteral(expr))
-						}
-					}
-				case *ast.AssignStmt:
-					if len(n.Lhs) == 1 && len(n.Rhs) == 1 && callName(n.Lhs[0]) == "order" {
-						if list, ok := n.Rhs[0].(*ast.CompositeLit); ok {
-							for _, expr := range list.Elts {
-								report(expr, "list", stringLiteral(expr))
-							}
+							add(expr, "argument", spelling(expr))
 						}
 					}
 				}
-				return true
-			})
+			case "legacyString":
+				add(n.Args[0], "argument", spelling(n.Args[0]))
+			case "EqualFold":
+				if len(n.Args) == 2 {
+					if isMemberKey(n.Args[0]) {
+						add(n.Args[1], "comparison", spelling(n.Args[1]))
+					}
+					if isMemberKey(n.Args[1]) {
+						add(n.Args[0], "comparison", spelling(n.Args[0]))
+					}
+				}
+			}
+		case *ast.RangeStmt:
+			if list, ok := n.X.(*ast.CompositeLit); ok {
+				for _, expr := range list.Elts {
+					add(expr, "list", spelling(expr))
+				}
+			}
+		case *ast.AssignStmt:
+			if len(n.Lhs) == 1 && len(n.Rhs) == 1 && callName(n.Lhs[0]) == "order" {
+				if list, ok := n.Rhs[0].(*ast.CompositeLit); ok {
+					for _, expr := range list.Elts {
+						add(expr, "list", spelling(expr))
+					}
+				}
+			}
 		}
-	}
+		return true
+	})
 }
 
 func callName(e ast.Expr) string {
@@ -218,19 +268,97 @@ func callName(e ast.Expr) string {
 	return ""
 }
 
-func isMemberKey(e ast.Expr) bool {
-	if c, ok := e.(*ast.CallExpr); ok && callName(c.Fun) == "ToLower" && len(c.Args) == 1 {
-		e = c.Args[0]
+func memberOwner(stack []ast.Node) string {
+	var declaration string
+	for i := len(stack) - 1; i >= 0; i-- {
+		switch n := stack[i].(type) {
+		case *ast.FuncDecl:
+			return n.Name.Name
+		case *ast.TypeSpec:
+			declaration = n.Name.Name
+		case *ast.ValueSpec:
+			declaration = n.Names[0].Name
+		}
 	}
-	switch callName(e) {
-	case "k", "key", "field", "folded":
-		return true
+	return declaration
+}
+
+type memberBinding struct {
+	name string
+	pos  token.Pos
+}
+
+// Only a local binding with one write has a spelling the scan can follow.
+func memberBindings(file *ast.File) (map[*ast.Object]memberBinding, map[*ast.Object]bool) {
+	bindings := map[*ast.Object]memberBinding{}
+	members := map[*ast.Object]bool{}
+	mark := func(e ast.Expr) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok && id.Obj != nil {
+			members[id.Obj] = true
+		}
 	}
-	return false
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		record := func(lhs ast.Expr, rhs []ast.Expr, index, size int, pos token.Pos) {
+			id, ok := lhs.(*ast.Ident)
+			if !ok || id.Obj == nil || id.Obj.Pos() < fn.Body.Pos() {
+				return
+			}
+			name := ""
+			if _, seen := bindings[id.Obj]; !seen && len(rhs) == size {
+				name = stringLiteral(rhs[index])
+			}
+			bindings[id.Obj] = memberBinding{name, pos}
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.IndexExpr:
+				mark(n.Index)
+			case *ast.AssignStmt:
+				// A tag lookup followed by Cut assigns the member name to the first variable.
+				if len(n.Lhs) != 0 && len(n.Rhs) == 1 && isJSONTagName(n.Rhs[0]) {
+					mark(n.Lhs[0])
+				}
+				for i, lhs := range n.Lhs {
+					record(lhs, n.Rhs, i, len(n.Lhs), n.End())
+				}
+			case *ast.ValueSpec:
+				if len(n.Values) != 0 {
+					for i, lhs := range n.Names {
+						record(lhs, n.Values, i, len(n.Names), n.End())
+					}
+				}
+			case *ast.RangeStmt:
+				mark(n.Key)
+				if n.Tok == token.ASSIGN {
+					record(n.Key, nil, 0, 1, n.Pos())
+					record(n.Value, nil, 0, 1, n.Pos())
+				}
+			}
+			return true
+		})
+	}
+	return bindings, members
+}
+
+func isJSONTagName(expr ast.Expr) bool {
+	call, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || callName(call.Fun) != "Cut" || len(call.Args) != 2 || stringLiteral(call.Args[1]) != "," {
+		return false
+	}
+	get, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr)
+	if !ok || len(get.Args) != 1 || stringLiteral(get.Args[0]) != "json" {
+		return false
+	}
+	selector, ok := get.Fun.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == "Get" && callName(selector.X) == "Tag"
 }
 
 func stringLiteral(e ast.Expr) string {
-	if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+	if lit, ok := ast.Unparen(e).(*ast.BasicLit); ok && lit.Kind == token.STRING {
 		value, _ := strconv.Unquote(lit.Value)
 		return value
 	}
@@ -240,4 +368,58 @@ func stringLiteral(e ast.Expr) string {
 func jsonTagName(tag *ast.BasicLit) string {
 	name, _, _ := strings.Cut(reflect.StructTag(stringLiteral(tag)).Get("json"), ",")
 	return name
+}
+
+func TestMemberOwnershipDetectsLocalSpellings(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, use string
+	}{
+		{"short declaration", `key := "release_diff"; _ = plan[key]`, "index"},
+		{"const", `const field = "release_diff"; _ = plan[field]`, "index"},
+		{"var", `var field = "release_diff"; _ = plan[field]`, "index"},
+		{"assignment", `var field string; field = "release_diff"; _ = plan[field]`, "index"},
+		{"map-key comparison", `for member := range plan { if member == "release_diff" { break } }`, "comparison"},
+		{"comparison with binding", `const expected = "release_diff"; for member := range plan { if member == expected { break } }`, "comparison"},
+		{"map-key switch", `for member := range plan { switch member { case "release_diff": return } }`, "switch"},
+		{"tag-name comparison", `member, _, _ := strings.Cut(f.Tag.Get("json"), ","); if member == "release_diff" { return }`, "comparison"},
+		{"folded comparison", `for member := range plan { if strings.EqualFold("release_diff", member) { break } }`, "comparison"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "package example\nfunc read(plan map[string]any) { " + tc.code + " }"
+			got := memberErrors(t, source, nil)
+			if len(got) != 1 || !strings.Contains(got[0], tc.use+` "release_diff"`) {
+				t.Fatalf("got %v, want one %s violation", got, tc.use)
+			}
+		})
+	}
+}
+
+func TestMemberOwnershipLimitsExceptions(t *testing.T) {
+	source := `package example
+func localFormat(plan map[string]any) {
+	_ = plan["release_diff"]
+	_ = plan["release_diff"]
+}
+func agentReply(plan map[string]any) {
+	_ = plan["release_diff"]
+}
+`
+	got := memberErrors(t, source, map[string]int{"example.go:localFormat:index:release_diff": 1})
+	if len(got) != 2 || !strings.Contains(got[0], "example.go:4:") || !strings.Contains(got[1], "example.go:7:") {
+		t.Fatalf("got %v, want the second use and the use in agentReply", got)
+	}
+}
+
+func memberErrors(t *testing.T, source string, allowed map[string]int) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "example.go", source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	checkMemberUses(fset, file, map[string]bool{"release_diff": true}, allowed, func(format string, args ...any) {
+		got = append(got, fmt.Sprintf(format, args...))
+	})
+	return got
 }
