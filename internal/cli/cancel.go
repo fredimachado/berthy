@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 )
 
 // cancelPoll is how often "cancel" asks whether the operation it cancelled has ended, and cancelWait how long it waits: taking a
@@ -23,14 +24,8 @@ var (
 // accepted cancel is followed to the end of the operation, which stops and ends as failed or rolled_back, so the command returns
 // when the lock is free. It returns 0 when the cancel was accepted (or would be) and the operation ended as the cancel says.
 func reportCancel(ctx context.Context, client *http.Client, base *url.URL, prefix, token string, data []byte, f commandFlags, out, errout io.Writer) int {
-	var plan struct {
-		ID       string `json:"operation_id"`
-		Kind     string `json:"kind"`
-		App      string `json:"app"`
-		Accepted bool   `json:"accepted"`
-		Reason   string `json:"reason"`
-	}
-	if json.Unmarshal(data, &plan) != nil || plan.ID == "" {
+	var plan api.CancelPlan
+	if json.Unmarshal(data, &plan) != nil || plan.OperationID == "" {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
 	}
@@ -52,7 +47,7 @@ func reportCancel(ctx context.Context, client *http.Client, base *url.URL, prefi
 	call := agentclient.Caller(ctx, client, base, prefix, token)
 	deadline := time.Now().Add(cancelWait)
 	for {
-		raw, status, err := call("GET", "operations/"+url.PathEscape(plan.ID), "")
+		raw, status, err := call("GET", "operations/"+url.PathEscape(plan.OperationID), "")
 		var op struct {
 			State  string `json:"state"`
 			Reason string `json:"reason"`
@@ -60,7 +55,7 @@ func reportCancel(ctx context.Context, client *http.Client, base *url.URL, prefi
 		}
 		if err == nil && status == http.StatusOK && json.Unmarshal(raw, &op) == nil && op.State != "" && op.State != "running" {
 			progress.Close()
-			line := fmt.Sprintf("operation %s ended: %s", terminalSafe(plan.ID), terminalSafe(op.State))
+			line := fmt.Sprintf("operation %s ended: %s", terminalSafe(plan.OperationID), terminalSafe(op.State))
 			if op.Reason != "" {
 				line += " (" + terminalSafe(op.Reason) + ")"
 			}
@@ -72,14 +67,14 @@ func reportCancel(ctx context.Context, client *http.Client, base *url.URL, prefi
 		}
 		if time.Now().After(deadline) {
 			progress.Close()
-			fmt.Fprintf(errout, "operation %s has not ended yet; see berthy lock status\n", terminalSafe(plan.ID))
+			fmt.Fprintf(errout, "operation %s has not ended yet; see berthy lock status\n", terminalSafe(plan.OperationID))
 			return 1
 		}
 		select {
 		case <-time.After(cancelPoll):
 		case <-ctx.Done():
 			progress.Close()
-			fmt.Fprintf(errout, "stopped waiting; operation %s goes on ending on the agent\n", terminalSafe(plan.ID))
+			fmt.Fprintf(errout, "stopped waiting; operation %s goes on ending on the agent\n", terminalSafe(plan.OperationID))
 			return 1
 		}
 	}
