@@ -12,6 +12,8 @@ type commandSignal struct{ syscall.Signal }
 
 func (s commandSignal) Error() string { return s.Signal.String() }
 
+func (s commandSignal) exitCode() int { return 128 + int(s.Signal) }
+
 // commandContext unregisters before publishing cancellation so another signal
 // can end a command that is still cleaning up.
 func commandContext() (context.Context, func() bool) {
@@ -51,7 +53,7 @@ func commandContext() (context.Context, func() bool) {
 
 func credentialSignalStatus(ctx context.Context) int {
 	if s, ok := context.Cause(ctx).(commandSignal); ok {
-		return 128 + int(s.Signal)
+		return s.exitCode()
 	}
 	return 130
 }

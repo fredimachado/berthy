@@ -2,13 +2,18 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"time"
+
+	"berthy/internal/agentclient"
 )
+
+const exitOutcomeUnknown = 4
 
 type operationWatchOptions struct {
 	config      string
@@ -50,29 +55,46 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 		finals: make(map[string]bool), started: make(map[string]bool), ready: make(map[string]bool),
 	}
 	interrupted := func() int {
-		code := render.interrupted()
+		progress.Close()
+		render.recovery("interrupted")
 		if s, ok := context.Cause(ctx).(commandSignal); ok && s.Signal != os.Interrupt {
-			return 128 + int(s.Signal)
+			return s.exitCode()
 		}
-		return code
+		return 1
+	}
+	lost := func(message string, older bool) int {
+		progress.Close()
+		printAgentRefusal(errout, safeSecretText(message, redact...), !asJSON, older)
+		render.recovery("lost")
+		return exitOutcomeUnknown
 	}
 	var cursor uint64
-	failures := 0
 	reader := watchReader{client: c, base: base, token: token, prefix: prefix, id: id, events: events}
+	target := &agentclient.Target{Base: base, Prefix: prefix, Token: token}
 	requestProgress := progress.enabled && (cmd == "deploy" || cmd == "rollback")
 	for {
 		last, refusal, older, streamErr := reader.stream(ctx, cursor, requestProgress, render.accept)
 		cursor = last
-		if refusal != "" {
-			progress.Close()
-			printAgentRefusal(errout, safeSecretText(refusal, redact...), !asJSON, older)
-			return 1
-		}
 		if ctx.Err() != nil {
 			return interrupted()
 		}
-		state, data := reader.status(ctx)
-		if state != "" && state != "running" {
+		if refusal != "" {
+			return lost(refusal, older)
+		}
+		operation, status, statusErr := agentclient.ReadOperationWithRetry(ctx, c, target, id)
+		if statusErr != nil || status.Status != http.StatusOK {
+			switch {
+			case ctx.Err() != nil:
+				return interrupted()
+			case errors.Is(statusErr, agentclient.ErrOperationUnreachable):
+				return lost(agentclient.ErrOperationUnreachable.Error(), false)
+			case statusErr != nil:
+				return lost(agentclient.ErrInvalidResponse.Error(), false)
+			default:
+				return lost(agentclient.Message(status.Status, status.Data), status.Older)
+			}
+		}
+		if state := operation.State; state != "running" {
 			if streamErr != nil || !render.finals[state] {
 				last, _, _, replayErr := reader.stream(ctx, cursor, requestProgress, render.accept)
 				cursor = last
@@ -91,20 +113,7 @@ func watchOperation(ctx context.Context, c *http.Client, base *url.URL, token, p
 					return 1
 				}
 			}
-			return render.finish(state, data, output)
-		}
-		if ctx.Err() != nil {
-			return interrupted()
-		}
-		if state == "running" {
-			failures = 0
-		} else {
-			failures++
-			if failures >= 3 {
-				progress.Close()
-				fmt.Fprintln(errout, "operation status unavailable")
-				return 1
-			}
+			return render.finish(state, status.Data, output)
 		}
 		select {
 		case <-time.After(time.Second):

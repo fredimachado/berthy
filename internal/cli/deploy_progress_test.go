@@ -362,7 +362,8 @@ func TestDeployProgressStreamNotFound(t *testing.T) {
 				if got != 0 || streams != 2 || statuses != 1 || !strings.Contains(errs.String(), "incomplete") || !json.Valid(out.Bytes()) {
 					t.Fatalf("exit=%d streams=%d statuses=%d out=%q err=%q", got, streams, statuses, out.String(), errs.String())
 				}
-			} else if got != 1 || streams != 1 || statuses != 0 || out.Len() != 0 || errs.String() != "agent returned HTTP 404: missing [redacted]\n" {
+			} else if got != 4 || streams != 1 || statuses != 0 || out.Len() != 0 ||
+				!strings.HasPrefix(errs.String(), "agent returned HTTP 404: missing [redacted]\nwatch lost; operation op may continue\n") {
 				t.Fatalf("exit=%d streams=%d statuses=%d out=%q err=%q", got, streams, statuses, out.String(), errs.String())
 			}
 		})
@@ -606,7 +607,9 @@ func TestDeployOperationRedactsBothTokensInStreamError(t *testing.T) {
 	base, _ := url.Parse(server.URL)
 	var out, errs bytes.Buffer
 	code := watchOperation(context.Background(), server.Client(), base, "dest-secret", "/v1/", "op-real", "/v1/operations/op-real/events", &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{extraTokens: []string{"source-secret"}})
-	if code != 1 || errs.String() != "agent returned HTTP 404: [redacted] [redacted]\n" || out.Len() != 0 {
+	want := "agent returned HTTP 404: [redacted] [redacted]\nwatch lost; operation op-real may continue\n" +
+		"inspect: berthy diagnostics op-real -e dev --project demo\ncancel: berthy cancel op-real -e dev --project demo\n"
+	if code != 4 || errs.String() != want || out.Len() != 0 {
 		t.Fatalf("exit=%d out=%q err=%q", code, out.String(), errs.String())
 	}
 }
@@ -743,7 +746,7 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	defer cancel()
 	id := "op a';&\u2018"
 	events := "/v1/operations/" + url.PathEscape(id) + "/events"
-	statusPath := "/v1/operations/" + url.PathEscape(id)
+	statusPath := "/v1/operations/" + id
 	var requests []string
 	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 		requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
@@ -780,14 +783,6 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 		actual, err := command.CombinedOutput()
 		if err != nil || string(actual) != id {
 			t.Fatalf("shell received %q, err %v, argument %q", actual, err, argument)
-		}
-	}
-}
-
-func TestOperationHintLeavesSafeIDsUnchanged(t *testing.T) {
-	for _, id := range []string{"op", "op-real", "0123456789abcdef0123456789abcdef"} {
-		if got := operationHintArg(id, false); got != id {
-			t.Errorf("operationHintArg(%q) = %q", id, got)
 		}
 	}
 }

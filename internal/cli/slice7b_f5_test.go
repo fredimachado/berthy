@@ -139,7 +139,9 @@ func TestLegacyOperationStreamRefusal(t *testing.T) {
 			if confirmed {
 				want = "\x1b[31m" + lead + "\x1b[0m\x1b[36m" + agentclient.OlderAgentMessage + "\x1b[0m\n"
 			}
-			if code != 1 || out.Len() != 0 || errs.String() != want {
+			want += "watch lost; operation op1 may continue\n" +
+				"inspect: berthy diagnostics op1 -e dev --project demo\ncancel: berthy cancel op1 -e dev --project demo\n"
+			if code != 4 || out.Len() != 0 || errs.String() != want {
 				t.Fatalf("exit %d out %q err %q want %q", code, out.String(), errs.String(), want)
 			}
 		})

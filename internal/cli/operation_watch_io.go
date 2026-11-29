@@ -45,39 +45,17 @@ func (r watchReader) stream(ctx context.Context, after uint64, progress bool, ac
 		}
 		return after, "", false, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		refusal = agentclient.Message(resp.StatusCode, body)
-		older = agentclient.IsOlderAgent(resp)
-	}
+	defer resp.Body.Close() //nolint:errcheck // Reading the response determines the stream result.
 	if resp.StatusCode != http.StatusOK {
-		return after, refusal, older, errors.New("operation stream unavailable")
+		const limit = 1 << 20
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil || len(body) > limit {
+			body = nil
+		}
+		return after, agentclient.Message(resp.StatusCode, body), agentclient.IsOlderAgent(resp), errors.New("operation stream unavailable")
 	}
 	last, err = readOperationEvents(resp.Body, after, accept)
 	return last, "", false, err
-}
-
-func (r watchReader) status(ctx context.Context) (state string, data []byte) {
-	statusURL := *r.base
-	statusURL.Path, statusURL.RawPath, statusURL.RawQuery = r.prefix+"operations/"+url.PathEscape(r.id), "", ""
-	resp, err := agentclient.Send(ctx, r.client, http.MethodGet, statusURL.String(), r.token, nil)
-	if err != nil {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return "", nil
-	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	resp.Body.Close()
-	var v api.Operation
-	if err == nil && len(data) <= 1<<20 && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &v) == nil {
-		switch v.State {
-		case "running", "succeeded", "failed", "rolled_back", "interrupted", "recovery_required":
-			return v.State, data
-		}
-	}
-	return "", data
 }
 
 func (r watchReader) output(ctx context.Context, state string) (*watchOutput, error) {

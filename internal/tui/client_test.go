@@ -139,15 +139,6 @@ func TestWrongTokenIsRefusalNotOutage(t *testing.T) {
 	}
 }
 
-func TestBackoff(t *testing.T) {
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 15 * time.Second}
-	for i, w := range want {
-		if got := backoff(i + 1); got != w {
-			t.Errorf("backoff(%d) = %v, want %v", i+1, got, w)
-		}
-	}
-}
-
 // collect reads messages from a stream until n of them satisfy stop.
 func collect(t *testing.T, ch <-chan tea.Msg, stop func(tea.Msg) bool) []tea.Msg {
 	t.Helper()

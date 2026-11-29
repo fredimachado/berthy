@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"berthy/internal/agentclient"
 	"berthy/internal/api"
 	"berthy/internal/metrics"
 	"berthy/internal/scope"
@@ -391,7 +392,7 @@ func (m *Model) failed(e errMsg) {
 	if e.network {
 		s.failures++
 		s.unreachable = true
-		s.retryAt = m.now().Add(backoff(s.failures))
+		s.retryAt = m.now().Add(agentclient.RetryBackoff(s.failures))
 		return
 	}
 	if e.text == "stopped" {
