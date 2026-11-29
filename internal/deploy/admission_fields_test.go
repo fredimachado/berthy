@@ -69,7 +69,12 @@ func seedAdmission(t *testing.T, s *state.Store, req Request) state.Operation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, _, err := s.Admit(context.Background(), state.Admission{RequestID: req.RequestID, ActorID: "admin", Kind: "deploy", RequestHash: sha256.Sum256(raw), PublicRequest: json.RawMessage(`{}`)})
+	return seedAdmissionBytes(t, s, req, raw)
+}
+
+func seedAdmissionBytes(t *testing.T, s *state.Store, req Request, raw []byte) state.Operation {
+	t.Helper()
+	op, _, err := s.Admit(context.Background(), state.Admission{RequestID: req.RequestID, ActorID: "admin", Kind: req.Kind, RequestHash: sha256.Sum256(raw), PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,12 @@
+{
+  "deploys": {"app":"api","version":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":"abc123","request_id":"r","manifest":{"project":"demo","network":"overlay","protected":false,"apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{"replicas":1}},"env":{},"deploy":{"deploy_timeout":"120s","drain_timeout":"30s","retain":5,"start_attempts":3},"hooks":{}}}},"dry_run":true},
+  "rollback": {"app":"api","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true},
+  "restart": {"app":"api","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true,"role":"web"},
+  "scale": {"app":"api","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true,"role":"web","replicas":2},
+  "exec": {"app":"api","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true,"role":"web","command":["true"]},
+  "run": {"app":"api","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true,"command":["true"]},
+  "prune": {"app":"","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true},
+  "remove": {"app":"api","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true},
+  "destroy": {"app":"","version":"","commit":"","request_id":"r","manifest":{"project":"","network":"","protected":false,"apps":null},"dry_run":true,"confirm":"demo/lab"},
+  "ingress/apply": {"app":"","version":"","commit":"abc123","request_id":"r","manifest":{"project":"demo","network":"demo","protected":false,"apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{"replicas":1,"port":8080,"hostnames":["api.example.com"]}},"env":{},"deploy":{"deploy_timeout":"120s","drain_timeout":"30s","retain":5,"start_attempts":3},"hooks":{}}},"ingress":{"cloudflare":{"account_id":"acct","api_token_secret":"CF_TOKEN","image":"cloudflare/cloudflared@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}}},"dry_run":true}
+}

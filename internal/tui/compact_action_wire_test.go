@@ -1,0 +1,71 @@
+package tui
+
+import (
+	"io"
+	"net/http"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"berthy/internal/deploy"
+	"berthy/internal/strictjson"
+)
+
+func TestCompactRestartWire(t *testing.T) {
+	checkCompactActionWire(t, "restart", actRestart, "web",
+		`{"app":"api","dry_run":true,"request_id":"p","role":"web"}`,
+		`{"app":"api","dry_run":false,"request_id":"r","role":"web"}`)
+	checkCompactActionWire(t, "restart", actRestart, "",
+		`{"app":"api","dry_run":true,"request_id":"p"}`,
+		`{"app":"api","dry_run":false,"request_id":"r"}`)
+}
+
+func TestCompactRollbackWire(t *testing.T) {
+	checkCompactActionWire(t, "rollback", actRollback, "",
+		`{"app":"api","dry_run":true,"request_id":"p","target_release":0}`,
+		`{"app":"api","dry_run":false,"request_id":"r","target_release":0}`)
+}
+
+func checkCompactActionWire(t *testing.T, path string, kind actionKind, role, preview, execute string) {
+	t.Helper()
+	bodies := make(chan string, 2)
+	c, _ := agentServer(t, map[string]http.HandlerFunc{
+		"/v1/projects/demo/environments/prod/" + path: func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			bodies <- string(raw)
+			_, _ = w.Write([]byte(`{}`))
+		},
+	})
+	o := &actionOverlay{c: c, kind: kind, app: "api", role: role, dryID: "p", reqID: "r"}
+	for _, tc := range []struct {
+		name, id, want string
+		cmd            func() tea.Cmd
+		dry            bool
+	}{
+		{"preview", "p", preview, o.startPlan, true},
+		{"execution", "r", execute, o.run, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cmd()().(tea.BatchMsg)[1]()
+			var got string
+			select {
+			case got = <-bodies:
+			default:
+				t.Fatal("no request body captured")
+			}
+			if got != tc.want {
+				t.Fatalf("body %q, want %q", got, tc.want)
+			}
+			var req deploy.Request
+			if err := strictjson.Unmarshal([]byte(got), &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.App != "api" || req.RequestID != tc.id || req.DryRun != tc.dry || req.Role != role || req.TargetRelease != 0 {
+				t.Fatalf("decoded request %+v", req)
+			}
+		})
+	}
+}

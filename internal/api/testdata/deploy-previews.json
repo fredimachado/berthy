@@ -1,0 +1,12 @@
+{
+  "deploys": "{\"app\":\"api\",\"image\":\"ghcr.io/acme/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"roles\":[\"web\"],\"diff\":{\"new\":true}}\n",
+  "rollback": "{\"app\":\"api\",\"image\":\"ghcr.io/acme/api@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"tag\":\"seed1\",\"roles\":[\"web\"],\"diff\":{\"changes\":[{\"area\":\"image\",\"change\":\"sha256:bbbbbbbbbbbb… -\\u003e sha256:a1a1a1a1a1a1…   (seed2 -\\u003e seed1)\"}]}}\n",
+  "restart": "{\"app\":\"api\",\"image\":\"\",\"roles\":[\"web\"]}\n",
+  "scale": "{\"app\":\"api\",\"image\":\"\",\"roles\":[\"web\"]}\n",
+  "exec": "{\"app\":\"api\",\"image\":\"\",\"roles\":null,\"command\":[\"true\"],\"exec\":{\"target\":\"demo-api-web\"}}\n",
+  "run": "{\"app\":\"api\",\"image\":\"ghcr.io/acme/api@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"tag\":\"v1\",\"roles\":[\"web\"],\"command\":[\"true\"]}\n",
+  "prune": "{\"app\":\"\",\"image\":\"\",\"roles\":null}\n",
+  "remove": "{\"app\":\"api\",\"image\":\"\",\"roles\":[],\"remove\":{\"app\":\"api\",\"kind\":\"image\",\"services\":[\"demo-api-web\"]}}\n",
+  "destroy": "{\"app\":\"\",\"image\":\"\",\"roles\":[],\"destroy\":{}}\n",
+  "ingress/apply": "{\"app\":\"ingress\",\"image\":\"docker.io/cloudflare/cloudflared@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"roles\":[\"connector\"],\"ingress\":{\"tunnel\":\"demo-lab\",\"create_tunnel\":true,\"dns\":true,\"connector\":{\"app\":\"ingress\",\"image\":\"docker.io/cloudflare/cloudflared@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"roles\":[\"connector\"],\"diff\":{\"new\":true}},\"changes\":[]}}\n"
+}
