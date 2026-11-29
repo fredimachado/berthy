@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -220,6 +221,16 @@ func TestStreamCloseIsIdempotentAndEndsReads(t *testing.T) {
 	}
 }
 
+type readSignal struct {
+	reader  io.Reader
+	entered chan struct{}
+}
+
+func (r readSignal) Read(p []byte) (int, error) {
+	close(r.entered)
+	return r.reader.Read(p)
+}
+
 func TestStreamEndsWithTheContext(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
@@ -234,9 +245,17 @@ func TestStreamEndsWithTheContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	entered := make(chan struct{})
+	s.br = bufio.NewReader(readSignal{s.br, entered})
 	done := make(chan error, 1)
 	go func() { _, err := s.Read(make([]byte, 1)); done <- err }()
-	time.Sleep(50 * time.Millisecond) // let the read block
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("read did not start")
+	}
 	cancel()
 	select {
 	case err := <-done:
