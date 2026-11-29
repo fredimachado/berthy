@@ -30,11 +30,24 @@ func freshNoDocker(t *testing.T, target string) *setupServer {
 	for _, swarm := range []string{"inactive false", "active true"} {
 		p := setuptest.NewProbeFacts(requestedNetwork)
 		p["swarm"] = []string{swarm}
+		if swarm == "inactive false" {
+			p["ingress_subnets"] = []string{""}
+		}
 		p["network"] = []string{""}
 		stages = append(stages, renderProbe(p))
 	}
 	stages = append(stages, renderProbe(setuptest.NewProbeFacts(requestedNetwork)))
 	return &setupServer{target: target, probes: stages}
+}
+
+func TestFreshNoDockerProbeStages(t *testing.T) {
+	server := freshNoDocker(t, "ops@s1")
+	for i, wantIngress := range []bool{false, false, true, true} {
+		facts := setup.ParseFacts(server.probes[i])
+		if got := len(facts.IngressSubnets) != 0; got != wantIngress {
+			t.Errorf("stage %d ingress present = %v, want %v", i, got, wantIngress)
+		}
+	}
 }
 
 // setupArgs are the arguments of a setup of p5 on ops@s1 that reads no manifest, plus extra.

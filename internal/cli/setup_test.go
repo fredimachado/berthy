@@ -135,7 +135,7 @@ func renderProbe(p setuptest.ProbeFacts) string { return strings.Join(p.Lines(),
 
 func freshProbe() string {
 	p := setuptest.NewProbeFacts(requestedNetwork)
-	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network"} {
+	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network", "ingress_subnets"} {
 		p[key] = []string{""}
 	}
 	return renderProbe(p)
