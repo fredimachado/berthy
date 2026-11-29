@@ -195,7 +195,7 @@ func TestLongLineKeepsPrefixAndNextRecord(t *testing.T) {
 	id := Identity{Role: "web", Replica: "2", ContainerID: "a"}
 	want := []Record{
 		{Identity: id, Timestamp: time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC), Stream: "stdout", Message: "before"},
-		{Identity: id, Timestamp: time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC), Stream: "stdout", Message: line[:MaxLineBytes-len(stamp)] + TruncationMarker, Truncated: true},
+		{Identity: id, Timestamp: time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC), Stream: "stdout", Message: line[:MaxLineBytes-len(stamp)] + " \u2026[truncated]", Truncated: true},
 		{Identity: id, Timestamp: time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC), Stream: "stdout", Message: "after"},
 	}
 	for _, tc := range []struct {

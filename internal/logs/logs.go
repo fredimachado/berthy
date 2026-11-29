@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const TruncationMarker = " â€¦[truncated]"
+const TruncationMarker = " …[truncated]"
 
 const (
 	MaxSources    = 64
