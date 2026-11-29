@@ -1,1 +1,1 @@
-[{"role":"web","replica":"slot1","container_id":"ctr1","timestamp":"2026-01-02T03:04:05.1200Z","stream":"stdout","message":"ready"}]
+[{"role":"web","replica":"slot1","container_id":"ctr1","timestamp":"2026-01-02T03:04:05.1200Z","stream":"stdout","message":"ready"},{"role":"db","replica":"slot2","container_id":"ctr2","timestamp":"legacy timestamp","stream":"stderr","message":"legacy"}]

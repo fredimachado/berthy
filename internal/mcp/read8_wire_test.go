@@ -31,7 +31,7 @@ func TestRemainingReadResponseWire(t *testing.T) {
 		t.Fatalf("apps: %s", text(t, apps))
 	}
 	logs := okResult(t, call(t, cs, "list_console_logs", map[string]any{"resource_name": "api"}))
-	if got := text(t, logs); !strings.Contains(got, "2026-01-02T03:04:05.1200Z [web/slot1 stdout] ready") {
+	if got := text(t, logs); !strings.Contains(got, "2026-01-02T03:04:05.1200Z [web/slot1 stdout] ready") || !strings.Contains(got, "legacy timestamp [db/slot2 stderr] legacy") {
 		t.Fatalf("logs: %s", got)
 	}
 }
