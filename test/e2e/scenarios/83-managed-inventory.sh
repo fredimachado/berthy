@@ -100,7 +100,7 @@ cat > "$RUN/inventory-foreign-compose.yml" <<YML
 services:
   foreign:
     image: $REG/e2e/web@$WEB_V1_DIGEST
-    network_mode: host
+    network_mode: none
     labels:
       berthy.e2e.fixture: $owner
 YML
