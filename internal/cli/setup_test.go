@@ -30,9 +30,12 @@ import (
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
 	"berthy/internal/setup"
+	"berthy/internal/setuptest"
 )
 
 var probedNetwork = regexp.MustCompile(`docker network inspect -f '[^']*' '([^']+)'`)
+
+const requestedNetwork = "__requested_network__"
 
 // setupServer is a Runner for a server that is already set up, or lacks Docker or the agent.
 type setupServer struct {
@@ -94,7 +97,7 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 	case strings.Contains(script, "uname -s"):
 		out := s.nextProbe()
 		if match := probedNetwork.FindStringSubmatch(script); len(match) == 2 {
-			out = strings.Replace(out, "network=overlay swarm true ", "network=overlay swarm true "+match[1]+" ", 1)
+			out = strings.ReplaceAll(out, requestedNetwork, match[1])
 		}
 		return setup.Result{Stdout: []byte(out)}, nil
 	case strings.Contains(script, "agent setup-probe doctor"):
@@ -128,11 +131,15 @@ func (s *setupServer) ran(marker string) bool {
 	return false
 }
 
-const freshProbe = "os=Linux\narch=x86_64\nsystemd=yes\naddr=172.31.250.10/24\ncurl=/usr/bin/curl\n"
+func renderProbe(p setuptest.ProbeFacts) string { return strings.Join(p.Lines(), "\n") + "\n" }
 
-const dockerProbe = "os=Linux\narch=x86_64\nsystemd=yes\naddr=172.31.250.10/24\ncurl=/usr/bin/curl\ndocker=/usr/bin/docker\n" +
-	"docker_client_version=29.9.3\ndocker_active=active\ndocker_enabled=enabled\ndocker_version=29.9.3\nswarm=active true\n" +
-	`ingress_subnets=[{"Subnet":"10.254.0.0/24"}]` + "\n" + `network=overlay swarm true [{"Subnet":"10.253.0.0/24"}]` + "\n"
+func freshProbe() string {
+	p := setuptest.NewProbeFacts(requestedNetwork)
+	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network"} {
+		p[key] = []string{""}
+	}
+	return renderProbe(p)
+}
 
 // elfBinary writes the header of an executable ELF file for x86-64 and returns its path.
 func elfBinary(t *testing.T) string {
@@ -188,9 +195,11 @@ func installedServer(t *testing.T, target string) *setupServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe := dockerProbe + "agent_config=yes\nagent_config_stat=berthy:berthy 600\nagent_env=p5\nbin_sha=" + sha(b) + "\nuser=999\nuser_groups=berthy docker\n" +
-		"unit_sha=" + sha(bytes.ReplaceAll(systemd.Unit, []byte("\r\n"), []byte("\n"))) + "\nservice_active=active\nservice_enabled=enabled\n" +
-		"data_dir_stat=berthy:berthy 700\nstate_dir_stat=berthy:berthy 700\nstate_db=yes\nkey_sha=" + strings.Repeat("b", 64) + "\nkey_stat=32 berthy:berthy 600\n"
+	p := setuptest.NewProbeFacts(requestedNetwork)
+	for k, v := range map[string]string{"agent_config": "yes", "agent_config_stat": "berthy:berthy 600", "agent_env": "p5", "bin_sha": sha(b), "user": "999", "user_groups": "berthy docker", "unit_sha": sha(bytes.ReplaceAll(systemd.Unit, []byte("\r\n"), []byte("\n"))), "service_active": "active", "service_enabled": "enabled", "data_dir_stat": "berthy:berthy 700", "state_dir_stat": "berthy:berthy 700", "state_db": "yes", "key_sha": strings.Repeat("b", 64), "key_stat": "32 berthy:berthy 600"} {
+		p[k] = []string{v}
+	}
+	probe := renderProbe(p)
 	return &setupServer{probe: probe, config: string(cfg) + "\n", target: target}
 }
 
@@ -198,7 +207,7 @@ func installedServer(t *testing.T, target string) *setupServer {
 func freshServer(t *testing.T, target string) *setupServer {
 	t.Helper()
 	withSetupBuild(t, elfBinary(t))
-	return &setupServer{probe: dockerProbe, target: target}
+	return &setupServer{probe: renderProbe(setuptest.NewProbeFacts(requestedNetwork)), target: target}
 }
 
 // withSetupRunner makes setup use server and returns the arguments the runner was made with.
@@ -808,7 +817,7 @@ func TestSetupPrintsNoBannerWhenStderrIsNotATerminal(t *testing.T) {
 
 func TestSetupDryRunOutput(t *testing.T) {
 	server := freshServer(t, "ops@s1")
-	server.probe = freshProbe
+	server.probe = freshProbe()
 	withSetupRunner(t, server)
 	code, out, errout := runSetupCmd("-e", "p5", "--host", "ops@s1", "--listen", "172.31.250.10:7710", "--network", "p5net", "--manifest-dir", projectDir(t), "--dry-run")
 	if code != 0 || errout != "" {
@@ -865,7 +874,7 @@ func TestSetupAFailedFirstInstallStillShowsTheToken(t *testing.T) {
 
 func TestSetupJSON(t *testing.T) {
 	server := freshServer(t, "ops@s1")
-	server.probe = freshProbe
+	server.probe = freshProbe()
 	withSetupRunner(t, server)
 	code, out, errout := runSetupCmd("-e", "p5", "--host", "ops@s1", "--listen", "172.31.250.10:7710", "--network", "p5net", "--manifest-dir", projectDir(t), "--dry-run", "--json")
 	if code != 0 || errout != "" {

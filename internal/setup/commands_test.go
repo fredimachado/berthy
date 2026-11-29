@@ -195,18 +195,24 @@ func TestDryRunListsWhatARealRunSendsInEachStep(t *testing.T) {
 		{"agent installed on a fresh server", freshAgentServer, nil},
 		{"new binary", func(t *testing.T) *agentFake {
 			f := setUpAgent(t, exe)
-			f.probe = with(without(f.probe, "bin_sha="), "bin_sha="+strings.Repeat("c", 64))
+			p := setUpAgentFacts(t, exe)
+			p["bin_sha"] = []string{strings.Repeat("c", 64)}
+			f.probe = p.Lines()
 			return f
 		}, nil},
 		{"new configuration", func(t *testing.T) *agentFake {
 			f := setUpAgent(t, exe)
-			f.probe = with(without(f.probe, "network="), `network=overlay swarm true newnet [{"Subnet":"10.253.0.0/24"}]`)
+			p := setUpAgentFacts(t, exe)
+			p["network"] = []string{`overlay swarm true newnet [{"Subnet":"10.253.0.0/24"}]`}
+			f.probe = p.Lines()
 			return f
 		},
 			func(_ *testing.T, o *Options) { o.Network = "newnet" }},
 		{"unit changed", func(t *testing.T) *agentFake {
 			f := setUpAgent(t, exe)
-			f.probe = with(without(f.probe, "unit_sha="), "unit_sha="+strings.Repeat("d", 64))
+			p := setUpAgentFacts(t, exe)
+			p["unit_sha"] = []string{strings.Repeat("d", 64)}
+			f.probe = p.Lines()
 			return f
 		}, nil},
 		{"key restored from a file", func(t *testing.T) *agentFake {

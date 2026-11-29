@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"berthy/internal/setuptest"
 )
 
 // Markers of the scripts that change a server. The probe and the connect scripts contain none of them.
@@ -86,20 +88,37 @@ func dockerSteps() []Step { return Steps()[:5] }
 const listenIP = "172.31.250.10"
 
 func base() []string {
-	return []string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=127.0.0.1", "addr=" + listenIP + "/24", "curl=/usr/bin/curl", `ingress_subnets=[{"Subnet":"10.254.0.0/24"}]`}
+	p := setuptest.NewProbeFacts("p5net")
+	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network"} {
+		p[key] = []string{""}
+	}
+	p["addr"] = []string{"127.0.0.1", listenIP + "/24"}
+	return p.Lines()
 }
 
 func with(lines []string, more ...string) []string {
-	return append(append([]string(nil), lines...), more...)
+	out := append([]string(nil), lines...)
+	for _, line := range more {
+		key, _, ok := strings.Cut(line, "=")
+		if ok && key != "addr" {
+			out = without(out, key+"=")
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func dockerUp(version string) []string {
-	return []string{"docker=/usr/bin/docker", "docker_client_version=" + version, "docker_active=active", "docker_enabled=enabled", "docker_version=" + version}
+	p := setuptest.NewProbeFacts("p5net")
+	p["docker_version"], p["docker_client_version"] = []string{version}, []string{version}
+	var lines []string
+	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version"} {
+		lines = append(lines, key+"="+p[key][0])
+	}
+	return lines
 }
 
-func setUpServer() []string {
-	return with(base(), with(dockerUp("29.9.3"), "swarm=active true", `network=overlay swarm true p5net [{"Subnet":"10.253.0.0/24"}]`)...)
-}
+func setUpServer() []string { return setuptest.NewProbeFacts("p5net").Lines() }
 
 func newSession(t *testing.T, f *fakeServer, dry bool) *Session {
 	t.Helper()
@@ -361,7 +380,7 @@ func TestStepFailures(t *testing.T) {
 		{"overlay not attachable", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network=overlay swarm false p5net")...), nil, "network", "network p5net exists but is not an attachable overlay"},
 		{"network error", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network_error=Error response from daemon: multiple matches")...), nil, "network", "could not inspect network p5net: Error response from daemon: multiple matches"},
 		{"listen address not assigned", setUpServer(), func(o *Options) { o.ListenIP = net.ParseIP("172.31.250.99") }, "check", "172.31.250.99 is not assigned to this server: --listen needs one of its addresses"},
-		{"not linux", with(setUpServer()[1:], "os=Darwin"), nil, "check", "this server runs Darwin, not Linux"},
+		{"not linux", with(setUpServer(), "os=Darwin"), nil, "check", "this server runs Darwin, not Linux"},
 		{"no systemd", append([]string{"os=Linux", "arch=x86_64", "systemd=", "addr=" + listenIP}, dockerUp("29.9.3")...), nil, "check", "systemd is not running on this server"},
 		{"arm32", append([]string{"os=Linux", "arch=armv7l", "systemd=yes", "addr=" + listenIP}, dockerUp("29.9.3")...), nil, "check", "unsupported CPU architecture armv7l: Berthy supports x86_64 and aarch64"},
 		{"no curl or wget", []string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=" + listenIP}, nil, "docker", "Docker is not installed, and neither curl nor wget is available to download its install script"},

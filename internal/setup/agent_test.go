@@ -25,6 +25,7 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/dialtest"
 	"berthy/internal/keywrap"
+	"berthy/internal/setuptest"
 )
 
 // call is one script the fake server received, with what arrived on its standard input.
@@ -236,17 +237,20 @@ func existingConfig(t *testing.T, mod func(*agent.Config)) (string, agent.Config
 	return string(b), c
 }
 
+func setUpAgentFacts(t *testing.T, exe string) setuptest.ProbeFacts {
+	t.Helper()
+	p := setuptest.NewProbeFacts("p5net")
+	for k, v := range map[string]string{"agent_config": "yes", "agent_config_stat": wantPrivate, "bin_sha": fileHash(t, exe), "user": "999", "user_groups": "berthy docker", "unit_sha": sha256Hex(unitContent()), "service_active": "active", "service_enabled": "enabled", "data_dir_stat": wantPrivateDir, "agent_env": "p5", "state_dir_stat": wantPrivateDir, "state_db": "yes", "key_sha": strings.Repeat("b", 64), "key_stat": "32 " + wantPrivate} {
+		p[k] = []string{v}
+	}
+	return p
+}
+
 // setUpAgent is a server with the agent installed by exe, running.
 func setUpAgent(t *testing.T, exe string) *agentFake {
 	t.Helper()
 	cfg, _ := existingConfig(t, nil)
-	probe := with(setUpServer(),
-		"agent_config=yes", "agent_config_stat="+wantPrivate, "agent_env=p5",
-		"bin_sha="+fileHash(t, exe), "user=999", "user_groups=berthy docker",
-		"unit_sha="+sha256Hex(unitContent()), "service_active=active", "service_enabled=enabled",
-		"data_dir_stat="+wantPrivateDir, "state_dir_stat="+wantPrivateDir, "state_db=yes",
-		"key_sha="+strings.Repeat("b", 64), "key_stat=32 "+wantPrivate)
-	return &agentFake{probe: probe, config: cfg, version: "berthy v0.0.1-test linux/amd64\n"}
+	return &agentFake{probe: setUpAgentFacts(t, exe).Lines(), config: cfg, version: "berthy v0.0.1-test linux/amd64\n"}
 }
 
 func freshAgentServer(t *testing.T) *agentFake { return &agentFake{probe: setUpServer()} }
