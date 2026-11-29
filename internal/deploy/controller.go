@@ -1339,7 +1339,7 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 		return nil
 	}
 	var gone []state.Claim
-	var projects map[string]bool
+	var projects map[string]string
 	projectsRead := false
 	for _, claim := range claims {
 		absent := false
@@ -1363,9 +1363,10 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 				if err == nil && len(containers) == 0 {
 					if !projectsRead {
 						projectsRead = true
-						projects, _ = c.appliedComposeProjects(ctx)
+						projects, _ = c.AppliedComposeProjects(ctx)
 					}
-					absent = projects != nil && !projects[claim.Name]
+					_, applied := projects[claim.Name]
+					absent = projects != nil && !applied
 				}
 			}
 		}
@@ -1376,7 +1377,8 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 	return gone
 }
 
-func (c *Controller) appliedComposeProjects(ctx context.Context) (map[string]bool, error) {
+// AppliedComposeProjects maps each applied Compose project to its app key.
+func (c *Controller) AppliedComposeProjects(ctx context.Context) (map[string]string, error) {
 	if c.Store == nil {
 		return nil, errors.New("state unavailable")
 	}
@@ -1384,7 +1386,7 @@ func (c *Controller) appliedComposeProjects(ctx context.Context) (map[string]boo
 	if err != nil {
 		return nil, err
 	}
-	projects := map[string]bool{}
+	projects := map[string]string{}
 	for _, app := range apps {
 		m, compose, err := c.appliedCompose(ctx, app)
 		if err != nil {
@@ -1395,7 +1397,7 @@ func (c *Controller) appliedComposeProjects(ctx context.Context) (map[string]boo
 			return nil, errors.New("applied app unavailable")
 		}
 		if compose {
-			projects[m.ComposeProject(c.Environment, app)] = true
+			projects[m.ComposeProject(c.Environment, app)] = app
 		}
 	}
 	return projects, nil

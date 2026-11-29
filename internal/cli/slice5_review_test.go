@@ -38,8 +38,8 @@ func TestSlice5ShapeBoundaries(t *testing.T) {
 		{"stats sample", []string{"stats"}, `{"docker_error":"bad"}`, "docker_error: bad\n", "\x1b[31mbad\x1b[0m", true},
 		{"stats since", []string{"stats", "--since", "5m"}, `[{"docker_error":"bad"}]`, "docker_error: bad\n\n", "\x1b[31mbad\x1b[0m", true},
 		{"stats since object", []string{"stats", "--since", "5m"}, `{"docker_error":"bad"}`, "docker_error: bad\n", "\x1b[31mbad\x1b[0m", false},
-		{"ps roles object", []string{"ps"}, `[{"roles":{"replicas":[{"state":"failed"}]}}]`, "roles: \n  replicas: \n    state: failed\n\n\n", "\x1b[31mfailed\x1b[0m", false},
-		{"ps replicas object", []string{"ps"}, `[{"roles":[{"replicas":{"state":"failed"}}]}]`, "roles: \n  replicas: \n    state: failed\n\n\n", "\x1b[31mfailed\x1b[0m", false},
+		{"describe roles object", []string{"describe", "api"}, `{"roles":{"replicas":[{"state":"failed"}]}}`, "roles: \n  replicas: \n    state: failed\n\n", "\x1b[31mfailed\x1b[0m", false},
+		{"describe replicas object", []string{"describe", "api"}, `{"roles":[{"replicas":{"state":"failed"}}]}`, "roles: \n  replicas: \n    state: failed\n\n", "\x1b[31mfailed\x1b[0m", false},
 		{"stats container object", []string{"stats"}, `{"containers":{"error":"bad"}}`, "containers: \n  error: bad\n", "\x1b[31mbad\x1b[0m", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

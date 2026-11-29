@@ -10,6 +10,7 @@ type keyMap struct {
 	Top, Bottom              key.Binding
 	Open, Back               key.Binding
 	Filter, Apply, Clear     key.Binding
+	ToggleScope              key.Binding
 	Follow, Replica, Refresh key.Binding
 	Logs                     key.Binding
 	Help, Quit               key.Binding
@@ -19,30 +20,31 @@ type keyMap struct {
 
 func newKeyMap() keyMap {
 	return keyMap{
-		NextTab:  key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next tab")),
-		PrevTab:  key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous tab")),
-		GoTab:    key.NewBinding(key.WithKeys("1", "2", "3", "4"), key.WithHelp("1-4", "go to tab")),
-		Up:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
-		Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
-		PageUp:   key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup", "page up")),
-		PageDn:   key.NewBinding(key.WithKeys("pgdown", "ctrl+d"), key.WithHelp("pgdn", "page down")),
-		Top:      key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g/home", "top")),
-		Bottom:   key.NewBinding(key.WithKeys("end", "G"), key.WithHelp("G/end", "bottom")),
-		Open:     key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open")),
-		Back:     key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),
-		Filter:   key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter")),
-		Apply:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply")),
-		Clear:    key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear")),
-		Follow:   key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "follow")),
-		Replica:  key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "replica")),
-		Refresh:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
-		Logs:     key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "logs")),
-		Help:     key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
-		Quit:     key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
-		Restart:  key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "restart")),
-		Rollback: key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "roll back")),
-		Approve:  key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "approve")),
-		Reject:   key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "reject")),
+		NextTab:     key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "next tab")),
+		PrevTab:     key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "previous tab")),
+		GoTab:       key.NewBinding(key.WithKeys("1", "2", "3", "4"), key.WithHelp("1-4", "go to tab")),
+		Up:          key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
+		Down:        key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
+		PageUp:      key.NewBinding(key.WithKeys("pgup", "ctrl+u"), key.WithHelp("pgup", "page up")),
+		PageDn:      key.NewBinding(key.WithKeys("pgdown", "ctrl+d"), key.WithHelp("pgdn", "page down")),
+		Top:         key.NewBinding(key.WithKeys("home", "g"), key.WithHelp("g/home", "top")),
+		Bottom:      key.NewBinding(key.WithKeys("end", "G"), key.WithHelp("G/end", "bottom")),
+		Open:        key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open")),
+		Back:        key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),
+		ToggleScope: key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "scope")),
+		Filter:      key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter")),
+		Apply:       key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply")),
+		Clear:       key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear")),
+		Follow:      key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "follow")),
+		Replica:     key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "replica")),
+		Refresh:     key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
+		Logs:        key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "logs")),
+		Help:        key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
+		Quit:        key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
+		Restart:     key.NewBinding(key.WithKeys("R"), key.WithHelp("R", "restart")),
+		Rollback:    key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "roll back")),
+		Approve:     key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "approve")),
+		Reject:      key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "reject")),
 	}
 }
 
@@ -85,7 +87,7 @@ func (c contextKeys) ShortHelp() []key.Binding {
 	case helpApprovalDetail:
 		return []key.Binding{k.Up, k.Approve, k.Reject, k.Back, k.Help, k.Quit}
 	}
-	return []key.Binding{k.Up, k.Open, k.Restart, k.Rollback, k.Filter, k.Help, k.Quit}
+	return []key.Binding{k.Up, k.Open, k.Restart, k.Rollback, k.Filter, k.ToggleScope, k.Help, k.Quit}
 }
 
 func (c contextKeys) FullHelp() [][]key.Binding {
@@ -98,7 +100,7 @@ func (c contextKeys) FullHelp() [][]key.Binding {
 		{k.NextTab, k.PrevTab, k.GoTab, k.Help, k.Quit},
 		{k.Up, k.Down, k.PageUp, k.PageDn, k.Top, k.Bottom},
 		{k.Open, k.Back, k.Filter, k.Logs},
-		{k.Follow, k.Replica, k.Refresh},
+		{k.Follow, k.Replica, k.Refresh, k.ToggleScope},
 		{k.Restart, k.Rollback, k.Approve, k.Reject},
 	}
 }

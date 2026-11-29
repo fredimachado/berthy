@@ -7,6 +7,7 @@
 │   web  2/2 running                                                           │
 │   ├── ● running · healthy · restarts 0 · sha256:abcdef01 · aaaaaaaaaaaa      │
 │   ╰── ● running · healthy · restarts 2 · sha256:abcdef01 · bbbbbbbbbbbb      │
+│     Docker name: demo-prod-api-web                                           │
 │                                                                              │
 │ Recent deploys  last 3                                                       │
 │   ✔ 10m ago   v1.0.2 · sha256:abcdef01 commit c3                             │
@@ -18,7 +19,6 @@
 │ Jobs  1 job                                                                  │
 │   cleanup  0 3 * * *  next in 15h                                            │
 │       ✔ succeeded 9h ago · exit 0                                            │
-│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
  ● connected │ 🔒 locked by ci: migrating │ backup failed │ 1 pending           
 ↑/k up • R restart • b roll back • l logs • esc back • ? help • q quit          

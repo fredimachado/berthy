@@ -186,7 +186,15 @@ func (c *client) fetchInfo() tea.Cmd {
 func (c *client) fetchApps() tea.Cmd {
 	return c.fetch("apps", "apps", "", func(b []byte) (tea.Msg, error) {
 		v, err := decodeJSON[[]api.App](b)
-		return appsMsg{apps: v}, err
+		if err != nil {
+			return nil, err
+		}
+		for _, app := range v {
+			if !app.Ref.Complete() {
+				return nil, errors.New("incomplete app reference")
+			}
+		}
+		return appsMsg{apps: v}, nil
 	})
 }
 

@@ -210,7 +210,7 @@ func TestSharedStyledReplies(t *testing.T) {
 		want     []string
 	}{
 		{"doctor", shapeDoctor, api.DoctorReport{Checks: []api.Check{{Name: "check-name", Critical: true}}}, []string{style.paint(toneError, "check-name"), style.paint(toneError, "false")}},
-		{"apps", shapeApps, []api.App{{Roles: []api.Role{{Replicas: []api.Replica{{State: "failed", Health: "healthy"}}}}}}, []string{style.paint(toneError, "failed"), style.paint(toneOK, "healthy")}},
+		{"app", shapeApp, api.App{Roles: []api.Role{{Replicas: []api.Replica{{State: "failed", Health: "healthy"}}}}}, []string{style.paint(toneError, "failed"), style.paint(toneOK, "healthy")}},
 		{"operation", shapeOperation, api.Operation{State: "failed", Reason: "operation-reason", Error: "operation-error"}, []string{style.paint(toneError, "failed"), style.paint(toneError, "operation-reason"), style.paint(toneError, "operation-error")}},
 		{"wait", shapeWait, api.WaitResult{Status: "healthy"}, []string{style.paint(toneOK, "healthy")}},
 		{"disk", shapeDF, api.DiskUsage{HostStatus: "available", DockerStatus: "unavailable"}, []string{style.paint(toneOK, "available"), style.paint(toneError, "unavailable")}},

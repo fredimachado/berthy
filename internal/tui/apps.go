@@ -97,10 +97,8 @@ func summarize(app api.App, now time.Time) appSummary {
 	var s appSummary
 	versions := map[string]bool{}
 	var order []string
-	var names []string
 	known := true
 	for _, role := range app.Roles {
-		names = append(names, role.Name)
 		s.running += role.Running
 		if role.Desired != nil {
 			s.desired += int(*role.Desired)
@@ -133,7 +131,7 @@ func summarize(app api.App, now time.Time) appSummary {
 	default:
 		s.version = fmt.Sprintf("mixed (%d)", len(order))
 	}
-	s.roles = strings.Join(names, ",")
+	s.roles = roleLabel(app)
 	for _, b := range app.Backups {
 		if b.LastStatus == "failed" {
 			s.backupFailed = true
@@ -149,6 +147,14 @@ func summarize(app api.App, now time.Time) appSummary {
 	return s
 }
 
+func roleLabel(app api.App) string {
+	var names []string
+	for _, role := range app.Roles {
+		names = append(names, role.Name)
+	}
+	return strings.Join(names, ",")
+}
+
 // appKey identifies an app across refreshes.
 func appKey(a api.App) string { return a.Ref.Kind + ":" + a.Ref.Name }
 
@@ -161,6 +167,7 @@ type appsModel struct {
 	apps      []api.App
 	shown     []int
 	loaded    bool
+	all       bool
 }
 
 func newAppsModel(st styles) appsModel {
@@ -187,6 +194,10 @@ func (a *appsModel) setApps(apps []api.App) {
 	prev, had := a.selected()
 	a.apps = apps
 	a.loaded = true
+	a.refilterAndRestore(prev, had)
+}
+
+func (a *appsModel) refilterAndRestore(prev api.App, had bool) {
 	a.refilter()
 	if had {
 		for i, idx := range a.shown {
@@ -205,26 +216,32 @@ func (a *appsModel) refilter() {
 		query = a.filter.Value()
 	}
 	a.shown = a.shown[:0]
-	for i, app := range a.apps {
-		if matches(app.Ref.Name, query) {
+	indices, _ := api.InventoryRows(a.apps, a.all)
+	for _, i := range indices {
+		app := a.apps[i]
+		matched := matches(app.DisplayName(), query) || matches(app.DisplayDockerName(), query)
+		for _, role := range app.Roles {
+			matched = matched || matches(role.DockerName, query)
+		}
+		if matched {
 			a.shown = append(a.shown, i)
 		}
 	}
-	sort.SliceStable(a.shown, func(i, j int) bool { return a.apps[a.shown[i]].Ref.Name < a.apps[a.shown[j]].Ref.Name })
+	sort.SliceStable(a.shown, func(i, j int) bool { return a.apps[a.shown[i]].DisplayName() < a.apps[a.shown[j]].DisplayName() })
 	// The table needs to know how many rows there are for its cursor; refresh draws them.
 	a.table.SetRows(make([]table.Row, len(a.shown)))
-	if a.table.Cursor() >= len(a.shown) {
-		a.table.SetCursor(max(len(a.shown)-1, 0))
+	if len(a.shown) > 0 {
+		a.table.SetCursor(max(0, min(a.table.Cursor(), len(a.shown)-1)))
 	}
 }
 
 // appColumns lays the columns out for a table w cells wide. A column is drawn with a space on each side of its text, and its
 // width counts both: the cells are padded here, not by the table, so that a highlighted row has no gaps.
-func appColumns(w int) []table.Column {
+func appColumns(w, appNameWidth, roleNameWidth int) []table.Column {
 	wide := w >= 100
 	cols := []table.Column{{Title: "", Width: 3}, {Title: "App"}}
 	if wide {
-		cols = append(cols, table.Column{Title: "Kind", Width: 10}, table.Column{Title: "Roles"})
+		cols = append(cols, table.Column{Title: "Kind", Width: 10}, table.Column{Title: "Roles"}, table.Column{Title: "Docker name"})
 	}
 	cols = append(cols,
 		table.Column{Title: "Replicas", Width: 10},
@@ -232,22 +249,29 @@ func appColumns(w int) []table.Column {
 		table.Column{Title: "Version", Width: 17},
 		table.Column{Title: "Backup", Width: 12},
 	)
-	// Two columns share what the fixed ones leave.
+	// Preserve visible app and role names before using the remaining width for Docker names.
 	fixed := 0
 	for _, c := range cols {
 		fixed += c.Width
 	}
 	free := max(w-fixed, 0)
+	appWidth, rolesWidth := 0, 0
+	if wide {
+		appWidth = min(max(appNameWidth+2, 5), free-8-13)
+		rolesWidth = min(max(roleNameWidth+2, 8), free-appWidth-13)
+	}
 	for i := range cols {
 		switch cols[i].Title {
 		case "App":
 			if wide {
-				cols[i].Width = max(free*55/100, 12)
+				cols[i].Width = appWidth
 			} else {
 				cols[i].Width = max(free, 12)
 			}
 		case "Roles":
-			cols[i].Width = max(free-free*55/100, 8)
+			cols[i].Width = rolesWidth
+		case "Docker name":
+			cols[i].Width = free - appWidth - rolesWidth
 		}
 		if cols[i].Title != "" {
 			cols[i].Title = " " + cols[i].Title
@@ -293,9 +317,9 @@ func (a *appsModel) rows(st styles, now time.Time, cols []table.Column) []table.
 		case sum.hasBackup:
 			backupText, backupStyle = api.HumanAge(sum.backupAge), st.text
 		}
-		row := table.Row{marker, cell(st.text, sanitize(app.Ref.Name))}
+		row := table.Row{marker, cell(st.text, sanitize(app.DisplayName()))}
 		if wide {
-			row = append(row, cell(st.muted, app.Ref.Kind), cell(st.muted, sanitize(sum.roles)))
+			row = append(row, cell(st.muted, app.Ref.Kind), cell(st.muted, sanitize(sum.roles)), cell(st.muted, sanitize(app.DisplayDockerName())))
 		}
 		row = append(row,
 			cell(rs, replicas),
@@ -317,7 +341,13 @@ func (a *appsModel) resize(w, h int) {
 
 // refresh redraws the table's rows for the current data, size and cursor.
 func (a *appsModel) refresh(st styles, now time.Time, w int) {
-	cols := appColumns(w)
+	nameWidth, roleWidth := 0, 0
+	for _, idx := range a.shown {
+		app := a.apps[idx]
+		nameWidth = max(nameWidth, lipgloss.Width(sanitize(app.DisplayName())))
+		roleWidth = max(roleWidth, lipgloss.Width(sanitize(roleLabel(app))))
+	}
+	cols := appColumns(w, nameWidth, roleWidth)
 	cursor := max(a.table.Cursor(), 0)
 	rows := a.rows(st, now, cols)
 	a.table.SetRows(nil)
@@ -354,6 +384,11 @@ func (a *appsModel) update(msg tea.Msg, k keyMap) (cmd tea.Cmd, used bool) {
 	}
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
+		case key.Matches(km, k.ToggleScope):
+			prev, had := a.selected()
+			a.all = !a.all
+			a.refilterAndRestore(prev, had)
+			return nil, true
 		case key.Matches(km, k.Filter):
 			a.filtering = true
 			return a.filter.Focus(), true
@@ -383,7 +418,8 @@ func (a *appsModel) view(st styles, w, h int) string {
 	default:
 		healthy, bad := 0, 0
 		now := time.Time{}
-		for _, app := range a.apps {
+		for _, idx := range a.shown {
+			app := a.apps[idx]
 			switch summarize(app, now).health {
 			case healthBad:
 				bad++
@@ -391,15 +427,17 @@ func (a *appsModel) view(st styles, w, h int) string {
 				healthy++
 			}
 		}
-		foot = st.muted.Render(plural(len(a.apps), "app")) + st.faint.Render(" "+glyphDot+" ") + st.ok.Render(fmt.Sprintf("%d healthy", healthy))
+		foot = st.muted.Render(plural(len(a.shown), "app")) + st.faint.Render(" "+glyphDot+" ") + st.ok.Render(fmt.Sprintf("%d healthy", healthy))
 		if bad > 0 {
 			foot += st.faint.Render(" "+glyphDot+" ") + st.err.Render(fmt.Sprintf("%d unhealthy", bad))
 		}
 	}
 	if len(a.shown) == 0 {
 		msg := st.muted.Render("No apps deployed yet.")
-		if len(a.apps) > 0 {
+		if a.query != "" || (a.filtering && a.filter.Value() != "") {
 			msg = st.muted.Render("No app matches the filter.")
+		} else if _, showingAll := api.InventoryRows(a.apps, a.all); !showingAll {
+			msg = st.muted.Render("No managed apps deployed yet.")
 		}
 		body := lipgloss.Place(w, max(h-1, 1), lipgloss.Center, lipgloss.Center, msg)
 		return body + "\n " + foot

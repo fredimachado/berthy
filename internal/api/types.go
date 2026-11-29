@@ -1,5 +1,7 @@
 package api
 
+import "fmt"
+
 // MaxDeployDiffResponse limits the complete opt-in deploy field preview.
 const MaxDeployDiffResponse = 64 << 20
 
@@ -7,10 +9,17 @@ type AppRef struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 }
+
+// Complete reports whether the reference identifies an inventory row.
+func (r AppRef) Complete() bool { return r.Kind != "" && r.Name != "" }
+
 type App struct {
-	Ref   AppRef      `json:"ref"`
-	Roles []Role      `json:"roles"`
-	Jobs  []JobStatus `json:"jobs,omitempty"`
+	Managed    *bool       `json:"managed,omitempty"`
+	AppKey     string      `json:"app_key,omitempty"`
+	DockerName string      `json:"docker_name,omitempty"`
+	Ref        AppRef      `json:"ref"`
+	Roles      []Role      `json:"roles"`
+	Jobs       []JobStatus `json:"jobs,omitempty"`
 	// ServiceID identifies the Swarm service in the Docker inventory snapshot.
 	ServiceID string `json:"-"`
 	// Backups are the backups of the manifest that belong to the app, with their ages.
@@ -20,11 +29,53 @@ type App struct {
 	Drift  []string `json:"drift,omitempty"`
 	Scaled []string `json:"scaled,omitempty"`
 }
+
+// DisplayName is the operator-facing app label; Ref remains the command target.
+func (a App) DisplayName() string {
+	if a.AppKey != "" {
+		return a.AppKey
+	}
+	return a.Ref.Name
+}
+
+// DisplayDockerName identifies the Docker workload when its name is known.
+func (a App) DisplayDockerName() string {
+	if a.DockerName != "" {
+		return a.DockerName
+	}
+	if a.Ref.Kind == "image" && a.Managed != nil && len(a.Roles) > 1 {
+		return fmt.Sprintf("%d services", len(a.Roles))
+	}
+	if a.Ref.Kind == "swarm" || a.Ref.Kind == "compose" {
+		return a.Ref.Name
+	}
+	return "-"
+}
+
+// InventoryRows preserves response order and falls back to all rows for older agents.
+func InventoryRows(apps []App, all bool) (indices []int, showingAll bool) {
+	showingAll = all
+	for _, app := range apps {
+		if app.Managed == nil {
+			showingAll = true
+			break
+		}
+	}
+	indices = make([]int, 0, len(apps))
+	for i, app := range apps {
+		if showingAll || *app.Managed {
+			indices = append(indices, i)
+		}
+	}
+	return indices, showingAll
+}
+
 type Role struct {
-	Name     string    `json:"name"`
-	Desired  *uint64   `json:"desired,omitempty"`
-	Running  int       `json:"running"`
-	Replicas []Replica `json:"replicas"`
+	DockerName string    `json:"docker_name,omitempty"`
+	Name       string    `json:"name"`
+	Desired    *uint64   `json:"desired,omitempty"`
+	Running    int       `json:"running"`
+	Replicas   []Replica `json:"replicas"`
 }
 type Replica struct {
 	ContainerID  string `json:"container_id,omitempty"`

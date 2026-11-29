@@ -56,13 +56,13 @@ func TestReadWaitStopsBeforeResponse(t *testing.T) {
 		defer close(release)
 		entered := make(chan struct{}, 1)
 		client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, strings.NewReader(`{"state":"healthy"}`)}, Request: r}, nil
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, strings.NewReader(`[]`)}, Request: r}, nil
 		})}
 		u, _ := url.Parse("http://agent.invalid/ps")
 		var out, errout progressTestBuffer
 		done := make(chan int, 1)
 		go func() {
-			done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, false, false, false, &out, &errout)
+			done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, false, false, false, false, &out, &errout)
 		}()
 		<-entered
 		time.Sleep(250 * time.Millisecond)
@@ -101,9 +101,9 @@ func TestReadWaitResultModes(t *testing.T) {
 		body, want         string
 		frame              bool
 	}{
-		{"slow", false, false, false, `{"state":"healthy"}`, "state: healthy\n", true},
-		{"fast", false, false, true, `{"state":"healthy"}`, "state: healthy\n", false},
-		{"json", true, false, false, `{"state":"healthy"}`, "{\n  \"state\": \"healthy\"\n}\n", false},
+		{"slow", false, false, false, `[]`, "App  Kind  Roles  Docker name  Replicas  Health  Running image  Backup age\n", true},
+		{"fast", false, false, true, `[]`, "App  Kind  Roles  Docker name  Replicas  Health  Running image  Backup age\n", false},
+		{"json", true, false, false, `[]`, "[]\n", false},
 		{"stream", false, true, false, "event: done\ndata: {\"complete\":true}\n\n", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,7 +125,7 @@ func TestReadWaitResultModes(t *testing.T) {
 				var out, errs progressTestBuffer
 				done := make(chan int, 1)
 				go func() {
-					done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, tc.stream, tc.json, false, &out, &errs)
+					done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, tc.stream, tc.json, false, false, &out, &errs)
 				}()
 				<-entered
 				if !tc.fast {
@@ -327,7 +327,9 @@ func TestReadWaitClearsBeforeReadFailure(t *testing.T) {
 		u, _ := url.Parse("http://agent.invalid")
 		var out, errs progressTestBuffer
 		done := make(chan int, 1)
-		go func() { done <- runReadRequest(ctx, c, u, "token", "ps", scope.ID{}, false, false, false, &out, &errs) }()
+		go func() {
+			done <- runReadRequest(ctx, c, u, "token", "ps", scope.ID{}, false, false, false, false, &out, &errs)
+		}()
 		<-entered
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
@@ -449,7 +451,7 @@ func TestReadRequestConnectionFailures(t *testing.T) {
 					client = &http.Client{Transport: progressRoundTrip(func(*http.Request) (*http.Response, error) { return nil, tc.cause })}
 				}
 				var out, errs bytes.Buffer
-				code := runReadRequest(context.Background(), client, u, "fixture-token", "ps", scope.ID{}, false, jsonMode, false, &out, &errs)
+				code := runReadRequest(context.Background(), client, u, "fixture-token", "ps", scope.ID{}, false, jsonMode, false, false, &out, &errs)
 				port := u.Port()
 				if port == "" {
 					port = "80"

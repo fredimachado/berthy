@@ -58,11 +58,11 @@ func TestKeyedTextStylesOnlySemanticFields(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 	ps := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `[{"roles":[{"replicas":[{"state":"failed","health":"healthy","extra":{"status":"failed"}}]}]}]`)
+		io.WriteString(w, `{"roles":[{"replicas":[{"state":"failed","health":"healthy","extra":{"status":"failed"}}]}]}`)
 	}))
 	defer ps.Close()
 	cfg3 := ingressCLIConfig(t, ps.URL)
-	if Run([]string{"ps", "-e", "dev", "--config", cfg3}, &out, &errs) != 0 {
+	if Run([]string{"describe", "api", "-e", "dev", "--config", cfg3}, &out, &errs) != 0 {
 		t.Fatal(errs.String())
 	}
 	if !strings.Contains(out.String(), "\x1b[31mfailed\x1b[0m") || !strings.Contains(out.String(), "\x1b[32mhealthy\x1b[0m") || strings.Count(out.String(), "\x1b[31mfailed\x1b[0m") != 1 {

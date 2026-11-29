@@ -427,3 +427,15 @@ func TestTheUISaysToUpgradeAnAgentWithoutProjects(t *testing.T) {
 		t.Fatalf("post: status %d %q", status, got)
 	}
 }
+
+func TestFetchAppsRejectsInventoryWithoutReference(t *testing.T) {
+	for _, body := range []string{`[{"error":"inventory unavailable"}]`, `[{"ref":{"kind":"image"}}]`, `[{"ref":{"name":"api"}}]`} {
+		t.Run(body, func(t *testing.T) {
+			c, _ := agentServer(t, map[string]http.HandlerFunc{"/v1/projects/demo/environments/prod/apps": jsonReply(body)})
+			msg := c.fetchApps()()
+			if e, ok := msg.(errMsg); !ok || e.network || e.text != "invalid agent response" {
+				t.Errorf("got %#v", msg)
+			}
+		})
+	}
+}
