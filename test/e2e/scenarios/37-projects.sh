@@ -218,16 +218,15 @@ expect_contains "the first screen names P2/E" "$screen" "$P2/$ENVN"
 want=$(printf '%s\n' web "$P2-$ENVN-db" | sort)
 tui_names=$(printf '%s\n' "$screen" | python3 -c '
 import re, sys
-prefix = sys.argv[1]
-names = []
+rows = []
 for line in sys.stdin:
-    m = re.search(r"│ [▌ ]  (\S+)\s+(image|compose|swarm)\b", line)
-    if m:
-        names.append(m.group(1))
-ours = [n for n in names if n == "web" or n.startswith(prefix)]
-print("\n".join(sorted(ours)))
-' "$PROJECT-")
-expect_eq "the first screen lists exactly P2/E web and db among this fixture" "$want" "$tui_names"
+    m = re.search(r"│ [▌ ]  (\S+)\s+(image|compose|swarm)\s+\S+\s+(\S+)", line)
+    if m and m.group(1) in ("web", "db"):
+        rows.append(m.group(1) + " " + m.group(3))
+print("\n".join(sorted(rows)))
+')
+tui_want=$(printf '%s\n' "web $P2-$ENVN-web-main" "db $P2-$ENVN-db" | sort)
+expect_eq "the first screen lists P2/E app keys and Docker names" "$tui_want" "$tui_names"
 expect_not_contains "the first screen excludes the first project's compose app" "$screen" "$PROJECT-$ENVN-db"
 expect_not_contains "the first screen excludes the other environment's compose app" "$screen" "$PROJECT-${EB}-db"
 mcp_dir=$LOG/mcp-p2

@@ -193,4 +193,48 @@ else
   fail "Compose detail preserves the canonical project ref" "$detail"
 fi
 
+# Exercise the same scopes and role names through the terminal interface.
+out=$(drive inventory "$BIN ui -e $ENVN --project $PROJECT --config $RUN/admin.json" <<JSON
+[
+  {"wait_text":"Apps · managed", "timeout":"30s"},
+  {"wait_text":"web", "timeout":"30s"},
+  {"snapshot":"managed"},
+  {"keys":["a"]}, {"wait_text":"Apps · all"},
+  {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"filter: $foreign"}, {"snapshot":"foreign"},
+  {"keys":["esc","/"]}, {"type":"$similar"}, {"keys":["enter"]}, {"wait_text":"filter: $similar"}, {"snapshot":"similar"},
+  {"keys":["esc","/"]}, {"type":"$foreign_project"}, {"keys":["enter"]}, {"wait_text":"filter: $foreign_project"}, {"snapshot":"foreign-compose"},
+  {"keys":["esc","a"]}, {"wait_text":"Apps · managed"},
+  {"keys":["/"]}, {"type":"web"}, {"keys":["enter"]}, {"wait_text":"filter: web"}, {"keys":["enter"]},
+  {"resize":"80x24"}, {"wait_text":"$PROJECT-$ENVN-web-main", "timeout":"30s"}, {"snapshot":"detail-main"},
+  {"keys":["down","down","down","down"]}, {"wait_text":"$PROJECT-$ENVN-web-worker", "timeout":"30s"}, {"snapshot":"detail-worker"},
+  {"keys":["q"]}, {"expect_exit":0}
+]
+JSON
+); code=$?
+expect_code "terminal managed and all scopes" 0 "$code" "$out"
+if [ "$code" -eq 0 ]; then
+  managed=$(cat "$LOG/tui-inventory/out/managed.txt")
+  expect_not_contains "terminal managed scope excludes foreign service" "$managed" "$foreign"
+  expect_not_contains "terminal managed scope excludes similar service" "$managed" "$similar"
+  expect_not_contains "terminal managed scope excludes foreign Compose project" "$managed" "$foreign_project"
+  if python3 - "$LOG/tui-inventory/out/managed.txt" "$foreign" "$similar" "$foreign_project" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+rows = re.findall(r"│ [▌ ]  (\S+)", text)
+sys.exit(1 if any(name.startswith(row.rstrip("…")) for row in rows for name in sys.argv[2:]) else 0)
+PY
+  then pass "terminal managed scope excludes unmanaged rows"; else fail "terminal managed scope excludes unmanaged rows" "$managed"; fi
+  for pair in "foreign:$foreign" "similar:$similar" "foreign-compose:$foreign_project"; do
+    file=${pair%%:*}; name=${pair#*:}
+    if python3 - "$LOG/tui-inventory/out/$file.txt" "$name" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+rows = re.findall(r"│ [▌ ]  (\S+)", text)
+name = sys.argv[2]
+sys.exit(0 if any(name.startswith(row.rstrip("…")) for row in rows) else 1)
+PY
+    then pass "terminal all scope shows $name"; else fail "terminal all scope shows $name" "no matching row"; fi
+  done
+fi
+
 finish

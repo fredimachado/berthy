@@ -81,8 +81,8 @@ test/e2e/scenarios/36b-retained-compose-volume.sh	26	    entrypoint: ["sleep", "
 test/e2e/scenarios/37-projects.sh	50	    command: ["sh", "-c", "trap 'exit 1' TERM; touch /data/ready; while [ ! -e /data/go ]; do sleep 1 & wait \$!; done"]	Space file checks while the held job waits for release.
 test/e2e/scenarios/37-projects.sh	71	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/37-projects.sh	158	    sleep 0.5	Poll for project statistics.
-test/e2e/scenarios/37-projects.sh	291	  sleep 0.5	Poll until the first project job is ready.
-test/e2e/scenarios/37-projects.sh	327	  sleep 0.5	Poll until the second project job is ready.
+test/e2e/scenarios/37-projects.sh	290	  sleep 0.5	Poll until the first project job is ready.
+test/e2e/scenarios/37-projects.sh	326	  sleep 0.5	Poll until the second project job is ready.
 test/e2e/scenarios/41-secret-generate-declared.sh	111	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/41-secret-generate-declared.sh	277	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/41-secret-generate-declared.sh	287	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
