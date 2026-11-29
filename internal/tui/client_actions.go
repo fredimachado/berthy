@@ -216,9 +216,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 		data, status, e := agentclient.Do(ctx, c.http, c.target.Base, c.target.Prefix, c.target.Token, "GET", "operations/"+url.PathEscape(opID), "", nil)
 		if e == nil && status == http.StatusOK {
 			failures = 0
-			var op struct {
-				State string `json:"state"`
-			}
+			var op api.Operation
 			if json.Unmarshal(data, &op) != nil || op.State == "" {
 				send(actionErrMsg{id: id, text: "the operation's outcome is unknown", lost: true})
 				return
@@ -245,14 +243,7 @@ func (c *client) followOperation(ctx context.Context, id int, opID, eventsURL st
 
 // doneMsg reads the end of an operation from the terminal event, or from the operation itself.
 func (c *client) doneMsg(id int, data string) (opDoneMsg, error) {
-	var v struct {
-		Status    string `json:"status"`
-		Operation struct {
-			State  string `json:"state"`
-			Reason string `json:"reason"`
-			Error  string `json:"error"`
-		} `json:"operation"`
-	}
+	var v api.TerminalEvent
 	if err := json.Unmarshal([]byte(data), &v); err != nil {
 		return opDoneMsg{}, err
 	}
@@ -272,20 +263,37 @@ func (c *client) doneMsg(id int, data string) (opDoneMsg, error) {
 
 // eventText is one line for an event of an operation: its name, and the step or reason it carries.
 func eventText(event, data string) string {
-	var v map[string]any
-	if json.Unmarshal([]byte(data), &v) != nil {
+	var legacy map[string]any
+	if json.Unmarshal([]byte(data), &legacy) != nil {
 		return sanitize(event)
 	}
-	for _, k := range []string{"step", "message", "reason", "detail"} {
-		if s, ok := v[k].(string); ok && s != "" {
-			return sanitize(s)
-		}
+	var detail api.VerifyEvent
+	var reason api.ReasonEvent
+	var outcome api.OutcomeEvent
+	_ = json.Unmarshal([]byte(data), &detail)
+	_ = json.Unmarshal([]byte(data), &reason)
+	_ = json.Unmarshal([]byte(data), &outcome)
+	if detail.Step != "" {
+		return sanitize(detail.Step)
+	}
+	if message, ok := legacy["message"].(string); ok && message != "" {
+		return sanitize(message)
+	}
+	if reason.Reason != "" {
+		return sanitize(reason.Reason)
+	}
+	if text, ok := legacy["detail"].(string); ok && text != "" {
+		return sanitize(text)
 	}
 	text := sanitize(strings.ReplaceAll(event, "_", " "))
-	for _, k := range []string{"role", "name", "state"} {
-		if s, ok := v[k].(string); ok && s != "" {
-			text += " " + sanitize(s)
-		}
+	if detail.Role != "" {
+		text += " " + sanitize(detail.Role)
+	}
+	if name, ok := legacy["name"].(string); ok && name != "" {
+		text += " " + sanitize(name)
+	}
+	if outcome.State != "" {
+		text += " " + sanitize(outcome.State)
 	}
 	return text
 }

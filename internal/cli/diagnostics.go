@@ -2,6 +2,7 @@ package cli
 
 import (
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,44 +10,26 @@ import (
 	"time"
 )
 
-type diagnosticReport struct {
-	OperationID string `json:"operation_id"`
-	Reason      string `json:"reason"`
-	Diagnostics []struct {
-		Kind      string `json:"kind"`
-		Name      string `json:"name"`
-		Role      string `json:"role"`
-		Index     int    `json:"index"`
-		TaskID    string `json:"task_id"`
-		Container string `json:"container"`
-		State     string `json:"state"`
-		Error     string `json:"error"`
-		ExitCode  *int   `json:"exit_code"`
-		OOMKilled bool   `json:"oom_killed"`
-		Health    string `json:"health"`
-		HealthLog []struct {
-			Start    time.Time `json:"start"`
-			ExitCode int       `json:"exit_code"`
-			Output   string    `json:"output"`
-		} `json:"health_log"`
-		Logs      string `json:"logs"`
-		Truncated bool   `json:"truncated"`
-	} `json:"diagnostics"`
-}
-
 // printDiagnostics writes the evidence of a failed operation for a person: one header line per diagnostic, its health check
 // results, and the tail of its output indented. Output of the app is untrusted, so control characters are made visible.
 func printDiagnostics(out, errout io.Writer, body []byte) int {
-	var r diagnosticReport
+	var r api.Diagnostics
 	if json.Unmarshal(body, &r) != nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
+	}
+	items := make([]api.Diagnostic, len(r.Diagnostics))
+	for i, raw := range r.Diagnostics {
+		if json.Unmarshal(raw, &items[i]) != nil {
+			fmt.Fprintln(errout, "invalid agent response")
+			return 1
+		}
 	}
 	fmt.Fprintf(out, "operation: %s\n", terminalSafe(r.OperationID))
 	if r.Reason != "" {
 		fmt.Fprintf(out, "reason: %s\n", terminalSafe(r.Reason))
 	}
-	for i, d := range r.Diagnostics {
+	for i, d := range items {
 		fmt.Fprintln(out)
 		header := []string{d.Kind}
 		if d.Kind == "task" {

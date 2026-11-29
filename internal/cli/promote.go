@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -50,24 +51,34 @@ func readApplied(ctx context.Context, c *http.Client, t *agentclient.Target, app
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
 		return result, false, errors.New(safeSecretText(agentclient.Message(resp.StatusCode, data), append([]string{t.Token}, extraTokens...)...))
 	}
+	idKey, digestKey, tagKey := appliedResponseKeys()
 	fields, ok := appliedFields(data)
 	if !ok {
 		return result, false, agentclient.ErrInvalidResponse
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		var code, message string
-		if v, ok := fields["code"]; ok && json.Unmarshal(v, &code) == nil && code == "not_deployed" && fields["message"] != nil && json.Unmarshal(fields["message"], &message) == nil && message != "" && fields["id"] == nil && fields["digest"] == nil && fields["tag"] == nil {
+		if v, ok := fields["code"]; ok && json.Unmarshal(v, &code) == nil && code == "not_deployed" && fields["message"] != nil && json.Unmarshal(fields["message"], &message) == nil && message != "" && fields[idKey] == nil && fields[digestKey] == nil && fields[tagKey] == nil {
 			return result, false, nil
 		}
 		return result, false, errors.New(safeSecretText(agentclient.Message(resp.StatusCode, data), append([]string{t.Token}, extraTokens...)...))
 	}
-	if fields["code"] != nil || fields["id"] == nil || fields["digest"] == nil || bytes.Equal(bytes.TrimSpace(fields["id"]), []byte("null")) || bytes.Equal(bytes.TrimSpace(fields["digest"]), []byte("null")) || json.Unmarshal(fields["id"], &result.ID) != nil || result.ID <= 0 || json.Unmarshal(fields["digest"], &result.Digest) != nil || result.Digest == "" {
+	if fields["code"] != nil || fields[idKey] == nil || fields[digestKey] == nil || bytes.Equal(bytes.TrimSpace(fields[idKey]), []byte("null")) || bytes.Equal(bytes.TrimSpace(fields[digestKey]), []byte("null")) || json.Unmarshal(data, &result) != nil || result.ID <= 0 || result.Digest == "" {
 		return appliedRelease{}, false, agentclient.ErrInvalidResponse
 	}
-	if tag := fields["tag"]; tag != nil && (bytes.Equal(bytes.TrimSpace(tag), []byte("null")) || json.Unmarshal(tag, &result.Tag) != nil) {
+	if tag := fields[tagKey]; tag != nil && bytes.Equal(bytes.TrimSpace(tag), []byte("null")) {
 		return appliedRelease{}, false, agentclient.ErrInvalidResponse
 	}
 	return result, true, nil
+}
+
+func appliedResponseKeys() (string, string, string) {
+	name := func(field string) string {
+		f, _ := reflect.TypeFor[api.AppliedRelease]().FieldByName(field)
+		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		return key
+	}
+	return name("ID"), name("Digest"), name("Tag")
 }
 
 func appliedFields(data []byte) (map[string]json.RawMessage, bool) {
@@ -81,6 +92,7 @@ func appliedFields(data []byte) (map[string]json.RawMessage, bool) {
 	}
 	fields := map[string]json.RawMessage{}
 	seen := map[string]bool{}
+	idKey, digestKey, tagKey := appliedResponseKeys()
 	for d.More() {
 		tok, err = d.Token()
 		if err != nil {
@@ -95,7 +107,7 @@ func appliedFields(data []byte) (map[string]json.RawMessage, bool) {
 			return nil, false
 		}
 		seen[folded] = true
-		if (folded == "id" || folded == "digest" || folded == "tag" || folded == "code" || folded == "message") && key != folded {
+		if (folded == strings.ToLower(idKey) || folded == strings.ToLower(digestKey) || folded == strings.ToLower(tagKey) || folded == "code" || folded == "message") && key != folded {
 			return nil, false
 		}
 		var value json.RawMessage

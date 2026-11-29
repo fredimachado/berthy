@@ -358,7 +358,7 @@ func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Ac
 	ctx, pending, owner := removalContext(ctx)
 	defer c.finishRemoval(ctx, pending, owner, &outcome)
 	step := func(text string) {
-		if data, err := json.Marshal(map[string]string{"step": text}); err == nil {
+		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
 			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
 		}
 	}

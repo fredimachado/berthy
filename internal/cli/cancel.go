@@ -48,11 +48,7 @@ func reportCancel(ctx context.Context, client *http.Client, base *url.URL, prefi
 	deadline := time.Now().Add(cancelWait)
 	for {
 		raw, status, err := call("GET", "operations/"+url.PathEscape(plan.OperationID), "")
-		var op struct {
-			State  string `json:"state"`
-			Reason string `json:"reason"`
-			Error  string `json:"error"`
-		}
+		var op api.Operation
 		if err == nil && status == http.StatusOK && json.Unmarshal(raw, &op) == nil && op.State != "" && op.State != "running" {
 			progress.Close()
 			line := fmt.Sprintf("operation %s ended: %s", terminalSafe(plan.OperationID), terminalSafe(op.State))

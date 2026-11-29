@@ -264,7 +264,7 @@ func (c *Controller) recordConflicts(ctx context.Context, opID string, conflicts
 		if i == maxConflictEvents {
 			break
 		}
-		data, err := json.Marshal(map[string]string{"reason": msg})
+		data, err := json.Marshal(api.ReasonEvent{Reason: msg})
 		if err != nil {
 			continue
 		}
@@ -499,7 +499,7 @@ func (c *Controller) runIngress(ctx context.Context, op state.Operation, actor A
 		return fail(err)
 	}
 	for _, note := range notes {
-		if data, e := json.Marshal(map[string]string{"step": note}); e == nil {
+		if data, e := json.Marshal(api.StepEvent{Step: note}); e == nil {
 			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
 		}
 	}
@@ -551,7 +551,8 @@ func (c *Controller) runIngress(ctx context.Context, op state.Operation, actor A
 	// A connector that already matches is left running, so a repeat apply does not restart it. Otherwise it is rolled out.
 	outcome := state.Outcome{State: "succeeded"}
 	if c.connectorCurrent(ctx, connector, cp.Image, changed) {
-		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: json.RawMessage(`{"step":"connector unchanged"}`)})
+		data, _ := json.Marshal(api.StepEvent{Step: "connector unchanged"}) //nolint:errcheck // A string-only event always marshals.
+		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
 	} else {
 		outcome, _ = c.runDeploy(ctx, op, actor, connector, false)
 		if outcome.State != "succeeded" {

@@ -358,10 +358,7 @@ func (t *tools) getDeployDiagnostics(ctx context.Context, _ *sdk.CallToolRequest
 	if err != nil {
 		return nil, nil, err
 	}
-	var report struct {
-		Reason      string            `json:"reason"`
-		Diagnostics []json.RawMessage `json:"diagnostics"`
-	}
+	var report api.Diagnostics
 	summary := "diagnostics of operation " + in.OperationID
 	if json.Unmarshal(raw, &report) == nil {
 		summary += ": " + plural(len(report.Diagnostics), "diagnostic", "diagnostics")
@@ -440,9 +437,7 @@ func (t *tools) listApprovals(ctx context.Context, _ *sdk.CallToolRequest, _ noI
 	if err != nil {
 		return nil, nil, err
 	}
-	var rows []struct {
-		Status string `json:"status"`
-	}
+	var rows []api.ApprovalInfo
 	summary := "approvals"
 	if json.Unmarshal(raw, &rows) == nil {
 		pending := 0
@@ -645,11 +640,7 @@ func (t *tools) followOperation(ctx context.Context, what, command, id string) (
 	state, reason := "running", ""
 	for {
 		data, status, err := t.send(ctx, t.http, "GET", "operations/"+url.PathEscape(id), "", nil)
-		var op struct {
-			State  string `json:"state"`
-			Reason string `json:"reason"`
-			Error  string `json:"error"`
-		}
+		var op api.Operation
 		if err == nil && status == http.StatusOK && json.Unmarshal(data, &op) == nil {
 			failures = 0
 			if op.State != "" {
@@ -702,9 +693,7 @@ func (t *tools) checks(ctx context.Context, id string) []string {
 	}
 	var lines []string
 	_ = agentclient.ReadEvents(ctx, strings.NewReader(string(data)), func(event, payload string) error { //nolint:errcheck // The operation state decides the result; observed checks only warn.
-		var v struct {
-			Step string `json:"step"`
-		}
+		var v api.VerifyEvent
 		if event == "verify" && json.Unmarshal([]byte(payload), &v) == nil && v.Step != "" {
 			lines = append(lines, v.Step)
 		}

@@ -93,12 +93,7 @@ type deployAllEntry struct {
 	State  string          `json:"state,omitempty"`
 }
 
-// appliedRelease is the answer to the agent's read of the release an app runs now.
-type appliedRelease struct {
-	ID     int64  `json:"id"`
-	Digest string `json:"digest"`
-	Tag    string `json:"tag"`
-}
+type appliedRelease = api.AppliedRelease
 
 // runDeployAll deploys every app of the manifest, one after another in depends_on order, each as `berthy deploy APP` would.
 // It prepares every app's request before admission. A field preview binds that request to the release it compared.

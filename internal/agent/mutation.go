@@ -511,10 +511,7 @@ func (rt *routeRuntime) handleOutput(call routeCall) {
 	}
 	for _, i := range intents {
 		if i.Kind == "exec" && i.Phase == "finished" {
-			var output struct {
-				Output   string `json:"output"`
-				ExitCode int    `json:"exit_code"`
-			}
+			var output api.OperationOutput
 			if json.Unmarshal(i.Receipt, &output) != nil {
 				writeError(w, 503, "unavailable", "output unavailable")
 				return
@@ -543,11 +540,7 @@ func (rt *routeRuntime) handleDiagnostics(call routeCall) {
 		writeError(w, 404, "not_found", "no diagnostics for this operation")
 		return
 	}
-	json.NewEncoder(w).Encode(struct { //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
-		OperationID string            `json:"operation_id"`
-		Reason      string            `json:"reason"`
-		Diagnostics []json.RawMessage `json:"diagnostics"`
-	}{op.ID, safeReason(op.Reason), items})
+	json.NewEncoder(w).Encode(api.Diagnostics{OperationID: op.ID, Reason: safeReason(op.Reason), Diagnostics: items}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleResolve(call routeCall, read readRouteBody[api.ResolveRequest]) {
@@ -612,7 +605,7 @@ func (rt *routeRuntime) handleWait(call routeCall) {
 		operationError(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]string{"status": "healthy"}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.WaitResult{Status: "healthy"}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleApplied(call routeCall) {
@@ -629,11 +622,7 @@ func (rt *routeRuntime) handleApplied(call routeCall) {
 		operationError(w, err)
 		return
 	}
-	row := map[string]any{"id": release.ID, "digest": release.Digest}
-	if release.Tag != "" {
-		row["tag"] = release.Tag
-	}
-	json.NewEncoder(w).Encode(row) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.AppliedRelease{ID: release.ID, Digest: release.Digest, Tag: release.Tag}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleHistoryDiff(call routeCall) {
@@ -660,7 +649,7 @@ func (rt *routeRuntime) handleHistory(call routeCall) {
 		operationError(w, err)
 		return
 	}
-	out := make([]map[string]any, 0, len(rows))
+	out := make([]api.HistoryEntry, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, publicRelease(r))
 	}
@@ -670,20 +659,10 @@ func (rt *routeRuntime) handleHistory(call routeCall) {
 		return
 	}
 	for _, op := range failures {
-		row := map[string]any{"operation_id": op.OperationID, "kind": op.Kind, "app": op.App, "commit": op.Commit, "state": op.State, "created": op.Started}
-		if op.Tag != "" {
-			row["tag"] = op.Tag
-		}
-		if reason := safeReason(op.Reason); reason != "" {
-			row["reason"] = reason
-		}
-		if op.Modified {
-			row["modified"] = true
-		}
-		addSchemaStates(row, op.SchemaBefore, op.SchemaAfter)
+		row := api.HistoryEntry{OperationID: op.OperationID, Kind: op.Kind, App: op.App, Commit: op.Commit, State: op.State, Created: op.Started, Tag: op.Tag, Reason: safeReason(op.Reason), Modified: op.Modified, SchemaBefore: op.SchemaBefore, SchemaAfter: op.SchemaAfter}
 		out = append(out, row)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i]["created"].(time.Time).After(out[j]["created"].(time.Time)) })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
 	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
@@ -695,30 +674,15 @@ func (rt *routeRuntime) handleAudit(call routeCall) {
 		operationError(w, err)
 		return
 	}
-	out := make([]map[string]any, 0, len(rows))
+	out := make([]api.AuditEntry, 0, len(rows))
 	for _, a := range rows {
-		row := map[string]any{"operation_id": a.OperationID, "actor_id": a.ActorID, "actor_name": a.ActorName, "remote": a.Remote, "action": a.Action, "outcome": a.Outcome, "time": a.Time}
-		if a.Tag != "" {
-			row["tag"] = a.Tag
-		}
-		out = append(out, row)
+		out = append(out, api.AuditEntry{OperationID: a.OperationID, ActorID: a.ActorID, ActorName: a.ActorName, Remote: a.Remote, Action: a.Action, Outcome: a.Outcome, Time: a.Time, Tag: a.Tag})
 	}
 	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func publicRelease(r state.Release) map[string]any {
-	row := map[string]any{"id": r.ID, "app": r.App, "digest": r.Digest, "commit": r.Commit, "created": r.Created}
-	if r.OperationID != "" {
-		row["operation_id"] = r.OperationID
-	}
-	if r.Tag != "" {
-		row["tag"] = r.Tag
-	}
-	if r.Modified {
-		row["modified"] = true
-	}
-	addSchemaStates(row, r.SchemaBefore, r.SchemaAfter)
-	return row
+func publicRelease(r state.Release) api.HistoryEntry {
+	return api.HistoryEntry{ID: r.ID, App: r.App, Digest: r.Digest, Commit: r.Commit, Created: r.Created, OperationID: r.OperationID, Tag: r.Tag, Modified: r.Modified, SchemaBefore: r.SchemaBefore, SchemaAfter: r.SchemaAfter}
 }
 
 // historyDiffIDs reads the release numbers of a history diff: release is required, base is optional and means the release
@@ -868,19 +832,8 @@ func operationError(w http.ResponseWriter, err error) {
 	}
 	writeAPIError(w, err)
 }
-func publicOperation(o state.Operation) any {
-	return struct {
-		ID           string    `json:"id"`
-		State        string    `json:"state"`
-		Kind         string    `json:"kind"`
-		App          string    `json:"app"`
-		Commit       string    `json:"commit"`
-		Started      time.Time `json:"started"`
-		Error        string    `json:"error,omitempty"`
-		Reason       string    `json:"reason,omitempty"`
-		SchemaBefore string    `json:"schema_before,omitempty"`
-		SchemaAfter  string    `json:"schema_after,omitempty"`
-	}{o.ID, o.State, o.Kind, o.App, o.Commit, o.Started, safeOperationError(o), safeReason(o.Reason), o.SchemaBefore, o.SchemaAfter}
+func publicOperation(o state.Operation) api.Operation {
+	return api.Operation{ID: o.ID, State: o.State, Kind: o.Kind, App: o.App, Commit: o.Commit, Started: o.Started, Error: safeOperationError(o), Reason: safeReason(o.Reason), SchemaBefore: o.SchemaBefore, SchemaAfter: o.SchemaAfter}
 }
 
 // safeReason returns a failure reason when it is the public kind the deploy package writes: at most 300 bytes
@@ -922,16 +875,6 @@ func validReason(s string) bool {
 		}
 	}
 	return true
-}
-
-// addSchemaStates adds the recorded schema states to a history row when there are any.
-func addSchemaStates(row map[string]any, before, after string) {
-	if before != "" {
-		row["schema_before"] = before
-	}
-	if after != "" {
-		row["schema_after"] = after
-	}
 }
 
 func streamOperation(w http.ResponseWriter, r *http.Request, s *state.Store, id string, lim *limits) {
@@ -1007,10 +950,7 @@ func streamOperation(w http.ResponseWriter, r *http.Request, s *state.Store, id 
 				continue
 			}
 			op = latest
-			result, _ := json.Marshal(struct {
-				Status    string `json:"status"`
-				Operation any    `json:"operation"`
-			}{op.State, publicOperation(op)})
+			result, _ := json.Marshal(api.TerminalEvent{Status: op.State, Operation: publicOperation(op)})
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_, _ = fmt.Fprintf(w, "event: terminal\ndata: %s\n\n", result)
 			f.Flush()

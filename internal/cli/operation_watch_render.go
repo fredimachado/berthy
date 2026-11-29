@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"runtime"
 	"strings"
+
+	"berthy/internal/api"
 )
 
 type watchRender struct {
@@ -65,7 +68,7 @@ func (w *watchRender) accept(ev operationEvent) {
 	if err != nil {
 		return
 	}
-	var detail struct{ Step, Role, Status string }
+	var detail api.VerifyEvent
 	_ = json.Unmarshal(ev.Data, &detail)
 	if ev.ID != 0 {
 		switch ev.Kind {
@@ -171,7 +174,10 @@ func (w *watchRender) finish(state string, data []byte, output *watchOutput) int
 			if dec.Decode(&object) != nil {
 				return 1
 			}
-			object["output"], object["exit_code"] = output.Output, output.ExitCode
+			typ := reflect.TypeFor[api.OperationOutput]()
+			outputField, _ := typ.FieldByName("Output")
+			exitField, _ := typ.FieldByName("ExitCode")
+			object[outputField.Tag.Get("json")], object[exitField.Tag.Get("json")] = output.Output, output.ExitCode
 			data, _ = json.Marshal(object)
 		} else {
 			fmt.Fprint(w.out, output.Output)

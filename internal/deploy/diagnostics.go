@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
@@ -36,25 +37,7 @@ const (
 )
 
 // Diagnostic is evidence about one failed piece of an operation.
-type Diagnostic struct {
-	Kind        string               `json:"kind"`            // "task", "oneoff", "backup" or "compose"
-	Name        string               `json:"name"`            // service name, one-off hook role, backup name or Compose command
-	Role        string               `json:"role,omitempty"`  // of a backup: the hook list it ran in, "pre_hook" or "post_hook"
-	Index       int                  `json:"index,omitempty"` // 1-based position of a pre or post-deploy command or backup in the manifest
-	TaskID      string               `json:"task_id,omitempty"`
-	Container   string               `json:"container,omitempty"`
-	State       string               `json:"state,omitempty"` // Swarm task state or container state
-	Error       string               `json:"error,omitempty"` // Swarm task error or container error
-	ExitCode    *int                 `json:"exit_code,omitempty"`
-	OOMKilled   bool                 `json:"oom_killed,omitempty"`
-	Attempts    int                  `json:"attempts,omitempty"`      // how many times a retried one-off ran, when more than once
-	GaveUpAfter int                  `json:"gave_up_after,omitempty"` // the start attempts a rollout used up before it gave up on this role
-	Health      string               `json:"health,omitempty"`
-	HealthLog   []engine.HealthProbe `json:"health_log,omitempty"`
-	Logs        string               `json:"logs,omitempty"` // last lines, secrets redacted
-	Truncated   bool                 `json:"truncated,omitempty"`
-	Captured    time.Time            `json:"captured"`
-}
+type Diagnostic = api.Diagnostic
 
 // diagnosticEngine is what capture needs from Docker beyond the rollout. An engine without it records the Swarm view only.
 type diagnosticEngine interface {
