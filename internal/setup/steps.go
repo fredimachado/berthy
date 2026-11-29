@@ -549,12 +549,12 @@ func networkStep(ctx context.Context, s *Session) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if f.NetworkInspectFailed {
-		return "", "", fmt.Errorf("could not inspect network %s", name)
+	if f.NetworkError != "" {
+		return "", "", fmt.Errorf("could not inspect network %s: %s", name, clean(f.NetworkError))
 	}
 	if f.SwarmState == "active" && f.SwarmManager {
-		if f.IngressInspectFailed {
-			return "", "", errors.New("could not inspect network ingress")
+		if f.IngressError != "" {
+			return "", "", fmt.Errorf("could not inspect network ingress: %s", clean(f.IngressError))
 		}
 		if err := checkOverlaySubnets("ingress", f.IngressSubnets, f.HostPrefixes); err != nil {
 			return "", "", err
@@ -574,11 +574,11 @@ func networkStep(ctx context.Context, s *Session) (string, string, error) {
 		return "", "", err
 	}
 	if err := s.reprobe(ctx); err != nil {
-		return "", "", fmt.Errorf("could not verify network %s after creation", name)
+		return "", "", err
 	}
 	f = s.F
-	if f.NetworkInspectFailed {
-		return "", "", fmt.Errorf("could not inspect network %s", name)
+	if f.NetworkError != "" {
+		return "", "", fmt.Errorf("could not inspect network %s: %s", name, clean(f.NetworkError))
 	}
 	if !f.NetworkFound {
 		return "", "", fmt.Errorf("network %s was created but could not be found", name)
@@ -590,9 +590,6 @@ func networkStep(ctx context.Context, s *Session) (string, string, error) {
 }
 
 func checkSharedNetwork(name string, f *Facts) error {
-	if f.NetworkName != name {
-		return fmt.Errorf("could not inspect network %s: inspected network name does not match the requested name", name)
-	}
 	if f.NetworkDriver != "overlay" || f.NetworkScope != "swarm" || !f.NetworkAttachable {
 		return fmt.Errorf("network %s exists but is not an attachable overlay", name)
 	}

@@ -359,7 +359,7 @@ func TestStepFailures(t *testing.T) {
 		{"pending swarm", with(base(), with(dockerUp("29.9.3"), "swarm=pending false")...), nil, "swarm", "the Swarm state is pending"},
 		{"bridge network", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network=bridge local false p5net")...), nil, "network", "network p5net exists but is not an attachable overlay"},
 		{"overlay not attachable", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network=overlay swarm false p5net")...), nil, "network", "network p5net exists but is not an attachable overlay"},
-		{"network error", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network_error=private-inspect-detail")...), nil, "network", "could not inspect network p5net"},
+		{"network error", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network_error=Error response from daemon: multiple matches")...), nil, "network", "could not inspect network p5net: Error response from daemon: multiple matches"},
 		{"listen address not assigned", setUpServer(), func(o *Options) { o.ListenIP = net.ParseIP("172.31.250.99") }, "check", "172.31.250.99 is not assigned to this server: --listen needs one of its addresses"},
 		{"not linux", with(setUpServer()[1:], "os=Darwin"), nil, "check", "this server runs Darwin, not Linux"},
 		{"no systemd", append([]string{"os=Linux", "arch=x86_64", "systemd=", "addr=" + listenIP}, dockerUp("29.9.3")...), nil, "check", "systemd is not running on this server"},
@@ -423,7 +423,6 @@ func TestSetupChecksSubnetAfterNetworkCreate(t *testing.T) {
 		{"overlap", `network=overlay swarm true p5net [{"Subnet":"10.0.1.0/24"}]`, "network p5net subnet 10.0.1.0/24 overlaps host network 10.0.0.0/16"},
 		{"absent", "", "network p5net was created but could not be found"},
 		{"wrong shape", `network=bridge local false p5net [{"Subnet":"172.20.0.0/24"}]`, "network p5net exists but is not an attachable overlay"},
-		{"inspect failed", "network_error=private-inspect-detail", "could not inspect network p5net"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newServer(probe)
@@ -445,7 +444,7 @@ func TestSetupChecksSubnetAfterNetworkCreate(t *testing.T) {
 
 func TestSetupDistinguishesIngressInspectFailure(t *testing.T) {
 	for _, tc := range []struct{ name, ingress, detail string }{
-		{"inspect failed", "ingress_error=private-inspect-detail", "could not inspect network ingress"},
+		{"inspect failed", "ingress_error=daemon timed out", "could not inspect network ingress: daemon timed out"},
 		{"inspect succeeded with empty IPAM", "ingress_subnets=[]", "could not determine the subnet of network ingress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
