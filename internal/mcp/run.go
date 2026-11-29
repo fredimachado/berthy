@@ -79,7 +79,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := NewServer(Config{Target: target, ManifestDir: dir, Version: Version})
+	server := NewServer(Config{Target: target, ConfigPath: config, ManifestDir: dir, Version: Version})
 	err = server.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(stdin), Writer: nopCloser{stdout}})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(stderr, "mcp server stopped:", target.Redact(err.Error()))
