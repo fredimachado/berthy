@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func version19History(t *testing.T) (dir, keyFile string) {
+func frozenState(t *testing.T, schemaFile string) (dir, keyFile string) {
 	t.Helper()
 	ctx := t.Context()
 	dir = filepath.Join(t.TempDir(), "private")
@@ -37,17 +37,33 @@ func version19History(t *testing.T) (dir, keyFile string) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	schema, err := os.ReadFile("testdata/schema-v19.sql")
+	schema, err := os.ReadFile(schemaFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON; `+string(schema)); err != nil {
 		t.Fatal(err)
 	}
-	const oldManifest = `{"project":"demo","apps":{"api":{"kind":"image","image":"alpine","roles":{"web":{}},"deploy":{"retain":2},"env":{"secret":[{"DB_URL":"OLD_DB"}]}}}}`
 	if _, err := db.ExecContext(ctx, `INSERT INTO metadata VALUES('key_check',?)`, check); err != nil {
 		t.Fatal(err)
 	}
+	return dir, keyFile
+}
+
+func version19History(t *testing.T) (dir, keyFile string) {
+	t.Helper()
+	dir, keyFile = frozenState(t, "testdata/schema-v19.sql")
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	const oldManifest = `{"project":"demo","apps":{"api":{"kind":"image","image":"alpine","roles":{"web":{}},"deploy":{"retain":2},"env":{"secret":[{"DB_URL":"OLD_DB"}]}}}}`
 	if _, err := db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<7)
 		INSERT INTO operations(id,environment,request_id,actor_id,actor_name,remote,kind,app,commit_sha,request_hash,public_request,state,started,error,schema_before,schema_after)
 		SELECT 'legacy-'||i,'test','req-'||i,'admin','legacy admin','','deploy','api','',zeroblob(32),CAST('{"version_tag":"v19"}' AS BLOB),
