@@ -133,7 +133,7 @@ func isDryRun(rest []string, method string, body []byte) bool {
 		return false
 	}
 	var v api.DryRunRequest
-	_ = json.Unmarshal(body, &v) //nolint:errcheck // The route validates the body; a failed probe does not request a dry run.
+	_ = json.Unmarshal(body, &v) //nolint:errcheck // The strict route decoder rejects duplicate or mistyped dry_run fields before accepting the request.
 	return v.DryRun
 }
 
