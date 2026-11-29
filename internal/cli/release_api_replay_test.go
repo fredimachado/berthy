@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -310,14 +311,30 @@ func releaseApprovalPlan(t *testing.T, path string) {
 		t.Fatalf("held: %+v", a)
 	}
 	type held struct {
-		ID      string          `json:"approval_id"`
-		Expires time.Time       `json:"expires"`
-		Plan    json.RawMessage `json:"plan"`
+		ID      string
+		Expires time.Time
+		Plan    json.RawMessage
 	}
-	var x, y held
-	if json.Unmarshal(a.Body, &x) != nil || json.Unmarshal(b.Body, &y) != nil || x.ID == "" || y.ID == "" || x.Expires.IsZero() || y.Expires.IsZero() {
-		t.Fatal("invalid held response")
+	readHeld := func(body []byte) held {
+		t.Helper()
+		var fields map[string]json.RawMessage
+		var h held
+		if json.Unmarshal(body, &fields) != nil {
+			t.Fatal("invalid held response")
+		}
+		id, hasID := fields["approval_id"]
+		expires, hasExpiry := fields["expires"]
+		plan, hasPlan := fields["plan"]
+		if !hasID || !hasExpiry || !hasPlan || json.Unmarshal(id, &h.ID) != nil || json.Unmarshal(expires, &h.Expires) != nil || h.Expires.IsZero() {
+			t.Fatalf("missing or invalid held response fields: %s", body)
+		}
+		if _, err := hex.DecodeString(h.ID); err != nil || len(h.ID) != 32 {
+			t.Fatalf("invalid approval id %q", h.ID)
+		}
+		h.Plan = plan
+		return h
 	}
+	x, y := readHeld(a.Body), readHeld(b.Body)
 	if !bytes.Equal(x.Plan, y.Plan) || !bytes.Contains(x.Plan, []byte("[redacted]")) {
 		t.Fatalf("approval plans differ: %s / %s", x.Plan, y.Plan)
 	}
