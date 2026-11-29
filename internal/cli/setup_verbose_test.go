@@ -18,6 +18,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/setup"
+	"berthy/internal/setuptest"
 )
 
 // freshNoDocker is a server with nothing set up. Its probe changes as setup changes the server: no Docker, then Docker with no
@@ -25,8 +26,28 @@ import (
 func freshNoDocker(t *testing.T, target string) *setupServer {
 	t.Helper()
 	withSetupBuild(t, elfBinary(t))
-	dockerOnly := freshProbe + "docker=/usr/bin/docker\ndocker_client_version=29.9.3\ndocker_active=active\ndocker_enabled=enabled\ndocker_version=29.9.3\n"
-	return &setupServer{target: target, probes: []string{freshProbe, dockerOnly + "swarm=inactive false\n", dockerOnly + "swarm=active true\n" + `ingress_subnets=[{"Subnet":"10.254.0.0/24"}]` + "\n", dockerProbe}}
+	stages := []string{freshProbe()}
+	for _, swarm := range []string{"inactive false", "active true"} {
+		p := setuptest.NewProbeFacts(requestedNetwork)
+		p["swarm"] = []string{swarm}
+		if swarm == "inactive false" {
+			p["ingress_subnets"] = []string{""}
+		}
+		p["network"] = []string{""}
+		stages = append(stages, renderProbe(p))
+	}
+	stages = append(stages, renderProbe(setuptest.NewProbeFacts(requestedNetwork)))
+	return &setupServer{target: target, probes: stages}
+}
+
+func TestFreshNoDockerProbeStages(t *testing.T) {
+	server := freshNoDocker(t, "ops@s1")
+	for i, wantIngress := range []bool{false, false, true, true} {
+		facts := setup.ParseFacts(server.probes[i])
+		if got := len(facts.IngressSubnets) != 0; got != wantIngress {
+			t.Errorf("stage %d ingress present = %v, want %v", i, got, wantIngress)
+		}
+	}
 }
 
 // setupArgs are the arguments of a setup of p5 on ops@s1 that reads no manifest, plus extra.
