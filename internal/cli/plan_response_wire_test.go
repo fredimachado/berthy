@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"berthy/internal/api"
 )
 
 func TestPlanResponseWire(t *testing.T) {
@@ -51,6 +53,54 @@ func TestPlanResponseWire(t *testing.T) {
 			var out, errs bytes.Buffer
 			if code := tc.print(&out, &errs, []byte(tc.wire)); code != 0 || !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("exit %d out %q err %q", code, out.String(), errs.String())
+			}
+		})
+	}
+}
+
+func TestDeployDiffPreviewUsesSharedFieldTags(t *testing.T) {
+	after := "1"
+	detail, err := json.Marshal(api.ReleaseDiff{Base: 1, Fields: []api.DiffField{{Path: []string{"env", "FEATURE_X"}, After: &after}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := []byte(`{"diff":{"same":true},"release_diff":` + string(detail) + `}`)
+	preview, err := readDeployDiffPreview(wire)
+	if err != nil || len(preview.Fields) != 1 || preview.Fields[0].After == nil || *preview.Fields[0].After != after {
+		t.Fatalf("preview %+v: %v", preview, err)
+	}
+}
+
+func TestDeployDiffPreviewPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		valid        bool
+	}{
+		{"zero with empty fields", `{"base":0,"fields":[]}`, true},
+		{"missing base", `{"fields":[]}`, false},
+		{"null base", `{"base":null,"fields":[]}`, false},
+		{"missing fields", `{"base":0}`, false},
+		{"null fields", `{"base":0,"fields":null}`, false},
+		{"null before", `{"base":1,"fields":[{"path":["env","A"],"before":null,"after":"x"}]}`, false},
+		{"null after", `{"base":1,"fields":[{"path":["env","A"],"before":"x","after":null}]}`, false},
+		{"null note", `{"base":1,"fields":[{"path":["env","A"],"note":null}]}`, false},
+		{"empty note", `{"base":1,"fields":[{"path":["env","A"],"note":""}]}`, false},
+		{"note with side", `{"base":1,"fields":[{"path":["env","A"],"note":"n","after":"x"}]}`, false},
+		{"no side or note", `{"base":1,"fields":[{"path":["env","A"]}]}`, false},
+		{"empty after", `{"base":1,"fields":[{"path":["env","A"],"after":""}]}`, true},
+		{"unknown member", `{"base":1,"fields":[{"path":["env","A"],"after":"x","other":true}]}`, false},
+		{"case variant", `{"base":1,"fields":[{"path":["env","A"],"After":"x"}]}`, false},
+		{"duplicate member", `{"base":1,"fields":[{"path":["env","A"],"after":"x","after":"y"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compact := `{"same":true}`
+			if strings.Contains(tc.detail, `"base":0`) || tc.name == "missing base" || tc.name == "null base" {
+				compact = `{"new":true}`
+			}
+			wire := []byte(`{"diff":` + compact + `,"release_diff":` + tc.detail + `}`)
+			got, err := readDeployDiffPreview(wire)
+			if (err == nil) != tc.valid {
+				t.Fatalf("preview %+v error %v, valid %v", got, err, tc.valid)
 			}
 		})
 	}
