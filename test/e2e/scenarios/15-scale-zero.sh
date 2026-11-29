@@ -27,8 +27,18 @@ expect_eq "no container runs right after the scale" "0" "$(running_count)"
 # 3. ps shows the web app's main role at 0 desired and 0 running.
 out=$(adm ps 2>&1); code=$?
 expect_code "ps answers" 0 "$code" "$out"
-expect_contains "ps shows the main role at 0 desired and 0 running" "$out" \
-  $'ref: \n  kind: image\n  name: web\nroles: \n  desired: 0\n  name: main\n  replicas: \n  running: 0'
+if awk '$1 == "web" && $2 == "image" && $3 == "main" && $5 == "0/0" { found=1 } END { exit !found }' <<< "$out"; then
+  pass "ps shows the main role at 0 desired and 0 running"
+else
+  fail "ps shows the main role at 0 desired and 0 running" "$out"
+fi
+json=$(adm ps --json 2>&1); code=$?
+expect_code "ps JSON answers" 0 "$code" "$json"
+if [ "$code" -eq 0 ] && jq -e 'any(.[]; .ref.kind == "image" and .ref.name == "web" and any(.roles[]; .name == "main" and .desired == 0 and .running == 0))' <<< "$json" >/dev/null; then
+  pass "ps JSON shows zero desired and running"
+else
+  fail "ps JSON shows zero desired and running" "$json"
+fi
 
 # 4. wait returns at once for a stopped role.
 start=$SECONDS

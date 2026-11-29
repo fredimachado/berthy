@@ -134,6 +134,31 @@ else
   fail "default inventory contains managed refs and excludes unmanaged fixtures" "$json"
 fi
 
+text=$(adm ps 2>&1); code=$?
+expect_code "managed ps table answers" 0 "$code" "$text"
+if awk -v project="$managed_project" '$1 == "db" && $2 == "compose" && $4 == project { found=1 } END { exit !found }' <<< "$text"; then pass "managed table shows the Compose project"; else fail "managed table shows the Compose project" "$text"; fi
+if awk '$1 == "web" && $2 == "image" && /2 services/ { found=1 } END { exit !found }' <<< "$text"; then pass "managed table summarizes image services"; else fail "managed table summarizes image services" "$text"; fi
+for name in web db; do
+  if awk -v name="$name" '$1 == name { found=1 } END { exit !found }' <<< "$text"; then pass "managed table contains $name"; else fail "managed table contains $name" "$text"; fi
+done
+for name in "$foreign" "$similar" "$foreign_project"; do
+  if awk -v name="$name" '$1 == name { found=1 } END { exit !found }' <<< "$text"; then fail "managed table excludes $name" "$text"; else pass "managed table excludes $name"; fi
+done
+all_json=$(adm ps --all --json 2>&1); code=$?
+expect_code "all inventory JSON answers" 0 "$code" "$all_json"
+if [ "$code" -eq 0 ] && jq -e --arg db "$managed_project" --arg foreign "$foreign" --arg similar "$similar" --arg project "$foreign_project" '
+  any(.[]; .ref.kind == "image" and .ref.name == "web") and
+  any(.[]; .ref.kind == "compose" and .ref.name == $db) and
+  any(.[]; .ref.name == $foreign and .managed == false) and
+  any(.[]; .ref.name == $similar and .managed == false) and
+  any(.[]; .ref.name == $project and .managed == false)
+' <<< "$all_json" >/dev/null; then pass "all JSON includes each fixture"; else fail "all JSON includes each fixture" "$all_json"; fi
+all_text=$(adm ps --all 2>&1); code=$?
+expect_code "all inventory table answers" 0 "$code" "$all_text"
+for name in web db "$foreign" "$similar" "$foreign_project"; do
+  if awk -v name="$name" '$1 == name { found=1 } END { exit !found }' <<< "$all_text"; then pass "all table contains $name"; else fail "all table contains $name" "$all_text"; fi
+done
+
 main_name=$(d service inspect -f '{{.Spec.Name}}' "$PROJECT-$ENVN-web-main"); code=$?
 expect_code "inspect main Docker service name" 0 "$code"
 worker_name=$(d service inspect -f '{{.Spec.Name}}' "$PROJECT-$ENVN-web-worker"); code=$?
@@ -152,6 +177,14 @@ if jq -e --arg main "$main_name" --arg worker "$worker_name" --arg project "$com
 else
   fail "inventory names the recorded Docker services and Compose project" "$json"
 fi
+image_detail=$(adm describe web --json 2>&1); code=$?
+expect_code "describe the multi-role image" 0 "$code" "$image_detail"
+if [ "$code" -eq 0 ] && jq -e --arg main "$main_name" --arg worker "$worker_name" 'any(.roles[]; .name == "main" and .docker_name == $main) and any(.roles[]; .name == "worker" and .docker_name == $worker)' <<< "$image_detail" >/dev/null; then
+  pass "image detail identifies both Docker services"
+else
+  fail "image detail identifies both Docker services" "$image_detail"
+fi
+
 detail=$(adm describe "compose:$managed_project" --json 2>"$RUN/inventory-describe.err"); code=$?
 expect_code "describe the managed Compose project by canonical ref" 0 "$code" "$(cat "$RUN/inventory-describe.err")"
 if [ "$code" -eq 0 ] && jq -e --arg project "$compose_name" '.ref.kind == "compose" and .ref.name == $project and .app_key == "db" and .docker_name == $project' <<< "$detail" >/dev/null; then
