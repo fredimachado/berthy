@@ -1,0 +1,104 @@
+package agent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"berthy/internal/state"
+)
+
+func wireReadCheck(t *testing.T, name string, w *httptest.ResponseRecorder, ids ...string) {
+	t.Helper()
+	if w.Code != 200 {
+		t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for i, id := range ids {
+		body = strings.ReplaceAll(body, id, []string{"{{SUCCESS}}", "{{FAIL}}"}[i])
+	}
+	path := filepath.Join("..", "api", "testdata", name)
+
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != string(want) {
+		t.Fatalf("%s: got %q want %q", name, body, want)
+	}
+}
+
+func TestOperationReadWire(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	ctx := t.Context()
+	op, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire", ActorID: "ci", Kind: "deploy", App: "api", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.PutDiagnostics(ctx, op.ID, []json.RawMessage{json.RawMessage(`{"kind":"task","name":"api-web","role":"web","state":"failed","exit_code":1,"logs":"failed\n","captured":"2026-11-16T10:00:00Z"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.AppendEvent(ctx, op.ID, state.Event{Kind: "verify", Data: json.RawMessage(`{"check":"network","role":"web","status":"ok","step":"ready"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Finish(ctx, op.ID, state.Outcome{State: "failed", Err: "rollout failed and was cleaned up", Reason: "role web failed"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE operations SET started=1700000000000`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path string }{
+		{"operation-read.golden", "/operations/" + op.ID},
+		{"diagnostics-read.golden", "/operations/" + op.ID + "/diagnostics"},
+		{"events-read.golden", "/operations/" + op.ID + "/events?progress=1"},
+	} {
+		wireReadCheck(t, tc.name, f.call("GET", tc.path, apDeployToken, ""), op.ID)
+	}
+}
+
+func TestHistoryReadWire(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	ctx := context.Background()
+	success, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire-ok", ActorID: "ci", ActorName: "ci", Kind: "deploy", App: "api", Commit: "abc", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Finish(ctx, success.ID, state.Outcome{State: "succeeded", SchemaBefore: "v0", SchemaAfter: "v1", Release: &state.Release{App: "api", Digest: "sha256:wire", Commit: "abc", Tag: "v1", Manifest: []byte(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	failed, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire-fail", ActorID: "ci", ActorName: "ci", Kind: "deploy", App: "api", Commit: "def", Modified: true, PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Finish(ctx, failed.ID, state.Outcome{State: "failed", Err: "rollout failed and was cleaned up", Reason: "role web failed", SchemaBefore: "v1", SchemaAfter: "v2"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{`UPDATE releases SET created=1700000000000`, `UPDATE operations SET started=1700000001000 WHERE request_id='wire-fail'`, `UPDATE audit SET created=1700000002000`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, path, token string }{
+		{"history-read.golden", "/history/api", apReadToken},
+		{"history-empty.golden", "/history/other", apReadToken},
+		{"applied-read.golden", "/applied/api", apReadToken},
+		{"audit-read.golden", "/audit", apAdminToken},
+	} {
+		wireReadCheck(t, tc.name, f.call("GET", tc.path, tc.token, ""), success.ID, failed.ID)
+	}
+}
