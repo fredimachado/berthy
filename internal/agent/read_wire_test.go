@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -71,7 +72,28 @@ func TestOperationReadWire(t *testing.T) {
 		{"diagnostics-read.golden", "/operations/" + op.ID + "/diagnostics"},
 		{"events-read.golden", "/operations/" + op.ID + "/events?progress=1"},
 	} {
-		t.Run(tc.name, func(t *testing.T) { wireReadCheck(t, tc.name, f.call("GET", tc.path, apDeployToken, ""), op.ID) })
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "events-read.golden" {
+				wireReadCheck(t, tc.name, f.call("GET", tc.path, apDeployToken, ""), op.ID)
+				return
+			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				r := httptest.NewRequest(http.MethodGet, "/v1/projects/demo/environments/lab"+tc.path, nil).WithContext(ctx)
+				r.Header.Set("Authorization", "Bearer "+apDeployToken)
+				w := httptest.NewRecorder()
+				done := make(chan struct{})
+				go func() { defer close(done); f.h.ServeHTTP(w, r) }()
+				defer func() { cancel(); <-done }()
+				synctest.Wait()
+				select {
+				case <-done:
+					wireReadCheck(t, tc.name, w, op.ID)
+				default:
+					t.Fatal("terminal event stream did not finish")
+				}
+			})
+		})
 	}
 	run, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire-output", ActorID: "ci", Kind: "run", App: "api", PublicRequest: []byte(`{}`)})
 	if err != nil {
