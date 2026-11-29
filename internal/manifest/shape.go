@@ -40,7 +40,7 @@ func (w *shapeWalk) walk(n *yaml.Node, t reflect.Type, path, field, owner string
 	if reflect.PointerTo(t).Implements(jsonUnmarshaler) {
 		var v any
 		if n.Decode(&v) == nil {
-			b, _ := json.Marshal(v)
+			b, _ := json.Marshal(v) //nolint:errcheck // DecodeJSON has already established that this node is valid JSON.
 			if err := reflect.New(t).Interface().(json.Unmarshaler).UnmarshalJSON(b); err != nil {
 				w.shape(path, err.Error())
 			}

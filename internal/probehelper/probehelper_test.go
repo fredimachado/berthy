@@ -3,6 +3,7 @@ package probehelper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -288,12 +289,18 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 	joined := false
 	defer func() {
 		cancel()
+		l.Close()
 		if !joined {
-			l.Close()
-			<-done
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("server did not stop during cleanup")
+			}
 		}
 	}()
-	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/probe", strings.NewReader(`{"kind":"tcp","target":"127.0.0.1:1","timeout_ms":1000}`))
+	requestCtx, cancelRequest := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRequest()
+	req, _ := http.NewRequestWithContext(requestCtx, http.MethodPost, "http://"+addr+"/probe", strings.NewReader(`{"kind":"tcp","target":"127.0.0.1:1","timeout_ms":1000}`))
 	req.Header.Set("Authorization", "Bearer "+testToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -312,5 +319,63 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve did not return after its context ended")
+	}
+}
+
+var errListenerClose = errors.New("listener close failed")
+
+type failingCloseListener struct {
+	net.Listener
+	accepting chan struct{}
+}
+
+func (l failingCloseListener) Accept() (net.Conn, error) {
+	select {
+	case l.accepting <- struct{}{}:
+	default:
+	}
+	return l.Listener.Accept()
+}
+
+func (l failingCloseListener) Close() error {
+	_ = l.Listener.Close()
+	return errListenerClose
+}
+
+func TestServeReportsShutdownFailure(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	accepting := make(chan struct{}, 1)
+	go func() { done <- serveListener(ctx, failingCloseListener{l, accepting}, testToken) }()
+	joined := false
+	defer func() {
+		cancel()
+		l.Close()
+		if !joined {
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("server did not stop during cleanup")
+			}
+		}
+	}()
+	select {
+	case <-accepting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not enter Accept")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		joined = true
+		if !errors.Is(err, errListenerClose) {
+			t.Fatalf("shutdown error = %v, want %v", err, errListenerClose)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not stop")
 	}
 }

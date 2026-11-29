@@ -207,7 +207,7 @@ func (e Env) SecretNames() []string {
 		add(s.Secret)
 	}
 	for _, t := range e.Template {
-		refs, _ := TemplateRefs(t)
+		refs, _ := TemplateRefs(t) //nolint:errcheck // Validation refuses malformed templates, which contribute no references.
 		for _, name := range refs {
 			add(name)
 		}
@@ -293,6 +293,19 @@ const (
 	maxCommandRetries     = 5
 )
 
+var (
+	defaultCommandDuration = mustParseDefaultDuration(defaultCommandTimeout)
+	defaultJobDuration     = mustParseDefaultDuration(defaultJobTimeout)
+)
+
+func mustParseDefaultDuration(value string) time.Duration {
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
 // StartAttemptLimit is how many failed task starts a rollout of the app tolerates. A manifest stored before the setting
 // existed answers with the default.
 func (d Deploy) StartAttemptLimit() int {
@@ -305,7 +318,7 @@ func (d Deploy) StartAttemptLimit() int {
 func commandTimeout(s string) time.Duration {
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {
-		d, _ = time.ParseDuration(defaultCommandTimeout)
+		d = defaultCommandDuration
 	}
 	return d
 }
@@ -345,7 +358,7 @@ func (x Migrations) RetryCount() int { return commandRetries(x.Retries) }
 func (j Job) TimeoutDuration() time.Duration {
 	d, err := time.ParseDuration(j.Timeout)
 	if err != nil {
-		d, _ = time.ParseDuration(defaultJobTimeout)
+		d = defaultJobDuration
 	}
 	return d
 }
@@ -371,7 +384,7 @@ type Backup struct {
 func (b Backup) TimeoutDuration() time.Duration {
 	d, err := time.ParseDuration(b.Timeout)
 	if err != nil {
-		d, _ = time.ParseDuration(defaultJobTimeout)
+		d = defaultJobDuration
 	}
 	return d
 }

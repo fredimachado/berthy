@@ -226,7 +226,7 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 	for i, s := range a.Env.Secret {
 		sp := path + ".secret." + strconv.Itoa(i)
 		switch {
-		case (s.Var == TunnelTokenSecret || s.Secret == TunnelTokenSecret) && !(m.Connector && name == ConnectorAppName):
+		case (s.Var == TunnelTokenSecret || s.Secret == TunnelTokenSecret) && (!m.Connector || name != ConnectorAppName):
 			p.add(sp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
 		case strings.HasPrefix(s.Var, berthyEnvPrefix):
 			p.add(sp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)

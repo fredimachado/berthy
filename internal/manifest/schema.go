@@ -53,7 +53,7 @@ func (b schemaBuilder) node(t reflect.Type, path string) (map[string]any, error)
 	case reflect.Map:
 		ph, ok := placeholder(path)
 		if !ok {
-			return nil, fmt.Errorf("Keys has no key under %s.<...>, which names the keys of that map", path)
+			return nil, fmt.Errorf("Keys has no key under %s.<...>, which names the keys of that map", path) //nolint:staticcheck // Keys names the manifest key registry.
 		}
 		elem, err := b.node(t.Elem(), path+"."+ph)
 		if err != nil {
