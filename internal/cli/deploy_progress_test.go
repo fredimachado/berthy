@@ -771,7 +771,7 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	statusPath := "/v1/operations/" + id
 	var requests []string
 	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
-		requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
+		requests = append(requests, r.URL.RequestURI())
 		var body io.Reader = strings.NewReader("id: 1\nevent: accepted\ndata: {}\n\n")
 		if r.URL.Path == statusPath {
 			body = cancelAtEOF{strings.NewReader(`{"state":"running"}`), cancel}
@@ -781,7 +781,7 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	base, _ := url.Parse("http://agent.invalid")
 	var out, errs bytes.Buffer
 	got := watchOperation(ctx, client, base, "token", "/v1/", id, events, &out, &errs, false, "deploy", "dev", "demo", operationWatchOptions{config: "/tmp/private config.json"})
-	if got != 130 || len(requests) != 2 || requests[0] != events+"?progress=1" || requests[1] != statusPath+"?" {
+	if got != 130 || len(requests) != 2 || requests[0] != events+"?progress=1" || requests[1] != strings.TrimSuffix(events, "/events") {
 		t.Fatalf("exit=%d requests=%q", got, requests)
 	}
 	lines := strings.Split(errs.String(), "\n")
