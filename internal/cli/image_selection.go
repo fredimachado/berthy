@@ -310,7 +310,7 @@ func safeDeployPlan(data []byte, token string, asJSON bool, extra ...string) (ma
 		return nil, errors.New("invalid agent deploy plan")
 	}
 	tokens := append([]string{token}, extra...)
-	for _, key := range []string{"app", "image", "tag"} {
+	for _, key := range []string{jsonField[api.DeployPlan]("App"), jsonField[api.DeployPlan]("Image"), jsonField[api.DeployPlan]("Tag")} {
 		if value, ok := plan[key].(string); ok && redactSecretText(value, tokens...) != value {
 			return nil, errors.New("cannot safely display deploy selection")
 		}
@@ -346,7 +346,7 @@ func redactDeployValue(value any, text bool, tokens ...string) (any, error) {
 		safe := make(map[string]any, len(v))
 		for key, item := range v {
 			name := sanitize(key)
-			for _, decision := range []string{"app", "image", "tag", "roles", "blockers", "compose"} {
+			for _, decision := range []string{jsonField[api.DeployPlan]("App"), jsonField[api.DeployPlan]("Image"), jsonField[api.DeployPlan]("Tag"), jsonField[api.DeployPlan]("Roles"), jsonField[api.DeployPlan]("Blockers"), jsonField[api.DeployPlan]("Compose")} {
 				if strings.EqualFold(key, decision) && name != key {
 					return nil, errors.New("cannot safely display deploy plan")
 				}
