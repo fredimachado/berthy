@@ -352,8 +352,25 @@ func TestStartupLogsUnderlyingCauseWithOnlyPublicReasonOverHTTP(t *testing.T) {
 		t.Fatal("fixture unexpectedly opened")
 	}
 	var log []string
-	sh.Log = testMessageLogger(func(s string) { log = append(log, s) })
+	var logMu sync.Mutex
+	sh.Log = testMessageLogger(func(s string) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		log = append(log, s)
+	})
 	h := openHost(t, sh, f)
+	start := make(chan struct{})
+	var writers sync.WaitGroup
+	for range 8 {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			<-start
+			sh.Log.Info("concurrent worker log")
+		}()
+	}
+	close(start)
+	writers.Wait()
 	h.Close()
 	w := serve(h, "GET", id.APIPath()+"agent", adminOf(f, 0), "")
 	expectEnvironmentFailed(t, w, id, "cannot open state")
@@ -362,6 +379,9 @@ func TestStartupLogsUnderlyingCauseWithOnlyPublicReasonOverHTTP(t *testing.T) {
 	}
 	if got := strings.Join(log, "\n"); !strings.Contains(got, id.String()+":") || !strings.Contains(got, cause.Error()) {
 		t.Errorf("journal = %q, want pair and underlying open error", got)
+	}
+	if got := strings.Count(strings.Join(log, "\n"), "concurrent worker log"); got != 8 {
+		t.Errorf("concurrent worker logs = %d, want 8", got)
 	}
 }
 
