@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,4 +32,10 @@ func TestRemainingReadResponseWire(t *testing.T) {
 	if code := printChecks(&out, &errs, read("read8-cluster-checks.golden"), false, true); code != 0 || !strings.Contains(out.String(), "node") {
 		t.Fatalf("cluster: %d %q %q", code, out.String(), errs.String())
 	}
+	out.Reset()
+	errs.Reset()
+	if code := readStream(context.Background(), strings.NewReader(string(read("read8-log-done.golden"))), &out, &errs, false); code != 0 {
+		t.Fatalf("log completion: %d %q %q", code, out.String(), errs.String())
+	}
+
 }

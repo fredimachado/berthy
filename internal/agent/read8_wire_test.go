@@ -66,6 +66,14 @@ func TestReadResponseWire(t *testing.T) {
 			read8Fixture(t, tc.name, normalize(w.Body.String()))
 		})
 	}
+	t.Run("configured protection", func(t *testing.T) {
+		configured := newApprovalFixture(t, true, nil)
+		w := configured.call("GET", "/agent", apReadToken, "")
+		if w.Code != 200 {
+			t.Fatalf("agent %d %s", w.Code, w.Body.String())
+		}
+		read8Fixture(t, "read8-agent-configured.golden", normalize(w.Body.String()))
+	})
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := f.s.PutCheck(t.Context(), state.CheckState{Name: "disk", State: "ok", Detail: "ready", Since: now}); err != nil {
 		t.Fatal(err)
