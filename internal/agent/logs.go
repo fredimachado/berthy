@@ -184,7 +184,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 						send("error", public)
 					}
 				} else {
-					send("done", map[string]bool{"complete": true})
+					send("done", api.LogDone{Complete: true})
 				}
 				return
 			}

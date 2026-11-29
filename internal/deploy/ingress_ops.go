@@ -670,45 +670,15 @@ func serviceMissing(err error) bool {
 	return errors.As(err, &status) && status.Code == 404
 }
 
-// TunnelStatus is the tunnel as Cloudflare reports it.
-type TunnelStatus struct {
-	Name        string `json:"name"`
-	ID          string `json:"id"`
-	Status      string `json:"status,omitempty"`
-	Connections int    `json:"connections"`
-}
-
-// RoleStatus is one bound connector role: its service, and how many of its replicas run healthy.
-type RoleStatus struct {
-	Role    string `json:"role"`
-	Service string `json:"service"`
-	Running int    `json:"running"`
-	Desired int    `json:"desired"`
-}
-
-// RouteStatus is one stored route. DNS is managed, missing or off, and empty when Cloudflare could not be asked.
-type RouteStatus struct {
-	Hostname string `json:"hostname"`
-	App      string `json:"app"`
-	Role     string `json:"role"`
-	Target   string `json:"target"`
-	DNS      string `json:"dns,omitempty"`
-}
+// Ingress status contracts are shared with the agent's clients.
+type TunnelStatus = api.TunnelStatus
+type RoleStatus = api.RoleStatus
+type RouteStatus = api.RouteStatus
+type IngressStatus = api.IngressStatus
 
 // problemConnectorNotDeployed is the problem status reports when managed ingress is configured but the connector app has
 // no applied release, so no connector runs for the tunnel.
 const problemConnectorNotDeployed = "connector not deployed; run ingress apply"
-
-// IngressStatus is what ingress status shows. Connector lists the bound connector roles, and is empty while the connector
-// has no applied release; Problems then says why.
-type IngressStatus struct {
-	Configured bool          `json:"configured"`
-	Tunnel     *TunnelStatus `json:"tunnel,omitempty"`
-	Cloudflare string        `json:"cloudflare,omitempty"`
-	Connector  []RoleStatus  `json:"connector"`
-	Routes     []RouteStatus `json:"routes"`
-	Problems   []string      `json:"problems,omitempty"`
-}
 
 // IngressStatus reports the tunnel as Cloudflare sees it, the connector's replicas and every stored route. A Cloudflare
 // failure is reported in the result, not returned as an error.

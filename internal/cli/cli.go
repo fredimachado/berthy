@@ -748,9 +748,7 @@ func readStream(ctx context.Context, r io.Reader, out, errout io.Writer, jsonOut
 	err := agentclient.ReadEvents(ctx, r, func(event, payload string) error {
 		switch event {
 		case "done":
-			var v struct {
-				Complete bool `json:"complete"`
-			}
+			var v api.LogDone
 			if json.Unmarshal([]byte(payload), &v) != nil || !v.Complete {
 				return agentclient.ErrInvalidEvent
 			}
@@ -825,16 +823,22 @@ func printChecks(out, errout io.Writer, body []byte, asJSON, cluster bool) int {
 		fmt.Fprintln(out, pretty.String())
 		return 0
 	}
-	var rows []struct {
-		Server string    `json:"server"`
-		Name   string    `json:"name"`
-		State  string    `json:"state"`
-		Detail string    `json:"detail"`
-		Since  time.Time `json:"since"`
-	}
-	if json.Unmarshal(body, &rows) != nil {
-		fmt.Fprintln(errout, "invalid agent response")
-		return 1
+	var rows []api.ClusterCheckState
+	if cluster {
+		if json.Unmarshal(body, &rows) != nil {
+			fmt.Fprintln(errout, "invalid agent response")
+			return 1
+		}
+	} else {
+		var checks []api.CheckState
+		if json.Unmarshal(body, &checks) != nil {
+			fmt.Fprintln(errout, "invalid agent response")
+			return 1
+		}
+		rows = make([]api.ClusterCheckState, len(checks))
+		for i, c := range checks {
+			rows[i] = api.ClusterCheckState{Name: c.Name, State: c.State, Detail: c.Detail, Since: c.Since}
+		}
 	}
 	if len(rows) == 0 {
 		fmt.Fprintln(out, "no checks yet")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -43,7 +44,7 @@ func runVersions(ctx context.Context, c *http.Client, t *agentclient.Target, f c
 		printRefusal(errout, terminalSafe(err.Error()), !f.json)
 		return 1
 	}
-	body, err := json.Marshal(api.ImageLookup{Manifest: *m, App: f.pos[0]})
+	body, err := json.Marshal(api.ImageTagsRequest{Manifest: *m, App: f.pos[0]})
 	if err != nil {
 		fmt.Fprintln(errout, "invalid manifest")
 		return 1
@@ -108,6 +109,11 @@ func decodeImageTags(data []byte) (api.ImageTags, bool) {
 	if err != nil || token != json.Delim('{') {
 		return result, false
 	}
+	typ := reflect.TypeFor[api.ImageTags]()
+	repositoryField, _ := typ.FieldByName("Repository")
+	tagsField, _ := typ.FieldByName("Tags")
+	repositoryKey, _, _ := strings.Cut(repositoryField.Tag.Get("json"), ",")
+	tagsKey, _, _ := strings.Cut(tagsField.Tag.Get("json"), ",")
 	var repository *string
 	var tags *[]string
 	for dec.More() {
@@ -120,15 +126,15 @@ func decodeImageTags(data []byte) (api.ImageTags, bool) {
 			return result, false
 		}
 		switch {
-		case strings.EqualFold(key, "repository"):
-			if key != "repository" || repository != nil {
+		case strings.EqualFold(key, repositoryKey):
+			if key != repositoryKey || repository != nil {
 				return result, false
 			}
 			if dec.Decode(&repository) != nil || repository == nil {
 				return result, false
 			}
-		case strings.EqualFold(key, "tags"):
-			if key != "tags" || tags != nil {
+		case strings.EqualFold(key, tagsKey):
+			if key != tagsKey || tags != nil {
 				return result, false
 			}
 			if dec.Decode(&tags) != nil || tags == nil || *tags == nil {

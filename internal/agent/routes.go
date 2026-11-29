@@ -98,7 +98,7 @@ func init() {
 func declaredRoutes() []envRoute {
 	return []envRoute{
 		jsonRoute[api.ImageLookup](envRoute{pattern: "images/resolve", method: "POST", scope: "admin"}, (*routeRuntime).handleImageResolve),
-		jsonRoute[imageTagsLookup](envRoute{pattern: "images/tags", method: "POST", scope: "admin"}, (*routeRuntime).handleImageTags),
+		jsonRoute[api.ImageTagsRequest](envRoute{pattern: "images/tags", method: "POST", scope: "admin"}, (*routeRuntime).handleImageTags),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "deploys", method: "POST", scope: "deploy", kind: "deploy", gateDryRun: true, summary: summarizeDeploy}, (*routeRuntime).handleAdmission),
 		jsonRoute[api.ApplyRequest](envRoute{pattern: "apply", method: "POST", scope: "deploy", kind: "apply", gateDryRun: true, summary: fixedSummary("apply the environment settings")}, (*routeRuntime).handleApply),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "rollback", method: "POST", scope: "deploy", kind: "rollback", gateDryRun: true, summary: summarizeRollback}, (*routeRuntime).handleAdmission),

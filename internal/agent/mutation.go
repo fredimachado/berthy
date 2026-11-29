@@ -324,9 +324,9 @@ func (rt *routeRuntime) handleChecks(call routeCall) {
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
-	out := make([]map[string]any, 0, len(rows))
+	out := make([]api.CheckState, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, map[string]any{"name": row.Name, "state": row.State, "detail": row.Detail, "since": row.Since})
+		out = append(out, api.CheckState{Name: row.Name, State: row.State, Detail: row.Detail, Since: row.Since})
 	}
 	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
@@ -366,7 +366,7 @@ func (rt *routeRuntime) handleAlertsTest(call routeCall) {
 		alertError(w, sendErr)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string][]channelResult{"channels": results}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(api.AlertTestResult{Channels: results}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleAdmission(call routeCall, read readRouteBody[api.DeployRequest]) {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
@@ -162,11 +163,7 @@ func webhookOf(ctx context.Context, c Config, s *state.Store, w manifest.Webhook
 }
 
 // channelResult is what alerts test says about one channel.
-type channelResult struct {
-	Channel string `json:"channel"`
-	OK      bool   `json:"ok"`
-	Error   string `json:"error,omitempty"`
-}
+type channelResult = api.AlertChannel
 
 // sendTestAlert sends one test alert to every configured channel at the same time, and reports each channel. It returns
 // errAlertsNotConfigured when no channel is set up, and errAlertConfig when the settings cannot be read.

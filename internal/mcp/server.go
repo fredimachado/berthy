@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -237,11 +238,7 @@ func (t *tools) listResources(ctx context.Context, _ *sdk.CallToolRequest, _ noI
 	if err != nil {
 		return nil, nil, err
 	}
-	var apps []struct {
-		Ref struct {
-			Name string `json:"name"`
-		} `json:"ref"`
-	}
+	var apps []api.App
 	summary := "resources"
 	if json.Unmarshal(raw, &apps) == nil {
 		var names []string
@@ -294,23 +291,30 @@ func (t *tools) listConsoleLogs(ctx context.Context, _ *sdk.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	var records []struct {
-		Role      string `json:"role"`
-		Replica   string `json:"replica"`
-		Timestamp string `json:"timestamp"`
-		Stream    string `json:"stream"`
-		Message   string `json:"message"`
-	}
-	if json.Unmarshal(raw, &records) != nil {
+	var rawRecords []json.RawMessage
+	if json.Unmarshal(raw, &rawRecords) != nil {
 		return nil, nil, t.fail("invalid agent response")
 	}
+	records := make([]api.LogRecord, len(rawRecords))
+	stampField, _ := reflect.TypeFor[api.LogRecord]().FieldByName("Timestamp")
+	stampKey, _, _ := strings.Cut(stampField.Tag.Get("json"), ",")
+	timestamps := make([]string, len(rawRecords))
+	for i, item := range rawRecords {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(item, &records[i]) != nil || json.Unmarshal(item, &fields) != nil {
+			return nil, nil, t.fail("invalid agent response")
+		}
+		if stamp := fields[stampKey]; stamp != nil && json.Unmarshal(stamp, &timestamps[i]) != nil {
+			return nil, nil, t.fail("invalid agent response")
+		}
+	}
 	var lines strings.Builder
-	for _, r := range records {
+	for i, r := range records {
 		source := r.Role
 		if r.Replica != "" {
 			source += "/" + r.Replica
 		}
-		fmt.Fprintf(&lines, "%s [%s %s] %s\n", r.Timestamp, source, r.Stream, strings.TrimRight(r.Message, "\r\n"))
+		fmt.Fprintf(&lines, "%s [%s %s] %s\n", timestamps[i], source, r.Stream, strings.TrimRight(r.Message, "\r\n"))
 	}
 	res, _, err := t.output(plural(len(records), "log line", "log lines")+" of "+in.ResourceName, shape("records", raw))
 	if err != nil {
@@ -413,9 +417,7 @@ func (t *tools) doctor(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (
 	if err != nil {
 		return nil, nil, err
 	}
-	var report struct {
-		Checks []api.Check `json:"checks"`
-	}
+	var report api.DoctorReport
 	summary := "doctor"
 	if json.Unmarshal(raw, &report) == nil {
 		var failing []string
