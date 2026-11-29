@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -463,8 +464,13 @@ func TestDeployDetailedExitCode(t *testing.T) {
 			if code != tc.want || calls.Load() != 1 || !strings.Contains(out.String()+errs.String(), tc.diagnostic) {
 				t.Fatalf("exit %d calls %d stdout %q stderr %q", code, calls.Load(), &out, &errs)
 			}
-			if tc.json && !json.Valid(out.Bytes()) {
-				t.Errorf("invalid JSON: %q", &out)
+			if tc.json {
+				var got, want any
+				gotErr := json.Unmarshal(out.Bytes(), &got)
+				wantErr := json.Unmarshal([]byte(fieldImagePlan("v1", changedFieldDiff, "")), &want)
+				if gotErr != nil || wantErr != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("JSON plan %s, want %s (decode: %v / %v)", &out, fieldImagePlan("v1", changedFieldDiff, ""), gotErr, wantErr)
+				}
 			}
 		})
 	}
