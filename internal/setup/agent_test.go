@@ -239,11 +239,7 @@ func existingConfig(t *testing.T, mod func(*agent.Config)) (string, agent.Config
 
 func setUpAgentFacts(t *testing.T, exe string) setuptest.ProbeFacts {
 	t.Helper()
-	p := setuptest.NewProbeFacts("p5net")
-	for k, v := range map[string]string{"agent_config": "yes", "agent_config_stat": wantPrivate, "bin_sha": fileHash(t, exe), "user": "999", "user_groups": "berthy docker", "unit_sha": sha256Hex(unitContent()), "service_active": "active", "service_enabled": "enabled", "data_dir_stat": wantPrivateDir, "agent_env": "p5", "state_dir_stat": wantPrivateDir, "state_db": "yes", "key_sha": strings.Repeat("b", 64), "key_stat": "32 " + wantPrivate} {
-		p[k] = []string{v}
-	}
-	return p
+	return setuptest.NewProbeFacts("p5net").Installed(fileHash(t, exe), sha256Hex(unitContent()))
 }
 
 // setUpAgent is a server with the agent installed by exe, running.

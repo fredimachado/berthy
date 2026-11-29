@@ -195,10 +195,7 @@ func installedServer(t *testing.T, target string) *setupServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := setuptest.NewProbeFacts(requestedNetwork)
-	for k, v := range map[string]string{"agent_config": "yes", "agent_config_stat": "berthy:berthy 600", "agent_env": "p5", "bin_sha": sha(b), "user": "999", "user_groups": "berthy docker", "unit_sha": sha(bytes.ReplaceAll(systemd.Unit, []byte("\r\n"), []byte("\n"))), "service_active": "active", "service_enabled": "enabled", "data_dir_stat": "berthy:berthy 700", "state_dir_stat": "berthy:berthy 700", "state_db": "yes", "key_sha": strings.Repeat("b", 64), "key_stat": "32 berthy:berthy 600"} {
-		p[k] = []string{v}
-	}
+	p := setuptest.NewProbeFacts(requestedNetwork).Installed(sha(b), sha(bytes.ReplaceAll(systemd.Unit, []byte("\r\n"), []byte("\n"))))
 	probe := renderProbe(p)
 	return &setupServer{probe: probe, config: string(cfg) + "\n", target: target}
 }
