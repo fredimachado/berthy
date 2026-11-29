@@ -957,12 +957,12 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				}
 				endpoint = "secrets"
 				method = "POST"
-				body = map[string]any{"name": f.pos[1], "value": value, "registry": registry, "dry_run": f.dry}
+				body = api.SecretRequest{Name: &f.pos[1], Value: &value, Registry: &registry, DryRun: &f.dry}
 				enteredValues = append(enteredValues, value)
 			} else {
 				endpoint = "secrets/" + url.PathEscape(f.pos[1])
 				method = "DELETE"
-				body = map[string]any{"dry_run": f.dry}
+				body = api.SecretRequest{DryRun: &f.dry}
 			}
 		} else if len(f.pos) == 2 && f.pos[0] == "generate" {
 			req, code := secretGenerateRequest(f, errout)

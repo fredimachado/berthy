@@ -10,6 +10,41 @@ import (
 	"berthy/internal/manifest"
 )
 
+type SecretRequest struct {
+	DryRun   *bool   `json:"dry_run,omitempty"`
+	Name     *string `json:"name,omitempty"`
+	Registry *string `json:"registry,omitempty"`
+	Value    *string `json:"value,omitempty"`
+}
+
+type SecretInfo struct {
+	Name     string `json:"name"`
+	Registry string `json:"registry"`
+}
+
+type SecretPlan struct {
+	Action        string    `json:"action"`
+	Exists        bool      `json:"exists"`
+	Name          string    `json:"name"`
+	Registry      *string   `json:"registry,omitempty"`
+	Services      *[]string `json:"services,omitempty"`
+	ServicesError string    `json:"services_error,omitempty"`
+}
+
+type SecretSetResult struct {
+	OK            bool               `json:"ok"`
+	Registry      string             `json:"registry,omitempty"`
+	Services      *[]RegistryRefresh `json:"services,omitempty"`
+	ServicesError string             `json:"services_error,omitempty"`
+}
+
+// RegistryRefresh says what happened to one service when a registry password was replaced.
+type RegistryRefresh struct {
+	Name    string `json:"name"`
+	Updated bool   `json:"updated"`
+	Err     string `json:"error,omitempty"` // set when Updated is false
+}
+
 // MaxSecretValue is the largest value a secret may have, in bytes.
 const MaxSecretValue = 64 << 10
 

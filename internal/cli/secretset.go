@@ -262,12 +262,7 @@ func readPasswordLine(read func([]byte) (int, error), end byte) ([]byte, error) 
 	}
 }
 
-// storedSecret is one secret the agent holds, as GET secrets lists it: its name, and the registry whose password it is, or
-// empty for a secret that is not a registry password.
-type storedSecret struct {
-	Name     string `json:"name"`
-	Registry string `json:"registry"`
-}
+type storedSecret = api.SecretInfo
 
 var pipeSignalAfterFunc = context.AfterFunc
 
@@ -428,38 +423,22 @@ func storedSecrets(ctx context.Context, client *http.Client, u *url.URL, token s
 	seen := make(map[string]string, len(rows))
 	for _, row := range rows {
 		var item struct {
-			Name     string          `json:"name"`
+			api.SecretInfo
 			Registry json.RawMessage `json:"registry"`
 		}
-		var registry string
-		if string(row) == "null" || json.Unmarshal(row, &item) != nil || item.Name == "" || (len(item.Registry) != 0 && (string(item.Registry) == "null" || json.Unmarshal(item.Registry, &registry) != nil)) {
+		if string(row) == "null" || json.Unmarshal(row, &item) != nil || item.Name == "" || (len(item.Registry) != 0 && (string(item.Registry) == "null" || json.Unmarshal(item.Registry, &item.SecretInfo.Registry) != nil)) {
 			fmt.Fprintln(errout, "invalid agent response")
 			return nil, false
 		}
+		registry := item.SecretInfo.Registry
 		if prior, ok := seen[item.Name]; ok && prior != registry {
 			fmt.Fprintln(errout, "invalid agent response")
 			return nil, false
 		}
 		seen[item.Name] = registry
-		held = append(held, storedSecret{Name: item.Name, Registry: registry})
+		held = append(held, item.SecretInfo)
 	}
 	return held, true
-}
-
-// secretSetReply is the agent's answer to a secret set. A registry password the agent stored names the registry, the running
-// services that pull from it and what happened to each; services_error says why they could not be looked at.
-type secretSetReply struct {
-	Ok            bool            `json:"ok"`
-	Registry      string          `json:"registry"`
-	Services      []secretService `json:"services"`
-	ServicesError string          `json:"services_error"`
-}
-
-// secretService is what the agent did with one running service that pulls from the registry.
-type secretService struct {
-	Name    string `json:"name"`
-	Updated bool   `json:"updated"`
-	Error   string `json:"error"`
 }
 
 // secretGenerateRequest is the request of secret generate, from its flags. A --bytes that is not a whole number is refused here,
@@ -527,7 +506,7 @@ func generatedSize(n int, format string) string {
 // printSecretSet says what the agent did with the services of a registry password it stored. It returns false, printing
 // nothing, when the answer names no registry: that is a plain secret, which the generic printer prints.
 func printSecretSet(out io.Writer, data []byte, values ...string) bool {
-	var reply secretSetReply
+	var reply api.SecretSetResult
 	if json.Unmarshal(data, &reply) != nil || reply.Registry == "" {
 		return false
 	}
@@ -537,7 +516,7 @@ func printSecretSet(out io.Writer, data []byte, values ...string) bool {
 	return true
 }
 
-func printRegistrySet(out io.Writer, reply secretSetReply, values ...string) bool {
+func printRegistrySet(out io.Writer, reply api.SecretSetResult, values ...string) bool {
 	registry := safeSecretText(reply.Registry, values...)
 	fmt.Fprintln(out, "ok: true")
 	retry := false
@@ -545,15 +524,19 @@ func printRegistrySet(out io.Writer, reply secretSetReply, values ...string) boo
 	case reply.ServicesError != "":
 		fmt.Fprintln(out, "services not updated: "+safeSecretText(reply.ServicesError, values...))
 		retry = true
-	case len(reply.Services) == 0:
+	case reply.Services == nil || len(*reply.Services) == 0:
 		fmt.Fprintln(out, "no running service pulls from "+registry+" yet")
 	}
-	for _, s := range reply.Services {
+	var services []api.RegistryRefresh
+	if reply.Services != nil {
+		services = *reply.Services
+	}
+	for _, s := range services {
 		if s.Updated {
 			fmt.Fprintln(out, safeSecretText(s.Name, values...)+": now pulls from "+registry+" with the new password")
 			continue
 		}
-		fmt.Fprintln(out, safeSecretText(s.Name, values...)+": not updated ("+safeSecretText(s.Error, values...)+")")
+		fmt.Fprintln(out, safeSecretText(s.Name, values...)+": not updated ("+safeSecretText(s.Err, values...)+")")
 		retry = true
 	}
 	return retry

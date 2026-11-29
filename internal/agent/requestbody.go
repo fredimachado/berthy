@@ -56,7 +56,7 @@ func readRequest(w http.ResponseWriter, r *http.Request, v any, optional bool) e
 	return nil
 }
 
-// setDryRun sets the exported bool field whose JSON tag name is dry_run, if one exists.
+// setDryRun sets the exported bool or *bool field whose JSON tag name is dry_run, if one exists.
 func setDryRun(v any) bool {
 	s := reflect.ValueOf(v).Elem()
 	if s.Kind() != reflect.Struct {
@@ -65,8 +65,17 @@ func setDryRun(v any) bool {
 	for i := 0; i < s.NumField(); i++ {
 		f := s.Type().Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if f.IsExported() && name == "dry_run" && f.Type.Kind() == reflect.Bool {
+		if !f.IsExported() || name != "dry_run" {
+			continue
+		}
+		if f.Type.Kind() == reflect.Bool {
 			s.Field(i).SetBool(true)
+			return true
+		}
+		switch f.Type {
+		case reflect.TypeFor[*bool]():
+			value := true
+			s.Field(i).Set(reflect.ValueOf(&value))
 			return true
 		}
 	}

@@ -128,12 +128,12 @@ func declaredRoutes() []envRoute {
 
 		// For other methods on the collection, the expected method is POST.
 		{pattern: "secrets", method: "GET", scope: "admin", handle: (*routeRuntime).handleSecretList},
-		jsonRoute[secretBody](envRoute{pattern: "secrets", method: "POST", scope: "admin", kind: "secret set", gateDryRun: true, summary: summarizeName}, (*routeRuntime).handleSecretSet),
+		jsonRoute[api.SecretRequest](envRoute{pattern: "secrets", method: "POST", scope: "admin", kind: "secret set", gateDryRun: true, summary: summarizeName}, (*routeRuntime).handleSecretSet),
 		jsonRoute[api.SecretImport](envRoute{pattern: "secrets/import", method: "POST", scope: "admin", kind: "secret import", gateDryRun: true, summary: summarizeImport}, (*routeRuntime).handleSecretImport),
 		jsonRoute[api.SecretGenerate](envRoute{pattern: "secrets/generate", method: "POST", scope: "admin", kind: "secret generate", gateDryRun: true, summary: summarizeName}, (*routeRuntime).handleSecretGenerate),
 		jsonRoute[api.SecretsGenerateDeclared](envRoute{pattern: "secrets/generate-declared", method: "POST", scope: "admin", kind: "secret generate declared", gateDryRun: true, summary: fixedSummary("generate the declared secrets")}, (*routeRuntime).handleSecretsGenerateDeclared),
 		// DELETE applies even when the name matches one of the literal POST paths.
-		jsonRoute[secretBody](envRoute{pattern: "secrets/{name}", method: "DELETE", scope: "admin", kind: "secret delete", gateDryRun: true, summary: summarizeTarget}, (*routeRuntime).handleSecretDelete),
+		jsonRoute[api.SecretRequest](envRoute{pattern: "secrets/{name}", method: "DELETE", scope: "admin", kind: "secret delete", gateDryRun: true, summary: summarizeTarget}, (*routeRuntime).handleSecretDelete),
 		jsonRoute[deploy.Request](envRoute{pattern: "ingress/apply", method: "POST", scope: "deploy", kind: "ingress apply", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleIngressApply),
 		{pattern: "ingress/status", method: "GET", scope: "read", handle: (*routeRuntime).handleIngressStatus},
 		{pattern: "checks", method: "GET", scope: "read", handle: (*routeRuntime).handleChecks},
@@ -215,13 +215,6 @@ type restoreBody struct {
 	Timeout   string   `json:"timeout"`
 	DryRun    bool     `json:"dry_run"`
 	RequestID string   `json:"request_id"`
-}
-
-type secretBody struct {
-	Name     string `json:"name"`
-	Value    string `json:"value"`
-	Registry string `json:"registry"`
-	DryRun   bool   `json:"dry_run"`
 }
 
 type summaryBody struct {

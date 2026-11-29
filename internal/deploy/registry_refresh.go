@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/state"
 	"context"
@@ -9,12 +10,7 @@ import (
 	"time"
 )
 
-// RegistryRefresh says what happened to one service when a registry password was replaced.
-type RegistryRefresh struct {
-	Name    string `json:"name"`
-	Updated bool   `json:"updated"`
-	Err     string `json:"error,omitempty"` // set when Updated is false
-}
+type RegistryRefresh = api.RegistryRefresh
 
 // registryTarget is a bound service that pulls from a registry with a credential Berthy manages. fail is set instead of live
 // and auth when the service is ours but Berthy cannot read it or build its credential.

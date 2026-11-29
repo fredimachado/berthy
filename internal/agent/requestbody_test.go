@@ -64,6 +64,8 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 				payload = &api.ResolveRequest{}
 			case "apply":
 				payload = &deploy.ApplyRequest{}
+			case "secret set", "secret delete":
+				payload = &api.SecretRequest{}
 			case "secret import":
 				payload = &api.SecretImport{}
 			case "secret generate":
@@ -420,6 +422,14 @@ func TestSetDryRunFindsTheTagNameBeforeTheComma(t *testing.T) {
 	}
 	if !a.DryRun || !b.DryRun || !c.DryRun || !d.DryRun || !e.DryRun || !f.DryRun {
 		t.Fatal("field not set")
+	}
+	for _, initial := range []*bool{nil, new(bool)} {
+		v := &struct {
+			DryRun *bool `json:"dry_run,omitempty"`
+		}{DryRun: initial}
+		if !setDryRun(v) || v.DryRun == nil || !*v.DryRun {
+			t.Errorf("pointer dry_run not set: %+v", v)
+		}
 	}
 	for _, v := range []any{&struct {
 		DryRun bool `json:"dry_runs"`
