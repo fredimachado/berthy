@@ -89,7 +89,7 @@ const listenIP = "172.31.250.10"
 
 func base() []string {
 	p := setuptest.NewProbeFacts("p5net")
-	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network"} {
+	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version", "swarm", "network", "ingress_subnets"} {
 		p[key] = []string{""}
 	}
 	p["addr"] = []string{"127.0.0.1", listenIP + "/24"}
@@ -108,14 +108,12 @@ func with(lines []string, more ...string) []string {
 	return out
 }
 
-func dockerUp(version string) []string {
+func probeWith(overrides map[string]string) []string {
 	p := setuptest.NewProbeFacts("p5net")
-	p["docker_version"], p["docker_client_version"] = []string{version}, []string{version}
-	var lines []string
-	for _, key := range []string{"docker", "docker_client_version", "docker_active", "docker_enabled", "docker_version"} {
-		lines = append(lines, key+"="+p[key][0])
+	for key, value := range overrides {
+		p[key] = []string{value}
 	}
-	return lines
+	return p.Lines()
 }
 
 func setUpServer() []string { return setuptest.NewProbeFacts("p5net").Lines() }
@@ -158,8 +156,8 @@ func TestFreshServerInstallsDockerSwarmAndNetwork(t *testing.T) {
 	// The probe is read again after install, swarm init and network creation.
 	g := &sequenceServer{fakeServer: f, outputs: [][]string{
 		base(),
-		with(base(), with(dockerUp("29.9.3"), "swarm=inactive false")...),
-		with(base(), with(dockerUp("29.9.3"), "swarm=active true")...),
+		probeWith(map[string]string{"swarm": "inactive false", "network": "", "ingress_subnets": ""}),
+		probeWith(map[string]string{"network": ""}),
 		setUpServer(),
 	}}
 	var got []StepResult
@@ -370,19 +368,19 @@ func TestStepFailures(t *testing.T) {
 		step   string
 		detail string
 	}{
-		{"docker 24", with(base(), with(dockerUp("24.0.7"), "swarm=inactive false")...), nil, "docker", "Docker 24.0.7 is older than the minimum 25"},
-		{"docker 24 stopped, client version", with(base(), "docker=/usr/bin/docker", "docker_client_version=24.0.7", "docker_active=inactive", "docker_enabled=enabled"), nil, "docker", "Docker 24.0.7 is older than the minimum 25"},
-		{"no docker version", with(base(), "docker=/usr/bin/docker", "docker_active=active", "docker_enabled=enabled"), nil, "docker", "could not read the version of Docker"},
-		{"worker", with(base(), with(dockerUp("29.9.3"), "swarm=active false")...), nil, "swarm", "this server is a worker in another Swarm"},
-		{"locked swarm", with(base(), with(dockerUp("29.9.3"), "swarm=locked false")...), nil, "swarm", "the Swarm state is locked"},
-		{"pending swarm", with(base(), with(dockerUp("29.9.3"), "swarm=pending false")...), nil, "swarm", "the Swarm state is pending"},
-		{"bridge network", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network=bridge local false p5net")...), nil, "network", "network p5net exists but is not an attachable overlay"},
-		{"overlay not attachable", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network=overlay swarm false p5net")...), nil, "network", "network p5net exists but is not an attachable overlay"},
-		{"network error", with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network_error=Error response from daemon: multiple matches")...), nil, "network", "could not inspect network p5net: Error response from daemon: multiple matches"},
+		{"docker 24", probeWith(map[string]string{"docker_version": "24.0.7", "docker_client_version": "24.0.7", "swarm": "inactive false", "network": "", "ingress_subnets": ""}), nil, "docker", "Docker 24.0.7 is older than the minimum 25"},
+		{"docker 24 stopped, client version", probeWith(map[string]string{"docker_client_version": "24.0.7", "docker_active": "inactive", "docker_version": "", "swarm": "", "network": "", "ingress_subnets": ""}), nil, "docker", "Docker 24.0.7 is older than the minimum 25"},
+		{"no docker version", probeWith(map[string]string{"docker_version": "", "docker_client_version": "", "swarm": "", "network": "", "ingress_subnets": ""}), nil, "docker", "could not read the version of Docker"},
+		{"worker", probeWith(map[string]string{"swarm": "active false", "network": "", "ingress_subnets": ""}), nil, "swarm", "this server is a worker in another Swarm"},
+		{"locked swarm", probeWith(map[string]string{"swarm": "locked false", "network": "", "ingress_subnets": ""}), nil, "swarm", "the Swarm state is locked"},
+		{"pending swarm", probeWith(map[string]string{"swarm": "pending false", "network": "", "ingress_subnets": ""}), nil, "swarm", "the Swarm state is pending"},
+		{"bridge network", probeWith(map[string]string{"network": "bridge local false p5net"}), nil, "network", "network p5net exists but is not an attachable overlay"},
+		{"overlay not attachable", probeWith(map[string]string{"network": "overlay swarm false p5net"}), nil, "network", "network p5net exists but is not an attachable overlay"},
+		{"network error", probeWith(map[string]string{"network": "", "network_error": "Error response from daemon: multiple matches"}), nil, "network", "could not inspect network p5net: Error response from daemon: multiple matches"},
 		{"listen address not assigned", setUpServer(), func(o *Options) { o.ListenIP = net.ParseIP("172.31.250.99") }, "check", "172.31.250.99 is not assigned to this server: --listen needs one of its addresses"},
 		{"not linux", with(setUpServer(), "os=Darwin"), nil, "check", "this server runs Darwin, not Linux"},
-		{"no systemd", append([]string{"os=Linux", "arch=x86_64", "systemd=", "addr=" + listenIP}, dockerUp("29.9.3")...), nil, "check", "systemd is not running on this server"},
-		{"arm32", append([]string{"os=Linux", "arch=armv7l", "systemd=yes", "addr=" + listenIP}, dockerUp("29.9.3")...), nil, "check", "unsupported CPU architecture armv7l: Berthy supports x86_64 and aarch64"},
+		{"no systemd", probeWith(map[string]string{"systemd": ""}), nil, "check", "systemd is not running on this server"},
+		{"arm32", probeWith(map[string]string{"arch": "armv7l"}), nil, "check", "unsupported CPU architecture armv7l: Berthy supports x86_64 and aarch64"},
 		{"no curl or wget", []string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=" + listenIP}, nil, "docker", "Docker is not installed, and neither curl nor wget is available to download its install script"},
 		{"no-install-docker", base(), func(o *Options) { o.NoInstallDocker = true }, "docker", "Docker is not installed (--no-install-docker)"},
 	}
@@ -417,8 +415,7 @@ func TestSetupRejectsOverlappingOverlaySubnets(t *testing.T) {
 	} {
 		for _, dry := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s dry=%v", tc.name, dry), func(t *testing.T) {
-				probe := []string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=10.0.0.5/16", "curl=/usr/bin/curl"}
-				probe = with(probe, with(dockerUp("29.9.3"), "swarm=active true", "ingress_subnets="+tc.ingress, tc.network)...)
+				probe := probeWith(map[string]string{"addr": "10.0.0.5/16", "ingress_subnets": tc.ingress, "network": strings.TrimPrefix(tc.network, "network=")})
 				f := newServer(probe)
 				s := newSession(t, f, dry)
 				s.Opts.ListenIP = net.ParseIP("10.0.0.5")
@@ -437,7 +434,7 @@ func TestSetupRejectsOverlappingOverlaySubnets(t *testing.T) {
 }
 
 func TestSetupChecksSubnetAfterNetworkCreate(t *testing.T) {
-	probe := with([]string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=10.0.0.5/16", "curl=/usr/bin/curl"}, with(dockerUp("29.9.3"), "swarm=active true", `ingress_subnets=[{"Subnet":"192.168.0.0/24"}]`)...)
+	probe := probeWith(map[string]string{"addr": "10.0.0.5/16", "network": "", "ingress_subnets": `[{"Subnet":"192.168.0.0/24"}]`})
 	for _, tc := range []struct{ name, network, detail string }{
 		{"overlap", `network=overlay swarm true p5net [{"Subnet":"10.0.1.0/24"}]`, "network p5net subnet 10.0.1.0/24 overlaps host network 10.0.0.0/16"},
 		{"absent", "", "network p5net was created but could not be found"},
@@ -494,7 +491,7 @@ func TestSetupRequiresSubnetFacts(t *testing.T) {
 		{"bare host", valid, valid, "10.0.0.5", "could not determine host network prefixes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			probe := with([]string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=" + tc.host, "curl=/usr/bin/curl"}, with(dockerUp("29.9.3"), "swarm=active true", "network=overlay swarm true p5net "+tc.shared, "ingress_subnets="+tc.ingress)...)
+			probe := probeWith(map[string]string{"addr": tc.host, "network": "overlay swarm true p5net " + tc.shared, "ingress_subnets": tc.ingress})
 			f := newServer(probe)
 			s := newSession(t, f, false)
 			s.Opts.ListenIP = net.ParseIP("10.0.0.5")
@@ -509,9 +506,9 @@ func TestSetupRequiresSubnetFacts(t *testing.T) {
 }
 
 func TestDockerStoppedAndDisabledIsStartedAndEnabled(t *testing.T) {
-	stopped := with(base(), "docker=/usr/bin/docker", "docker_client_version=29.9.3", "docker_active=inactive", "docker_enabled=disabled")
+	stopped := probeWith(map[string]string{"docker_active": "inactive", "docker_enabled": "disabled", "docker_version": "", "swarm": "", "network": "", "ingress_subnets": ""})
 	f := newServer(stopped)
-	g := &sequenceServer{fakeServer: f, outputs: [][]string{stopped, with(base(), with(dockerUp("29.9.3"), "swarm=active true", `network=overlay swarm true p5net [{"Subnet":"10.253.0.0/24"}]`)...)}}
+	g := &sequenceServer{fakeServer: f, outputs: [][]string{stopped, setUpServer()}}
 	var got []StepResult
 	ok := Run(context.Background(), newSession(t, f, false).withRunner(g), dockerSteps(), func(r StepResult) { got = append(got, r) })
 	if !ok {
@@ -530,7 +527,7 @@ func TestDockerStoppedAndDisabledIsStartedAndEnabled(t *testing.T) {
 }
 
 func TestDockerEnabledOnly(t *testing.T) {
-	probe := with(base(), "docker=/usr/bin/docker", "docker_client_version=29.9.3", "docker_active=active", "docker_enabled=disabled", "docker_version=29.9.3", "swarm=active true", `network=overlay swarm true p5net [{"Subnet":"10.253.0.0/24"}]`)
+	probe := probeWith(map[string]string{"docker_enabled": "disabled"})
 	f := newServer(probe)
 	got, ok := runAll(t, f, false)
 	if !ok || got[2].Detail != "enabled Docker 29.9.3" {
@@ -542,7 +539,7 @@ func TestDockerEnabledOnly(t *testing.T) {
 }
 
 func TestDockerThatDoesNotStartFails(t *testing.T) {
-	stopped := with(base(), "docker=/usr/bin/docker", "docker_client_version=29.9.3", "docker_active=inactive", "docker_enabled=enabled")
+	stopped := probeWith(map[string]string{"docker_active": "inactive", "docker_version": "", "swarm": "", "network": "", "ingress_subnets": ""})
 	f := newServer(stopped)
 	got, ok := runAll(t, f, false)
 	if ok || lastResult(got).Step != "docker" || lastResult(got).Detail != "Docker did not start" {
@@ -570,9 +567,9 @@ func TestInstallFailureShowsTheLastLines(t *testing.T) {
 }
 
 func TestInstallUsesWgetWithoutCurl(t *testing.T) {
-	probe := []string{"os=Linux", "arch=aarch64", "systemd=yes", "addr=" + listenIP, "wget=/usr/bin/wget"}
+	probe := probeWith(map[string]string{"arch": "aarch64", "addr": listenIP, "curl": "", "wget": "/usr/bin/wget", "docker": "", "docker_client_version": "", "docker_active": "", "docker_enabled": "", "docker_version": "", "swarm": "", "network": "", "ingress_subnets": ""})
 	f := newServer(probe)
-	g := &sequenceServer{fakeServer: f, outputs: [][]string{probe, with(base(), with(dockerUp("29.9.3"), "swarm=active true", `network=overlay swarm true p5net [{"Subnet":"10.253.0.0/24"}]`)...)}}
+	g := &sequenceServer{fakeServer: f, outputs: [][]string{probe, setUpServer()}}
 	got, _ := func() ([]StepResult, bool) {
 		var got []StepResult
 		ok := Run(context.Background(), newSession(t, f, false).withRunner(g), dockerSteps(), func(r StepResult) { got = append(got, r) })
@@ -622,7 +619,7 @@ func assertOnlyReads(t *testing.T, f *fakeServer) {
 }
 
 func TestDryRunOfStoppedDockerDoesNotStartIt(t *testing.T) {
-	stopped := with(base(), "docker=/usr/bin/docker", "docker_client_version=29.9.3", "docker_active=inactive", "docker_enabled=disabled")
+	stopped := probeWith(map[string]string{"docker_active": "inactive", "docker_enabled": "disabled", "docker_version": "", "swarm": "", "network": "", "ingress_subnets": ""})
 	f := newServer(stopped)
 	got, ok := runAll(t, f, true)
 	if !ok {
@@ -638,7 +635,7 @@ func TestDryRunOfStoppedDockerDoesNotStartIt(t *testing.T) {
 }
 
 func TestDryRunOfPartlySetUpServer(t *testing.T) {
-	f := newServer(with(base(), with(dockerUp("29.9.3"), "swarm=inactive false")...))
+	f := newServer(probeWith(map[string]string{"swarm": "inactive false", "network": "", "ingress_subnets": ""}))
 	got, ok := runAll(t, f, true)
 	if !ok || statuses(got) != "connect=ok check=ok docker=ok swarm=would_change network=would_change" {
 		t.Fatalf("got %s ok=%v", statuses(got), ok)
@@ -695,7 +692,7 @@ func TestCheckUsesAssignedAddressFromPrefix(t *testing.T) {
 		{"10.0.0.6", "10.0.0.6 is not assigned to this server: --listen needs one of its addresses", false},
 	} {
 		t.Run(tc.address, func(t *testing.T) {
-			f := newServer([]string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=10.0.0.5/16"})
+			f := newServer(probeWith(map[string]string{"addr": "10.0.0.5/16"}))
 			s := newSession(t, f, false)
 			s.Opts.ListenIP = net.ParseIP(tc.address)
 			var got []StepResult
@@ -844,7 +841,7 @@ func TestCleanReplacesControlCharacters(t *testing.T) {
 }
 
 func TestSetupRejectsNetworkIDInsteadOfName(t *testing.T) {
-	f := newServer(with(base(), with(dockerUp("29.9.3"), "swarm=active true", "network=overlay swarm true peer-overlay")...))
+	f := newServer(probeWith(map[string]string{"network": "overlay swarm true peer-overlay"}))
 	results, ok := runAll(t, f, false)
 	if ok || lastResult(results).Step != "network" {
 		t.Fatalf("accepted network ID: %+v", results)
