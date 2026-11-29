@@ -73,6 +73,21 @@ func TestOperationReadWire(t *testing.T) {
 	} {
 		wireReadCheck(t, tc.name, f.call("GET", tc.path, apDeployToken, ""), op.ID)
 	}
+	run, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire-output", ActorID: "ci", Kind: "run", App: "api", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.RecordIntent(ctx, run.ID, state.Intent{Ordinal: 1, Kind: "exec", Desired: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.MarkStep(ctx, run.ID, 1, "finished", json.RawMessage(`{"output":"done\n","exit_code":3}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Finish(ctx, run.ID, state.Outcome{State: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	wireReadCheck(t, "operation-output.golden", f.call("GET", "/operations/"+run.ID+"/output", apAdminToken, ""))
+
 }
 
 func TestHistoryReadWire(t *testing.T) {
