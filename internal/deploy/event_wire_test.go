@@ -1,0 +1,44 @@
+package deploy
+
+import (
+	"encoding/json"
+	"testing"
+
+	"berthy/internal/state"
+)
+
+func TestEventDataWire(t *testing.T) {
+	if got := string(rolloutMilestone("web", "ready").Data); got != `{"role":"web","status":"ready"}` {
+		t.Fatalf("rollout: %s", got)
+	}
+	if got := string(reasonEvent("blocked")); got != `{"reason":"blocked"}` {
+		t.Fatalf("reason: %s", got)
+	}
+	s := openStore(t)
+	op, _, err := s.Admit(t.Context(), state.Admission{RequestID: "wire", ActorID: "ci", Kind: "deploy", App: "api", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Controller{Store: s}
+	c.verifyEvent(t.Context(), op.ID, "web", "network", "ok", "ready")
+	events, err := s.EventsAfter(t.Context(), op.ID, 0, 100)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events: %+v %v", events, err)
+	}
+	if got := string(events[1].Data); got != `{"check":"network","role":"web","status":"ok","step":"ready"}` {
+		t.Fatalf("verify: %s", got)
+	}
+	if err := s.Finish(t.Context(), op.ID, state.Outcome{State: "failed", Reason: "blocked"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err = s.EventsAfter(t.Context(), op.ID, 0, 100)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("events: %+v %v", events, err)
+	}
+	if got := string(events[0].Data); got != `{}` {
+		t.Fatalf("accepted: %s", got)
+	}
+	if got := string(events[2].Data); got != `{"reason":"blocked","state":"failed"}` {
+		t.Fatalf("outcome: %s", got)
+	}
+}
