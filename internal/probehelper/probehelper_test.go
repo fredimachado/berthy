@@ -3,6 +3,7 @@ package probehelper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -312,5 +313,47 @@ func TestServeAnswersUntilItsContextEnds(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve did not return after its context ended")
+	}
+}
+
+var errListenerClose = errors.New("listener close failed")
+
+type failingCloseListener struct{ net.Listener }
+
+func (l failingCloseListener) Close() error {
+	_ = l.Listener.Close()
+	return errListenerClose
+}
+
+func TestServeReportsShutdownFailure(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveListener(ctx, failingCloseListener{l}, testToken) }()
+	joined := false
+	defer func() {
+		cancel()
+		l.Close()
+		if !joined {
+			<-done
+		}
+	}()
+	resp, err := http.Get("http://" + l.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	cancel()
+	select {
+	case err := <-done:
+		joined = true
+		if !errors.Is(err, errListenerClose) {
+			t.Fatalf("shutdown error = %v, want %v", err, errListenerClose)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not stop")
 	}
 }
