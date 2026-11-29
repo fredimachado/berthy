@@ -84,13 +84,7 @@ func (c *Cluster) publicAlertChannels(ctx context.Context) []alertChannel {
 	return channels
 }
 
-type clusterCheckRow struct {
-	Server string    `json:"server"`
-	Name   string    `json:"name"`
-	State  string    `json:"state"`
-	Detail string    `json:"detail"`
-	Since  time.Time `json:"since"`
-}
+type clusterCheckRow = api.ClusterCheckState
 
 // CheckRows returns the persisted cluster checks, in name order.
 func (c *Cluster) CheckRows(ctx context.Context) ([]clusterCheckRow, error) {

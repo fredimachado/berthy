@@ -1,0 +1,1 @@
+{"manifest":{"project":"demo","network":"demo","protected":false,"apps":{"api":{"kind":"image","image":"{{REGISTRY}}/acme/api","roles":{"web":{"replicas":1}},"env":{},"deploy":{"deploy_timeout":"120s","drain_timeout":"30s","retain":5,"start_attempts":3},"hooks":{}}}},"app":"api"}

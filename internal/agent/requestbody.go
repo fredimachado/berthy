@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 
+	"berthy/internal/api"
 	"berthy/internal/strictjson"
 )
 
@@ -62,10 +63,11 @@ func setDryRun(v any) bool {
 	if s.Kind() != reflect.Struct {
 		return false
 	}
+	dryRunKey := api.JSONField[api.DryRunRequest]("DryRun")
 	for i := 0; i < s.NumField(); i++ {
 		f := s.Type().Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if !f.IsExported() || name != "dry_run" {
+		if !f.IsExported() || name != dryRunKey {
 			continue
 		}
 		if f.Type.Kind() == reflect.Bool {

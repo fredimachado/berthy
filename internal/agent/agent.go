@@ -301,16 +301,17 @@ func (rt *routeRuntime) serveRead(call routeCall) {
 func (rt *routeRuntime) handleAgent(call routeCall) {
 	c, deployment := rt.c, rt.d
 	host, _ := os.Hostname()
-	var effective any
+	var effective *bool
 	if c.Protected || (deployment != nil && deployment.Protected) {
-		effective = true
+		value := true
+		effective = &value
 	} else if deployment != nil && deployment.Store != nil {
 		if value, err := deployment.EffectiveProtected(call.readCtx); err == nil {
-			effective = value
+			effective = &value
 		}
 	}
-	writeReadResult(call.w, map[string]any{"project": c.Project, "environment": c.Environment, "hostname": host,
-		"protected": c.Protected, "version": version.String(), "effective_protected": effective}, nil)
+	writeReadResult(call.w, api.AgentInfo{Project: c.Project, Environment: c.Environment, Hostname: host,
+		Protected: c.Protected, Version: version.String(), EffectiveProtected: effective}, nil)
 }
 
 func (rt *routeRuntime) handleApps(call routeCall) {
@@ -409,9 +410,9 @@ func (rt *routeRuntime) handleDF(call routeCall) {
 		status = "unavailable"
 	}
 	hostStatus := diskStatus(disk, diskErr)
-	result := map[string]any{"host": disk, "host_status": hostStatus, "docker": d, "docker_status": status}
+	result := api.DiskUsage{Host: disk, HostStatus: hostStatus, Docker: d, DockerStatus: status}
 	if diskErr != nil {
-		result["host_error"] = diskErr.Error()
+		result.HostError = diskErr.Error()
 	}
 	writeReadResult(call.w, result, nil)
 }
@@ -525,27 +526,7 @@ func writeReadResult(w http.ResponseWriter, result any, err error) {
 	_ = json.NewEncoder(w).Encode(result) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-type dockerDisk struct {
-	LayersSize int64 `json:"LayersSize"`
-	Images     []struct {
-		Size       int64 `json:"Size"`
-		SharedSize int64 `json:"SharedSize"`
-		Containers int64 `json:"Containers"`
-	} `json:"Images"`
-	Containers []struct {
-		SizeRw int64 `json:"SizeRw"`
-	} `json:"Containers"`
-	Volumes []struct {
-		UsageData struct {
-			Size     int64 `json:"Size"`
-			RefCount int64 `json:"RefCount"`
-		} `json:"UsageData"`
-	} `json:"Volumes"`
-	BuildCache []struct {
-		Size  int64 `json:"Size"`
-		InUse bool  `json:"InUse"`
-	} `json:"BuildCache"`
-}
+type dockerDisk = api.DockerDisk
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeAPIError(w, api.NewError(status, api.ErrorCode(code), message, nil))

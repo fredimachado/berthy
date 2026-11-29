@@ -55,12 +55,13 @@ func splitDiff(raw []byte) (lines []string, rest []byte) {
 	if json.Unmarshal(raw, &obj) != nil {
 		return nil, raw
 	}
-	diffRaw, ok := obj["diff"]
+	diffKey := api.JSONField[api.DeployPlan]("Diff")
+	diffRaw, ok := obj[diffKey]
 	var d api.Diff
 	if !ok || json.Unmarshal(diffRaw, &d) != nil {
 		return nil, raw
 	}
-	delete(obj, "diff")
+	delete(obj, diffKey)
 	rest, err := json.Marshal(obj)
 	if err != nil {
 		return nil, raw
@@ -78,7 +79,20 @@ func planFacts(raw []byte) []planFact {
 	if json.Unmarshal(raw, &obj) != nil {
 		return nil
 	}
-	order := []string{"action", "app", "version", "image", "roles", "command", "target", "name", "registry", "exists", "blockers"}
+	order := []string{
+		api.JSONField[api.ActionPlan]("Action"),
+		api.JSONField[api.SecretPlan]("Action"),
+		api.JSONField[api.DeployPlan]("App"),
+		api.JSONField[api.LegacyPlan]("Version"),
+		api.JSONField[api.DeployPlan]("Image"),
+		api.JSONField[api.DeployPlan]("Roles"),
+		api.JSONField[api.DeployPlan]("Command"),
+		api.JSONField[api.ActionPlan]("Target"),
+		api.JSONField[api.SecretPlan]("Name"),
+		api.JSONField[api.SecretPlan]("Registry"),
+		api.JSONField[api.SecretPlan]("Exists"),
+		api.JSONField[api.DeployPlan]("Blockers"),
+	}
 	rank := map[string]int{}
 	for i, k := range order {
 		rank[k] = i + 1
@@ -100,7 +114,7 @@ func planFacts(raw []byte) []planFact {
 	var out []planFact
 	for _, k := range keys {
 		v := bytes.TrimSpace(obj[k])
-		if k == "action" || k == "diff" {
+		if k == api.JSONField[api.ActionPlan]("Action") || k == api.JSONField[api.SecretPlan]("Action") || k == api.JSONField[api.DeployPlan]("Diff") {
 			continue
 		}
 		label := mdLabel(strings.ToUpper(k[:1]) + strings.ReplaceAll(k[1:], "_", " "))
@@ -117,14 +131,14 @@ func planFacts(raw []byte) []planFact {
 		case json.Unmarshal(v, &s) == nil:
 			switch {
 			case s == "":
-			case k == "image":
+			case k == api.JSONField[api.DeployPlan]("Image"):
 				out = append(out, imageFacts(label, s)...)
 			default:
 				out = append(out, planFact{label: label, md: mdText(s)})
 			}
 		case json.Unmarshal(v, &list) == nil:
 			if len(list) == 0 {
-				if k == "roles" {
+				if k == api.JSONField[api.DeployPlan]("Roles") {
 					out = append(out, planFact{label: label, md: "*the whole app*"})
 				}
 				continue
@@ -134,7 +148,7 @@ func planFacts(raw []byte) []planFact {
 				parts[i] = mdText(x)
 			}
 			sep := ", "
-			if k == "command" {
+			if k == api.JSONField[api.DeployPlan]("Command") {
 				sep = " "
 			}
 			out = append(out, planFact{label: label, md: strings.Join(parts, sep)})

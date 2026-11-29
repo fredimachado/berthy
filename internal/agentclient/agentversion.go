@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -64,6 +65,13 @@ func AgentProtection(ctx context.Context, c *http.Client, t *Target) (Protection
 		return ProtectionUnknown, ErrInvalidResponse
 	}
 	fields := make(map[string]json.RawMessage)
+	fieldName := func(name string) string {
+		field, _ := reflect.TypeFor[api.AgentInfo]().FieldByName(name)
+		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		return key
+	}
+	projectKey, environmentKey := fieldName("Project"), fieldName("Environment")
+	protectedKey, effectiveKey := fieldName("Protected"), fieldName("EffectiveProtected")
 	for dec.More() {
 		tok, err = dec.Token()
 		if err != nil {
@@ -77,7 +85,7 @@ func AgentProtection(ctx context.Context, c *http.Client, t *Target) (Protection
 		if dec.Decode(&raw) != nil {
 			return ProtectionUnknown, ErrInvalidResponse
 		}
-		for _, name := range []string{"project", "environment", "protected", "effective_protected"} {
+		for _, name := range []string{projectKey, environmentKey, protectedKey, effectiveKey} {
 			if strings.EqualFold(key, name) {
 				if key != name || fields[name] != nil {
 					return ProtectionUnknown, ErrInvalidResponse
@@ -89,17 +97,20 @@ func AgentProtection(ctx context.Context, c *http.Client, t *Target) (Protection
 	if tok, err = dec.Token(); err != nil || tok != json.Delim('}') || dec.Decode(new(json.RawMessage)) != io.EOF {
 		return ProtectionUnknown, ErrInvalidResponse
 	}
-	var project, environment string
-	if string(fields["project"]) == "null" || string(fields["environment"]) == "null" || json.Unmarshal(fields["project"], &project) != nil || json.Unmarshal(fields["environment"], &environment) != nil || project != t.Project || environment != t.Env {
+	var answer api.AgentInfo
+	if string(fields[projectKey]) == "null" || string(fields[environmentKey]) == "null" || json.Unmarshal(fields[projectKey], &answer.Project) != nil || json.Unmarshal(fields[environmentKey], &answer.Environment) != nil || answer.Project != t.Project || answer.Environment != t.Env {
 		return ProtectionUnknown, ErrInvalidResponse
 	}
-	configured := fields["protected"]
+	configured := fields[protectedKey]
 	if string(configured) != "true" && string(configured) != "false" {
 		return ProtectionUnknown, ErrInvalidResponse
 	}
-	effective, present := fields["effective_protected"]
+	if json.Unmarshal(configured, &answer.Protected) != nil {
+		return ProtectionUnknown, ErrInvalidResponse
+	}
+	effective, present := fields[effectiveKey]
 	if !present {
-		if string(configured) == "true" {
+		if answer.Protected {
 			return ProtectionLegacyProtected, nil
 		}
 		return ProtectionLegacyUnprotected, nil
@@ -107,7 +118,7 @@ func AgentProtection(ctx context.Context, c *http.Client, t *Target) (Protection
 	if string(effective) == "true" {
 		return ProtectionProtected, nil
 	}
-	if string(effective) == "false" && string(configured) == "false" {
+	if string(effective) == "false" && !answer.Protected {
 		return ProtectionUnprotected, nil
 	}
 	return ProtectionUnknown, ErrInvalidResponse
@@ -122,9 +133,7 @@ func AgentVersion(ctx context.Context, c *http.Client, t *Target) (string, error
 	if status != http.StatusOK {
 		return "", fmt.Errorf("agent returned HTTP %d", status)
 	}
-	var answer struct {
-		Version string `json:"version"`
-	}
+	var answer api.AgentInfo
 	if json.Unmarshal(data, &answer) != nil {
 		return "", ErrInvalidResponse
 	}
@@ -173,9 +182,7 @@ func AgentProtected(ctx context.Context, c *http.Client, t *Target) bool {
 	if err != nil || status != http.StatusOK {
 		return false
 	}
-	var answer struct {
-		Protected bool `json:"protected"`
-	}
+	var answer api.AgentInfo
 	return json.Unmarshal(data, &answer) == nil && answer.Protected
 }
 

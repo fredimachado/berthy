@@ -1,0 +1,1 @@
+{"configured":true,"tunnel":{"name":"tun","id":"id","status":"healthy","connections":2},"cloudflare":"available","connector":[{"role":"connector","service":"svc","running":1,"desired":2}],"routes":[{"hostname":"example.test","app":"api","role":"web","target":"service","dns":"managed"}],"problems":["problem"]}

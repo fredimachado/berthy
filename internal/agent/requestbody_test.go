@@ -445,6 +445,18 @@ func TestSetDryRunFindsTheTagNameBeforeTheComma(t *testing.T) {
 	}
 }
 
+func TestPlanningUsesSharedDryRunTag(t *testing.T) {
+	body, err := json.Marshal(api.DryRunRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := asPlan(httptest.NewRequest("POST", "/", bytes.NewReader(body)))
+	var req api.DryRunRequest
+	if err := decodeBody(httptest.NewRecorder(), r, &req); err != nil || !req.DryRun {
+		t.Fatalf("planning request %+v: %v", req, err)
+	}
+}
+
 func TestPlanningFailsClosedWithoutDryRun(t *testing.T) {
 	r := asPlan(httptest.NewRequest("POST", "/", strings.NewReader(`{}`)))
 	if err := decodeBody(httptest.NewRecorder(), r, &struct{}{}); !errors.Is(err, errNoDryRun) {

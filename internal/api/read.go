@@ -1,0 +1,109 @@
+package api
+
+import (
+	"berthy/internal/logs"
+	"berthy/internal/manifest"
+	"berthy/internal/metrics"
+	"berthy/internal/session"
+	"time"
+)
+
+type AgentInfo struct {
+	EffectiveProtected *bool  `json:"effective_protected"`
+	Environment        string `json:"environment"`
+	Hostname           string `json:"hostname"`
+	Project            string `json:"project"`
+	Protected          bool   `json:"protected"`
+	Version            string `json:"version"`
+}
+type DockerDisk struct {
+	LayersSize int64 `json:"LayersSize"`
+	Images     []struct {
+		Size       int64 `json:"Size"`
+		SharedSize int64 `json:"SharedSize"`
+		Containers int64 `json:"Containers"`
+	} `json:"Images"`
+	Containers []struct {
+		SizeRw int64 `json:"SizeRw"`
+	} `json:"Containers"`
+	Volumes []struct {
+		UsageData struct {
+			Size     int64 `json:"Size"`
+			RefCount int64 `json:"RefCount"`
+		} `json:"UsageData"`
+	} `json:"Volumes"`
+	BuildCache []struct {
+		Size  int64 `json:"Size"`
+		InUse bool  `json:"InUse"`
+	} `json:"BuildCache"`
+}
+type DiskUsage struct {
+	Docker       DockerDisk      `json:"docker"`
+	DockerStatus string          `json:"docker_status"`
+	Host         []metrics.Mount `json:"host"`
+	HostError    string          `json:"host_error,omitempty"`
+	HostStatus   string          `json:"host_status"`
+}
+type CheckState struct {
+	Detail string    `json:"detail"`
+	Name   string    `json:"name"`
+	Since  time.Time `json:"since"`
+	State  string    `json:"state"`
+}
+type ClusterCheckState struct {
+	Server string    `json:"server"`
+	Name   string    `json:"name"`
+	State  string    `json:"state"`
+	Detail string    `json:"detail"`
+	Since  time.Time `json:"since"`
+}
+type AlertChannel struct {
+	Channel string `json:"channel"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+}
+type AlertTestResult struct {
+	Channels []AlertChannel `json:"channels"`
+}
+type ImageTagsRequest struct {
+	Manifest manifest.Manifest `json:"manifest"`
+	App      string            `json:"app"`
+}
+type TunnelStatus struct {
+	Name        string `json:"name"`
+	ID          string `json:"id"`
+	Status      string `json:"status,omitempty"`
+	Connections int    `json:"connections"`
+}
+type RoleStatus struct {
+	Role    string `json:"role"`
+	Service string `json:"service"`
+	Running int    `json:"running"`
+	Desired int    `json:"desired"`
+}
+type RouteStatus struct {
+	Hostname string `json:"hostname"`
+	App      string `json:"app"`
+	Role     string `json:"role"`
+	Target   string `json:"target"`
+	DNS      string `json:"dns,omitempty"`
+}
+type IngressStatus struct {
+	Configured bool          `json:"configured"`
+	Tunnel     *TunnelStatus `json:"tunnel,omitempty"`
+	Cloudflare string        `json:"cloudflare,omitempty"`
+	Connector  []RoleStatus  `json:"connector"`
+	Routes     []RouteStatus `json:"routes"`
+	Problems   []string      `json:"problems,omitempty"`
+}
+type SessionRequest = session.Request
+type StatsSample = metrics.Sample
+type LogRecord = logs.Record
+
+// LogRecordText preserves timestamps that older agents returned as arbitrary text.
+type LogRecordText = logs.Row[string]
+type LogDone struct {
+	Complete bool `json:"complete"`
+}
+
+type StatsContainer = metrics.Container

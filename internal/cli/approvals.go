@@ -140,11 +140,12 @@ func reportHeldPlan(data []byte, out, errout io.Writer, asJSON bool, markers []c
 	heading := "plan:"
 	if shown != nil {
 		heading = "held plan:"
+		diffKey := api.JSONField[api.DeployPlan]("Diff")
 		var plan map[string]json.RawMessage
 		var diff deploy.Diff
-		if json.Unmarshal(h.Plan, &plan) == nil && validImageDiff(plan["diff"]) &&
-			json.Unmarshal(plan["diff"], &diff) == nil && shown.New == diff.New && shown.Same == diff.Same && slices.Equal(shown.Changes, diff.Changes) {
-			delete(plan, "diff")
+		if json.Unmarshal(h.Plan, &plan) == nil && validImageDiff(plan[diffKey]) &&
+			json.Unmarshal(plan[diffKey], &diff) == nil && shown.New == diff.New && shown.Same == diff.Same && slices.Equal(shown.Changes, diff.Changes) {
+			delete(plan, diffKey)
 			h.Plan, _ = json.Marshal(plan)
 		}
 	}
@@ -341,7 +342,7 @@ func printApprovals(out, errout io.Writer, data []byte, all, asJSON bool) int {
 		if json.Unmarshal(r.Plan, &plan) != nil {
 			continue
 		}
-		app, _ := plan["app"].(string)
+		app, _ := plan[api.JSONField[api.DeployPlan]("App")].(string)
 		if diff, ok := takeDiff(plan); ok {
 			fmt.Fprintf(out, "\n%s: changes of %s\n", terminalSafe(r.ID), terminalSafe(app))
 			printStyledDiff(out, "  ", diff, s)

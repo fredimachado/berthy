@@ -20,11 +20,7 @@ import (
 
 // The data the views show, as the agent API sends it.
 
-type agentInfo struct {
-	Environment string `json:"environment"`
-	Hostname    string `json:"hostname"`
-	Protected   bool   `json:"protected"`
-}
+type agentInfo = api.AgentInfo
 
 // historyRow is one line of an app's deploy history: a release that was deployed, or a deploy that failed with its reason.
 type historyRow api.HistoryEntry
@@ -53,25 +49,7 @@ func (h historyRow) commitText(n int) string {
 
 type approvalRow = api.ApprovalInfo
 
-type dfInfo struct {
-	Host         []metrics.Mount `json:"host"`
-	HostStatus   string          `json:"host_status"`
-	DockerStatus string          `json:"docker_status"`
-	Docker       struct {
-		LayersSize int64 `json:"LayersSize"`
-		Containers []struct {
-			SizeRw int64 `json:"SizeRw"`
-		} `json:"Containers"`
-		Volumes []struct {
-			UsageData struct {
-				Size int64 `json:"Size"`
-			} `json:"UsageData"`
-		} `json:"Volumes"`
-		BuildCache []struct {
-			Size int64 `json:"Size"`
-		} `json:"BuildCache"`
-	} `json:"docker"`
-}
+type dfInfo = api.DiskUsage
 
 // Messages. Every fetch ends in one of these, or in an errMsg.
 

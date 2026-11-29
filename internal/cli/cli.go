@@ -572,17 +572,17 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 			fmt.Fprintf(w, "%s%s: ", indent, s.paint(toneMuted, terminalSafe(k)))
 			child := shapeGeneric
 			switch {
-			case shape == shapeIngress && k == "tunnel":
+			case shape == shapeIngress && k == api.JSONField[api.IngressStatus]("Tunnel"):
 				child = shapeTunnel
-			case shape == shapeStats && k == "containers":
+			case shape == shapeStats && k == api.JSONField[api.StatsSample]("Containers"):
 				child = shapeContainers
-			case shape == shapeDoctor && k == "checks":
+			case shape == shapeDoctor && k == api.JSONField[api.DoctorReport]("Checks"):
 				if _, ok := v.([]any); ok {
 					child = shapeChecks
 				}
-			case shape == shapeApp && k == "roles":
+			case shape == shapeApp && k == api.JSONField[api.App]("Roles"):
 				child = shapeRoles
-			case shape == shapeRole && k == "replicas":
+			case shape == shapeRole && k == api.JSONField[api.Role]("Replicas"):
 				child = shapeReplicas
 			}
 			switch v.(type) {
@@ -593,15 +593,22 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 				value := terminalSafe(fmt.Sprint(v))
 				tone := tonePlain
 				switch {
-				case shape == shapeHistoryRow && k == "state", shape == shapeOperation && k == "state", shape == shapeWait && k == "status", shape == shapeReplica && (k == "state" || k == "health"), shape == shapeDF && (k == "host_status" || k == "docker_status"), shape == shapeAuditRow && k == "outcome", shape == shapeIngress && k == "cloudflare", shape == shapeTunnel && k == "status":
+				case shape == shapeHistoryRow && k == api.JSONField[api.HistoryEntry]("State"),
+					shape == shapeOperation && k == api.JSONField[api.Operation]("State"),
+					shape == shapeWait && k == api.JSONField[api.WaitResult]("Status"),
+					shape == shapeReplica && (k == api.JSONField[api.Replica]("State") || k == api.JSONField[api.Replica]("Health")),
+					shape == shapeDF && (k == api.JSONField[api.DiskUsage]("HostStatus") || k == api.JSONField[api.DiskUsage]("DockerStatus")),
+					shape == shapeAuditRow && k == api.JSONField[api.AuditEntry]("Outcome"),
+					shape == shapeIngress && k == api.JSONField[api.IngressStatus]("Cloudflare"),
+					shape == shapeTunnel && k == api.JSONField[api.TunnelStatus]("Status"):
 					tone = statusTone(fmt.Sprint(v))
-				case shape == shapeHistoryRow && k == "reason" && value != "":
+				case shape == shapeHistoryRow && k == api.JSONField[api.HistoryEntry]("Reason") && value != "":
 					tone = toneError
-				case shape == shapeSecretRow && k == "name":
+				case shape == shapeSecretRow && k == api.JSONField[api.SecretInfo]("Name"):
 					if _, ok := v.(string); ok {
 						tone = toneAccent
 					}
-				case shape == shapeLock && k == "locked":
+				case shape == shapeLock && k == api.JSONField[api.LockStatus]("Locked"):
 					if locked, ok := v.(bool); ok {
 						if locked {
 							tone = toneWarning
@@ -609,13 +616,13 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 							tone = toneOK
 						}
 					}
-				case (shape == shapeStats && k == "docker_error" || shape == shapeContainer && k == "error") && value != "":
+				case (shape == shapeStats && k == api.JSONField[api.StatsSample]("DockerError") || shape == shapeContainer && k == api.JSONField[api.StatsContainer]("Error")) && value != "":
 					tone = toneError
-				case shape == shapeOperation && (k == "error" || k == "reason") && value != "":
+				case shape == shapeOperation && (k == api.JSONField[api.Operation]("Error") || k == api.JSONField[api.Operation]("Reason")) && value != "":
 					tone = toneError
-				case shape == shapeCheck && (k == "name" || k == "ok"):
-					ok, valid := x["ok"].(bool)
-					critical, validCritical := x["critical"].(bool)
+				case shape == shapeCheck && (k == api.JSONField[api.Check]("Name") || k == api.JSONField[api.Check]("OK")):
+					ok, valid := x[api.JSONField[api.Check]("OK")].(bool)
+					critical, validCritical := x[api.JSONField[api.Check]("Critical")].(bool)
 					if valid && validCritical {
 						if ok {
 							tone = toneOK
@@ -658,16 +665,16 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 				row := v.(map[string]any)
 				switch child {
 				case shapeHistoryRow:
-					_, app := row["app"].(string)
-					_, kind := row["kind"].(string)
-					_, id := row["operation_id"].(string)
-					_, state := row["state"].(string)
+					_, app := row[api.JSONField[api.HistoryEntry]("App")].(string)
+					_, kind := row[api.JSONField[api.HistoryEntry]("Kind")].(string)
+					_, id := row[api.JSONField[api.HistoryEntry]("OperationID")].(string)
+					_, state := row[api.JSONField[api.HistoryEntry]("State")].(string)
 					if !app || !kind || !id || !state {
 						rowShape = shapeGeneric
 					}
 				case shapeSecretRow:
-					_, name := row["name"].(string)
-					_, registry := row["registry"].(string)
+					_, name := row[api.JSONField[api.SecretInfo]("Name")].(string)
+					_, registry := row[api.JSONField[api.SecretInfo]("Registry")].(string)
 					if !name || !registry {
 						rowShape = shapeGeneric
 					}
@@ -748,9 +755,7 @@ func readStream(ctx context.Context, r io.Reader, out, errout io.Writer, jsonOut
 	err := agentclient.ReadEvents(ctx, r, func(event, payload string) error {
 		switch event {
 		case "done":
-			var v struct {
-				Complete bool `json:"complete"`
-			}
+			var v api.LogDone
 			if json.Unmarshal([]byte(payload), &v) != nil || !v.Complete {
 				return agentclient.ErrInvalidEvent
 			}
@@ -825,16 +830,22 @@ func printChecks(out, errout io.Writer, body []byte, asJSON, cluster bool) int {
 		fmt.Fprintln(out, pretty.String())
 		return 0
 	}
-	var rows []struct {
-		Server string    `json:"server"`
-		Name   string    `json:"name"`
-		State  string    `json:"state"`
-		Detail string    `json:"detail"`
-		Since  time.Time `json:"since"`
-	}
-	if json.Unmarshal(body, &rows) != nil {
-		fmt.Fprintln(errout, "invalid agent response")
-		return 1
+	var rows []api.ClusterCheckState
+	if cluster {
+		if json.Unmarshal(body, &rows) != nil {
+			fmt.Fprintln(errout, "invalid agent response")
+			return 1
+		}
+	} else {
+		var checks []api.CheckState
+		if json.Unmarshal(body, &checks) != nil {
+			fmt.Fprintln(errout, "invalid agent response")
+			return 1
+		}
+		rows = make([]api.ClusterCheckState, len(checks))
+		for i, c := range checks {
+			rows[i] = api.ClusterCheckState{Name: c.Name, State: c.State, Detail: c.Detail, Since: c.Since}
+		}
 	}
 	if len(rows) == 0 {
 		fmt.Fprintln(out, "no checks yet")

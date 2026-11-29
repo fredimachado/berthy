@@ -5,18 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	"berthy/internal/api"
 )
 
 // printAlertsTest prints what alerts test sent: one line for each channel, "ok" or "failed" with the reason. It returns 1
 // when any channel failed. With asJSON it prints the agent's answer as it is, and the exit code is the same.
 func printAlertsTest(out, errout io.Writer, data []byte, asJSON bool) int {
-	var answer struct {
-		Channels []struct {
-			Channel string `json:"channel"`
-			OK      bool   `json:"ok"`
-			Error   string `json:"error"`
-		} `json:"channels"`
-	}
+	var answer api.AlertTestResult
 	if json.Unmarshal(data, &answer) != nil || len(answer.Channels) == 0 {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1

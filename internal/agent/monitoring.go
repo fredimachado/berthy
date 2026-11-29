@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -665,6 +666,7 @@ func serveHealth(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	body, _ := json.Marshal(api.OK{OK: true}) //nolint:errcheck // A boolean-only response always marshals.
+	_, _ = w.Write(body)                      //nolint:errcheck // The response has no remaining error-reporting channel.
 	return true
 }

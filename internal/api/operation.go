@@ -143,3 +143,10 @@ type OutcomeEvent struct {
 	Reason string `json:"reason"`
 	State  string `json:"state"`
 }
+
+// LegacyEvent is the display fallback for older operation event payloads.
+type LegacyEvent struct {
+	Message string `json:"message"`
+	Detail  string `json:"detail"`
+	Name    string `json:"name"`
+}

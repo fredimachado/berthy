@@ -421,22 +421,21 @@ func storedSecrets(ctx context.Context, client *http.Client, u *url.URL, token s
 	}
 	held := make([]storedSecret, 0, len(rows))
 	seen := make(map[string]string, len(rows))
+	registryKey := api.JSONField[api.SecretInfo]("Registry")
 	for _, row := range rows {
-		var item struct {
-			api.SecretInfo
-			Registry json.RawMessage `json:"registry"`
-		}
-		if string(row) == "null" || json.Unmarshal(row, &item) != nil || item.Name == "" || (len(item.Registry) != 0 && (string(item.Registry) == "null" || json.Unmarshal(item.Registry, &item.SecretInfo.Registry) != nil)) {
+		var item api.SecretInfo
+		body, fields, err := api.SplitJSONMembers(row, []string{registryKey})
+		if err != nil || json.Unmarshal(body, &item) != nil || item.Name == "" || !readOptionalRegistry(fields[registryKey], &item.Registry) {
 			fmt.Fprintln(errout, "invalid agent response")
 			return nil, false
 		}
-		registry := item.SecretInfo.Registry
+		registry := item.Registry
 		if prior, ok := seen[item.Name]; ok && prior != registry {
 			fmt.Fprintln(errout, "invalid agent response")
 			return nil, false
 		}
 		seen[item.Name] = registry
-		held = append(held, item.SecretInfo)
+		held = append(held, item)
 	}
 	return held, true
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/gitcheck"
 )
 
@@ -55,13 +56,15 @@ func printHistory(out, errout io.Writer, b []byte) int {
 // markModifiedRows writes the local-changes flag of each history row into its commit, for the text output.
 func markModifiedRows(history any) {
 	rows, _ := history.([]any)
+	modifiedKey := api.JSONField[api.HistoryEntry]("Modified")
+	commitKey := api.JSONField[api.HistoryEntry]("Commit")
 	for _, r := range rows {
 		row, ok := r.(map[string]any)
-		if !ok || row["modified"] != true {
+		if !ok || row[modifiedKey] != true {
 			continue
 		}
-		delete(row, "modified")
-		commit, _ := row["commit"].(string)
-		row["commit"] = strings.TrimSpace(commit + " (modified)")
+		delete(row, modifiedKey)
+		commit, _ := row[commitKey].(string)
+		row[commitKey] = strings.TrimSpace(commit + " (modified)")
 	}
 }

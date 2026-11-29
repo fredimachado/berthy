@@ -153,15 +153,11 @@ func guideSecrets(ctx context.Context, client *http.Client, target *agentclient.
 				printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), value, wireSecret(value), target.Token), true, older)
 				return remaining, guideFailed
 			}
-			var ack struct {
-				api.SecretSetResult
-				Registry json.RawMessage `json:"registry"`
-			}
-			if json.Unmarshal(data, &ack) != nil || !ack.OK || (len(ack.Registry) != 0 && (string(ack.Registry) == "null" || json.Unmarshal(ack.Registry, &ack.SecretSetResult.Registry) != nil)) || ack.SecretSetResult.Registry != n.Registry {
+			reply, valid := readGuideSetResult(data, n.Registry)
+			if !valid {
 				fmt.Fprintln(errout, "invalid agent response")
 				return remaining, guideFailed
 			}
-			reply := ack.SecretSetResult
 			if n.Registry != "" {
 				if printRegistrySet(out, reply, value, wireSecret(value), target.Token) {
 					fmt.Fprintln(out, "Run berthy secret set NAME --registry HOST with the same targeting flags to retry the services that were not updated.")
@@ -264,6 +260,20 @@ func reportGuideDeclaredHeld(data []byte, out io.Writer, token string) bool {
 	return true
 }
 
+func readGuideSetResult(data []byte, registry string) (api.SecretSetResult, bool) {
+	var reply api.SecretSetResult
+	key := api.JSONField[api.SecretSetResult]("Registry")
+	body, fields, err := api.SplitJSONMembers(data, []string{key})
+	valid := err == nil && json.Unmarshal(body, &reply) == nil && reply.OK &&
+		readOptionalRegistry(fields[key], &reply.Registry) && reply.Registry == registry
+	return reply, valid
+}
+
+// A missing registry identifies an ordinary secret. An explicit null is invalid.
+func readOptionalRegistry(raw json.RawMessage, registry *string) bool {
+	return raw == nil || (string(raw) != "null" && json.Unmarshal(raw, registry) == nil)
+}
+
 // reportGuideHeld validates the store plan against the request before displaying it.
 func reportGuideHeld(data []byte, value, name, registry string, out io.Writer, token string) bool {
 	values := []string{value, wireSecret(value), token}
@@ -275,6 +285,12 @@ func reportGuideHeld(data []byte, value, name, registry string, out io.Writer, t
 	if json.Unmarshal(h.Plan, &fields) != nil || len(fields) == 0 {
 		return false
 	}
+	actionKey := api.JSONField[api.SecretPlan]("Action")
+	nameKey := api.JSONField[api.SecretPlan]("Name")
+	registryKey := api.JSONField[api.SecretPlan]("Registry")
+	existsKey := api.JSONField[api.SecretPlan]("Exists")
+	servicesKey := api.JSONField[api.SecretPlan]("Services")
+	servicesErrorKey := api.JSONField[api.SecretPlan]("ServicesError")
 	const marker = "[redacted]"
 	redacted := false
 	for key, raw := range fields {
@@ -282,7 +298,7 @@ func reportGuideHeld(data []byte, value, name, registry string, out io.Writer, t
 			redacted = true
 			break
 		}
-		if strings.EqualFold(key, "action") || strings.EqualFold(key, "name") || strings.EqualFold(key, "registry") {
+		if strings.EqualFold(key, actionKey) || strings.EqualFold(key, nameKey) || strings.EqualFold(key, registryKey) {
 			var field string
 			if json.Unmarshal(raw, &field) == nil && strings.Contains(field, marker) {
 				redacted = true
@@ -295,39 +311,37 @@ func reportGuideHeld(data []byte, value, name, registry string, out io.Writer, t
 		fmt.Fprintln(out, "plan details were redacted")
 		return true
 	}
-	var plan struct {
-		api.SecretPlan
-		Action        *string         `json:"action"`
-		Name          *string         `json:"name"`
-		Exists        *bool           `json:"exists"`
-		Services      json.RawMessage `json:"services"`
-		ServicesError json.RawMessage `json:"services_error"`
-	}
-	if json.Unmarshal(h.Plan, &plan) != nil || plan.Action == nil || *plan.Action != "secret set" || plan.Name == nil || *plan.Name != name || plan.Registry == nil || *plan.Registry != registry || plan.Exists == nil {
+	var plan api.SecretPlan
+	body, members, err := api.SplitJSONMembers(h.Plan, []string{servicesKey, servicesErrorKey}, actionKey, nameKey, existsKey)
+	if err != nil || json.Unmarshal(body, &plan) != nil || plan.Action != "secret set" || plan.Name != name || plan.Registry == nil || *plan.Registry != registry {
 		return false
 	}
-	plan.SecretPlan.Action, plan.SecretPlan.Name, plan.SecretPlan.Exists = *plan.Action, *plan.Name, *plan.Exists
+	for _, key := range []string{actionKey, nameKey, existsKey} {
+		if members[key] == nil || string(members[key]) == "null" {
+			return false
+		}
+	}
 	safe := map[string]any{
-		"action":   safeSecretText(plan.SecretPlan.Action, values...),
-		"name":     safeSecretText(plan.SecretPlan.Name, values...),
-		"registry": safeSecretText(*plan.Registry, values...),
-		"exists":   plan.SecretPlan.Exists,
+		actionKey:   safeSecretText(plan.Action, values...),
+		nameKey:     safeSecretText(plan.Name, values...),
+		registryKey: safeSecretText(*plan.Registry, values...),
+		existsKey:   plan.Exists,
 	}
-	if len(plan.ServicesError) != 0 {
-		if string(plan.ServicesError) == "null" || json.Unmarshal(plan.ServicesError, &plan.SecretPlan.ServicesError) != nil {
+	if raw := members[servicesErrorKey]; raw != nil {
+		if string(raw) == "null" || json.Unmarshal(raw, &plan.ServicesError) != nil {
 			return false
 		}
-		safe["services_error"] = safeSecretText(plan.SecretPlan.ServicesError, values...)
+		safe[servicesErrorKey] = safeSecretText(plan.ServicesError, values...)
 	}
-	if len(plan.Services) != 0 {
-		if json.Unmarshal(plan.Services, &plan.SecretPlan.Services) != nil || plan.SecretPlan.Services == nil {
+	if raw := members[servicesKey]; raw != nil {
+		if json.Unmarshal(raw, &plan.Services) != nil || plan.Services == nil {
 			return false
 		}
-		services := *plan.SecretPlan.Services
+		services := *plan.Services
 		for i := range services {
 			services[i] = safeSecretText(services[i], values...)
 		}
-		safe["services"] = services
+		safe[servicesKey] = services
 	}
 	encoded, err := json.Marshal(safe)
 	if err != nil {

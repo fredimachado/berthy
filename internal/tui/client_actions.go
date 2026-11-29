@@ -271,7 +271,7 @@ func eventText(event, data string) string {
 		value, _ := legacy[key].(string)
 		return value
 	}
-	step, role, reason, state := legacyString("step"), legacyString("role"), legacyString("reason"), legacyString("state")
+	step, role, reason, state := legacyString(api.JSONField[api.StepEvent]("Step")), legacyString(api.JSONField[api.RolloutEvent]("Role")), legacyString(api.JSONField[api.OutcomeEvent]("Reason")), legacyString(api.JSONField[api.OutcomeEvent]("State"))
 	switch event {
 	case "rollout":
 		var v api.RolloutEvent
@@ -294,13 +294,13 @@ func eventText(event, data string) string {
 		_ = json.Unmarshal([]byte(data), &v)
 		reason, state = v.Reason, v.State
 	}
-	for _, text := range []string{step, legacyString("message"), reason, legacyString("detail")} {
+	for _, text := range []string{step, legacyString(api.JSONField[api.LegacyEvent]("Message")), reason, legacyString(api.JSONField[api.LegacyEvent]("Detail"))} {
 		if text != "" {
 			return sanitize(text)
 		}
 	}
 	text := sanitize(strings.ReplaceAll(event, "_", " "))
-	for _, value := range []string{role, legacyString("name"), state} {
+	for _, value := range []string{role, legacyString(api.JSONField[api.LegacyEvent]("Name")), state} {
 		if value != "" {
 			text += " " + sanitize(value)
 		}

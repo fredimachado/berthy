@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -576,5 +577,38 @@ func TestGuardedDeployRejectsRestoredCapturedOverlay(t *testing.T) {
 				t.Errorf("restored captured overlay: seam %v exit %d remote calls %d stderr %q", called, code, calls.Load(), errs.String())
 			}
 		})
+	}
+}
+
+func TestReadResolvedImageExact(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"image":"repo@sha256:abc","tag":"stable"}`, true},
+		{`{"image":"repo","tag":"stable","TAG":"other"}`, false},
+		{`{"image":null,"tag":"stable"}`, false},
+		{`{"image":"repo","tag":"stable","tag":"other"}`, false},
+	} {
+		got, err := readResolvedImage([]byte(tc.body))
+		if (err == nil) != tc.valid {
+			t.Errorf("%s: %+v %v", tc.body, got, err)
+		}
+		if tc.valid && (got.Image != "repo@sha256:abc" || got.Tag != "stable") {
+			t.Errorf("%+v", got)
+		}
+	}
+}
+
+func TestImagePlanFindsSharedEncodedBlocker(t *testing.T) {
+	m := &manifest.Manifest{Apps: map[string]manifest.App{"api": {Kind: "image", Image: "alpine", Roles: map[string]manifest.Role{"web": {}}}}}
+	image := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
+	data, err := json.Marshal(api.DeployPlan{App: "api", Image: image, Roles: []string{"web"}, Blockers: []string{"blocked"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blockers deployPlanBlockers
+	if err := imagePlan(data, m, api.DeployRequest{App: "api"}, image, ""); !errors.As(err, &blockers) || len(blockers) != 1 || blockers[0] != "blocked" {
+		t.Fatalf("blocker: %v", err)
 	}
 }

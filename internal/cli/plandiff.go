@@ -55,25 +55,28 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 	if !utf8.Valid(data) || strictjson.Unmarshal(data, &plan) != nil || plan == nil {
 		return deployDiffPreview{}, invalid
 	}
+	releaseDiffKey := api.JSONField[api.DeployFieldPreview]("ReleaseDiff")
 	for key := range plan {
-		if key != "release_diff" && strings.EqualFold(key, "release_diff") {
+		if key != releaseDiffKey && strings.EqualFold(key, releaseDiffKey) {
 			return deployDiffPreview{}, invalid
 		}
 	}
-	raw := plan["release_diff"]
+	raw := plan[releaseDiffKey]
 	if raw == nil {
 		return deployDiffPreview{Plan: data, Base: -1}, nil
 	}
 	var shared api.ReleaseDiff
 	var members map[string]json.RawMessage
 	var compact api.Diff
-	if strictjson.Unmarshal(raw, &shared) != nil || json.Unmarshal(raw, &members) != nil || members["base"] == nil || bytes.Equal(bytes.TrimSpace(members["base"]), []byte("null")) || shared.Base < 0 || shared.Fields == nil ||
-		!validImageDiff(plan["diff"]) || json.Unmarshal(plan["diff"], &compact) != nil ||
+	baseKey := api.JSONField[api.ReleaseDiff]("Base")
+	diffKey := api.JSONField[api.DeployPlan]("Diff")
+	if strictjson.Unmarshal(raw, &shared) != nil || json.Unmarshal(raw, &members) != nil || members[baseKey] == nil || bytes.Equal(bytes.TrimSpace(members[baseKey]), []byte("null")) || shared.Base < 0 || shared.Fields == nil ||
+		!validImageDiff(plan[diffKey]) || json.Unmarshal(plan[diffKey], &compact) != nil ||
 		compact.New != (shared.Base == 0) || (shared.Base == 0 && len(shared.Fields) != 0) {
 		return deployDiffPreview{}, invalid
 	}
 	var fieldMembers []map[string]json.RawMessage
-	if json.Unmarshal(members["fields"], &fieldMembers) != nil || len(fieldMembers) != len(shared.Fields) {
+	if json.Unmarshal(members[api.JSONField[api.ReleaseDiff]("Fields")], &fieldMembers) != nil || len(fieldMembers) != len(shared.Fields) {
 		return deployDiffPreview{}, invalid
 	}
 	for i, row := range shared.Fields {
@@ -86,10 +89,10 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 			}
 		}
 		fields := fieldMembers[i]
-		if fields["before"] != nil && row.Before == nil || fields["after"] != nil && row.After == nil {
+		if fields[api.JSONField[api.DiffField]("Before")] != nil && row.Before == nil || fields[api.JSONField[api.DiffField]("After")] != nil && row.After == nil {
 			return deployDiffPreview{}, invalid
 		}
-		if fields["note"] != nil {
+		if fields[api.JSONField[api.DiffField]("Note")] != nil {
 			if row.Note == "" || row.Before != nil || row.After != nil {
 				return deployDiffPreview{}, invalid
 			}
@@ -98,7 +101,7 @@ func readDeployDiffPreview(data []byte) (deployDiffPreview, error) {
 		}
 	}
 	preview := deployDiffPreview{Base: shared.Base, Fields: shared.Fields}
-	delete(plan, "release_diff")
+	delete(plan, releaseDiffKey)
 	preview.Plan, _ = json.Marshal(plan)
 	return preview, nil
 }
@@ -159,14 +162,14 @@ func showDeployFieldPreview(out io.Writer, target *agentclient.Target, app strin
 	if json.Unmarshal(preview.Plan, &raw) != nil || raw.Diff == nil {
 		return nil, errors.New("invalid agent deploy plan")
 	}
-	delete(plan, "app")
-	delete(plan, "diff")
-	delete(plan, "blockers")
-	if compose, ok := plan["compose"].(map[string]any); ok {
-		delete(compose, "blockers")
+	delete(plan, api.JSONField[api.DeployPlan]("App"))
+	delete(plan, api.JSONField[api.DeployPlan]("Diff"))
+	delete(plan, api.JSONField[api.DeployPlan]("Blockers"))
+	if compose, ok := plan[api.JSONField[api.DeployPlan]("Compose")].(map[string]any); ok {
+		delete(compose, api.JSONField[api.ComposePlan]("Blockers"))
 	}
-	if ingress, ok := plan["ingress"].(map[string]any); ok {
-		delete(ingress, "conflicts")
+	if ingress, ok := plan[api.JSONField[api.DeployPlan]("Ingress")].(map[string]any); ok {
+		delete(ingress, api.JSONField[api.IngressPlan]("Conflicts"))
 	}
 	redact := func(s string) string { return redactSecretText(s, target.Token) }
 	for i := range preview.Fields {
@@ -323,7 +326,8 @@ func runDeployFieldPreview(ctx context.Context, client *http.Client, target *age
 }
 
 func takeDiff(plan map[string]any) (deploy.Diff, bool) {
-	raw, ok := plan["diff"]
+	diffKey := api.JSONField[api.DeployPlan]("Diff")
+	raw, ok := plan[diffKey]
 	if !ok {
 		return deploy.Diff{}, false
 	}
@@ -332,7 +336,7 @@ func takeDiff(plan map[string]any) (deploy.Diff, bool) {
 	if err != nil || json.Unmarshal(b, &d) != nil {
 		return deploy.Diff{}, false
 	}
-	delete(plan, "diff")
+	delete(plan, diffKey)
 	return d, true
 }
 
@@ -358,7 +362,7 @@ func diffMarkers(data []byte, held bool, tokens ...string) []cliTone {
 		return []cliTone{}
 	}
 	if held {
-		plan, _ = plan["plan"].(map[string]any)
+		plan, _ = plan[api.JSONField[api.ApprovalHeld]("Plan")].(map[string]any)
 	}
 	d, ok := takeDiff(plan)
 	if !ok {
@@ -420,8 +424,8 @@ func printDryRun(out, errout io.Writer, b []byte) int {
 		printText(out, plan, "")
 		return 0
 	}
-	app, _ := plan["app"].(string)
-	delete(plan, "app")
+	app, _ := plan[api.JSONField[api.DeployPlan]("App")].(string)
+	delete(plan, api.JSONField[api.DeployPlan]("App"))
 	fmt.Fprintln(out, terminalSafe(app))
 	printStyledDiff(out, "  ", diff, styleFor(out, true))
 	if len(plan) > 0 {

@@ -257,3 +257,8 @@ type RestoreRequest struct {
 	Service   *string  `json:"service,omitempty"`
 	Timeout   *string  `json:"timeout,omitempty"`
 }
+
+// LegacyPlan describes fields older plan renderers may encounter in opaque approvals.
+type LegacyPlan struct {
+	Version string `json:"version"`
+}

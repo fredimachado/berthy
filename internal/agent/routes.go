@@ -98,7 +98,7 @@ func init() {
 func declaredRoutes() []envRoute {
 	return []envRoute{
 		jsonRoute[api.ImageLookup](envRoute{pattern: "images/resolve", method: "POST", scope: "admin"}, (*routeRuntime).handleImageResolve),
-		jsonRoute[imageTagsLookup](envRoute{pattern: "images/tags", method: "POST", scope: "admin"}, (*routeRuntime).handleImageTags),
+		jsonRoute[api.ImageTagsRequest](envRoute{pattern: "images/tags", method: "POST", scope: "admin"}, (*routeRuntime).handleImageTags),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "deploys", method: "POST", scope: "deploy", kind: "deploy", gateDryRun: true, summary: summarizeDeploy}, (*routeRuntime).handleAdmission),
 		jsonRoute[api.ApplyRequest](envRoute{pattern: "apply", method: "POST", scope: "deploy", kind: "apply", gateDryRun: true, summary: fixedSummary("apply the environment settings")}, (*routeRuntime).handleApply),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "rollback", method: "POST", scope: "deploy", kind: "rollback", gateDryRun: true, summary: summarizeRollback}, (*routeRuntime).handleAdmission),
@@ -204,21 +204,12 @@ func matchesRoute(pattern string, rest []string) bool {
 }
 
 type summaryBody struct {
-	App           string   `json:"app"`
-	Version       string   `json:"version"`
-	KeepVersion   bool     `json:"keep_version"`
-	KeepDigest    string   `json:"keep_digest"`
-	Role          string   `json:"role"`
-	Replicas      *int     `json:"replicas"`
-	TargetRelease int64    `json:"target_release"`
-	Name          string   `json:"name"`
-	Key           string   `json:"key"`
-	Into          string   `json:"into"`
-	Volumes       bool     `json:"volumes"`
-	Service       string   `json:"service"`
-	Command       []string `json:"command"`
-	// Secrets is counted, never read: an import's entries hold values.
-	Secrets []json.RawMessage `json:"secrets"`
+	App, Version, KeepDigest, Role, Name, Key, Into, Service string
+	KeepVersion, Volumes                                     bool
+	Replicas                                                 *int
+	TargetRelease                                            int64
+	HasCommand                                               bool
+	SecretCount                                              int
 }
 
 // summarize is the one line that says what a held request does. It carries no secret value.
@@ -228,7 +219,38 @@ func summarize(rest []string, method string, body []byte) string {
 		return "change"
 	}
 	var b summaryBody
-	_ = json.Unmarshal(body, &b)
+	switch row.body {
+	case reflect.TypeFor[api.DeployRequest]():
+		var r api.DeployRequest
+		_ = json.Unmarshal(body, &r)
+		b.App, b.Version, b.KeepDigest, b.Role = r.App, r.Version, r.KeepDigest, r.Role
+		b.KeepVersion, b.Volumes, b.Replicas, b.TargetRelease = r.KeepVersion, r.Volumes, r.Replicas, r.TargetRelease
+		b.Service = r.Service
+	case reflect.TypeFor[api.RestoreRequest]():
+		var r api.RestoreRequest
+		_ = json.Unmarshal(body, &r)
+		b.App, b.Key, b.Into, b.HasCommand = r.App, r.Key, r.Into, len(r.Command) > 0
+		if r.Role != nil {
+			b.Role = *r.Role
+		}
+		if r.Service != nil {
+			b.Service = *r.Service
+		}
+	case reflect.TypeFor[api.SecretRequest]():
+		var r api.SecretRequest
+		_ = json.Unmarshal(body, &r)
+		if r.Name != nil {
+			b.Name = *r.Name
+		}
+	case reflect.TypeFor[api.SecretGenerate]():
+		var r api.SecretGenerate
+		_ = json.Unmarshal(body, &r)
+		b.Name = r.Name
+	case reflect.TypeFor[api.SecretImport]():
+		var r api.SecretImport
+		_ = json.Unmarshal(body, &r)
+		b.SecretCount = len(r.Secrets)
+	}
 	return row.summary(row.kind, rest, b)
 }
 
@@ -295,7 +317,7 @@ func summarizeRemove(_ string, _ []string, b summaryBody) string {
 }
 
 func summarizeRestore(_ string, _ []string, b summaryBody) string {
-	if len(b.Command) > 0 {
+	if b.HasCommand {
 		// Command arguments may hold a secret.
 		service := ""
 		if b.Service != "" {
@@ -307,10 +329,10 @@ func summarizeRestore(_ string, _ []string, b summaryBody) string {
 }
 
 func summarizeImport(_ string, _ []string, b summaryBody) string {
-	if len(b.Secrets) == 1 {
+	if b.SecretCount == 1 {
 		return "secret import 1 secret"
 	}
-	return "secret import " + strconv.Itoa(len(b.Secrets)) + " secrets"
+	return "secret import " + strconv.Itoa(b.SecretCount) + " secrets"
 }
 
 func fixedSummary(text string) func(string, []string, summaryBody) string {

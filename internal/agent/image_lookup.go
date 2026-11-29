@@ -4,14 +4,7 @@ import (
 	"encoding/json"
 
 	"berthy/internal/api"
-	"berthy/internal/manifest"
 )
-
-// imageTagsLookup is an image lookup without a tag; tags rejects that field.
-type imageTagsLookup struct {
-	Manifest manifest.Manifest `json:"manifest"`
-	App      string            `json:"app"`
-}
 
 func (rt *routeRuntime) handleImageResolve(call routeCall, read readRouteBody[api.ImageLookup]) {
 	w := call.w
@@ -28,7 +21,7 @@ func (rt *routeRuntime) handleImageResolve(call routeCall, read readRouteBody[ap
 	json.NewEncoder(w).Encode(result) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func (rt *routeRuntime) handleImageTags(call routeCall, read readRouteBody[imageTagsLookup]) {
+func (rt *routeRuntime) handleImageTags(call routeCall, read readRouteBody[api.ImageTagsRequest]) {
 	w := call.w
 	tags, err := read()
 	if err != nil {

@@ -184,10 +184,7 @@ func (g *approvalGate) plan(r *http.Request, actor deploy.Actor, rest []string, 
 func redactApprovalPlan(rest []string, method string, plan []byte, redact func(string) string) (json.RawMessage, error) {
 	kind := routeKind(rest, method)
 	if kind == "deploy" {
-		var decision struct {
-			Image string `json:"image"`
-			Tag   string `json:"tag"`
-		}
+		var decision api.DeployPlan
 		if json.Unmarshal(plan, &decision) != nil || redact(decision.Image) != decision.Image || redact(decision.Tag) != decision.Tag {
 			return nil, errors.New("image selection unavailable")
 		}
@@ -200,14 +197,12 @@ func redactApprovalPlan(rest []string, method string, plan []byte, redact func(s
 	dec.DisallowUnknownFields()
 	var value any
 	if kind == "secret generate" {
-		var p struct {
-			api.SecretGeneratePlan
-			Exists *bool `json:"exists"`
-		}
-		if err := dec.Decode(&p); err != nil || p.Exists == nil || p.Action != "secret generate" || !slices.Contains(api.GenerateFormats, p.Format) {
+		var p api.SecretGeneratePlan
+		existsKey := api.JSONField[api.SecretGeneratePlan]("Exists")
+		_, members, err := api.SplitJSONMembers(plan, nil, existsKey)
+		if err != nil || dec.Decode(&p) != nil || members[existsKey] == nil || string(members[existsKey]) == "null" || p.Action != "secret generate" || !slices.Contains(api.GenerateFormats, p.Format) {
 			return nil, errors.New("invalid generation plan")
 		}
-		p.SecretGeneratePlan.Exists = *p.Exists
 		p.Name = redact(p.Name)
 		if p.App != "" {
 			p.App = redact(p.App)
@@ -215,7 +210,7 @@ func redactApprovalPlan(rest []string, method string, plan []byte, redact func(s
 		if p.Volume != "" {
 			p.Volume = redact(p.Volume)
 		}
-		value = p.SecretGeneratePlan
+		value = p
 	} else {
 		var p api.SecretsDeclared
 		if err := dec.Decode(&p); err != nil || p.Action != "secret generate declared" || p.Secrets == nil {

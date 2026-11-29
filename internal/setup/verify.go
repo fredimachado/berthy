@@ -41,9 +41,7 @@ func httpDoctor(ctx context.Context, baseURL, project, env, token string) ([]api
 }
 
 func parseChecks(body []byte) ([]api.Check, error) {
-	var d struct {
-		Checks []api.Check `json:"checks"`
-	}
+	var d api.DoctorReport
 	if json.Unmarshal(body, &d) != nil || len(d.Checks) == 0 {
 		return nil, errors.New("the agent's doctor answer cannot be read")
 	}

@@ -237,11 +237,7 @@ func (t *tools) listResources(ctx context.Context, _ *sdk.CallToolRequest, _ noI
 	if err != nil {
 		return nil, nil, err
 	}
-	var apps []struct {
-		Ref struct {
-			Name string `json:"name"`
-		} `json:"ref"`
-	}
+	var apps []api.App
 	summary := "resources"
 	if json.Unmarshal(raw, &apps) == nil {
 		var names []string
@@ -294,13 +290,7 @@ func (t *tools) listConsoleLogs(ctx context.Context, _ *sdk.CallToolRequest, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	var records []struct {
-		Role      string `json:"role"`
-		Replica   string `json:"replica"`
-		Timestamp string `json:"timestamp"`
-		Stream    string `json:"stream"`
-		Message   string `json:"message"`
-	}
+	var records []api.LogRecordText
 	if json.Unmarshal(raw, &records) != nil {
 		return nil, nil, t.fail("invalid agent response")
 	}
@@ -413,9 +403,7 @@ func (t *tools) doctor(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (
 	if err != nil {
 		return nil, nil, err
 	}
-	var report struct {
-		Checks []api.Check `json:"checks"`
-	}
+	var report api.DoctorReport
 	summary := "doctor"
 	if json.Unmarshal(raw, &report) == nil {
 		var failing []string

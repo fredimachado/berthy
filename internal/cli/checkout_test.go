@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"berthy/internal/api"
 )
 
 // digest is a version that a protected environment accepts.
@@ -264,5 +266,18 @@ func TestHistoryShowsTheLocalChangesNextToTheCommit(t *testing.T) {
 	}
 	if _, flagged := rows[1]["modified"]; flagged {
 		t.Fatalf("a clean row carries the flag: %v", rows[1])
+	}
+}
+
+func TestPrintHistoryAnnotatesSharedModifiedRelease(t *testing.T) {
+	wire := encodeSweepResponse(t, []api.HistoryEntry{{Commit: "abc1234", Modified: true}})
+	key := api.JSONField[api.HistoryEntry]("Commit")
+	var out, errs bytes.Buffer
+	if code := printHistory(&out, &errs, wire); code != 0 || out.String() == "" {
+		t.Fatalf("print history: exit %d, error %q", code, &errs)
+	}
+	if got, want := strings.TrimSpace(out.String()), key+": abc1234 (modified)"; !strings.Contains(got, want) ||
+		strings.Count(got, "abc1234") != 1 || strings.Contains(got, api.JSONField[api.HistoryEntry]("Modified")+":") {
+		t.Fatalf("history %q, want %q without the flag", got, want)
 	}
 }

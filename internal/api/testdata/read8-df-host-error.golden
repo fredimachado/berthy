@@ -1,0 +1,1 @@
+{"docker":{"LayersSize":12,"Images":[{"Size":11,"SharedSize":4,"Containers":2}],"Containers":[{"SizeRw":3}],"Volumes":[{"UsageData":{"Size":5,"RefCount":6}}],"BuildCache":[{"Size":7,"InUse":true}]},"docker_status":"available","host":{{HOST}},"host_error":{{HOST_ERROR}},"host_status":{{HOST_STATUS}}}

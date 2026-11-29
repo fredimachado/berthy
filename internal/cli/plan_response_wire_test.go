@@ -60,11 +60,10 @@ func TestPlanResponseWire(t *testing.T) {
 
 func TestDeployDiffPreviewUsesSharedFieldTags(t *testing.T) {
 	after := "1"
-	detail, err := json.Marshal(api.ReleaseDiff{Base: 1, Fields: []api.DiffField{{Path: []string{"env", "FEATURE_X"}, After: &after}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wire := []byte(`{"diff":{"same":true},"release_diff":` + string(detail) + `}`)
+	wire := encodeSweepResponse(t, api.DeployFieldPreview{
+		DeployPlan:  api.DeployPlan{Diff: &api.Diff{Same: true}},
+		ReleaseDiff: api.ReleaseDiff{Base: 1, Fields: []api.DiffField{{Path: []string{"env", "FEATURE_X"}, After: &after}}},
+	})
 	preview, err := readDeployDiffPreview(wire)
 	if err != nil || len(preview.Fields) != 1 || preview.Fields[0].After == nil || *preview.Fields[0].After != after {
 		t.Fatalf("preview %+v: %v", preview, err)

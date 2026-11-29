@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -68,6 +67,18 @@ func exactFields(data []byte, names ...string) (map[string]json.RawMessage, erro
 	return fields, nil
 }
 
+func readResolvedImage(data []byte) (api.ResolvedImage, error) {
+	var result api.ResolvedImage
+	imageKey, tagKey := api.JSONField[api.ResolvedImage]("Image"), api.JSONField[api.ResolvedImage]("Tag")
+	fields, err := exactFields(data, imageKey, tagKey)
+	var image, tag *string
+	if err != nil || json.Unmarshal(fields[imageKey], &image) != nil || image == nil || json.Unmarshal(fields[tagKey], &tag) != nil || tag == nil {
+		return result, errors.New("invalid image tag lookup response")
+	}
+	result.Image, result.Tag = *image, *tag
+	return result, nil
+}
+
 // pinnedImage requires a tagless, qualified SHA-256 reference in the selected repository.
 func pinnedImage(m *manifest.Manifest, app, image string) bool {
 	ref, err := m.ImageReference(app, image)
@@ -83,13 +94,13 @@ func pinnedImage(m *manifest.Manifest, app, image string) bool {
 }
 
 func imagePlan(data []byte, m *manifest.Manifest, req api.DeployRequest, image, tag string) error {
-	fields, err := exactFields(data, "app", "image", "tag", "roles", "blockers", "compose", "diff", "ingress", "changes", "remove", "destroy", "restore", "exec", "command", "schema_revert")
+	fields, err := exactFields(data, api.JSONField[api.DeployPlan]("App"), api.JSONField[api.DeployPlan]("Image"), api.JSONField[api.DeployPlan]("Tag"), api.JSONField[api.DeployPlan]("Roles"), api.JSONField[api.DeployPlan]("Blockers"), api.JSONField[api.DeployPlan]("Compose"), api.JSONField[api.DeployPlan]("Diff"), api.JSONField[api.DeployPlan]("Ingress"), api.JSONField[api.DeployPlan]("Changes"), api.JSONField[api.DeployPlan]("Remove"), api.JSONField[api.DeployPlan]("Destroy"), api.JSONField[api.DeployPlan]("Restore"), api.JSONField[api.DeployPlan]("Exec"), api.JSONField[api.DeployPlan]("Command"), api.JSONField[api.DeployPlan]("SchemaRevert"))
 	if err != nil {
 		return err
 	}
 	var app, gotImage, gotTag string
 	var roles []string
-	if raw := fields["tag"]; raw != nil {
+	if raw := fields[api.JSONField[api.DeployPlan]("Tag")]; raw != nil {
 		var present *string
 		if json.Unmarshal(raw, &present) != nil || present == nil {
 			return errors.New("invalid agent deploy plan")
@@ -98,7 +109,7 @@ func imagePlan(data []byte, m *manifest.Manifest, req api.DeployRequest, image, 
 	} else if tag != "" {
 		return errors.New("invalid agent deploy plan")
 	}
-	if json.Unmarshal(fields["app"], &app) != nil || json.Unmarshal(fields["image"], &gotImage) != nil || json.Unmarshal(fields["roles"], &roles) != nil || roles == nil || app != req.App || gotTag != tag || (image != "" && gotImage != image) {
+	if json.Unmarshal(fields[api.JSONField[api.DeployPlan]("App")], &app) != nil || json.Unmarshal(fields[api.JSONField[api.DeployPlan]("Image")], &gotImage) != nil || json.Unmarshal(fields[api.JSONField[api.DeployPlan]("Roles")], &roles) != nil || roles == nil || app != req.App || gotTag != tag || (image != "" && gotImage != image) {
 		return errors.New("invalid agent deploy plan")
 	}
 	if !pinnedImage(m, req.App, gotImage) && !checkedTaggedDigest(m, req, image, tag) {
@@ -118,22 +129,22 @@ func imagePlan(data []byte, m *manifest.Manifest, req api.DeployRequest, image, 
 		}
 		seen[role] = true
 	}
-	for _, name := range []string{"compose", "remove", "destroy", "restore", "exec", "command", "schema_revert"} {
+	for _, name := range []string{api.JSONField[api.DeployPlan]("Compose"), api.JSONField[api.DeployPlan]("Remove"), api.JSONField[api.DeployPlan]("Destroy"), api.JSONField[api.DeployPlan]("Restore"), api.JSONField[api.DeployPlan]("Exec"), api.JSONField[api.DeployPlan]("Command"), api.JSONField[api.DeployPlan]("SchemaRevert")} {
 		if raw := fields[name]; raw != nil && string(raw) != "null" {
 			return errors.New("invalid agent deploy plan")
 		}
 	}
-	if raw := fields["diff"]; raw != nil && (req.Adopt || !validImageDiff(raw)) {
+	if raw := fields[api.JSONField[api.DeployPlan]("Diff")]; raw != nil && (req.Adopt || !validImageDiff(raw)) {
 		return errors.New("invalid agent deploy plan")
 	}
-	if raw := fields["changes"]; raw != nil && (!req.Adopt || !validStringList(raw)) {
+	if raw := fields[api.JSONField[api.DeployPlan]("Changes")]; raw != nil && (!req.Adopt || !validStringList(raw)) {
 		return errors.New("invalid agent deploy plan")
 	}
-	blockers, err := readDeployBlockers(fields["blockers"])
+	blockers, err := readDeployBlockers(fields[api.JSONField[api.DeployPlan]("Blockers")])
 	if err != nil {
 		return err
 	}
-	if raw := fields["ingress"]; raw != nil && !validDeployIngress(raw, blockers) {
+	if raw := fields[api.JSONField[api.DeployPlan]("Ingress")]; raw != nil && !validDeployIngress(raw, blockers) {
 		return errors.New("invalid agent deploy plan")
 	}
 	if len(blockers) != 0 {
@@ -177,25 +188,25 @@ func validStringList(data []byte) bool {
 
 // validDeployIngress validates the route plan produced by dryRunPublish, not ingress apply.
 func validDeployIngress(data []byte, blockers deployPlanBlockers) bool {
-	fields, err := exactOnlyFields(data, "tunnel", "tunnel_id", "dns", "changes", "conflicts", "notes")
+	fields, err := exactOnlyFields(data, api.JSONField[api.IngressPlan]("Tunnel"), api.JSONField[api.IngressPlan]("TunnelID"), api.JSONField[api.IngressPlan]("DNS"), api.JSONField[api.IngressPlan]("Changes"), api.JSONField[api.IngressPlan]("Conflicts"), api.JSONField[api.IngressPlan]("Notes"))
 	if err != nil {
 		return false
 	}
 	var tunnel *string
 	var dns *bool
-	if json.Unmarshal(fields["tunnel"], &tunnel) != nil || tunnel == nil || json.Unmarshal(fields["dns"], &dns) != nil || dns == nil {
+	if json.Unmarshal(fields[api.JSONField[api.IngressPlan]("Tunnel")], &tunnel) != nil || tunnel == nil || json.Unmarshal(fields[api.JSONField[api.IngressPlan]("DNS")], &dns) != nil || dns == nil {
 		return false
 	}
-	if raw := fields["tunnel_id"]; raw != nil {
+	if raw := fields[api.JSONField[api.IngressPlan]("TunnelID")]; raw != nil {
 		var id *string
 		if json.Unmarshal(raw, &id) != nil || id == nil {
 			return false
 		}
 	}
-	if raw := fields["notes"]; raw != nil && !validStringList(raw) {
+	if raw := fields[api.JSONField[api.IngressPlan]("Notes")]; raw != nil && !validStringList(raw) {
 		return false
 	}
-	conflicts, err := readDeployBlockers(fields["conflicts"])
+	conflicts, err := readDeployBlockers(fields[api.JSONField[api.IngressPlan]("Conflicts")])
 	if err != nil {
 		return false
 	}
@@ -211,11 +222,11 @@ func validDeployIngress(data []byte, blockers deployPlanBlockers) bool {
 		}
 	}
 	var changes []json.RawMessage
-	if json.Unmarshal(fields["changes"], &changes) != nil || changes == nil {
+	if json.Unmarshal(fields[api.JSONField[api.IngressPlan]("Changes")], &changes) != nil || changes == nil {
 		return false
 	}
 	for _, raw := range changes {
-		change, err := exactOnlyFields(raw, "hostname", "app", "role", "route", "dns", "target", "previous")
+		change, err := exactOnlyFields(raw, api.JSONField[api.IngressChange]("Hostname"), api.JSONField[api.IngressChange]("App"), api.JSONField[api.IngressChange]("Role"), api.JSONField[api.IngressChange]("Route"), api.JSONField[api.IngressChange]("DNS"), api.JSONField[api.IngressChange]("Target"), api.JSONField[api.IngressChange]("Previous"))
 		if err != nil {
 			return false
 		}
@@ -227,10 +238,10 @@ func validDeployIngress(data []byte, blockers deployPlanBlockers) bool {
 			}
 			values[key] = *value
 		}
-		if values["hostname"] == "" || !slices.Contains([]string{"add", "change", "remove", "release", "adopt", "keep"}, values["route"]) {
+		if values[api.JSONField[api.IngressChange]("Hostname")] == "" || !slices.Contains([]string{"add", "change", "remove", "release", "adopt", "keep"}, values[api.JSONField[api.IngressChange]("Route")]) {
 			return false
 		}
-		if value := values["dns"]; value != "" && !slices.Contains([]string{"add", "change", "remove", "release", "adopt", "keep"}, value) {
+		if value := values[api.JSONField[api.IngressChange]("DNS")]; value != "" && !slices.Contains([]string{"add", "change", "remove", "release", "adopt", "keep"}, value) {
 			return false
 		}
 	}
@@ -252,27 +263,27 @@ func exactOnlyFields(data []byte, names ...string) (map[string]json.RawMessage, 
 
 // validImageDiff accepts the three forms emitted by current and legacy planners.
 func validImageDiff(data []byte) bool {
-	fields, err := exactOnlyFields(data, "new", "same", "changes")
+	fields, err := exactOnlyFields(data, api.JSONField[api.Diff]("New"), api.JSONField[api.Diff]("Same"), api.JSONField[api.Diff]("Changes"))
 	if err != nil {
 		return false
 	}
 	var isNew, isSame bool
-	for name, dst := range map[string]*bool{"new": &isNew, "same": &isSame} {
+	for name, dst := range map[string]*bool{api.JSONField[api.Diff]("New"): &isNew, api.JSONField[api.Diff]("Same"): &isSame} {
 		if raw := fields[name]; raw != nil && (string(raw) == "null" || json.Unmarshal(raw, dst) != nil) {
 			return false
 		}
 	}
 	var changes []json.RawMessage
-	if raw := fields["changes"]; raw != nil && (json.Unmarshal(raw, &changes) != nil || changes == nil) {
+	if raw := fields[api.JSONField[api.Diff]("Changes")]; raw != nil && (json.Unmarshal(raw, &changes) != nil || changes == nil) {
 		return false
 	}
 	if isNew && (isSame || len(changes) != 0) || isSame && len(changes) != 0 || !isNew && !isSame && len(changes) == 0 {
 		return false
 	}
 	for _, change := range changes {
-		item, err := exactOnlyFields(change, "area", "change")
+		item, err := exactOnlyFields(change, api.JSONField[api.DiffChange]("Area"), api.JSONField[api.DiffChange]("Change"))
 		var area, description string
-		if err != nil || json.Unmarshal(item["area"], &area) != nil || json.Unmarshal(item["change"], &description) != nil || area == "" || description == "" {
+		if err != nil || json.Unmarshal(item[api.JSONField[api.DiffChange]("Area")], &area) != nil || json.Unmarshal(item[api.JSONField[api.DiffChange]("Change")], &description) != nil || area == "" || description == "" {
 			return false
 		}
 	}
@@ -288,7 +299,7 @@ func safeDeployPlan(data []byte, token string, asJSON bool, extra ...string) (ma
 		return nil, errors.New("invalid agent deploy plan")
 	}
 	tokens := append([]string{token}, extra...)
-	for _, key := range []string{"app", "image", "tag"} {
+	for _, key := range []string{api.JSONField[api.DeployPlan]("App"), api.JSONField[api.DeployPlan]("Image"), api.JSONField[api.DeployPlan]("Tag")} {
 		if value, ok := plan[key].(string); ok && redactSecretText(value, tokens...) != value {
 			return nil, errors.New("cannot safely display deploy selection")
 		}
@@ -298,6 +309,10 @@ func safeDeployPlan(data []byte, token string, asJSON bool, extra ...string) (ma
 		return nil, err
 	}
 	return safe.(map[string]any), nil
+}
+
+func deployDecisionKeys() []string {
+	return []string{api.JSONField[api.DeployPlan]("App"), api.JSONField[api.DeployPlan]("Image"), api.JSONField[api.DeployPlan]("Tag"), api.JSONField[api.DeployPlan]("Roles"), api.JSONField[api.DeployPlan]("Blockers"), api.JSONField[api.DeployPlan]("Compose")}
 }
 
 func redactDeployValue(value any, text bool, tokens ...string) (any, error) {
@@ -324,7 +339,7 @@ func redactDeployValue(value any, text bool, tokens ...string) (any, error) {
 		safe := make(map[string]any, len(v))
 		for key, item := range v {
 			name := sanitize(key)
-			for _, decision := range []string{"app", "image", "tag", "roles", "blockers", "compose"} {
+			for _, decision := range deployDecisionKeys() {
 				if strings.EqualFold(key, decision) && name != key {
 					return nil, errors.New("cannot safely display deploy plan")
 				}
@@ -346,17 +361,18 @@ func redactDeployValue(value any, text bool, tokens ...string) (any, error) {
 
 // safePromotionResponse keeps protocol identities intact while redacting decoded metadata.
 func safePromotionResponse(data []byte, tokens ...string) ([]byte, error) {
-	fieldName := func(typ reflect.Type, name string) string {
-		field, _ := typ.FieldByName(name)
-		return field.Tag.Get("json")
+	approvalID := api.JSONField[api.ApprovalHeld]("ID")
+	planKey := api.JSONField[api.ApprovalHeld]("Plan")
+	operationID := api.JSONField[api.OperationAccepted]("OperationID")
+	eventsURL := api.JSONField[api.OperationAccepted]("EventsURL")
+	decisionKeys := deployDecisionKeys()
+	for i, key := range decisionKeys {
+		decisionKeys[i] = strings.ToLower(key)
 	}
-	heldType := reflect.TypeFor[api.ApprovalHeld]()
-	acceptedType := reflect.TypeFor[api.OperationAccepted]()
-	approvalID := fieldName(heldType, "ID")
-	planKey := fieldName(heldType, "Plan")
-	operationID := fieldName(acceptedType, "OperationID")
-	eventsURL := fieldName(acceptedType, "EventsURL")
-	if _, err := exactFields(data, approvalID, fieldName(heldType, "Expires"), planKey, operationID, eventsURL); err != nil {
+	for _, key := range []string{operationID, eventsURL, approvalID} {
+		decisionKeys = append(decisionKeys, strings.ToLower(key))
+	}
+	if _, err := exactFields(data, approvalID, api.JSONField[api.ApprovalHeld]("Expires"), planKey, operationID, eventsURL); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -396,11 +412,8 @@ func safePromotionResponse(data []byte, tokens ...string) ([]byte, error) {
 			}
 		case map[string]any:
 			for key, item := range x {
-				switch strings.ToLower(key) {
-				case operationID, eventsURL, approvalID, "app", "image", "tag", "roles", "blockers", "compose":
-					if containsSecret(item) {
-						return false
-					}
+				if slices.Contains(decisionKeys, strings.ToLower(key)) && containsSecret(item) {
+					return false
 				}
 				if !valid(item) {
 					return false
@@ -464,8 +477,8 @@ func showImagePlan(out io.Writer, data []byte, token string, asJSON bool, headin
 		if !ok {
 			printStyledText(&buf, plan, "", s, shapeGeneric)
 		} else {
-			app, _ := plan["app"].(string)
-			delete(plan, "app")
+			app, _ := plan[api.JSONField[api.DeployPlan]("App")].(string)
+			delete(plan, api.JSONField[api.DeployPlan]("App"))
 			fmt.Fprintln(&buf, app)
 			printStyledDiffMarkers(&buf, "  ", diff, s, diffMarkers(data, false, append([]string{token}, extra...)...))
 			if len(plan) > 0 {
@@ -611,12 +624,12 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 		}
 		return 1
 	}
-	fields, err := exactFields(data, "image", "tag")
-	var image, tag string
-	if err != nil || json.Unmarshal(fields["image"], &image) != nil || json.Unmarshal(fields["tag"], &tag) != nil || tag != tagged.Tag() || !pinnedImage(m, req.App, image) {
+	resolved, err := readResolvedImage(data)
+	if err != nil || resolved.Tag != tagged.Tag() || !pinnedImage(m, req.App, resolved.Image) {
 		fmt.Fprintln(errout, "invalid image tag lookup response")
 		return 1
 	}
+	image, tag := resolved.Image, resolved.Tag
 	req.Version, req.VersionTag = image, tag
 	if _, err := m.CheckImageDeploy(req.App, req.Version, true); err != nil {
 		fmt.Fprintln(errout, err)
