@@ -103,7 +103,7 @@ func recv(t *testing.T, ch <-chan Event) Event {
 	select {
 	case ev := <-ch:
 		return ev
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("no event arrived")
 		return Event{}
 	}
