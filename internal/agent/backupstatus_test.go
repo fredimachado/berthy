@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +213,45 @@ func TestBackupRunsShowTheOccurrenceOfAScheduledRun(t *testing.T) {
 	var runs []api.BackupRun
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &runs) != nil || len(runs) != 1 || runs[0].Scheduled == nil || !runs[0].Scheduled.Equal(at) || runs[0].Trigger != "schedule" {
 		t.Fatalf("runs: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDoctorReportsUnavailableBackupChecks(t *testing.T) {
+	_, cfg := runtimeConfig(t)
+	s, err := state.Open(cfg.StateDir, cfg.KeyFile, cfg.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"ok":true}`)) }))
+	defer peer.Close()
+	raw := strings.TrimSuffix(statusManifest, "}") + `,"alerts":{"heartbeat":{"url_secret":"HEARTBEAT_URL","interval":"10s"}},"peers":{"up":"` + peer.URL + `"}}`
+	if err := s.PutSecret(ctx, state.Actor{ID: "admin"}, state.SecretInfo{Name: "HEARTBEAT_URL"}, []byte("https://example.com/hook")); err != nil {
+		t.Fatal(err)
+	}
+	recordRelease(t, s, "release-backups", raw)
+	if err := s.PutCheck(ctx, state.CheckState{Name: "backup:data", State: "critical", Detail: "overdue"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(cfg.StateDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "DROP TABLE checks"); err != nil {
+		t.Fatal(err)
+	}
+	checks := map[string]api.Check{}
+	for _, check := range monitoringChecks(ctx, monitoringConfig(""), s, nil, "lab") {
+		checks[check.Name] = check
+	}
+	for _, name := range []string{"backup:data", "heartbeat"} {
+		if check, ok := checks[name]; !ok || check.OK || check.Detail != "state unavailable" {
+			t.Errorf("%s: %+v", name, check)
+		}
+	}
+	if check := checks["peer:up"]; !check.OK {
+		t.Errorf("live peer: %+v", check)
 	}
 }
