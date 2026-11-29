@@ -97,10 +97,8 @@ func summarize(app api.App, now time.Time) appSummary {
 	var s appSummary
 	versions := map[string]bool{}
 	var order []string
-	var names []string
 	known := true
 	for _, role := range app.Roles {
-		names = append(names, role.Name)
 		s.running += role.Running
 		if role.Desired != nil {
 			s.desired += int(*role.Desired)
@@ -133,7 +131,7 @@ func summarize(app api.App, now time.Time) appSummary {
 	default:
 		s.version = fmt.Sprintf("mixed (%d)", len(order))
 	}
-	s.roles = strings.Join(names, ",")
+	s.roles = roleLabel(app)
 	for _, b := range app.Backups {
 		if b.LastStatus == "failed" {
 			s.backupFailed = true
@@ -147,6 +145,14 @@ func summarize(app api.App, now time.Time) appSummary {
 		}
 	}
 	return s
+}
+
+func roleLabel(app api.App) string {
+	var names []string
+	for _, role := range app.Roles {
+		names = append(names, role.Name)
+	}
+	return strings.Join(names, ",")
 }
 
 // appKey identifies an app across refreshes.
@@ -339,11 +345,7 @@ func (a *appsModel) refresh(st styles, now time.Time, w int) {
 	for _, idx := range a.shown {
 		app := a.apps[idx]
 		nameWidth = max(nameWidth, lipgloss.Width(sanitize(app.DisplayName())))
-		var roles []string
-		for _, role := range app.Roles {
-			roles = append(roles, role.Name)
-		}
-		roleWidth = max(roleWidth, lipgloss.Width(sanitize(strings.Join(roles, ","))))
+		roleWidth = max(roleWidth, lipgloss.Width(sanitize(roleLabel(app))))
 	}
 	cols := appColumns(w, nameWidth, roleWidth)
 	cursor := max(a.table.Cursor(), 0)

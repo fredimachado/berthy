@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -32,8 +33,8 @@ func TestAppsWideLayoutRecalculatesForShownRows(t *testing.T) {
 		t.Fatal("unmanaged row visible before toggle")
 	}
 	keys(m, "a")
-	if view := plain(m); !strings.Contains(view, long.Ref.Name) {
-		t.Errorf("scope toggle clipped key:\n%s", view)
+	if view := plain(m); !regexp.MustCompile(`(?m)│ [▌ ]\s+` + regexp.QuoteMeta(long.Ref.Name) + `\s+swarm\b`).MatchString(view) {
+		t.Errorf("scope toggle clipped App cell:\n%s", view)
 	}
 	longer := long
 	longer.Ref.Name = "newly-refreshed-managed-app"
