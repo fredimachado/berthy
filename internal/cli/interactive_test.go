@@ -22,9 +22,19 @@ func TestInteractiveReportsOutputFailure(t *testing.T) {
 	a := newSessionAgent(t, play(frame(session.Stdout, "private payload"), frame(session.Exit, `{"code":0}`)))
 	cfg := ingressCLIConfig(t, a.URL)
 	var stderr bytes.Buffer
-	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, confirmationWriter{errors.New("write failed")}, &stderr)
+	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, confirmationWriter{errors.New("private payload")}, &stderr)
 	if code != 1 || stderr.Len() == 0 || strings.Contains(stderr.String(), "private payload") {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestInteractiveReportsStderrOutputFailure(t *testing.T) {
+	a := newSessionAgent(t, play(frame(session.Stderr, "private payload"), frame(session.Exit, `{"code":0}`)))
+	cfg := ingressCLIConfig(t, a.URL)
+	var stdout bytes.Buffer
+	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, &stdout, confirmationWriter{errors.New("private payload")})
+	if code != 1 || strings.Contains(stdout.String(), "private payload") {
+		t.Fatalf("exit %d, stdout %q", code, stdout.String())
 	}
 }
 
