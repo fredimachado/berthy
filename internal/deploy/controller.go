@@ -204,18 +204,20 @@ func (c *Controller) checkProject(ctx context.Context, req Request) error {
 			return c.checkProject(ctx, resolved)
 		}
 	}
+	if req.Kind != "" && req.Kind != "deploy" && req.Kind != "ingress" {
+		return nil
+	}
+	mismatch := c.Project != "" && req.Manifest.Project != c.Project
+	// Compose collision messages can include names derived from the submitted project.
+	if mismatch && !scope.ValidProject(req.Manifest.Project) {
+		return api.OperationFailure("invalid manifest project", nil)
+	}
 	if req.Kind == "" || req.Kind == "deploy" {
 		if problems := req.Manifest.ComposeProjectProblems(c.Environment); len(problems) > 0 {
 			return Refusal(problems[0].Message)
 		}
 	}
-	if req.Kind != "" && req.Kind != "deploy" && req.Kind != "ingress" {
-		return nil
-	}
-	if c.Project != "" && req.Manifest.Project != c.Project {
-		if !scope.ValidProject(req.Manifest.Project) {
-			return api.OperationFailure("invalid manifest project", nil)
-		}
+	if mismatch {
 		return api.OperationFailure(fmt.Sprintf("environment %s runs project %s; this manifest is for project %s", c.Environment, c.Project, req.Manifest.Project), nil)
 	}
 	app, ok := req.Manifest.Apps[req.App]
