@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"berthy/internal/api"
@@ -10,6 +12,17 @@ import (
 
 func TestLockWire(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
+	readFixture := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", "api", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	acquire := readFixture("lock-acquire.json")
+	releasePreview := readFixture("lock-release-preview.json")
+	const acknowledgment = "{\"ok\":true}\n"
 	check := func(method, path, body, want string) {
 		t.Helper()
 		w := f.call(method, path, apAdminToken, body)
@@ -18,16 +31,16 @@ func TestLockWire(t *testing.T) {
 		}
 	}
 	check("GET", "/lock", "", "{\"locked\":false}\n")
-	check("POST", "/lock/release", `{"dry_run":true,"message":""}`, "{\"action\":\"lock release\",\"currently_locked\":false}\n")
+	check("POST", "/lock/release", releasePreview, "{\"action\":\"lock release\",\"currently_locked\":false}\n")
 	check("POST", "/lock/acquire", `{"dry_run":true,"message":"compat"}`, "{\"action\":\"lock acquire\",\"currently_locked\":false,\"message\":\"compat\"}\n")
-	check("POST", "/lock/acquire", `{"dry_run":false,"message":"compat"}`, "{\"ok\":true}\n")
+	check("POST", "/lock/acquire", acquire, acknowledgment)
 	l, err := f.s.Lock(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	check("GET", "/lock", "", fmt.Sprintf("{\"acquired\":%q,\"holder\":\"alice\",\"locked\":true,\"operation_id\":\"\",\"reason\":\"compat\"}\n", l.Acquired.Format("2006-01-02T15:04:05.999999999Z07:00")))
-	check("POST", "/lock/release", `{"dry_run":true,"message":""}`, "{\"action\":\"lock release\",\"currently_locked\":true}\n")
-	check("POST", "/lock/release", `{"dry_run":false,"message":""}`, "{\"ok\":true}\n")
+	check("POST", "/lock/release", releasePreview, "{\"action\":\"lock release\",\"currently_locked\":true}\n")
+	check("POST", "/lock/release", `{"dry_run":false,"message":""}`, acknowledgment)
 }
 
 func TestLockDriftRefused(t *testing.T) {
