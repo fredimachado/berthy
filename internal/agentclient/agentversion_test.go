@@ -193,7 +193,7 @@ func TestAgentProtectionRequiresUnambiguousScopedCapability(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || (r.URL.Path != prefix+"agent" && !(tc.status == 404 && r.URL.Path == "/v1/environments/prod/agent")) || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer "+token {
+				if r.Method != "GET" || (r.URL.Path != prefix+"agent" && (tc.status != 404 || r.URL.Path != "/v1/environments/prod/agent")) || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer "+token {
 					t.Errorf("request binding incorrect")
 				}
 				w.WriteHeader(tc.status)

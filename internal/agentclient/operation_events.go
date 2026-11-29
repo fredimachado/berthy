@@ -147,7 +147,7 @@ func readOperationEvents(r io.Reader, after uint64, accept func(OperationEvent) 
 				return last, invalid
 			}
 			for _, ch := range value {
-				if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_') {
+				if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' {
 					return last, invalid
 				}
 			}
