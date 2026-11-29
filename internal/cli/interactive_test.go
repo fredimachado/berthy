@@ -40,6 +40,13 @@ func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
 	}
 }
 
+func TestInteractiveClosesSessionWhenResizeFails(t *testing.T) {
+	conn := &recordingSessionClose{}
+	if sendSessionResize(session.NewWriter(confirmationWriter{errors.New("write failed")}), conn, &session.Size{Rows: 24, Cols: 80}) || !conn.closed {
+		t.Fatal("failed resize frame left the session open")
+	}
+}
+
 // sessionAgent is an agent that serves one interactive session: it records the request and the frames the client sends, and
 // plays script on the connection.
 type sessionAgent struct {

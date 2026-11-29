@@ -69,7 +69,9 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		go func() {
 			for range terminalResizes(ctx, screen.Fd()) {
 				if size := terminalSize(screen.Fd()); size != nil {
-					_ = w.Frame(session.Resize, size.Encode())
+					if !sendSessionResize(w, conn, size) {
+						return
+					}
 				}
 			}
 		}()
@@ -109,6 +111,14 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 			return 1
 		}
 	}
+}
+
+func sendSessionResize(w *session.Writer, conn io.Closer, size *session.Size) bool {
+	if w.Frame(session.Resize, size.Encode()) != nil {
+		conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
+		return false
+	}
+	return true
 }
 
 func forwardSessionInput(stdin io.Reader, w *session.Writer, conn io.Closer) {
