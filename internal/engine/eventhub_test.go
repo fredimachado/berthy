@@ -175,30 +175,11 @@ func TestHubNeverBlocksOnASubscriberThatDoesNotRead(t *testing.T) {
 	defer stopFast()
 	// More events than a subscriber buffers: the slow one loses some, the fast one is not held up by it.
 	total := subscriberBuffer * 3
-	got := make(chan int, 1)
-	go func() {
-		n := 0
-		for range fast {
-			n++
-			if n == total {
-				break
-			}
-		}
-		got <- n
-	}()
 	for i := 0; i < total; i++ {
 		s.items <- died("x")
-		if i%8 == 7 {
-			time.Sleep(time.Millisecond)
+		if ev := recv(t, fast); ev.ID != "x" {
+			t.Fatalf("fast subscriber got %+v", ev)
 		}
-	}
-	select {
-	case n := <-got:
-		if n != total {
-			t.Fatalf("the fast subscriber got %d of %d", n, total)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the hub was held up by a subscriber that does not read")
 	}
 	if n := len(slow); n > subscriberBuffer {
 		t.Fatalf("the slow subscriber holds %d events, its buffer is %d", n, subscriberBuffer)
