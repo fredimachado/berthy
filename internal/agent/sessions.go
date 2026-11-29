@@ -89,22 +89,22 @@ func (rt *routeRuntime) serveSession(call routeCall, read readRouteBody[session.
 	}
 	command := cleanText(redact(strings.Join(req.Command, " ")), maxAuditCommand)
 	if err = d.Store.RecordAudit(ctx, sa, action, "started: "+command); err != nil {
-		_ = closeSession()
+		_ = closeSession() //nolint:errcheck // The failed start audit determines the response.
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
 	conn, brw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		_ = closeSession()
-		_ = d.Store.RecordAudit(ctx, sa, action, "ended: the connection could not be taken over")
+		_ = closeSession()                                                                        //nolint:errcheck // The failed hijack determines the response.
+		_ = d.Store.RecordAudit(ctx, sa, action, "ended: the connection could not be taken over") //nolint:errcheck // The failed hijack determines the response.
 		writeError(w, 500, "internal", "session unavailable")
 		return
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Time{})
+	_ = conn.SetDeadline(time.Time{}) //nolint:errcheck // A closed connection is handled by the subsequent upgrade write.
 	if _, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+session.Upgrade+"\r\n\r\n"); err != nil {
-		_ = closeSession()
-		_ = d.Store.RecordAudit(ctx, sa, action, "ended: client disconnected")
+		_ = closeSession()                                                     //nolint:errcheck // The failed upgrade write already identifies the disconnect.
+		_ = d.Store.RecordAudit(ctx, sa, action, "ended: client disconnected") //nolint:errcheck // The client has disconnected and cannot receive an audit error.
 		return
 	}
 	outcome, end := bridge(ctx, s, conn, brw.Reader)
@@ -113,7 +113,7 @@ func (rt *routeRuntime) serveSession(call routeCall, read readRouteBody[session.
 		outcome += " (cleanup failed)"
 	}
 	// The session is over and the client has been told; a failure to record its end has nobody left to be reported to.
-	_ = d.Store.RecordAudit(context.WithoutCancel(ctx), sa, action, "ended: "+outcome)
+	_ = d.Store.RecordAudit(context.WithoutCancel(ctx), sa, action, "ended: "+outcome) //nolint:errcheck // The client has already received the terminal frame.
 	end()
 }
 
@@ -152,7 +152,7 @@ func bridge(ctx context.Context, s *deploy.Session, conn net.Conn, in *bufio.Rea
 		gone.Store(true)
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCloseTime)
 		defer cancel()
-		_ = s.Close(closeCtx)
+		_ = s.Close(closeCtx) //nolint:errcheck // The client has left and cannot receive a cleanup error.
 	}
 	// clientDone is closed when the client's frames are no longer read, whether it left or sent what ends the session.
 	clientDone := make(chan struct{})
@@ -167,14 +167,14 @@ func bridge(ctx context.Context, s *deploy.Session, conn net.Conn, in *bufio.Rea
 			switch kind {
 			case session.Stdin:
 				// The command may have closed its input; its end is seen on the output side.
-				_, _ = stream.Write(payload)
+				_, _ = stream.Write(payload) //nolint:errcheck // The output side reports the command ending after input closes.
 			case session.Resize:
 				// A size that is out of range, or a terminal that cannot be resized, leaves the terminal as it is.
 				if size, err := session.DecodeSize(payload); err == nil {
-					_ = s.Resize(ctx, size)
+					_ = s.Resize(ctx, size) //nolint:errcheck // A failed resize leaves the terminal at its previous size.
 				}
 			case session.CloseStdin:
-				_ = stream.CloseWrite()
+				_ = stream.CloseWrite() //nolint:errcheck // The output side reports the command ending after input closes.
 			default:
 				close(clientDone)
 				leave()
@@ -194,14 +194,14 @@ func bridge(ctx context.Context, s *deploy.Session, conn net.Conn, in *bufio.Rea
 	}
 	switch {
 	case gone.Load():
-		_ = conn.Close()
+		_ = conn.Close() //nolint:errcheck // The client has already disconnected.
 		return "client disconnected", func() {}
 	case s.Closed():
-		_ = out.Frame(session.Failure, []byte(errAgentStopping))
+		_ = out.Frame(session.Failure, []byte(errAgentStopping)) //nolint:errcheck // Shutdown has determined the outcome and no further frame can report a write failure.
 		return errAgentStopping, end
 	case readErr != nil:
 		message := "the session ended unexpectedly"
-		_ = out.Frame(session.Failure, []byte(message))
+		_ = out.Frame(session.Failure, []byte(message)) //nolint:errcheck // This terminal frame has no later frame to report a write failure.
 		return message, end
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, sessionWaitTime)
@@ -213,11 +213,11 @@ func bridge(ctx context.Context, s *deploy.Session, conn net.Conn, in *bufio.Rea
 		if errors.As(err, &refusal) {
 			message = string(refusal)
 		}
-		_ = out.Frame(session.Failure, []byte(message))
+		_ = out.Frame(session.Failure, []byte(message)) //nolint:errcheck // This terminal frame has no later frame to report a write failure.
 		return message, end
 	}
-	status, _ := json.Marshal(session.ExitStatus{Code: code})
-	_ = out.Frame(session.Exit, status)
+	status, _ := json.Marshal(session.ExitStatus{Code: code}) //nolint:errcheck // ExitStatus contains only an integer.
+	_ = out.Frame(session.Exit, status)                       //nolint:errcheck // This terminal frame has no later frame to report a write failure.
 	return "exit " + strconv.Itoa(code), end
 }
 
