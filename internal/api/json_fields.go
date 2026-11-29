@@ -63,7 +63,7 @@ func SplitJSONMembers(data []byte, omit []string, observe ...string) ([]byte, ma
 			if len(body) > 1 {
 				body = append(body, ',')
 			}
-			encoded, _ := json.Marshal(name) // A JSON member name is always encodable.
+			encoded, _ := json.Marshal(name) //nolint:errcheck // A string member name is always JSON-encodable.
 			body = append(body, encoded...)
 			body = append(body, ':')
 			body = append(body, raw...)

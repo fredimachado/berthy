@@ -3,8 +3,10 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -164,7 +166,10 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 		}
 	}
 
-	bindings, members := memberBindings(file)
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	config := types.Config{Importer: importer.Default(), Error: func(error) {}}
+	_, _ = config.Check(file.Name.Name, fset, []*ast.File{file}, info)
+	bindings, members := memberBindings(file, info)
 	isMemberKey := func(expr ast.Expr) bool {
 		if c, ok := ast.Unparen(expr).(*ast.CallExpr); ok && callName(c.Fun) == "ToLower" && len(c.Args) == 1 {
 			expr = c.Args[0]
@@ -173,7 +178,7 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 		if !ok {
 			return false
 		}
-		if members[id.Obj] {
+		if members[info.ObjectOf(id)] {
 			return true
 		}
 		// Decoders also compare member names before using them as map keys.
@@ -185,7 +190,7 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 	}
 	spelling := func(expr ast.Expr) string {
 		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			binding := bindings[id.Obj]
+			binding := bindings[info.ObjectOf(id)]
 			if binding.pos < id.Pos() {
 				return binding.name
 			}
@@ -297,12 +302,12 @@ type memberBinding struct {
 }
 
 // Only a local binding with one write has a spelling the scan can follow.
-func memberBindings(file *ast.File) (map[*ast.Object]memberBinding, map[*ast.Object]bool) {
-	bindings := map[*ast.Object]memberBinding{}
-	members := map[*ast.Object]bool{}
+func memberBindings(file *ast.File, info *types.Info) (map[types.Object]memberBinding, map[types.Object]bool) {
+	bindings := map[types.Object]memberBinding{}
+	members := map[types.Object]bool{}
 	mark := func(e ast.Expr) {
-		if id, ok := ast.Unparen(e).(*ast.Ident); ok && id.Obj != nil {
-			members[id.Obj] = true
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok && info.ObjectOf(id) != nil {
+			members[info.ObjectOf(id)] = true
 		}
 	}
 	for _, decl := range file.Decls {
@@ -312,14 +317,14 @@ func memberBindings(file *ast.File) (map[*ast.Object]memberBinding, map[*ast.Obj
 		}
 		record := func(lhs ast.Expr, rhs []ast.Expr, index, size int, pos token.Pos) {
 			id, ok := lhs.(*ast.Ident)
-			if !ok || id.Obj == nil || id.Obj.Pos() < fn.Body.Pos() {
+			if !ok || info.ObjectOf(id) == nil || info.ObjectOf(id).Pos() < fn.Body.Pos() {
 				return
 			}
 			name := ""
-			if _, seen := bindings[id.Obj]; !seen && len(rhs) == size {
+			if _, seen := bindings[info.ObjectOf(id)]; !seen && len(rhs) == size {
 				name = stringLiteral(rhs[index])
 			}
-			bindings[id.Obj] = memberBinding{name, pos}
+			bindings[info.ObjectOf(id)] = memberBinding{name, pos}
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
