@@ -510,7 +510,7 @@ type hashingWriter struct {
 
 func (w *hashingWriter) Write(p []byte) (int, error) {
 	n, err := w.w.Write(p)
-	w.h.Write(p[:n])
+	w.h.Write(p[:n]) //nolint:errcheck // The SHA-256 hash accepts every write; the destination write decides the result.
 	w.n += int64(n)
 	return n, err
 }
