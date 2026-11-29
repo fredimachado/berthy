@@ -46,7 +46,9 @@ for path in scenarios:
 
 exceptions = {}
 for number, row in enumerate((directory / "tests/scenario-sleeps.tsv").read_text().splitlines(), 1):
-    fields = row.split("\t")
+    fields = row.split("\t", 2)
+    if len(fields) == 3:
+        fields = fields[:2] + fields[2].rsplit("\t", 1)
     if len(fields) != 4 or not fields[1].isdigit() or not fields[3].strip():
         errors.append(f"invalid sleep exception at test/e2e/tests/scenario-sleeps.tsv:{number}")
         continue

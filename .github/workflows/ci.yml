@@ -182,7 +182,9 @@ jobs:
 
       - name: Check repository agent ignore
         run: |
-          test "$(git check-ignore -v --no-index .agent/corrections.md)" = "$(printf '.gitignore:1:.agent/\t.agent/corrections.md')"
+          actual=$(git check-ignore -v --no-index .agent/corrections.md)
+          expected=$(printf '^[.]gitignore:[0-9]+:[.]agent/\t[.]agent/corrections[.]md$')
+          [[ $actual =~ $expected ]]
 
       - name: Ingress report classifier
         run: python3 test/phase1/ingress-report-test.py
