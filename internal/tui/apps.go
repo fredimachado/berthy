@@ -231,7 +231,7 @@ func (a *appsModel) refilter() {
 
 // appColumns lays the columns out for a table w cells wide. A column is drawn with a space on each side of its text, and its
 // width counts both: the cells are padded here, not by the table, so that a highlighted row has no gaps.
-func appColumns(w int) []table.Column {
+func appColumns(w, appNameWidth, roleNameWidth int) []table.Column {
 	wide := w >= 100
 	cols := []table.Column{{Title: "", Width: 3}, {Title: "App"}}
 	if wide {
@@ -243,24 +243,29 @@ func appColumns(w int) []table.Column {
 		table.Column{Title: "Version", Width: 17},
 		table.Column{Title: "Backup", Width: 12},
 	)
-	// Two columns share what the fixed ones leave.
+	// Preserve visible app and role names before using the remaining width for Docker names.
 	fixed := 0
 	for _, c := range cols {
 		fixed += c.Width
 	}
 	free := max(w-fixed, 0)
+	appWidth, rolesWidth := 0, 0
+	if wide {
+		appWidth = min(max(appNameWidth+2, 5), free-8-13)
+		rolesWidth = min(max(roleNameWidth+2, 8), free-appWidth-13)
+	}
 	for i := range cols {
 		switch cols[i].Title {
 		case "App":
 			if wide {
-				cols[i].Width = max(free*30/100, 12)
+				cols[i].Width = appWidth
 			} else {
 				cols[i].Width = max(free, 12)
 			}
 		case "Roles":
-			cols[i].Width = max(free*20/100, 8)
+			cols[i].Width = rolesWidth
 		case "Docker name":
-			cols[i].Width = max(free-free*30/100-free*20/100, 12)
+			cols[i].Width = free - appWidth - rolesWidth
 		}
 		if cols[i].Title != "" {
 			cols[i].Title = " " + cols[i].Title
@@ -330,7 +335,17 @@ func (a *appsModel) resize(w, h int) {
 
 // refresh redraws the table's rows for the current data, size and cursor.
 func (a *appsModel) refresh(st styles, now time.Time, w int) {
-	cols := appColumns(w)
+	nameWidth, roleWidth := 0, 0
+	for _, idx := range a.shown {
+		app := a.apps[idx]
+		nameWidth = max(nameWidth, lipgloss.Width(sanitize(app.DisplayName())))
+		var roles []string
+		for _, role := range app.Roles {
+			roles = append(roles, role.Name)
+		}
+		roleWidth = max(roleWidth, lipgloss.Width(sanitize(strings.Join(roles, ","))))
+	}
+	cols := appColumns(w, nameWidth, roleWidth)
 	cursor := max(a.table.Cursor(), 0)
 	rows := a.rows(st, now, cols)
 	a.table.SetRows(nil)
