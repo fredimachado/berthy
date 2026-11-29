@@ -63,11 +63,22 @@ func TestSetupWritesTheFirstEnvironmentUnderItsOwnPaths(t *testing.T) {
 	}
 }
 
-func s15Add(t *testing.T, project, env string) (agent.File, agent.File, *agentFake, *Session) {
+func s15Add(t *testing.T, project, env string, replaceBinary bool) (agent.File, *Session) {
 	t.Helper()
 	before := s15File(t, project, env, project+"-"+env)
 	f := s15Server(t, before)
-	s := agentSession(t, f, elfFile(t, emX86), false, nil)
+	exe := elfFile(t, emX86)
+	checksum := strings.Repeat("0", 64)
+	if !replaceBinary {
+		var err error
+		checksum, err = fileSHA(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.probe = with(f.probe, "bin_sha="+checksum)
+	f.prevBin = replaceBinary
+	s := agentSession(t, f, exe, false, nil)
 	got, ok := runSteps(s)
 	if !ok {
 		t.Fatalf("setup: %+v", got)
@@ -80,25 +91,51 @@ func s15Add(t *testing.T, project, env string) (agent.File, agent.File, *agentFa
 	if added.StateDir != "/var/lib/berthy/environments/shop/p5/state" || added.KeyFile != "/var/lib/berthy/environments/shop/p5/key" || added.Network != "p5net" || len(added.Tokens) != 1 || added.Tokens[0].Digest != agent.Digest(s.Token) || added.Tokens[0].Scope != "admin" || !s.TokenLive {
 		t.Fatalf("new environment: %+v, token live: %v", added, s.TokenLive)
 	}
-	for _, c := range f.calls {
-		if agentChange(c.script) && (strings.Contains(c.script, before.Environments[0].StateDir) || strings.Contains(c.script, before.Environments[0].KeyFile)) {
-			t.Fatalf("a changing script names another environment's state or key: %s", c.script)
+	other := before.Environments[0]
+	checkIsolation := func(script string) {
+		t.Helper()
+		if strings.Contains(script, other.StateDir) || strings.Contains(script, other.KeyFile) {
+			t.Fatalf("script names another environment's state or key outside the rollback copy loops: %s", script)
 		}
 	}
-	return before, after, f, s
+	wantLoop := "for state_dir in " + shellQuote(before.Cluster.StateDir) + " " + shellQuote(other.StateDir) + "; do\n"
+	sawReplacement := false
+	for _, c := range f.calls {
+		if replaceBinary && strings.Contains(c.script, "mv -f "+binPath+".new "+binPath+"\n") {
+			sawReplacement = true
+			for _, script := range []string{c.script, string(c.stdin)} {
+				if !strings.Contains(script, "\n"+wantLoop) {
+					t.Fatalf("binary replacement did not send the previous state inventory: %s", script)
+				}
+				checkIsolation(strings.Replace(script, "\n"+wantLoop, "\n", 1))
+			}
+		} else {
+			checkIsolation(c.script)
+		}
+	}
+	if sawReplacement != replaceBinary || s.staged.Binary != replaceBinary {
+		t.Fatalf("binary replacement = %t, staged binary = %t, want %t", sawReplacement, s.staged.Binary, replaceBinary)
+	}
+	return after, s
 }
 
 func TestSetupAddsAnEnvironmentOfAnotherProject(t *testing.T) {
-	_, after, _, s := s15Add(t, "other", "p5")
-	if len(after.Environments) != 2 || after.Environments[1].Project != "shop" || after.Environments[1].Environment != "p5" || s.Token == "" {
-		t.Fatalf("file %+v, token made %v", after, s.Token != "")
-	}
+	checkS15Add(t, "other", "p5")
 }
 
 func TestSetupAddsASecondEnvironmentOfTheSameProject(t *testing.T) {
-	_, after, _, s := s15Add(t, "shop", "prod")
-	if len(after.Environments) != 2 || after.Environments[1].Project != "shop" || after.Environments[1].Environment != "p5" || s.Token == "" {
-		t.Fatalf("file %+v, token made %v", after, s.Token != "")
+	checkS15Add(t, "shop", "prod")
+}
+
+func checkS15Add(t *testing.T, project, env string) {
+	t.Helper()
+	for _, mode := range []string{"config only", "binary upgrade"} {
+		t.Run(mode, func(t *testing.T) {
+			after, s := s15Add(t, project, env, mode == "binary upgrade")
+			if len(after.Environments) != 2 || after.Environments[1].Project != "shop" || after.Environments[1].Environment != "p5" || s.Token == "" {
+				t.Fatalf("file %+v, token made %v", after, s.Token != "")
+			}
+		})
 	}
 }
 

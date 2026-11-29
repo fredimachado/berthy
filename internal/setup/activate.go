@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,11 @@ const guardLock = "/run/berthy-activation-guard.lock"
 
 const guardDecided = 3
 const guardRecordFailed = 4
+const swapBackupFailed = 5
+const swapProbeFailed = 6
+
+const backupFailedMarker = "swap=backup-failed"
+const probeFailedMarker = "swap=probe-failed"
 
 const recoveryUncertain = "setup may have started recovery; the server finishes it if it started, and the timer decides otherwise"
 
@@ -44,8 +50,9 @@ func guardDelay(secs int) int { return 2*secs + 60 }
 // Staged says what a run left next to the live files for Activate to put in place: the binary as /usr/local/bin/berthy.new
 // and the configuration as /etc/berthy/agent.json.new.
 type Staged struct {
-	Binary, Config bool
-	Added          *scope.ID
+	Binary, Config    bool
+	Added             *scope.ID
+	PreviousStateDirs []string
 }
 
 // ActivateError is the failure of Activate: the new agent did not come up. Message already says what was put back and carries
@@ -150,9 +157,9 @@ func wholeSeconds(d time.Duration) int {
 // Activate puts a staged agent in place and restarts the service, then waits until the agent answers /healthz on its listen
 // address. staged says which of the binary and the configuration the caller staged; a service with nothing staged is only
 // restarted. The previous binary and configuration are kept as berthy.prev and agent.json.prev for one generation.
-// The caller must prepare the retained probe before invoking Activate.
+// The caller prepares the retained probe unless a binary replacement captures previous state in the swap.
 //
-// If the agent does not answer within timeout, Activate puts the previous binary and configuration back, restarts the
+// If the agent does not answer within timeout, Activate restores the saved state, binary and configuration, restarts the
 // service, and returns an *ActivateError with the agent's last log lines. When there was nothing to put back, which is the
 // case on a first install, it stops the service and leaves it stopped.
 //
@@ -183,6 +190,11 @@ func Activate(ctx context.Context, r Runner, listen string, staged Staged, timeo
 				outcome = ConfigUnconfirmed
 			}
 			return activationFailure(fmt.Errorf("putting the new agent in place: %w; %s", err, guardText(true, false, secs)), outcome)
+		}
+		if staged.prepareProbeInSwap() {
+			if err := swapPreparationFailure(res); err != nil {
+				return activationFailure(err, ConfigPrevious)
+			}
 		}
 		if res.Code != 0 {
 			if staged.Config {
@@ -276,6 +288,24 @@ func Activate(ctx context.Context, r Runner, listen string, staged Staged, timeo
 		return &ActivateError{Message: withLog(recoveryUncertain, detail), ConfigOutcome: outcome}
 	}
 	return guardOutcome(result, prevCfg, outcome, detail)
+}
+
+func swapPreparationFailure(res Result) error {
+	lines := strings.Split(string(res.Stdout), "\n")
+	var action string
+	switch {
+	case res.Code == swapBackupFailed && slices.Contains(lines, backupFailedMarker):
+		action = "backing up agent state"
+	case res.Code == swapProbeFailed && slices.Contains(lines, probeFailedMarker):
+		action = "preparing the setup probe"
+	default:
+		return nil
+	}
+	detail := lastLines(Result{Stderr: res.Stderr}, 3)
+	if detail == "" {
+		return errors.New(action + " failed")
+	}
+	return fmt.Errorf("%s: %s", action, detail)
 }
 
 type guardResult uint8
@@ -390,12 +420,13 @@ func stateCheck(guard bool, report string) string {
 // armScript writes the guard from stdin and starts its timer.
 func armScript(secs, size int) string {
 	return fmt.Sprintf(`umask 077
-guard_tmp=$(mktemp %s.XXXXXX)
-trap 'rm -f "$guard_tmp"' EXIT
-cat > "$guard_tmp"
-[ "$(wc -c < "$guard_tmp")" -eq %d ]
-mv -f "$guard_tmp" %s
-trap - EXIT
+(
+  guard_tmp=$(mktemp %s.XXXXXX)
+  trap 'rm -f "$guard_tmp"' EXIT
+  cat > "$guard_tmp"
+  [ "$(wc -c < "$guard_tmp")" -eq %d ]
+  mv -f "$guard_tmp" %s
+)
 `, guardPath, size, guardPath) +
 		"systemctl stop " + guardUnit + ".timer " + guardUnit + ".service >/dev/null 2>&1 || true\n" +
 		"systemctl reset-failed " + guardUnit + ".timer " + guardUnit + ".service >/dev/null 2>&1 || true\n" +
@@ -418,6 +449,12 @@ func guardScript(bin, cfg string, staged Staged, listen string, secs int) string
 	s.WriteString("if [ \"$state\" = pending ] && [ \"${3:-}\" != now ]" + pending + " && candidate_up >/dev/null 2>&1; then result kept; exit 0; fi\n")
 	s.WriteString("set_state recovering || exit 1\n")
 	s.WriteString("if [ \"$1\" != yes ] && [ \"$2\" != yes ]; then if systemctl stop berthy >/dev/null 2>&1; then result stopped; exit 0; else result stop-failed; exit 1; fi; fi\n")
+	if staged.prepareProbeInSwap() {
+		s.WriteString("if [ \"$1\" = yes ]; then\n")
+		s.WriteString("systemctl stop berthy >/dev/null 2>&1 || { result stop-failed; exit 1; }\n")
+		s.WriteString(stateWork(staged.PreviousStateDirs, restoreState, "result restore-failed; exit 1"))
+		s.WriteString("fi\n")
+	}
 	if staged.Binary {
 		s.WriteString("if [ \"$1\" = yes ] && [ -e " + shellQuote(bin+".prev") + " ]; then mv -f " + shellQuote(bin+".prev") + " " + shellQuote(bin) + " >/dev/null 2>&1 || { result restore-failed; exit 1; }; fi\n")
 	}
@@ -444,7 +481,13 @@ func swapScript(staged Staged, secs, guardSize int) string {
 			s.WriteString("if [ -e " + f.path + " ]; then cp -p " + f.path + " " + f.path + ".prev; echo " + f.name + "=yes; " + f.name + "=yes; else rm -f " + f.path + ".prev; fi\n")
 		}
 	}
+	if staged.prepareProbeInSwap() {
+		s.WriteString(swapPreparationScript(staged))
+	}
 	s.WriteString(armScript(secs, guardSize))
+	if staged.prepareProbeInSwap() {
+		s.WriteString("trap - EXIT HUP INT TERM\n")
+	}
 	if staged.Binary {
 		s.WriteString("mv -f " + binPath + ".new " + binPath + "\n")
 	}
