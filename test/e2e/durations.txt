@@ -75,9 +75,9 @@
 68-history-retention 65
 68b-compose-history-retention 80
 69-host-alert-recovery 15
-71-cluster-alerts 300
+71-cluster-alerts 50
 74-stats-watch 13
-75-agent-errors 60
-76-agent-http-timeouts 60
-77-disk-inodes 300
-78-agent-logging 60
+75-agent-errors 3
+76-agent-http-timeouts 105
+77-disk-inodes 13
+78-agent-logging 125
