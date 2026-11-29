@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,11 +80,30 @@ func TestSetupStagesMissingClusterOnce(t *testing.T) {
 		if !bytes.Equal(s.existingRaw, []byte(original)) {
 			t.Fatal("setup did not retain the exact original config")
 		}
-		staged, found := server.find("cat > " + configPath + ".new")
-		if !found {
+		key := stepOf(t, got, "key")
+		if key.Status != StatusChanged || !strings.Contains(key.Detail, "prepared the cluster state directory and key") {
+			t.Errorf("key step = %s, %q, want changed with cluster preparation", key.Status, key.Detail)
+		}
+		upload := slices.IndexFunc(server.calls, func(c call) bool {
+			return strings.Contains(c.script, "cat > "+configPath+".new")
+		})
+		if upload < 0 {
 			t.Fatal("setup did not upload the staged config")
 		}
-		file, err := agent.ParseFile(staged.stdin)
+		beforeUpload := server.calls[:upload]
+		if !slices.ContainsFunc(beforeUpload, func(c call) bool {
+			return strings.Contains(c.script, "install -d -o berthy -g berthy -m 0700 "+shellQuote(clusterDir))
+		}) {
+			t.Error("setup did not create the cluster state directory before uploading the config")
+		}
+		if !slices.ContainsFunc(beforeUpload, func(c call) bool {
+			return strings.Contains(c.script, "head -c 32 /dev/urandom") &&
+				strings.Contains(c.script, "mv -f \"$tmp\" "+shellQuote(clusterKey))
+		}) {
+			t.Error("setup did not generate the cluster key before uploading the config")
+		}
+		staged := server.calls[upload].stdin
+		file, err := agent.ParseFile(staged)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +119,7 @@ func TestSetupStagesMissingClusterOnce(t *testing.T) {
 		}
 		installed := clusterSetupServer{agentFake: setUpAgent(t, exe), stateDir: clusterDir,
 			probe: "state_dir_stat=" + wantPrivateDir + "\nstate_db=yes\nkey_stat=32 " + wantPrivate + "\nparent_0=" + wantPrivateDir + "\n"}
-		installed.config = string(staged.stdin)
+		installed.config = string(staged)
 		got, ok = runSteps(agentSession(t, installed, exe, false, nil))
 		if !ok || stepOf(t, got, "config").Status != StatusOK || installed.ran("cat > "+configPath+".new") {
 			t.Fatalf("setup staged the config again: %s", statuses(got))
