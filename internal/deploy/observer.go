@@ -86,7 +86,7 @@ func (c *Controller) runtimeRecovery(ctx context.Context, phase, publicErr strin
 		category = "native_update_incomplete"
 	case phase == "journal":
 		category = "state_write_failed"
-	case phase == "drain" || phase == "completion":
+	case errors.Is(cause, errServiceInspectBeforeUpdate), phase == "drain", phase == "completion":
 		category = "inspection_failed"
 	}
 	logctx.From(ctx, c.Log).InfoContext(ctx, "service operation requires recovery", "phase", phase, "error_category", category)

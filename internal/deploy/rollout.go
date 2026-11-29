@@ -100,6 +100,7 @@ func (e intentJournalError) Error() string { return e.err.Error() }
 func (e intentJournalError) Unwrap() error { return e.err }
 
 var (
+	errServiceInspectBeforeUpdate = errors.New("service inspection failed before update")
 	errServiceChangedBeforeUpdate = errors.New("service changed before update")
 	errServiceUpdateUncertain     = errors.New("service update outcome is uncertain")
 	errNativeUpdateIncomplete     = errors.New("native update did not complete")
@@ -128,7 +129,10 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 		if err := ctx.Err(); err != nil {
 			return beforeServiceMutation{err}
 		}
-		if err != nil || live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
+		if err != nil {
+			return beforeServiceMutation{errServiceInspectBeforeUpdate}
+		}
+		if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
 			return beforeServiceMutation{errServiceChangedBeforeUpdate}
 		}
 		if err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth); err != nil {
