@@ -182,9 +182,7 @@ func AgentProtected(ctx context.Context, c *http.Client, t *Target) bool {
 	if err != nil || status != http.StatusOK {
 		return false
 	}
-	var answer struct {
-		Protected bool `json:"protected"`
-	}
+	var answer api.AgentInfo
 	return json.Unmarshal(data, &answer) == nil && answer.Protected
 }
 
