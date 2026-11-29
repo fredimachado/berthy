@@ -51,3 +51,17 @@ func TestEventDataWire(t *testing.T) {
 		t.Fatalf("outcome: %s", got)
 	}
 }
+
+func TestStepEventWire(t *testing.T) {
+	c, _, _, id, plan := backupHookRig(t, BackupResult{})
+	if err := c.runBackupHook(t.Context(), id, plan, "pre_hook", 1, "main-db"); err != nil {
+		t.Fatal(err)
+	}
+	events, err := c.Store.EventsAfter(t.Context(), id, 0, 100)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events: %+v %v", events, err)
+	}
+	if got := string(events[1].Data); got != `{"step":"backup main-db skipped: app db is not deployed"}` {
+		t.Fatalf("step: %s", got)
+	}
+}
