@@ -71,7 +71,7 @@ func TestOperationReadWire(t *testing.T) {
 		{"diagnostics-read.golden", "/operations/" + op.ID + "/diagnostics"},
 		{"events-read.golden", "/operations/" + op.ID + "/events?progress=1"},
 	} {
-		wireReadCheck(t, tc.name, f.call("GET", tc.path, apDeployToken, ""), op.ID)
+		t.Run(tc.name, func(t *testing.T) { wireReadCheck(t, tc.name, f.call("GET", tc.path, apDeployToken, ""), op.ID) })
 	}
 	run, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire-output", ActorID: "ci", Kind: "run", App: "api", PublicRequest: []byte(`{}`)})
 	if err != nil {
@@ -86,7 +86,9 @@ func TestOperationReadWire(t *testing.T) {
 	if err := f.s.Finish(ctx, run.ID, state.Outcome{State: "failed"}); err != nil {
 		t.Fatal(err)
 	}
-	wireReadCheck(t, "operation-output.golden", f.call("GET", "/operations/"+run.ID+"/output", apAdminToken, ""))
+	t.Run("operation-output.golden", func(t *testing.T) {
+		wireReadCheck(t, "operation-output.golden", f.call("GET", "/operations/"+run.ID+"/output", apAdminToken, ""))
+	})
 
 }
 
@@ -123,11 +125,15 @@ func TestHistoryReadWire(t *testing.T) {
 		{"applied-read.golden", "/applied/api", apReadToken},
 		{"audit-read.golden", "/audit", apAdminToken},
 	} {
-		wireReadCheck(t, tc.name, f.call("GET", tc.path, tc.token, ""), success.ID, failed.ID)
+		t.Run(tc.name, func(t *testing.T) {
+			wireReadCheck(t, tc.name, f.call("GET", tc.path, tc.token, ""), success.ID, failed.ID)
+		})
 	}
 	f.ctrl.Engine = wireWaitEngine{}
-	synctest.Test(t, func(t *testing.T) {
-		wireReadCheck(t, "wait-read.golden", f.call("GET", "/wait/api", apReadToken, ""))
+	t.Run("wait-read.golden", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			wireReadCheck(t, "wait-read.golden", f.call("GET", "/wait/api", apReadToken, ""))
+		})
 	})
 	empty, _, err := f.s.Admit(ctx, state.Admission{RequestID: "empty-digest", ActorID: "ci", Kind: "deploy", App: "empty", PublicRequest: []byte(`{}`)})
 	if err != nil {
@@ -139,6 +145,19 @@ func TestHistoryReadWire(t *testing.T) {
 	if _, err := db.Exec(`UPDATE releases SET created=1700000000000 WHERE app='empty'`); err != nil {
 		t.Fatal(err)
 	}
-	wireReadCheck(t, "history-empty-digest.golden", f.call("GET", "/history/empty", apReadToken, ""), empty.ID)
+	t.Run("history-empty-digest.golden", func(t *testing.T) {
+		wireReadCheck(t, "history-empty-digest.golden", f.call("GET", "/history/empty", apReadToken, ""), empty.ID)
+	})
 
+}
+
+func TestLegacyReleaseProjectionWire(t *testing.T) {
+	got, err := json.Marshal(publicRelease(state.Release{App: "empty"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"app":"empty","commit":"","created":"0001-01-01T00:00:00Z","digest":"","id":0}`
+	if string(got) != want {
+		t.Fatalf("release: %s want %s", got, want)
+	}
 }
