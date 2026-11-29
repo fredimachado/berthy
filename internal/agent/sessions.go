@@ -186,10 +186,11 @@ func bridge(ctx context.Context, s *deploy.Session, conn net.Conn, in *bufio.Rea
 	// caller runs it after it has cleaned up, so the cleanup does not wait for the client.
 	end := func() { session.End(conn, clientDone) }
 	stdout, stderr := watched{out.Output(session.Stdout), &gone, leave}, watched{out.Output(session.Stderr), &gone, leave}
+	var readErr error
 	if s.TTY {
-		_, _ = io.Copy(stdout, stream)
+		_, readErr = io.Copy(stdout, stream)
 	} else {
-		_ = engine.Demux(stream, stdout, stderr)
+		readErr = engine.Demux(stream, stdout, stderr)
 	}
 	switch {
 	case gone.Load():
@@ -198,6 +199,10 @@ func bridge(ctx context.Context, s *deploy.Session, conn net.Conn, in *bufio.Rea
 	case s.Closed():
 		_ = out.Frame(session.Failure, []byte(errAgentStopping))
 		return errAgentStopping, end
+	case readErr != nil:
+		message := "the session ended unexpectedly"
+		_ = out.Frame(session.Failure, []byte(message))
+		return message, end
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, sessionWaitTime)
 	defer cancel()
