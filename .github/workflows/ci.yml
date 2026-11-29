@@ -177,6 +177,13 @@ jobs:
       - name: Check e2e shard coverage
         run: bash test/e2e/tests/shard.sh
 
+      - name: Check e2e scenarios
+        run: python3 test/e2e/tests/scenarios.py
+
+      - name: Check repository agent ignore
+        run: |
+          test "$(git check-ignore -v --no-index .agent/corrections.md)" = "$(printf '.gitignore:1:.agent/\t.agent/corrections.md')"
+
       - name: Ingress report classifier
         run: python3 test/phase1/ingress-report-test.py
 
