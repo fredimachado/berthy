@@ -562,7 +562,7 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 		fmt.Fprintln(errout, "protected tag deployment requires an agent upgrade or an explicit digest")
 		return 1
 	}
-	if f.deployDiff && !f.json && !protected {
+	if f.wantsDeployFieldPreview() && !protected {
 		return runDeployFieldPreview(ctx, client, target, f, req, false, out, errout)
 	}
 	if policy == agentclient.ProtectionLegacyUnprotected {
@@ -635,7 +635,7 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	if f.deployDiff && !f.json {
+	if f.wantsDeployFieldPreview() {
 		return runDeployFieldPreview(ctx, client, target, f, req, true, out, errout)
 	}
 	preview := req

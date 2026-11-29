@@ -180,6 +180,10 @@ type commandFlags struct {
 	pos, command, given, versions []string
 }
 
+func (f commandFlags) wantsDeployFieldPreview() bool {
+	return f.deployDiff && !f.json
+}
+
 func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 	f := commandFlags{dir: "."}
 	for i := 0; i < len(args); i++ {
@@ -754,7 +758,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				printRefusal(errout, terminalSafe(e.Error()), !f.json)
 				return 1
 			}
-			if f.deployDiff && !f.json {
+			if f.wantsDeployFieldPreview() {
 				return runDeployFieldPreview(ctx, client, target, f, req, false, out, errout)
 			}
 		}

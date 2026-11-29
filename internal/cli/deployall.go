@@ -228,7 +228,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		if f.dry && step.previewErr != "" {
 			printAgentRefusal(errout, safeSecretText(step.previewErr, target.Token), !f.json, step.previewOlder)
 			code = 1
-		} else if f.deployDiff && !f.json {
+		} else if f.wantsDeployFieldPreview() {
 			code = runDeployFieldStep(ctx, client, target, f, step, stdout, errout)
 		} else if f.dry && step.preview != nil {
 			heading := ""

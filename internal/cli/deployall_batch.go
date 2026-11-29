@@ -59,7 +59,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 	if protected && !f.dry && !interactiveDeploy(f, out) {
 		return fail("deploy confirmation requires terminal input and preview output; run interactively or deploy an explicit digest")
 	}
-	fieldDiff := f.deployDiff && !f.json
+	fieldDiff := f.wantsDeployFieldPreview()
 	if !protected && (policy != agentclient.ProtectionLegacyUnprotected || fieldDiff) {
 		return false, 0
 	}
@@ -410,7 +410,7 @@ func guardTaggedKept(ctx context.Context, client *http.Client, target *agentclie
 		switch {
 		case m.Protected || policy == agentclient.ProtectionProtected || policy == agentclient.ProtectionLegacyProtected:
 			guardErr = fmt.Errorf("image app %s keeps a tagged digest; deploy an explicit digest", step.app)
-		case policy == agentclient.ProtectionLegacyUnprotected && (!f.deployDiff || f.json):
+		case policy == agentclient.ProtectionLegacyUnprotected && !f.wantsDeployFieldPreview():
 			guard := step.req
 			guard.DryRun = true
 			guard.Modified = guard.Modified || len(co.Changed) > 0
