@@ -177,10 +177,11 @@ func TestEventsStreamOutlivesTheClientTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		reader, writer := io.Pipe()
-		done := make(chan struct{})
+		var producer sync.WaitGroup
 		e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+			producer.Add(1)
 			go func() {
-				defer close(done)
+				defer producer.Done()
 				select {
 				case <-time.After(150 * time.Millisecond):
 					_, _ = io.WriteString(writer, dieLine+"\n")
@@ -192,7 +193,7 @@ func TestEventsStreamOutlivesTheClientTimeout(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: reader}, nil
 		})
 		e.client.Timeout = 50 * time.Millisecond
-		defer func() { cancel(); _ = reader.Close(); <-done }()
+		defer func() { cancel(); _ = reader.Close(); producer.Wait() }()
 		st, err := e.Events(ctx, time.Time{}, EventFilter{})
 		if err != nil {
 			t.Fatal(err)

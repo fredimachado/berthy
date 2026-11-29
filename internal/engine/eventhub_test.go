@@ -170,9 +170,25 @@ func TestHubNeverBlocksOnASubscriberThatDoesNotRead(t *testing.T) {
 	s := newFakeStream()
 	h, _ := hubFor(t, newFakeEventDocker(s), func(Event) bool { return true })
 	slow, stopSlow := h.Watch(func(Event) bool { return true })
-	defer stopSlow()
 	fast, stopFast := h.Watch(func(Event) bool { return true })
-	defer stopFast()
+	t.Cleanup(func() {
+		done := make(chan struct{})
+		joined := make(chan struct{})
+		go func() {
+			defer close(joined)
+			for {
+				select {
+				case <-slow:
+				case <-done:
+					return
+				}
+			}
+		}()
+		stopSlow()
+		stopFast()
+		close(done)
+		<-joined
+	})
 	// More events than a subscriber buffers: the slow one loses some, the fast one is not held up by it.
 	total := subscriberBuffer * 3
 	for i := 0; i < total; i++ {
