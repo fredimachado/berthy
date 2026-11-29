@@ -215,7 +215,7 @@ func startSession(argv, extraEnv []string, cols, rows int, rd *redactor) (*sessi
 	if err != nil {
 		return nil, err
 	}
-	s := &session{cmd: cmd, ptmx: ptmx, em: vt.NewSafeEmulator(cols, rows), rd: rd, exited: make(chan struct{})}
+	s := &session{cmd: cmd, ptmx: ptmx, em: newEmulator(cols, rows), rd: rd, exited: make(chan struct{})}
 	// What the emulator answers to the program's questions (cursor position, device attributes) goes back to the program.
 	go func() { _, _ = io.Copy(ptmx, s.em) }()
 	go s.pump()
