@@ -125,11 +125,10 @@ func (f *fakeAgent) only(t *testing.T) request {
 
 func testConfig(u *url.URL, dir string) Config {
 	return Config{
-		Target:        &agentclient.Target{Project: "demo", Env: "dev", Base: u, Prefix: base, Token: testToken},
-		ManifestDir:   dir,
-		Version:       "test",
-		PollInterval:  2 * time.Millisecond,
-		OperationWait: 3 * time.Second,
+		Target:       &agentclient.Target{Project: "demo", Env: "dev", Base: u, Prefix: base, Token: testToken},
+		ManifestDir:  dir,
+		Version:      "test",
+		PollInterval: 2 * time.Millisecond,
 	}
 }
 
