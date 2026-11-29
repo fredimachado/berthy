@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"berthy/internal/api"
 )
 
 // specEnv returns the environment of the container of a service spec.
@@ -60,7 +62,7 @@ func TestTagDeployGivesItsServiceTheIdentity(t *testing.T) {
 	f := &boundFake{}
 	digest := "sha256:" + strings.Repeat("c", 64)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: f, digest: digest}, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(map[string]string{"MODE": "fast"})})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(map[string]string{"MODE": "fast"})}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -80,7 +82,7 @@ func TestDigestDeployHasAnEmptyVersion(t *testing.T) {
 	f := &boundFake{}
 	digest := "sha256:" + strings.Repeat("d", 64)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "digest", App: "web", Version: digest, Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "digest", App: "web", Version: digest, Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -101,7 +103,7 @@ func TestRollbackGivesTheIdentityOfTheReleaseItReturnsTo(t *testing.T) {
 	seedTaggedRelease(t, s, "current", "sha256:"+strings.Repeat("b", 64), "v1.0.2", boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "rollback", App: "web", Kind: "rollback"})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -126,7 +128,7 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 			s := openStore(t)
 			e := &positiveEngine{}
 			c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: dockerSpecs{e}, digest: digest}, Store: s, Environment: "test"}
-			first := runBound(t, s, c, Request{RequestID: "tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(nil)})
+			first := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(nil)}})
 			if first.State != "succeeded" {
 				t.Fatalf("first deploy %s: %s", first.State, first.Err)
 			}
@@ -138,7 +140,7 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			keep := Request{RequestID: "keep", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}
+			keep := Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}}
 			if withDigest {
 				keep.KeepDigest = applied.Digest
 			}
@@ -156,7 +158,7 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 // rather than run with an empty one.
 func TestExecutionRefusesAnImageWithoutADigest(t *testing.T) {
 	c := &Controller{Engine: &boundFake{}, Environment: "test"}
-	if _, err := c.prepareExecution(context.Background(), Request{App: "web", Manifest: dockerManifest(nil)}, Plan{Image: "example/web:v1.0.2"}); err == nil {
+	if _, err := c.prepareExecution(context.Background(), Request{DeployRequest: api.DeployRequest{App: "web", Manifest: dockerManifest(nil)}}, Plan{Image: "example/web:v1.0.2"}); err == nil {
 		t.Fatal("an image without a digest was prepared")
 	}
 }

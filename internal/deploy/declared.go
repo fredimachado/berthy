@@ -14,7 +14,7 @@ func (c *Controller) CheckSubmitted(ctx context.Context, sub Submitted) error {
 	if err := sub.Manifest.Validate(); err != nil {
 		return err
 	}
-	return c.checkProject(ctx, Request{Manifest: sub.Manifest})
+	return c.checkProject(ctx, Request{DeployRequest: api.DeployRequest{Manifest: sub.Manifest}})
 }
 
 // DeclaredSecrets decides the outcomes without writing secrets.

@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -180,7 +181,7 @@ func TestCompensationAllowsAllTouchedCommandHealthRoles(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
-		op := runUptimeRequest(t, c, Request{RequestID: "command-health-candidate", App: "web", Version: digestOfLetter("b"), Manifest: candidate})
+		op := runUptimeRequest(t, c, Request{DeployRequest: api.DeployRequest{RequestID: "command-health-candidate", App: "web", Version: digestOfLetter("b"), Manifest: candidate}})
 		// Two cleanup allowances and three startup windows: two for web and one for aux.
 		if want := 7 * time.Minute; f.deadline.Sub(f.restoredAt["web"]) != want {
 			t.Errorf("shared restore allowance %s, want %s", f.deadline.Sub(f.restoredAt["web"]), want)
@@ -262,7 +263,7 @@ func TestStopFirstRestoresLongUptimePredecessor(t *testing.T) {
 			}
 			var op state.Operation
 			synctest.Test(t, func(t *testing.T) {
-				op = runUptimeRequest(t, c, Request{RequestID: "candidate", App: "web", Version: digestOfLetter("b"), Manifest: candidate})
+				op = runUptimeRequest(t, c, Request{DeployRequest: api.DeployRequest{RequestID: "candidate", App: "web", Version: digestOfLetter("b"), Manifest: candidate}})
 				if op.State == "rolled_back" {
 					last := f.restoredAt[f.restored[len(f.restored)-1]]
 					want := 3*time.Minute + time.Duration(max(0, tc.auxReplicas-1))*(3*time.Minute+time.Second)

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -95,7 +96,7 @@ func newRemoveFixture(t *testing.T) *removeFixture {
 
 func (f *removeFixture) remove(requestID string, mutate func(*Request)) state.Operation {
 	f.t.Helper()
-	req := Request{RequestID: requestID, Kind: "remove", App: "api"}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: requestID, Kind: "remove", App: "api"}}
 	if mutate != nil {
 		mutate(&req)
 	}
@@ -235,7 +236,7 @@ func TestRemoveDryRunListsEverythingAndChangesNothing(t *testing.T) {
 	f := newRemoveFixture(t)
 	ctx := context.Background()
 	before := f.cf.Snapshot()
-	plan, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{Kind: "remove", App: "api", DryRun: true})
+	plan, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "api", DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +259,7 @@ func TestRemoveDryRunListsEverythingAndChangesNothing(t *testing.T) {
 			t.Fatalf("%s: route %s dns %s, want %v", ch.Hostname, ch.Route, ch.DNS, w)
 		}
 	}
-	withVolumes, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{Kind: "remove", App: "api", Volumes: true, DryRun: true})
+	withVolumes, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "api", Volumes: true, DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +355,7 @@ func TestRemoveTwiceIsHarmless(t *testing.T) {
 
 func TestRemoveOfAnAppThatNeverRanIsRefused(t *testing.T) {
 	f := newRemoveFixture(t)
-	req := Request{RequestID: "never", Kind: "remove", App: "ghost"}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "never", Kind: "remove", App: "ghost"}}
 	if _, _, err := admit(t, f.ctrl, context.Background(), Actor{ID: "admin", Admin: true}, req); !errors.Is(err, errRemoveNotDeployed) {
 		t.Fatalf("admit: %v", err)
 	}
@@ -368,7 +369,7 @@ func TestRemoveRefusesTheConnectorApp(t *testing.T) {
 	f := newRemoveFixture(t)
 	ctx := context.Background()
 	want := Refusal("use ingress apply without an ingress block to remove managed ingress")
-	req := Request{RequestID: "connector", Kind: "remove", App: "ingress"}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "connector", Kind: "remove", App: "ingress"}}
 	if _, _, err := admit(t, f.ctrl, ctx, Actor{ID: "admin", Admin: true}, req); !errors.Is(err, want) {
 		t.Fatalf("admit: %v", err)
 	}
@@ -384,10 +385,10 @@ func TestRemoveRefusesTheConnectorApp(t *testing.T) {
 func TestRemoveNeedsAnAdministrator(t *testing.T) {
 	f := newRemoveFixture(t)
 	ctx := context.Background()
-	if _, _, err := admit(t, f.ctrl, ctx, Actor{ID: "ci"}, Request{RequestID: "ci", Kind: "remove", App: "api"}); !errors.Is(err, errRemoveAdmin) {
+	if _, _, err := admit(t, f.ctrl, ctx, Actor{ID: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "ci", Kind: "remove", App: "api"}}); !errors.Is(err, errRemoveAdmin) {
 		t.Fatalf("admit: %v", err)
 	}
-	if _, err := f.ctrl.Plan(ctx, Actor{ID: "ci"}, Request{Kind: "remove", App: "api", DryRun: true}); !errors.Is(err, errRemoveAdmin) {
+	if _, err := f.ctrl.Plan(ctx, Actor{ID: "ci"}, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "api", DryRun: true}}); !errors.Is(err, errRemoveAdmin) {
 		t.Fatalf("plan: %v", err)
 	}
 	if got := f.services(); len(got) != 2 {
@@ -542,7 +543,7 @@ func TestRemovedAppsImagesBecomePrunable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := c.runOperation(ctx, prune, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(ctx, prune, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || !reflect.DeepEqual(f.removed, []string{"api-digest"}) {
 		t.Fatalf("the removed app's image is prunable and the deployed app's is not: %v removed %v", out, f.removed)
 	}
@@ -571,7 +572,7 @@ func composeRemoveFixture(t *testing.T, stateful bool) (*Controller, *state.Stor
 
 func removeCompose(t *testing.T, c *Controller, s *state.Store, id string, admin bool, mutate func(*Request)) state.Operation {
 	t.Helper()
-	req := Request{RequestID: id, Kind: "remove", App: "db"}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: id, Kind: "remove", App: "db"}}
 	if mutate != nil {
 		mutate(&req)
 	}
@@ -649,7 +650,7 @@ func TestRemoveStatefulComposeNeedsAllowRecreate(t *testing.T) {
 	if _, err := s.Applied(context.Background(), "db"); err != nil {
 		t.Fatalf("the app must stay applied: %v", err)
 	}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{Kind: "remove", App: "db", DryRun: true})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "db", DryRun: true}})
 	if err != nil || plan.Remove == nil || !reflect.DeepEqual(plan.Remove.Blockers, []string{"removing stateful app db needs --allow-recreate"}) {
 		t.Fatalf("plan %+v %v", plan.Remove, err)
 	}
@@ -682,7 +683,7 @@ func TestRemoveComposeWithoutItsProjectFilesBringsTheProjectDownByName(t *testin
 
 func TestRemoveComposePlanListsServicesAndVolumes(t *testing.T) {
 	c, _, runner, _ := composeRemoveFixture(t, false)
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{Kind: "remove", App: "db", Volumes: true, DryRun: true})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "db", Volumes: true, DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

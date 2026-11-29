@@ -644,7 +644,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			printRefusal(errout, "--version APP=REF is for deploy without an app", !f.json)
 			return 2
 		}
-		var req deploy.Request
+		var req api.DeployRequest
 		if cmd != "prune" && cmd != "destroy" {
 			req.App = f.pos[0]
 		}
@@ -782,7 +782,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			return 1
 		}
 		// The request carries the checkout's commit and local-changes flag as a deploy does.
-		stamp := deploy.Request{Commit: f.commit}
+		stamp := api.DeployRequest{Commit: f.commit}
 		co, e := agentclient.StampCheckout(ctx, f.dir, f.env, &stamp)
 		if e != nil {
 			fmt.Fprintln(errout, e)
@@ -903,7 +903,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				printRefusal(errout, terminalSafe(e.Error()), !f.json)
 				return 1
 			}
-			req := deploy.Request{Manifest: *m, RequestID: f.id, DryRun: f.dry, ReplaceExisting: f.replace, Commit: f.commit}
+			req := api.DeployRequest{Manifest: *m, RequestID: f.id, DryRun: f.dry, ReplaceExisting: f.replace, Commit: f.commit}
 			co, e := agentclient.StampCheckout(ctx, f.dir, f.env, &req)
 			if e != nil {
 				fmt.Fprintln(errout, e)

@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"berthy/internal/agentclient"
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
 )
@@ -202,7 +202,7 @@ func TestLegacyBatchTagLookupRefusal(t *testing.T) {
 			m := &manifest.Manifest{Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example.com/api"}}}
 			var out, errs bytes.Buffer
 			slice5Destination(t, &errs)
-			handled, code := prepareBatchTags(context.Background(), srv.Client(), target, commandFlags{dry: true}, m, gitcheck.Checkout{}, []deployStep{{app: "api", req: deploy.Request{App: "api"}}}, map[string]string{"api": "stable"}, &out, &errs)
+			handled, code := prepareBatchTags(context.Background(), srv.Client(), target, commandFlags{dry: true}, m, gitcheck.Checkout{}, []deployStep{{app: "api", req: api.DeployRequest{App: "api"}}}, map[string]string{"api": "stable"}, &out, &errs)
 			lead := "agent returned HTTP 404: "
 			want := "\x1b[31m" + lead + agentclient.OlderAgentMessage + "\x1b[0m\n"
 			if confirmed {

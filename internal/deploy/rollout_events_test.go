@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -144,12 +145,12 @@ func TestRolloutEventsStartedBeforeUpdateAndReadyAfterVerify(t *testing.T) {
 	}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
 	m := apiRoleManifest(testDeployTimeout)
-	first := admitAndDrain(t, c, Request{
+	first := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{
 		RequestID: "first",
 		App:       "web",
 		Version:   "sha256:" + strings.Repeat("a", 64),
 		Manifest:  m,
-	})
+	}})
 	if first.State != "succeeded" {
 		t.Fatalf("first deploy %s %q", first.State, first.Err)
 	}
@@ -166,12 +167,12 @@ func TestRolloutEventsStartedBeforeUpdateAndReadyAfterVerify(t *testing.T) {
 	}()
 
 	ctx := context.Background()
-	op, _, err := admit(t, c, ctx, Actor{ID: "admin"}, Request{
+	op, _, err := admit(t, c, ctx, Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{
 		RequestID: "second",
 		App:       "web",
 		Version:   "sha256:" + strings.Repeat("b", 64),
 		Manifest:  m,
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,12 +241,12 @@ func TestRolloutEventsOmitReadyWhenRoleFails(t *testing.T) {
 	f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 3) }
 	f.diagnose = exitedContainers(3, "starting")
 	c, s := diagController(t, f)
-	got := admitAndDrain(t, c, Request{
+	got := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{
 		RequestID: "bad",
 		App:       "web",
 		Version:   "sha256:" + strings.Repeat("a", 64),
 		Manifest:  webManifest(testDeployTimeout, nil),
-	})
+	}})
 	if got.State != "failed" {
 		t.Fatalf("operation %s %q", got.State, got.Err)
 	}

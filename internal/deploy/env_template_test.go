@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -42,7 +43,7 @@ func TestImageDeployGivesTheContainerTheFilledTemplate(t *testing.T) {
 	putSecret(t, s, "POSTGRES_PASSWORD", "pg-s3cret")
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "tpl", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tpl", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -73,7 +74,7 @@ func TestAMissingTemplateSecretStopsTheDeployBeforeAnyChange(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	req := Request{RequestID: "missing", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "missing", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}}
 	want := "secret POSTGRES_PASSWORD is not set"
 	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req)
 	var r Refusal
@@ -131,7 +132,7 @@ func TestTheFilledTemplateIsRedactedAsAWhole(t *testing.T) {
 	s := openStore(t)
 	putSecret(t, s, "POSTGRES_PASSWORD", "pg-s3cret")
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
-	if op := runBound(t, s, c, Request{RequestID: "tpl", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}); op.State != "succeeded" {
+	if op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tpl", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}}); op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
 	redact, ok := c.Redactor(context.Background())

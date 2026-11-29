@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 	"berthy/internal/version"
@@ -42,23 +43,23 @@ func TestAgentRefusesAManifestNewerThanItsRelease(t *testing.T) {
 	ctx := context.Background()
 	actor := Actor{ID: "admin", Admin: true}
 
-	_, err := c.Plan(ctx, actor, Request{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: newerManifest()})
+	_, err := c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: newerManifest()}})
 	var refusal Refusal
 	if !errors.As(err, &refusal) || string(refusal) != agentRefusal {
 		t.Errorf("deploy plan: %v", err)
 	}
-	op, _, err := admit(t, c, ctx, actor, Request{RequestID: "admit", App: "web", Version: "v1", Manifest: newerManifest()})
+	op, _, err := admit(t, c, ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "admit", App: "web", Version: "v1", Manifest: newerManifest()}})
 	if !errors.As(err, &refusal) || string(refusal) != agentRefusal {
 		t.Errorf("deploy admit: %v", err)
 	}
 	if err == nil {
 		waitOperation(t, s, op.ID)
 	}
-	_, err = c.Plan(ctx, actor, Request{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()})
+	_, err = c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()}})
 	if !errors.As(err, &refusal) || string(refusal) != agentRefusal {
 		t.Errorf("ingress plan: %v", err)
 	}
-	_, _, err = admit(t, c, ctx, actor, Request{RequestID: "ingress-admit", Kind: "ingress", Manifest: newerManifest()})
+	_, _, err = admit(t, c, ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-admit", Kind: "ingress", Manifest: newerManifest()}})
 	if !errors.As(err, &refusal) || string(refusal) != agentRefusal {
 		t.Errorf("ingress admit: %v", err)
 	}
@@ -71,18 +72,18 @@ func TestAgentSkipsTheVersionCheckInADevelopmentBuild(t *testing.T) {
 	ctx := context.Background()
 	actor := Actor{ID: "admin", Admin: true}
 
-	_, err := c.Plan(ctx, actor, Request{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: newerManifest()})
+	_, err := c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: newerManifest()}})
 	if needsBerthy(err) {
 		t.Errorf("deploy plan: %v", err)
 	}
-	op, _, err := admit(t, c, ctx, actor, Request{RequestID: "admit", App: "web", Version: "v1", Manifest: newerManifest()})
+	op, _, err := admit(t, c, ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "admit", App: "web", Version: "v1", Manifest: newerManifest()}})
 	if needsBerthy(err) {
 		t.Errorf("deploy admit: %v", err)
 	}
 	if err == nil {
 		waitOperation(t, s, op.ID)
 	}
-	_, err = c.Plan(ctx, actor, Request{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()})
+	_, err = c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()}})
 	if needsBerthy(err) {
 		t.Errorf("ingress plan: %v", err)
 	}
@@ -112,7 +113,7 @@ func TestRollbackDoesNotCheckTheStoredManifest(t *testing.T) {
 	seedStoredRelease(t, s, "current", keepDigest("b"), dockerManifest(nil))
 	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
 
-	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "back", App: "web", Kind: "rollback", DryRun: true}); err != nil {
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "back", App: "web", Kind: "rollback", DryRun: true}}); err != nil {
 		t.Fatalf("rollback plan: %v", err)
 	}
 }

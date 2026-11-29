@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -19,7 +20,7 @@ import (
 
 func TestProtectedPlanRejectsTagBeforeEngineAccess(t *testing.T) {
 	c := Controller{Protected: true}
-	_, err := c.Plan(context.Background(), Actor{}, Request{App: "web", Version: "latest", Manifest: manifest.Manifest{Project: "example", Network: "private", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {}}}}}})
+	_, err := c.Plan(context.Background(), Actor{}, Request{DeployRequest: api.DeployRequest{App: "web", Version: "latest", Manifest: manifest.Manifest{Project: "example", Network: "private", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {}}}}}}})
 	if err == nil {
 		t.Fatal("protected tag was accepted")
 	}
@@ -42,7 +43,7 @@ func TestAdmitCreatesHealthyFirstRelease(t *testing.T) {
 	e := &positiveEngine{}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: store, Environment: "test"}
 	one := 1
-	req := Request{RequestID: "one", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "one", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "actor"}, req)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +151,7 @@ func TestUnhealthyFirstReleaseRemovesCreatedService(t *testing.T) {
 	e := &positiveEngine{unhealthy: true}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: store, Environment: "test"}
 	one := 1
-	req := Request{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "actor"}, req)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +231,7 @@ func TestManagedReleaseUpdatesBoundService(t *testing.T) {
 	e := &positiveEngine{}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
 	one := 1
-	req := Request{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	for _, id := range []string{"first", "second"} {
 		req.RequestID = id
 		if id == "second" {
@@ -282,7 +283,7 @@ func TestDeployRestoresManifestReplicasAfterScaleToZero(t *testing.T) {
 	e := &positiveEngine{}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
 	// The role sets no replicas, so the manifest count is the default of one.
-	req := Request{App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	deployVersion := func(id, digit string) {
 		t.Helper()
 		req.RequestID = id
@@ -407,7 +408,7 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 	e := &stoppedServiceEngine{positiveEngine: &positiveEngine{}}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
 	// The role sets no replicas, so the manifest count is the default of one.
-	req := Request{App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	deployVersion := func(id, digit string) {
 		t.Helper()
 		req.RequestID = id
@@ -557,7 +558,7 @@ func TestRollbackSelectsPriorSuccessfulRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := c.rollbackRequest(context.Background(), Request{App: "web", Kind: "rollback"})
+	got, err := c.rollbackRequest(context.Background(), Request{DeployRequest: api.DeployRequest{App: "web", Kind: "rollback"}})
 	if err != nil || got.Version != "sha256:"+strings.Repeat("a", 64) {
 		t.Fatalf("rollback %s: %v", got.Version, err)
 	}
@@ -565,7 +566,7 @@ func TestRollbackSelectsPriorSuccessfulRelease(t *testing.T) {
 
 func TestAdoptionRequiresAdminBeforeInspection(t *testing.T) {
 	c := Controller{}
-	_, err := c.Plan(context.Background(), Actor{}, Request{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "p", Network: "n", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {Service: "existing"}}}}}})
+	_, err := c.Plan(context.Background(), Actor{}, Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "p", Network: "n", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {Service: "existing"}}}}}}})
 	if err == nil || !strings.Contains(err.Error(), "administrator") {
 		t.Fatalf("adoption error: %v", err)
 	}
@@ -618,7 +619,7 @@ func TestAdoptionPlansExistingHealthyPinnedService(t *testing.T) {
 	spec, _ = json.Marshal(body)
 	e := &positiveEngine{spec: spec}
 	c := Controller{Engine: e, Environment: "test"}
-	req := Request{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}
+	req := Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}}
 	p, bindings, err := c.planAdoption(context.Background(), req)
 	if err != nil || p.Image != digest || len(bindings) != 1 || bindings[0].ServiceID != "id" {
 		t.Fatalf("plan %+v bindings %+v: %v", p, bindings, err)
@@ -699,7 +700,7 @@ func TestAdoptionPersistsBindingWithoutServiceWrite(t *testing.T) {
 	spec, _ = json.Marshal(body)
 	e := &positiveEngine{spec: append(json.RawMessage(nil), spec...)}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
-	req := Request{RequestID: "adopt", Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "adopt", Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin", Admin: true}, req)
 	if err != nil {
 		t.Fatal(err)
@@ -763,7 +764,7 @@ func TestDeployUpdatesUnlabeledAdoptedService(t *testing.T) {
 	e := &positiveEngine{spec: spec}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
 	m := manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": role}}}}
-	for _, req := range []Request{{RequestID: "adopt", Adopt: true, App: "web", Manifest: m}, {RequestID: "deploy", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}} {
+	for _, req := range []Request{{DeployRequest: api.DeployRequest{RequestID: "adopt", Adopt: true, App: "web", Manifest: m}}, {DeployRequest: api.DeployRequest{RequestID: "deploy", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}}} {
 		op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin", Admin: true}, req)
 		if err != nil {
 			t.Fatal(err)
@@ -819,7 +820,7 @@ func TestSchemaRevertRequiresKnownTargetBeforeRollout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.schemaRevertPlan(context.Background(), Request{App: "web", RevertSchema: true}); err == nil {
+	if _, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "web", RevertSchema: true}}); err == nil {
 		t.Fatal("unknown target accepted")
 	}
 }
@@ -1095,7 +1096,7 @@ func TestBoundServiceGoneIsRecreatedUnderBoundName(t *testing.T) {
 	seedRelease(t, s, "prior", "sha256:"+strings.Repeat("a", 64), boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "recreate", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "recreate", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1131,7 +1132,7 @@ func TestBoundServiceRenamedOutsideBerthyIsRefused(t *testing.T) {
 	f := &boundFake{}
 	f.add("old-id", json.RawMessage(`{"Name":"renamed-web"}`))
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "renamed", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "renamed", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "failed" || op.Err != "bound service unavailable" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1146,7 +1147,7 @@ func TestBoundNameWithDifferentIDIsRefused(t *testing.T) {
 	f := &boundFake{}
 	f.add("other-id", json.RawMessage(`{"Name":"legacy-web"}`))
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "replaced", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "replaced", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "failed" || op.Err != "bound service unavailable" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1161,7 +1162,7 @@ func TestBoundNameLookupErrorIsRefused(t *testing.T) {
 	// The recorded ID is absent too, so only the failed name lookup stands between this deploy and a recreate.
 	f := &boundFake{failures: map[string]error{"legacy-web": &engine.StatusError{Code: 500}}}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "unreachable", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "unreachable", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "failed" || op.Err != "bound service unavailable" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1176,7 +1177,7 @@ func TestRollbackRecreatesBoundServiceGone(t *testing.T) {
 	seedRelease(t, s, "current", "sha256:"+strings.Repeat("b", 64), boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "rollback", App: "web", Kind: "rollback"})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1242,7 +1243,7 @@ func TestAdoptedServiceWithDockerStoredEmptySettingsIsAdoptedAndUpdated(t *testi
 	e := &positiveEngine{spec: spec}
 	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
 	m := manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": role}}}}
-	for _, req := range []Request{{RequestID: "adopt", Adopt: true, App: "web", Manifest: m}, {RequestID: "deploy", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}} {
+	for _, req := range []Request{{DeployRequest: api.DeployRequest{RequestID: "adopt", Adopt: true, App: "web", Manifest: m}}, {DeployRequest: api.DeployRequest{RequestID: "deploy", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}}} {
 		op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin", Admin: true}, req)
 		if err != nil {
 			t.Fatal(err)
@@ -1285,7 +1286,7 @@ func TestDeployByTagRecordsTheTag(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: f, digest: "sha256:" + strings.Repeat("c", 64)}, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "by-tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "by-tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1298,7 +1299,7 @@ func TestDeployByTagRecordsTheTag(t *testing.T) {
 func TestDeployByDigestRecordsNoTag(t *testing.T) {
 	s := openStore(t)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "by-digest", App: "web", Version: "sha256:" + strings.Repeat("d", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "by-digest", App: "web", Version: "sha256:" + strings.Repeat("d", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1314,7 +1315,7 @@ func TestRollbackRecordsTheTagOfTheReleaseItReturnsTo(t *testing.T) {
 	seedTaggedRelease(t, s, "current", "sha256:"+strings.Repeat("b", 64), "v1.0.2", boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "rollback", App: "web", Kind: "rollback"})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1327,7 +1328,7 @@ func TestRollbackRecordsTheTagOfTheReleaseItReturnsTo(t *testing.T) {
 func TestDryRunPlanCarriesTheTag(t *testing.T) {
 	s := openStore(t)
 	c := &Controller{Engine: tagResolver{Engine: &boundFake{}, digest: "sha256:" + strings.Repeat("c", 64)}, Store: s, Environment: "test"}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: "v1.0.2", DryRun: true, Manifest: dockerManifest(nil)})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: "v1.0.2", DryRun: true, Manifest: dockerManifest(nil)}})
 	if err != nil || plan.Tag != "v1.0.2" {
 		t.Fatalf("plan tag %q: %v", plan.Tag, err)
 	}
@@ -1342,7 +1343,7 @@ func TestIngressConnectorRecordsItsTagWhenGivenByTag(t *testing.T) {
 	f.ctrl.Engine = tagResolver{Engine: f.docker, digest: "sha256:" + strings.Repeat("e", 64)}
 	m := ingressManifestImage(t, "cloudflare/cloudflared:2026.11.0", "")
 	// The dry run shows the tag the connector release will record.
-	plan, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{Kind: "ingress", Manifest: m, DryRun: true})
+	plan, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: m, DryRun: true}})
 	if err != nil || plan.Tag != "2026.11.0" {
 		t.Fatalf("ingress plan tag %q: %v", plan.Tag, err)
 	}
@@ -1357,13 +1358,13 @@ func TestADeployOfAnotherProjectsManifestIsRefused(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test", Project: "proj"}
-	op := runBound(t, s, c, Request{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
 	other := dockerManifest(nil)
 	other.Project = "other"
-	req := Request{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: other}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: other}}
 	const want = "environment test runs project proj; this manifest is for project other"
 	ctx := context.Background()
 	if _, _, err := c.Admit(ctx, Actor{ID: "admin"}, req); err == nil || err.Error() != want {
@@ -1388,7 +1389,7 @@ func TestADeployOfAnotherProjectsManifestIsRefused(t *testing.T) {
 func TestAnEnvironmentKeepsItsProjectAfterEveryAppIsRemoved(t *testing.T) {
 	s := openStore(t)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test", Project: "proj"}
-	op := runBound(t, s, c, Request{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1406,7 +1407,7 @@ func TestAnEnvironmentKeepsItsProjectAfterEveryAppIsRemoved(t *testing.T) {
 	other := dockerManifest(nil)
 	other.Project = "other"
 	const want = "environment test runs project proj; this manifest is for project other"
-	req := Request{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: other}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: other}}
 	if _, _, err = c.Admit(ctx, Actor{ID: "admin"}, req); err == nil || err.Error() != want {
 		t.Fatalf("a deploy of another project with no app applied: %v", err)
 	}
@@ -1427,7 +1428,7 @@ func TestAdoptionRefusesAnExistingUnscopedVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Controller{Engine: &positiveEngine{spec: spec}, Environment: "test"}
-	req := Request{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}
+	req := Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": role}}}}}}
 	_, _, err = c.planAdoption(context.Background(), req)
 	if err == nil || err.Error() != "adoption would change volume data; align the manifest first" {
 		t.Fatalf("adoption: %v", err)
@@ -1493,7 +1494,7 @@ func TestPlanRejectsAnAdoptedNameThatClashesWithAnotherRoleAlias(t *testing.T) {
 	m := dockerManifest(nil)
 	m.Project = "shop"
 	m.Apps["api"] = m.Apps["web"]
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "api", Version: "v1", Manifest: m, DryRun: true})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api", Version: "v1", Manifest: m, DryRun: true}})
 	if err == nil || !strings.Contains(err.Error(), "api-web") || !strings.Contains(err.Error(), "api/web") || !strings.Contains(err.Error(), "web/web") {
 		t.Fatalf("plan error: %v", err)
 	}
@@ -1509,7 +1510,7 @@ func TestDeployReportsAnAdoptedNetworkNameClash(t *testing.T) {
 	m := dockerManifest(nil)
 	m.Project = "shop"
 	m.Apps["api"] = m.Apps["web"]
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "dns-clash", App: "api", Version: "v1", Manifest: m})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "dns-clash", App: "api", Version: "v1", Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1527,7 +1528,7 @@ func TestIngressPlanRejectsConflictingConnectorDNSNames(t *testing.T) {
 	s := openStore(t)
 	seedDeployed(t, s, "shop-prod-ingress", state.Binding{App: "shop-prod-ingress", Role: "connector", Name: "shop-prod-ingress-connector", ServiceID: "legacy"})
 	c := &Controller{Store: s, Project: "shop", Environment: "prod"}
-	_, err = c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{Kind: "ingress", Manifest: *m, DryRun: true})
+	_, err = c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: *m, DryRun: true}})
 	if err == nil || !strings.Contains(err.Error(), "shop-prod-ingress-connector") {
 		t.Fatalf("plan error: %v", err)
 	}
@@ -1541,7 +1542,7 @@ func TestIngressApplyReportsConflictingConnectorDNSNames(t *testing.T) {
 	s := openStore(t)
 	seedDeployed(t, s, "shop-prod-ingress", state.Binding{App: "shop-prod-ingress", Role: "connector", Name: "shop-prod-ingress-connector", ServiceID: "legacy"})
 	c := &Controller{Store: s, Project: "shop", Environment: "prod"}
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "ingress-dns", Kind: "ingress", Manifest: *m})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-dns", Kind: "ingress", Manifest: *m}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1559,7 +1560,7 @@ func TestPlanChecksTheBindingOfAnAppNowDeclaredCompose(t *testing.T) {
 	m.Project = "shop"
 	m.Apps["api"] = m.Apps["web"]
 	m.Apps["web"] = manifest.App{Kind: "compose", File: "compose.yml"}
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "api", Version: "v1", Manifest: m, DryRun: true})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api", Version: "v1", Manifest: m, DryRun: true}})
 	if err == nil || !strings.Contains(err.Error(), "api-web") {
 		t.Fatalf("plan error: %v", err)
 	}
@@ -1572,7 +1573,7 @@ func TestImagePlanIgnoresUndeployedRolesInTheManifest(t *testing.T) {
 	image := m.Apps["web"]
 	m.Apps["api"] = image
 	m.Apps["shop-prod-api"] = image
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1586,7 +1587,7 @@ func TestImagePlanUsesTheBoundServiceName(t *testing.T) {
 	m.Project = "shop"
 	m.Apps["api"] = m.Apps["web"]
 	m.Apps["shop-prod-api"] = m.Apps["web"]
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "shop-prod-api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "shop-prod-api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1600,7 +1601,7 @@ func TestPlanIgnoresAnAliasNeverAddedToAnAdoptedService(t *testing.T) {
 	m.Project = "shop"
 	m.Apps["api-blue"] = m.Apps["web"]
 	delete(m.Apps, "web")
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "api-blue", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api-blue", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1614,7 +1615,7 @@ func TestPlanRejectsAnAliasClashingWithABoundService(t *testing.T) {
 	m.Project = "shop"
 	m.Apps["api-blue"] = m.Apps["web"]
 	delete(m.Apps, "web")
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{App: "api-blue", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api-blue", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m, DryRun: true}})
 	if err == nil || !strings.Contains(err.Error(), "api-blue-web") {
 		t.Fatalf("plan: %v", err)
 	}
@@ -1630,7 +1631,7 @@ func TestDeployRejectsNetworkIDInsteadOfName(t *testing.T) {
 	c := &Controller{Engine: networkIDLookup{&boundFake{}}, Store: openStore(t), Environment: "test"}
 	m := dockerManifest(nil)
 	m.Network = "peerid"
-	req := Request{App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}}
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin"}, req); err == nil {
 		t.Fatal("accepted network ID")
 	}

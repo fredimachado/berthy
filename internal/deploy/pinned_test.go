@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -42,7 +43,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 	one := 1
 	digest := "sha256:" + strings.Repeat("a", 64)
 	zero := int64(0)
-	req := Request{RequestID: "pin", App: "web", Version: digest, VersionTag: "v1", ExpectedApplied: &zero, Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "pin", App: "web", Version: digest, VersionTag: "v1", ExpectedApplied: &zero, Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	plan, err := c.Plan(ctx, Actor{ID: "a"}, req)
 	if err != nil || plan.Tag != "v1" || !strings.HasSuffix(plan.Image, "@"+digest) {
 		t.Fatalf("plan: %+v %v", plan, err)
@@ -164,7 +165,7 @@ func TestPinnedLabelReachesHookIdentity(t *testing.T) {
 	app.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"true"}}}
 	m.Apps["web"] = app
 	digest := "sha256:" + strings.Repeat("a", 64)
-	req := Request{App: "web", Version: digest, VersionTag: "v1", Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{App: "web", Version: digest, VersionTag: "v1", Manifest: m}}
 	plan, err := c.Plan(context.Background(), Actor{}, req)
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +219,7 @@ func TestPinnedReplayAfterConcurrentCompletion(t *testing.T) {
 		return Foreign{}, nil
 	}
 	zero := int64(0)
-	req := Request{RequestID: "same", App: "web", Version: "sha256:" + strings.Repeat("a", 64), VersionTag: "v1", ExpectedApplied: &zero, Manifest: dockerManifest(nil)}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "same", App: "web", Version: "sha256:" + strings.Repeat("a", 64), VersionTag: "v1", ExpectedApplied: &zero, Manifest: dockerManifest(nil)}}
 	actor := Actor{ID: "actor"}
 	type result struct {
 		op    state.Operation
@@ -280,7 +281,7 @@ func TestFailedPinnedOperationHistoryKeepsLabel(t *testing.T) {
 		}
 	})
 	digest := "sha256:" + strings.Repeat("a", 64)
-	req := Request{RequestID: "failed-pin", App: "web", Version: digest, VersionTag: "v1", Manifest: dockerManifest(nil)}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "failed-pin", App: "web", Version: digest, VersionTag: "v1", Manifest: dockerManifest(nil)}}
 	op, fresh, err := c.Admit(ctx, Actor{ID: "actor"}, req)
 	if err != nil || !fresh {
 		t.Fatalf("admission: %v %v", fresh, err)

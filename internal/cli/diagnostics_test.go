@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"berthy/internal/agent"
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -102,10 +103,10 @@ func TestDiagnosticsCommandShowsFailedComposeUp(t *testing.T) {
 				app.Env.Template = map[string]string{"URL": tc.template}
 			}
 			m := manifest.Manifest{Project: "demo", Network: "demo", Apps: map[string]manifest.App{"web": app}}
-			op, created, err := c.Admit(ctx, deploy.Actor{ID: agent.Digest(deployToken)}, deploy.Request{
+			op, created, err := c.Admit(ctx, deploy.Actor{ID: agent.Digest(deployToken)}, deploy.Request{DeployRequest: api.DeployRequest{
 				RequestID: "failed-compose-up", Kind: "deploy", App: "web", Manifest: m,
 				ComposeFile: "services:\n  web:\n    image: alpine:3.20\n",
-			})
+			}})
 			if drainErr := c.Drain(ctx); drainErr != nil {
 				t.Fatal(drainErr)
 			}

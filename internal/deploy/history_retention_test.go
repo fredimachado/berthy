@@ -62,7 +62,7 @@ func TestRollbackReportsRetiredTarget(t *testing.T) {
 	c := &Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
 	actor := Actor{ID: "admin", Admin: true}
 	const want = "rollback release is outside retained history; choose a release from berthy history"
-	req := Request{Kind: "rollback", App: "app", RequestID: "rollback-admission", TargetRelease: current.ID - 2}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RequestID: "rollback-admission", TargetRelease: current.ID - 2}}
 	check := func(label string, err error) {
 		t.Helper()
 		var refusal Refusal
@@ -136,7 +136,7 @@ func TestRetiredTargetsUseTheSameRefusal(t *testing.T) {
 	retired, current := releases[0], releases[1]
 	c := &Controller{Store: s}
 	actor := Actor{ID: "admin", Admin: true}
-	req := Request{Kind: "rollback", App: "api"}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "api"}}
 	assertRetired := func(label string, err error) {
 		t.Helper()
 		if !errors.Is(err, errReleaseRetired) {
@@ -157,7 +157,7 @@ func TestRetiredTargetsUseTheSameRefusal(t *testing.T) {
 	req.TargetRelease, req.RevertSchema = retired, true
 	_, err = c.Plan(ctx, actor, req)
 	assertRetired("schema rollback without a recorded migration", err)
-	if _, _, err := c.Admit(ctx, actor, Request{Kind: "rollback", App: "api", RevertSchema: true, TargetRelease: retired, RequestID: "schema"}); !errors.Is(err, errReleaseRetired) {
+	if _, _, err := c.Admit(ctx, actor, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "api", RevertSchema: true, TargetRelease: retired, RequestID: "schema"}}); !errors.Is(err, errReleaseRetired) {
 		// On regression the worker may have started, so join it before closing the store.
 		if drainErr := c.Drain(ctx); drainErr != nil {
 			t.Fatal(drainErr)
@@ -190,7 +190,7 @@ func TestRetiredTargetsUseTheSameRefusal(t *testing.T) {
 	}
 	finishRetentionFixture(t, s, migration, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2",
 		Release: &state.Release{App: "api", Digest: newDigest, Manifest: raw}})
-	_, err = c.schemaRevertPlan(ctx, Request{Kind: "rollback", App: "api", RevertSchema: true})
+	_, err = c.schemaRevertPlan(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "api", RevertSchema: true}})
 	assertRetired("implicit schema rollback", err)
 }
 
@@ -277,7 +277,7 @@ func TestRetentionPreservesRecoveryAndRollbackSources(t *testing.T) {
 	if file, err := c.composeSource(ctx, compose.ID); err != nil || file != "services: {db: {image: alpine}}" {
 		t.Errorf("Compose source = %q, error %v", file, err)
 	}
-	if plan, err := c.schemaRevertPlan(ctx, Request{App: "app"}); err != nil || plan.Source.ID != migration.ID || plan.Target != "v1" {
+	if plan, err := c.schemaRevertPlan(ctx, Request{DeployRequest: api.DeployRequest{App: "app"}}); err != nil || plan.Source.ID != migration.ID || plan.Target != "v1" {
 		t.Errorf("schema revert source %s target %s, error %v", plan.Source.ID, plan.Target, err)
 	}
 	if intents, err := s.Intents(ctx, migration.ID); err != nil || len(intents) != 1 || intents[0].Kind != "schema_source" {
@@ -333,7 +333,7 @@ func TestMaintenanceFailureReportsCommittedRestartOnce(t *testing.T) {
 	if _, err := db.Exec(`CREATE TRIGGER fail_retention BEFORE DELETE ON intents WHEN OLD.kind='retention-fixture' BEGIN SELECT RAISE(ABORT,'fixture cleanup error'); END`); err != nil {
 		t.Fatal(err)
 	}
-	op := admitAndDrain(t, c, Request{RequestID: "restart", Kind: "restart", App: "app"})
+	op := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "app"}})
 	if op.State != "succeeded" || len(obs.ended) != 1 || obs.ended[0].OperationID != op.ID || obs.ended[0].State != op.State {
 		t.Fatalf("committed restart %s, ends %+v", op.State, obs.ended)
 	}
@@ -360,7 +360,7 @@ func TestMaintenanceFailureReportsCommittedRestartOnce(t *testing.T) {
 	if intents, err := c.Store.Intents(ctx, old); err != nil || len(intents) != 1 {
 		t.Fatalf("failed maintenance did not preserve old evidence: %v, %v", intents, err)
 	}
-	later := admitAndDrain(t, c, Request{RequestID: "later", Kind: "restart", App: "app"})
+	later := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{RequestID: "later", Kind: "restart", App: "app"}})
 	if later.State != "succeeded" || len(obs.ended) != 2 || obs.ended[1].OperationID != later.ID {
 		t.Fatalf("persistent maintenance failure: restart %s, ends %v", later.State, obs.ended)
 	}
@@ -387,7 +387,7 @@ func TestUncommittedOutcomeSendsNoTerminalEvent(t *testing.T) {
 	if _, err := db.Exec(`CREATE TRIGGER fail_outcome BEFORE UPDATE OF state ON operations WHEN OLD.state='running' BEGIN SELECT RAISE(ABORT,'fixture outcome error'); END`); err != nil {
 		t.Fatal(err)
 	}
-	op := admitAndDrain(t, c, Request{RequestID: "restart", Kind: "restart", App: "app"})
+	op := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "app"}})
 	if op.State != "running" || len(obs.ended) != 0 || len(localLogs(t, output, "operation ended")) != 0 ||
 		len(localLogs(t, output, "operation committed with history cleanup pending")) != 0 {
 		t.Fatalf("uncommitted restart %s, ends %+v, logs %s", op.State, obs.ended, output)

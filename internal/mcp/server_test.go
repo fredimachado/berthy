@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,6 +40,7 @@ apps:
 // request is one request the fake agent received.
 type request struct {
 	Method, Path, Query, Auth string
+	RawBody                   string
 	Body                      map[string]any
 }
 
@@ -64,7 +66,7 @@ func newFakeAgent(t *testing.T) (*fakeAgent, *url.URL) {
 	f := &fakeAgent{t: t, routes: map[string]func(r request) reply{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		req := request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization")}
+		req := request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization"), RawBody: string(raw)}
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &req.Body); err != nil {
 				t.Errorf("request body is not JSON: %q", raw)
@@ -486,6 +488,38 @@ func TestExecuteDryRunReturnsThePlan(t *testing.T) {
 	}
 	if agent.only(t).Body["dry_run"] != true {
 		t.Fatalf("dry_run did not reach the agent: %v", agent.only(t).Body)
+	}
+}
+
+func TestFullDeployRequestWire(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "api", "testdata", "deploy-requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &requests); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"rollback", "restart"} {
+		t.Run(command, func(t *testing.T) {
+			agent, u := newFakeAgent(t)
+			agent.on("POST", command, 200, `{}`)
+			cs := connect(t, testConfig(u, t.TempDir()))
+			args := map[string]any{"resource_name": "api", "command": command, "dry_run": true}
+			if command == "restart" {
+				args["role"] = "web"
+			}
+			okResult(t, call(t, cs, "execute_resource_command", args))
+			req := agent.only(t)
+			id, _ := req.Body["request_id"].(string)
+			if _, err := hex.DecodeString(id); err != nil || len(id) != 32 {
+				t.Fatalf("invalid request ID %q", id)
+			}
+			want := strings.Replace(string(requests[command]), `"request_id":"r"`, `"request_id":"`+id+`"`, 1)
+			if req.RawBody != want {
+				t.Fatalf("body %q, want %q", req.RawBody, want)
+			}
+		})
 	}
 }
 

@@ -538,7 +538,7 @@ func (t *tools) execute(ctx context.Context, _ *sdk.CallToolRequest, in executeI
 	var change changeRequest
 	switch in.Command {
 	case "deploy", "rollback", "restart":
-		req := deploy.Request{App: in.ResourceName, Version: in.Version, TargetRelease: in.To, Role: in.Role, RequestID: id, DryRun: in.DryRun}
+		req := api.DeployRequest{App: in.ResourceName, Version: in.Version, TargetRelease: in.To, Role: in.Role, RequestID: id, DryRun: in.DryRun}
 		change = changeRequest{path: in.Command, body: req, what: in.Command + " of " + in.ResourceName}
 		if in.Command == "deploy" {
 			if _, err := agentclient.PrepareDeploy(ctx, t.c.ManifestDir, t.c.Target.Env, &req); err != nil {

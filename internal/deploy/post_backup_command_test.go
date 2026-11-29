@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/jobs"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -66,7 +67,7 @@ func TestPostDeployCommandBackupUsesVerifiedImageAndMounts(t *testing.T) {
 				}
 			})
 			image := "example/web@sha256:" + strings.Repeat("b", 64)
-			p := preparedPlan{Image: image, Request: Request{App: "web", Manifest: m}}
+			p := preparedPlan{Image: image, Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: m}}}
 			if err := c.runBackupHook(context.Background(), op.ID, p, "post_hook", 1, "dump"); err != nil {
 				t.Fatalf("backup hook: %v", err)
 			}
@@ -116,7 +117,7 @@ func TestPostDeployVolumeBackupRunsNewBeforeJob(t *testing.T) {
 		}
 	})
 	image := "example/web@sha256:" + strings.Repeat("b", 64)
-	p := preparedPlan{Image: image, Request: Request{App: "web", Manifest: m}}
+	p := preparedPlan{Image: image, Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: m}}}
 	if err := c.runBackupHook(context.Background(), op.ID, p, "post_hook", 1, "data"); err != nil {
 		t.Fatalf("backup hook: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestPostDeployBackupOfAnotherAppUsesItsAppliedRelease(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	p := preparedPlan{Image: "example/other@sha256:" + strings.Repeat("b", 64), Request: Request{App: "other", Manifest: m}}
+	p := preparedPlan{Image: "example/other@sha256:" + strings.Repeat("b", 64), Request: Request{DeployRequest: api.DeployRequest{App: "other", Manifest: m}}}
 	if err := c.runBackupHook(context.Background(), op.ID, p, "post_hook", 1, "dump"); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestDeployPostCommandBackupRunsNewRelease(t *testing.T) {
 		app.Roles["web"] = role
 		m.Apps["web"] = app
 		digit := []string{"b", "c"}[i]
-		req := Request{RequestID: "deploy-" + digit, App: "web", Version: "sha256:" + strings.Repeat(digit, 64), Manifest: m}
+		req := Request{DeployRequest: api.DeployRequest{RequestID: "deploy-" + digit, App: "web", Version: "sha256:" + strings.Repeat(digit, 64), Manifest: m}}
 		op, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, req)
 		if err != nil {
 			t.Fatal(err)
@@ -258,7 +259,7 @@ func TestPostDeployBackupOfAnotherAppRunsNewBeforeJob(t *testing.T) {
 		}
 	})
 	image := "example/web@sha256:" + strings.Repeat("b", 64)
-	p := preparedPlan{Image: image, Request: Request{App: "web", Manifest: m}}
+	p := preparedPlan{Image: image, Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: m}}}
 	if err := c.runBackupHook(ctx, op.ID, p, "post_hook", 1, "data"); err != nil {
 		t.Fatalf("cross-app backup: %v", err)
 	}

@@ -65,7 +65,7 @@ func previewRequest(t *testing.T, edit func(*manifest.App)) []byte {
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(deploy.Request{App: "api", Version: apDigest, Manifest: *m, DryRun: true})
+	raw, err := json.Marshal(api.DeployRequest{App: "api", Version: apDigest, Manifest: *m, DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}

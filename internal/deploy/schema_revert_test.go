@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -108,7 +109,7 @@ func TestSchemaRevertRunsFromFailedMigrationImage(t *testing.T) {
 	op := admitRevert(t, s)
 	f := newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1")
 	c := &Controller{Engine: f, Store: s, Environment: "test"}
-	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{Kind: "rollback", App: "app", RevertSchema: true})
+	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "succeeded" || got.SchemaBefore != "v2" || got.SchemaAfter != "v1" {
 		t.Fatalf("operation %+v: %v", got, err)
@@ -128,11 +129,11 @@ func TestSchemaRevertPlansImageRollbackFirst(t *testing.T) {
 	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
 	f := newRevertFake(s, "", nil)
 	c := &Controller{Engine: f, Store: s, Environment: "test"}
-	sr, err := c.schemaRevertPlan(ctx, Request{App: "app", RevertSchema: true})
+	sr, err := c.schemaRevertPlan(ctx, Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true}})
 	if err != nil || sr.Target != "v1" || sr.Image == nil || sr.Image.Digest != oldImage || sr.Prepared.Image != newImage || !reflect.DeepEqual(sr.Revert, []string{"migrate", "down", "v1"}) {
 		t.Fatalf("plan %+v: %v", sr, err)
 	}
-	plan, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{Kind: "rollback", App: "app", RevertSchema: true})
+	plan, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	if err != nil || plan.Image != oldImage || plan.SchemaRevert == nil || plan.SchemaRevert.Target != "v1" || plan.SchemaRevert.SourceImage != newImage || plan.SchemaRevert.RollbackRelease != sr.Image.ID {
 		t.Fatalf("dry run %+v: %v", plan, err)
 	}
@@ -147,7 +148,7 @@ func TestSchemaRevertRefusesNewerReleaseWithoutTarget(t *testing.T) {
 	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
 	seedDeploy(t, s, "newer", "", state.Outcome{State: "succeeded", Release: releaseOf(newerImage)})
 	c := &Controller{Engine: newRevertFake(s, "", nil), Store: s, Environment: "test"}
-	if _, err := c.schemaRevertPlan(context.Background(), Request{App: "app", RevertSchema: true}); !errors.Is(err, errNewerRelease) {
+	if _, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true}}); !errors.Is(err, errNewerRelease) {
 		t.Fatalf("newer release accepted: %v", err)
 	}
 }
@@ -157,7 +158,7 @@ func TestSchemaRevertTargetNeedsRecordedState(t *testing.T) {
 	seedDeploy(t, s, "old", "", state.Outcome{State: "succeeded", Release: releaseOf(oldImage)})
 	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
 	c := &Controller{Engine: newRevertFake(s, "", nil), Store: s, Environment: "test"}
-	if _, err := c.schemaRevertPlan(context.Background(), Request{App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)}); !errors.Is(err, errTargetMissing) {
+	if _, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)}}); !errors.Is(err, errTargetMissing) {
 		t.Fatalf("release without a recorded schema accepted as target: %v", err)
 	}
 }
@@ -167,7 +168,7 @@ func TestSchemaRevertToTargetsRecordedRelease(t *testing.T) {
 	seedDeploy(t, s, "first", oldImage, state.Outcome{State: "succeeded", SchemaBefore: "v0", SchemaAfter: "v1", Release: releaseOf(oldImage)})
 	seedDeploy(t, s, "second", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
 	c := &Controller{Engine: newRevertFake(s, "", nil), Store: s, Environment: "test"}
-	sr, err := c.schemaRevertPlan(context.Background(), Request{App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)})
+	sr, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)}})
 	if err != nil || sr.Target != "v1" || sr.Image == nil || sr.Image.Digest != oldImage || sr.Prepared.Image != newImage {
 		t.Fatalf("plan %+v: %v", sr, err)
 	}
@@ -180,7 +181,7 @@ func TestSchemaRevertReportsUnreachedTarget(t *testing.T) {
 	op := admitRevert(t, s)
 	f := newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v3")
 	c := &Controller{Engine: f, Store: s, Environment: "test"}
-	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{Kind: "rollback", App: "app", RevertSchema: true})
+	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "failed" || got.Err != "schema revert did not reach target" || got.SchemaBefore != "v2" || got.SchemaAfter != "v3" {
 		t.Fatalf("operation %+v: %v", got, err)
@@ -193,7 +194,7 @@ func TestSchemaRevertPlanRequiresAdminWithoutMutation(t *testing.T) {
 	seedDeploy(t, s, "bad", newImage, state.Outcome{State: "failed", SchemaBefore: "v1", SchemaAfter: "v2"})
 	f := newRevertFake(s, "", nil)
 	c := &Controller{Engine: f, Store: s, Environment: "test"}
-	req := Request{Kind: "rollback", App: "app", RevertSchema: true}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}}
 	if _, err := c.Plan(context.Background(), Actor{ID: "user"}, req); !errors.Is(err, errAdminRequired) {
 		t.Fatalf("non-admin dry run: %v", err)
 	}
@@ -220,7 +221,7 @@ func TestSchemaRevertUncertainKeepsLock(t *testing.T) {
 	f := newRevertFake(s, op.ID, []int{0}, "v2")
 	f.failStartAt = 2 // the migration_revert container is never confirmed started
 	c := &Controller{Engine: f, Store: s, Environment: "test"}
-	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{Kind: "rollback", App: "app", RevertSchema: true})
+	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "recovery_required" || got.Err != "schema revert outcome uncertain" || got.SchemaBefore != "v2" || got.SchemaAfter != "" {
 		t.Fatalf("operation %+v: %v", got, err)
@@ -245,7 +246,7 @@ func TestSchemaRevertRollsBackImageBeforeRevert(t *testing.T) {
 	f := newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1")
 	f.positiveEngine.spec = live
 	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
-	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{Kind: "rollback", App: "app", RevertSchema: true})
+	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "succeeded" || got.SchemaBefore != "v2" || got.SchemaAfter != "v1" {
 		t.Fatalf("operation %+v: %v", got, err)
@@ -276,7 +277,7 @@ func TestOnlyPlanningRefusalsArePublic(t *testing.T) {
 	seedDeploy(t, s, "bad", newImage, state.Outcome{State: "failed", SchemaBefore: "v1", SchemaAfter: "v2"})
 	// Every refusal check passes before the planner reaches the engine, so this failure is the engine's.
 	c := &Controller{Store: s, Environment: "test"}
-	if _, err := c.schemaRevertPlan(context.Background(), Request{App: "app", RevertSchema: true}); err == nil || errors.As(err, new(Refusal)) {
+	if _, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true}}); err == nil || errors.As(err, new(Refusal)) {
 		t.Fatalf("engine failure reported as refusal: %v", err)
 	}
 }
@@ -288,7 +289,7 @@ func TestSchemaRevertOperationRecordsRefusal(t *testing.T) {
 	seedDeploy(t, s, "newer", "", state.Outcome{State: "succeeded", Release: releaseOf(newerImage)})
 	op := admitRevert(t, s)
 	c := &Controller{Engine: newRevertFake(s, op.ID, nil), Store: s, Environment: "test"}
-	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{Kind: "rollback", App: "app", RevertSchema: true})
+	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "failed" || got.Err != string(errNewerRelease) {
 		t.Fatalf("operation %+v: %v", got, err)

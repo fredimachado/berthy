@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -149,7 +150,7 @@ func (c *Controller) destroyFor(ctx context.Context, actor Actor, req Request) (
 		if app == manifest.ConnectorAppName {
 			continue
 		}
-		appReq := Request{App: app, Volumes: req.Volumes, AllowRecreate: req.AllowRecreate}
+		appReq := Request{DeployRequest: api.DeployRequest{App: app, Volumes: req.Volumes, AllowRecreate: req.AllowRecreate}}
 		rm, err := c.removalFor(ctx, actor, appReq)
 		if err != nil {
 			return nil, err

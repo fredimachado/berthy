@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -46,7 +47,7 @@ func TestBarrierDeadlinePersistsRecoveryRequired(t *testing.T) {
 		return ctx.Err()
 	}
 	synctest.Test(t, func(t *testing.T) {
-		c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{RequestID: "barrier-timeout", App: "web", Version: digestOfLetter("a"), Manifest: m})
+		c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "barrier-timeout", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 	})
 	if started.IsZero() || ended.IsZero() || !ended.Equal(deadline) || !started.Before(deadline) {
 		t.Fatalf("barrier write started=%v ended=%v deadline=%v", started, ended, deadline)
@@ -131,7 +132,7 @@ func TestUnwindIgnoresUntouchedUpdate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		c.execute(runCtx, op, Actor{ID: "a", Admin: true}, Request{RequestID: "mixed-cutoff", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		c.execute(runCtx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "mixed-cutoff", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 	})
 	if f.confirmationEnded.IsZero() || f.confirmationEnded.Sub(f.start) != 30*time.Second {
 		t.Fatalf("confirmation ended at %v, want 30s after startup", f.confirmationEnded.Sub(f.start))
@@ -238,7 +239,7 @@ func TestUnwindIgnoresUpdateStoppedBeforeMutation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		c.execute(runCtx, op, Actor{ID: "a", Admin: true}, Request{RequestID: "inspection-cutoff", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()})
+		c.execute(runCtx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "inspection-cutoff", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 	})
 	if !f.blocked || f.stoppedAt.Sub(f.start) != 15*time.Second {
 		t.Fatalf("pre-update inspection blocked=%v stopped at %v", f.blocked, f.stoppedAt.Sub(f.start))

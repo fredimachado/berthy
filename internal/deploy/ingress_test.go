@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare"
 	"berthy/internal/cloudflare/cftest"
 	"berthy/internal/engine"
@@ -602,7 +603,7 @@ func TestDNSPlanningDecidesEachRecord(t *testing.T) {
 func TestIngressApplyCreatesTunnelConnectorRouteAndRecord(t *testing.T) {
 	f := newIngressFixture(t)
 	seedDeployed(t, f.store, "api", apiBinding())
-	op := f.run(Request{RequestID: "apply-1", Kind: "ingress", Commit: "c1", Manifest: ingressManifest(t, "")})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-1", Kind: "ingress", Commit: "c1", Manifest: ingressManifest(t, "")}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -663,7 +664,7 @@ func TestIngressApplyCreatesTunnelConnectorRouteAndRecord(t *testing.T) {
 	}
 
 	puts, writes := f.cf.ConfigPuts, f.cf.RecordWrites
-	second := f.run(Request{RequestID: "apply-2", Kind: "ingress", Commit: "c2", Manifest: ingressManifest(t, "")})
+	second := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-2", Kind: "ingress", Commit: "c2", Manifest: ingressManifest(t, "")}})
 	if second.State != "succeeded" {
 		t.Fatalf("second apply %s: %s", second.State, second.Err)
 	}
@@ -782,7 +783,7 @@ func TestRepeatIngressApplyLeavesTheConnectorRunning(t *testing.T) {
 	service, releases := f.connectorService().ID, f.connectorReleases()
 
 	f.calls.reset()
-	repeat := f.run(Request{RequestID: "apply-2", Kind: "ingress", Commit: "c2", Manifest: m})
+	repeat := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-2", Kind: "ingress", Commit: "c2", Manifest: m}})
 	if repeat.State != "succeeded" {
 		t.Fatalf("repeat apply %s: %s", repeat.State, repeat.Err)
 	}
@@ -874,7 +875,7 @@ func TestConnectorStillOnAnOldTokenIsRolledOnTheNextApply(t *testing.T) {
 	fresh := f.cf.AddTunnel(ingressTunnel, true)
 
 	down.Store(true)
-	if op := f.run(Request{RequestID: "apply-2", Kind: "ingress", Manifest: m}); op.State == "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-2", Kind: "ingress", Manifest: m}}); op.State == "succeeded" {
 		t.Fatal("apply succeeded while the connector could not be updated")
 	}
 	down.Store(false)
@@ -988,7 +989,7 @@ func TestDryRunReportsAnUnchangedConnector(t *testing.T) {
 	admin := Actor{ID: "admin", Admin: true}
 	dryRun := func() IngressPlan {
 		t.Helper()
-		p, err := f.ctrl.Plan(ctx, admin, Request{Kind: "ingress", Manifest: m})
+		p, err := f.ctrl.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: m}})
 		if err != nil || p.Ingress == nil {
 			t.Fatalf("dry run: %v", err)
 		}
@@ -1028,7 +1029,7 @@ func TestIngressConflictStopsBeforeAnyChange(t *testing.T) {
 	f := newIngressFixture(t)
 	seedDeployed(t, f.store, "api", apiBinding())
 	f.cf.AddRecord(f.zone, cloudflare.DNSRecord{Type: "A", Name: "api.example.com", Content: "203.0.113.9"})
-	op := f.run(Request{RequestID: "conflict", Kind: "ingress", Manifest: ingressManifest(t, "")})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "conflict", Kind: "ingress", Manifest: ingressManifest(t, "")}})
 	if op.State != "failed" || op.Err != "ingress hostname conflict" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1061,7 +1062,7 @@ func TestIngressApplyKeepsForeignRulesOfAnExistingTunnel(t *testing.T) {
 	seedDeployed(t, f.store, "api", apiBinding())
 	id := f.cf.AddTunnel(ingressTunnel, true)
 	f.cf.SetConfig(id, json.RawMessage(`{"ingress":[{"hostname":"other.example.com","service":"http://other:80","originRequest":{"connectTimeout":"5s"}},{"service":"http_status:503"}],"warp-routing":{"enabled":false}}`))
-	op := f.run(Request{RequestID: "adopt-tunnel", Kind: "ingress", Manifest: ingressManifest(t, "")})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "adopt-tunnel", Kind: "ingress", Manifest: ingressManifest(t, "")}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1085,7 +1086,7 @@ func TestIngressRefusesANonRemoteTunnel(t *testing.T) {
 	f := newIngressFixture(t)
 	seedDeployed(t, f.store, "api", apiBinding())
 	f.cf.AddTunnel(ingressTunnel, false)
-	op := f.run(Request{RequestID: "local", Kind: "ingress", Manifest: ingressManifest(t, "")})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "local", Kind: "ingress", Manifest: ingressManifest(t, "")}})
 	if op.State != "failed" || op.Err != "tunnel is not remotely managed" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -1097,7 +1098,7 @@ func TestIngressRefusesANonRemoteTunnel(t *testing.T) {
 func TestIngressDryRunPlansWithoutWriting(t *testing.T) {
 	f := newIngressFixture(t)
 	seedDeployed(t, f.store, "api", apiBinding())
-	p, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{Kind: "ingress", Manifest: ingressManifest(t, "")})
+	p, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: ingressManifest(t, "")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1119,7 +1120,7 @@ func TestIngressRemovalRemovesOnlyBerthyState(t *testing.T) {
 	f := newIngressFixture(t)
 	ctx := context.Background()
 	seedDeployed(t, f.store, "api", apiBinding())
-	if op := f.run(Request{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}}); op.State != "succeeded" {
 		t.Fatalf("apply %s: %s", op.State, op.Err)
 	}
 	id := f.tunnel().ID
@@ -1129,7 +1130,7 @@ func TestIngressRemovalRemovesOnlyBerthyState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	op := f.run(Request{RequestID: "remove", Kind: "ingress", Manifest: plainManifest(t)})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "remove", Kind: "ingress", Manifest: plainManifest(t)}})
 	if op.State != "succeeded" {
 		t.Fatalf("removal %s: %s", op.State, op.Err)
 	}
@@ -1168,7 +1169,7 @@ func TestIngressRemovalLeavesForeignRecordsAlone(t *testing.T) {
 	f := newIngressFixture(t)
 	ctx := context.Background()
 	seedDeployed(t, f.store, "api", apiBinding())
-	if op := f.run(Request{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}}); op.State != "succeeded" {
 		t.Fatalf("apply %s: %s", op.State, op.Err)
 	}
 	ours := f.cf.Records(f.zone)
@@ -1180,7 +1181,7 @@ func TestIngressRemovalLeavesForeignRecordsAlone(t *testing.T) {
 	}
 	foreign := f.cf.AddRecord(f.zone, cloudflare.DNSRecord{Type: "A", Name: "api.example.com", Content: "203.0.113.9"})
 
-	if op := f.run(Request{RequestID: "remove", Kind: "ingress", Manifest: plainManifest(t)}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "remove", Kind: "ingress", Manifest: plainManifest(t)}}); op.State != "succeeded" {
 		t.Fatalf("removal %s: %s", op.State, op.Err)
 	}
 	records := f.cf.Records(f.zone)
@@ -1191,14 +1192,14 @@ func TestIngressRemovalLeavesForeignRecordsAlone(t *testing.T) {
 
 func TestReplaceExistingNeedsAdministrator(t *testing.T) {
 	c := Controller{}
-	req := Request{RequestID: "replace", Kind: "ingress", ReplaceExisting: true, Manifest: ingressManifest(t, "")}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "replace", Kind: "ingress", ReplaceExisting: true, Manifest: ingressManifest(t, "")}}
 	if _, err := c.Plan(context.Background(), Actor{ID: "deploy"}, req); !errors.Is(err, errReplaceAdmin) {
 		t.Fatalf("plan: %v", err)
 	}
 	if _, _, err := admit(t, &c, context.Background(), Actor{ID: "deploy"}, req); !errors.Is(err, errReplaceAdmin) {
 		t.Fatalf("admit: %v", err)
 	}
-	deploy := Request{RequestID: "deploy", App: "api", Version: "v1", ReplaceExisting: true, Manifest: ingressManifest(t, "")}
+	deploy := Request{DeployRequest: api.DeployRequest{RequestID: "deploy", App: "api", Version: "v1", ReplaceExisting: true, Manifest: ingressManifest(t, "")}}
 	if _, err := c.Plan(context.Background(), Actor{ID: "deploy"}, deploy); !errors.Is(err, errReplaceAdmin) {
 		t.Fatalf("deploy plan: %v", err)
 	}
@@ -1216,7 +1217,7 @@ func TestIngressStatusAndTunnelHealth(t *testing.T) {
 	}
 
 	seedDeployed(t, f.store, "api", apiBinding())
-	if op := f.run(Request{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}}); op.State != "succeeded" {
 		t.Fatalf("apply %s: %s", op.State, op.Err)
 	}
 	id := f.tunnel().ID

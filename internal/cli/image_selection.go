@@ -15,7 +15,6 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
-	"berthy/internal/deploy"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
 
@@ -82,7 +81,7 @@ func pinnedImage(m *manifest.Manifest, app, image string) bool {
 	return !tagged
 }
 
-func imagePlan(data []byte, m *manifest.Manifest, req deploy.Request, image, tag string) error {
+func imagePlan(data []byte, m *manifest.Manifest, req api.DeployRequest, image, tag string) error {
 	fields, err := exactFields(data, "app", "image", "tag", "roles", "blockers", "compose", "diff", "ingress", "changes", "remove", "destroy", "restore", "exec", "command", "schema_revert")
 	if err != nil {
 		return err
@@ -143,7 +142,7 @@ func imagePlan(data []byte, m *manifest.Manifest, req deploy.Request, image, tag
 }
 
 // checkedTaggedDigest permits the exact tag-plus-digest the operator supplied on an unprotected deploy.
-func checkedTaggedDigest(m *manifest.Manifest, req deploy.Request, image, tag string) bool {
+func checkedTaggedDigest(m *manifest.Manifest, req api.DeployRequest, image, tag string) bool {
 	version := req.Version
 	if req.KeepVersion {
 		version = req.KeepDigest
@@ -492,7 +491,7 @@ func interactiveDeploy(f commandFlags, out io.Writer) bool {
 	return !f.json && ok && screen != nil && os.Stdin != nil && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(screen.Fd())
 }
 
-func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, loaded *manifest.Loaded, req deploy.Request, selected reference.Named, before gitcheck.Identity, out, errout io.Writer) int {
+func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentclient.Target, f commandFlags, loaded *manifest.Loaded, req api.DeployRequest, selected reference.Named, before gitcheck.Identity, out, errout io.Writer) int {
 	m := loaded.Manifest
 	tagged, ok := selected.(reference.NamedTagged)
 	if !ok {
@@ -501,7 +500,7 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 	}
 	progress := newProgressLine(errout, !f.json && stderrTerminal(errout))
 	progress.Start("Checking checkout")
-	co, err := agentclient.PrepareCapturedDeployFiles(ctx, f.dir, f.env, loaded, []*deploy.Request{&req}, before)
+	co, err := agentclient.PrepareCapturedDeployFiles(ctx, f.dir, f.env, loaded, []*api.DeployRequest{&req}, before)
 	progress.Close()
 	if err != nil {
 		fmt.Fprintln(errout, err)

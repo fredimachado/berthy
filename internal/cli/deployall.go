@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
@@ -70,7 +71,7 @@ func parseAllVersions(m *manifest.Manifest, values []string) (allVersions, error
 // deployStep is one app of a deploy without an app: its request, ready to send, and what its header says about the version.
 type deployStep struct {
 	app          string
-	req          deploy.Request
+	req          api.DeployRequest
 	header       string
 	tag          string
 	image        string
@@ -135,7 +136,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 	steps := make([]deployStep, 0, len(m.Apps))
 	tags := make(map[string]string)
 	for _, app := range m.DeployOrder() {
-		req := deploy.Request{App: app, Commit: f.commit, DryRun: f.dry}
+		req := api.DeployRequest{App: app, Commit: f.commit, DryRun: f.dry}
 		step := deployStep{app: app}
 		if ref, ok := versions[app]; ok {
 			selected, e := m.ImageReference(app, ref)
@@ -165,7 +166,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		step.req = req
 		steps = append(steps, step)
 	}
-	reqs := make([]*deploy.Request, len(steps))
+	reqs := make([]*api.DeployRequest, len(steps))
 	for i := range steps {
 		reqs[i] = &steps[i].req
 	}

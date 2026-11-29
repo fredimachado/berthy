@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -242,7 +243,7 @@ func deployBody(t *testing.T, dry bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := json.Marshal(deploy.Request{App: "api", Version: apDigest, Manifest: *m, RequestID: "req-1", DryRun: dry})
+	b, err := json.Marshal(api.DeployRequest{App: "api", Version: apDigest, Manifest: *m, RequestID: "req-1", DryRun: dry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +641,7 @@ func TestHeldRequestThatCannotBePlannedIsRefusedNotHeld(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
 	// An agent with a deploy token cannot ask for what only an administrator may do; it is told so at once.
 	m, _ := manifest.DecodeJSON([]byte(apManifestSource))
-	body := mustJSON(t, deploy.Request{App: "api", Version: apDigest, Manifest: *m, RequestID: "x", Adopt: true})
+	body := mustJSON(t, api.DeployRequest{App: "api", Version: apDigest, Manifest: *m, RequestID: "x", Adopt: true})
 	if w := f.call("POST", "/deploys", apAgentDeploy, string(body)); w.Code != http.StatusForbidden {
 		t.Fatalf("adopt: %d %s", w.Code, w.Body.String())
 	}

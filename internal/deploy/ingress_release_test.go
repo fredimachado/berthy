@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/state"
 )
@@ -50,7 +51,7 @@ func TestPruneAfterManagedIngressIsRemoved(t *testing.T) {
 		{ID: "id-ing-current", RepoDigests: []string{"ing-current"}},
 	}}
 	c := Controller{Store: s, Engine: f}
-	out := c.runOperation(ctx, prune, Actor{Admin: true}, Request{Kind: "prune"})
+	out := c.runOperation(ctx, prune, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 2 || f.removed[0] != "ing-current" || f.removed[1] != "ing-old" {
 		t.Fatalf("outcome %+v removed %v", out, f.removed)
 	}
@@ -72,7 +73,7 @@ func TestRollbackOfTheConnectorValidates(t *testing.T) {
 		}
 	}
 	c := Controller{Store: s}
-	got, err := c.rollbackRequest(ctx, Request{App: "ingress", Kind: "rollback"})
+	got, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{App: "ingress", Kind: "rollback"}})
 	if err != nil || got.Version != "old-digest" || !got.Manifest.Connector {
 		t.Fatalf("rollback %+v: %v", got, err)
 	}

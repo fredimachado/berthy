@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -97,7 +98,7 @@ func hookFixture(t *testing.T) (*Controller, *hookEngine, string, preparedPlan) 
 	}
 	f := &hookEngine{store: s, op: op.ID}
 	c := &Controller{Engine: f, Store: s, Environment: "stage"}
-	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Env: []string{"TOKEN=secret"}, Request: Request{App: "app", Manifest: manifest.Manifest{Project: "proj", Apps: map[string]manifest.App{"app": {}}}}}
+	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Env: []string{"TOKEN=secret"}, Request: Request{DeployRequest: api.DeployRequest{App: "app", Manifest: manifest.Manifest{Project: "proj", Apps: map[string]manifest.App{"app": {}}}}}}
 	return c, f, op.ID, p
 }
 func TestHooksAndFailedMigrationSampleAfter(t *testing.T) {

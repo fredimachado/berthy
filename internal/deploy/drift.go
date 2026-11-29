@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -69,7 +70,7 @@ func releaseLabel(r state.Release) string {
 // imageDrift compares each role of the release with its bound service.
 func (c *Controller) imageDrift(ctx context.Context, release state.Release, m manifest.Manifest) (lines, scaled []string, err error) {
 	app := release.App
-	prepared, err := c.prepareExecution(ctx, Request{App: app, Manifest: m}, Plan{App: app, Image: release.Digest, Tag: release.Tag})
+	prepared, err := c.prepareExecution(ctx, Request{DeployRequest: api.DeployRequest{App: app, Manifest: m}}, Plan{App: app, Image: release.Digest, Tag: release.Tag})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -234,7 +235,7 @@ func (c *Controller) composeDrift(ctx context.Context, release state.Release, m 
 	if err = c.composeReady(); err != nil {
 		return nil, err
 	}
-	req := Request{App: release.App, Manifest: m, ComposeFile: file}
+	req := Request{DeployRequest: api.DeployRequest{App: release.App, Manifest: m, ComposeFile: file}}
 	dir, err := c.newComposeDir(".drift-")
 	if err != nil {
 		return nil, err

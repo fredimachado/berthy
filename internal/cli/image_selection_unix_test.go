@@ -16,7 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
+
 	"github.com/creack/pty"
 )
 
@@ -33,7 +34,7 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 			var resolved atomic.Value
 			resolved.Store(a)
 			var lookups atomic.Int32
-			requests := make(chan deploy.Request, 2)
+			requests := make(chan api.DeployRequest, 2)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/agent"):
@@ -42,7 +43,7 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 					lookups.Add(1)
 					fmt.Fprintf(w, `{"image":%q,"tag":"stable"}`, resolved.Load().(string))
 				case strings.HasSuffix(r.URL.Path, "/deploys"):
-					var req deploy.Request
+					var req api.DeployRequest
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						t.Error(err)
 						return
@@ -168,7 +169,7 @@ func TestProtectedDeployDiffPrecedesConfirmation(t *testing.T) {
 					}
 					fmt.Fprintf(w, `{"image":%q,"tag":"stable"}`, image)
 				case strings.HasSuffix(r.URL.Path, "/deploys"):
-					var req deploy.Request
+					var req api.DeployRequest
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						t.Error(err)
 						return

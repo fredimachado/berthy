@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/session"
 )
 
@@ -270,7 +270,7 @@ var validBodies = []struct {
 	name, body string
 	newValue   func() any
 }{
-	{"deploy", `{"app":"api","version":"v1","commit":"c","request_id":"r","manifest":{"project":"demo","network":"overlay","protected":true,"apps":{"api":{"kind":"image","env":{"secret":["PASSWORD",{"TOKEN":"API_TOKEN"}]}}},"backups":{"db":{"retention":{"keep":7}}}}}`, func() any { return &deploy.Request{} }},
+	{"deploy", `{"app":"api","version":"v1","commit":"c","request_id":"r","manifest":{"project":"demo","network":"overlay","protected":true,"apps":{"api":{"kind":"image","env":{"secret":["PASSWORD",{"TOKEN":"API_TOKEN"}]}}},"backups":{"db":{"retention":{"keep":7}}}}}`, func() any { return &api.DeployRequest{} }},
 	{"session", `{"kind":"exec","app":"web","command":["sh"],"tty":true,"size":{"Rows":24,"Cols":80}}`, func() any { return &session.Request{} }},
 	{"opaque", `{"raw":{"Arbitrary":true},"custom":{"value":"x"},"any":{"Case":2}}`, func() any {
 		return &struct {
@@ -376,7 +376,7 @@ func checkStrictControls(t *testing.T) {
 		newValue func() any
 		key      string
 	}{
-		{func() any { return &deploy.Request{} }, "app"},
+		{func() any { return &api.DeployRequest{} }, "app"},
 		{func() any { return &session.Request{} }, "kind"},
 	} {
 		wrongCase := strings.ToUpper(r.key[:1]) + r.key[1:]

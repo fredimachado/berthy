@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -49,7 +50,7 @@ func TestModifiedDeployIsRefusedOnAProtectedEnvironment(t *testing.T) {
 		{"by the manifest", &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}, protected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := Request{RequestID: "modified", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "abc123", Modified: true, Manifest: tc.m}
+			req := Request{DeployRequest: api.DeployRequest{RequestID: "modified", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "abc123", Modified: true, Manifest: tc.m}}
 			var refusal Refusal
 			if _, _, err := admit(t, tc.c, ctx, actor, req); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
 				t.Fatalf("Admit: %v", err)
@@ -72,7 +73,7 @@ func TestModifiedDeployIsRefusedOnAProtectedEnvironment(t *testing.T) {
 	}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
 	var refusal Refusal
-	req := Request{RequestID: "sticky", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Modified: true, Manifest: dockerManifest(nil)}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "sticky", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Modified: true, Manifest: dockerManifest(nil)}}
 	if _, _, err = admit(t, c, ctx, actor, req); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
 		t.Fatalf("sticky protection: %v", err)
 	}
@@ -82,7 +83,7 @@ func TestModifiedDeployIsRefusedOnAProtectedEnvironment(t *testing.T) {
 func TestModifiedDeployOnAnUnprotectedEnvironmentIsRecorded(t *testing.T) {
 	s := openStore(t)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "modified", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "abc123", Modified: true, Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "modified", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "abc123", Modified: true, Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" || !op.Modified || op.Commit != "abc123" {
 		t.Fatalf("operation: %+v %s", op, op.Err)
 	}
@@ -100,17 +101,17 @@ func TestRollbackCarriesTheFlagOfTheReleaseItReturnsTo(t *testing.T) {
 	seedCommitRelease(t, s, "older", keepDigest("a"), "oldsha", true)
 	seedCommitRelease(t, s, "newer", keepDigest("b"), "newsha", false)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
-	resolved, err := c.rollbackRequest(ctx, Request{App: "web", Kind: "rollback"})
+	resolved, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "rollback"}})
 	if err != nil || !resolved.Modified || resolved.Commit != "oldsha" {
 		t.Fatalf("resolved rollback: %+v %v", resolved, err)
 	}
 	protected := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test", Protected: true}
 	actor := Actor{ID: "admin", Admin: true}
 	var refusal Refusal
-	if _, _, err = admit(t, protected, ctx, actor, Request{RequestID: "rollback", App: "web", Kind: "rollback"}); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
+	if _, _, err = admit(t, protected, ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}}); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
 		t.Fatalf("Admit of a rollback to local changes: %v", err)
 	}
-	if _, err = protected.Plan(ctx, actor, Request{App: "web", Kind: "rollback", DryRun: true}); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
+	if _, err = protected.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "rollback", DryRun: true}}); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
 		t.Fatalf("Plan of a rollback to local changes: %v", err)
 	}
 }

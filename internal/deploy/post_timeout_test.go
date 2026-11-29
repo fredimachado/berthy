@@ -5,6 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -45,7 +46,7 @@ func TestPostDeployTimeoutRecordsRecovery(t *testing.T) {
 	f := &postTimeoutEngine{finalCheckEngine: &finalCheckEngine{budgetEngine: base, store: s, oneOff: oneOff}}
 	c := &Controller{Store: s, Engine: f, Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
-		c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{RequestID: "post-timeout", App: "web", Version: digestOfLetter("a"), Manifest: m})
+		c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "post-timeout", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 	})
 	op, err = s.Operation(ctx, op.ID)
 	if err != nil {

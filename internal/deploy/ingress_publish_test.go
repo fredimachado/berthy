@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -51,13 +52,13 @@ func withIngress(t *testing.T, members string) manifest.Manifest {
 // deploy admits a deploy of app at version and waits for it to finish.
 func (f *ingressFixture) deploy(requestID, app, version string, m manifest.Manifest) state.Operation {
 	f.t.Helper()
-	return f.run(Request{RequestID: requestID, App: app, Version: version, Manifest: m})
+	return f.run(Request{DeployRequest: api.DeployRequest{RequestID: requestID, App: app, Version: version, Manifest: m}})
 }
 
 // applyIngress runs an ingress apply and fails the test unless it succeeds.
 func (f *ingressFixture) applyIngress(requestID string, m manifest.Manifest) {
 	f.t.Helper()
-	if op := f.run(Request{RequestID: requestID, Kind: "ingress", Manifest: m}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: requestID, Kind: "ingress", Manifest: m}}); op.State != "succeeded" {
 		f.t.Fatalf("apply %s: %s", op.State, op.Err)
 	}
 }
@@ -241,7 +242,7 @@ func TestRollbackFollowsTheRolledBackHostnames(t *testing.T) {
 	bare := releaseWithDigest(t, f.store, apiFirst)
 	host := releaseWithDigest(t, f.store, apiSecond)
 
-	if op := f.run(Request{RequestID: "back-to-bare", App: "api", Kind: "rollback", TargetRelease: bare}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "back-to-bare", App: "api", Kind: "rollback", TargetRelease: bare}}); op.State != "succeeded" {
 		t.Fatalf("rollback to the release without the hostname %s: %s", op.State, op.Err)
 	}
 	if got := describeRules(f.tunnelConfig(tunnelID)); !reflect.DeepEqual(got, []string{"||http_status:404"}) {
@@ -254,7 +255,7 @@ func TestRollbackFollowsTheRolledBackHostnames(t *testing.T) {
 		t.Fatalf("records after the rollback %+v", records)
 	}
 
-	if op := f.run(Request{RequestID: "back-to-host", App: "api", Kind: "rollback", TargetRelease: host}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "back-to-host", App: "api", Kind: "rollback", TargetRelease: host}}); op.State != "succeeded" {
 		t.Fatalf("rollback to the release with the hostname %s: %s", op.State, op.Err)
 	}
 	if got := describeRules(f.tunnelConfig(tunnelID)); !reflect.DeepEqual(got, []string{"api.example.com||" + apiTarget, "||http_status:404"}) {
@@ -274,7 +275,7 @@ func TestDryRunShowsThePublishWithoutWriting(t *testing.T) {
 	f.applyIngress("apply", ingressManifest(t, ""))
 	f.calls.reset()
 	puts, writes := f.cf.ConfigPuts, f.cf.RecordWrites
-	p, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{App: "api", Version: apiFirst, DryRun: true, Manifest: ingressManifest(t, "")})
+	p, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api", Version: apiFirst, DryRun: true, Manifest: ingressManifest(t, "")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestDryRunShowsThePublishWithoutWriting(t *testing.T) {
 
 func TestDryRunReportsWhatWouldStopThePublish(t *testing.T) {
 	admin := Actor{ID: "admin", Admin: true}
-	dry := Request{App: "api", Version: apiFirst, DryRun: true, Manifest: ingressManifest(t, "")}
+	dry := Request{DeployRequest: api.DeployRequest{App: "api", Version: apiFirst, DryRun: true, Manifest: ingressManifest(t, "")}}
 
 	t.Run("not applied", func(t *testing.T) {
 		f := newIngressFixture(t)
@@ -369,7 +370,7 @@ func TestAdoptionPublishesAfterBinding(t *testing.T) {
 	f.bound.add("existing-api-id", spec)
 	m := withIngress(t, apiApps(`{"service":"existing-api","port":8080,"health":{"test":["CMD","true"]},"hostnames":["api.example.com"]}`, ""))
 	f.calls.reset()
-	op := f.run(Request{RequestID: "adopt", Adopt: true, App: "api", Manifest: m})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "adopt", Adopt: true, App: "api", Manifest: m}})
 	if op.State != "succeeded" {
 		t.Fatalf("adoption %s: %s", op.State, op.Err)
 	}
@@ -392,7 +393,7 @@ func TestConnectorApplyDoesNotPublishAsIngress(t *testing.T) {
 	f := newIngressFixture(t)
 	ctx := context.Background()
 	seedDeployed(t, f.store, "api", apiBinding())
-	op := f.run(Request{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}})
 	if op.State != "succeeded" {
 		t.Fatalf("apply %s: %s", op.State, op.Err)
 	}
@@ -415,7 +416,7 @@ func TestIngressRemovalDeletesTheTunnelToken(t *testing.T) {
 	if _, _, err := f.store.Secret(ctx, manifest.TunnelTokenSecret); err != nil {
 		t.Fatalf("no tunnel token after apply: %v", err)
 	}
-	op := f.run(Request{RequestID: "remove", Kind: "ingress", Manifest: plainManifest(t)})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "remove", Kind: "ingress", Manifest: plainManifest(t)}})
 	if op.State != "succeeded" {
 		t.Fatalf("removal %s: %s", op.State, op.Err)
 	}
@@ -480,7 +481,7 @@ func TestDeployCannotTakeAnotherAppsRoute(t *testing.T) {
 		t.Fatalf("admin service created despite the conflict: %v", f.calls.all())
 	}
 
-	op = f.run(Request{RequestID: "admin-replace", App: "admin", Version: adminDigest, Manifest: both, ReplaceExisting: true})
+	op = f.run(Request{DeployRequest: api.DeployRequest{RequestID: "admin-replace", App: "admin", Version: adminDigest, Manifest: both, ReplaceExisting: true}})
 	if op.State != "succeeded" {
 		t.Fatalf("replace %s: %s", op.State, op.Err)
 	}
@@ -496,7 +497,7 @@ func failedConnectorApply(t *testing.T, f *ingressFixture) *atomic.Bool {
 	t.Helper()
 	down := connectorOutage(f)
 	down.Store(true)
-	op := f.run(Request{RequestID: "apply-broken", Kind: "ingress", Manifest: ingressManifest(t, "")})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-broken", Kind: "ingress", Manifest: ingressManifest(t, "")}})
 	if op.State != "failed" || op.Err != "rollout failed and was cleaned up" {
 		t.Fatalf("apply %s: %s", op.State, op.Err)
 	}

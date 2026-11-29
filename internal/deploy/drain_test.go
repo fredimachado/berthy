@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"berthy/internal/api"
 )
 
 // holdingObserver blocks every end until release is closed: the operation's goroutine is still running, after the state
@@ -26,7 +28,7 @@ func TestDrainReturnsWhenTheOperationsHaveEnded(t *testing.T) {
 	obs := &holdingObserver{release: make(chan struct{})}
 	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs, rolloutHold: new(time.Duration)}
 	m := dockerManifest(nil)
-	op, _, err := c.Admit(context.Background(), Actor{ID: "ci"}, Request{RequestID: "wait", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m})
+	op, _, err := c.Admit(context.Background(), Actor{ID: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "wait", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}

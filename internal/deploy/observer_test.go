@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/logctx"
 	"berthy/internal/manifest"
@@ -72,7 +73,7 @@ func TestAdmittedOperationLogsCarryIdentity(t *testing.T) {
 		Store: s, Environment: "prod", Project: "proj", Log: logger,
 	}
 	ctx := t.Context()
-	req := Request{RequestID: "local-log", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "local-log", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)}}
 	actor := Actor{ID: "id-ci", Name: "ci"}
 	op, created, err := admit(t, c, ctx, actor, req)
 	if err != nil || !created {
@@ -153,7 +154,7 @@ func TestObserverHearsASuccessfulDeploy(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("c", 64)
 	obs := &recordingObserver{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: &boundFake{}, digest: digest}, Store: s, Environment: "prod", Observer: obs}
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{RequestID: "ok", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "ok", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestObserverHearsADeployByDigestWithTheShortDigestAsItsVersion(t *testing.T
 	digest := "sha256:" + strings.Repeat("d", 64)
 	obs := &recordingObserver{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs}
-	runBound(t, s, c, Request{RequestID: "by-digest", App: "web", Version: digest, Manifest: dockerManifest(nil)})
+	runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "by-digest", App: "web", Version: digest, Manifest: dockerManifest(nil)}})
 	end := obs.waitEnded(t, 1)[0]
 	if end.Version != "sha256:"+strings.Repeat("d", 12) || end.Digest != digest {
 		t.Fatalf("end %+v", end)
@@ -195,7 +196,7 @@ func TestObserverHearsAFailedDeployWithItsPublicReason(t *testing.T) {
 	one := 1
 	m := manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{unhealthy: true}, Store: s, Environment: "prod", Observer: obs}
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +219,7 @@ func TestObserverHearsARollbackWithTheVersionItReturnsTo(t *testing.T) {
 	seedTaggedRelease(t, s, "current", "sha256:"+strings.Repeat("b", 64), "v1.0.2", boundBinding("legacy-web", "old-id"))
 	obs := &recordingObserver{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs}
-	op := runBound(t, s, c, Request{RequestID: "rollback", App: "web", Kind: "rollback"})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -237,7 +238,7 @@ func TestObserverHearsEveryKindOfOperation(t *testing.T) {
 	obs := &recordingObserver{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs}
 	// Nothing is deployed, so the restart ends as failed: its start and end are still told.
-	op := runBound(t, s, c, Request{RequestID: "restart", App: "web", Kind: "restart", Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "restart", App: "web", Kind: "restart", Manifest: dockerManifest(nil)}})
 	ends := obs.waitEnded(t, 1)
 	starts := obs.starts()
 	if len(starts) != 1 || starts[0].Kind != "restart" || starts[0].OperationID != op.ID || starts[0].State != "running" {

@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"berthy/internal/agentclient"
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/gitcheck"
 	"berthy/internal/manifest"
 	"github.com/distribution/reference"
@@ -205,7 +205,7 @@ func runPromote(ctx context.Context, c *http.Client, dst *agentclient.Target, cf
 		fmt.Fprintln(errout, "promotion requires an image app")
 		return 2
 	}
-	req := deploy.Request{App: f.pos[0], Commit: f.commit, RequestID: f.id, DryRun: true}
+	req := api.DeployRequest{App: f.pos[0], Commit: f.commit, RequestID: f.id, DryRun: true}
 	if req.RequestID == "" {
 		req.RequestID, err = newRequestID()
 		if err != nil {
@@ -217,7 +217,7 @@ func runPromote(ctx context.Context, c *http.Client, dst *agentclient.Target, cf
 	c = &client
 	progress := newProgressLine(errout, !f.json && stderrTerminal(errout))
 	progress.Start("checking checkout")
-	co, err := agentclient.PrepareCapturedDeployFiles(ctx, f.dir, dst.Env, loaded, []*deploy.Request{&req}, before)
+	co, err := agentclient.PrepareCapturedDeployFiles(ctx, f.dir, dst.Env, loaded, []*api.DeployRequest{&req}, before)
 	progress.Close()
 	if err != nil {
 		return fail(err)

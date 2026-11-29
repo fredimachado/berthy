@@ -240,14 +240,15 @@ func approvalApp(r approvalRow) string {
 // startPlan asks the agent for the plan of a restart or a roll back.
 func (o *actionOverlay) startPlan() tea.Cmd {
 	o.stage, o.loading, o.form = stagePlan, true, nil
-	body := map[string]any{"app": o.app, "request_id": o.dryID}
+	body := api.CompactActionRequest{App: o.app, RequestID: o.dryID}
 	path := "restart"
-	if o.kind == actRestart && o.role != "" {
-		body["role"] = o.role
+	if o.kind == actRestart {
+		body.Role = o.role
 	}
 	if o.kind == actRollback {
 		path = "rollback"
-		body["target_release"] = o.release
+		release := o.release
+		body.TargetRelease = &release
 	}
 	return tea.Batch(o.spin.Tick, o.c.dryRun(o.id, path, body))
 }
@@ -807,13 +808,10 @@ func (o *actionOverlay) run() tea.Cmd {
 	var body any
 	switch o.kind {
 	case actRestart:
-		req := map[string]any{"app": o.app, "request_id": o.reqID, "dry_run": false}
-		if o.role != "" {
-			req["role"] = o.role
-		}
-		path, body = "restart", req
+		path, body = "restart", api.CompactActionRequest{App: o.app, RequestID: o.reqID, Role: o.role}
 	case actRollback:
-		path, body = "rollback", map[string]any{"app": o.app, "target_release": o.release, "request_id": o.reqID, "dry_run": false}
+		release := o.release
+		path, body = "rollback", api.CompactActionRequest{App: o.app, RequestID: o.reqID, TargetRelease: &release}
 	case actApprove:
 		path = "approvals/" + url.PathEscape(o.appr.ID) + "/approve"
 	case actReject:

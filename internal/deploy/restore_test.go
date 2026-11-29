@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/backup"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
@@ -87,7 +88,7 @@ func restoreController(t *testing.T, r *fakeRestorer) *Controller {
 var restoreAdmin = Actor{ID: "admin", Name: "ops", Admin: true}
 
 func restoreRequest(id string) Request {
-	return Request{RequestID: id, Kind: "restore", RestoreKey: "files/uploads/uploads/20261116T100000Z-1.tar.gz", RestoreInto: "restored-1"}
+	return Request{DeployRequest: api.DeployRequest{RequestID: id, Kind: "restore", RestoreKey: "files/uploads/uploads/20261116T100000Z-1.tar.gz", RestoreInto: "restored-1"}}
 }
 
 func stepsOf(t *testing.T, s *state.Store, id string) []string {
@@ -116,7 +117,7 @@ func TestRestoreRunsUnderTheDeployLockAndReportsItsSteps(t *testing.T) {
 		t.Fatalf("admit: %+v %v %v", op, created, err)
 	}
 	// The environment is locked while the restore runs.
-	if _, _, err = admit(t, c, context.Background(), restoreAdmin, Request{RequestID: "r2", Kind: "prune"}); !errors.Is(err, state.ErrConflict) {
+	if _, _, err = admit(t, c, context.Background(), restoreAdmin, Request{DeployRequest: api.DeployRequest{RequestID: "r2", Kind: "prune"}}); !errors.Is(err, state.ErrConflict) {
 		t.Fatalf("a second operation during the restore: %v", err)
 	}
 	close(r.block)

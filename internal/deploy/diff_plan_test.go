@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -26,7 +27,7 @@ func deployedWeb(t *testing.T, id, letter string, m manifest.Manifest) *Controll
 
 func redeployWeb(t *testing.T, c *Controller, id, letter string, m manifest.Manifest) {
 	t.Helper()
-	if op := runBound(t, c.Store, c, Request{RequestID: id, App: "web", Version: digestOfLetter(letter), Manifest: m}); op.State != "succeeded" {
+	if op := runBound(t, c.Store, c, Request{DeployRequest: api.DeployRequest{RequestID: id, App: "web", Version: digestOfLetter(letter), Manifest: m}}); op.State != "succeeded" {
 		t.Fatalf("deploy %s: %s %s", id, op.State, op.Err)
 	}
 }
@@ -58,7 +59,7 @@ func webWith(plain map[string]string, replicas int) manifest.Manifest {
 
 func TestDryRunPlanSaysWhatTheDeployChangesAgainstTheAppliedRelease(t *testing.T) {
 	c := deployedWeb(t, "first", "a", webWith(nil, 1))
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: webWith(map[string]string{"FEATURE_X": "1"}, 2)})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: webWith(map[string]string{"FEATURE_X": "1"}, 2)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestDryRunPlanSaysWhatTheDeployChangesAgainstTheAppliedRelease(t *testing.T
 
 func TestDryRunPlanOfTheSameReleaseChangesNothing(t *testing.T) {
 	c := deployedWeb(t, "first", "a", webWith(nil, 1))
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Manifest: webWith(nil, 1)})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Manifest: webWith(nil, 1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestDryRunPlanOfTheSameReleaseChangesNothing(t *testing.T) {
 
 func TestDryRunPlanOfAFirstDeployIsANewApp(t *testing.T) {
 	c := &Controller{Engine: &boundFake{}, Store: openStore(t), Environment: "test"}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Manifest: webWith(nil, 1)})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Manifest: webWith(nil, 1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestDryRunPlanOfAFirstDeployIsANewApp(t *testing.T) {
 func TestPlanDiffIsTheSameWhenAskedTwice(t *testing.T) {
 	c := deployedWeb(t, "first", "a", webWith(nil, 1))
 	ask := func() []byte {
-		plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: webWith(map[string]string{"A": "1", "B": "2", "C": "3"}, 3)})
+		plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: webWith(map[string]string{"A": "1", "B": "2", "C": "3"}, 3)}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +121,7 @@ func TestRollbackPlanComparesTheAppliedReleaseWithTheOneItReturnsTo(t *testing.T
 	seedManifestRelease(t, s, "first", digestOfLetter("a"), webWith(map[string]string{"OLD": "1"}, 1))
 	seedManifestRelease(t, s, "second", digestOfLetter("b"), webWith(map[string]string{"NEW": "1"}, 1))
 	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "rb", App: "web", Kind: "rollback", DryRun: true})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "rb", App: "web", Kind: "rollback", DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestComposePlanDiffListsTheServicesItRecreates(t *testing.T) {
 func TestAdoptionPlanHasNoDiff(t *testing.T) {
 	// An adoption lists its own changes against the running service.
 	c := &Controller{Engine: &boundFake{}, Store: openStore(t), Environment: "test"}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Adopt: true, Manifest: webWith(nil, 1)})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Adopt: true, Manifest: webWith(nil, 1)}})
 	if err == nil && plan.Diff != nil {
 		t.Fatalf("diff %+v", plan.Diff)
 	}

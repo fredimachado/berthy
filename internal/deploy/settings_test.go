@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -32,14 +33,14 @@ func withChat(chat string) manifest.Manifest {
 func TestADeployWritesTheSettingsAndARollbackDoesNot(t *testing.T) {
 	s := openStore(t)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{}, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "deploy-1", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "c1", Manifest: withChat("1")})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "deploy-1", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "c1", Manifest: withChat("1")}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
 	if got := settingsChat(t, s); got != "1" {
 		t.Fatalf("chat after the first deploy: %s", got)
 	}
-	op = runBound(t, s, c, Request{RequestID: "deploy-2", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Commit: "c2", Manifest: withChat("2")})
+	op = runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "deploy-2", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Commit: "c2", Manifest: withChat("2")}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -47,7 +48,7 @@ func TestADeployWritesTheSettingsAndARollbackDoesNot(t *testing.T) {
 	if settingsChat(t, s) != "2" || st.Commit != "c2" || st.OperationID != op.ID {
 		t.Fatalf("settings after the second deploy: %+v", st)
 	}
-	op = runBound(t, s, c, Request{RequestID: "rollback", App: "web", Kind: "rollback"})
+	op = runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("rollback: %s: %s", op.State, op.Err)
 	}

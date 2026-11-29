@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/backup"
 	"berthy/internal/engine"
 	"berthy/internal/manifest"
@@ -26,7 +27,7 @@ func TestDeployRefusesAServiceNameAnotherEnvironmentHolds(t *testing.T) {
 	ctx := context.Background()
 	claim := state.Claim{Kind: state.ClaimService, Name: "shop-prod-eu-api-web"}
 	c := &Controller{Environment: "prod-eu", Foreign: func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }}
-	req := Request{App: "api", Version: "sha256:" + strings.Repeat("a", 64), RequestID: "one", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", Version: "sha256:" + strings.Repeat("a", 64), RequestID: "one", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {}}}}}}}
 	want := "name shop-prod-eu-api-web is taken by another project or environment on this server"
 	if _, err := c.Plan(ctx, Actor{ID: "test"}, req); err == nil || err.Error() != want {
 		t.Fatalf("plan: %v", err)
@@ -240,7 +241,7 @@ func TestImageRunReservesAgainBeforeDockerChanges(t *testing.T) {
 		return nil, Refusal("name shared is taken by another project or environment on this server")
 	}
 	one := 1
-	req := Request{App: "api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	outcome, _ := c.runDeploy(context.Background(), state.Operation{}, Actor{ID: "actor"}, req, false)
 	if outcome.Err != "name shared is taken by another project or environment on this server" {
 		t.Fatalf("outcome: %+v", outcome)
@@ -393,7 +394,7 @@ func TestRemoveWithoutVolumesKeepsTheVolumesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := 0
-	out := c.removeApp(ctx, op.ID, Request{App: "app"}, &removal{plan: RemovePlan{Kind: "image", KeptVolumes: []string{"data"}}}, func(string) {}, &journal)
+	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app"}}, &removal{plan: RemovePlan{Kind: "image", KeptVolumes: []string{"data"}}}, func(string) {}, &journal)
 	if out.State != "succeeded" {
 		t.Fatalf("remove: %+v", out)
 	}
@@ -431,7 +432,7 @@ func TestRemoveWithVolumesReleasesTheVolumesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := 0
-	out := c.removeApp(ctx, op.ID, Request{App: "app", Volumes: true}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"data"}}}, func(string) {}, &journal)
+	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app", Volumes: true}}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"data"}}}, func(string) {}, &journal)
 	if out.State != "succeeded" {
 		t.Fatalf("remove: %+v", out)
 	}
@@ -465,7 +466,7 @@ func TestRemoveReleasesTheClaimOfAServiceAlreadyGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
-	out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{App: "api"})
+	out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api"}})
 	if out.State != "succeeded" {
 		t.Fatalf("remove: %+v", out)
 	}
@@ -515,7 +516,7 @@ func TestComposeRunReservesTheNamesOfItsStagedFiles(t *testing.T) {
 func TestAdoptByAnExplicitServiceNameRefusesAServiceOfAnotherEnvironment(t *testing.T) {
 	claim := state.Claim{Kind: state.ClaimService, Name: "existing"}
 	c := Controller{Environment: "test", Foreign: func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }}
-	req := Request{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {Service: "existing"}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {Service: "existing"}}}}}}}
 	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req)
 	if err == nil || !strings.Contains(err.Error(), "name existing is taken") {
 		t.Fatalf("plan: %v", err)
@@ -526,7 +527,7 @@ func TestTheAgentRefusesALongServiceNameWithTheManifestsText(t *testing.T) {
 	ctx := context.Background()
 	app := strings.Repeat("a", 45)
 	m := manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{app: {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {}}}}}
-	req := Request{App: app, Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{App: app, Manifest: m}}
 	c := Controller{Environment: "production", Foreign: func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{}}, nil }}
 	want := m.ServiceNameError(c.Environment, app, "web")
 	if want == "" {
@@ -567,7 +568,7 @@ func TestRollbackRefusesANameAnotherEnvironmentTookSince(t *testing.T) {
 	}
 	claim := state.Claim{Kind: state.ClaimService, Name: "shop-test-api-web"}
 	c := Controller{Store: s, Environment: "test", Foreign: func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }}
-	req := Request{Kind: "rollback", App: "api", RequestID: "rollback"}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "api", RequestID: "rollback"}}
 	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req); err == nil || !strings.Contains(err.Error(), "name shop-test-api-web is taken") {
 		t.Fatalf("plan: %v", err)
 	}
@@ -621,7 +622,7 @@ func TestAFailedFirstDeployKeepsItsNames(t *testing.T) {
 		return s.AddClaimsNew(ctx, claims)
 	}
 	one := 1
-	req := Request{App: "api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}, Volumes: []string{"data:/data"}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}, Volumes: []string{"data:/data"}}}}}}}}
 	out, _ := c.runDeploy(ctx, state.Operation{}, Actor{ID: "actor"}, req, false)
 	if out.State != "failed" {
 		t.Fatalf("deploy: %+v", out)
@@ -635,7 +636,7 @@ func TestAFailedFirstDeployKeepsItsNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := c.runDestroy(ctx, op, Actor{ID: "admin", Admin: true}, Request{Confirm: c.id().String()})
+	result := c.runDestroy(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Confirm: c.id().String()}})
 	if result.State != "succeeded" {
 		t.Fatalf("destroy: %+v", result)
 	}
@@ -713,7 +714,7 @@ func TestIngressAdmissionChecksTheConnectorName(t *testing.T) {
 	m := withIngress(t, removeApps())
 	claim := state.Claim{Kind: state.ClaimService, Name: m.ServiceName("test", manifest.ConnectorAppName, "connector")}
 	c := Controller{Environment: "test", Foreign: func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }}
-	req := Request{Kind: "ingress", RequestID: "ingress", Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "ingress", RequestID: "ingress", Manifest: m}}
 	if _, _, err := c.Admit(context.Background(), Actor{ID: "admin", Admin: true}, req); err == nil || !strings.Contains(err.Error(), "name "+claim.Name+" is taken") {
 		t.Fatalf("admit: %v", err)
 	}
@@ -784,7 +785,7 @@ func TestSchemaRevertChecksRollbackNamesBeforeImageWork(t *testing.T) {
 	c.Reserve = func(context.Context, []state.Claim) ([]state.Claim, error) {
 		return nil, Refusal("name proj-test-app-web is taken by another project or environment on this server")
 	}
-	req := Request{Kind: "rollback", App: "app", RevertSchema: true, TargetRelease: rel.ID}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true, TargetRelease: rel.ID}}
 	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req); err == nil || !strings.Contains(err.Error(), "name proj-test-app-web is taken") {
 		t.Fatalf("plan: %v", err)
 	}
@@ -870,7 +871,7 @@ func TestRecordedComposeRemovalRefusesForeignProjectAndVolume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{App: "db", Volumes: true})
+			out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db", Volumes: true}})
 			if err := s.Finish(ctx, op.ID, out); err != nil {
 				t.Fatal(err)
 			}
@@ -885,7 +886,7 @@ func TestAnInvalidExplicitNetworkIsRefusedBeforeClaims(t *testing.T) {
 	network := strings.Repeat("a", 64)
 	claim := state.Claim{Kind: state.ClaimNetwork, Name: network}
 	c := Controller{Environment: "test", Foreign: func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }}
-	req := Request{App: "api", RequestID: "r", Manifest: manifest.Manifest{Project: "shop", Network: network, Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", RequestID: "r", Manifest: manifest.Manifest{Project: "shop", Network: network, Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {}}}}}}}
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin"}, req); err == nil || err.Error() != "invalid project or network" {
 		t.Fatalf("plan: %v", err)
 	}
@@ -898,7 +899,7 @@ func TestAdmissionRetryFindsRecordedRequestBeforeNameChecks(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
 	one := 1
-	req := Request{App: "api", Version: "sha256:" + strings.Repeat("a", 64), RequestID: "retry", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", Version: "sha256:" + strings.Repeat("a", 64), RequestID: "retry", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	copyReq := req
 	copyReq.RequestID = ""
 	raw, err := json.Marshal(copyReq)
@@ -1079,7 +1080,7 @@ func TestFirstDeployRefusesExistingServiceAndKeepsItsClaim(t *testing.T) {
 		return s.AddClaimsNew(ctx, claims)
 	}
 	one := 1
-	req := Request{App: "api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	out, _ := c.runDeploy(ctx, op, Actor{ID: "actor"}, req, false)
 	if out.Err != "service name is unavailable" {
 		t.Fatalf("outcome: %+v", out)
@@ -1174,7 +1175,7 @@ func TestRemovalSettlesClaimOfAlreadyAbsentDeclaredVolume(t *testing.T) {
 	app := manifest.App{Kind: "image", Roles: map[string]manifest.Role{"web": {Volumes: []string{"data:/data"}}}}
 	r := &removal{m: manifest.Manifest{Project: "shop"}, app: app, plan: RemovePlan{Kind: "image"}}
 	journal := 0
-	out := c.removeApp(ctx, op.ID, Request{App: "api", Volumes: true}, r, func(string) {}, &journal)
+	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "api", Volumes: true}}, r, func(string) {}, &journal)
 	if out.State != "succeeded" {
 		t.Fatalf("outcome: %+v", out)
 	}
@@ -1202,7 +1203,7 @@ func TestDestroySweepsAbsentClaimsButKeepsEnvironmentNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Controller{Store: s, Engine: &missingNetworkDestroyEngine{&failedFirstDeployEngine{positiveEngine: &positiveEngine{}}}, Project: "shop", Environment: "test"}
-	out := c.runDestroy(ctx, op, Actor{ID: "admin", Admin: true}, Request{Confirm: c.id().String()})
+	out := c.runDestroy(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Confirm: c.id().String()}})
 	if out.State != "succeeded" {
 		t.Fatalf("destroy: %+v", out)
 	}
@@ -1354,7 +1355,7 @@ func TestRepeatedComposeRemoveReleasesPreviouslyLeasedManagedNetwork(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{App: "db"})
+		out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db"}})
 		if out.State != "succeeded" {
 			t.Fatalf("remove: %+v", out)
 		}
@@ -1390,7 +1391,7 @@ func TestFailedComposeRemovalKeepsClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{App: "db"}); out.State != "failed" {
+	if out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db"}}); out.State != "failed" {
 		t.Fatalf("outcome: %+v", out)
 	}
 	held, err := s.Claims(ctx)
@@ -1430,7 +1431,7 @@ func TestRetryReleasesNetworkInventoriedBeforeInterruptedDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{App: "db"}); out.State != "succeeded" {
+	if out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db"}}); out.State != "succeeded" {
 		t.Fatalf("outcome: %+v", out)
 	}
 	held, err := s.Claims(ctx)
@@ -1442,7 +1443,7 @@ func TestRetryReleasesNetworkInventoriedBeforeInterruptedDown(t *testing.T) {
 func TestAgentRefusesSharedComposeProjects(t *testing.T) {
 	c := Controller{Environment: "prod"}
 	m := manifest.Manifest{Project: "demo", Apps: map[string]manifest.App{"alpha": {Kind: "compose", File: "alpha.yml"}, "beta": {Kind: "compose", File: "beta.yml", ProjectName: "demo-prod-alpha"}}}
-	req := Request{Kind: "deploy", App: "alpha", RequestID: "duplicate", Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "deploy", App: "alpha", RequestID: "duplicate", Manifest: m}}
 	want := "Compose project demo-prod-alpha is shared by apps alpha and beta"
 	if _, err := c.Plan(context.Background(), Actor{ID: "a"}, req); err == nil || err.Error() != want || !PublicMessage(err.Error()) {
 		t.Fatalf("plan: %v", err)
@@ -1462,7 +1463,7 @@ func TestComposeDeployRefusesProjectOfOtherAppliedApp(t *testing.T) {
 	actor := Actor{ID: "admin", Admin: true}
 	app := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: "shared", Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
 	alpha := manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"alpha": app}}
-	first := Request{RequestID: "alpha", Kind: "deploy", App: "alpha", Manifest: alpha, ComposeFile: composeFileOne}
+	first := Request{DeployRequest: api.DeployRequest{RequestID: "alpha", Kind: "deploy", App: "alpha", Manifest: alpha, ComposeFile: composeFileOne}}
 	op, _, err := admit(t, c, ctx, actor, first)
 	if err != nil {
 		t.Fatal(err)
@@ -1475,7 +1476,7 @@ func TestComposeDeployRefusesProjectOfOtherAppliedApp(t *testing.T) {
 		t.Fatalf("alpha: %+v %v", done, err)
 	}
 	beta := manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"beta": app}}
-	req := Request{RequestID: "beta", Kind: "deploy", App: "beta", Manifest: beta, ComposeFile: composeFileOne, DryRun: true}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "beta", Kind: "deploy", App: "beta", Manifest: beta, ComposeFile: composeFileOne, DryRun: true}}
 	want := "Compose project shared is shared by apps alpha and beta"
 	if _, err = c.Plan(ctx, actor, req); err == nil || err.Error() != want {
 		t.Errorf("dry run: %v", err)
@@ -1504,7 +1505,7 @@ func TestComposeRollbackRefusesProjectOfOtherAppliedApp(t *testing.T) {
 	c, s := composeController(t, runner, newComposeDocker())
 	for _, tc := range []struct{ id, app, project, file string }{{"beta-old", "beta", "shared", composeFileOne}, {"beta-new", "beta", "beta-new", composeFileTwo}, {"alpha", "alpha", "shared", composeFileOne}} {
 		a := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: tc.project, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
-		req := Request{RequestID: tc.id, Kind: "deploy", App: tc.app, Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{tc.app: a}}, ComposeFile: tc.file}
+		req := Request{DeployRequest: api.DeployRequest{RequestID: tc.id, Kind: "deploy", App: tc.app, Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{tc.app: a}}, ComposeFile: tc.file}}
 		op, _, err := admit(t, c, ctx, actor, req)
 		if err != nil {
 			t.Fatal(err)
@@ -1518,7 +1519,7 @@ func TestComposeRollbackRefusesProjectOfOtherAppliedApp(t *testing.T) {
 		}
 	}
 	want := "Compose project shared is shared by apps alpha and beta"
-	req := Request{RequestID: "back", Kind: "rollback", App: "beta", DryRun: true}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "back", Kind: "rollback", App: "beta", DryRun: true}}
 	if _, err := c.Plan(ctx, actor, req); err == nil || err.Error() != want {
 		t.Errorf("dry run: %v", err)
 	}
@@ -1545,7 +1546,7 @@ func TestRetriedRemoveKeepsComposeClaimOfAppliedApp(t *testing.T) {
 	deploy := func(name string) {
 		t.Helper()
 		app := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: "shared", Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
-		req := Request{RequestID: "deploy-" + name, Kind: "deploy", App: name, Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{name: app}}, ComposeFile: composeFileOne}
+		req := Request{DeployRequest: api.DeployRequest{RequestID: "deploy-" + name, Kind: "deploy", App: name, Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{name: app}}, ComposeFile: composeFileOne}}
 		op, _, err := admit(t, c, ctx, actor, req)
 		if err != nil {
 			t.Fatal(err)
@@ -1560,7 +1561,7 @@ func TestRetriedRemoveKeepsComposeClaimOfAppliedApp(t *testing.T) {
 	}
 	remove := func(id string) {
 		t.Helper()
-		req := Request{RequestID: id, Kind: "remove", App: "alpha"}
+		req := Request{DeployRequest: api.DeployRequest{RequestID: id, Kind: "remove", App: "alpha"}}
 		op, _, err := admit(t, c, ctx, actor, req)
 		if err != nil {
 			t.Fatal(err)

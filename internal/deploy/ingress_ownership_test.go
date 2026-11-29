@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare"
 	"berthy/internal/scope"
 	"berthy/internal/state"
@@ -68,7 +69,7 @@ func TestIngressReplaceRefusesARecordManagedByAnotherProject(t *testing.T) {
 		Comment: cloudflare.RecordComment(other),
 	})
 	writes := f.cf.RecordWrites
-	op := f.run(Request{RequestID: "takeover", App: "api", Version: apiFirst, Manifest: m, ReplaceExisting: true})
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "takeover", App: "api", Version: apiFirst, Manifest: m, ReplaceExisting: true}})
 	if op.State != "failed" || op.Err != "ingress hostname conflict" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -139,7 +140,7 @@ func TestTakeOverCountsAsCreated(t *testing.T) {
 	}
 	f.cf.SetConfig(tunnelID, cfg)
 	f.cf.AddRecord(f.zone, cloudflare.DNSRecord{Type: "CNAME", Name: "api.example.com", Content: "elsewhere.example.net", Proxied: true, Comment: teamComment})
-	if op := f.run(Request{RequestID: "takeover", App: "api", Version: apiFirst, Manifest: m, ReplaceExisting: true}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "takeover", App: "api", Version: apiFirst, Manifest: m, ReplaceExisting: true}}); op.State != "succeeded" {
 		t.Fatalf("deploy %s: %s", op.State, op.Err)
 	}
 	routes, err := f.store.IngressRoutes(context.Background(), "api")
@@ -280,7 +281,7 @@ func TestIngressApplyKeepsRoutesOfADeployedAppMissingFromTheManifest(t *testing.
 	}
 	// The manifest drops api while its services keep running.
 	dropped := withIngress(t, `"apps":{"web":{"kind":"image","image":"ghcr.io/acme/web","roles":{"web":`+webRole()+`}}}`)
-	plan, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{Kind: "ingress", Manifest: dropped, DryRun: true})
+	plan, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: dropped, DryRun: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +297,7 @@ func TestIngressApplyKeepsRoutesOfADeployedAppMissingFromTheManifest(t *testing.
 	if len(plan.Blockers) != 0 {
 		t.Fatalf("the note is not a failure: %v", plan.Blockers)
 	}
-	if op := f.run(Request{RequestID: "apply-dropped", Kind: "ingress", Manifest: dropped}); op.State != "succeeded" {
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-dropped", Kind: "ingress", Manifest: dropped}}); op.State != "succeeded" {
 		t.Fatalf("apply %s: %s", op.State, op.Err)
 	}
 	if got := describeRules(f.tunnelConfig(tunnelID)); !reflect.DeepEqual(got, []string{"api.example.com||" + apiTarget, "||http_status:404"}) {
@@ -342,7 +343,7 @@ func TestIngressApplyStillRemovesRoutesOfAnAppWithNoRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropped := withIngress(t, `"apps":{"web":{"kind":"image","image":"ghcr.io/acme/web","roles":{"web":`+webRole()+`}}}`)
-	if applied := f.run(Request{RequestID: "apply-dropped", Kind: "ingress", Manifest: dropped}); applied.State != "succeeded" {
+	if applied := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-dropped", Kind: "ingress", Manifest: dropped}}); applied.State != "succeeded" {
 		t.Fatalf("apply %s: %s", applied.State, applied.Err)
 	}
 	if got := describeRules(f.tunnelConfig(tunnelID)); !reflect.DeepEqual(got, []string{"||http_status:404"}) {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/state"
 )
@@ -71,7 +72,7 @@ func TestPruneUsesAnEvictedOneOffReceipt(t *testing.T) {
 	c := Controller{Store: s, Engine: e, Environment: "test"}
 	ctx := t.Context()
 	actor := Actor{Admin: true}
-	req := Request{Kind: "prune"}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "prune"}}
 	if _, err := c.planOperation(ctx, actor, req); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func TestRemoveUsesEvictedComposeTargets(t *testing.T) {
 		volumes bool
 	}{{"without-volumes", false}, {"with-volumes", true}} {
 		op := admitRemoval("remove", tc.id)
-		out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{App: "db", Volumes: tc.volumes})
+		out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "db", Volumes: tc.volumes}})
 		if err := s.Finish(ctx, op.ID, out); err != nil || out.State != "succeeded" {
 			t.Fatalf("remove outcome %+v, finish error %v", out, err)
 		}

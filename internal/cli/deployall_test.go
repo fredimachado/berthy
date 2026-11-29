@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/deploy"
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -669,7 +669,7 @@ func TestBatchReviewPreviewSelectionContainingToken(t *testing.T) {
 
 func TestBatchReviewComposeDecisionShapes(t *testing.T) {
 	m := &manifest.Manifest{Project: "demo", Apps: map[string]manifest.App{"z": {Kind: "compose"}}}
-	req := deploy.Request{App: "z"}
+	req := api.DeployRequest{App: "z"}
 	for _, extra := range []string{`"tag":null,`, `"remove":{},`, `"exec":{},`} {
 		data := `{"app":"z","image":"",` + extra + `"roles":[],"compose":{"project":"demo-dev-z","services":[{"name":"side","action":"keep"}],"volumes":[]}}`
 		if batchPlan([]byte(data), m, "dev", req, "", "", "", false) == nil {
@@ -858,7 +858,7 @@ func TestBatchR1LegacyGuardFailureAggregatesDryRun(t *testing.T) {
 
 func TestBatchR1ComposeRejectsEmptyAndInvalidDiff(t *testing.T) {
 	m := &manifest.Manifest{Project: "demo", Apps: map[string]manifest.App{"z": {Kind: "compose"}}}
-	req := deploy.Request{App: "z"}
+	req := api.DeployRequest{App: "z"}
 	for _, data := range []string{
 		`{"app":"z","image":"","roles":[],"compose":{"project":"demo-dev-z","services":[],"volumes":[]}}`,
 		`{"app":"z","image":"","roles":[],"diff":null,"compose":{"project":"demo-dev-z","services":[{"name":"side","action":"keep"}],"volumes":[]}}`,
@@ -1015,7 +1015,7 @@ func TestBatchR2ComposeAllowsDesiredAndRemovedServices(t *testing.T) {
 	m := &manifest.Manifest{Project: "demo", Apps: map[string]manifest.App{"z": {Kind: "compose"}}}
 	for _, action := range []string{"create", "recreate", "keep"} {
 		data := fmt.Sprintf(`{"app":"z","image":"","roles":[],"diff":{"same":true},"compose":{"project":"demo-dev-z","services":[{"name":"side","action":%q},{"name":"orphan","action":"remove"}],"volumes":[]}}`, action)
-		if err := batchPlan([]byte(data), m, "dev", deploy.Request{App: "z"}, "", "", "", false); err != nil {
+		if err := batchPlan([]byte(data), m, "dev", api.DeployRequest{App: "z"}, "", "", "", false); err != nil {
 			t.Errorf("action %s: %v", action, err)
 		}
 	}

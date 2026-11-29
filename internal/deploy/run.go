@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/jobs"
 	"berthy/internal/manifest"
@@ -114,7 +115,7 @@ func (c *Controller) prepareRun(ctx context.Context, req Request) (runTarget, pr
 	if err != nil {
 		return runTarget{}, preparedPlan{}, reservation{}, err
 	}
-	p, err := c.prepareExecution(ctx, Request{App: req.App, Manifest: t.Manifest}, Plan{Image: t.Release.Digest, Tag: t.Release.Tag})
+	p, err := c.prepareExecution(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Manifest: t.Manifest}}, Plan{Image: t.Release.Digest, Tag: t.Release.Tag})
 	if err != nil {
 		return runTarget{}, preparedPlan{}, reservation{}, errRunPrepare
 	}

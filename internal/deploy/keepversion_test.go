@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/state"
 )
 
@@ -20,12 +21,12 @@ func TestKeepVersionDeploysTheAppliedDigestAndTagWithTheNewManifest(t *testing.T
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
 	m := dockerManifest(map[string]string{"GREETING": "changed"})
 
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", KeepVersion: true, DryRun: true, Manifest: m})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", KeepVersion: true, DryRun: true, Manifest: m}})
 	if err != nil || !strings.HasSuffix(plan.Image, "@"+keepDigest("b")) || plan.Tag != "v1.0.2" {
 		t.Fatalf("plan image %q tag %q: %v", plan.Image, plan.Tag, err)
 	}
 
-	op := runBound(t, s, c, Request{RequestID: "keep", App: "web", KeepVersion: true, Manifest: m})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, Manifest: m}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -45,7 +46,7 @@ func TestKeepVersionKeepsADigestDeployWithoutATag(t *testing.T) {
 	s := openStore(t)
 	seedRelease(t, s, "current", keepDigest("b"))
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
-	op := runBound(t, s, c, Request{RequestID: "keep", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -65,12 +66,12 @@ func TestKeepVersionRefusals(t *testing.T) {
 		req  Request
 		want string
 	}{
-		{"never deployed", Request{RequestID: "a", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}, "app web is not deployed yet: give --version web=REF"},
-		{"with a version", Request{RequestID: "b", App: "web", KeepVersion: true, Version: "v1", Manifest: dockerManifest(nil)}, "keep_version and version are exclusive"},
-		{"compose app", Request{RequestID: "c", App: "db", KeepVersion: true, Manifest: composeApp(false), ComposeFile: "services: {}\n"}, "keep_version applies to an image app"},
-		{"other kind", Request{RequestID: "d", App: "web", Kind: "restart", KeepVersion: true, Manifest: dockerManifest(nil)}, "keep_version applies to a deploy"},
-		{"adoption", Request{RequestID: "e", App: "web", Adopt: true, KeepVersion: true, Manifest: dockerManifest(nil)}, "keep_version applies to a deploy"},
-		{"keep_digest alone", Request{RequestID: "f", App: "web", KeepDigest: keepDigest("a"), Manifest: dockerManifest(nil)}, "keep_digest applies with keep_version"},
+		{"never deployed", Request{DeployRequest: api.DeployRequest{RequestID: "a", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}}, "app web is not deployed yet: give --version web=REF"},
+		{"with a version", Request{DeployRequest: api.DeployRequest{RequestID: "b", App: "web", KeepVersion: true, Version: "v1", Manifest: dockerManifest(nil)}}, "keep_version and version are exclusive"},
+		{"compose app", Request{DeployRequest: api.DeployRequest{RequestID: "c", App: "db", KeepVersion: true, Manifest: composeApp(false), ComposeFile: "services: {}\n"}}, "keep_version applies to an image app"},
+		{"other kind", Request{DeployRequest: api.DeployRequest{RequestID: "d", App: "web", Kind: "restart", KeepVersion: true, Manifest: dockerManifest(nil)}}, "keep_version applies to a deploy"},
+		{"adoption", Request{DeployRequest: api.DeployRequest{RequestID: "e", App: "web", Adopt: true, KeepVersion: true, Manifest: dockerManifest(nil)}}, "keep_version applies to a deploy"},
+		{"keep_digest alone", Request{DeployRequest: api.DeployRequest{RequestID: "f", App: "web", KeepDigest: keepDigest("a"), Manifest: dockerManifest(nil)}}, "keep_digest applies with keep_version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var refusal Refusal
@@ -91,7 +92,7 @@ func TestKeepVersionIsAllowedOnAProtectedEnvironment(t *testing.T) {
 	s := openStore(t)
 	seedTaggedRelease(t, s, "current", keepDigest("b"), "v1.0.2")
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test", Protected: true}
-	op := runBound(t, s, c, Request{RequestID: "keep", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -103,7 +104,7 @@ func TestKeepVersionStillRefusesAnImageOfAnotherRepository(t *testing.T) {
 	s := openStore(t)
 	seedRelease(t, s, "current", "other/repo@"+keepDigest("b"))
 	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", KeepVersion: true, DryRun: true, Manifest: dockerManifest(nil)})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", KeepVersion: true, DryRun: true, Manifest: dockerManifest(nil)}})
 	if err == nil || !strings.Contains(err.Error(), "image repository does not match app") {
 		t.Fatalf("error %v", err)
 	}
@@ -116,7 +117,7 @@ func TestKeepVersionIsPartOfTheRequestHash(t *testing.T) {
 	seedRelease(t, s, "current", keepDigest("b"))
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
 	ctx := context.Background()
-	keep := Request{RequestID: "same", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}
+	keep := Request{DeployRequest: api.DeployRequest{RequestID: "same", App: "web", KeepVersion: true, Manifest: dockerManifest(nil)}}
 	op := runBound(t, s, c, keep)
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
@@ -148,11 +149,11 @@ func TestKeepVersionWithTheAppliedDigestDeploysIt(t *testing.T) {
 	seedTaggedRelease(t, s, "current", keepDigest("b"), "v1.0.2")
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
 	m := dockerManifest(nil)
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", KeepVersion: true, KeepDigest: keepDigest("b"), DryRun: true, Manifest: m})
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", KeepVersion: true, KeepDigest: keepDigest("b"), DryRun: true, Manifest: m}})
 	if err != nil || !strings.HasSuffix(plan.Image, "@"+keepDigest("b")) {
 		t.Fatalf("plan image %q: %v", plan.Image, err)
 	}
-	op := runBound(t, s, c, Request{RequestID: "keep", App: "web", KeepVersion: true, KeepDigest: keepDigest("b"), Manifest: m})
+	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, KeepDigest: keepDigest("b"), Manifest: m}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
@@ -178,7 +179,7 @@ func TestKeepVersionRefusesADigestThatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := "example/web@" + keepDigest("a")
-	req := Request{RequestID: "keep", App: "web", KeepVersion: true, KeepDigest: seen, Manifest: m}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, KeepDigest: seen, Manifest: m}}
 	var refusal Refusal
 	if _, _, err = admit(t, c, context.Background(), Actor{ID: "admin"}, req); !errors.As(err, &refusal) || string(refusal) != keepDigestChanged {
 		t.Fatalf("Admit error %v, want %q", err, keepDigestChanged)
@@ -203,7 +204,7 @@ func TestKeepVersionRefusesAtExecuteWhenTheAppChangedAfterStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
-	c.execute(context.Background(), op, Actor{ID: "admin"}, Request{RequestID: "keep", App: "web", KeepVersion: true, KeepDigest: keepDigest("a"), Manifest: dockerManifest(nil)})
+	c.execute(context.Background(), op, Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "keep", App: "web", KeepVersion: true, KeepDigest: keepDigest("a"), Manifest: dockerManifest(nil)}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "failed" || got.Err != keepDigestChanged {
 		t.Fatalf("operation %+v: %v", got, err)

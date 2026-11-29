@@ -258,7 +258,7 @@ func prepareBatchFieldPreviews(ctx context.Context, client *http.Client, target 
 	return false, 0
 }
 
-func batchPlan(data []byte, m *manifest.Manifest, env string, req deploy.Request, image, tag, token string, asJSON bool) error {
+func batchPlan(data []byte, m *manifest.Manifest, env string, req api.DeployRequest, image, tag, token string, asJSON bool) error {
 	invalid := errors.New("invalid agent deploy plan")
 	if m.Apps[req.App].Kind != "compose" {
 		return imagePlan(data, m, req, image, tag)

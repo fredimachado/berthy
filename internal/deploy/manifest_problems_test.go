@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
 )
 
@@ -16,7 +17,7 @@ func TestPlanRefusesAnInvalidManifestWithItsFirstProblem(t *testing.T) {
 	app.Roles["web"] = role
 	m.Backups = map[string]manifest.Backup{"data": {App: "web", Volume: "data", Destination: "nowhere"}}
 	c := &Controller{Engine: &boundFake{}, Store: openStore(t), Environment: "test"}
-	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: m})
+	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: m}})
 	if err == nil || err.Error() != "app web role web: invalid settings" {
 		t.Fatalf("got %v", err)
 	}
