@@ -134,8 +134,9 @@ func send(m *Model, msgs ...tea.Msg) {
 // loaded is a model that has the fixture data.
 func loadedModel(t *testing.T, w, h int) *Model {
 	m := newTestModel(t, w, h)
+	holder, reason := "ci", "migrating"
 	send(m, infoMsg{Environment: "prod", Hostname: "lab-1", Protected: true}, appsMsg{apps: fixtureApps()},
-		lockMsg{Locked: true, Holder: "ci", Reason: "migrating"}, pendingMsg{n: 1})
+		lockMsg{Locked: true, Holder: &holder, Reason: &reason}, pendingMsg{n: 1})
 	return m
 }
 

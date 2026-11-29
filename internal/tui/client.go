@@ -26,13 +26,6 @@ type agentInfo struct {
 	Protected   bool   `json:"protected"`
 }
 
-type lockInfo struct {
-	Locked   bool      `json:"locked"`
-	Holder   string    `json:"holder"`
-	Reason   string    `json:"reason"`
-	Acquired time.Time `json:"acquired"`
-}
-
 // historyRow is one line of an app's deploy history: a release that was deployed, or a deploy that failed with its reason.
 type historyRow struct {
 	ID          int64     `json:"id"`
@@ -108,7 +101,7 @@ type dfInfo struct {
 type (
 	infoMsg      agentInfo
 	appsMsg      struct{ apps []api.App }
-	lockMsg      lockInfo
+	lockMsg      api.LockStatus
 	pendingMsg   struct{ n int }
 	approvalsMsg struct{ rows []approvalRow }
 	historyMsg   struct {
@@ -244,7 +237,7 @@ func (c *client) fetchApps() tea.Cmd {
 
 func (c *client) fetchLock() tea.Cmd {
 	return c.fetch("lock", "lock", "", func(b []byte) (tea.Msg, error) {
-		v, err := decodeJSON[lockInfo](b)
+		v, err := decodeJSON[api.LockStatus](b)
 		return lockMsg(v), err
 	})
 }

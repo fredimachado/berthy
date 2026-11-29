@@ -56,6 +56,8 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			switch kind {
 			case "deploy", "rollback", "restart", "scale", "exec", "run", "prune", "remove", "destroy", "ingress apply":
 				payload = &deploy.Request{}
+			case "lock acquire", "lock release":
+				payload = &api.LockRequest{}
 			case "apply":
 				payload = &deploy.ApplyRequest{}
 			case "secret import":

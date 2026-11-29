@@ -313,7 +313,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case lockMsg:
 		m.ok("lock")
-		m.status.lock, m.status.lockKnown = lockInfo(msg), true
+		m.status.lock, m.status.lockKnown = api.LockStatus(msg), true
 	case pendingMsg:
 		m.ok("pending")
 		m.status.pending, m.status.pendingKnown = msg.n, true

@@ -858,7 +858,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			}
 			endpoint = "lock/" + f.pos[0]
 			method = "POST"
-			body = map[string]any{"message": f.message, "dry_run": f.dry}
+			body = api.LockRequest{DryRun: f.dry, Message: f.message}
 		} else {
 			printRefusal(errout, "invalid lock command", !f.json)
 			return 2
