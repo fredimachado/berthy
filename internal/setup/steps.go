@@ -382,7 +382,7 @@ func dockerStep(ctx context.Context, s *Session) (string, string, error) {
 		return "", "", errors.New("could not read the version of Docker")
 	}
 	if major < MinDockerMajor {
-		return "", "", fmt.Errorf("Docker %s is older than the minimum %d", clean(version), MinDockerMajor)
+		return "", "", fmt.Errorf("Docker %s is older than the minimum %d", clean(version), MinDockerMajor) //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	var todo []string
 	if !f.DockerActive {
@@ -416,10 +416,10 @@ func dockerStep(ctx context.Context, s *Session) (string, string, error) {
 		return "", "", err
 	}
 	if !s.F.DockerActive {
-		return "", "", errors.New("Docker did not start")
+		return "", "", errors.New("Docker did not start") //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	if major, ok := dockerMajor(s.F.DockerVersion); !ok || major < MinDockerMajor {
-		return "", "", fmt.Errorf("Docker %s is older than the minimum %d", clean(s.F.DockerVersion), MinDockerMajor)
+		return "", "", fmt.Errorf("Docker %s is older than the minimum %d", clean(s.F.DockerVersion), MinDockerMajor) //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	done := make([]string, len(todo))
 	for i, verb := range todo {
@@ -432,7 +432,7 @@ var pastTense = map[string]string{"start": "started", "enable": "enabled"}
 
 func installDocker(ctx context.Context, s *Session, f *Facts) (string, string, error) {
 	if s.Opts.NoInstallDocker {
-		return "", "", errors.New("Docker is not installed (--no-install-docker)")
+		return "", "", errors.New("Docker is not installed (--no-install-docker)") //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	var fetch string
 	switch {
@@ -441,7 +441,7 @@ func installDocker(ctx context.Context, s *Session, f *Facts) (string, string, e
 	case f.Wget:
 		fetch = wgetFetch
 	default:
-		return "", "", errors.New("Docker is not installed, and neither curl nor wget is available to download its install script")
+		return "", "", errors.New("Docker is not installed, and neither curl nor wget is available to download its install script") //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	script := installScript(fetch)
 	if s.DryRun {
@@ -461,10 +461,10 @@ func installDocker(ctx context.Context, s *Session, f *Facts) (string, string, e
 	}
 	nf := s.F
 	if !nf.Docker || !nf.DockerActive {
-		return "", "", errors.New("Docker was installed but is not running")
+		return "", "", errors.New("Docker was installed but is not running") //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	if major, ok := dockerMajor(nf.DockerVersion); !ok || major < MinDockerMajor {
-		return "", "", fmt.Errorf("Docker %s is older than the minimum %d", clean(nf.DockerVersion), MinDockerMajor)
+		return "", "", fmt.Errorf("Docker %s is older than the minimum %d", clean(nf.DockerVersion), MinDockerMajor) //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 	}
 	return StatusChanged, fmt.Sprintf("installed %s with the official script", clean(nf.DockerVersion)), nil
 }
@@ -521,7 +521,7 @@ func swarmStep(ctx context.Context, s *Session) (string, string, error) {
 			return "", "", err
 		}
 		if s.F.SwarmState != "active" || !s.F.SwarmManager {
-			return "", "", errors.New("Swarm did not turn on as a manager")
+			return "", "", errors.New("Swarm did not turn on as a manager") //nolint:staticcheck // Docker and Swarm are proper names in setup output.
 		}
 		return StatusChanged, "turned on Swarm advertising " + ip, nil
 	case "":

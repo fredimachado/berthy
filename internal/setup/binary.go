@@ -41,7 +41,7 @@ func ReleaseBase(raw string) (string, error) {
 	case "http":
 		host := u.Hostname()
 		ip := net.ParseIP(host)
-		if host != "localhost" && (ip == nil || !(ip.IsLoopback() || ip.IsPrivate())) {
+		if host != "localhost" && (ip == nil || (!ip.IsLoopback() && !ip.IsPrivate())) {
 			return "", bad
 		}
 	default:

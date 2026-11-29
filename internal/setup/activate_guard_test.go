@@ -61,7 +61,7 @@ func TestSwapArmsTheGuardBeforeRenamingAnything(t *testing.T) {
 			continue
 		}
 		for _, path := range []string{binPath, configPath} {
-			if strings.Contains(s, "mv -f "+path+".new") && !(strings.Index(s, "cp -p "+path) < arm && arm < strings.Index(s, "mv -f "+path+".new")) {
+			if strings.Contains(s, "mv -f "+path+".new") && (strings.Index(s, "cp -p "+path) >= arm || arm >= strings.Index(s, "mv -f "+path+".new")) {
 				t.Error("guard is not between copies and renames")
 			}
 			if strings.Contains(s, "mv -f "+path+".prev "+path) {

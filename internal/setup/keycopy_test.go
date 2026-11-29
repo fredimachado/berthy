@@ -107,7 +107,7 @@ func TestKeyCopyTimeoutUsesExchangeDeadline(t *testing.T) {
 		generated := false
 		r := &copyRunner{answer: func(ctx context.Context, _ []byte) (Result, error) {
 			deadline, ok := ctx.Deadline()
-			if !ok || deadline.Sub(time.Now()) != 30*time.Second || !generated {
+			if !ok || time.Until(deadline) != 30*time.Second || !generated {
 				t.Error("wrong exchange deadline")
 			}
 			<-ctx.Done()
