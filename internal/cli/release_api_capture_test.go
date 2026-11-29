@@ -86,7 +86,12 @@ func captureDeployRequest(t *testing.T) []byte {
 }
 
 func captureAgentResponses(t *testing.T, request []byte) map[string]releaseResponse {
+	return captureAgentResponsesChecked(t, request, nil)
+}
+
+func captureAgentResponsesChecked(t *testing.T, request []byte, check func(state.Operation)) map[string]releaseResponse {
 	t.Helper()
+	t.Setenv("BERTHY_TOKEN_STORE", "none")
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -139,6 +144,9 @@ func captureAgentResponses(t *testing.T, request []byte) map[string]releaseRespo
 	op, err := s.Operation(context.Background(), admission.ID)
 	if err != nil || op.State != "failed" || op.Err != "deployment preflight failed" {
 		t.Fatalf("operation: %+v %v", op, err)
+	}
+	if check != nil {
+		check(op)
 	}
 	responses["agent-operation.golden"] = record(call(h, "GET", "operations/"+admission.ID, releaseDeployToken, nil))
 	synctest.Test(t, func(t *testing.T) {

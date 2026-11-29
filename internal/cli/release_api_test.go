@@ -63,6 +63,18 @@ func TestReleaseAPI(t *testing.T) {
 					}
 				}
 			})
+			for _, tc := range []struct {
+				name string
+				run  func(*testing.T, string)
+			}{
+				{"agent-admission", releaseAdmission},
+				{"cli-deploy", releaseCLIDeploy},
+				{"operation-events", releaseOperationEvents},
+				{"approval-plan", releaseApprovalPlan},
+				{"public-errors", releasePublicErrors},
+			} {
+				t.Run(tc.name, func(t *testing.T) { tc.run(t, filepath.Join(root, tag)) })
+			}
 		})
 	}
 }
