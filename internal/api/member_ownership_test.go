@@ -173,7 +173,15 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 		if !ok {
 			return false
 		}
-		return members[id.Obj] || id.Name == "k" || id.Name == "key" || id.Name == "field" || id.Name == "folded"
+		if members[id.Obj] {
+			return true
+		}
+		// Decoders also compare member names before using them as map keys.
+		switch id.Name {
+		case "k", "key", "field", "folded", "member":
+			return true
+		}
+		return false
 	}
 	spelling := func(expr ast.Expr) string {
 		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
@@ -378,7 +386,9 @@ func TestMemberOwnershipDetectsLocalSpellings(t *testing.T) {
 		{"const", `const field = "release_diff"; _ = plan[field]`, "index"},
 		{"var", `var field = "release_diff"; _ = plan[field]`, "index"},
 		{"assignment", `var field string; field = "release_diff"; _ = plan[field]`, "index"},
-		{"map-key comparison", `for member := range plan { if member == "release_diff" { break } }`, "comparison"},
+		{"member comparison", `var member string; if member == "release_diff" { return }`, "comparison"},
+		{"map-key comparison", `for wireName := range plan { if wireName == "release_diff" { break } }`, "comparison"},
+		{"shadowed binding", `const field = "release_diff"; { const field = "local"; _ = plan[field] }; _ = plan[field]`, "index"},
 		{"comparison with binding", `const expected = "release_diff"; for member := range plan { if member == expected { break } }`, "comparison"},
 		{"map-key switch", `for member := range plan { switch member { case "release_diff": return } }`, "switch"},
 		{"tag-name comparison", `member, _, _ := strings.Cut(f.Tag.Get("json"), ","); if member == "release_diff" { return }`, "comparison"},
