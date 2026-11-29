@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/metrics"
 	"berthy/internal/state"
 	"berthy/internal/version"
 )
@@ -169,6 +171,27 @@ func TestDiskResponseWire(t *testing.T) {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil {
 			t.Fatal(err)
+		}
+		var mounts []metrics.Mount
+		var hostStatus, hostError string
+		if json.Unmarshal(fields["host"], &mounts) != nil || json.Unmarshal(fields["host_status"], &hostStatus) != nil {
+			t.Fatal("invalid host disk fields")
+		}
+		hostErrorRaw, hasError := fields["host_error"]
+		if hasError && (json.Unmarshal(hostErrorRaw, &hostError) != nil || hostError == "") {
+			t.Fatal("invalid host disk error")
+		}
+		if runtime.GOOS != "linux" && hostError != "host disk is only available on Linux" {
+			t.Fatalf("host disk error %q", hostError)
+		}
+		wantStatus := "available"
+		if len(mounts) == 0 {
+			wantStatus = "unavailable"
+		} else if hasError {
+			wantStatus = "partial"
+		}
+		if hostStatus != wantStatus {
+			t.Fatalf("host status %q want %q", hostStatus, wantStatus)
 		}
 		got := w.Body.String()
 		for _, key := range []string{"host", "host_status", "host_error"} {
