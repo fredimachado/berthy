@@ -142,6 +142,37 @@ func TestInventoryUsesAppliedComposeProject(t *testing.T) {
 	}
 }
 
+func TestInventoryRejectsUnreadableAppliedCompose(t *testing.T) {
+	id := scope.ID{Project: "demo", Environment: "lab"}
+	sh, f := hostedFile(t, id)
+	sh.Engine = inventoryDocker(t)
+	h, err := Open(sh, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	store := h.runtimes[id].deployment.Store
+	ctx := context.Background()
+	op, _, err := store.Admit(ctx, state.Admission{RequestID: "unreadable", ActorID: "admin", Kind: "deploy", App: "db", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "db", Digest: "digest", Manifest: []byte(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if apps, err := sh.Engine.Apps(ctx); err != nil || len(apps) == 0 {
+		t.Fatalf("Docker discovery: %+v, %v", apps, err)
+	}
+	if _, err := store.Bindings(ctx, ""); err != nil {
+		t.Fatalf("bindings: %v", err)
+	}
+	if _, err := h.runtimes[id].deployment.AppliedComposeProjects(ctx); err == nil {
+		t.Fatal("expected unreadable applied app")
+	}
+	w := serve(h, http.MethodGet, id.APIPath()+"apps", adminOf(f, 0), "")
+	assertErrorResponse(t, w, http.StatusServiceUnavailable, "docker_unavailable", "docker unavailable")
+}
+
 func TestInventoryLeavesOutWhatOtherEnvironmentsHold(t *testing.T) {
 	e := inventoryDocker(t)
 	d := &deploy.Controller{Foreign: func(context.Context) (deploy.Foreign, error) {
