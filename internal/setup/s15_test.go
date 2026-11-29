@@ -67,7 +67,14 @@ func s15Add(t *testing.T, project, env string) (agent.File, agent.File, *agentFa
 	t.Helper()
 	before := s15File(t, project, env, project+"-"+env)
 	f := s15Server(t, before)
-	s := agentSession(t, f, elfFile(t, emX86), false, nil)
+	exe := elfFile(t, emX86)
+	checksum, err := fileSHA(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This setup adds an environment without replacing the installed binary.
+	f.probe = with(f.probe, "bin_sha="+checksum)
+	s := agentSession(t, f, exe, false, nil)
 	got, ok := runSteps(s)
 	if !ok {
 		t.Fatalf("setup: %+v", got)

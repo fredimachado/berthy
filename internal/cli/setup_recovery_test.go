@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -183,5 +184,74 @@ func TestSetupShowsRetainedTokenAfterInterruptedActivation(t *testing.T) {
 	}
 	if code != 1 || json.Unmarshal(out.Bytes(), &report) != nil || report.OK || report.Token == "" || server.sawHash || store.Calls() != 0 {
 		t.Fatal("interrupted setup did not show the retained token")
+	}
+}
+
+type setupBackupFailureServer struct {
+	*setupServer
+	sawSwap bool
+}
+
+func (s *setupBackupFailureServer) Run(ctx context.Context, script string, stdin io.Reader) (setup.Result, error) {
+	if strings.Contains(script, "mv -f /usr/local/bin/berthy.new /usr/local/bin/berthy") {
+		s.sawSwap = true
+		return setup.Result{Code: 5, Stdout: []byte("swap=backup-failed\n"), Stderr: []byte("backing up agent state failed\n")}, nil
+	}
+	return s.setupServer.Run(ctx, script, stdin)
+}
+
+func TestSetupWithholdsNewTokenAfterStateBackupFailure(t *testing.T) {
+	for _, format := range []string{"json", "human"} {
+		t.Run(format, func(t *testing.T) {
+			base := installedServer(t, "ops@s1")
+			withSetupRunner(t, base)
+			server := &setupBackupFailureServer{setupServer: base}
+			newSetupRunner = func(string, bool) (setup.Runner, error) { return server, nil }
+			// Keep the installed checksum distinct from the staged ELF.
+			binary := elfBinary(t)
+			f, err := os.OpenFile(binary, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, writeErr := io.WriteString(f, "replacement")
+			closeErr := f.Close()
+			if err := errors.Join(writeErr, closeErr); err != nil {
+				t.Fatal(err)
+			}
+
+			var out, errout bytes.Buffer
+			args := []string{"-e", "p5", "--host", "ops@s1", "--listen", "172.31.250.10:7710", "--network", "p5net",
+				"--manifest-dir", projectDir(t), "--config", filepath.Join(t.TempDir(), "cli.json"), "--binary", binary, "--new-token", "--show-token"}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+			code := runSetupWithContext(context.Background(), args, &out, &errout)
+			if code != 1 || !server.sawSwap {
+				t.Fatal("setup did not fail during the binary swap")
+			}
+			if format == "json" {
+				var report setupReport
+				if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+					t.Fatal(err)
+				}
+				last := report.Steps[len(report.Steps)-1]
+				if report.OK || last.Step != "service" || last.Status != "failed" || !strings.Contains(last.Detail, "backing up agent state") {
+					t.Fatal("JSON did not report the backup failure at the service step")
+				}
+				if report.Token != "" {
+					t.Error("JSON exposed the unusable new token")
+				}
+			} else if !strings.Contains(out.String(), "backing up agent state") {
+				t.Error("human report omitted the state backup failure")
+			}
+			for _, stream := range []string{out.String(), errout.String()} {
+				if strings.Contains(stream, "bty.shop.p5.") {
+					t.Error("setup output exposed the unusable new token")
+				}
+				if strings.Contains(stream, "may have armed a guard") || strings.Contains(stream, "in case the server kept the configuration") {
+					t.Error("setup reported guard or token uncertainty after a confirmed backup failure")
+				}
+			}
+		})
 	}
 }

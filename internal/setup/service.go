@@ -53,6 +53,16 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 	}
 	first := f.UnitSHA == "" && !f.ServiceActive
 	restart := len(reasons) > 0 || !f.ServiceActive
+	staged := s.staged
+	if staged.Binary {
+		previous := s.existing
+		if previous != nil && s.clusterAdded {
+			legacy := *previous
+			legacy.Cluster.StateDir = ""
+			previous = &legacy
+		}
+		staged.PreviousStateDirs = previousStateDirs(previous)
+	}
 	wait := s.Opts.healthTimeout(s.hostedCount)
 	var text string
 	switch {
@@ -66,8 +76,8 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 		text = "enable berthy.service"
 	}
 	if s.DryRun {
-		if restart {
-			s.Log.Would(prepareProbeScript(s.staged))
+		if restart && !staged.prepareProbeInSwap() {
+			s.Log.Would(prepareProbeScript(staged))
 		}
 		if s.unitChanged {
 			s.Log.Would(unitScript())
@@ -76,14 +86,14 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 			s.Log.Would(enableScript)
 		}
 		if restart {
-			for _, sc := range activateScripts(s.staged, s.Opts.listen(), wait) {
+			for _, sc := range activateScripts(staged, s.Opts.listen(), wait) {
 				s.Log.Would(sc)
 			}
 		}
 		return StatusWouldChange, "would " + text, nil
 	}
-	if restart {
-		if _, err := s.change(ctx, "preparing the setup probe", prepareProbeScript(s.staged)); err != nil {
+	if restart && !staged.prepareProbeInSwap() {
+		if _, err := s.change(ctx, "preparing the setup probe", prepareProbeScript(staged)); err != nil {
 			return "", "", activationFailure(err, ConfigPrevious)
 		}
 		if err := ctx.Err(); err != nil {
@@ -105,7 +115,7 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 		}
 	}
 	if restart {
-		err := Activate(ctx, s.R, s.Opts.listen(), s.staged, wait)
+		err := Activate(ctx, s.R, s.Opts.listen(), staged, wait)
 		var ae *ActivateError
 		switch {
 		case err == nil:
