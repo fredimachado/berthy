@@ -112,7 +112,10 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 			step.preview = data
 			continue
 		}
-		payload, _ := json.Marshal(api.ImageLookup{Manifest: *m, App: step.app, Tag: tag})
+		payload, err := json.Marshal(api.ImageLookup{Manifest: *m, App: step.app, Tag: tag})
+		if err != nil {
+			return fail("cannot construct image tag lookup")
+		}
 		progress.Start("Resolving image tag")
 		result, e := agentclient.DoResult(ctx, client, target.Base, target.Prefix, target.Token, "POST", "images/resolve", "", payload)
 		data, status := result.Data, result.Status
@@ -148,7 +151,10 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 		}
 		preview := step.req
 		preview.DryRun = true
-		payload, _ := json.Marshal(preview)
+		payload, err := json.Marshal(preview)
+		if err != nil {
+			return fail("cannot construct deploy preview")
+		}
 		progress.Start("Planning deploy")
 		result, e := agentclient.DoResult(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 		data, status := result.Data, result.Status
