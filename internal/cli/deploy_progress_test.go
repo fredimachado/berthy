@@ -435,24 +435,26 @@ func TestDeployProgressCountsRealRoles(t *testing.T) {
 		})}
 		base, _ := url.Parse("http://agent.invalid")
 		var out progressTestBuffer
-		var errs progressTestBuffer
+		errs := newProgressEventBuffer()
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		go func() {
-			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
+			defer close(finished)
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, errs, false, "deploy")
 		}()
-		defer func() { cancel(); writer.Close(); <-done }()
+		defer func() { cancel(); writer.Close(); <-finished }()
 		write := func(id int, role, status string) {
 			t.Helper()
 			fmt.Fprintf(writer, "id: %d\nevent: rollout\ndata: {\"role\":%q,\"status\":%q}\n\n", id, role, status)
 			synctest.Wait()
 		}
 		write(1, "web", "ready")
-		time.Sleep(249 * time.Millisecond)
+		observeAt(t, 249*time.Millisecond)
 		synctest.Wait()
 		if errs.Len() != 0 {
 			t.Fatalf("short wait flashed: %q", errs.String())
 		}
-		time.Sleep(time.Millisecond)
+		waitProgressEvent(t, errs.frames, "first rollout frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "1 ready of 1 started (0.2s)") {
 			t.Fatalf("ready first: %q", errs.String())
@@ -460,22 +462,23 @@ func TestDeployProgressCountsRealRoles(t *testing.T) {
 		write(2, "web", "started")
 		write(3, "web", "ready")
 		write(4, "web", "unknown")
-		time.Sleep(100 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "following rollout frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "1 ready of 1 started (0.3s)") {
 			t.Fatalf("duplicates reset timer: %q", errs.String())
 		}
 		write(5, "worker", "started")
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "updated rollout frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "1 ready of 2 started") {
 			t.Fatalf("distinct roles: %q", errs.String())
 		}
 		cancel()
 		writer.Close()
+		waitProgressResult(t, done)
 		synctest.Wait()
 		before := errs.String()
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if errs.String() != before {
 			t.Fatal("write after close")
@@ -524,37 +527,41 @@ func TestDeploySubmissionDelayedProgress(t *testing.T) {
 	t.Cleanup(func() { progressWidth = old })
 	synctest.Test(t, func(t *testing.T) {
 		var out progressTestBuffer
-		var errs progressTestBuffer
+		errs := newProgressEventBuffer()
 		release := make(chan struct{})
 		done := make(chan int, 1)
+		finished := make(chan struct{})
+		entered := make(chan struct{}, 1)
 		client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+			entered <- struct{}{}
 			<-release
 			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"message":"refused"}`)), Header: make(http.Header), Request: r}, nil
 		})}
 		base, _ := url.Parse("http://agent.invalid")
 		go func() {
-			done <- sendCommand(context.Background(), client, base, "/v1/", "token", "POST", "deploys", nil, commandFlags{}, "deploy", &out, &errs)
+			defer close(finished)
+			done <- sendCommand(context.Background(), client, base, "/v1/", "token", "POST", "deploys", nil, commandFlags{}, "deploy", &out, errs)
 		}()
-		defer func() { close(release); <-done }()
-		synctest.Wait()
-		time.Sleep(249 * time.Millisecond)
+		defer func() { releaseWaitGate(release); <-finished }()
+		waitProgressEvent(t, entered, "deploy request")
+		observeAt(t, 249*time.Millisecond)
 		synctest.Wait()
 		if errs.Len() != 0 {
 			t.Fatalf("early output %q", errs.String())
 		}
-		time.Sleep(time.Millisecond)
+		waitProgressEvent(t, errs.frames, "deploy submission frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "deploying") {
 			t.Fatalf("missing pending frame: %q", errs.String())
 		}
-		close(release)
-		release = make(chan struct{})
+		releaseWaitGate(release)
+		waitProgressResult(t, done)
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "refused") {
 			t.Fatalf("diagnostic %q", errs.String())
 		}
 		before := errs.String()
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if errs.String() != before {
 			t.Fatal("write after response")
@@ -853,10 +860,11 @@ func TestDeployRolloutProgressWithRedirectedStdout(t *testing.T) {
 	oldTerminal, oldWidth := stderrTerminal, progressWidth
 	t.Cleanup(func() { stderrTerminal, progressWidth = oldTerminal, oldWidth })
 	synctest.Test(t, func(t *testing.T) {
-		var out, errs progressTestBuffer
-		stderrTerminal = func(w io.Writer) bool { return w == &errs }
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
+		stderrTerminal = func(w io.Writer) bool { return w == errs }
 		progressWidth = func(w io.Writer) (int, error) {
-			if w == &errs {
+			if w == errs {
 				return 100, nil
 			}
 			return 0, fmt.Errorf("pipe")
@@ -864,6 +872,7 @@ func TestDeployRolloutProgressWithRedirectedStdout(t *testing.T) {
 		reader, writer := io.Pipe()
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		query := make(chan string, 1)
 		client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(r.URL.Path, "/events") {
@@ -874,22 +883,24 @@ func TestDeployRolloutProgressWithRedirectedStdout(t *testing.T) {
 		})}
 		base, _ := url.Parse("http://agent.invalid")
 		go func() {
-			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "deploy")
+			defer close(finished)
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, errs, false, "deploy")
 		}()
-		defer func() { cancel(); writer.Close(); <-done }()
+		defer func() { cancel(); writer.Close(); <-finished }()
 		synctest.Wait()
 		if got := <-query; got != "progress=1" {
 			t.Fatalf("query = %q, want progress=1", got)
 		}
 		fmt.Fprint(writer, "id: 1\nevent: accepted\ndata: {}\n\nid: 2\nevent: rollout\ndata: {\"role\":\"web\",\"status\":\"ready\"}\n\n")
 		synctest.Wait()
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "rollout frame")
 		synctest.Wait()
 		if got := errs.String(); got != "\r\x1b[2K| deploying 1 ready of 1 started (0.2s)" {
 			t.Fatalf("frame = %q", got)
 		}
 		fmt.Fprint(writer, "id: 3\nevent: succeeded\ndata: {}\n\nevent: terminal\ndata: {}\n\n")
 		writer.Close()
+		waitProgressResult(t, done)
 		synctest.Wait()
 		if got := out.String(); got != "accepted\nsucceeded\nterminal\nstate: succeeded\n" {
 			t.Fatalf("stdout = %q", got)
