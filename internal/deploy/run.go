@@ -211,7 +211,7 @@ func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor
 			return state.Outcome{State: "recovery_required", Err: "run result unavailable"}
 		}
 		rmCtx, cancel := captureContext(ctx)
-		_ = e.RemoveContainer(rmCtx, container)
+		_ = e.RemoveContainer(rmCtx, container) //nolint:errcheck // The recorded command output and exit status determine the operation outcome.
 		cancel()
 	}
 	return outcome
