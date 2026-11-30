@@ -156,27 +156,65 @@ func TestAFailedReadIsTriedAgainAtTheNextRebuild(t *testing.T) {
 	}
 }
 
-var checkNotificationID atomic.Uint64
+var checkWriteObserver struct {
+	sync.Mutex
+	next        int64
+	subscribers map[int64]checkWriteSubscription
+}
 
-func TestAnOOMEventRaisesTheConditionWithoutWaitingForAPoll(t *testing.T) {
-	const check = "restarts:shop-lab-db/db"
-	updates := make(chan state.CheckState, 8)
-	function := fmt.Sprintf("test_agent_check_%d", checkNotificationID.Add(1))
-	if err := sqlite.RegisterScalarFunction(function, 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		name, _ := args[0].(string)
-		if name == check {
-			status, _ := args[1].(string)
-			detail, _ := args[2].(string)
-			select {
-			case updates <- state.CheckState{Name: name, State: status, Detail: detail}:
-			default:
+var checkWriteOnce sync.Once
+var checkWriteRegisterErr error
+
+type checkWriteSubscription struct {
+	name    string
+	updates chan state.CheckState
+}
+
+func subscribeCheckWrites(t *testing.T, name string) (int64, <-chan state.CheckState, func()) {
+	t.Helper()
+	checkWriteOnce.Do(func() {
+		checkWriteRegisterErr = sqlite.RegisterScalarFunction("agent_test_check_write", 5, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			id, _ := args[0].(int64)
+			name, _ := args[1].(string)
+			status, _ := args[2].(string)
+			detail, _ := args[3].(string)
+			notified, _ := args[4].(string)
+			checkWriteObserver.Lock()
+			sub, ok := checkWriteObserver.subscribers[id]
+			if ok && sub.name == name {
+				select {
+				case sub.updates <- state.CheckState{Name: name, State: status, Detail: detail, NotifiedState: notified}:
+				default:
+				}
 			}
-		}
-		return int64(0), nil
-	}); err != nil {
-		t.Fatal(err)
+			checkWriteObserver.Unlock()
+			return int64(0), nil
+		})
+	})
+	if checkWriteRegisterErr != nil {
+		t.Fatal(checkWriteRegisterErr)
 	}
-	d := newDownFake(t)
+	updates := make(chan state.CheckState, 8)
+	checkWriteObserver.Lock()
+	if checkWriteObserver.subscribers == nil {
+		checkWriteObserver.subscribers = make(map[int64]checkWriteSubscription)
+	}
+	checkWriteObserver.next++
+	id := checkWriteObserver.next
+	checkWriteObserver.subscribers[id] = checkWriteSubscription{name: name, updates: updates}
+	checkWriteObserver.Unlock()
+	release := func() {
+		checkWriteObserver.Lock()
+		delete(checkWriteObserver.subscribers, id)
+		checkWriteObserver.Unlock()
+	}
+	t.Cleanup(release)
+	return id, updates, release
+}
+
+func newObservedCheckStore(t *testing.T, check string) (*state.Store, <-chan state.CheckState) {
+	t.Helper()
+	id, updates, _ := subscribeCheckWrites(t, check)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -195,7 +233,7 @@ func TestAnOOMEventRaisesTheConditionWithoutWaitingForAPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"INSERT", "UPDATE"} {
-		statement := fmt.Sprintf(`CREATE TRIGGER notify_%s AFTER %s ON checks BEGIN SELECT %s(NEW.name, NEW.state, NEW.detail); END`, action, action, function)
+		statement := fmt.Sprintf(`CREATE TRIGGER notify_%s AFTER %s ON checks BEGIN SELECT agent_test_check_write(%d, NEW.name, NEW.state, NEW.detail, NEW.notified_state); END`, action, action, id)
 		if _, err := db.Exec(statement); err != nil {
 			db.Close()
 			t.Fatal(err)
@@ -204,6 +242,24 @@ func TestAnOOMEventRaisesTheConditionWithoutWaitingForAPoll(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return s, updates
+}
+
+func TestCheckWriteSubscriptionIsReleased(t *testing.T) {
+	id, _, release := subscribeCheckWrites(t, "fixture")
+	release()
+	checkWriteObserver.Lock()
+	_, exists := checkWriteObserver.subscribers[id]
+	checkWriteObserver.Unlock()
+	if exists {
+		t.Fatal("check write subscription was not released")
+	}
+}
+
+func TestAnOOMEventRaisesTheConditionWithoutWaitingForAPoll(t *testing.T) {
+	const check = "restarts:shop-lab-db/db"
+	d := newDownFake(t)
+	s, updates := newObservedCheckStore(t, check)
 	recordBoundRelease(t, s, "rel-shop", shopRelease, []state.Binding{{App: "api", Role: "web", Name: "shop-api-web", ServiceID: "svc-1"}})
 	w := NewMonitoring(monitoringConfig(""), d.eng, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {})
 	now := time.Now()
