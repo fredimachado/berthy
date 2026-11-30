@@ -359,7 +359,7 @@ func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Ac
 	defer c.finishRemoval(ctx, pending, owner, &outcome)
 	step := func(text string) {
 		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
-			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The removal steps determine the outcome; this event is progress only.
 		}
 	}
 	r, err := c.removalFor(ctx, actor, req)
@@ -367,7 +367,7 @@ func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Ac
 		return removeFailure(err, errRemovePreflight)
 	}
 	for _, blocker := range r.plan.Blockers {
-		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(blocker)})
+		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(blocker)}) //nolint:errcheck // The first blocker determines the refusal.
 	}
 	if len(r.plan.Blockers) > 0 {
 		return removeFailure(Refusal(r.plan.Blockers[0]), errRemovePreflight)
@@ -692,7 +692,7 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 	}
 	var targets []state.Claim
 	receipt := func(ok bool) json.RawMessage {
-		data, _ := json.Marshal(struct {
+		data, _ := json.Marshal(struct { //nolint:errcheck // The receipt contains only a bool and string-valued claims.
 			OK      bool          `json:"ok"`
 			Targets []state.Claim `json:"targets,omitempty"`
 		}{ok, targets})
@@ -800,7 +800,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 		if run.Dir, err = c.newComposeDir(".down-"); err != nil {
 			return err
 		}
-		defer os.RemoveAll(run.Dir)
+		defer os.RemoveAll(run.Dir) //nolint:errcheck // Compose down and container inspection determine the removal result.
 		run.NoFiles = true
 	}
 	dctx, cancel := context.WithTimeout(ctx, composeDownLimit)

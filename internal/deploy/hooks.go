@@ -134,8 +134,8 @@ func (c *Controller) runRetrying(parent context.Context, opID string, p prepared
 		if errors.Is(err, ErrOneOffUncertain) || attempt >= retries {
 			return v, err
 		}
-		data, _ := json.Marshal(api.StepEvent{Step: fmt.Sprintf("%s failed; retrying (attempt %d of %d)", oneOffLabel(kind, commandIndex(kind, first)), attempt+2, retries+1)})
-		_ = c.Store.AppendEvent(parent, opID, state.Event{Kind: "step", Data: data})
+		data, _ := json.Marshal(api.StepEvent{Step: fmt.Sprintf("%s failed; retrying (attempt %d of %d)", oneOffLabel(kind, commandIndex(kind, first)), attempt+2, retries+1)}) //nolint:errcheck // The retry notice contains only a string; the last attempt determines the result.
+		_ = c.Store.AppendEvent(parent, opID, state.Event{Kind: "step", Data: data})                                                                                            //nolint:errcheck // The last attempt determines the result; this event only announces a retry.
 		// A cancel ends the wait too: the next attempt then stops at once with the *Cancelled.
 		waitCtx, stop := interruptible(parent)
 		select {
@@ -222,7 +222,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 		return ErrOneOffUncertain
 	}
 	if step.Phase != "finished" {
-		finished, _ := json.Marshal(struct {
+		finished, _ := json.Marshal(struct { //nolint:errcheck // The receipt contains only a string and an integer.
 			ID   string `json:"id"`
 			Exit int    `json:"exit"`
 		}{receipt.ID, -1})
@@ -277,7 +277,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if err != nil || id == "" {
 		return "", ErrOneOffUncertain
 	}
-	receipt, _ := json.Marshal(struct {
+	receipt, _ := json.Marshal(struct { //nolint:errcheck // The receipt contains only a container ID string.
 		ID string `json:"id"`
 	}{id})
 	if err = c.Store.MarkStep(ctx, opID, ordinal, "created", receipt); err != nil {
@@ -296,7 +296,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if err != nil {
 		return "", c.uncertainOneOff(parent, ctx, err, id, kind, ordinal, timeout)
 	}
-	receipt, _ = json.Marshal(struct {
+	receipt, _ = json.Marshal(struct { //nolint:errcheck // The receipt contains only strings and an integer.
 		ID   string `json:"id"`
 		Exit int    `json:"exit"`
 	}{id, exit})
@@ -326,7 +326,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 		return "", err
 	}
 	// Journal the version so recovery keeps the schema state even if this process never returns it.
-	receipt, _ = json.Marshal(struct {
+	receipt, _ = json.Marshal(struct { //nolint:errcheck // The receipt contains only strings and an integer.
 		ID      string `json:"id"`
 		Exit    int    `json:"exit"`
 		Version string `json:"version"`
