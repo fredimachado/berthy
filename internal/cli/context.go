@@ -80,6 +80,10 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 		}
 	})
 	name, fromVariable := agentclient.EnvironmentName(*env, envGiven)
+	if fromVariable && !scope.ValidEnvironment(name) {
+		fmt.Fprintln(errout, "BERTHY_ENV is not a valid environment")
+		return 2
+	}
 	if fset.NArg() != 0 || !scope.ValidEnvironment(name) || (projectGiven && !scope.ValidProject(*project)) {
 		fmt.Fprintln(errout, "valid environment and project selectors required")
 		return 2
