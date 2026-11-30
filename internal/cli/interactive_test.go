@@ -33,10 +33,24 @@ func TestInteractiveReportsStderrOutputFailure(t *testing.T) {
 	a := newSessionAgent(t, play(frame(session.Stderr, "private payload"), frame(session.Exit, `{"code":0}`)))
 	cfg := ingressCLIConfig(t, a.URL)
 	var stdout bytes.Buffer
-	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, &stdout, confirmationWriter{errors.New("private payload")})
-	if code != 1 || strings.Contains(stdout.String(), "private payload") {
-		t.Fatalf("exit %d, stdout %q", code, stdout.String())
+	stderr := &failFirstSessionWrite{}
+	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, &stdout, stderr)
+	if code != 1 || stderr.String() != "cannot write session output\n" || strings.Contains(stdout.String(), "private payload") || strings.Contains(stderr.String(), "private payload") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
+}
+
+type failFirstSessionWrite struct {
+	bytes.Buffer
+	failed bool
+}
+
+func (w *failFirstSessionWrite) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, errors.New("private payload")
+	}
+	return w.Buffer.Write(p)
 }
 
 type recordingSessionClose struct{ closed bool }
