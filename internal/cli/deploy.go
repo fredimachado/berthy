@@ -550,7 +550,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				if warnings == nil {
 					warnings = manifest.Problems{}
 				}
-				b, _ := json.Marshal(struct {
+				b, _ := json.Marshal(struct { //nolint:errcheck // Problems contain only strings and integers.
 					Warnings manifest.Problems `json:"warnings"`
 				}{warnings})
 				return printResponse(out, errout, b, true)
@@ -566,13 +566,13 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				return 1
 			}
 			if f.json {
-				b, _ := json.Marshal(origins)
+				b, _ := json.Marshal(origins) //nolint:errcheck // Origins decodes these values from the successfully marshaled manifest.
 				return printResponse(out, errout, b, true)
 			}
 			printOrigins(out, origins)
 			return 0
 		}
-		b, _ := json.Marshal(loaded.Manifest)
+		b, _ := json.Marshal(loaded.Manifest) //nolint:errcheck // Manifest loading validates retention.keep as an integer or string.
 		return printResponse(out, errout, b, f.json)
 	}
 	ctx, stop := commandContext()
@@ -1279,7 +1279,7 @@ func printResponseShape(out, errout io.Writer, b []byte, asJSON bool, shape text
 		return 1
 	}
 	if asJSON {
-		pretty, _ := json.MarshalIndent(v, "", "  ")
+		pretty, _ := json.MarshalIndent(v, "", "  ") //nolint:errcheck // v contains only values decoded from JSON.
 		fmt.Fprintln(out, string(pretty))
 	} else {
 		printStyledText(out, v, "", styleFor(out, true), shape)

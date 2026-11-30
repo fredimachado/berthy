@@ -47,7 +47,7 @@ var newSetupRunner = func(host string, local bool) (setup.Runner, error) {
 
 // setupBuild describes this CLI for the steps that install the agent. Tests replace it.
 var setupBuild = func() setup.Build {
-	path, _ := os.Executable()
+	path, _ := os.Executable() //nolint:errcheck // An empty path makes binary selection use the release or require --binary.
 	return setup.Build{OS: runtime.GOOS, Arch: runtime.GOARCH, Path: path, Version: version.String(), Release: version.Release()}
 }
 
@@ -194,7 +194,7 @@ func writeSetupReport(ctx context.Context, f setupFlags, from setupFrom, report 
 		if !f.remove && session != nil && report.OK && !f.dry && ctx.Err() == nil && from.manifest != nil && session.AdminToken() != "" {
 			if read, ok := hiddenInput(); ok {
 				id := scope.ID{Project: from.project, Environment: f.env}
-				base, _ := url.Parse(session.AgentURL())
+				base, _ := url.Parse(session.AgentURL()) //nolint:errcheck // AgentURL builds an HTTP URL from a parsed IP and numeric port.
 				target := &agentclient.Target{Project: id.Project, Env: id.Environment, Base: base, Prefix: id.APIPath(), Token: session.AdminToken()}
 				fmt.Fprintln(out, "\nsecrets:")
 				unmet, result := guideSecrets(ctx, agentclient.NewHTTPClient(), target, from.manifest, f.dir, f.env, func() ([]byte, error) { return read(ctx) }, out, errout)

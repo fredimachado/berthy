@@ -133,7 +133,7 @@ func guideSecrets(ctx context.Context, client *http.Client, target *agentclient.
 				remaining = append(remaining, n)
 				break
 			}
-			payload, _ := json.Marshal(api.SecretRequest{Name: &n.Name, Value: &value, Registry: &n.Registry})
+			payload, _ := json.Marshal(api.SecretRequest{Name: &n.Name, Value: &value, Registry: &n.Registry}) //nolint:errcheck // The request contains only string pointers and a boolean pointer.
 			progress := startWait(errout, true, "storing secret")
 			agentResult, err := askAgent(ctx, client, endpoint, target.Token, http.MethodPost, payload)
 			progress.Close()

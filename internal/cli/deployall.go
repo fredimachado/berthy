@@ -281,7 +281,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		}
 	}
 	if f.json {
-		doc, _ := json.MarshalIndent(map[string][]deployAllEntry{"apps": results}, "", "  ")
+		doc, _ := json.MarshalIndent(map[string][]deployAllEntry{"apps": results}, "", "  ") //nolint:errcheck // Each result is nil or a JSON value checked by capturedDocument; the other fields are scalars.
 		fmt.Fprintln(out, string(doc))
 	} else if stoppedAt < 0 {
 		for _, r := range results {

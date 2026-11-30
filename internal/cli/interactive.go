@@ -51,7 +51,7 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() {
 		if _, signaled := context.Cause(ctx).(commandSignal); !req.TTY || !signaled {
-			conn.Close()
+			conn.Close() //nolint:errcheck // Cancellation already determines the interrupted result; close unblocks the frame reader.
 		}
 	})
 	defer stop()
@@ -62,32 +62,22 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 			fmt.Fprintln(errout, "cannot put the terminal in raw mode")
 			return 1
 		}
-		restore := func() { _ = term.Restore(in.Fd(), state) }
+		restore := func() { _ = term.Restore(in.Fd(), state) } //nolint:errcheck // The remote exit or interruption determines the session result.
 		// Remote output can block the frame loop even after the connection closes.
-		finish := restoreOnCommandSignal(ctx, restore, func() { _ = conn.Close() })
+		finish := restoreOnCommandSignal(ctx, restore, func() { _ = conn.Close() }) //nolint:errcheck // The signal determines the exit; close unblocks the frame reader.
 		defer finish()
 		go func() {
 			for range terminalResizes(ctx, screen.Fd()) {
 				if size := terminalSize(screen.Fd()); size != nil {
-					_ = w.Frame(session.Resize, size.Encode())
+					if !sendSessionResize(w, conn, size) {
+						return
+					}
 				}
 			}
 		}()
 	}
 	// A read of the terminal cannot be cancelled, so this goroutine may outlive the session; the process exits with it.
-	go func() {
-		buf := make([]byte, stdinChunk)
-		for {
-			n, err := stdin.Read(buf)
-			if n > 0 && w.Frame(session.Stdin, buf[:n]) != nil {
-				return
-			}
-			if err != nil {
-				_ = w.Frame(session.CloseStdin, nil)
-				return
-			}
-		}
-	}()
+	go forwardSessionInput(stdin, w, conn)
 	for {
 		kind, payload, err := session.ReadFrame(br)
 		if err != nil {
@@ -100,9 +90,15 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		}
 		switch kind {
 		case session.Stdout:
-			_, _ = out.Write(payload)
+			if _, err := out.Write(payload); err != nil {
+				fmt.Fprintln(errout, "cannot write session output")
+				return 1
+			}
 		case session.Stderr:
-			_, _ = errout.Write(payload)
+			if _, err := errout.Write(payload); err != nil {
+				fmt.Fprintln(errout, "cannot write session output")
+				return 1
+			}
 		case session.Exit:
 			var status session.ExitStatus
 			if json.Unmarshal(payload, &status) != nil || status.Code < 0 {
@@ -113,6 +109,31 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		case session.Failure:
 			fmt.Fprintln(errout, string(payload))
 			return 1
+		}
+	}
+}
+
+func sendSessionResize(w *session.Writer, conn io.Closer, size *session.Size) bool {
+	if w.Frame(session.Resize, size.Encode()) != nil {
+		conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
+		return false
+	}
+	return true
+}
+
+func forwardSessionInput(stdin io.Reader, w *session.Writer, conn io.Closer) {
+	buf := make([]byte, stdinChunk)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 && w.Frame(session.Stdin, buf[:n]) != nil {
+			conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
+			return
+		}
+		if err != nil {
+			if w.Frame(session.CloseStdin, nil) != nil {
+				conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
+			}
+			return
 		}
 	}
 }

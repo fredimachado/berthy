@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,11 +12,75 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/session"
 )
+
+func TestInteractiveReportsOutputFailure(t *testing.T) {
+	a := newSessionAgent(t, play(frame(session.Stdout, "private payload"), frame(session.Exit, `{"code":0}`)))
+	cfg := ingressCLIConfig(t, a.URL)
+	var stderr bytes.Buffer
+	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, confirmationWriter{errors.New("private payload")}, &stderr)
+	if code != 1 || stderr.Len() == 0 || strings.Contains(stderr.String(), "private payload") {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestInteractiveReportsStderrOutputFailure(t *testing.T) {
+	a := newSessionAgent(t, play(frame(session.Stderr, "private payload"), frame(session.Exit, `{"code":0}`)))
+	cfg := ingressCLIConfig(t, a.URL)
+	var stdout bytes.Buffer
+	stderr := &failFirstSessionWrite{}
+	code := Run([]string{"exec", "web", "-i", "-e", "dev", "--config", cfg, "--", "true"}, &stdout, stderr)
+	if code != 1 || stderr.String() != "cannot write session output\n" || strings.Contains(stdout.String(), "private payload") || strings.Contains(stderr.String(), "private payload") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+type failFirstSessionWrite struct {
+	bytes.Buffer
+	failed bool
+}
+
+func (w *failFirstSessionWrite) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, errors.New("private payload")
+	}
+	return w.Buffer.Write(p)
+}
+
+type recordingSessionClose struct{ closed bool }
+
+func (c *recordingSessionClose) Close() error { c.closed = true; return nil }
+
+func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input io.Reader
+	}{
+		{"close-stdin", strings.NewReader("")},
+		{"final-data", iotest.DataErrReader(strings.NewReader("last bytes"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &recordingSessionClose{}
+			forwardSessionInput(tc.input, session.NewWriter(confirmationWriter{errors.New("write failed")}), conn)
+			if !conn.closed {
+				t.Fatal("failed input frame left the session open")
+			}
+		})
+	}
+}
+
+func TestInteractiveClosesSessionWhenResizeFails(t *testing.T) {
+	conn := &recordingSessionClose{}
+	if sendSessionResize(session.NewWriter(confirmationWriter{errors.New("write failed")}), conn, &session.Size{Rows: 24, Cols: 80}) || !conn.closed {
+		t.Fatal("failed resize frame left the session open")
+	}
+}
 
 // sessionAgent is an agent that serves one interactive session: it records the request and the frames the client sends, and
 // plays script on the connection.

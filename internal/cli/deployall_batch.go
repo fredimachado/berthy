@@ -89,7 +89,7 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 			guard := step.req
 			guard.DryRun = true
 			guard.Modified = guard.Modified || len(co.Changed) > 0
-			payload, _ := json.Marshal(guard)
+			payload, _ := json.Marshal(guard) //nolint:errcheck // The prepared request contains the validated manifest and scalar request fields.
 			progress.Start("Checking legacy agent")
 			data, status, e := agentclient.Do(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 			progress.Close()
@@ -112,7 +112,10 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 			step.preview = data
 			continue
 		}
-		payload, _ := json.Marshal(api.ImageLookup{Manifest: *m, App: step.app, Tag: tag})
+		payload, err := json.Marshal(api.ImageLookup{Manifest: *m, App: step.app, Tag: tag})
+		if err != nil {
+			return fail("cannot construct image tag lookup")
+		}
 		progress.Start("Resolving image tag")
 		result, e := agentclient.DoResult(ctx, client, target.Base, target.Prefix, target.Token, "POST", "images/resolve", "", payload)
 		data, status := result.Data, result.Status
@@ -148,7 +151,10 @@ func prepareBatchTags(ctx context.Context, client *http.Client, target *agentcli
 		}
 		preview := step.req
 		preview.DryRun = true
-		payload, _ := json.Marshal(preview)
+		payload, err := json.Marshal(preview)
+		if err != nil {
+			return fail("cannot construct deploy preview")
+		}
 		progress.Start("Planning deploy")
 		result, e := agentclient.DoResult(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 		data, status := result.Data, result.Status
@@ -415,7 +421,7 @@ func guardTaggedKept(ctx context.Context, client *http.Client, target *agentclie
 			guard := step.req
 			guard.DryRun = true
 			guard.Modified = guard.Modified || len(co.Changed) > 0
-			payload, _ := json.Marshal(guard)
+			payload, _ := json.Marshal(guard) //nolint:errcheck // The prepared request contains the validated manifest and scalar request fields.
 			data, status, err := agentclient.Do(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 			switch {
 			case err != nil:
@@ -467,7 +473,7 @@ func legacyKeptPlan(data []byte, m *manifest.Manifest, step deployStep) error {
 	if json.Unmarshal(data, &plan) != nil {
 		return invalid
 	}
-	plan[api.JSONField[api.DeployPlan]("Image")], _ = json.Marshal(canonical)
+	plan[api.JSONField[api.DeployPlan]("Image")], _ = json.Marshal(canonical) //nolint:errcheck // A string always marshals to JSON.
 	normalized, err := json.Marshal(plan)
 	if err != nil || imagePlan(normalized, m, step.req, canonical, tag) != nil {
 		return invalid

@@ -54,6 +54,9 @@ func runConfigSchema(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	_, _ = out.Write(schema)
+	if _, err := out.Write(schema); err != nil {
+		fmt.Fprintln(errout, "cannot write schema")
+		return 1
+	}
 	return 0
 }

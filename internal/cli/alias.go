@@ -178,7 +178,7 @@ func expandAlias(cmd string, args []string) (expanded []string, dir string, inte
 	}
 	// A complete --manifest-dir in the operator flags or the alias definition is trusted, even when the trusted prefix ends
 	// in another value flag whose argument the caller will supply. An incomplete --manifest-dir is not (dirSet stays false).
-	if tf, _ := parseDeploymentArgs(trusted[0], trusted[1:]); tf.dirSet {
+	if tf, _ := parseDeploymentArgs(trusted[0], trusted[1:]); tf.dirSet { //nolint:errcheck // The complete command is parsed later; only the trusted prefix's directory matters here.
 		intent.dirGiven = true
 		intent.manifestDir = tf.dir
 	}

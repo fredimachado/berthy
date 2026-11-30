@@ -191,7 +191,7 @@ func cloudflareGuide(name, token string, dns bool) secretGuide {
 	if dns {
 		perms = append(perms, cloudflarePermission{Key: cloudflareDNSPermission, Type: "edit"})
 	}
-	keys, _ := json.Marshal(perms) // a list of plain strings always marshals
+	keys, _ := json.Marshal(perms) //nolint:errcheck // Each permission has only the string fields Key and Type.
 	link := cloudflareTokenTemplate + url.QueryEscape(string(keys)) + "&name=" + url.QueryEscape(token)
 	intro := []string{name + " is the Cloudflare API token for managed ingress."}
 	if dns {
@@ -227,7 +227,7 @@ func readHidden(ctx context.Context, fd uintptr) ([]byte, error) {
 	if err := setHiddenMode(fd); err != nil {
 		return nil, err
 	}
-	restore := restoreOnCommandSignal(ctx, func() { _ = term.Restore(fd, state) }, func() { fmt.Fprintln(os.Stderr) })
+	restore := restoreOnCommandSignal(ctx, func() { _ = term.Restore(fd, state) }, func() { fmt.Fprintln(os.Stderr) }) //nolint:errcheck // Input or interruption determines the result; restoration must not print the secret.
 	defer restore()
 	return readHiddenLine(fd)
 }
@@ -395,9 +395,9 @@ func askSecret(ctx context.Context, g secretGuide, prompt string, read func() ([
 }
 
 func wireSecret(value string) string {
-	encoded, _ := json.Marshal(value)
+	encoded, _ := json.Marshal(value) //nolint:errcheck // A string always marshals to JSON.
 	var wire string
-	_ = json.Unmarshal(encoded, &wire)
+	_ = json.Unmarshal(encoded, &wire) //nolint:errcheck // The preceding marshal produced a JSON string.
 	return wire
 }
 

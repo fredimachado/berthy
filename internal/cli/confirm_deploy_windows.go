@@ -36,18 +36,18 @@ func readDeployConfirmation(ctx context.Context, in *os.File, out io.Writer) (st
 	if err := windows.SetConsoleMode(h, mode&^1); err != nil {
 		return "", err
 	}
-	defer windows.SetConsoleMode(h, mode)
+	defer windows.SetConsoleMode(h, mode) //nolint:errcheck // The entered confirmation, cancellation, or input error determines the result.
 	event, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return "", err
 	}
 	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { defer close(done); _ = windows.SetEvent(event) })
+	stop := context.AfterFunc(ctx, func() { defer close(done); _ = windows.SetEvent(event) }) //nolint:errcheck // The event handle stays open until this callback finishes; cancellation determines the result.
 	defer func() {
 		if !stop() {
 			<-done
 		}
-		windows.CloseHandle(event)
+		windows.CloseHandle(event) //nolint:errcheck // The callback has finished and the wait result is already known.
 	}()
 	if err := writeDeployPrompt(ctx, out); err != nil {
 		return "", err

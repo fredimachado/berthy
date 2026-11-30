@@ -568,7 +568,7 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 	if policy == agentclient.ProtectionLegacyUnprotected {
 		guard := req
 		guard.DryRun = true
-		payload, _ := json.Marshal(guard)
+		payload, _ := json.Marshal(guard) //nolint:errcheck // The prepared request contains the validated manifest and scalar request fields.
 		progress.Start("Checking legacy agent")
 		data, status, e := agentclient.Do(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 		progress.Close()
@@ -606,7 +606,7 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 			return 1
 		}
 	}
-	lookup, _ := json.Marshal(api.ImageLookup{Manifest: *m, App: req.App, Tag: tagged.Tag()})
+	lookup, _ := json.Marshal(api.ImageLookup{Manifest: *m, App: req.App, Tag: tagged.Tag()}) //nolint:errcheck // The loaded manifest is validated; app and tag are strings.
 	progress.Start("Resolving image tag")
 	data, status, err := agentclient.Do(ctx, client, target.Base, target.Prefix, target.Token, "POST", "images/resolve", "", lookup)
 	progress.Close()
@@ -640,7 +640,7 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 	}
 	preview := req
 	preview.DryRun = true
-	payload, _ := json.Marshal(preview)
+	payload, _ := json.Marshal(preview) //nolint:errcheck // The prepared request contains the validated manifest and scalar request fields.
 	progress.Start("Planning deploy")
 	result, err := agentclient.DoResult(ctx, client, target.Base, target.Prefix, target.Token, "POST", "deploys", "", payload)
 	data, status = result.Data, result.Status

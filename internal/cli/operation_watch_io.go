@@ -38,7 +38,7 @@ func (r watchReader) output(ctx context.Context, state string) (*watchOutput, er
 		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	resp.Body.Close()
+	resp.Body.Close() //nolint:errcheck // The read error and HTTP status determine whether the output is usable.
 	if resp.StatusCode == http.StatusNotFound && state == "failed" {
 		return nil, nil
 	}
