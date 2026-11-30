@@ -919,7 +919,9 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		err = c.waitCompose(upCtx, project, dir, upStarted, deadline, budget)
 	}
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, op.ID, composeRunOrdinal, "finished", json.RawMessage(`{"ok":false}`))
+		if err := c.Store.MarkStep(ctx, op.ID, composeRunOrdinal, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
+			return failedWith(errComposeJournal)
+		}
 		var r Refusal
 		if errors.As(err, &r) {
 			return failedWith(r)
