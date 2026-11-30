@@ -1,0 +1,150 @@
+package cli
+
+import (
+	"berthy/internal/agentclient"
+	"berthy/internal/credstore/credtest"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func currentFixture(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.json")
+	data := `{"projects":{"shop":{"environments":{"prod":{"url":"http://localhost:1234","token_env":"SHOP_TOKEN"}}},"todo":{"environments":{"prod":{"url":"http://localhost:1235","token_env":"TODO_TOKEN"}}}}}`
+	if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestContextCurrentSelectsTheSameProdAsAgentInfo(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(r.URL.Path, "/")
+		fmt.Fprintf(w, `{"project":%q,"environment":%q}`, parts[3], parts[5])
+	}))
+	defer server.Close()
+	config := currentFixture(t)
+	data := fmt.Sprintf(`{"projects":{"shop":{"environments":{"prod":{"url":%q,"token_env":"SHOP_TOKEN"}}},"todo":{"environments":{"prod":{"url":%q,"token_env":"TODO_TOKEN"}}}}}`, server.URL, server.URL)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BERTHY_ENV", "prod")
+	t.Setenv("SHOP_TOKEN", "shop-token")
+	t.Setenv("TODO_TOKEN", "todo-token")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	for _, project := range []string{"shop", "todo"} {
+		dir := t.TempDir()
+		root := dir
+		if project == "todo" {
+			dir = filepath.Join(dir, ".berthy")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: "+project+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(root); err != nil {
+			t.Fatal(err)
+		}
+		var out, errs bytes.Buffer
+		args := []string{"--config", config, "--json"}
+		code := Run(append([]string{"context", "current"}, args...), &out, &errs)
+		if code != 0 {
+			t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
+		}
+		var details agentclient.TargetDetails
+		if err := json.Unmarshal(out.Bytes(), &details); err != nil {
+			t.Fatal(err)
+		}
+		if details.Project.Value != project || details.Environment.Value != "prod" || details.URL.Value != server.URL || details.Environment.From != "BERTHY_ENV" || details.Project.From != filepath.Join(func() string {
+			if project == "todo" {
+				return ".berthy"
+			}
+			return "."
+		}(), "berthy.yml")+"#project" {
+			t.Fatalf("details %+v", details)
+		}
+		out.Reset()
+		errs.Reset()
+		code = Run(append([]string{"agent-info"}, args...), &out, &errs)
+		var info struct {
+			Project     string `json:"project"`
+			Environment string `json:"environment"`
+		}
+		if code != 0 || json.Unmarshal(out.Bytes(), &info) != nil || info.Project != details.Project.Value || info.Environment != details.Environment.Value {
+			t.Fatalf("agent-info code %d out %q err %q", code, out.String(), errs.String())
+		}
+	}
+}
+
+func TestContextCurrentReportsOverridesAndConfigSources(t *testing.T) {
+	config := currentFixture(t)
+	t.Setenv("BERTHY_ENV", "prod")
+	var out, errs bytes.Buffer
+	code := Run([]string{"context", "current", "--config", config, "--project", "shop", "-e", "prod", "--json"}, &out, &errs)
+	if code != 0 || !strings.Contains(out.String(), `"from": "--project"`) || !strings.Contains(out.String(), `"from": "--config"`) {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	t.Setenv("BERTHY_CONFIG", config)
+	unique := filepath.Join(t.TempDir(), "unique.json")
+	if err := os.WriteFile(unique, []byte(`{"projects":{"shop":{"environments":{"prod":{"url":"http://localhost:1234","token_env":"SHOP_TOKEN"}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BERTHY_CONFIG", unique)
+	code = Run([]string{"context", "current", "--manifest-dir", t.TempDir(), "--json"}, &out, &errs)
+	if code != 0 || !strings.Contains(out.String(), `"from": "BERTHY_CONFIG"`) || !strings.Contains(out.String(), `projects.shop.environments.prod`) {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if code := Run([]string{"context", "current", "--config", config, "-e", ""}, &out, &errs); code != 2 || out.Len() != 0 {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
+	}
+}
+
+func TestContextCurrentRefusesAmbiguousProd(t *testing.T) {
+	config := currentFixture(t)
+	var out, errs bytes.Buffer
+	code := Run([]string{"context", "current", "--config", config, "--manifest-dir", t.TempDir(), "-e", "prod"}, &out, &errs)
+	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), "shop, todo") {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
+	}
+}
+
+func TestContextCurrentNeverReadsCredentialsOrCallsTheAgent(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
+	defer server.Close()
+	config := filepath.Join(t.TempDir(), "config.json")
+	data := fmt.Sprintf(`{"projects":{"shop":{"environments":{"prod":{"url":%q,"token_env":"SHOP_TOKEN"}}}}}`, server.URL)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := credtest.NewMemory()
+	old := agentclient.TokenStore
+	agentclient.TokenStore = store
+	t.Cleanup(func() { agentclient.TokenStore = old })
+	for _, token := range []string{"", "secret-sentinel"} {
+		t.Setenv("SHOP_TOKEN", token)
+		var out, errs bytes.Buffer
+		code := Run([]string{"context", "current", "--config", config, "--project", "shop", "-e", "prod"}, &out, &errs)
+		if code != 0 || strings.Contains(out.String()+errs.String(), "secret-sentinel") || store.Calls() != 0 || requests.Load() != 0 {
+			t.Fatalf("code %d out %q err %q store calls %d requests %d", code, out.String(), errs.String(), store.Calls(), requests.Load())
+		}
+	}
+}

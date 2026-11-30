@@ -95,6 +95,21 @@ out=$(adm agent-info 2>&1); code=$?
 expect_code "agent-info without a project is ambiguous" 1 "$code" "$out"
 expect_contains "the refusal says the environment is in several projects" "$out" "exists in several projects"
 
+# Inspection uses the same project as authenticated reads, without credentials.
+for project in "$PROJECT" "$SECOND"; do
+  dir="$RUN/current-$project"
+  mkdir -p "$dir" || exit 1
+  printf 'project: %s\n' "$project" > "$dir/berthy.yml"
+  info=$(env_cmd "$project" "$ENVN" agent-info --json 2>&1); code=$?
+  expect_code "agent-info for $project" 0 "$code" "$info"
+  out=$(cd "$dir" && unset BERTHY_ADMIN_TOKEN "$v2" "$v3" && BERTHY_ENV="$ENVN" "$BIN" context current --config "$RUN/admin.json" --json 2>&1); code=$?
+  expect_code "offline current for $project" 0 "$code" "$out"
+  expect_eq "current agrees with agent-info for $project" "$(jq -r '.project + "/" + .environment' <<< "$info")" "$(jq -r '.project.value + "/" + .environment.value' <<< "$out")"
+done
+out=$(unset BERTHY_ADMIN_TOKEN "$v2" "$v3"; BERTHY_ENV="$ENVN" "$BIN" context current --config "$RUN/admin.json" --manifest-dir "$RUN" 2>&1); code=$?
+expect_code "offline current refuses ambiguity" 1 "$code" "$out"
+expect_contains "offline current names ambiguity" "$out" "exists in several projects"
+
 # 4. The restarts lost nothing.
 out=$(env_cmd "$PROJECT" "$ENVN" history web 2>&1); code=$?
 expect_code "history of $PROJECT/$ENVN" 0 "$code" "$out"

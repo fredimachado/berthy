@@ -956,6 +956,7 @@ The scoped doctor response has `checks` and, when a store is available, an addit
 | `ingress apply` | Create or repair the tunnel and connector, and sync every route and DNS record | Yes |
 | `setup` | Prepare a server and install or upgrade the agent, over SSH or locally | Yes |
 | `context add --project <project> -e <env> --url URL --token-env VAR [--save-token]` | Write one project's environment into the CLI configuration; with `--save-token`, also save the token in the local credential store; needs no agent | Yes |
+| `context current [-e <env>] [--project <project>] [--config <file>] [--manifest-dir <dir>] [--json]` | Show the effective target and sources offline, without credentials | No |
 | `context list` | List the CLI configuration's contexts: project, environment, URL, token variable, whether the variable is set, and whether a token is stored, not stored, or unknown; never a token | No |
 | `context remove --project <project> -e <env> [--delete-token]` | Remove one context from the CLI configuration; `--delete-token` deletes its stored token first | Yes |
 | `versions <app>` | List the image app's registry tags through `POST images/tags` (human admin, never an agent token). One tag per line, or one JSON document | No |

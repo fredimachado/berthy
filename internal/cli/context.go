@@ -12,11 +12,14 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/credstore"
+	"berthy/internal/manifest"
+	"berthy/internal/scope"
 )
 
 var contextStoreContext = commandContext
 
 const contextUsage = "usage: berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--save-token] [--config FILE]\n" +
+	"       berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]\n" +
 	"       berthy context list [--config FILE] [--json]\n" +
 	"       berthy context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
 
@@ -28,6 +31,8 @@ func runContext(args []string, out, errout io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "current":
+		return runContextCurrent(args[1:], out, errout)
 	case "add":
 		return runContextAdd(args[1:], out, errout)
 	case "list":
@@ -38,6 +43,64 @@ func runContext(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, contextUsage)
 		return 2
 	}
+}
+
+func runContextCurrent(args []string, out, errout io.Writer) int {
+	fset := flag.NewFlagSet("context current", flag.ContinueOnError)
+	fset.SetOutput(errout)
+	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
+	env := fset.String("e", "", "environment")
+	project := fset.String("project", "", "project")
+	config := fset.String("config", "", "CLI configuration file")
+	dir := fset.String("manifest-dir", manifest.DefaultDir(), "manifest directory")
+	asJSON := fset.Bool("json", false, "print JSON")
+	if fset.Parse(args) != nil {
+		return 2
+	}
+	envGiven, projectGiven := false, false
+	fset.Visit(func(f *flag.Flag) {
+		if f.Name == "e" {
+			envGiven = true
+		}
+		if f.Name == "project" {
+			projectGiven = true
+		}
+	})
+	name, fromVariable := agentclient.EnvironmentName(*env, envGiven)
+	if fset.NArg() != 0 || !scope.ValidEnvironment(name) || (projectGiven && !scope.ValidProject(*project)) {
+		fmt.Fprintln(errout, "valid environment and project selectors required")
+		return 2
+	}
+	from := "-e"
+	if fromVariable {
+		from = "BERTHY_ENV"
+	}
+	location, err := agentclient.ConfigLocation(*config)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	details, err := agentclient.InspectTarget(location, agentclient.Selector{Project: *project, Environment: name, ManifestDir: *dir}, from)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	if *asJSON {
+		b, err := json.MarshalIndent(details, "", "  ")
+		if err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+		fmt.Fprintln(out, string(b))
+	} else {
+		for _, item := range []struct {
+			name   string
+			choice agentclient.ChoiceValue
+		}{{"project", details.Project}, {"environment", details.Environment}, {"url", details.URL}, {"config", details.Config}} {
+			fmt.Fprintf(out, "%s: %s (%s)\n", item.name, terminalSafe(item.choice.Value), terminalSafe(item.choice.From))
+		}
+	}
+	return 0
 }
 
 func runContextAdd(args []string, out, errout io.Writer) int {

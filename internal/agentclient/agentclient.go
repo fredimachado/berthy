@@ -91,20 +91,39 @@ const ConfigEnv = "BERTHY_CONFIG"
 // EnvironmentEnv names the variable that gives -e its value when the flag is not given.
 const EnvironmentEnv = "BERTHY_ENV"
 
-// ConfigPath is the CLI configuration file to use: the flag when it is not empty, else $BERTHY_CONFIG, else berthy/config.json in
-// the user's configuration directory. It fails only when none of them can be found.
-func ConfigPath(flag string) (string, error) {
+// ChoiceValue records a selected value and its source.
+type ChoiceValue struct {
+	Value string `json:"value"`
+	From  string `json:"from"`
+}
+
+// TargetDetails describes a selected target without credentials.
+type TargetDetails struct {
+	Project     ChoiceValue `json:"project"`
+	Environment ChoiceValue `json:"environment"`
+	URL         ChoiceValue `json:"url"`
+	Config      ChoiceValue `json:"config"`
+}
+
+// ConfigLocation selects the CLI configuration file and records its source.
+func ConfigLocation(flag string) (ChoiceValue, error) {
 	if flag != "" {
-		return flag, nil
+		return ChoiceValue{flag, "--config"}, nil
 	}
 	if p := os.Getenv(ConfigEnv); p != "" {
-		return p, nil
+		return ChoiceValue{p, "BERTHY_CONFIG"}, nil
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", errors.New("no CLI configuration: give --config or set BERTHY_CONFIG")
+		return ChoiceValue{}, errors.New("no CLI configuration: give --config or set BERTHY_CONFIG")
 	}
-	return filepath.Join(dir, "berthy", "config.json"), nil
+	return ChoiceValue{filepath.Join(dir, "berthy", "config.json"), "user config directory"}, nil
+}
+
+// ConfigPath returns the selected CLI configuration file.
+func ConfigPath(flag string) (string, error) {
+	location, err := ConfigLocation(flag)
+	return location.Value, err
 }
 
 // EnvironmentName is the environment a command means. given says whether -e was on the command line: when it was, flag is
@@ -144,23 +163,31 @@ func ResolveEnvOnly(path string, sel Selector) (*Target, error) {
 	return resolve(path, sel, nil)
 }
 
-func resolve(path string, sel Selector, store credstore.Store) (*Target, error) {
+type selectedEntry struct {
+	id          scope.ID
+	entry       Environment
+	projectFrom string
+}
+
+func selectEntry(path string, sel Selector) (selectedEntry, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read config %s", path)
+		return selectedEntry{}, fmt.Errorf("cannot read config %s", path)
 	}
 	c, err := ParseConfig(b)
 	if err != nil {
-		return nil, err
+		return selectedEntry{}, err
 	}
 	project, env := sel.Project, sel.Environment
+	projectFrom := "--project"
 	if project == "" && sel.ManifestDir != "" {
 		name, ok, err := manifest.ProjectName(sel.ManifestDir)
 		if err != nil {
-			return nil, fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(sel.ManifestDir, "berthy.yml"))
+			return selectedEntry{}, fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(sel.ManifestDir, "berthy.yml"))
 		}
 		if ok {
 			project = name
+			projectFrom = filepath.Join(sel.ManifestDir, "berthy.yml") + "#project"
 		}
 	}
 	var entry Environment
@@ -168,7 +195,7 @@ func resolve(path string, sel Selector, store credstore.Store) (*Target, error) 
 	case project != "":
 		var ok bool
 		if entry, ok = c.Projects[project].Environments[env]; !ok {
-			return nil, fmt.Errorf("no environment %s for project %s in the CLI configuration", env, project)
+			return selectedEntry{}, fmt.Errorf("no environment %s for project %s in the CLI configuration", env, project)
 		}
 	default:
 		var have []string
@@ -180,20 +207,48 @@ func resolve(path string, sel Selector, store credstore.Store) (*Target, error) 
 		slices.Sort(have)
 		switch len(have) {
 		case 0:
-			return nil, errors.New("unknown environment or missing token_env")
+			return selectedEntry{}, errors.New("unknown environment or missing token_env")
 		case 1:
 			project = have[0]
+			projectFrom = "projects." + project + ".environments." + env
 			entry = c.Projects[project].Environments[env]
 		default:
-			return nil, fmt.Errorf("environment %s exists in several projects (%s): give --project, or run the command in the project's directory", env, strings.Join(have, ", "))
+			return selectedEntry{}, fmt.Errorf("environment %s exists in several projects (%s): give --project, or run the command in the project's directory", env, strings.Join(have, ", "))
 		}
 	}
 	if !scope.ValidProject(project) || !scope.ValidEnvironment(env) || entry.TokenEnv == "" {
-		return nil, errors.New("unknown environment or missing token_env")
+		return selectedEntry{}, errors.New("unknown environment or missing token_env")
 	}
 	if err := (scope.ID{Project: project, Environment: env}).CheckLength(); err != nil {
+		return selectedEntry{}, err
+	}
+	return selectedEntry{scope.ID{Project: project, Environment: env}, entry, projectFrom}, nil
+}
+
+// InspectTarget selects a target without reading credentials or contacting the agent.
+func InspectTarget(config ChoiceValue, sel Selector, envFrom string) (TargetDetails, error) {
+	selected, err := selectEntry(config.Value, sel)
+	if err != nil {
+		return TargetDetails{}, err
+	}
+	u, err := parseAgentURL(selected.entry.URL)
+	if err != nil {
+		return TargetDetails{}, err
+	}
+	return TargetDetails{
+		Project:     ChoiceValue{selected.id.Project, selected.projectFrom},
+		Environment: ChoiceValue{selected.id.Environment, envFrom},
+		URL:         ChoiceValue{u.String(), "projects." + selected.id.Project + ".environments." + selected.id.Environment + ".url"},
+		Config:      config,
+	}, nil
+}
+
+func resolve(path string, sel Selector, store credstore.Store) (*Target, error) {
+	selected, err := selectEntry(path, sel)
+	if err != nil {
 		return nil, err
 	}
+	project, env, entry := selected.id.Project, selected.id.Environment, selected.entry
 	if !StoreUsable(project, env, entry) {
 		store = nil
 	}
