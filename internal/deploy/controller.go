@@ -1164,7 +1164,7 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 		return schemaRevert{}, errBadRevertCommand
 	}
 	if c.Engine == nil {
-		return schemaRevert{}, errors.New("Docker unavailable")
+		return schemaRevert{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	p, err := c.prepareExecution(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Manifest: source.Manifest}}, Plan{Image: source.Image})
 	if err != nil {

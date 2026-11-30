@@ -670,7 +670,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if err != nil {
 		return ComposePlan{}, errComposePlan
 	}
-	inspector, ok := c.Engine.(interface {
+	inspector, _ := c.Engine.(interface {
 		InspectVolume(context.Context, string) (string, map[string]string, error)
 	})
 	hostVolumes := map[string]bool{}

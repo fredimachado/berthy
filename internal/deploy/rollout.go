@@ -116,7 +116,8 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 	if err := ctx.Err(); err != nil {
 		return beforeServiceMutation{err}
 	}
-	if i.Kind == "create" {
+	switch i.Kind {
+	case "create":
 		_, err := e.CreateService(ctx, i.Desired, auth)
 		if err != nil {
 			live, inspectErr := e.InspectService(ctx, i.Name)
@@ -124,7 +125,7 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 				return errors.New("service create outcome is uncertain")
 			}
 		}
-	} else if i.Kind == "update" {
+	case "update":
 		live, err := e.InspectService(ctx, i.Name)
 		if err := ctx.Err(); err != nil {
 			return beforeServiceMutation{err}
@@ -141,7 +142,7 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 				return errServiceUpdateUncertain
 			}
 		}
-	} else {
+	default:
 		return beforeServiceMutation{errors.New("invalid service intent")}
 	}
 	if err := j.MarkStep(ctx, op, i.Ordinal, "issued", json.RawMessage(`{}`)); err != nil {

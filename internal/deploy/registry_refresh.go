@@ -42,7 +42,7 @@ func (c *Controller) registryTargets(ctx context.Context, host string) ([]regist
 			continue
 		}
 		if c.Engine == nil {
-			return nil, errors.New("Docker unavailable")
+			return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 		}
 		live, err := c.Engine.InspectService(ctx, b.Name)
 		if err != nil || live.ID != b.ServiceID {

@@ -421,7 +421,7 @@ const errPruneHistory Refusal = "release history unavailable"
 // inventoryFailure names why an inventory could not be read: Docker itself, or the one inventory.
 func inventoryFailure(err error, what string) error {
 	if strings.Contains(err.Error(), "Docker unavailable") {
-		return errors.New("Docker unavailable")
+		return errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	return errors.New(what)
 }
