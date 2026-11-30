@@ -33,7 +33,7 @@ The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass
 ## How to read the commands
 
 - `prod` is the environment in the story, of the project `todo`. The server is `192.168.50.5`, and its agent listens on `192.168.50.5:7710`.
-- Commands that talk to the agent need `-e prod`, which names the environment. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context add` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
+- Commands that target one environment need `-e prod`, which names the environment. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context current` also reads it to inspect the target offline. `context add`, `context list` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
 
   1. `--config <file>`
   2. the `BERTHY_CONFIG` environment variable
@@ -3039,7 +3039,7 @@ Practise this on a test server before you need it.
 
 ### Commands
 
-Every command that talks to an agent needs `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`.
+Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
 
 A name from the manifest's `aliases` runs the command line it stands for; see [Aliases](#aliases). It is expanded before any flag is checked. Quotes are not interpreted, `-e` and `--config` are not allowed in it, the environment comes from `-e` or `$BERTHY_ENV` as for other agent commands, the arguments you give after the name are appended, and the MCP server does not offer it.
 
