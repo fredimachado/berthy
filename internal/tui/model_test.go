@@ -359,6 +359,44 @@ func resized(m *Model, w, h int) *Model {
 	return m
 }
 
+func TestLogsFollowPastAnOversizedRecord(t *testing.T) {
+	m := loadedModel(t, 120, 40)
+	t.Cleanup(m.shutdown)
+	keys(m, "2", "enter")
+	gen := m.logs.gen
+	prefix := "long record " + strings.Repeat("x", 2047-len("long record "))
+	const hidden = "hidden-tail"
+	message := prefix + "界" + strings.Repeat("x", logs.MaxLineBytes-len(prefix)-len("界")-len(hidden)) + hidden + logs.TruncationMarker
+	send(m, batchMsg{kind: "logs", gen: gen, closed: true, msgs: []tea.Msg{
+		streamStateMsg{gen: gen, kind: "logs", state: streamLive},
+		logMsg{gen: gen, rec: logRec(0, "web", "1", "stdout", "long-before-64")},
+	}})
+	record := logRec(1, "web", "1", "stdout", message)
+	record.Truncated = true
+	send(m, batchMsg{kind: "logs", gen: gen, closed: true, msgs: []tea.Msg{logMsg{gen: gen, rec: record}}})
+	content := stripANSIForTest(m.logs.vp.GetContent())
+	if n := len(content); n > 2200 {
+		t.Fatalf("viewport received %d bytes of text for a single oversized record, want at most 2200", n)
+	}
+	if !strings.Contains(content, prefix+logs.TruncationMarker) {
+		t.Error("viewport did not keep the complete UTF-8 prefix and truncation marker")
+	}
+	send(m, batchMsg{kind: "logs", gen: gen, closed: true, msgs: []tea.Msg{
+		logMsg{gen: gen, rec: logRec(2, "web", "1", "stdout", "long-after-64")},
+	}})
+	out := plain(m)
+	for _, want := range []string{"long record", logs.TruncationMarker, "long-after-64"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log pane is missing %q", want)
+		}
+	}
+	m.logs.compile(hidden)
+	m.logs.rebuild()
+	if !strings.Contains(plain(m), "long record") {
+		t.Error("grep did not match the retained text beyond the display limit")
+	}
+}
+
 func TestLogsBufferIsCapped(t *testing.T) {
 	m := loadedModel(t, 120, 40)
 	keys(m, "2", "enter")
