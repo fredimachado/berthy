@@ -684,8 +684,28 @@ func TestRunAbandonsRunsOfAPreviousProcessAndKeepsScheduling(t *testing.T) {
 	if n := r.exec.count(); n != 0 {
 		t.Fatalf("the restarted agent ran the occurrence that already had a run: %d", n)
 	}
+	firstPass := make(chan struct{}, 1)
+	started := make(chan struct{}, 1)
+	var first sync.Once
+	r.sched.Now = func() time.Time {
+		now := r.clock.Now()
+		first.Do(func() { firstPass <- struct{}{} })
+		return now
+	}
+	r.exec.fn = func(context.Context, string, []string) (engine.ExecResult, error) {
+		started <- struct{}{}
+		return engine.ExecResult{}, nil
+	}
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	loopDone := make(chan struct{})
+	go func() { defer close(loopDone); r.sched.Run(loopCtx) }()
+	defer func() { stopLoop(); <-loopDone }()
+	waitEvent(t, "the live scheduler's first pass", firstPass)
 	r.clock.Add(time.Minute)
-	r.settle(ctx)
+	waitEvent(t, "the next scheduled run", started)
+	r.sched.Wait()
+	stopLoop()
+	<-loopDone
 	runs = r.runs(t, "tick")
 	if len(runs) != 2 || runs[0].Status != "succeeded" || !runs[0].Scheduled.Equal(time.Date(2026, 11, 16, 10, 1, 0, 0, time.UTC)) {
 		t.Fatalf("finished runs: %+v", runs)

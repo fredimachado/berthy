@@ -135,6 +135,6 @@
 - Rule: In event-driven test rewrites, retain the original observable behavior and bound failure waits, because an earlier or unrelated notification can let a regression pass or hang.
 - Level: 2 for these cases. The contract depends on the fixture and cannot be identified reliably by a general syntax guard.
 - Enforced by: The telemetry live-processing, provider-shutdown and final-flush tests, and the jobs restart scheduling test.
-- Proven: Scratch regressions for shutdown-only processing, outgoing requests without configuration, missing provider shutdown, missing startup and duplicate scheduling each failed their matching test.
-- Existing violations: Four fixed. None baselined; other tests were not exhaustively audited.
+- Proven: Scratch regressions for shutdown-only processing, outgoing requests without configuration, missing provider shutdown, missing startup, duplicate scheduling and a stopped scheduler loop each failed their matching test.
+- Existing violations: Five fixed. None baselined; other tests were not exhaustively audited.
 - Follow-up: None.
