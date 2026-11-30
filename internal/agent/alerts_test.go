@@ -103,6 +103,12 @@ const alertsBlock = `"telegram":{"bot_token_secret":"TELEGRAM_BOT_TOKEN","chat_i
 func bothChannelsStore(t *testing.T, hookURL, members, alertMembers string) *state.Store {
 	t.Helper()
 	s := openIngressStore(t)
+	configureBothChannels(t, s, hookURL, members, alertMembers)
+	return s
+}
+
+func configureBothChannels(t *testing.T, s *state.Store, hookURL, members, alertMembers string) {
+	t.Helper()
 	ctx := context.Background()
 	for name, value := range map[string]string{
 		"TELEGRAM_BOT_TOKEN":    reportsBotToken,
@@ -114,7 +120,6 @@ func bothChannelsStore(t *testing.T, hookURL, members, alertMembers string) *sta
 		}
 	}
 	recordRelease(t, s, "alerts", monitoredManifest(members+`,"alerts":{`+alertsBlock+alertMembers+`}`))
-	return s
 }
 
 func TestAFailedDeployIsOnePostAndOneTelegramMessage(t *testing.T) {
@@ -260,7 +265,8 @@ func TestWebhookFailuresAreLoggedWithoutTheURLOrTheHeaders(t *testing.T) {
 func TestAFailingProbeIsOnePostAndOneTelegramMessage(t *testing.T) {
 	tg, hook := newReportsTelegram(t), newHookReceiver(t)
 	probes := `,"probes":{"site":{"http":"http://` + dialtest.Refused + `/health","failures":1}}`
-	s := bothChannelsStore(t, hook.url(), probes, "")
+	s, updates := newObservedCheckStore(t, "probe:site")
+	configureBothChannels(t, s, hook.url(), probes, "")
 	var mu sync.Mutex
 	var logged []string
 	cfg := monitoringConfig(tg.srv.URL)
@@ -275,6 +281,31 @@ func TestAFailingProbeIsOnePostAndOneTelegramMessage(t *testing.T) {
 	go func() { defer close(done); w.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	waitAlert(t, tg, hook, "probe:site", "check", "probe:site")
+	watchdog := time.NewTimer(30 * time.Second)
+	defer watchdog.Stop()
+	delivered := false
+	for !delivered {
+		select {
+		case update := <-updates:
+			if update.NotifiedState != monitor.Critical {
+				continue
+			}
+			checks, err := s.Checks(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, check := range checks {
+				if check.Name == "probe:site" && check.NotifiedState == monitor.Critical {
+					delivered = true
+				}
+			}
+			if !delivered {
+				t.Fatalf("probe notification not recorded: %+v", checks)
+			}
+		case <-watchdog.C:
+			t.Fatal("probe evaluation did not finish delivery")
+		}
+	}
 	cancel()
 	<-done
 	var texts []string
