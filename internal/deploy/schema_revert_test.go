@@ -2,8 +2,10 @@ package deploy
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -78,6 +80,25 @@ func seedDeploy(t *testing.T, s *state.Store, requestID, image string, out state
 	}
 }
 
+// orderSeedTimes gives timestamp comparisons distinct persisted values.
+func orderSeedTimes(t *testing.T, dir string, requests ...string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for i, request := range requests {
+		timestamp := int64(i+1) * 1000
+		if _, err := db.Exec(`UPDATE operations SET started=? WHERE request_id=?`, timestamp, request); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE releases SET created=? WHERE operation_id=(SELECT id FROM operations WHERE request_id=?)`, timestamp, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // releaseOf is the release a successful deploy of image records.
 func releaseOf(image string, bindings ...state.Binding) *state.Release {
 	raw, _ := json.Marshal(revertManifest())
@@ -140,10 +161,12 @@ func TestSchemaRevertPlansImageRollbackFirst(t *testing.T) {
 }
 
 func TestSchemaRevertRefusesNewerReleaseWithoutTarget(t *testing.T) {
-	s := openStore(t)
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
 	seedDeploy(t, s, "old", "", state.Outcome{State: "succeeded", Release: releaseOf(oldImage)})
 	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
 	seedDeploy(t, s, "newer", "", state.Outcome{State: "succeeded", Release: releaseOf(newerImage)})
+	orderSeedTimes(t, dir, "old", "new", "newer")
 	c := &Controller{Engine: newRevertFake(s, "", nil), Store: s, Environment: "test"}
 	if _, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true}}); !errors.Is(err, errNewerRelease) {
 		t.Fatalf("newer release accepted: %v", err)
@@ -161,9 +184,11 @@ func TestSchemaRevertTargetNeedsRecordedState(t *testing.T) {
 }
 
 func TestSchemaRevertToTargetsRecordedRelease(t *testing.T) {
-	s := openStore(t)
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
 	seedDeploy(t, s, "first", oldImage, state.Outcome{State: "succeeded", SchemaBefore: "v0", SchemaAfter: "v1", Release: releaseOf(oldImage)})
 	seedDeploy(t, s, "second", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
+	orderSeedTimes(t, dir, "first", "second")
 	c := &Controller{Engine: newRevertFake(s, "", nil), Store: s, Environment: "test"}
 	sr, err := c.schemaRevertPlan(context.Background(), Request{DeployRequest: api.DeployRequest{App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)}})
 	if err != nil || sr.Target != "v1" || sr.Image == nil || sr.Image.Digest != oldImage || sr.Prepared.Image != newImage {
@@ -280,12 +305,14 @@ func TestOnlyPlanningRefusalsArePublic(t *testing.T) {
 }
 
 func TestSchemaRevertOperationRecordsRefusal(t *testing.T) {
-	s := openStore(t)
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
 	seedDeploy(t, s, "old", "", state.Outcome{State: "succeeded", Release: releaseOf(oldImage)})
 	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
 	seedDeploy(t, s, "newer", "", state.Outcome{State: "succeeded", Release: releaseOf(newerImage)})
+	orderSeedTimes(t, dir, "old", "new", "newer")
 	op := admitRevert(t, s)
-	c := &Controller{Engine: newRevertFake(s, op.ID, nil), Store: s, Environment: "test"}
+	c := &Controller{Engine: newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1"), Store: s, Environment: "test"}
 	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)
 	if err != nil || got.State != "failed" || got.Err != string(errNewerRelease) {
