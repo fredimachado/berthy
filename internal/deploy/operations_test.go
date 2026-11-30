@@ -3,18 +3,22 @@ package deploy
 import (
 	"berthy/internal/api"
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
 	"berthy/internal/state"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -95,15 +99,31 @@ const runtimeTestManifest = `{"apps":{"app":{"kind":"image","roles":{"web":{}}}}
 
 type runtimeEngine struct {
 	Engine
-	store   *state.Store
-	op      string
-	spec    json.RawMessage
-	updates int
-	fail    bool
+	store          *state.Store
+	op             string
+	spec           json.RawMessage
+	updates        int
+	fail           bool
+	version        uint64
+	writtenVersion uint64
+	updateStatus   engine.UpdateStatus
+	swarmCompleted <-chan struct{}
+	inspect        func(context.Context, engine.ServiceSnapshot) (engine.ServiceSnapshot, error)
 }
 
-func (f *runtimeEngine) InspectService(context.Context, string) (engine.ServiceSnapshot, error) {
-	return engine.ServiceSnapshot{ID: "id", Version: 9, Spec: f.spec}, nil
+func (f *runtimeEngine) InspectService(ctx context.Context, _ string) (engine.ServiceSnapshot, error) {
+	select {
+	case <-f.swarmCompleted:
+		f.version++
+		f.updateStatus.State = "completed"
+		f.swarmCompleted = nil
+	default:
+	}
+	live := engine.ServiceSnapshot{ID: "id", Version: f.version, Spec: f.spec, UpdateStatus: f.updateStatus}
+	if f.inspect != nil {
+		return f.inspect(ctx, live)
+	}
+	return live, nil
 }
 func (f *runtimeEngine) UpdateService(ctx context.Context, id string, v uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
 	intents, err := f.store.Intents(ctx, f.op)
@@ -111,10 +131,18 @@ func (f *runtimeEngine) UpdateService(ctx context.Context, id string, v uint64, 
 		return errors.New("update without durable preimage")
 	}
 	f.updates++
-	if f.fail {
-		return errors.New("lost response")
+	f.writtenVersion = v
+	if v != f.version {
+		return errors.New("stale service version")
 	}
+	if f.fail {
+		return errors.New("lost response: private Docker detail")
+	}
+	replacesTasks := updateHasTasks(f.spec) && updateHasTasks(spec)
 	f.spec = spec
+	if f.updateStatus.State == "" && replacesTasks {
+		f.updateStatus.State = "completed"
+	}
 	return nil
 }
 func (f *runtimeEngine) CreateService(context.Context, json.RawMessage, *engine.RegistryAuth) (string, error) {
@@ -124,11 +152,207 @@ func (f *runtimeEngine) DeleteService(context.Context, string) error {
 	return errors.New("unexpected delete")
 }
 func (f *runtimeEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
-	return []engine.ServiceTask{{ServiceID: "id", DesiredState: "running", State: "running", Slot: 1, ContainerID: "container", Labels: map[string]string{"berthy.operation": f.op}}}, nil
+	var spec struct {
+		Mode struct{ Replicated *struct{ Replicas int } }
+	}
+	replicas := 1
+	if json.Unmarshal(f.spec, &spec) == nil && spec.Mode.Replicated != nil {
+		replicas = spec.Mode.Replicated.Replicas
+	}
+	tasks := make([]engine.ServiceTask, replicas)
+	for i := range tasks {
+		container := "container"
+		if i > 0 {
+			container = fmt.Sprintf("container%d", i+1)
+		}
+		tasks[i] = engine.ServiceTask{ServiceID: "id", DesiredState: "running", State: "running", Slot: uint64(i + 1), ContainerID: container, Labels: map[string]string{"berthy.operation": f.op}}
+	}
+	return tasks, nil
 }
 func (f *runtimeEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
+
+func runtimeSwarmFixture(t *testing.T) (*Controller, *runtimeEngine) {
+	t.Helper()
+	s := openStore(t)
+	ctx := t.Context()
+	first, _, err := s.Admit(ctx, state.Admission{RequestID: "first", ActorID: "a", Kind: "deploy", App: "app", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish(ctx, first.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "app", Manifest: []byte(runtimeTestManifest), Bindings: []state.Binding{{App: "app", Role: "web", Name: "app-web", ServiceID: "id"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	f := &runtimeEngine{store: s, version: 9, spec: json.RawMessage(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
+	return &Controller{Store: s, Engine: f, Environment: "test"}, f
+}
+
+func admitSwarmRuntime(t *testing.T, f *runtimeEngine, kind string) state.Operation {
+	t.Helper()
+	op, _, err := f.store.Admit(t.Context(), state.Admission{RequestID: kind, ActorID: "a", Kind: kind, App: "app", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.op = op.ID
+	return op
+}
+
+func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
+	c, f := runtimeSwarmFixture(t)
+	restart := admitSwarmRuntime(t, f, "restart")
+	f.updateStatus.State = "updating"
+	synctest.Test(t, func(t *testing.T) {
+		completed := make(chan struct{})
+		f.swarmCompleted = completed
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan state.Outcome, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			result <- c.runOperation(ctx, restart, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
+		}()
+		defer func() { cancel(); <-done }()
+
+		synctest.Wait()
+		select {
+		case out := <-result:
+			t.Fatalf("restart returned while Swarm was updating: %+v", out)
+		default:
+		}
+		intents, err := f.store.Intents(ctx, restart.ID)
+		if err != nil || len(intents) != 1 || intents[0].Phase != "issued" {
+			t.Fatalf("restart should be issued but unverified, intents %v, error %v", len(intents), err)
+		}
+		close(completed)
+		select {
+		case out := <-result:
+			if out.State != "succeeded" {
+				t.Fatalf("restart after Swarm completion = %s: %s", out.State, out.Err)
+			}
+			if err := c.finish(ctx, restart, out, target{}); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Fatal("restart did not finish after Swarm completion")
+		}
+
+		scale := admitSwarmRuntime(t, f, "scale")
+		f.updateStatus.State = ""
+		two := 2
+		out := c.runOperation(ctx, scale, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "app", Replicas: &two}})
+		if out.State != "succeeded" || f.updates != 2 || f.writtenVersion != 10 {
+			t.Fatalf("scale = %s: %s, writes %d at version %d", out.State, out.Err, f.updates, f.writtenVersion)
+		}
+		if err := c.finish(ctx, scale, out, target{}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestRuntimeRequiresRecoveryWhenSwarmDoesNotComplete(t *testing.T) {
+	two := 2
+	for _, req := range []api.DeployRequest{
+		{Kind: "restart", App: "app"},
+		{Kind: "scale", App: "app", Replicas: &two},
+	} {
+		for _, status := range []string{"paused", "rollback_completed", "updating"} {
+			t.Run(req.Kind+"/"+status, func(t *testing.T) {
+				c, f := runtimeSwarmFixture(t)
+				op := admitSwarmRuntime(t, f, req.Kind)
+				f.updateStatus.State = status
+				synctest.Test(t, func(t *testing.T) {
+					ctx := t.Context()
+					out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: req})
+					if out.State != "recovery_required" || out.Err != "service update requires recovery" || f.updates != 1 {
+						t.Fatalf("%s with Swarm %s = %s: %s, writes %d", req.Kind, status, out.State, out.Err, f.updates)
+					}
+					if err := c.finish(ctx, op, out, target{}); err != nil {
+						t.Fatal(err)
+					}
+					active, err := f.store.Active(ctx)
+					if err != nil || active.ID != op.ID || active.State != "recovery_required" {
+						t.Fatalf("active operation = %s: %s, error %v", active.ID, active.State, err)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestRuntimeRecoveryLogsPreWriteInspection(t *testing.T) {
+	for _, tc := range []struct {
+		category string
+		inspect  func(*engine.ServiceSnapshot) error
+	}{
+		{"inspection_failed", func(*engine.ServiceSnapshot) error { return errors.New("private Docker detail") }},
+		{"service_changed", func(live *engine.ServiceSnapshot) error { live.ID = "other"; return nil }},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			c, f := runtimeSwarmFixture(t)
+			op := admitSwarmRuntime(t, f, "restart")
+			var output bytes.Buffer
+			c.Log = slog.New(slog.NewJSONHandler(&output, nil))
+			synctest.Test(t, func(t *testing.T) {
+				inspections := 0
+				f.inspect = func(ctx context.Context, live engine.ServiceSnapshot) (engine.ServiceSnapshot, error) {
+					inspections++
+					if inspections == 1 {
+						return live, nil
+					}
+					if err := ctx.Err(); err != nil {
+						t.Fatalf("pre-write inspect context: %v", err)
+					}
+					err := tc.inspect(&live)
+					return live, err
+				}
+				ctx := logctx.With(t.Context(), c.OperationLogger(op))
+				out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
+				if out.State != "recovery_required" || out.Err != "service update requires recovery" || f.updates != 0 || inspections != 2 {
+					t.Fatalf("restart = %s: %s, writes %d, inspections %d", out.State, out.Err, f.updates, inspections)
+				}
+			})
+			assertRuntimeRecoveryLog(t, &output, op.ID, tc.category)
+		})
+	}
+}
+
+func TestRuntimeRecoveryLogsUpdatePhase(t *testing.T) {
+	c, f := runtimeSwarmFixture(t)
+	op := admitSwarmRuntime(t, f, "restart")
+	f.fail = true
+	var output bytes.Buffer
+	c.Log = slog.New(slog.NewJSONHandler(&output, nil))
+	synctest.Test(t, func(t *testing.T) {
+		ctx := logctx.With(t.Context(), c.OperationLogger(op))
+		out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
+		if out.State != "recovery_required" || out.Err != "service update requires recovery" {
+			t.Fatalf("restart = %s: %s", out.State, out.Err)
+		}
+		if err := c.finish(ctx, op, out, target{}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	assertRuntimeRecoveryLog(t, &output, op.ID, "outcome_uncertain")
+}
+
+func assertRuntimeRecoveryLog(t *testing.T, output *bytes.Buffer, opID, category string) {
+	t.Helper()
+	if strings.Contains(output.String(), "private Docker detail") {
+		t.Fatal("recovery log contains raw Docker error")
+	}
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["operation_id"] == opID && record["phase"] == "update" && record["error_category"] == category {
+			return
+		}
+	}
+	t.Fatalf("missing update phase with category %q in log: %s", category, output.String())
+}
+
 func TestRestartJournalAndRecoveryLock(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
