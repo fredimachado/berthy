@@ -930,7 +930,7 @@ func streamOperation(w http.ResponseWriter, r *http.Request, s *state.Store, id 
 			}
 			kind := ev.Kind
 			for _, ch := range kind {
-				if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_') {
+				if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' {
 					kind = "progress"
 					break
 				}

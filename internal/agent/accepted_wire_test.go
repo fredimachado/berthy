@@ -241,8 +241,8 @@ func TestApprovalResultWire(t *testing.T) {
 }
 
 func TestAcceptedSharedContracts(t *testing.T) {
-	var _ func(state.Approval) api.ApprovalInfo = viewApproval
-	var _ func([]string, string) api.ActionPlan = describe
+	var _ func(state.Approval) api.ApprovalInfo = viewApproval //nolint:staticcheck // The explicit signature checks the wire contract.
+	var _ func([]string, string) api.ActionPlan = describe     //nolint:staticcheck // The explicit signature checks the wire contract.
 	_ = api.OperationAccepted{}
 	_ = api.ApprovalHeld{}
 	_ = api.ApprovalRejected{}

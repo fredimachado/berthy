@@ -203,7 +203,7 @@ func matchesRoute(pattern string, rest []string) bool {
 		if i == len(rest) {
 			return false
 		}
-		if segment != rest[i] && !(strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}")) {
+		if segment != rest[i] && (!strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}")) {
 			return false
 		}
 		i++

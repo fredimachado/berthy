@@ -92,9 +92,9 @@ func TestApplyResponseWire(t *testing.T) {
 }
 
 func TestPlanSharedContracts(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.RestoreRequest]) = (*routeRuntime).handleRestore
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.ApplyRequest]) = (*routeRuntime).handleApply
-	var _ func(http.ResponseWriter, api.DeployPlan) = writeDeployFieldPreview
+	var _ func(*routeRuntime, routeCall, readRouteBody[api.RestoreRequest]) = (*routeRuntime).handleRestore //nolint:staticcheck // The explicit signature checks the wire contract.
+	var _ func(*routeRuntime, routeCall, readRouteBody[api.ApplyRequest]) = (*routeRuntime).handleApply     //nolint:staticcheck // The explicit signature checks the wire contract.
+	var _ func(http.ResponseWriter, api.DeployPlan) = writeDeployFieldPreview                               //nolint:staticcheck // The explicit signature checks the wire contract.
 	_ = api.ApplyResult{}
 	_ = api.DeployFieldPreview{DeployPlan: api.DeployPlan{}, ReleaseDiff: api.ReleaseDiff{Fields: []api.DiffField{}}}
 }
