@@ -219,7 +219,7 @@ func TestOpenRuntimeFailsOnAWrongKeyAndHoldsNoLock(t *testing.T) {
 
 func TestRecoveryRetryOnlyForRequired(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		var calls, recovered atomic.Int32
 		active := func(context.Context) (state.Operation, error) {
