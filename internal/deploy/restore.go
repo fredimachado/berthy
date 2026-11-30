@@ -178,7 +178,7 @@ func (c *Controller) planRestore(ctx context.Context, actor Actor, req Request) 
 func (c *Controller) runRestore(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
 	step := func(text string) {
 		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
-			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The restore and its receipt determine the outcome; this event only reports progress.
 		}
 	}
 	if _, err := c.restoreCheck(ctx, actor, req); err != nil {
@@ -226,7 +226,9 @@ func (c *Controller) runRestore(ctx context.Context, op state.Operation, actor A
 	err = c.Restorer.Restore(ctx, op.ID, req.RestoreKey, req.RestoreInto)
 	removed = errors.Is(err, backup.ErrRestoreVolumeRemoved)
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`))
+		if err := c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
+			return state.Outcome{State: "failed", Err: string(errRestoreJournal)}
+		}
 		return state.Outcome{State: "failed", Err: string(restoreRefusal(err, errRestoreFailed))}
 	}
 	if err = c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":true}`)); err != nil {
@@ -250,7 +252,9 @@ func (c *Controller) runRestoreCommand(ctx context.Context, op state.Operation, 
 	step("restoring " + req.RestoreKey + " into the command on " + target)
 	_, err = c.Restorer.RestoreCommand(ctx, op.ID, req.RestoreKey, job)
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`))
+		if err := c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
+			return state.Outcome{State: "failed", Err: string(errRestoreJournal)}
+		}
 		var failure *backup.CommandError
 		if !errors.As(err, &failure) {
 			return state.Outcome{State: "failed", Err: string(restoreRefusal(err, errRestoreFailed))}

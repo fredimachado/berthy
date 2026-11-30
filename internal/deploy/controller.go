@@ -614,12 +614,12 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	case "ingress":
 		c.start(op.ID, logger, func(run context.Context) {
 			outcome := c.runIngress(run, op, actor, req)
-			_ = c.finish(run, op, outcome, target{})
+			c.finishWorker(run, op, outcome, target{})
 		})
 	default:
 		c.start(op.ID, logger, func(run context.Context) {
 			outcome := c.runOperation(run, op, actor, req)
-			_ = c.finish(run, op, outcome, target{})
+			c.finishWorker(run, op, outcome, target{})
 		})
 	}
 	return op, true, nil
@@ -1329,7 +1329,13 @@ func (c *Controller) reserveClaims(ctx context.Context, claims []state.Claim) (r
 // dropReservation ends the in-process lease without releasing any names.
 func (c *Controller) dropReservation(ctx context.Context, r reservation) {
 	if c.FinishReservation != nil {
-		_ = c.FinishReservation(ctx, r.leased, nil, nil)
+		c.reportClaimCleanup(ctx, c.FinishReservation(ctx, r.leased, nil, nil))
+	}
+}
+
+func (c *Controller) reportClaimCleanup(ctx context.Context, err error) {
+	if err != nil {
+		logctx.From(ctx, c.Log).ErrorContext(ctx, "claim cleanup failed")
 	}
 }
 
@@ -1363,7 +1369,10 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 				if err == nil && len(containers) == 0 {
 					if !projectsRead {
 						projectsRead = true
-						projects, _ = c.AppliedComposeProjects(ctx)
+						projects, err = c.AppliedComposeProjects(ctx)
+						if err != nil {
+							projects = nil
+						}
 					}
 					_, applied := projects[claim.Name]
 					absent = projects != nil && !applied
@@ -1436,7 +1445,7 @@ func (c *Controller) finishReservation(ctx context.Context, r reservation) {
 }
 func (c *Controller) finishEligible(ctx context.Context, r reservation, eligible []state.Claim) {
 	if c.FinishReservation != nil {
-		_ = c.FinishReservation(ctx, r.leased, r.added, eligible)
+		c.reportClaimCleanup(ctx, c.FinishReservation(ctx, r.leased, r.added, eligible))
 		return
 	}
 	var release []state.Claim
@@ -1446,7 +1455,7 @@ func (c *Controller) finishEligible(ctx context.Context, r reservation, eligible
 		}
 	}
 	if c.Store != nil {
-		_ = c.Store.ReleaseClaims(ctx, release)
+		c.reportClaimCleanup(ctx, c.Store.ReleaseClaims(ctx, release))
 	}
 }
 
@@ -1477,9 +1486,9 @@ func (c *Controller) settle(ctx context.Context, claims []state.Claim) {
 	}
 	eligible := c.absentClaims(ctx, candidates)
 	if c.FinishReservation != nil {
-		_ = c.FinishReservation(ctx, nil, candidates, eligible)
+		c.reportClaimCleanup(ctx, c.FinishReservation(ctx, nil, candidates, eligible))
 	} else {
-		_ = c.Store.ReleaseClaims(ctx, eligible)
+		c.reportClaimCleanup(ctx, c.Store.ReleaseClaims(ctx, eligible))
 	}
 }
 

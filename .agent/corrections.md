@@ -41,3 +41,27 @@
 - Proven: The test observed four reads for two stored entries and three with an environment override before the fix; both cases use two after it, with the environment token taking precedence.
 - Existing violations: One duplicate lookup fixed; none baselined in checked listing.
 - Follow-up: none.
+
+## 2026-11-30: Report cancellation audit failures
+
+- Rule: In cancellation, report a failed audit write without changing the cancellation decision, because accepted and refused decisions require an audit record.
+- Level: 2. A regression test exercises the store failure; deciding which errors must preserve the result requires semantic judgment.
+- Enforced by: TestCancelReportsAuditWriteFailure.
+- Proven: The test failed with the original discarded audit write and passes with the fixed warning.
+- Existing violations: One fixed; broader audit outside this review was not performed.
+
+## 2026-11-30: Classify Compose removal receipt failures
+
+- Rule: In Compose removal, report a failed completion receipt as a journal failure, because a successful down must not be reported as a failed down.
+- Level: 2. A regression test checks the persisted operation; a general lint rule cannot infer this distinction.
+- Enforced by: TestSuccessfulComposeDownReportsUnwrittenReceipt.
+- Proven: The test failed with the original raw store error and passes with the journal refusal.
+- Existing violations: One fixed; broader receipt audit outside this review was not performed.
+
+## 2026-11-30: Skip permission fixtures for root
+
+- Rule: In the Compose cleanup permission fixture, skip under root because root can remove a directory despite its parent mode.
+- Level: 2. The root and non-root runs exercise the fixture; filesystem privilege cannot be made uniform by a type.
+- Enforced by: TestComposeCleanupFailureIsLogged and the effective-user check in refuseComposeCleanup.
+- Proven: The original fixture failed under root; the fixed fixture skips there and remains exercised as a non-root user.
+- Existing violations: One fixed; broader fixture audit outside this review was not performed.

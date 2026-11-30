@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -240,13 +239,13 @@ func (c *Controller) composeDrift(ctx context.Context, release state.Release, m 
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer c.cleanupCompose(ctx, dir)
 	auth, err := c.stageCompose(ctx, dir, req)
 	if err != nil {
 		return nil, err
 	}
 	if auth != "" {
-		defer os.RemoveAll(auth)
+		defer c.cleanupCompose(ctx, auth)
 	}
 	plan, err := c.composePlanIn(ctx, dir, Actor{Admin: true}, req, false)
 	if err != nil {

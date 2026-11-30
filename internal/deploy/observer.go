@@ -58,6 +58,12 @@ func (c *Controller) finish(ctx context.Context, op state.Operation, o state.Out
 	return nil
 }
 
+func (c *Controller) finishWorker(ctx context.Context, op state.Operation, o state.Outcome, t target) {
+	if err := c.finish(ctx, op, o, t); err != nil {
+		logctx.From(ctx, c.Log).ErrorContext(ctx, "operation finish write failed")
+	}
+}
+
 func (c *Controller) reportHistoryMaintenance(ctx context.Context, err error) error {
 	var pending *state.CommittedMaintenanceError
 	if !errors.As(err, &pending) {
@@ -113,7 +119,7 @@ func (c *Controller) reportEnd(ctx context.Context, op state.Operation, o state.
 			Version    string `json:"version"`
 			VersionTag string `json:"version_tag"`
 		}
-		_ = json.Unmarshal(op.PublicRequest, &req)
+		_ = json.Unmarshal(op.PublicRequest, &req) //nolint:errcheck // The committed outcome determines the event; version metadata is optional.
 		tag, digest = versionParts(req.Version)
 		if req.VersionTag != "" {
 			tag = req.VersionTag

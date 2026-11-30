@@ -268,7 +268,7 @@ func (c *Controller) recordConflicts(ctx context.Context, opID string, conflicts
 		if err != nil {
 			continue
 		}
-		_ = c.Store.AppendEvent(ctx, opID, state.Event{Kind: "conflict", Data: data})
+		_ = c.Store.AppendEvent(ctx, opID, state.Event{Kind: "conflict", Data: data}) //nolint:errcheck // The ingress conflict already determines the refusal.
 	}
 }
 
@@ -500,7 +500,7 @@ func (c *Controller) runIngress(ctx context.Context, op state.Operation, actor A
 	}
 	for _, note := range notes {
 		if data, e := json.Marshal(api.StepEvent{Step: note}); e == nil {
-			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The ingress plan and mutations determine the outcome; this event only reports progress.
 		}
 	}
 	plan, _, _, err := ing.plan(ctx, wants, removable, req.ReplaceExisting)
@@ -551,8 +551,8 @@ func (c *Controller) runIngress(ctx context.Context, op state.Operation, actor A
 	// A connector that already matches is left running, so a repeat apply does not restart it. Otherwise it is rolled out.
 	outcome := state.Outcome{State: "succeeded"}
 	if c.connectorCurrent(ctx, connector, cp.Image, changed) {
-		data, _ := json.Marshal(api.StepEvent{Step: "connector unchanged"}) //nolint:errcheck // A string-only event always marshals.
-		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+		data, _ := json.Marshal(api.StepEvent{Step: "connector unchanged"})        //nolint:errcheck // A string-only event always marshals.
+		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The ingress plan and mutations determine the outcome; this event only reports progress.
 	} else {
 		outcome, _ = c.runDeploy(ctx, op, actor, connector, false)
 		if outcome.State != "succeeded" {

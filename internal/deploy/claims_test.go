@@ -1872,3 +1872,46 @@ func TestComposeConflictIdentifiesTheClaimKindAndServiceMode(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimCleanupReportsWriteFailure(t *testing.T) {
+	for _, mode := range []string{"drop lease", "finish reservation", "settle", "release claims"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			store := openStore(t)
+			claim := state.Claim{Kind: state.ClaimComposeProject, Name: "project"}
+			if err := store.AddClaims(ctx, []state.Claim{claim}); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			c := Controller{Store: store, Engine: newComposeDocker(), Log: slog.New(slog.NewJSONHandler(&output, nil))}
+			if mode != "release claims" {
+				c.FinishReservation = func(context.Context, []state.Claim, []state.Claim, []state.Claim) error {
+					return errors.New("secret store detail")
+				}
+			}
+			r := reservation{leased: []state.Claim{claim}, added: []state.Claim{claim}}
+			switch mode {
+			case "drop lease":
+				c.dropReservation(ctx, r)
+			case "finish reservation":
+				c.finishEligible(ctx, r, []state.Claim{claim})
+			case "settle":
+				c.settle(ctx, []state.Claim{claim})
+			case "release claims":
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				c.finishEligible(ctx, r, []state.Claim{claim})
+			}
+			if records := localLogs(t, &output, "claim cleanup failed"); len(records) != 1 || strings.Contains(output.String(), "secret store detail") {
+				t.Fatalf("want one fixed diagnostic, got %s", output.String())
+			}
+			if mode != "release claims" {
+				held, err := store.Claims(ctx)
+				if err != nil || !slices.Contains(held, claim) {
+					t.Fatalf("claim lost: %v %v", held, err)
+				}
+			}
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/session"
 )
 
@@ -188,7 +189,7 @@ func (c *Controller) OpenSession(ctx context.Context, actor Actor, req session.R
 		if !published {
 			closeCtx, cancel := captureContext(ctx)
 			defer cancel()
-			_ = s.Close(closeCtx)
+			_ = s.Close(closeCtx) //nolint:errcheck // The failed session publication determines the refusal.
 		}
 	}()
 	s.setSize(ctx, req)
@@ -248,7 +249,7 @@ func (c *Controller) openExecSession(ctx context.Context, s *Session, req sessio
 // failure here ends nothing.
 func (s *Session) setSize(ctx context.Context, req session.Request) {
 	if req.TTY && req.Size != nil {
-		_ = s.resize(ctx, *req.Size)
+		_ = s.resize(ctx, *req.Size) //nolint:errcheck // Docker's default terminal size remains usable if the initial resize fails.
 	}
 }
 
@@ -294,7 +295,7 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 		if !exited.Load() {
 			// The person left while the command ran. It may ignore SIGTERM, so Docker kills it after the grace; a failure to
 			// stop is not final, because the removal below kills it as well.
-			_ = e.StopContainer(ctx, container, sessionStopGrace)
+			_ = e.StopContainer(ctx, container, sessionStopGrace) //nolint:errcheck // Container removal below also stops the process and determines cleanup success.
 		}
 		err := e.RemoveContainer(ctx, container)
 		var status *engine.StatusError
@@ -306,7 +307,7 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 	fail := func(err error) error {
 		rmCtx, cancel := captureContext(ctx)
 		defer cancel()
-		_ = e.RemoveContainer(rmCtx, container)
+		_ = e.RemoveContainer(rmCtx, container) //nolint:errcheck // The failed attach or start determines the session refusal.
 		return err
 	}
 	// The attach comes before the start, so the first output is not lost.
@@ -315,7 +316,7 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 		return fail(errors.New("interactive session unavailable"))
 	}
 	if err = e.StartContainer(ctx, container); err != nil {
-		stream.Close()
+		stream.Close() //nolint:errcheck // The failed container start determines the session refusal.
 		return fail(errors.New("interactive session unavailable"))
 	}
 	s.Target, s.stream = t.Release.Digest, stream
@@ -329,7 +330,9 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 			timedOut.Store(true)
 			stopCtx, cancel := captureContext(s.ctx)
 			defer cancel()
-			_ = e.StopContainer(stopCtx, container, runStopGrace)
+			if err := e.StopContainer(stopCtx, container, runStopGrace); err != nil {
+				logctx.From(stopCtx, c.Log).ErrorContext(stopCtx, "session timeout stop failed")
+			}
 		})
 	}
 	s.wait = func(ctx context.Context) (int, error) {
@@ -381,8 +384,11 @@ func (s *Session) Wait(ctx context.Context) (int, error) { return s.wait(ctx) }
 func (s *Session) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.cancel()
-		s.stream.Close()
+		streamErr := s.stream.Close()
 		s.closeErr = s.release(ctx)
+		if s.closeErr == nil {
+			s.closeErr = streamErr
+		}
 		s.c.sessions.remove(s)
 	})
 	return s.closeErr
@@ -404,7 +410,7 @@ func (c *Controller) CloseSessions(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = s.Close(ctx)
+			_ = s.Close(ctx) //nolint:errcheck // Shutdown cannot return a session cleanup result to a disconnected client.
 		}()
 	}
 	wg.Wait()

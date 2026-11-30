@@ -359,7 +359,7 @@ func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Ac
 	defer c.finishRemoval(ctx, pending, owner, &outcome)
 	step := func(text string) {
 		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
-			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The removal steps determine the outcome; this event is progress only.
 		}
 	}
 	r, err := c.removalFor(ctx, actor, req)
@@ -367,7 +367,7 @@ func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Ac
 		return removeFailure(err, errRemovePreflight)
 	}
 	for _, blocker := range r.plan.Blockers {
-		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(blocker)})
+		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(blocker)}) //nolint:errcheck // The first blocker determines the refusal.
 	}
 	if len(r.plan.Blockers) > 0 {
 		return removeFailure(Refusal(r.plan.Blockers[0]), errRemovePreflight)
@@ -692,7 +692,7 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 	}
 	var targets []state.Claim
 	receipt := func(ok bool) json.RawMessage {
-		data, _ := json.Marshal(struct {
+		data, _ := json.Marshal(struct { //nolint:errcheck // The receipt contains only a bool and string-valued claims.
 			OK      bool          `json:"ok"`
 			Targets []state.Claim `json:"targets,omitempty"`
 		}{ok, targets})
@@ -703,14 +703,19 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 		return c.Store.MarkStep(ctx, opID, ordinal, "issued", receipt(false))
 	})
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(false))
+		if err := c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(false)); err != nil {
+			return errRemoveJournal
+		}
 		var refusal Refusal
 		if errors.As(err, &refusal) {
 			return err
 		}
 		return errRemoveCompose
 	}
-	return c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(true))
+	if err := c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(true)); err != nil {
+		return errRemoveJournal
+	}
+	return nil
 }
 
 // composeDown runs `compose down --remove-orphans`, with --volumes when asked, confirms no container of the project is
@@ -798,7 +803,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 		if run.Dir, err = c.newComposeDir(".down-"); err != nil {
 			return err
 		}
-		defer os.RemoveAll(run.Dir)
+		defer c.cleanupCompose(ctx, run.Dir)
 		run.NoFiles = true
 	}
 	dctx, cancel := context.WithTimeout(ctx, composeDownLimit)
@@ -829,7 +834,9 @@ func (c *Controller) recoverRemove(ctx context.Context, op state.Operation, inte
 		switch i.Kind {
 		case removeServiceKind:
 			if err := c.deleteBoundService(ctx, i); err == nil {
-				_ = c.Store.MarkStep(ctx, op.ID, i.Ordinal, "finished", json.RawMessage(`{}`))
+				if err := c.Store.MarkStep(ctx, op.ID, i.Ordinal, "finished", json.RawMessage(`{}`)); err != nil {
+					return errRemoveJournal
+				}
 			}
 		case composeDownKind:
 			// A later removal reserves the project before repeating its destructive down.

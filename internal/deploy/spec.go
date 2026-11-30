@@ -44,8 +44,8 @@ func logDriverSpec(name string, options map[string]string) map[string]any {
 // sameLogDriver reports whether two LogDrivers are the same. A missing one and an empty one are the same, as are null and
 // absent options, because Docker stores neither.
 func sameLogDriver(a, b map[string]any) bool {
-	x, _ := json.Marshal(map[string]any{"LogDriver": a})
-	y, _ := json.Marshal(map[string]any{"LogDriver": b})
+	x, _ := json.Marshal(map[string]any{"LogDriver": a}) //nolint:errcheck // The driver comes from a decoded JSON spec, so its values can be encoded.
+	y, _ := json.Marshal(map[string]any{"LogDriver": b}) //nolint:errcheck // The driver comes from a decoded JSON spec, so its values can be encoded.
 	return sameSpec(x, y)
 }
 

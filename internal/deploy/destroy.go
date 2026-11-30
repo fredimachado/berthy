@@ -344,7 +344,7 @@ func (c *Controller) runDestroy(ctx context.Context, op state.Operation, actor A
 	defer c.finishRemoval(ctx, pending, owner, &outcome)
 	step := func(text string) {
 		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
-			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The destroy steps determine the outcome; this event only reports progress.
 		}
 	}
 	d, err := c.destroyFor(ctx, actor, req)
@@ -352,7 +352,7 @@ func (c *Controller) runDestroy(ctx context.Context, op state.Operation, actor A
 		return removeFailure(err, errDestroyPreflight)
 	}
 	for _, blocker := range d.plan.Blockers {
-		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(blocker)})
+		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(blocker)}) //nolint:errcheck // The first blocker determines the refusal.
 	}
 	if len(d.plan.Blockers) > 0 {
 		return removeFailure(Refusal(d.plan.Blockers[0]), errDestroyPreflight)

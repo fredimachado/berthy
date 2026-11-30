@@ -71,7 +71,7 @@ func hookFailureText(err error, when string) string {
 func (c *Controller) runBackupHook(ctx context.Context, opID string, p preparedPlan, kind string, index int, name string) error {
 	step := func(text string) {
 		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
-			_ = c.Store.AppendEvent(ctx, opID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, opID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The backup result determines the hook outcome; this event only reports progress.
 		}
 	}
 	fail := func(detail string) error {

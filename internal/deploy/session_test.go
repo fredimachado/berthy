@@ -1,15 +1,18 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/engine"
@@ -684,4 +687,58 @@ func TestInteractiveResizePanicDropsVolumeLease(t *testing.T) {
 	if finished != 1 {
 		t.Fatalf("lease finishes: %d", finished)
 	}
+}
+
+// closeErrorConn closes its peer while reporting that the close failed.
+type closeErrorConn struct{ net.Conn }
+
+func (c closeErrorConn) Close() error {
+	_ = c.Conn.Close()
+	return errors.New("close failed")
+}
+
+func TestSessionCloseReportsStreamCloseFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a, b := net.Pipe()
+	defer b.Close()
+	c := &Controller{}
+	s := &Session{ctx: ctx, cancel: cancel, stream: engine.NewStream(ctx, closeErrorConn{a}), c: c, release: func(context.Context) error { return nil }}
+	if err := s.Close(context.Background()); err == nil || err.Error() != "close failed" {
+		t.Fatalf("Close = %v, want stream close failure", err)
+	}
+}
+
+type failingSessionStop struct {
+	*runSessionFake
+	attempted chan struct{}
+}
+
+func (f failingSessionStop) StopContainer(context.Context, string, int) error {
+	f.once.Do(func() { close(f.attempted) })
+	return errors.New("secret docker detail")
+}
+
+func TestSessionTimeoutLogsStopFailure(t *testing.T) {
+	c, f := runSessionFixture(t)
+	var output bytes.Buffer
+	c.Log = slog.New(slog.NewJSONHandler(&output, nil))
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		attempted := make(chan struct{})
+		c.Engine = failingSessionStop{f, attempted}
+		s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}, Timeout: "1s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close(ctx)
+		select {
+		case <-attempted:
+		case <-time.After(time.Minute):
+			t.Fatal("timeout did not attempt to stop the container")
+		}
+		synctest.Wait()
+		if records := localLogs(t, &output, "session timeout stop failed"); len(records) != 1 || strings.Contains(output.String(), "secret docker detail") {
+			t.Fatalf("want one fixed diagnostic, got %s", output.String())
+		}
+	})
 }
