@@ -196,7 +196,22 @@ func deployWeb(t *testing.T, c *Controller, s *state.Store, request, digest stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	return waitOperation(t, s, op.ID)
+	return waitOperation(t, c, op.ID)
+}
+
+// deployWebAfterTasks waits until the fake has observed the target tasks before draining.
+func deployWebAfterTasks(t *testing.T, c *Controller, request, digest string, m manifest.Manifest, observed <-chan struct{}) state.Operation {
+	t.Helper()
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: request, App: "web", Version: "sha256:" + strings.Repeat(digest, 64), Manifest: m}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-observed:
+	case <-time.After(testWait):
+		t.Fatal("target tasks were not observed")
+	}
+	return waitOperation(t, c, op.ID)
 }
 
 func storedDiagnostics(t *testing.T, s *state.Store, id string) []Diagnostic {
@@ -280,40 +295,47 @@ func TestEvidenceKeepsFiveNewestTasksPerRole(t *testing.T) {
 }
 
 func TestUpdatedRoleThatNeverBecameHealthyRecordsItsHealthLog(t *testing.T) {
-	f := newDiagFake()
-	f.tasksFor = func(generation, image string) []engine.ServiceTask {
-		labels := map[string]string{"berthy.operation": generation}
-		if strings.Contains(image, strings.Repeat("b", 64)) {
-			return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
+	synctest.Test(t, func(t *testing.T) {
+		observed := make(chan struct{}, 1)
+		f := newDiagFake()
+		f.tasksFor = func(generation, image string) []engine.ServiceTask {
+			labels := map[string]string{"berthy.operation": generation}
+			if strings.Contains(image, strings.Repeat("b", 64)) {
+				select {
+				case observed <- struct{}{}:
+				default:
+				}
+				return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
+			}
+			return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image}}
 		}
-		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image}}
-	}
-	probe := func(sec int) engine.HealthProbe {
-		return engine.HealthProbe{Start: time.Date(2026, 11, 16, 10, 0, sec, 0, time.UTC), ExitCode: 1, Output: "cannot connect to hunter2-secret@db"}
-	}
-	f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "running", Health: "starting", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
-	f.tails = map[string]string{"c-bad": "2026-11-16T10:00:01Z stdout waiting for the database\n"}
-	c, s := diagController(t, f)
-	if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte("hunter2-secret")); err != nil {
-		t.Fatal(err)
-	}
-	if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil)); op.State != "succeeded" {
-		t.Fatalf("first deploy %s %s", op.State, op.Err)
-	}
-	op := deployWeb(t, c, s, "second", "b", webManifest("300ms", nil))
-	if op.State != "rolled_back" || op.Reason != "role web: container never became healthy (last check: exit 1)" {
-		t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
-	}
-	got := storedDiagnostics(t, s, op.ID)
-	if len(got) != 1 || got[0].TaskID != "bad" || got[0].Health != "starting" || len(got[0].HealthLog) != 3 {
-		t.Fatalf("diagnostics %+v", got)
-	}
-	if strings.Contains(got[0].HealthLog[0].Output, "hunter2-secret") || !strings.Contains(got[0].HealthLog[0].Output, "[redacted]") {
-		t.Fatalf("health output was not redacted: %q", got[0].HealthLog[0].Output)
-	}
-	if strings.Contains(op.Reason, "cannot connect") {
-		t.Fatal("health-check output leaked into the public reason")
-	}
+		probe := func(sec int) engine.HealthProbe {
+			return engine.HealthProbe{Start: time.Date(2026, 11, 16, 10, 0, sec, 0, time.UTC), ExitCode: 1, Output: "cannot connect to hunter2-secret@db"}
+		}
+		f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "running", Health: "starting", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
+		f.tails = map[string]string{"c-bad": "2026-11-16T10:00:01Z stdout waiting for the database\n"}
+		c, s := diagController(t, f)
+		if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte("hunter2-secret")); err != nil {
+			t.Fatal(err)
+		}
+		if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil)); op.State != "succeeded" {
+			t.Fatalf("first deploy %s %s", op.State, op.Err)
+		}
+		op := deployWebAfterTasks(t, c, "second", "b", webManifest("300ms", nil), observed)
+		if op.State != "rolled_back" || op.Reason != "role web: container never became healthy (last check: exit 1)" {
+			t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
+		}
+		got := storedDiagnostics(t, s, op.ID)
+		if len(got) != 1 || got[0].TaskID != "bad" || got[0].Health != "starting" || len(got[0].HealthLog) != 3 {
+			t.Fatalf("diagnostics %+v", got)
+		}
+		if strings.Contains(got[0].HealthLog[0].Output, "hunter2-secret") || !strings.Contains(got[0].HealthLog[0].Output, "[redacted]") {
+			t.Fatalf("health output was not redacted: %q", got[0].HealthLog[0].Output)
+		}
+		if strings.Contains(op.Reason, "cannot connect") {
+			t.Fatal("health-check output leaked into the public reason")
+		}
+	})
 }
 
 func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
@@ -331,35 +353,57 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newDiagFake()
-			f.tasksFor = func(generation, _ string) []engine.ServiceTask { return tc.tasks(generation) }
-			f.diagnose = tc.diagnose
-			f.tails = map[string]string{"c1": "Killed\n", "cs": "booting\n"}
-			c, s := diagController(t, f)
-			op := deployWeb(t, c, s, "first", "a", webManifest("200ms", nil))
-			if op.State != "failed" || op.Reason != tc.reason {
-				t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
-			}
-			if len(storedDiagnostics(t, s, op.ID)) != 1 {
-				t.Fatal("evidence not stored")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				observed := make(chan struct{}, 1)
+				f := newDiagFake()
+				f.tasksFor = func(generation, _ string) []engine.ServiceTask {
+					select {
+					case observed <- struct{}{}:
+					default:
+					}
+					return tc.tasks(generation)
+				}
+				f.diagnose = tc.diagnose
+				f.tails = map[string]string{"c1": "Killed\n", "cs": "booting\n"}
+				c, s := diagController(t, f)
+				start := time.Now()
+				op := deployWebAfterTasks(t, c, "first", "a", webManifest("200ms", nil), observed)
+				if tc.name == "starting" && time.Since(start) != 200*time.Millisecond {
+					t.Fatalf("starting deploy ended after %v", time.Since(start))
+				}
+				if op.State != "failed" || op.Reason != tc.reason {
+					t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
+				}
+				if len(storedDiagnostics(t, s, op.ID)) != 1 {
+					t.Fatal("evidence not stored")
+				}
+			})
 		})
 	}
 }
 
 func TestUnreadableEvidenceIsNotedNotFatal(t *testing.T) {
-	f := newDiagFake()
-	f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 1)[:1] }
-	f.diagnose = exitedContainers(1, "starting") // no log tail for c1
-	c, s := diagController(t, f)
-	op := deployWeb(t, c, s, "first", "a", webManifest("200ms", nil))
-	got := storedDiagnostics(t, s, op.ID)
-	if len(got) != 1 || got[0].Logs != "" || !strings.Contains(got[0].Error, "logs unavailable") || got[0].ExitCode == nil {
-		t.Fatalf("diagnostics %+v", got)
-	}
-	if op.Reason != "role web: task exited with code 1" {
-		t.Fatalf("reason %q", op.Reason)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		observed := make(chan struct{}, 1)
+		f := newDiagFake()
+		f.tasksFor = func(generation, _ string) []engine.ServiceTask {
+			select {
+			case observed <- struct{}{}:
+			default:
+			}
+			return failedTasks(generation, 1)[:1]
+		}
+		f.diagnose = exitedContainers(1, "starting") // no log tail for c1
+		c, s := diagController(t, f)
+		op := deployWebAfterTasks(t, c, "first", "a", webManifest("200ms", nil), observed)
+		got := storedDiagnostics(t, s, op.ID)
+		if len(got) != 1 || got[0].Logs != "" || !strings.Contains(got[0].Error, "logs unavailable") || got[0].ExitCode == nil {
+			t.Fatalf("diagnostics %+v", got)
+		}
+		if op.Reason != "role web: task exited with code 1" {
+			t.Fatalf("reason %q", op.Reason)
+		}
+	})
 }
 
 func TestDiagnosticsTotalStaysWithinOneMiB(t *testing.T) {

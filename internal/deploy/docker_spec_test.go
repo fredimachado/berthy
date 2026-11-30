@@ -108,23 +108,22 @@ func dockerManifest(plain map[string]string) manifest.Manifest {
 	return manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Env: manifest.Env{Plain: plain}, Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
 }
 
-// waitOperation polls until the operation leaves the running state.
-func waitOperation(t *testing.T, s *state.Store, id string) state.Operation {
+// waitOperation joins the worker before reading its terminal state.
+func waitOperation(t *testing.T, c *Controller, id string) state.Operation {
 	t.Helper()
-	deadline := time.Now().Add(testWait)
-	for {
-		got, err := s.Operation(context.Background(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.State != "running" {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("operation did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
+	if err := c.Drain(ctx); err != nil {
+		t.Fatal(err)
 	}
+	got, err := c.Store.Operation(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State == "running" {
+		t.Fatal("operation still running after drain")
+	}
+	return got
 }
 
 func TestDockerStoredSpecDeploysAppWithoutEnv(t *testing.T) {
@@ -134,7 +133,7 @@ func TestDockerStoredSpecDeploysAppWithoutEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 		t.Fatalf("state %s: %s", got.State, got.Err)
 	}
 	if _, err = s.Applied(context.Background(), "web"); err != nil {
@@ -154,7 +153,7 @@ func TestDockerStoredSpecUpdatesToAppWithoutEnv(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %s %s", req.RequestID, got.State, got.Err)
 		}
 	}
@@ -238,7 +237,7 @@ func TestRoleHealthWithoutStartPeriodDeploys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 		t.Fatalf("state %s: %s", got.State, got.Err)
 	}
 }
@@ -339,7 +338,7 @@ func TestRoleWithANamedVolumeDeploysAndUpdates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %s %s", req.RequestID, got.State, got.Err)
 		}
 	}

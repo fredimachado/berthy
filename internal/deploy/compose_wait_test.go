@@ -156,7 +156,7 @@ func composeOutcome(t *testing.T, runner *fakeCompose) (*Controller, string, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State == "succeeded" {
 		if _, err := s.Applied(context.Background(), "db"); err != nil {
 			t.Fatalf("no release recorded: %v", err)
@@ -630,27 +630,67 @@ func TestComposeWaitEndsAtAHealthEventOfTheProject(t *testing.T) {
 	})
 }
 
+type composeObservationAt struct {
+	at    time.Time
+	polls int
+	ended bool
+	err   error
+}
+
+// observeComposeAfter records the worker state at a virtual boundary.
+func observeComposeAfter(t *testing.T, runner *fakeCompose, done <-chan error, delay time.Duration) composeObservationAt {
+	t.Helper()
+	observed := make(chan composeObservationAt, 1)
+	time.AfterFunc(delay, func() {
+		state := composeObservationAt{at: time.Now(), polls: runner.psRuns()}
+		select {
+		case state.err = <-done:
+			state.ended = true
+		default:
+		}
+		observed <- state
+	})
+	select {
+	case value := <-observed:
+		return value
+	case <-time.After(testWait):
+		t.Fatal("boundary observation did not occur")
+	}
+	return composeObservationAt{}
+}
+
 func TestComposeRequiresFullReadyHold(t *testing.T) {
 	t.Run("event before boundary", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			runner := &fakeCompose{ps: []string{psWeb}}
+			start := time.Now()
 			docker, done := startComposeWait(t, runner, nil)
-			time.Sleep(2 * time.Second)
-			synctest.Wait()
 			requireComposeWaiting(t, done, "before the readiness hold ended")
 			polls := runner.psRuns()
+			<-time.After(2 * time.Second)
 			sendComposeHealth(t, docker)
 			if runner.psRuns() <= polls {
 				t.Fatal("the event did not wake a poll during the hold")
 			}
-			time.Sleep(rolloutMonitor - 2*time.Second - time.Millisecond)
-			synctest.Wait()
-			requireComposeWaiting(t, done, "before the readiness hold ended")
-			polls = runner.psRuns()
-			time.Sleep(time.Millisecond)
-			synctest.Wait()
-			requireComposeWaitResult(t, done, nil)
-			if runner.psRuns() <= polls {
+			before := observeComposeAfter(t, runner, done, rolloutMonitor-2*time.Second-time.Millisecond)
+			if before.ended {
+				t.Fatalf("wait returned %v before the readiness hold ended", before.err)
+			}
+			if elapsed := before.at.Sub(start); elapsed != rolloutMonitor-time.Millisecond {
+				t.Fatalf("observation at %v", elapsed)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(testWait):
+				t.Fatal("wait did not finish")
+			}
+			if elapsed := time.Since(start); elapsed != rolloutMonitor {
+				t.Fatalf("hold ended after %v", elapsed)
+			}
+			if runner.psRuns() <= before.polls {
 				t.Fatal("the hold ended without a fresh poll")
 			}
 		})
@@ -658,8 +698,11 @@ func TestComposeRequiresFullReadyHold(t *testing.T) {
 	t.Run("read crossing boundary", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			release := make(chan struct{})
+			started := make(chan struct{}, 1)
+			var releaseOnce sync.Once
 			runner := &fakeCompose{onPS: func(ctx context.Context, poll int) error {
 				if poll == 2 {
+					started <- struct{}{}
 					select {
 					case <-release:
 					case <-ctx.Done():
@@ -669,12 +712,23 @@ func TestComposeRequiresFullReadyHold(t *testing.T) {
 				return nil
 			}}
 			docker, done := startComposeWait(t, runner, nil)
-			time.Sleep(rolloutMonitor - time.Second)
-			sendComposeHealth(t, docker)
-			time.Sleep(2 * time.Second)
-			close(release)
-			synctest.Wait()
-			requireComposeWaitResult(t, done, nil)
+			t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+			ev := engine.Event{Type: "container", Action: "health_status", Attributes: map[string]string{"com.docker.compose.project": "shop-db"}}
+			time.AfterFunc(rolloutMonitor-time.Second, func() { docker.events <- ev })
+			select {
+			case <-started:
+			case <-time.After(testWait):
+				t.Fatal("second poll did not start")
+			}
+			time.AfterFunc(2*time.Second, func() { releaseOnce.Do(func() { close(release) }) })
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(testWait):
+				t.Fatal("wait did not finish")
+			}
 			if runner.psRuns() <= 2 {
 				t.Fatal("a poll begun before the boundary confirmed readiness when it finished afterward")
 			}
@@ -693,36 +747,57 @@ func TestComposeReadyHoldRestartsAfterGap(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				gapObserved := make(chan struct{}, 1)
 				runner := &fakeCompose{ps: []string{psWeb, psWeb, tt.gap, psWeb}, onPS: func(_ context.Context, poll int) error {
 					if poll == 3 {
+						gapObserved <- struct{}{}
 						return tt.err
 					}
 					return nil
 				}}
 				docker, done := startComposeWait(t, runner, nil)
-				time.Sleep(250 * time.Millisecond)
 				sendComposeHealth(t, docker)
-				time.Sleep(1750 * time.Millisecond)
+				ev := engine.Event{Type: "container", Action: "health_status", Attributes: map[string]string{"com.docker.compose.project": "shop-db"}}
+				time.AfterFunc(2*time.Second, func() { docker.events <- ev })
+				select {
+				case <-gapObserved:
+				case <-time.After(testWait):
+					t.Fatal("gap poll did not start")
+				}
 				synctest.Wait()
-				requireComposeWaiting(t, done, "before the gap in readiness")
-				sendComposeHealth(t, docker)
 				requireComposeWaiting(t, done, "after the gap interrupted the hold")
+				sendComposeHealth(t, docker)
+				recoveryStart := time.Now()
 				polls := runner.psRuns()
-				time.Sleep(rolloutMonitor - time.Second)
-				synctest.Wait()
-				if runner.psRuns() != polls {
+				beforeOld := observeComposeAfter(t, runner, done, rolloutMonitor-time.Second)
+				if beforeOld.ended {
+					t.Fatalf("wait returned %v before the replacement hold ended", beforeOld.err)
+				}
+				if beforeOld.polls != polls {
 					t.Fatal("the previous hold still scheduled a poll after the gap")
 				}
 				sendComposeHealth(t, docker)
 				if runner.psRuns() <= polls {
 					t.Fatal("the event did not wake a poll after recovery")
 				}
-				time.Sleep(rolloutMonitor - time.Millisecond)
-				synctest.Wait()
-				requireComposeWaiting(t, done, "before the replacement hold ended")
-				time.Sleep(time.Millisecond)
-				synctest.Wait()
-				requireComposeWaitResult(t, done, nil)
+				before := observeComposeAfter(t, runner, done, time.Second-time.Millisecond)
+				if before.ended {
+					t.Fatalf("wait returned %v before the replacement hold ended", before.err)
+				}
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(testWait):
+					t.Fatal("wait did not finish")
+				}
+				if elapsed := time.Since(recoveryStart); elapsed != rolloutMonitor {
+					t.Fatalf("replacement hold ended after %v", elapsed)
+				}
+				if runner.psRuns() <= before.polls {
+					t.Fatal("the replacement hold ended without a fresh poll")
+				}
 			})
 		})
 	}
@@ -734,9 +809,7 @@ func TestComposeExitDuringReadyHold(t *testing.T) {
 		const failed = `{"ID":"` + workerID + `","Service":"worker","State":"exited","ExitCode":1}`
 		runner := &fakeCompose{ps: []string{running, running, failed}}
 		docker, done := startComposeWait(t, runner, nil)
-		time.Sleep(time.Second)
 		sendComposeHealth(t, docker)
-		time.Sleep(2 * time.Second)
 		sendComposeHealth(t, docker)
 		requireComposeWaitResult(t, done, Refusal("service worker exited with code 1"))
 	})
@@ -765,19 +838,21 @@ func TestComposeDeadlineCutsOffReadyHold(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			paceWith(t, time.Hour, time.Hour, 0)
 			var readExpired bool
+			var readAt time.Time
 			deadline := time.Now().Add(rolloutMonitor + time.Second)
 			runner := &fakeCompose{onPS: func(ctx context.Context, poll int) error {
 				if poll == 2 {
 					// Model a read that returns valid output despite the deadline passing in flight.
-					time.Sleep(2 * time.Second)
+					<-ctx.Done()
 					readExpired = ctx.Err() == context.DeadlineExceeded
+					readAt = time.Now()
 				}
 				return nil
 			}}
 			c := Controller{Compose: runner, Engine: newComposeDocker()}
 			checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), deadline.Add(-rolloutMonitor-time.Second), deadline, rolloutMonitor+time.Second), composeHoldRefusal)
-			if !readExpired {
-				t.Fatal("the deploy deadline did not bound the confirmation read")
+			if !readExpired || !readAt.Equal(deadline) {
+				t.Fatalf("confirmation read expired at %v, want %v", readAt, deadline)
 			}
 		})
 	})

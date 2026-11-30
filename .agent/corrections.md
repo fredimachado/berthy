@@ -65,3 +65,67 @@
 - Enforced by: TestComposeCleanupFailureIsLogged and the effective-user check in refuseComposeCleanup.
 - Proven: The original fixture failed under root; the fixed fixture skips there and remains exercised as a non-root user.
 - Existing violations: One fixed; broader fixture audit outside this review was not performed.
+
+## 2026-11-30: Order timestamp comparison fixtures
+- Rule: In tests that compare persisted timestamps, set distinct fixture times because millisecond clock resolution can make sequential records equal.
+- Level: 2; the affected behavior tests enforce the required ordering, while a general pattern check cannot identify which timestamps a test compares.
+- Enforced by: TestSchemaRevertToTargetsRecordedRelease, TestSchemaRevertRefusesNewerReleaseWithoutTarget, and TestSchemaRevertOperationRecordsRefusal.
+- Proven: all three failed when their fixture timestamps were made equal.
+- Existing violations: 3 fixed; no other comparisons of release creation with migration start were found.
+- Follow-up: none.
+
+## 2026-11-30: Cancel a blocked drain
+- Rule: In tests of cancellation during a wait, establish that the call is blocked before cancelling because an already cancelled context exercises only entry handling.
+- Level: 2; the behavioral test detects the regression, while a general pattern check cannot establish when a concurrent call blocks.
+- Enforced by: TestDrainReturnsWhenTheOperationsHaveEnded.
+- Proven: the test failed when Drain checked cancellation only at entry.
+- Existing violations: 1 fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Share job cancellation setup
+- Rule: In the two job cancellation tests, share the run-and-cancel fixture because duplicate synchronization can drift.
+- Level: 1; both tests use runCancelledJob; a broader rule would require judgment about unrelated tests.
+- Enforced by: runCancelledJob.
+- Proven: both tests failed when the fake stopped signalling container-wait entry.
+- Existing violations: 2 duplicated sequences consolidated.
+- Follow-up: none.
+
+## 2026-11-30: Observe rollout boundaries exactly
+- Rule: In rollout hold tests, assert the exact virtual completion time and a fresh poll because a late confirmation can otherwise pass.
+- Level: 2; the behavior tests detect the timing regression, which a generic lint rule cannot identify.
+- Enforced by: TestComposeRequiresFullReadyHold, TestComposeReadyHoldRestartsAfterGap, TestRolloutRequiresAFullHealthyMonitor, TestRolloutRestartsTheHealthyMonitor and TestRolloutPollMustStartAfterHoldBoundary.
+- Proven: each affected hold failed with a six-second completion for a five-second hold.
+- Existing violations: five affected tests fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Bound poll notifications and cancellation races
+- Rule: In test fakes, signal only events the test consumes and make race outcomes deterministic where they are required, because blocked notification sends can hang teardown and scheduling cannot guarantee an accepted cancellation.
+- Level: 2; the behavior tests check bounded notification and both guaranteed cancellation outcomes.
+- Enforced by: TestHealthWaitSurvivesTheFeedDroppingMidWait, TestRolloutPollMustStartAfterHoldBoundary and TestCancelRacesThePointOfNoReturn.
+- Proven: continuous-poll mutations failed without hanging; forced refusal and a missing refusal error failed their guaranteed rounds.
+- Existing violations: three affected tests fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Check the caller return at a cutoff
+- Rule: In cutoff tests, assert when the worker returns as well as when its blocked read ends, because it can return late after the read expires.
+- Level: 2; TestStartupReadCannotOutliveTheCutoff checks both times.
+- Enforced by: TestStartupReadCannotOutliveTheCutoff.
+- Proven: a one-second delay after the read made all four cases fail.
+- Existing violations: one fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Check Compose event subscriptions
+- Rule: In a Compose health-event test, check the subscription matcher before sending the event because direct channel delivery can hide a rejected event.
+- Level: 2; the test checks the matcher through sendComposeHealth. A generic channel-send guard cannot distinguish events already checked by their tests.
+- Enforced by: TestComposeRequiresFullReadyHold/event_before_boundary and sendComposeHealth.
+- Proven: rejecting project health events made the test fail at the matcher assertion.
+- Existing violations: one fixed; two other timed direct health sends remain outside this requested test.
+- Follow-up: inspect the remaining timed sends when their tests are next changed.
+
+## 2026-11-30: Observe rollout waits before their deadlines
+- Rule: In rollout deadline tests, assert the fake state was read and the wait returned at its virtual deadline, because any early error can otherwise pass without exercising the wait.
+- Level: 2; the affected behavior tests detect the regression, which depends on the semantics of each wait.
+- Enforced by: TestHealthWaitHonorsDeadline, TestDrainWaitsForRetiringTask, TestUpdateWaitsForNativeCompletion, TestWaitHealthyIgnoresFailuresOfOtherGenerationsAndBelowTheLimit and TestWaitHealthyWithoutALimitNeverGivesUp.
+- Proven: deadline errors after the first read made all five tests fail their elapsed-time assertions; errors before the first read made the three observation tests fail their read assertions.
+- Existing violations: five tests fixed; no baseline added.
+- Follow-up: none.

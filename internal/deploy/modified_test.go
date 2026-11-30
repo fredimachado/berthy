@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"berthy/internal/api"
 	"berthy/internal/manifest"
@@ -29,8 +28,6 @@ func seedCommitRelease(t *testing.T, s *state.Store, requestID, digest, commit s
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: release}); err != nil {
 		t.Fatal(err)
 	}
-	// Later operations must start after this one, so the timestamps order them.
-	time.Sleep(3 * time.Millisecond)
 }
 
 // TestModifiedDeployIsRefusedOnAProtectedEnvironment: a deploy from a checkout with local changes is refused, before it starts,

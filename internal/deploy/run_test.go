@@ -18,14 +18,15 @@ import (
 // runFake is the Docker side of a run: the one-off container methods over the positive engine's services and images.
 type runFake struct {
 	*positiveEngine
-	mu      sync.Mutex
-	calls   []string
-	specs   []json.RawMessage
-	exit    int
-	logs    []byte
-	block   bool // WaitContainer returns only when its context ends
-	running map[string]bool
-	labels  map[string]map[string]string
+	mu          sync.Mutex
+	calls       []string
+	specs       []json.RawMessage
+	exit        int
+	logs        []byte
+	block       bool // WaitContainer returns only when its context ends
+	waitEntered chan struct{}
+	running     map[string]bool
+	labels      map[string]map[string]string
 }
 
 func newRunFake() *runFake {
@@ -55,6 +56,9 @@ func (f *runFake) StartContainer(_ context.Context, id string) error {
 }
 func (f *runFake) WaitContainer(ctx context.Context, id string) (int, error) {
 	f.log("wait")
+	if f.waitEntered != nil {
+		close(f.waitEntered)
+	}
 	if f.block {
 		<-ctx.Done()
 		return 0, ctx.Err()
@@ -167,7 +171,7 @@ func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("state %s: %s", got.State, got.Err)
 	}
 	if len(f.specs) != 1 {
@@ -224,7 +228,7 @@ func TestRunRemovesTheContainerAndFailsOnANonzeroExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Err != "run returned nonzero" {
 		t.Fatalf("outcome %s %q", got.State, got.Err)
 	}
@@ -248,7 +252,7 @@ func TestRunTimeoutStopsAndRemovesTheContainerAndReleasesTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Err != "run timed out after 1s" || !PublicMessage(got.Err) {
 		t.Fatalf("outcome %s %q", got.State, got.Err)
 	}
@@ -311,12 +315,12 @@ func TestRunIsRefusedBeforeItIsJournaled(t *testing.T) {
 }
 
 func TestRunNeedsAnAdministrator(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, _ := runFixture(t, runManifest("main"))
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "dev"}, runRequest("r1", "true"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State != "failed" || len(f.specs) != 0 {
+	if got := waitOperation(t, c, op.ID); got.State != "failed" || len(f.specs) != 0 {
 		t.Fatalf("outcome %s with %d containers", got.State, len(f.specs))
 	}
 	if _, err = c.Plan(context.Background(), Actor{ID: "dev"}, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "run", Command: []string{"true"}}}); err == nil {

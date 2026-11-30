@@ -21,16 +21,18 @@ import (
 // released or its container is stopped, and tasks of the new version that never become healthy.
 type cancelFake struct {
 	*diagFake
-	pullBlocks bool
-	pulling    chan struct{}
-	pullOnce   sync.Once
-	waiting    chan string   // the name of each container whose wait began
-	release    chan struct{} // closed to let the commands exit
+	pullBlocks  bool
+	pulling     chan struct{}
+	pullOnce    sync.Once
+	waiting     chan string   // the name of each container whose wait began
+	release     chan struct{} // closed to let the commands exit
+	releaseOnce sync.Once
 }
 
 func newCancelFake() *cancelFake {
 	return &cancelFake{diagFake: newDiagFake(), pulling: make(chan struct{}), waiting: make(chan string, 16), release: make(chan struct{})}
 }
+func (f *cancelFake) releaseCommands() { f.releaseOnce.Do(func() { close(f.release) }) }
 func (f *cancelFake) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
 	if f.pullBlocks {
 		return engine.Image{}, &engine.StatusError{Code: 404}
@@ -66,6 +68,9 @@ func deployCancellable(t *testing.T, c *Controller, id, d string, m manifest.Man
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: id, App: "web", Version: "sha256:" + strings.Repeat(d, 64), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if f, ok := c.Engine.(*cancelFake); ok {
+		t.Cleanup(func() { f.releaseCommands(); _, _ = c.Cancel(context.Background(), cancelAdmin, op.ID, false) })
 	}
 	return op
 }
@@ -129,7 +134,7 @@ func TestCancelWhilePullingStopsAndChangesNothing(t *testing.T) {
 	if err != nil || !plan.Accepted || plan.Kind != "deploy" || plan.App != "web" {
 		t.Fatalf("cancel: %+v, %v", plan, err)
 	}
-	requireCancelled(t, waitOperation(t, s, op.ID), "failed")
+	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
 	requireNothingDeployed(t, f, s)
 }
 
@@ -143,7 +148,7 @@ func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 	if _, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	requireCancelled(t, waitOperation(t, s, op.ID), "failed")
+	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
 	if f.callIndex("StopContainer:"+name) < 0 {
 		t.Errorf("the command's container %s was not stopped: %v", name, f.calls)
 	}
@@ -153,14 +158,14 @@ func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 func TestCancelDuringAMigrationIsRefusedAndTheDeployGoesOn(t *testing.T) {
 	f := newCancelFake()
 	f.exits, f.versions = []int{0, 0, 0}, []string{"1\n", "2\n"}
-	c, s := cancelController(t, f)
+	c, _ := cancelController(t, f)
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
 		a.Migrations = &manifest.Migrations{Version: []string{"version"}, Apply: []string{"apply"}}
 	}))
 	receive(t, f.waiting)
 	requireRefused(t, c, op.ID, "a migration is running")
-	close(f.release)
-	got := waitOperation(t, s, op.ID)
+	f.releaseCommands()
+	got := waitOperation(t, c, op.ID)
 	if got.State != "succeeded" || got.Reason != "" {
 		t.Fatalf("the refused cancel changed the deploy: %s %q %q", got.State, got.Err, got.Reason)
 	}
@@ -169,7 +174,7 @@ func TestCancelDuringAMigrationIsRefusedAndTheDeployGoesOn(t *testing.T) {
 func TestCancelAfterTheMigrationStillRestoresWhileWaitingForHealth(t *testing.T) {
 	f := newCancelFake()
 	f.exits, f.versions = []int{0, 0, 0}, []string{"1\n", "2\n"}
-	close(f.release)
+	f.releaseCommands()
 	c, s := cancelController(t, f)
 	first := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil))
 	if first.State != "succeeded" {
@@ -195,7 +200,7 @@ func TestCancelAfterTheMigrationStillRestoresWhileWaitingForHealth(t *testing.T)
 	if _, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
 		t.Fatalf("a migration that has finished does not refuse a cancel: %v", err)
 	}
-	got := waitOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	requireCancelled(t, got, "rolled_back")
 	if got.SchemaBefore != "1" || got.SchemaAfter != "2" {
 		t.Errorf("the schema states of the finished migration are lost: %q %q", got.SchemaBefore, got.SchemaAfter)
@@ -227,7 +232,7 @@ func TestCancelWhileWaitingForHealthRestoresThePreviousVersion(t *testing.T) {
 	if _, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	requireCancelled(t, waitOperation(t, s, op.ID), "rolled_back")
+	requireCancelled(t, waitOperation(t, c, op.ID), "rolled_back")
 	f.mu.Lock()
 	spec := string(f.spec)
 	f.mu.Unlock()
@@ -256,8 +261,8 @@ func TestCancelAfterTrafficSwitchedIsRefusedAndChangesNothing(t *testing.T) {
 	if err != nil || crossed.State != "running" || crossed.NoReturn != "the deploy already switched traffic" {
 		t.Fatalf("operation %+v, %v", crossed, err)
 	}
-	close(f.release)
-	got := waitOperation(t, s, op.ID)
+	f.releaseCommands()
+	got := waitOperation(t, c, op.ID)
 	if got.State != "succeeded" || got.Reason != "" {
 		t.Fatalf("the refused cancel changed the deploy: %s %q %q", got.State, got.Err, got.Reason)
 	}
@@ -268,7 +273,7 @@ func TestCancelAfterTrafficSwitchedIsRefusedAndChangesNothing(t *testing.T) {
 
 func TestCancelAnEndedOperationIsRefused(t *testing.T) {
 	f := newCancelFake()
-	close(f.release)
+	f.releaseCommands()
 	c, s := cancelController(t, f)
 	op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil))
 	if op.State != "succeeded" {
@@ -339,11 +344,11 @@ func TestCancelDryRunSaysWhetherAndWhyAndChangesNothing(t *testing.T) {
 	if _, err = c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	requireCancelled(t, waitOperation(t, s, op.ID), "failed")
+	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
 
 	g := newCancelFake()
 	g.exits = []int{0}
-	c2, s2 := cancelController(t, g)
+	c2, _ := cancelController(t, g)
 	post := deployCancellable(t, c2, "d2", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
 		a.Hooks.PostDeploy = []manifest.Hook{{Run: []string{"notify"}}}
 	}))
@@ -352,8 +357,8 @@ func TestCancelDryRunSaysWhetherAndWhyAndChangesNothing(t *testing.T) {
 	if err != nil || plan.Accepted || plan.Reason != "the deploy already switched traffic" {
 		t.Fatalf("dry run after the switch: %+v, %v", plan, err)
 	}
-	close(g.release)
-	if got := waitOperation(t, s2, post.ID); got.State != "succeeded" {
+	g.releaseCommands()
+	if got := waitOperation(t, c2, post.ID); got.State != "succeeded" {
 		t.Fatalf("operation %s %q", got.State, got.Err)
 	}
 	for _, a := range auditRows(t, s) {
@@ -382,7 +387,7 @@ func TestCancelAcceptedIsAuditedWithTheTokenName(t *testing.T) {
 	if _, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	waitOperation(t, s, op.ID)
+	waitOperation(t, c, op.ID)
 	found := false
 	for _, a := range auditRows(t, s) {
 		if a.Action == "cancel:"+op.ID && a.Outcome == "accepted" && a.ActorName == "tok" {
@@ -397,20 +402,52 @@ func TestCancelAcceptedIsAuditedWithTheTokenName(t *testing.T) {
 // A second cancel of an operation that is already being cancelled is accepted and changes nothing more.
 func TestCancelTwiceIsHarmless(t *testing.T) {
 	f := newCancelFake()
-	c, s := cancelController(t, f)
+	c, _ := cancelController(t, f)
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
 		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
 	}))
 	receive(t, f.waiting)
 	for range 2 {
 		if _, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
-			if got := waitOperation(t, s, op.ID); got.State == "failed" {
+			if got := waitOperation(t, c, op.ID); got.State == "failed" {
 				break
 			}
 			t.Fatal(err)
 		}
 	}
-	requireCancelled(t, waitOperation(t, s, op.ID), "failed")
+	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
+}
+
+type cancelRaceEngine struct {
+	*cancelFake
+	armed, entered, release chan struct{}
+	want                    string
+	once                    sync.Once
+}
+
+func (f *cancelRaceEngine) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+	tasks, err := f.cancelFake.ServiceTasks(ctx, id)
+	if err != nil {
+		return tasks, err
+	}
+	select {
+	case <-f.armed:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	for _, task := range tasks {
+		if task.Labels["berthy.operation"] == f.want {
+			f.once.Do(func() {
+				close(f.entered)
+				select {
+				case <-f.release:
+				case <-ctx.Done():
+				}
+			})
+			break
+		}
+	}
+	return tasks, err
 }
 
 // The cancel races the step that crosses the point of no return. Whichever the operation learns first decides, and the two
@@ -418,29 +455,94 @@ func TestCancelTwiceIsHarmless(t *testing.T) {
 // deploy that succeeds.
 func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 	f := newCancelFake()
-	close(f.release)
+	f.releaseCommands()
 	c, s := cancelController(t, f)
 	first := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil))
 	if first.State != "succeeded" {
 		t.Fatalf("first deploy: %s %s", first.State, first.Err)
 	}
-	// How long a deploy takes, so the rounds that follow cancel at every point of it.
-	started := time.Now()
-	if op := deployWeb(t, c, s, "calibrate", "b", webManifest(testDeployTimeout, nil)); op.State != "succeeded" {
-		t.Fatalf("calibration deploy: %s %s", op.State, op.Err)
-	}
-	took := time.Since(started)
 	var accepted, refused atomic.Int32
 	for i := range 60 {
 		before, err := s.Applied(context.Background(), "web")
 		if err != nil {
 			t.Fatal(err)
 		}
+		gate := &cancelRaceEngine{cancelFake: f, armed: make(chan struct{}), entered: make(chan struct{}), release: make(chan struct{})}
+		c.Engine = gate
+		c.barrierWrite = nil
+		if i == 1 {
+			c.Engine = f
+			c.barrierWrite = func(ctx context.Context, id string, intent state.Intent) error {
+				close(gate.entered)
+				select {
+				case <-gate.release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return s.RecordIntent(ctx, id, intent)
+			}
+		}
+		var release sync.Once
 		// Each round deploys a digest the app does not run, so a deploy that succeeds is told from one that was cancelled.
 		op := deployCancellable(t, c, "race-"+strconv.Itoa(i), hexDigit(i+1), webManifest(testDeployTimeout, nil))
-		time.Sleep(took * time.Duration(i) / 30)
-		plan, cancelErr := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
-		got := waitOperation(t, s, op.ID)
+		t.Cleanup(func() {
+			release.Do(func() { close(gate.release) })
+			_, _ = c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+		})
+		gate.want = op.ID
+		close(gate.armed)
+		select {
+		case <-gate.entered:
+		case <-time.After(testWait):
+			t.Fatal("new task was not observed")
+		}
+		type cancelResult struct {
+			plan CancelPlan
+			err  error
+		}
+		result := make(chan cancelResult, 1)
+		startCancel := make(chan struct{})
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			<-startCancel
+			plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+			result <- cancelResult{plan, err}
+		}()
+		t.Cleanup(func() {
+			release.Do(func() { close(gate.release) })
+			select {
+			case <-exited:
+			case <-time.After(testWait):
+				t.Error("cancel did not exit during cleanup")
+			}
+		})
+		close(startCancel)
+		if i != 0 {
+			release.Do(func() { close(gate.release) })
+		}
+		var cancelled cancelResult
+		select {
+		case cancelled = <-result:
+		case <-time.After(testWait):
+			t.Fatal("cancel did not finish")
+		}
+		if i == 0 {
+			if cancelled.err != nil || !cancelled.plan.Accepted {
+				t.Fatalf("held task cancellation: %+v, %v", cancelled.plan, cancelled.err)
+			}
+			release.Do(func() { close(gate.release) })
+		}
+		select {
+		case <-exited:
+		case <-time.After(testWait):
+			t.Fatal("cancel did not exit")
+		}
+		plan, cancelErr := cancelled.plan, cancelled.err
+		if i == 1 && (cancelErr == nil || plan.Accepted) {
+			t.Fatalf("barrier cancellation: %+v, %v", plan, cancelErr)
+		}
+		got := waitOperation(t, c, op.ID)
 		after, err := s.Applied(context.Background(), "web")
 		if err != nil {
 			t.Fatal(err)
@@ -465,6 +567,9 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 			}
 		}
 	}
+	if accepted.Load() == 0 || refused.Load() == 0 {
+		t.Fatalf("accepted %d, refused %d", accepted.Load(), refused.Load())
+	}
 	t.Logf("accepted %d, refused %d", accepted.Load(), refused.Load())
 }
 
@@ -473,21 +578,21 @@ func hexDigit(i int) string { return string("0123456789abcdef"[i%16]) }
 func TestCancelAPendingRunStopsItsContainer(t *testing.T) {
 	c, f, s := runFixture(t, runManifest("main"))
 	f.block, f.logs = true, []byte("partial\n")
+	f.waitEntered = make(chan struct{})
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "sleep", "60"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(testWait)
-	for !strings.Contains(f.callList(), "wait") {
-		if time.Now().After(deadline) {
-			t.Fatal("the run never began")
-		}
-		time.Sleep(5 * time.Millisecond)
+	t.Cleanup(func() { _, _ = c.Cancel(context.Background(), cancelAdmin, op.ID, false) })
+	select {
+	case <-f.waitEntered:
+	case <-time.After(testWait):
+		t.Fatal("the run never entered the container wait")
 	}
 	if _, err = c.Cancel(context.Background(), cancelAdmin, op.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	got := waitOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Reason != "cancelled by tok" || got.Err != "operation cancelled" {
 		t.Fatalf("outcome %s %q %q", got.State, got.Err, got.Reason)
 	}
@@ -507,19 +612,21 @@ func TestCancelAPendingRunStopsItsContainer(t *testing.T) {
 // is refused, and the deploy goes on to its end.
 func TestCancelOfAComposeDeployIsRefusedOnceTheProjectChanges(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne, upStarted: make(chan struct{}), upRelease: make(chan struct{})}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "ci", Name: "ci"}, composeReq("one", composeFileOne, composeApp(true)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(runner.upRelease) }) })
 	select {
 	case <-runner.upStarted:
 	case <-time.After(testWait):
 		t.Fatal("up never began")
 	}
 	requireRefused(t, c, op.ID, "the Compose project is being changed")
-	close(runner.upRelease)
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" || got.NoReturn != "the Compose project is being changed" {
+	release.Do(func() { close(runner.upRelease) })
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" || got.NoReturn != "the Compose project is being changed" {
 		t.Fatalf("operation %s %q crossed %q", got.State, got.Err, got.NoReturn)
 	}
 }

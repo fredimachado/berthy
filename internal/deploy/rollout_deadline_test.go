@@ -14,11 +14,13 @@ import (
 type cutoffReader struct {
 	block string
 	late  bool
+	ended time.Time
 }
 
-func (f cutoffReader) ServiceTasks(ctx context.Context, _ string) ([]engine.ServiceTask, error) {
+func (f *cutoffReader) ServiceTasks(ctx context.Context, _ string) ([]engine.ServiceTask, error) {
 	if f.block == "tasks" {
 		<-ctx.Done()
+		f.ended = time.Now()
 		if !f.late {
 			return nil, ctx.Err()
 		}
@@ -26,9 +28,10 @@ func (f cutoffReader) ServiceTasks(ctx context.Context, _ string) ([]engine.Serv
 	return []engine.ServiceTask{runningTask("one", "op")}, nil
 }
 
-func (f cutoffReader) InspectContainerHealth(ctx context.Context, _ string) (string, error) {
+func (f *cutoffReader) InspectContainerHealth(ctx context.Context, _ string) (string, error) {
 	if f.block == "health" {
 		<-ctx.Done()
+		f.ended = time.Now()
 		if !f.late {
 			return "", ctx.Err()
 		}
@@ -49,22 +52,26 @@ func TestStartupReadCannotOutliveTheCutoff(t *testing.T) {
 				cutoff := time.Now().Add(10 * time.Second)
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				done, exited := make(chan error, 1), make(chan struct{})
+				reader := &cutoffReader{block: tc.block, late: tc.late}
 				go func() {
 					defer close(exited)
-					_, err := waitHealthy(ctx, cutoffReader{tc.block, tc.late}, "s", "op", 1, startBudget{limit: 1}, rolloutTiming{cutoff: cutoff, hold: rolloutMonitor})
+					_, err := waitHealthy(ctx, reader, "s", "op", 1, startBudget{limit: 1}, rolloutTiming{cutoff: cutoff, hold: rolloutMonitor})
 					done <- err
 				}()
 				defer func() { cancel(); <-exited }()
-				synctest.Wait()
-				time.Sleep(10 * time.Second)
-				synctest.Wait()
 				select {
 				case err := <-done:
 					if err == nil || err.Error() != "service health deadline exceeded" {
 						t.Fatalf("error = %v", err)
 					}
-				default:
-					t.Fatal("startup read still running at cutoff")
+					if !reader.ended.Equal(cutoff) {
+						t.Fatalf("read ended at %v, want cutoff %v", reader.ended, cutoff)
+					}
+					if now := time.Now(); !now.Equal(cutoff) {
+						t.Fatalf("wait returned at %v, want cutoff %v", now, cutoff)
+					}
+				case <-time.After(40 * time.Second):
+					t.Fatal("startup read did not end")
 				}
 			})
 		})
@@ -74,8 +81,8 @@ func TestStartupReadCannotOutliveTheCutoff(t *testing.T) {
 type slowIntentJournal struct{ journalFake }
 
 func (j *slowIntentJournal) RecordIntent(ctx context.Context, op string, i state.Intent) error {
-	time.Sleep(11 * time.Second)
-	return j.journalFake.RecordIntent(ctx, op, i)
+	<-ctx.Done()
+	return j.journalFake.RecordIntent(context.WithoutCancel(ctx), op, i)
 }
 
 type slowUpdateInspect struct {
@@ -86,7 +93,8 @@ type slowUpdateInspect struct {
 func (f *slowUpdateInspect) InspectService(ctx context.Context, id string) (engine.ServiceSnapshot, error) {
 	f.inspections++
 	if f.inspections == 1 {
-		time.Sleep(11 * time.Second)
+		<-ctx.Done()
+		return f.mutationFake.InspectService(context.WithoutCancel(ctx), id)
 	}
 	return f.mutationFake.InspectService(ctx, id)
 }
@@ -112,20 +120,18 @@ func TestExpiredStartupPreventsServiceMutation(t *testing.T) {
 					done <- updateRole(ctx, &journalFake{}, m, "op", i, nil, 1, startBudget{limit: 1}, rolloutTiming{cutoff: cutoff, hold: rolloutMonitor})
 				}()
 				defer func() { cancel(); <-exited }()
-				synctest.Wait()
-				time.Sleep(11 * time.Second)
-				synctest.Wait()
-				if m.creates != 0 || m.updateVersion != 0 {
-					t.Fatalf("mutation after cutoff: creates=%d update version=%d", m.creates, m.updateVersion)
-				}
 				select {
 				case err := <-done:
 					if err == nil {
 						t.Fatal("expected cutoff error")
 					}
-				default:
-					cancel()
-					<-done
+					if !time.Now().Equal(cutoff) {
+						t.Fatalf("role stopped at %v, want %v", time.Now(), cutoff)
+					}
+					if m.creates != 0 || m.updateVersion != 0 {
+						t.Fatalf("mutation after cutoff: creates=%d update version=%d", m.creates, m.updateVersion)
+					}
+				case <-time.After(40 * time.Second):
 					t.Fatal("role did not stop after cutoff")
 				}
 			})

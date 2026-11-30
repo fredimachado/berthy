@@ -28,6 +28,7 @@ type fakeRestorer struct {
 	checkErr error
 	err      error
 	block    chan struct{}
+	entered  chan struct{}
 	// The restore into a command: the checks, the commands that ran, and how the restore ends.
 	execChecks []string
 	execJobs   []manifest.Job
@@ -50,6 +51,9 @@ func (f *fakeRestorer) RestoreCommand(_ context.Context, opID, key string, job m
 	f.execJobs = append(f.execJobs, job)
 	f.restores = append(f.restores, key+" (command)")
 	f.opIDs = append(f.opIDs, opID)
+	if f.entered != nil {
+		close(f.entered)
+	}
 	block, out, err := f.block, f.execOutput, f.execErr
 	f.mu.Unlock()
 	if block != nil {
@@ -72,6 +76,9 @@ func (f *fakeRestorer) Restore(_ context.Context, opID, key, into string) error 
 	f.mu.Lock()
 	f.restores = append(f.restores, key+" "+into)
 	f.opIDs = append(f.opIDs, opID)
+	if f.entered != nil {
+		close(f.entered)
+	}
 	block, err := f.block, f.err
 	f.mu.Unlock()
 	if block != nil {
@@ -111,8 +118,10 @@ func stepsOf(t *testing.T, s *state.Store, id string) []string {
 
 func TestRestoreRunsUnderTheDeployLockAndReportsItsSteps(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{})}
+	var release sync.Once
 	c := restoreController(t, r)
 	op, created, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
+	t.Cleanup(func() { release.Do(func() { close(r.block) }) })
 	if err != nil || !created || op.Kind != "restore" {
 		t.Fatalf("admit: %+v %v %v", op, created, err)
 	}
@@ -120,8 +129,8 @@ func TestRestoreRunsUnderTheDeployLockAndReportsItsSteps(t *testing.T) {
 	if _, _, err = admit(t, c, context.Background(), restoreAdmin, Request{DeployRequest: api.DeployRequest{RequestID: "r2", Kind: "prune"}}); !errors.Is(err, state.ErrConflict) {
 		t.Fatalf("a second operation during the restore: %v", err)
 	}
-	close(r.block)
-	done := waitComposeOperation(t, c.Store, op.ID)
+	release.Do(func() { close(r.block) })
+	done := waitOperation(t, c, op.ID)
 	if done.State != "succeeded" || done.Err != "" {
 		t.Fatalf("operation: %+v", done)
 	}
@@ -225,7 +234,7 @@ func TestAFailedRestoreIsReportedWithAPublicReason(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		done := waitComposeOperation(t, c.Store, op.ID)
+		done := waitOperation(t, c, op.ID)
 		if done.State != "failed" || done.Err != tc.want || !PublicMessage(done.Err) {
 			t.Errorf("%s: %+v", name, done)
 		}
@@ -287,7 +296,7 @@ func (d *restoreDocker) RemoveVolume(_ context.Context, name string) error {
 // interruptedRestore starts a restore that never ends, as an agent that dies leaves it, and recovers it with docker.
 func interruptedRestore(t *testing.T, docker *restoreDocker, label func(opID string) map[string]string) (*Controller, state.Operation) {
 	t.Helper()
-	r := &fakeRestorer{block: make(chan struct{})}
+	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
 	// The worker stays blocked, as the worker of a dead agent does, until the test ends.
 	c := restoreController(t, r)
 	c.Engine = docker
@@ -441,7 +450,7 @@ func TestARestoreThatJournaledItsSuccessIsNotUndoneByRecovery(t *testing.T) {
 }
 
 func TestAnInterruptedRestoreWithoutVolumeAccessEndsInterrupted(t *testing.T) {
-	r := &fakeRestorer{block: make(chan struct{})}
+	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
 	c := restoreController(t, r)
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	if err != nil {
@@ -471,17 +480,11 @@ func releaseAtEnd(t *testing.T, r *fakeRestorer) {
 
 func waitForRestore(t *testing.T, r *fakeRestorer) {
 	t.Helper()
-	deadline := time.Now().Add(testWait)
-	for time.Now().Before(deadline) {
-		r.mu.Lock()
-		n := len(r.restores)
-		r.mu.Unlock()
-		if n > 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-r.entered:
+	case <-time.After(testWait):
+		t.Fatal("the restore did not start")
 	}
-	t.Fatal("the restore did not start")
 }
 
 // composeVolumesJSON is the volumes of `compose config --format json` for a project with a plain, a renamed and an external volume.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -71,28 +72,35 @@ func TestDryRunPlanSaysWhichRolesStopFirst(t *testing.T) {
 }
 
 func TestFailedStopFirstRolloutSaysTheRoleWasDown(t *testing.T) {
-	f := newDiagFake()
-	f.tasksFor = func(generation, image string) []engine.ServiceTask {
-		labels := map[string]string{"berthy.operation": generation}
-		if strings.Contains(image, strings.Repeat("b", 64)) {
-			return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
+	synctest.Test(t, func(t *testing.T) {
+		observed := make(chan struct{}, 1)
+		f := newDiagFake()
+		f.tasksFor = func(generation, image string) []engine.ServiceTask {
+			labels := map[string]string{"berthy.operation": generation}
+			if strings.Contains(image, strings.Repeat("b", 64)) {
+				select {
+				case observed <- struct{}{}:
+				default:
+				}
+				return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
+			}
+			return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image}}
 		}
-		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image}}
-	}
-	probe := func(sec int) engine.HealthProbe {
-		return engine.HealthProbe{Start: time.Date(2026, 11, 16, 10, 0, sec, 0, time.UTC), ExitCode: 1, Output: "not ready"}
-	}
-	f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "running", Health: "starting", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
-	f.tails = map[string]string{"c-bad": "2026-11-16T10:00:01Z stdout waiting\n"}
-	c, s := diagController(t, f)
-	if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, writableWeb)); op.State != "succeeded" {
-		t.Fatalf("first deploy %s %s", op.State, op.Err)
-	}
-	op := deployWeb(t, c, s, "second", "b", webManifest("300ms", writableWeb))
-	want := "role web: container never became healthy (last check: exit 1); role web was stopped first, so it was down until the previous version came back"
-	if op.State != "rolled_back" || op.Err != "rollout failed and was cleaned up" || op.Reason != want {
-		t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
-	}
+		probe := func(sec int) engine.HealthProbe {
+			return engine.HealthProbe{Start: time.Date(2026, 11, 16, 10, 0, sec, 0, time.UTC), ExitCode: 1, Output: "not ready"}
+		}
+		f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "running", Health: "starting", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
+		f.tails = map[string]string{"c-bad": "2026-11-16T10:00:01Z stdout waiting\n"}
+		c, s := diagController(t, f)
+		if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, writableWeb)); op.State != "succeeded" {
+			t.Fatalf("first deploy %s %s", op.State, op.Err)
+		}
+		op := deployWebAfterTasks(t, c, "second", "b", webManifest("300ms", writableWeb), observed)
+		want := "role web: container never became healthy (last check: exit 1); role web was stopped first, so it was down until the previous version came back"
+		if op.State != "rolled_back" || op.Err != "rollout failed and was cleaned up" || op.Reason != want {
+			t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
+		}
+	})
 }
 
 func TestStoppedFirstNoteCoversOnlyUpdatedRoles(t *testing.T) {

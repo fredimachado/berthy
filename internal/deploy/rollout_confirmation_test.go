@@ -22,6 +22,7 @@ type confirmationEngine struct {
 	mutationFake
 	start            time.Time
 	sawStopped       atomic.Bool
+	stoppedObserved  chan struct{}
 	healthy, stopped string
 }
 
@@ -38,6 +39,12 @@ func (f *confirmationEngine) ServiceTasks(context.Context, string) ([]engine.Ser
 func (f *confirmationEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	if time.Since(f.start) >= 5*time.Second {
 		f.sawStopped.Store(true)
+		if f.stoppedObserved != nil {
+			select {
+			case f.stoppedObserved <- struct{}{}:
+			default:
+			}
+		}
 		return f.stopped, nil
 	}
 	return f.healthy, nil
@@ -109,7 +116,7 @@ func TestRolloutRejectsAStoppedContainerAtConfirmation(t *testing.T) {
 	healthy, stopped := confirmationHealthVerdicts(t)
 	synctest.Test(t, func(t *testing.T) {
 		spec := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"op"}}}}`)
-		f := &confirmationEngine{mutationFake: mutationFake{live: engine.ServiceSnapshot{ID: "id", Spec: spec}}, healthy: healthy, stopped: stopped}
+		f := &confirmationEngine{mutationFake: mutationFake{live: engine.ServiceSnapshot{ID: "id", Spec: spec}}, healthy: healthy, stopped: stopped, stoppedObserved: make(chan struct{}, 1)}
 		j := &confirmationJournal{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done, exited := make(chan error, 1), make(chan struct{})
@@ -120,7 +127,11 @@ func TestRolloutRejectsAStoppedContainerAtConfirmation(t *testing.T) {
 		}()
 		defer func() { cancel(); <-exited }()
 		synctest.Wait()
-		time.Sleep(5 * time.Second)
+		select {
+		case <-f.stoppedObserved:
+		case <-time.After(testWait):
+			t.Fatal("confirmation did not inspect the stopped container")
+		}
 		synctest.Wait()
 		if !f.sawStopped.Load() {
 			t.Fatal("confirmation did not inspect the stopped container")
@@ -133,15 +144,13 @@ func TestRolloutRejectsAStoppedContainerAtConfirmation(t *testing.T) {
 		if j.verified.Load() || j.ready.Load() {
 			t.Fatal("stopped container was verified or marked ready")
 		}
-		time.Sleep(time.Second)
-		synctest.Wait()
 		select {
 		case err := <-done:
 			var gave *errStartAttempts
 			if !errors.As(err, &gave) || gave.Failed != 1 || gave.Limit != 1 || gave.Role != "web" {
 				t.Fatalf("error = %v", err)
 			}
-		default:
+		case <-time.After(testWait):
 			t.Fatal("failed task did not exhaust the start limit")
 		}
 		if j.verified.Load() || j.ready.Load() {

@@ -564,7 +564,7 @@ func composeRemoveFixture(t *testing.T, stateful bool) (*Controller, *state.Stor
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("deploy %s: %s", got.State, got.Err)
 	}
 	return c, s, runner, docker
@@ -580,7 +580,7 @@ func removeCompose(t *testing.T, c *Controller, s *state.Store, id string, admin
 	if err != nil {
 		t.Fatal(err)
 	}
-	return waitComposeOperation(t, s, op.ID)
+	return waitOperation(t, c, op.ID)
 }
 
 func downRuns(r *fakeCompose) []engine.ComposeRun {

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/engine"
@@ -178,19 +179,51 @@ func TestHealthWaitPollsOnlyEveryHalfSecondWithoutAnEventFeed(t *testing.T) {
 }
 
 func TestHealthWaitSurvivesTheFeedDroppingMidWait(t *testing.T) {
-	// A wait that is sleeping on the slow poll when the feed drops ends at that poll at the latest: the outcome is the same.
-	paceWith(t, 20*time.Millisecond, 100*time.Millisecond, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	e := newEventedHealth()
-	done := runWait(t, ctx, e)
-	waitForPolls(t, e, 1)
-	e.live.Store(false) // the stream is killed; no event will come
-	time.Sleep(30 * time.Millisecond)
-	e.healthy.Store(true)
-	if err := within(t, done, 2*time.Second, "feed dropped"); err != nil {
-		t.Fatalf("the outcome changed with the feed: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// A wait that is sleeping on the slow poll when the feed drops ends at that poll at the latest: the outcome is the same.
+		paceWith(t, 20*time.Millisecond, 100*time.Millisecond, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		e := newEventedHealth()
+		polls := make(chan int32, 4)
+		e.onPoll = func(n int32) {
+			if n <= 2 {
+				polls <- n
+			}
+		}
+		done := runWait(t, ctx, e)
+		select {
+		case <-polls:
+		case <-time.After(testWait):
+			t.Fatal("first poll did not start")
+		}
+		synctest.Wait()
+		start := time.Now()
+		e.live.Store(false) // the stream is killed; no event will come
+		select {
+		case n := <-polls:
+			if n != 2 {
+				t.Fatalf("poll %d after feed drop", n)
+			}
+			if elapsed := time.Since(start); elapsed != 100*time.Millisecond {
+				t.Fatalf("fallback poll after %v, want 100ms", elapsed)
+			}
+		case err := <-done:
+			t.Fatalf("wait ended after feed drop: %v", err)
+		case <-time.After(testWait):
+			t.Fatal("feed drop stopped polling")
+		}
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("wait ended after feed drop: %v", err)
+		default:
+		}
+		e.healthy.Store(true)
+		if err := within(t, done, 2*time.Second, "feed dropped"); err != nil {
+			t.Fatalf("the outcome changed with the feed: %v", err)
+		}
+	})
 }
 
 func TestHealthWaitPollsFastForAWhileAfterAnEvent(t *testing.T) {
@@ -210,21 +243,23 @@ func TestHealthWaitPollsFastForAWhileAfterAnEvent(t *testing.T) {
 }
 
 func TestHealthWaitIgnoresEventsOfOtherServices(t *testing.T) {
-	paceWith(t, time.Hour, time.Hour, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	e := newEventedHealth()
-	done := runWait(t, ctx, e)
-	waitForPolls(t, e, 1)
-	e.send(healthStatus("another"))
-	time.Sleep(50 * time.Millisecond)
-	if n := e.polls.Load(); n != 1 {
-		t.Fatalf("an event of another service caused a poll: %d polls", n)
-	}
-	cancel()
-	if err := within(t, done, time.Second, "cancel"); err == nil {
-		t.Fatal("a cancelled wait reported health")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		paceWith(t, time.Hour, time.Hour, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		e := newEventedHealth()
+		done := runWait(t, ctx, e)
+		synctest.Wait()
+		e.send(healthStatus("another"))
+		synctest.Wait()
+		if n := e.polls.Load(); n != 1 {
+			t.Fatalf("an event of another service caused a poll: %d polls", n)
+		}
+		cancel()
+		if err := within(t, done, time.Second, "cancel"); err == nil {
+			t.Fatal("a cancelled wait reported health")
+		}
+	})
 }
 
 func TestHealthWaitIsWokenByTheResyncAfterAGap(t *testing.T) {
@@ -242,29 +277,31 @@ func TestHealthWaitIsWokenByTheResyncAfterAGap(t *testing.T) {
 }
 
 func TestBurstOfEventsIsOnePoll(t *testing.T) {
-	paceWith(t, time.Hour, time.Hour, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	e := newEventedHealth()
-	// The burst comes while the first poll reads Docker, so all ten events are queued before the wait can read one.
-	e.onPoll = func(n int32) {
-		if n == 1 {
-			for i := 0; i < 10; i++ {
-				e.send(healthStatus("s"))
+	synctest.Test(t, func(t *testing.T) {
+		paceWith(t, time.Hour, time.Hour, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		e := newEventedHealth()
+		// The burst comes while the first poll reads Docker, so all ten events are queued before the wait can read one.
+		e.onPoll = func(n int32) {
+			if n == 1 {
+				for i := 0; i < 10; i++ {
+					e.send(healthStatus("s"))
+				}
 			}
 		}
-	}
-	done := runWait(t, ctx, e)
-	waitForPolls(t, e, 2)
-	time.Sleep(50 * time.Millisecond)
-	if n := e.polls.Load(); n != 2 {
-		t.Fatalf("ten events caused %d polls, want 1", n-1)
-	}
-	e.healthy.Store(true)
-	e.send(healthStatus("s"))
-	if err := within(t, done, 2*time.Second, "burst"); err != nil {
-		t.Fatal(err)
-	}
+		done := runWait(t, ctx, e)
+		synctest.Wait()
+		synctest.Wait()
+		if n := e.polls.Load(); n != 2 {
+			t.Fatalf("ten events caused %d polls, want 1", n-1)
+		}
+		e.healthy.Store(true)
+		e.send(healthStatus("s"))
+		if err := within(t, done, 2*time.Second, "burst"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestDrainAndUpdateWaitsAreWokenByEventsToo(t *testing.T) {

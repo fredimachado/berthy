@@ -149,7 +149,7 @@ func TestComposeRegistryAuthExistsOnlyForUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("deploy %s: %s", got.State, got.Err)
 	}
 	if !runner.upAuthSeen || runner.upAuth == "" {
@@ -170,14 +170,14 @@ func TestComposeRegistryAuthExistsOnlyForUp(t *testing.T) {
 
 func TestComposeMissingRegistryCredentialStopsBeforeCompose(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	m := composeApp(false)
 	m.Registries = map[string]manifest.Registry{"registry.example": {Username: "robot", PasswordSecret: "ABSENT"}}
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "ci"}, composeReq("no-cred", composeFileOne, m))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "failed" || got.Err != string(errComposeRegistry) {
+	if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != string(errComposeRegistry) {
 		t.Fatalf("deploy %s: %q", got.State, got.Err)
 	}
 	if len(runner.runs) != 0 {
@@ -266,24 +266,6 @@ func composeReq(id, file string, m manifest.Manifest) Request {
 	return Request{DeployRequest: api.DeployRequest{RequestID: id, App: "db", Kind: "deploy", Manifest: m, ComposeFile: file}}
 }
 
-// waitComposeOperation waits until the operation leaves the running state.
-func waitComposeOperation(t *testing.T, s *state.Store, id string) state.Operation {
-	t.Helper()
-	deadline := time.Now().Add(testWait)
-	for time.Now().Before(deadline) {
-		op, err := s.Operation(context.Background(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if op.State != "running" {
-			return op
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("operation did not finish")
-	return state.Operation{}
-}
-
 func eventKinds(t *testing.T, s *state.Store, id string) []string {
 	t.Helper()
 	events, err := s.EventsAfter(context.Background(), id, 0, 100)
@@ -309,7 +291,7 @@ func TestComposeDeploySucceedsAndRecordsRelease(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("admit: %v %v", created, err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "succeeded" {
 		t.Fatalf("state %s: %s", got.State, got.Err)
 	}
@@ -424,7 +406,7 @@ func TestComposeStatefulRecreateNeedsAdministratorAndFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	want := "stateful app db would recreate database; deploy with --allow-recreate and an admin token"
 	if got.State != "failed" || got.Err != want {
 		t.Fatalf("operation %s %q", got.State, got.Err)
@@ -453,7 +435,7 @@ func TestComposeStatefulRecreateNeedsAdministratorAndFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got = waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got = waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("admin recreate %s: %s", got.State, got.Err)
 	}
 	if runner.upRuns() != 1 {
@@ -489,12 +471,12 @@ func TestComposeDryRunReturnsPlanWithBlockers(t *testing.T) {
 func TestComposePublicPortBlocksBeforeAnyChange(t *testing.T) {
 	public := `{"services":{"database":{"image":"alpine:3.20","ports":[{"mode":"ingress","host_ip":"0.0.0.0","target":80,"published":"8080","protocol":"tcp"}]}},"volumes":{}}`
 	runner := &fakeCompose{config: public, hashes: hashOne}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "ci"}, composeReq("public", composeFileOne, composeApp(false)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Err != "service database publishes port 8080 on all interfaces; bind it to a private address" {
 		t.Fatalf("operation %s %q", got.State, got.Err)
 	}
@@ -532,7 +514,7 @@ func TestComposeAdoptionRecordsReleaseWithoutUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("adoption %s: %s", got.State, got.Err)
 	}
 	if runner.upRuns() != 0 {
@@ -554,7 +536,7 @@ func TestComposeAdoptionRefusesDifferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Err != "adoption would change service database; align the manifest first" {
 		t.Fatalf("operation %s %q", got.State, got.Err)
 	}
@@ -576,7 +558,7 @@ func TestComposeRollbackRedeploysStoredFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %s %s", tc.id, got.State, got.Err)
 		}
 	}
@@ -587,7 +569,7 @@ func TestComposeRollbackRedeploysStoredFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("rollback %s: %s", got.State, got.Err)
 	}
 	if runner.upFile != composeFileOne {
@@ -651,7 +633,7 @@ func TestComposeRestartRunsRestartAndRefusesScale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("restart %s: %s", got.State, got.Err)
 	}
 	restarted := false
@@ -952,13 +934,13 @@ func TestHostAccessAppliesToAdoption(t *testing.T) {
 func TestHostAccessDeployEndToEnd(t *testing.T) {
 	privileged := `{"services":{"database":{"image":"alpine:3.20","privileged":true}},"volumes":{}}`
 	runner := &fakeCompose{config: privileged, hashes: "database hash-0000000000000003\n"}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	ctx := context.Background()
 	op, _, err := admit(t, c, ctx, Actor{ID: "ci"}, composeReq("priv-ci", composeFileOne, composeApp(false)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Err != "service database runs privileged; deploy it with an admin token" {
 		t.Fatalf("deploy token: %s %q", got.State, got.Err)
 	}
@@ -969,7 +951,7 @@ func TestHostAccessDeployEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got = waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got = waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("administrator: %s %q", got.State, got.Err)
 	}
 	if runner.upRuns() != 1 {
@@ -1196,7 +1178,7 @@ func TestComposeExecRunsInTheNamedServiceAndStoresTheReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("exec %s: %s", got.State, got.Err)
 	}
 	if len(docker.ran) != 1 || docker.ran[0] != "pg-2" {
@@ -1243,7 +1225,7 @@ func TestComposeExecPlanNamesTheServiceAndIsStableAcrossContainers(t *testing.T)
 // TestComposeExecNeedsAServiceWhenTheAppHasSeveral: without --service an app with two running services is refused, at the
 // plan and as the operation's failure, and nothing runs.
 func TestComposeExecNeedsAServiceWhenTheAppHasSeveral(t *testing.T) {
-	c, s, docker := execComposeController(t,
+	c, _, docker := execComposeController(t,
 		engine.ComposeContainer{ID: "pg-2", Service: "postgres", State: "running", Number: 2},
 		engine.ComposeContainer{ID: "side-1", Service: "side", State: "running", Number: 1},
 	)
@@ -1256,7 +1238,7 @@ func TestComposeExecNeedsAServiceWhenTheAppHasSeveral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "failed" || got.Err != string(errExecServices) {
+	if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != string(errExecServices) {
 		t.Fatalf("exec %s: %q", got.State, got.Err)
 	}
 	if len(docker.ran) != 0 {
@@ -1364,7 +1346,7 @@ func TestComposeDeployIgnoresUnrelatedImageDNSClashes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+			if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 				t.Fatalf("state %s: %s", got.State, got.Err)
 			}
 		})
@@ -1374,7 +1356,7 @@ func TestComposeDeployIgnoresUnrelatedImageDNSClashes(t *testing.T) {
 func TestVolumeDriverOptionsNeedAdminOnDeploy(t *testing.T) {
 	config := `{"services":{"database":{"image":"alpine:3.20"}},"volumes":{"data":{"name":"project_data","driver_opts":{"type":"none","o":"bind","device":"/var/lib/berthy"}}}}`
 	runner := &fakeCompose{config: config, hashes: "database hash-0000000000000003\n"}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	ctx := context.Background()
 	want := "volume data uses a host-access driver; deploy it with an admin token"
 	if !PublicMessage(want) {
@@ -1391,7 +1373,7 @@ func TestVolumeDriverOptionsNeedAdminOnDeploy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := waitComposeOperation(t, s, op.ID)
+		got := waitOperation(t, c, op.ID)
 		if got.State != tc.state || got.Err != tc.message {
 			t.Fatalf("%s: %s %q", tc.id, got.State, got.Err)
 		}
@@ -1413,7 +1395,7 @@ func (e missingOldComposeNetwork) InspectNetwork(ctx context.Context, name strin
 func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 	config := strings.Replace(configOne, `"volumes":{"data":{"name":"shop-test-db_data"}}`, `"networks":{"default":{"name":"project-default"}},"volumes":{"data":{"name":"shop-test-db_data"}}`, 1)
 	runner := &fakeCompose{config: config, hashes: hashOne}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	ctx := context.Background()
 	admin := Actor{ID: "admin", Admin: true}
 	old, current := composeApp(false), composeApp(false)
@@ -1426,7 +1408,7 @@ func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %+v", tc.id, got)
 		}
 	}
@@ -1451,7 +1433,7 @@ func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("rollback: %+v", got)
 	}
 }
@@ -1468,7 +1450,7 @@ func (e existingHostVolumeEngine) InspectVolume(_ context.Context, name string) 
 func TestExistingExternalHostVolumeNeedsAdmin(t *testing.T) {
 	config := `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"host-backed","external":true}}}`
 	runner := &fakeCompose{config: config, hashes: hashOne}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, _ := composeController(t, runner, newComposeDocker())
 	c.Engine = existingHostVolumeEngine{newComposeDocker()}
 	ctx := context.Background()
 	want := "volume data uses a host-access driver; deploy it with an admin token"
@@ -1482,7 +1464,7 @@ func TestExistingExternalHostVolumeNeedsAdmin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := waitComposeOperation(t, s, op.ID)
+		got := waitOperation(t, c, op.ID)
 		if got.State != tc.state || got.Err != tc.message {
 			t.Fatalf("%s: %s %q", tc.id, got.State, got.Err)
 		}
@@ -1511,7 +1493,7 @@ func TestComposeRollbackRefusesMissingExternalNetworkBeforeReplacingFiles(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %+v", tc.id, got)
 		}
 	}
