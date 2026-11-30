@@ -138,3 +138,34 @@
 - Proven: Scratch regressions for shutdown-only processing, outgoing requests without configuration, missing provider shutdown, missing startup, duplicate scheduling and a stopped scheduler loop each failed their matching test.
 - Existing violations: Five fixed. None baselined; other tests were not exhaustively audited.
 - Follow-up: None.
+## 2026-11-30: Keep picker selection visible
+- Rule: In the startup picker, reserve space for the selected context while notices scroll, because notices can otherwise hide the selection on an 80x24 terminal.
+- Level: 2; visible terminal layout needs a behavioral test.
+- Enforced by: `TestStartupPickerKeepsSelectionVisibleWithManyNotices`.
+- Proven: Putting notices back in the select description made the test fail.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-11-30: Preserve picker filtering
+- Rule: In the startup picker, pass filter text and Escape to Huh while filtering, because they otherwise dismiss the picker.
+- Level: 2; the active filter is runtime state.
+- Enforced by: `TestStartupPickerFilterDoesNotDismiss`.
+- Proven: Restoring unconditional dismissal made the test fail on `q`.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-11-30: Make context instructions executable
+- Rule: In remote-only picker notices, include the agent URL, token variable placeholder and selected config, because `context add` needs them to create the intended entry.
+- Level: 2; the command is checked against the real CLI.
+- Enforced by: `TestStartupPickerContextAddInstructionUsesRealFlags`.
+- Proven: Changing `--token-env` to an unsupported flag made the test fail.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-11-30: Keep remote names unselectable
+- Rule: In the startup picker, offer only entries configured for the reporting agent, because a name discovered on another agent carries no credential.
+- Level: 2; selectability depends on the pair and URL together.
+- Enforced by: `TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent`.
+- Proven: Making remote-only entries selectable while keeping their notices made the keyboard selection assertion fail.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.

@@ -17,6 +17,7 @@ import (
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestUIStartupUsesPickerOnlyForMultipleEligibleContexts(t *testing.T) {
@@ -141,6 +142,7 @@ func TestUIStartupUsesPickerOnlyForMultipleEligibleContexts(t *testing.T) {
 }
 
 func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
+	t.Setenv("BERTHY_ENV", "")
 	t.Setenv("UI_DEMO_TOKEN", "")
 	t.Setenv("UI_SHOP_TOKEN", "shop-token")
 	t.Setenv("UI_REMOTE_TOKEN", "")
@@ -174,6 +176,38 @@ func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
 	}
 	if !remote {
 		t.Fatalf("remote name missing: %+v", got)
+	}
+	m, selected := reviewPicker(t, got, nil, path)
+	for range 8 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "remote/dev at "+server.URL+"/a") || !strings.Contains(view, "berthy context add") {
+		t.Fatalf("remote-only instruction missing: %q", view)
+	}
+	for range 3 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	if *selected != (scope.ID{Project: "demo", Environment: "prod"}) {
+		t.Fatalf("remote-only row became selectable: %v", *selected)
+	}
+	for range 2 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	if *selected != (scope.ID{Project: "shop", Environment: "prod"}) {
+		t.Fatalf("selected %v", *selected)
+	}
+	var target *agentclient.Target
+	choose := func(context.Context, string, []targetChoice, string, string, io.Reader, io.Writer) (scope.ID, bool, error) {
+		return *selected, true, nil
+	}
+	dashboard := func(_ context.Context, got *agentclient.Target, _ io.Reader, _, _ io.Writer) int {
+		target = got
+		return 0
+	}
+	var out, errs bytes.Buffer
+	if code := runWithUI(t.Context(), []string{"--config", path}, strings.NewReader(""), &out, &errs, func(any) bool { return true }, choose, dashboard); code != 0 || target == nil || target.Project != "shop" || target.Token != "shop-token" {
+		t.Fatalf("dashboard target: %+v, code %d, %s", target, code, errs.String())
 	}
 	mu.Lock()
 	defer mu.Unlock()

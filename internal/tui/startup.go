@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/scope"
 
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 )
 
 type targetChoice struct {
@@ -72,23 +75,11 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 	if err != nil {
 		return scope.ID{}, false, err
 	}
-	var options []huh.Option[scope.ID]
-	for _, choice := range choices {
-		if choice.configured {
-			options = append(options, huh.NewOption(choice.id.String()+" at "+choice.url, choice.id))
-		} else {
-			notices = append(notices, fmt.Sprintf("%s at %s: not configured; run berthy context add --project %s -e %s", choice.id, choice.url, choice.id.Project, choice.id.Environment))
-		}
-	}
-	if len(options) == 0 {
+	var selected scope.ID
+	model := newStartupPicker(choices, notices, path, &selected)
+	if model.field == nil {
 		return scope.ID{}, false, nil
 	}
-	var selected scope.ID
-	field := huh.NewSelect[scope.ID]().Title("Choose a context").Description(strings.Join(notices, "\n")).Options(options...).Value(&selected)
-	form := huh.NewForm(huh.NewGroup(field)).WithShowHelp(true)
-	form.SubmitCmd = tea.Quit
-	form.CancelCmd = tea.Quit
-	model := &startupPicker{form: form}
 	_, err = tea.NewProgram(model, tea.WithContext(ctx), tea.WithoutSignalHandler(), tea.WithInput(stdin), tea.WithOutput(stdout)).Run()
 	if model.interrupted {
 		return scope.ID{}, false, context.Canceled
@@ -100,6 +91,43 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 		return scope.ID{}, false, err
 	}
 	return selected, true, nil
+}
+
+func quotePickerArg(s string) string {
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func remoteInstruction(choice targetChoice, path string) string {
+	return fmt.Sprintf("%s at %s: not configured; run berthy context add --project %s -e %s --url %s --token-env YOUR_TOKEN_ENV --config %s (replace YOUR_TOKEN_ENV)",
+		choice.id, choice.url, choice.id.Project, choice.id.Environment, quotePickerArg(choice.url), quotePickerArg(path))
+}
+
+func newStartupPicker(choices []targetChoice, notices []string, path string, selected *scope.ID) *startupPicker {
+	var options []huh.Option[scope.ID]
+	for _, choice := range choices {
+		if choice.configured {
+			options = append(options, huh.NewOption(choice.id.String()+" at "+choice.url, choice.id))
+		} else {
+			notices = append(notices, remoteInstruction(choice, path))
+		}
+	}
+	if len(options) == 0 {
+		return &startupPicker{}
+	}
+	field := huh.NewSelect[scope.ID]().Title("Choose a context").Options(options...).Value(selected)
+	form := huh.NewForm(huh.NewGroup(field)).WithShowHelp(true)
+	form.SubmitCmd = tea.Quit
+	form.CancelCmd = tea.Quit
+	view := viewport.New()
+	view.SoftWrap = true
+	for i := range notices {
+		notices[i] = agentclient.TerminalSafe(notices[i])
+	}
+	view.SetContent(strings.Join(notices, "\n"))
+	return &startupPicker{form: form, field: field, notices: view, noticeText: notices}
 }
 
 func discoverChoices(ctx context.Context, path string, choices []targetChoice, project, env string) ([]targetChoice, []string, error) {
@@ -142,6 +170,9 @@ func discoverChoices(ctx context.Context, path string, choices []targetChoice, p
 
 type startupPicker struct {
 	form                   *huh.Form
+	field                  *huh.Select[scope.ID]
+	notices                viewport.Model
+	noticeText             []string
 	dismissed, interrupted bool
 }
 
@@ -153,11 +184,35 @@ func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.interrupted = true
 			return m, tea.Quit
 		case "esc", "q":
-			m.dismissed = true
-			return m, tea.Quit
+			if m.field == nil || !m.field.GetFiltering() {
+				m.dismissed = true
+				return m, tea.Quit
+			}
+		case "pgdown", "pgup":
+			if m.field != nil && !m.field.GetFiltering() && len(m.noticeText) > 0 {
+				if key.String() == "pgdown" {
+					m.notices.PageDown()
+				} else {
+					m.notices.PageUp()
+				}
+				return m, nil
+			}
 		}
 	}
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		m.form.WithWidth(size.Width).WithHeight(min(max(size.Height-5, 4), 12))
+	}
 	_, cmd := m.form.Update(msg)
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		m.notices.SetWidth(size.Width)
+		m.notices.SetHeight(max(size.Height-lipgloss.Height(m.form.View())-2, 1))
+	}
 	return m, cmd
 }
-func (m *startupPicker) View() tea.View { return tea.NewView(m.form.View()) }
+func (m *startupPicker) View() tea.View {
+	view := m.form.View()
+	if len(m.noticeText) > 0 {
+		view += "\nNotices (PgUp/PgDn):\n" + m.notices.View()
+	}
+	return tea.NewView(view)
+}
