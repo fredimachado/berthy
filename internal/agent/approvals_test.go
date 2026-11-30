@@ -459,7 +459,9 @@ func TestApprovedOperationReportsItsOperationAndRunsAsTheAgent(t *testing.T) {
 	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.OperationID == "" || w.Header().Get("Location") != accepted.EventsURL {
 		t.Fatalf("approve: %d %v %s", w.Code, w.Header(), w.Body.String())
 	}
-	if err := f.ctrl.Drain(t.Context()); err != nil {
+	drainCtx, cancelDrain := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancelDrain()
+	if err := f.ctrl.Drain(drainCtx); err != nil {
 		t.Fatal(err)
 	}
 	op, err := f.s.Operation(context.Background(), accepted.OperationID)
