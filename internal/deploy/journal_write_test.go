@@ -109,3 +109,31 @@ func TestRecoveryKeepsRemovalWhenReceiptCannotBeWritten(t *testing.T) {
 		t.Fatalf("operation: %+v, %v", got, err)
 	}
 }
+
+func TestRestoreFailureReportsUnwrittenReceipt(t *testing.T) {
+	r := &fakeRestorer{err: errors.New("restore failed")}
+	c := restoreController(t, r)
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	c.Store = s
+	refuseFinishedReceipt(t, dir, restoreKind)
+	ctx := context.Background()
+	started, _, err := admit(t, c, ctx, restoreAdmin, restoreRequest("receipt-failure"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	op, err := s.Operation(ctx, started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.State != "failed" || op.Err != string(errRestoreJournal) {
+		t.Fatalf("operation %s %q, want journal failure", op.State, op.Err)
+	}
+	steps, err := s.Intents(ctx, op.ID)
+	if err != nil || len(steps) != 1 || steps[0].Phase != "issued" {
+		t.Fatalf("issued intent: %+v, %v", steps, err)
+	}
+}

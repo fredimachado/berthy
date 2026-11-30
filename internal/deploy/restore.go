@@ -226,7 +226,9 @@ func (c *Controller) runRestore(ctx context.Context, op state.Operation, actor A
 	err = c.Restorer.Restore(ctx, op.ID, req.RestoreKey, req.RestoreInto)
 	removed = errors.Is(err, backup.ErrRestoreVolumeRemoved)
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`))
+		if err := c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
+			return state.Outcome{State: "failed", Err: string(errRestoreJournal)}
+		}
 		return state.Outcome{State: "failed", Err: string(restoreRefusal(err, errRestoreFailed))}
 	}
 	if err = c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":true}`)); err != nil {
