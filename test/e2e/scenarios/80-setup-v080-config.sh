@@ -45,6 +45,28 @@ label="the candidate checks the v0.8.0 agent"
 check jq -e --arg p "$PROJECT" --arg e "$ENVN" 'length == 1 and .[0].project == $p and .[0].environment == $e and .[0].check == "answers"' "$private/context-check.json"
 pass "$label"
 
+label="the picker falls back for the v0.8.0 agent"
+picker_cfg=$private/picker.json
+unset BERTHY_PICKER_UNUSED_TOKEN
+jq --arg p "$PROJECT" --arg e "$ENVN" --arg other "$PROJECT-two" \
+  '.projects[$other].environments[$e] = (.projects[$p].environments[$e] | .token_env = "BERTHY_PICKER_UNUSED_TOKEN")' "$cfg" > "$picker_cfg"
+token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env' "$cfg")
+cat > "$private/picker-script.json" <<JSON
+[
+  {"wait_text": "Hosted listing unavailable; showing configured contexts.", "timeout": "20s"},
+  {"keys": ["enter"]},
+  {"wait_gone": "Choose a context", "timeout": "20s"},
+  {"wait_text": "$PROJECT/$ENVN", "timeout": "20s"},
+  {"snapshot": "dashboard"},
+  {"keys": ["q"]}
+]
+JSON
+"$TUI_BIN" --command "$candidate ui --config $picker_cfg" --env BERTHY_ENV= --size 200x40 \
+  --script "$private/picker-script.json" --out "$private/picker-output" --timeout 60s --redact-env "$token_env" \
+  > "$private/picker-driver.log" 2>&1 || die "picker did not open the configured dashboard"
+check grep -F "$PROJECT/$ENVN" "$private"/picker-output/*dashboard*.txt
+pass "$label"
+
 label="v0.8.0 stores a hosted secret and deploys v1"
 fixture_value=postgres://before-the-upgrade
 printf '%s' "$fixture_value" | cli "$old" secret set WEB_DB > "$private/secret.log" 2>&1 || die "secret set failed"
