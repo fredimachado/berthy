@@ -3,8 +3,10 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -164,7 +166,10 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 		}
 	}
 
-	bindings, members := memberBindings(file)
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Scopes: map[ast.Node]*types.Scope{}}
+	config := types.Config{Importer: importer.Default(), Error: func(error) {}}
+	_, _ = config.Check(file.Name.Name, fset, []*ast.File{file}, info)
+	bindings, members := memberBindings(file, info)
 	isMemberKey := func(expr ast.Expr) bool {
 		if c, ok := ast.Unparen(expr).(*ast.CallExpr); ok && callName(c.Fun) == "ToLower" && len(c.Args) == 1 {
 			expr = c.Args[0]
@@ -173,7 +178,7 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 		if !ok {
 			return false
 		}
-		if members[id.Obj] {
+		if members[info.ObjectOf(id)] {
 			return true
 		}
 		// Decoders also compare member names before using them as map keys.
@@ -185,7 +190,14 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 	}
 	spelling := func(expr ast.Expr) string {
 		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			binding := bindings[id.Obj]
+			obj := info.ObjectOf(id)
+			if obj == nil {
+				// Type checking can skip literal keys when their type is declared in another file.
+				if scope := info.Scopes[file].Innermost(id.Pos()); scope != nil {
+					_, obj = scope.LookupParent(id.Name, id.Pos())
+				}
+			}
+			binding := bindings[obj]
 			if binding.pos < id.Pos() {
 				return binding.name
 			}
@@ -297,12 +309,12 @@ type memberBinding struct {
 }
 
 // Only a local binding with one write has a spelling the scan can follow.
-func memberBindings(file *ast.File) (map[*ast.Object]memberBinding, map[*ast.Object]bool) {
-	bindings := map[*ast.Object]memberBinding{}
-	members := map[*ast.Object]bool{}
+func memberBindings(file *ast.File, info *types.Info) (map[types.Object]memberBinding, map[types.Object]bool) {
+	bindings := map[types.Object]memberBinding{}
+	members := map[types.Object]bool{}
 	mark := func(e ast.Expr) {
-		if id, ok := ast.Unparen(e).(*ast.Ident); ok && id.Obj != nil {
-			members[id.Obj] = true
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok && info.ObjectOf(id) != nil {
+			members[info.ObjectOf(id)] = true
 		}
 	}
 	for _, decl := range file.Decls {
@@ -312,14 +324,14 @@ func memberBindings(file *ast.File) (map[*ast.Object]memberBinding, map[*ast.Obj
 		}
 		record := func(lhs ast.Expr, rhs []ast.Expr, index, size int, pos token.Pos) {
 			id, ok := lhs.(*ast.Ident)
-			if !ok || id.Obj == nil || id.Obj.Pos() < fn.Body.Pos() {
+			if !ok || info.ObjectOf(id) == nil || info.ObjectOf(id).Pos() < fn.Body.Pos() {
 				return
 			}
 			name := ""
-			if _, seen := bindings[id.Obj]; !seen && len(rhs) == size {
+			if _, seen := bindings[info.ObjectOf(id)]; !seen && len(rhs) == size {
 				name = stringLiteral(rhs[index])
 			}
-			bindings[id.Obj] = memberBinding{name, pos}
+			bindings[info.ObjectOf(id)] = memberBinding{name, pos}
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -417,6 +429,30 @@ func agentReply(plan map[string]any) {
 	got := memberErrors(t, source, map[string]int{"example.go:localFormat:index:release_diff": 1})
 	if len(got) != 2 || !strings.Contains(got[0], "example.go:4:") || !strings.Contains(got[1], "example.go:7:") {
 		t.Fatalf("got %v, want the second use and the use in agentReply", got)
+	}
+}
+
+func TestMemberOwnershipDetectsKeyWithSiblingMapType(t *testing.T) {
+	fset := token.NewFileSet()
+	_, err := parser.ParseFile(fset, "payload.go", "package example\ntype payload map[string]string", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := parser.ParseFile(fset, "example.go", `package example
+func read() {
+	const field = "release_diff"
+	{ const field = "local"; _ = payload{field: "x"} }
+	_ = payload{field: "x"}
+}`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	checkMemberUses(fset, file, map[string]bool{"release_diff": true}, nil, func(format string, args ...any) {
+		got = append(got, fmt.Sprintf(format, args...))
+	})
+	if len(got) != 1 || !strings.Contains(got[0], `map key "release_diff"`) {
+		t.Fatalf("got %v, want one map key violation", got)
 	}
 }
 

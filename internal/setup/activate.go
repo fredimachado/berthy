@@ -602,9 +602,9 @@ func journalJSONMessage(line string) (string, bool) {
 		return "", false
 	}
 	dec := json.NewDecoder(strings.NewReader(line))
-	_, _ = dec.Token() // The validated line starts with an object.
+	_, _ = dec.Token() //nolint:errcheck // The valid JSON record starts with an object.
 	for dec.More() {
-		key, _ := dec.Token()
+		key, _ := dec.Token() //nolint:errcheck // The validated object and preceding decoded values guarantee the next key.
 		// slog emits the built-in message before user attributes, including any also named msg.
 		if key == "msg" {
 			var msg *string

@@ -70,7 +70,7 @@ func TestReadOperationUsesScopedStatusEndpoint(t *testing.T) {
 					if tc.open {
 						return nil, io.ErrUnexpectedEOF
 					}
-					var body io.ReadCloser = io.NopCloser(strings.NewReader(tc.body))
+					var body = io.NopCloser(strings.NewReader(tc.body))
 					if tc.cut {
 						body = failedOperationBody{}
 					}

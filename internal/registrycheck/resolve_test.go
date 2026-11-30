@@ -127,7 +127,7 @@ func TestResolveTagRejectsUntrustedDestinations(t *testing.T) {
 	targetCalls := 0
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { targetCalls++ }))
 	defer target.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, http.StatusFound) }))
 	defer srv.Close()
 	got, err := probe(srv).ResolveTag(context.Background(), "acme/api", "v1")
 	if err == nil || got != "" || targetCalls != 0 {
@@ -158,7 +158,7 @@ func TestResolveTagRedirectsAndTokenLimits(t *testing.T) {
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if stage == "initial" || (stage == "token" && r.URL.Path == "/token") || (stage == "retry" && r.Header.Get("Authorization") != "") {
-					http.Redirect(w, r, target.URL, 302)
+					http.Redirect(w, r, target.URL, http.StatusFound)
 					return
 				}
 				if stage == "retry" {

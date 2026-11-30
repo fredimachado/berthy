@@ -145,7 +145,7 @@ func (f *stateActivationFixture) swap(s *Session) {
 	r := &activationInventoryRunner{Runner: f, stopBeforeRestart: true}
 	s.R = r
 	_, _, err := serviceStep(context.Background(), s)
-	if !errors.Is(err, fixtureStopBeforeRestart) && err != nil {
+	if !errors.Is(err, errFixtureStopBeforeRestart) && err != nil {
 		f.t.Fatal(err)
 	}
 	if s.staged.Binary || s.staged.Config {
@@ -162,7 +162,7 @@ func (f *stateActivationFixture) recover() Result {
 	return res
 }
 
-var fixtureStopBeforeRestart = errors.New("fixture paused after swap")
+var errFixtureStopBeforeRestart = errors.New("fixture paused after swap")
 
 type activationInventoryRunner struct {
 	Runner
@@ -182,7 +182,7 @@ func (r *activationInventoryRunner) Run(ctx context.Context, script string, inpu
 		r.guard, input = string(body), bytes.NewReader(body)
 	}
 	if r.stopBeforeRestart && strings.Contains(script, "systemctl restart berthy") {
-		return Result{}, fixtureStopBeforeRestart
+		return Result{}, errFixtureStopBeforeRestart
 	}
 	if r.Runner == nil {
 		return Result{}, nil

@@ -69,7 +69,7 @@ func (s *Session) existingCredential() (string, agentclient.TokenSource) {
 	if e.TokenEnv == "" {
 		e.TokenEnv = s.TokenEnv
 	}
-	s.credential, s.credentialSource, _ = agentclient.FindToken(s.Opts.getenv, store, s.Opts.Project, s.Opts.Env, e)
+	s.credential, s.credentialSource, _ = agentclient.FindToken(s.Opts.getenv, store, s.Opts.Project, s.Opts.Env, e) //nolint:errcheck // Without a token setup reports its absence and verifies health only.
 	s.credentialRead = true
 	return s.credential, s.credentialSource
 }

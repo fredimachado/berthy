@@ -31,8 +31,8 @@ const (
 	readyTimeout   = 2 * time.Second
 )
 
-// usage is the message for an invocation the stand-in does not accept.
-var usage = errors.New("usage: cloudflared tunnel [--no-autoupdate] [--metrics ADDR] run|ready")
+// errUsage is the message for an invocation the stand-in does not accept.
+var errUsage = errors.New("usage: cloudflared tunnel [--no-autoupdate] [--metrics ADDR] run|ready")
 
 // invocation is one accepted command line.
 type invocation struct {
@@ -56,23 +56,23 @@ func parse(args []string) (invocation, error) {
 			// Accepted for compatibility with Berthy's invocation; it changes nothing here.
 		case a == "--metrics":
 			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
-				return invocation{}, usage
+				return invocation{}, errUsage
 			}
 			metrics = args[i+1]
 			i++
 		case strings.HasPrefix(a, "--metrics="):
 			metrics = strings.TrimPrefix(a, "--metrics=")
 			if metrics == "" {
-				return invocation{}, usage
+				return invocation{}, errUsage
 			}
 		case strings.HasPrefix(a, "-"):
-			return invocation{}, usage
+			return invocation{}, errUsage
 		default:
 			words = append(words, a)
 		}
 	}
 	if len(words) != 2 || words[0] != "tunnel" || (words[1] != "run" && words[1] != "ready") {
-		return invocation{}, usage
+		return invocation{}, errUsage
 	}
 	if metrics == "" {
 		metrics = defaultMetrics

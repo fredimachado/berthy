@@ -31,7 +31,7 @@ const (
 func decodeAgentConfig(b []byte, allowClusterUpgrade bool) (agent.File, bool, error) {
 	c, hasCluster, err := agent.ParseFileWithClusterPresence(b)
 	if errors.Is(err, agent.ErrOldLayout) {
-		return c, false, errors.New("this server has the agent of an earlier Berthy release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop berthy && sudo mv /etc/berthy /etc/berthy.pre-projects && sudo mv /var/lib/berthy /var/lib/berthy.pre-projects && sudo chmod 0700 /var/lib/berthy.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/berthy.pre-projects.")
+		return c, false, errors.New("this server has the agent of an earlier Berthy release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop berthy && sudo mv /etc/berthy /etc/berthy.pre-projects && sudo mv /var/lib/berthy /var/lib/berthy.pre-projects && sudo chmod 0700 /var/lib/berthy.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/berthy.pre-projects.") //nolint:staticcheck // This operator-facing recovery instruction is a complete paragraph.
 	}
 	if err != nil {
 		return c, false, fmt.Errorf("%s cannot be read as an agent configuration", configPath)
