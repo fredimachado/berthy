@@ -10,7 +10,7 @@ import (
 
 type commandSignal struct{ syscall.Signal }
 
-func (s commandSignal) Error() string { return s.Signal.String() }
+func (s commandSignal) Error() string { return s.String() }
 
 func (s commandSignal) exitCode() int { return 128 + int(s.Signal) }
 

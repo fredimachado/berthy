@@ -615,11 +615,12 @@ func runSingleTagDeploy(ctx context.Context, client *http.Client, target *agentc
 		return 1
 	}
 	if status != http.StatusOK {
-		if status == http.StatusForbidden {
+		switch status {
+		case http.StatusForbidden:
 			fmt.Fprintln(errout, "image tag lookup requires a human administrator token")
-		} else if status == http.StatusNotFound {
+		case http.StatusNotFound:
 			fmt.Fprintln(errout, "image tag lookup is unavailable; upgrade the agent or deploy an explicit digest")
-		} else {
+		default:
 			printRefusal(errout, safeSecretText(agentclient.Message(status, data), target.Token), !f.json)
 		}
 		return 1
