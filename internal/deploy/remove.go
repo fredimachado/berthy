@@ -269,7 +269,7 @@ func (c *Controller) removalCompose(ctx context.Context, actor Actor, req Reques
 	if err := c.composeReady(); err != nil {
 		return err
 	}
-	if r.app.Stateful && !(req.AllowRecreate && actor.Admin) {
+	if r.app.Stateful && (!req.AllowRecreate || !actor.Admin) {
 		r.plan.Blockers = append(r.plan.Blockers, fmt.Sprintf("removing stateful app %s needs --allow-recreate", req.App))
 	}
 	containers, err := c.Engine.(composeEngine).ComposeContainers(ctx, r.plan.Project)

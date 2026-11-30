@@ -34,7 +34,7 @@ type revertFake struct {
 }
 
 func (f *revertFake) CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error) {
-	f.atOneOff = append(f.atOneOff, string(f.positiveEngine.spec))
+	f.atOneOff = append(f.atOneOff, string(f.spec))
 	return f.hookEngine.CreateContainer(ctx, name, spec)
 }
 
@@ -114,7 +114,7 @@ func TestSchemaRevertRunsFromFailedMigrationImage(t *testing.T) {
 	if err != nil || got.State != "succeeded" || got.SchemaBefore != "v2" || got.SchemaAfter != "v1" {
 		t.Fatalf("operation %+v: %v", got, err)
 	}
-	if f.positiveEngine.spec != nil {
+	if f.spec != nil {
 		t.Fatal("service was written")
 	}
 	if len(f.specs) != 3 || !strings.Contains(string(f.specs[1]), `"Image":"`+newImage+`"`) || !strings.Contains(string(f.specs[1]), `"Cmd":["down","v1"]`) {
@@ -137,7 +137,7 @@ func TestSchemaRevertPlansImageRollbackFirst(t *testing.T) {
 	if err != nil || plan.Image != oldImage || plan.SchemaRevert == nil || plan.SchemaRevert.Target != "v1" || plan.SchemaRevert.SourceImage != newImage || plan.SchemaRevert.RollbackRelease != sr.Image.ID {
 		t.Fatalf("dry run %+v: %v", plan, err)
 	}
-	if len(f.calls) != 0 || f.positiveEngine.spec != nil {
+	if len(f.calls) != 0 || f.spec != nil {
 		t.Fatalf("dry run changed state: %v", f.calls)
 	}
 }
@@ -208,7 +208,7 @@ func TestSchemaRevertPlanRequiresAdminWithoutMutation(t *testing.T) {
 	if _, err := c.rollbackRequest(context.Background(), req); err == nil {
 		t.Fatal("plain rollback accepted the schema flag")
 	}
-	if len(f.calls) != 0 || f.positiveEngine.spec != nil {
+	if len(f.calls) != 0 || f.spec != nil {
 		t.Fatalf("dry run changed state: %v", f.calls)
 	}
 }
@@ -244,7 +244,7 @@ func TestSchemaRevertRollsBackImageBeforeRevert(t *testing.T) {
 	}
 	op := admitRevert(t, s)
 	f := newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1")
-	f.positiveEngine.spec = live
+	f.spec = live
 	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
 	got, err := s.Operation(context.Background(), op.ID)

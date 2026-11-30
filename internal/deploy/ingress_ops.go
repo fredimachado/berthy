@@ -620,7 +620,7 @@ func (c *Controller) removeConnector(ctx context.Context) error {
 		return err
 	}
 	if len(bindings) > 0 && c.Engine == nil {
-		return errors.New("Docker unavailable")
+		return errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	var project string
 	if len(bindings) > 0 {
@@ -767,7 +767,7 @@ func (c *Controller) recordState(ctx context.Context, cf *cloudflare.Client, r s
 // should run.
 func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int, int, error) {
 	if c.Engine == nil {
-		return 0, 0, errors.New("Docker unavailable")
+		return 0, 0, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	live, err := c.Engine.InspectService(ctx, b.Name)
 	if err != nil || live.ID != b.ServiceID {

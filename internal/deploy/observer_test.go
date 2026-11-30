@@ -420,7 +420,7 @@ func TestNoTerminalWriteBypassesFinish(t *testing.T) {
 			t.Fatal(err)
 		}
 		for n, line := range strings.Split(string(b), "\n") {
-			if strings.Contains(line, "Store.Finish(") && !(f == "observer.go" && strings.Contains(line, "c.Store.Finish(ctx, op.ID, o)")) {
+			if strings.Contains(line, "Store.Finish(") && (f != "observer.go" || !strings.Contains(line, "c.Store.Finish(ctx, op.ID, o)")) {
 				t.Errorf("%s:%d writes an operation's end without finish: %s", f, n+1, strings.TrimSpace(line))
 			}
 			if strings.Contains(line, "Store.ResolveRecovery(") && f != "resolve.go" {

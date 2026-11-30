@@ -110,21 +110,21 @@ func TestUpdateDropsAFieldChangedByHand(t *testing.T) {
 	deploySucceeds(t, &c, s, "first", "a", dockerManifest(nil))
 
 	// Someone ran docker service update --user 1000 --hostname handmade.
-	e.positiveEngine.mu.Lock()
+	e.mu.Lock()
 	var spec map[string]any
-	if err := json.Unmarshal(e.positiveEngine.spec, &spec); err != nil {
+	if err := json.Unmarshal(e.spec, &spec); err != nil {
 		t.Fatal(err)
 	}
 	container := spec["TaskTemplate"].(map[string]any)["ContainerSpec"].(map[string]any)
 	container["User"], container["Hostname"] = "1000", "handmade"
-	e.positiveEngine.spec, _ = json.Marshal(spec)
-	e.positiveEngine.mu.Unlock()
+	e.spec, _ = json.Marshal(spec)
+	e.mu.Unlock()
 
 	deploySucceeds(t, &c, s, "second", "b", dockerManifest(nil))
-	e.positiveEngine.mu.Lock()
-	defer e.positiveEngine.mu.Unlock()
-	if strings.Contains(string(e.positiveEngine.spec), `"User"`) || strings.Contains(string(e.positiveEngine.spec), `"Hostname"`) {
-		t.Fatalf("a field changed by hand survived the deploy: %s", e.positiveEngine.spec)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if strings.Contains(string(e.spec), `"User"`) || strings.Contains(string(e.spec), `"Hostname"`) {
+		t.Fatalf("a field changed by hand survived the deploy: %s", e.spec)
 	}
 }
 

@@ -193,7 +193,7 @@ func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor
 			err = e.StopContainer(stopCtx, container, runStopGrace)
 			cancel()
 			var status *engine.StatusError
-			if err != nil && !(errors.As(err, &status) && status.Code == 404) {
+			if err != nil && (!errors.As(err, &status) || status.Code != 404) {
 				return state.Outcome{State: "recovery_required", Err: "one-off outcome uncertain"}
 			}
 		}

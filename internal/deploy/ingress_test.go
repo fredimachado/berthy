@@ -425,7 +425,7 @@ func TestMergeRoutesPlacesBerthyFirstAndKeepsTheRest(t *testing.T) {
 			for _, ch := range changes {
 				got[ch.Hostname] = ch.Route
 			}
-			if !reflect.DeepEqual(got, tc.routes) && !(len(got) == 0 && len(tc.routes) == 0) {
+			if !reflect.DeepEqual(got, tc.routes) && (len(got) != 0 || len(tc.routes) != 0) {
 				t.Fatalf("changes %v, want %v", got, tc.routes)
 			}
 		})

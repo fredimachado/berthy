@@ -71,7 +71,7 @@ func (c *Controller) daemonLogDriver(ctx context.Context) (string, error) {
 	}
 	d, err := le.LoggingDriver(ctx)
 	if err != nil {
-		return "", errors.New("Docker log driver unavailable")
+		return "", errors.New("Docker log driver unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	return d, nil
 }
@@ -111,7 +111,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (Pl
 	}
 
 	if c.Engine == nil {
-		return Plan{}, errors.New("Docker unavailable")
+		return Plan{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	n, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
 	if err != nil {
@@ -255,7 +255,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (Plan, []sta
 		return Plan{}, nil, errors.New("image app required")
 	}
 	if c.Engine == nil {
-		return Plan{}, nil, errors.New("Docker unavailable")
+		return Plan{}, nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	net, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
 	if err != nil || net.Name != req.Manifest.NetworkName(c.Environment) || net.Driver != "overlay" || net.Scope != "swarm" || !net.Attachable {

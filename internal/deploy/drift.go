@@ -33,7 +33,7 @@ type DriftReport struct {
 // It returns sql.ErrNoRows for an app that has no applied release.
 func (c *Controller) Drift(ctx context.Context, app string) (DriftReport, error) {
 	if c.Store == nil || c.Engine == nil {
-		return DriftReport{}, errors.New("Docker unavailable")
+		return DriftReport{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	release, err := c.Store.Applied(ctx, app)
 	if err != nil {

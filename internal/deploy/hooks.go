@@ -218,7 +218,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	stopCtx, done := captureContext(ctx)
 	defer done()
 	var status *engine.StatusError
-	if err = e.StopContainer(stopCtx, container, runStopGrace); err != nil && !(errors.As(err, &status) && status.Code == 404) {
+	if err = e.StopContainer(stopCtx, container, runStopGrace); err != nil && (!errors.As(err, &status) || status.Code != 404) {
 		return ErrOneOffUncertain
 	}
 	if step.Phase != "finished" {

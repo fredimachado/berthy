@@ -33,7 +33,7 @@ type destroyDocker struct {
 
 func (d *destroyDocker) DeleteService(ctx context.Context, id string) error {
 	name := ""
-	if live, err := d.volumeDocker.InspectService(ctx, id); err == nil {
+	if live, err := d.InspectService(ctx, id); err == nil {
 		name = specName(live.Spec)
 	}
 	if err := d.volumeDocker.DeleteService(ctx, id); err != nil {

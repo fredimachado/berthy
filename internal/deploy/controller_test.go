@@ -370,7 +370,7 @@ func (e *stoppedServiceEngine) UpdateService(ctx context.Context, id string, ver
 	var current struct {
 		Mode struct{ Replicated *struct{ Replicas int } }
 	}
-	stopped := json.Unmarshal(e.positiveEngine.spec, &current) == nil && current.Mode.Replicated != nil && current.Mode.Replicated.Replicas == 0
+	stopped := json.Unmarshal(e.spec, &current) == nil && current.Mode.Replicated != nil && current.Mode.Replicated.Replicas == 0
 	e.positiveEngine.mu.Unlock()
 	e.mu.Lock()
 	e.noStatus = stopped
@@ -440,7 +440,7 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 		e.positiveEngine.mu.Lock()
 		defer e.positiveEngine.mu.Unlock()
 		var body map[string]any
-		if err := json.Unmarshal(e.positiveEngine.spec, &body); err != nil {
+		if err := json.Unmarshal(e.spec, &body); err != nil {
 			t.Fatal(err)
 		}
 		body["Mode"].(map[string]any)["Replicated"].(map[string]any)["Replicas"] = float64(0)
@@ -448,7 +448,7 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.positiveEngine.spec = spec
+		e.spec = spec
 	}
 	deployVersion("first", "a")
 	scaleToZero()
@@ -463,7 +463,7 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 			ContainerSpec struct{ Image string }
 		}
 	}
-	if err := json.Unmarshal(e.positiveEngine.spec, &live); err != nil {
+	if err := json.Unmarshal(e.spec, &live); err != nil {
 		t.Fatal(err)
 	}
 	if live.Mode.Replicated.Replicas != 1 {

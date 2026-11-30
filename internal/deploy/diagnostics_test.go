@@ -61,9 +61,9 @@ func (f *diagFake) lastIndexWithPrefix(prefix string) int {
 	return n
 }
 func (f *diagFake) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
-	f.positiveEngine.mu.Lock()
-	spec := append(json.RawMessage(nil), f.positiveEngine.spec...)
-	f.positiveEngine.mu.Unlock()
+	f.mu.Lock()
+	spec := append(json.RawMessage(nil), f.spec...)
+	f.mu.Unlock()
 	if spec == nil {
 		return nil, nil
 	}
@@ -531,7 +531,7 @@ func TestRecoveryCapturesEvidenceBeforeCompensating(t *testing.T) {
 	if err = s.MarkStep(ctx, op.ID, 0, "observed", json.RawMessage(fmt.Sprintf(`{"id":"id","spec":%s}`, spec))); err != nil {
 		t.Fatal(err)
 	}
-	f.positiveEngine.spec = spec
+	f.spec = spec
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestRecoveryKeepsDiagnosticsAnOperationAlreadyHas(t *testing.T) {
 	if err = s.PutDiagnostics(ctx, op.ID, []json.RawMessage{json.RawMessage(`{"kind":"oneoff","name":"pre_hook","captured":"2026-11-16T10:00:00Z"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	f.positiveEngine.spec = spec
+	f.spec = spec
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -675,9 +675,9 @@ func TestUpdatedRoleGivesUpAfterItsStartAttemptsAndKeepsThePreviousVersion(t *te
 	if op.State != "rolled_back" || op.Reason != "role web: task exited with code 1 (gave up after 2 failed starts)" {
 		t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
 	}
-	f.positiveEngine.mu.Lock()
-	live := string(f.positiveEngine.spec)
-	f.positiveEngine.mu.Unlock()
+	f.mu.Lock()
+	live := string(f.spec)
+	f.mu.Unlock()
 	if !strings.Contains(live, strings.Repeat("a", 64)) || strings.Contains(live, strings.Repeat("b", 64)) {
 		t.Fatalf("the previous version was not restored: %s", live)
 	}

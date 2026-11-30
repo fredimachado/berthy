@@ -727,7 +727,7 @@ type schemaRevertImageSpy struct {
 
 func (s *schemaRevertImageSpy) InspectImage(ctx context.Context, name string) (engine.Image, error) {
 	s.inspections++
-	return s.revertFake.positiveEngine.InspectImage(ctx, name)
+	return s.revertFake.InspectImage(ctx, name) //nolint:staticcheck // The promoted method would recurse into this spy.
 }
 
 func TestSchemaRevertChecksRollbackNamesBeforeImageWork(t *testing.T) {
@@ -1343,7 +1343,7 @@ func TestRepeatedComposeRemoveReleasesPreviouslyLeasedManagedNetwork(t *testing.
 	c.FinishReservation = func(ctx context.Context, leased, candidates, eligible []state.Claim) error {
 		var release []state.Claim
 		for _, claim := range eligible {
-			if slices.Contains(candidates, claim) && !(active && claim == managed) {
+			if slices.Contains(candidates, claim) && (!active || claim != managed) {
 				release = append(release, claim)
 			}
 		}

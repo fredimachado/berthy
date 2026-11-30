@@ -52,12 +52,12 @@ func TestRuntimeChangePreservesSpecAndSetsGeneration(t *testing.T) {
 		t.Fatalf("scale to zero kept the count: %s", desired)
 	}
 	idle := json.RawMessage(strings.Replace(string(original), `"Replicas":2`, `"Replicas":0`, 1))
-	desired, n, err = runtimeSpec(idle, binding, "shop", "stage", "op", "restart", nil)
+	_, n, err = runtimeSpec(idle, binding, "shop", "stage", "op", "restart", nil)
 	if err == nil || err.Error() != "role is stopped" {
 		t.Fatalf("restart at zero: %d %v", n, err)
 	}
 	two := 2
-	desired, n, err = runtimeSpec(idle, binding, "shop", "stage", "op", "scale", &two)
+	_, n, err = runtimeSpec(idle, binding, "shop", "stage", "op", "scale", &two)
 	if err != nil || n != 2 {
 		t.Fatalf("scale from zero: %d %v", n, err)
 	}
