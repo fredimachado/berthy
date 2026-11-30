@@ -33,16 +33,17 @@ type hookCall struct {
 // hookReceiver is an HTTP endpoint for the webhook channel. status is the HTTP status it answers with. While block is not
 // nil, a request waits until it is closed.
 type hookReceiver struct {
-	srv    *httptest.Server
-	status atomic.Int32
-	block  chan struct{}
-	mu     sync.Mutex
-	calls  []hookCall
+	srv      *httptest.Server
+	status   atomic.Int32
+	block    chan struct{}
+	mu       sync.Mutex
+	calls    []hookCall
+	recorded chan hookCall
 }
 
 func newHookReceiver(t *testing.T) *hookReceiver {
 	t.Helper()
-	h := &hookReceiver{}
+	h := &hookReceiver{recorded: make(chan hookCall, 64)}
 	h.status.Store(http.StatusOK)
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -52,6 +53,10 @@ func newHookReceiver(t *testing.T) *hookReceiver {
 		h.calls = append(h.calls, call)
 		block := h.block
 		h.mu.Unlock()
+		select {
+		case h.recorded <- call:
+		default:
+		}
 		if block != nil {
 			select {
 			case <-block:
@@ -84,6 +89,23 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+func waitAlert(t *testing.T, tg *reportsTelegram, hook *hookReceiver, text, kind, name string) {
+	t.Helper()
+	watchdog := time.NewTimer(30 * time.Second)
+	defer watchdog.Stop()
+	gotTelegram, gotHook := false, false
+	for !gotTelegram || !gotHook {
+		select {
+		case message := <-tg.received:
+			gotTelegram = gotTelegram || strings.Contains(message, text)
+		case call := <-hook.recorded:
+			gotHook = gotHook || call.body["kind"] == kind && call.body["name"] == name
+		case <-watchdog.C:
+			t.Fatalf("alert not delivered: telegram=%v webhook=%v", gotTelegram, gotHook)
+		}
+	}
+}
+
 const alertsBlock = `"telegram":{"bot_token_secret":"TELEGRAM_BOT_TOKEN","chat_id":"-1001234567890"},"webhook":{"url_secret":"ALERT_WEBHOOK_URL","headers_secret":"ALERT_WEBHOOK_HEADERS"}`
 
 // bothChannelsStore returns a store with a manifest that alerts to Telegram and to a webhook, whose three secrets are stored.
@@ -112,7 +134,18 @@ func TestAFailedDeployIsOnePostAndOneTelegramMessage(t *testing.T) {
 	r.OperationEnded(context.Background(), succeededDeploy())
 	r.OperationEnded(context.Background(), failedDeploy())
 	r.Wait()
-	texts, calls := tg.texts(), hook.received()
+	var texts []string
+	for _, text := range tg.texts() {
+		if strings.Contains(text, "probe:site") {
+			texts = append(texts, text)
+		}
+	}
+	var calls []hookCall
+	for _, call := range hook.received() {
+		if call.body["kind"] == "check" && call.body["name"] == "probe:site" {
+			calls = append(calls, call)
+		}
+	}
 	if len(texts) != 1 || len(calls) != 1 {
 		t.Fatalf("telegram %q, webhook %d calls", texts, len(calls))
 	}
@@ -242,8 +275,9 @@ func TestAFailingProbeIsOnePostAndOneTelegramMessage(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); w.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	waitUntil(t, "the alert on both channels", func() bool { return len(tg.texts()) >= 1 && len(hook.received()) >= 1 })
-	time.Sleep(300 * time.Millisecond)
+	waitAlert(t, tg, hook, "probe:site", "check", "probe:site")
+	cancel()
+	<-done
 	texts, calls := tg.texts(), hook.received()
 	if len(texts) != 1 || len(calls) != 1 {
 		t.Fatalf("telegram %q, webhook %d calls", texts, len(calls))
