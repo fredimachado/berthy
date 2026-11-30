@@ -203,11 +203,11 @@ func TestRunJobStopsTheContainerOfATimedOutRunAndKeepsItsOutput(t *testing.T) {
 	}
 }
 
-func TestRunJobOfACanceledRunStopsAndRemovesTheContainer(t *testing.T) {
-	c, f := jobFixture(t)
+func runCancelledJob(t *testing.T, c *Controller, f *jobFake, id int64, cause error) (jobs.Outcome, error) {
+	t.Helper()
 	f.block = true
 	f.waitEntered = make(chan struct{})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	type result struct {
 		out jobs.Outcome
 		err error
@@ -216,11 +216,11 @@ func TestRunJobOfACanceledRunStopsAndRemovesTheContainer(t *testing.T) {
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, 10)
+		out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, id)
 		done <- result{out, err}
 	}()
 	t.Cleanup(func() {
-		cancel()
+		cancel(cause)
 		select {
 		case <-workerDone:
 		case <-time.After(testWait):
@@ -232,14 +232,19 @@ func TestRunJobOfACanceledRunStopsAndRemovesTheContainer(t *testing.T) {
 	case <-time.After(testWait):
 		t.Fatal("the job never entered the container wait")
 	}
-	cancel()
-	var resultValue result
+	cancel(cause)
 	select {
-	case resultValue = <-done:
+	case got := <-done:
+		return got.out, got.err
 	case <-time.After(testWait):
 		t.Fatal("job did not finish after cancellation")
 	}
-	out, err := resultValue.out, resultValue.err
+	return jobs.Outcome{}, nil
+}
+
+func TestRunJobOfACanceledRunStopsAndRemovesTheContainer(t *testing.T) {
+	c, f := jobFixture(t)
+	out, err := runCancelledJob(t, c, f, 10, nil)
 	if !errors.Is(err, context.Canceled) || out.TimedOut || out.Output != "" {
 		t.Fatalf("outcome %+v %v", out, err)
 	}
@@ -252,42 +257,8 @@ func TestRunJobOfACanceledRunStopsAndRemovesTheContainer(t *testing.T) {
 // the container is removed.
 func TestRunJobStoppedByACancelKeepsItsOutput(t *testing.T) {
 	c, f := jobFixture(t)
-	f.block = true
 	f.tail = "halfway there\n"
-	f.waitEntered = make(chan struct{})
-	ctx, cancel := context.WithCancelCause(context.Background())
-	type result struct {
-		out jobs.Outcome
-		err error
-	}
-	done := make(chan result, 1)
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, 11)
-		done <- result{out, err}
-	}()
-	t.Cleanup(func() {
-		cancel(&jobs.Cancelled{By: "tok"})
-		select {
-		case <-workerDone:
-		case <-time.After(testWait):
-			t.Error("job did not stop during cleanup")
-		}
-	})
-	select {
-	case <-f.waitEntered:
-	case <-time.After(testWait):
-		t.Fatal("the job never entered the container wait")
-	}
-	cancel(&jobs.Cancelled{By: "tok"})
-	var resultValue result
-	select {
-	case resultValue = <-done:
-	case <-time.After(testWait):
-		t.Fatal("job did not finish after cancellation")
-	}
-	out, err := resultValue.out, resultValue.err
+	out, err := runCancelledJob(t, c, f, 11, &jobs.Cancelled{By: "tok"})
 	if !errors.Is(err, context.Canceled) || out.TimedOut || out.Output != "halfway there\n" || out.Container == "" {
 		t.Fatalf("outcome %+v %v", out, err)
 	}
