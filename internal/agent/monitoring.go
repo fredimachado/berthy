@@ -193,10 +193,10 @@ func (w *Monitoring) checks(ctx context.Context) []monitor.Check {
 // otherwise. The probes report the outcome, so nothing is returned.
 func (w *Monitoring) maintainHelper(ctx context.Context, m *manifest.Manifest) {
 	if m != nil && hasServiceProbe(m.Probes) {
-		_ = w.helper.ensure(ctx, m.NetworkName(w.cfg.Environment))
+		_ = w.helper.ensure(ctx, m.NetworkName(w.cfg.Environment)) //nolint:errcheck // Service probes report helper availability.
 		return
 	}
-	_ = w.helper.remove(ctx)
+	_ = w.helper.remove(ctx) //nolint:errcheck // A later maintenance pass retries removal.
 }
 
 // hasServiceProbe reports whether any probe runs against a service name.
@@ -579,7 +579,10 @@ func monitoringChecks(ctx context.Context, c Config, s *state.Store, e *engine.E
 	if err != nil {
 		return nil
 	}
-	stored, _ := s.Checks(ctx)
+	stored, checksErr := s.Checks(ctx)
+	if checksErr != nil {
+		stored = nil
+	}
 	states := make(map[string]state.CheckState, len(stored))
 	for _, c := range stored {
 		states[c.Name] = c
@@ -605,14 +608,20 @@ func monitoringChecks(ctx context.Context, c Config, s *state.Store, e *engine.E
 	// critical for the doctor's exit code: a failed backup is an alert, and the agent itself is healthy.
 	for _, name := range slices.Sorted(maps.Keys(m.Backups)) {
 		c := api.Check{Name: "backup:" + name, OK: true, Detail: "not checked yet"}
-		if st, ok := states["backup:"+name]; ok && st.State != "" {
+		if checksErr != nil {
+			c.OK, c.Detail = false, "state unavailable"
+		} else if st, ok := states["backup:"+name]; ok && st.State != "" {
 			c.OK = st.State == monitor.OK || st.State == monitor.Unknown
 			c.Detail = st.State + ": " + st.Detail
 		}
 		out = append(out, c)
 	}
 	if m.Alerts != nil && m.Alerts.Heartbeat != nil {
-		out = append(out, heartbeatDoctorCheck(ctx, s, *m.Alerts.Heartbeat, states))
+		heartbeat := heartbeatDoctorCheck(ctx, s, *m.Alerts.Heartbeat, states)
+		if checksErr != nil && heartbeat.OK {
+			heartbeat.OK, heartbeat.Detail = false, "state unavailable"
+		}
+		out = append(out, heartbeat)
 	}
 	if hasServiceProbe(m.Probes) {
 		ok, detail := newHelperManager(scope.ID{Project: c.Project, Environment: environment}, e, nil).status(ctx, m.NetworkName(environment))

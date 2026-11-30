@@ -312,7 +312,7 @@ func (rt *routeRuntime) changeSecret(call routeCall, read readRouteBody[api.Secr
 		}
 	}
 	if refreshErr != nil || len(refreshed) > 0 {
-		d.Store.RecordAudit(ctx, sa, "registry_auth_refresh:"+req.Registry, outcome)
+		recordRouteAudit(ctx, d.Store, sa, "registry_auth_refresh:"+req.Registry, outcome, "registry_auth_refresh")
 	}
 	json.NewEncoder(w).Encode(answer) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
@@ -808,7 +808,7 @@ func writeDeployFieldPreview(w http.ResponseWriter, plan api.DeployPlan) {
 		writeError(w, http.StatusBadRequest, "operation_failed", "deploy field preview exceeds response limit")
 		return
 	}
-	w.Write(append(data, '\n'))
+	writeReadResult(w, response, nil)
 }
 
 func operationError(w http.ResponseWriter, err error) {
@@ -950,7 +950,7 @@ func streamOperation(w http.ResponseWriter, r *http.Request, s *state.Store, id 
 				continue
 			}
 			op = latest
-			result, _ := json.Marshal(api.TerminalEvent{Status: op.State, Operation: publicOperation(op)})
+			result, _ := json.Marshal(api.TerminalEvent{Status: op.State, Operation: publicOperation(op)}) //nolint:errcheck // The public operation contains strings and valid stored timestamps.
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_, _ = fmt.Fprintf(w, "event: terminal\ndata: %s\n\n", result)
 			f.Flush()

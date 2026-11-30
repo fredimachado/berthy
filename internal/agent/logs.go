@@ -154,7 +154,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	}()
 	started := false
 	send := func(kind string, v any) bool {
-		b, _ := json.Marshal(v)
+		b, _ := json.Marshal(v) //nolint:errcheck // Events contain strings, booleans and RFC3339-parsed timestamps.
 		if !started {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")

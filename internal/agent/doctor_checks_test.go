@@ -272,3 +272,46 @@ func TestDoctorChecksTheDefaultNetwork(t *testing.T) {
 		t.Fatalf("network: %+v found %v, asked %v", c, ok, asked())
 	}
 }
+
+func TestDoctorRejectsMissingDockerMinimumVersion(t *testing.T) {
+	cases := []struct {
+		name, body string
+		ok         bool
+	}{
+		{"missing minimum", `{"ApiVersion":"1.50"}`, false},
+		{"malformed minimum", `{"ApiVersion":"1.50","MinAPIVersion":"1.2suffix"}`, false},
+		{"malformed maximum", `{"ApiVersion":"1.50x","MinAPIVersion":"1.24"}`, false},
+		{"missing maximum", `{"MinAPIVersion":"1.24"}`, false},
+		{"compatible", `{"ApiVersion":"1.50","MinAPIVersion":"1.24"}`, true},
+		{"too new", `{"ApiVersion":"1.50","MinAPIVersion":"1.45"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "bd")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			sock := filepath.Join(dir, "d.sock")
+			listener, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Skipf("no Unix sockets here: %v", err)
+			}
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/version" {
+					w.Write([]byte(tc.body))
+					return
+				}
+				http.NotFound(w, r)
+			})}
+			done := make(chan struct{})
+			go func() { defer close(done); _ = srv.Serve(listener) }()
+			t.Cleanup(func() { _ = srv.Close(); <-done })
+			checks := doctorChecks(t, Handler(monitoringConfig(""), engine.New(sock)))
+			c, ok := findCheck(checks, "docker_api")
+			if !ok || c.OK != tc.ok || !c.Critical {
+				t.Fatalf("docker_api: %+v", c)
+			}
+		})
+	}
+}

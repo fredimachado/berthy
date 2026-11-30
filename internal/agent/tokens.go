@@ -166,7 +166,7 @@ func (t *tokenSource) touch(ctx context.Context, digest string, now time.Time) {
 	}
 	t.written[digest] = now
 	t.mu.Unlock()
-	_ = t.store.TouchTokens(ctx, map[string]time.Time{digest: now})
+	_ = t.store.TouchTokens(ctx, map[string]time.Time{digest: now}) //nolint:errcheck // Authentication is already decided; last-used time is advisory.
 }
 
 // tokenID is the fingerprint of a token's digest, in hex. It names the token's actor without revealing what verifies it.

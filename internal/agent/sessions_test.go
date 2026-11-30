@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -25,12 +26,13 @@ import (
 // The command ends, with the exit code, when its input ends.
 type sessionDocker struct {
 	planEngine
-	mu      sync.Mutex
-	started []string // the commands, one per session
-	ended   chan string
-	removed chan string
-	tty     bool
-	exit    int
+	mu       sync.Mutex
+	started  []string // the commands, one per session
+	ended    chan string
+	removed  chan string
+	tty      bool
+	exit     int
+	failRead bool
 }
 
 func newSessionDocker() *sessionDocker {
@@ -55,9 +57,18 @@ func (d *sessionDocker) startedList() []string {
 }
 
 func (d *sessionDocker) StartExecSession(ctx context.Context, _ string, command []string, tty bool) (*engine.Stream, string, error) {
+	if d.failRead {
+		client, peer := net.Pipe()
+		peer.Close()
+		return engine.NewStream(ctx, failedReadConn{client}), "exec-1", nil
+	}
 	s, err := d.pipe(ctx, strings.Join(command, " "), tty)
 	return s, "exec-1", err
 }
+
+type failedReadConn struct{ net.Conn }
+
+func (c failedReadConn) Read([]byte) (int, error) { return 0, errors.New("output read failed") }
 
 // pipe is a stream to a command that echoes its input.
 func (d *sessionDocker) pipe(ctx context.Context, command string, tty bool) (*engine.Stream, error) {
@@ -223,6 +234,25 @@ func (f *sessionFixture) auditLines() []string {
 		}
 	}
 	return out
+}
+
+func TestSessionReportsFailedOutputRead(t *testing.T) {
+	f := newSessionFixture(t, false)
+	f.docker.failRead = true
+	_, br, resp := f.open(apAdminToken, nil, sessionBody)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("answer %d", resp.StatusCode)
+	}
+	if k, p := readFrame(t, br); k != session.Failure || p != "the session ended unexpectedly" {
+		t.Fatalf("frame %d %q", k, p)
+	}
+	if _, _, err := session.ReadFrame(br); err != io.EOF {
+		t.Fatalf("after failure: %v", err)
+	}
+	lines := f.auditLines()
+	if len(lines) != 2 || lines[1] != "alice session exec web ended: the session ended unexpectedly" {
+		t.Fatalf("audit %q", lines)
+	}
 }
 
 func TestSessionStreamsStdinStdoutAndExit(t *testing.T) {

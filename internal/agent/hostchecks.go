@@ -118,7 +118,7 @@ func readListeners(fsys fs.FS) ([]listener, error) {
 			return nil, err
 		}
 		ls, err := parseListeners(f)
-		f.Close()
+		f.Close() //nolint:errcheck // Parsing the read-only proc file determines the listener result.
 		if err != nil {
 			return nil, err
 		}

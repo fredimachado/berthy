@@ -446,7 +446,7 @@ func (m *helperManager) awaitHelper(ctx context.Context, port, token string) err
 	for attempt := 0; attempt < helperAttempts; attempt++ {
 		resp, err := m.post(ctx, port, token, []byte("{}"))
 		if err == nil {
-			resp.Body.Close()
+			resp.Body.Close() //nolint:errcheck // The response status establishes whether the helper is ready.
 			switch resp.StatusCode {
 			case http.StatusBadRequest:
 				return nil
@@ -477,7 +477,7 @@ func (m *helperManager) post(ctx context.Context, port, token string, body []byt
 // discard removes a container that did not come up as specified. A failure here is not reported: the next run removes
 // the container again.
 func (m *helperManager) discard(ctx context.Context, id string) {
-	_ = m.removeContainer(ctx, id)
+	_ = m.removeContainer(ctx, id) //nolint:errcheck // The next helper setup retries removal of this failed container.
 }
 
 // removeContainer stops and removes a helper container. A container that is already stopped or gone is removed all the
@@ -510,7 +510,7 @@ func (m *helperManager) pruneImages(ctx context.Context, keep string) {
 	for _, img := range images {
 		for _, tag := range img.RepoTags {
 			if helperTagPattern.MatchString(tag) && tag != helperRepo+":"+keep {
-				_ = m.engine.RemoveUnusedImage(ctx, tag)
+				_ = m.engine.RemoveUnusedImage(ctx, tag) //nolint:errcheck // Old images can remain; the current helper image is already selected.
 			}
 		}
 	}

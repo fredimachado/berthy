@@ -161,7 +161,7 @@ func WriteClusterSecret(ctx context.Context, c ClusterConfig, name string, value
 	if err != nil {
 		return err
 	}
-	defer s.Close() // Release the owner lock before systemd starts the service.
+	defer s.Close() //nolint:errcheck // The secret write or owner check determines the result; close releases the owner lock.
 	if err := s.CheckOwner(ctx, ClusterProject); err != nil {
 		return err
 	}
@@ -202,6 +202,6 @@ func (c *Cluster) Close() {
 			c.cancel()
 			<-c.done
 		}
-		_ = c.store.Close() // No further operation can use the store during shutdown.
+		_ = c.store.Close() //nolint:errcheck // Shutdown has joined the worker and no caller can use the store.
 	}
 }

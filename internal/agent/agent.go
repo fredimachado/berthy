@@ -300,7 +300,7 @@ func (rt *routeRuntime) serveRead(call routeCall) {
 
 func (rt *routeRuntime) handleAgent(call routeCall) {
 	c, deployment := rt.c, rt.d
-	host, _ := os.Hostname()
+	host, _ := os.Hostname() //nolint:errcheck // An unavailable hostname is represented by the empty name.
 	var effective *bool
 	if c.Protected || (deployment != nil && deployment.Protected) {
 		value := true
@@ -421,10 +421,10 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	w, r, ctx := call.w, call.r, call.readCtx
 	c, e, deployment, tel := rt.c, rt.e, rt.d, rt.tel
 	var err error
-	host, _ := os.Hostname()
+	host, _ := os.Hostname() //nolint:errcheck // An unavailable hostname is represented by the empty name.
 	checks := []api.Check{{Name: "agent", OK: true, Critical: true, Detail: version.String()}, {Name: "host", OK: host != "", Critical: true, Detail: host}}
 	var keyID string
-	mounts, _ := hostDisk()
+	mounts, _ := hostDisk() //nolint:errcheck // rootDiskCheck reports a missing root mount as unavailable.
 	checks = append(checks, rootDiskCheck(mounts))
 	var dockerVersion struct {
 		APIVersion    string
@@ -439,7 +439,9 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		checks = append(checks, api.Check{Name: "docker", Critical: true, Detail: "unavailable"})
 	} else {
 		checks = append(checks, api.Check{Name: "docker", OK: true, Critical: true, Detail: "available"})
-		compatible := compareVersion(dockerVersion.MinAPIVersion, "1.44") <= 0 && compareVersion(dockerVersion.APIVersion, "1.44") >= 0
+		minVersion, minOK := compareVersion(dockerVersion.MinAPIVersion, "1.44")
+		maxVersion, maxOK := compareVersion(dockerVersion.APIVersion, "1.44")
+		compatible := minOK && maxOK && minVersion <= 0 && maxVersion >= 0
 		checks = append(checks, api.Check{Name: "docker_api", OK: compatible, Critical: true, Detail: dockerVersion.MinAPIVersion + " - " + dockerVersion.APIVersion})
 		if compatible {
 			var info struct {
@@ -541,14 +543,28 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func compareVersion(a, b string) int {
-	var am, an, bm, bn int
-	fmt.Sscanf(a, "%d.%d", &am, &an)
-	fmt.Sscanf(b, "%d.%d", &bm, &bn)
-	if am != bm {
-		return am - bm
+func compareVersion(a, b string) (int, bool) {
+	parse := func(v string) (int, int, bool) {
+		major, minor, found := strings.Cut(v, ".")
+		if !found || major == "" || minor == "" || strings.Trim(major, "0123456789") != "" || strings.Trim(minor, "0123456789") != "" {
+			return 0, 0, false
+		}
+		m, err := strconv.Atoi(major)
+		if err != nil {
+			return 0, 0, false
+		}
+		n, err := strconv.Atoi(minor)
+		return m, n, err == nil
 	}
-	return an - bn
+	am, an, aOK := parse(a)
+	bm, bn, bOK := parse(b)
+	if !aOK || !bOK {
+		return 0, false
+	}
+	if am != bm {
+		return am - bm, true
+	}
+	return an - bn, true
 }
 
 func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, lim *limits, keep func() func(map[string]string) bool) {
