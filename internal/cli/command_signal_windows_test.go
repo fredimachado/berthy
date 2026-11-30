@@ -16,7 +16,13 @@ func TestCommandContextWindows(t *testing.T) {
 		t.Errorf("signals %v, want %v", terminationSignals, want)
 	}
 	ctx, stop := commandContext()
-	if stop() || stop() || ctx.Err() != context.Canceled || context.Cause(ctx) != context.Canceled {
+	if stop() {
+		t.Error("normal stop reported interruption")
+	}
+	if stop() {
+		t.Error("repeated normal stop reported interruption")
+	}
+	if ctx.Err() != context.Canceled || context.Cause(ctx) != context.Canceled {
 		t.Errorf("normal stop: error %v, cause %v", ctx.Err(), context.Cause(ctx))
 	}
 	signalCtx, cancel := context.WithCancelCause(context.Background())

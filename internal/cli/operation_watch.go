@@ -93,8 +93,7 @@ func watchOperation(ctx context.Context, c *http.Client, target *agentclient.Tar
 		}
 		if state := operation.State; state != "running" {
 			if streamErr != nil || !render.finals[state] {
-				last, replay, replayErr := reader.stream(ctx, cursor, requestProgress, render.accept)
-				cursor = last
+				_, replay, replayErr := reader.stream(ctx, cursor, requestProgress, render.accept)
 				if replayErr != nil || replay.Status != http.StatusOK || !render.finals[state] {
 					progress.Close()
 					fmt.Fprintf(errout, "incomplete event delivery for operation %s (state %s)\n", safeSecretText(id, redact...), state)
