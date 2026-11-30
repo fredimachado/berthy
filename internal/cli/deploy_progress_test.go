@@ -527,7 +527,7 @@ func TestDeploySubmissionDelayedProgress(t *testing.T) {
 	t.Cleanup(func() { progressWidth = old })
 	synctest.Test(t, func(t *testing.T) {
 		var out progressTestBuffer
-		errs := newProgressEventBuffer()
+		errs := newFrameWriter()
 		release := make(chan struct{})
 		done := make(chan int, 1)
 		finished := make(chan struct{})
@@ -549,7 +549,7 @@ func TestDeploySubmissionDelayedProgress(t *testing.T) {
 		if errs.Len() != 0 {
 			t.Fatalf("early output %q", errs.String())
 		}
-		waitProgressEvent(t, errs.frames, "deploy submission frame")
+		frameAt(t, errs, 250*time.Millisecond)
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "deploying") {
 			t.Fatalf("missing pending frame: %q", errs.String())
