@@ -662,16 +662,29 @@ func observeComposeAfter(t *testing.T, runner *fakeCompose, done <-chan error, d
 func TestComposeRequiresFullReadyHold(t *testing.T) {
 	t.Run("event before boundary", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			runner := &fakeCompose{ps: []string{psWeb}}
+			eventPoll := make(chan struct{}, 1)
+			runner := &fakeCompose{ps: []string{psWeb}, onPS: func(_ context.Context, poll int) error {
+				if poll == 2 {
+					eventPoll <- struct{}{}
+				}
+				return nil
+			}}
 			start := time.Now()
 			docker, done := startComposeWait(t, runner, nil)
 			requireComposeWaiting(t, done, "before the readiness hold ended")
 			polls := runner.psRuns()
-			sendComposeHealth(t, docker)
+			ev := engine.Event{Type: "container", Action: "health_status", Attributes: map[string]string{"com.docker.compose.project": "shop-db"}}
+			time.AfterFunc(2*time.Second, func() { docker.events <- ev })
+			select {
+			case <-eventPoll:
+			case <-time.After(testWait):
+				t.Fatal("event poll did not start")
+			}
+			synctest.Wait()
 			if runner.psRuns() <= polls {
 				t.Fatal("the event did not wake a poll during the hold")
 			}
-			before := observeComposeAfter(t, runner, done, rolloutMonitor-time.Millisecond)
+			before := observeComposeAfter(t, runner, done, rolloutMonitor-2*time.Second-time.Millisecond)
 			if before.ended {
 				t.Fatalf("wait returned %v before the readiness hold ended", before.err)
 			}
@@ -686,7 +699,7 @@ func TestComposeRequiresFullReadyHold(t *testing.T) {
 			case <-time.After(testWait):
 				t.Fatal("wait did not finish")
 			}
-			if elapsed := time.Since(start); elapsed < rolloutMonitor {
+			if elapsed := time.Since(start); elapsed != rolloutMonitor {
 				t.Fatalf("hold ended after %v", elapsed)
 			}
 			if runner.psRuns() <= before.polls {
@@ -766,6 +779,7 @@ func TestComposeReadyHoldRestartsAfterGap(t *testing.T) {
 				synctest.Wait()
 				requireComposeWaiting(t, done, "after the gap interrupted the hold")
 				sendComposeHealth(t, docker)
+				recoveryStart := time.Now()
 				polls := runner.psRuns()
 				beforeOld := observeComposeAfter(t, runner, done, rolloutMonitor-time.Second)
 				if beforeOld.ended {
@@ -789,6 +803,9 @@ func TestComposeReadyHoldRestartsAfterGap(t *testing.T) {
 					}
 				case <-time.After(testWait):
 					t.Fatal("wait did not finish")
+				}
+				if elapsed := time.Since(recoveryStart); elapsed != rolloutMonitor {
+					t.Fatalf("replacement hold ended after %v", elapsed)
 				}
 				if runner.psRuns() <= before.polls {
 					t.Fatal("the replacement hold ended without a fresh poll")

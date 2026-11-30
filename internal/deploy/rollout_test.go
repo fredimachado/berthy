@@ -420,7 +420,7 @@ func TestRolloutRequiresAFullHealthyMonitor(t *testing.T) {
 			t.Fatalf("observation at %v", elapsed)
 		}
 		rolloutMonitorResult(t, done)
-		if elapsed := time.Since(start); elapsed < rolloutMonitor {
+		if elapsed := time.Since(start); elapsed != rolloutMonitor {
 			t.Fatalf("hold ended after %v", elapsed)
 		}
 		if e.polls.Load() <= before.polls {
@@ -479,6 +479,9 @@ func TestRolloutRestartsTheHealthyMonitor(t *testing.T) {
 					t.Fatalf("replacement observation at %v", before.at.Sub(start))
 				}
 				rolloutMonitorResult(t, done)
+				if elapsed := time.Since(start); elapsed != rolloutMonitor {
+					t.Fatalf("replacement hold ended after %v", elapsed)
+				}
 				if e.polls.Load() <= before.polls {
 					t.Fatal("replacement interval lacked fresh confirmation")
 				}

@@ -135,6 +135,9 @@ func TestRolloutPollMustStartAfterHoldBoundary(t *testing.T) {
 		case <-time.After(testWait):
 			t.Fatal("healthy replacement interval did not confirm")
 		}
+		if elapsed := time.Since(start); elapsed != rolloutMonitor {
+			t.Fatalf("replacement hold ended after %v", elapsed)
+		}
 		if f.polls.Load() <= observed.polls {
 			t.Fatal("replacement interval lacked fresh confirmation")
 		}
