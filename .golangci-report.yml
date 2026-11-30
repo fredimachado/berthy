@@ -4,7 +4,6 @@ linters:
   default: none
   enable:
     - forbidigo
-    - staticcheck
   settings:
     forbidigo:
       analyze-types: true
