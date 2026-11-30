@@ -365,6 +365,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.openApp != "" {
 			add(m.openApp(msg.openApp))
 		}
+	default:
+		if m.active == tabLogs {
+			var c tea.Cmd
+			m.logs.picker, c = m.logs.picker.Update(msg)
+			add(c)
+		}
 	}
 	if o := m.overlay; o != nil {
 		if _, isKey := msg.(tea.KeyPressMsg); !isKey {

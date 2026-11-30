@@ -13,6 +13,7 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
+	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -289,5 +290,37 @@ func TestSharedInventoryScope(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { m := newTestModel(t, 120, 40); send(m, appsMsg{apps: apps}); tc.run(t, m) })
+	}
+}
+
+// deliverPickerCommands drives the list's filter commands through the dashboard.
+func deliverPickerCommands(m *Model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch := expandCmds(msg); batch != nil {
+		for _, child := range batch {
+			deliverPickerCommands(m, child)
+		}
+		return
+	}
+	if _, ok := msg.(list.FilterMatchesMsg); ok {
+		_, next := m.Update(msg)
+		deliverPickerCommands(m, next)
+	}
+}
+
+func TestLogsPickerFilterOpensMatch(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.logs.picker.FilterInput.SetVirtualCursor(false)
+	send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "image", Name: "alpha"}}, {Ref: api.AppRef{Kind: "image", Name: "beta"}}}})
+	for _, k := range []string{"2", "/", "b", "e", "t", "a", "enter"} {
+		_, cmd := m.Update(keypress(k))
+		deliverPickerCommands(m, cmd)
+	}
+	m.Update(keypress("enter"))
+	if m.logs.app != "beta" {
+		t.Fatalf("opened %q, want beta", m.logs.app)
 	}
 }
