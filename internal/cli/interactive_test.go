@@ -2,20 +2,16 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"testing/iotest"
-	"time"
 
-	"berthy/internal/agentclient"
 	"berthy/internal/session"
 )
 
@@ -53,6 +49,13 @@ func (w *failFirstSessionWrite) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
+type countingSessionFailure struct{ writes int }
+
+func (w *countingSessionFailure) Write([]byte) (int, error) {
+	w.writes++
+	return 0, errors.New("write failed")
+}
+
 type recordingSessionClose struct{ closed bool }
 
 func (c *recordingSessionClose) Close() error { c.closed = true; return nil }
@@ -67,9 +70,10 @@ func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &recordingSessionClose{}
-			forwardSessionInput(tc.input, session.NewWriter(confirmationWriter{errors.New("write failed")}), conn)
-			if !conn.closed {
-				t.Fatal("failed input frame left the session open")
+			w := &countingSessionFailure{}
+			forwardSessionStdin(tc.input, session.NewWriter(sessionWriteCloser{Writer: w, Closer: conn}))
+			if !conn.closed || w.writes != 1 {
+				t.Fatalf("failed input: closed=%v writes=%d", conn.closed, w.writes)
 			}
 		})
 	}
@@ -82,14 +86,12 @@ func TestInteractiveClosesSessionWhenResizeFails(t *testing.T) {
 	}
 }
 
-// sessionAgent is an agent that serves one interactive session: it records the request and the frames the client sends, and
+// sessionAgent is an agent that serves one interactive session: it records the request and
 // plays script on the connection.
 type sessionAgent struct {
 	*httptest.Server
 	mu      sync.Mutex
 	request session.Request
-	stdin   bytes.Buffer
-	closed  bool // the client sent CloseStdin
 	script  func(conn io.Writer)
 	status  int // a refusal's status instead of a session
 	body    string
@@ -126,18 +128,9 @@ func newSessionAgent(t *testing.T, script func(conn io.Writer)) *sessionAgent {
 		go func() {
 			defer close(done)
 			for {
-				k, p, err := session.ReadFrame(brw.Reader)
-				if err != nil {
+				if _, _, err := session.ReadFrame(brw.Reader); err != nil {
 					return
 				}
-				a.mu.Lock()
-				switch k {
-				case session.Stdin:
-					a.stdin.Write(p)
-				case session.CloseStdin:
-					a.closed = true
-				}
-				a.mu.Unlock()
 			}
 		}()
 		a.script(conn)
@@ -146,19 +139,6 @@ func newSessionAgent(t *testing.T, script func(conn io.Writer)) *sessionAgent {
 	}))
 	t.Cleanup(a.Close)
 	return a
-}
-
-// waitForInputEnd blocks until the client has sent CloseStdin.
-func (a *sessionAgent) waitForInputEnd() {
-	for i := 0; i < 500; i++ {
-		a.mu.Lock()
-		done := a.closed
-		a.mu.Unlock()
-		if done {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 func frame(k session.Kind, payload string) func(io.Writer) {
@@ -276,21 +256,33 @@ func TestInteractiveStillNeedsACommand(t *testing.T) {
 }
 
 func TestRunInteractiveForwardsStandardInputAndEndsItAtEOF(t *testing.T) {
-	var a *sessionAgent
-	a = newSessionAgent(t, func(conn io.Writer) {
-		a.waitForInputEnd()
-		frame(session.Exit, `{"code":0}`)(conn)
-	})
-	u, _ := url.Parse(a.URL)
-	target := &agentclient.Target{Env: "dev", Base: u, Prefix: "/v1/projects/demo/environments/dev/", Token: "t"}
-	var out, errout bytes.Buffer
-	code := runInteractive(context.Background(), target, session.Request{Kind: "exec", App: "web", Command: []string{"cat"}}, strings.NewReader("a dump\nof data\n"), &out, &errout)
-	if code != 0 {
-		t.Fatalf("exit %d err %q", code, errout.String())
+	var wire bytes.Buffer
+	forwardSessionStdin(strings.NewReader("a dump\nof data\n"), session.NewWriter(&wire))
+	kind, payload, err := session.ReadFrame(&wire)
+	if err != nil || kind != session.Stdin || string(payload) != "a dump\nof data\n" {
+		t.Fatalf("stdin: kind=%v payload=%q err=%v", kind, payload, err)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.stdin.String() != "a dump\nof data\n" || !a.closed {
-		t.Fatalf("stdin %q closed %v", a.stdin.String(), a.closed)
+	kind, payload, err = session.ReadFrame(&wire)
+	if err != nil || kind != session.CloseStdin || len(payload) != 0 {
+		t.Fatalf("close stdin: kind=%v payload=%q err=%v", kind, payload, err)
+	}
+	if _, _, err := session.ReadFrame(&wire); err != io.EOF {
+		t.Fatalf("after close stdin: %v, want EOF", err)
+	}
+}
+
+func TestForwardSessionStdinSendsFinalReadBeforeError(t *testing.T) {
+	var wire bytes.Buffer
+	forwardSessionStdin(iotest.DataErrReader(strings.NewReader("last bytes")), session.NewWriter(&wire))
+	kind, payload, err := session.ReadFrame(&wire)
+	if err != nil || kind != session.Stdin || string(payload) != "last bytes" {
+		t.Fatalf("stdin: kind=%v payload=%q err=%v", kind, payload, err)
+	}
+	kind, payload, err = session.ReadFrame(&wire)
+	if err != nil || kind != session.CloseStdin || len(payload) != 0 {
+		t.Fatalf("close stdin: kind=%v payload=%q err=%v", kind, payload, err)
+	}
+	if _, _, err = session.ReadFrame(&wire); err != io.EOF {
+		t.Fatalf("after close stdin: %v", err)
 	}
 }
