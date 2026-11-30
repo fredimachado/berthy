@@ -258,6 +258,26 @@ func TestSharedInventoryScope(t *testing.T) {
 				t.Fatal(v)
 			}
 		}},
+		{"apps detail", func(t *testing.T, m *Model) {
+			keys(m, "enter")
+			if view := plain(m); !strings.Contains(view, "Apps → managed") {
+				t.Fatal(view)
+			}
+			keys(m, "a", "esc")
+			if view := plain(m); !strings.Contains(view, "Apps · managed") || strings.Contains(view, "foreign") {
+				t.Fatal(view)
+			}
+		}},
+		{"open logs", func(t *testing.T, m *Model) {
+			keys(m, "2", "enter")
+			if view := plain(m); !strings.Contains(view, "Logs → managed") {
+				t.Fatal(view)
+			}
+			keys(m, "a", "esc")
+			if view := plain(m); !strings.Contains(view, "Logs · managed") || strings.Contains(view, "foreign") {
+				t.Fatal(view)
+			}
+		}},
 		{"typing", func(t *testing.T, m *Model) {
 			keys(m, "2", "/", "a")
 			v := plain(m)
@@ -340,7 +360,7 @@ func TestLogsPickerFilteredScopePagination(t *testing.T) {
 	m := newTestModel(t, 80, 14)
 	m.logs.picker.FilterInput.SetVirtualCursor(false)
 	yes, no := true, false
-	apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "match-00"}, Managed: &yes}}
+	apps := []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "aaa-other"}, Managed: &no}, {Ref: api.AppRef{Kind: "image", Name: "match-00"}, Managed: &yes}}
 	for i := 1; i <= 12; i++ {
 		apps = append(apps, api.App{Ref: api.AppRef{Kind: "swarm", Name: fmt.Sprintf("match-%02d", i)}, Managed: &no})
 	}
@@ -349,13 +369,19 @@ func TestLogsPickerFilteredScopePagination(t *testing.T) {
 		_, cmd := m.Update(keypress(k))
 		deliverPickerCommands(m, cmd)
 	}
+	for _, item := range m.logs.picker.VisibleItems() {
+		if item.FilterValue() == "aaa-other" {
+			t.Fatal("nonmatching workload appeared after toggle")
+		}
+	}
+	if got := m.logs.picker.FilterValue(); got != "match" {
+		t.Fatalf("filter = %q, want match", got)
+	}
 	perPage := m.logs.picker.Paginator.PerPage
 	if perPage >= len(apps) {
 		t.Fatalf("fixture needs multiple pages, got %d per page", perPage)
 	}
-	for i := 0; i < perPage; i++ {
-		keys(m, "down")
-	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m.Update(keypress("enter"))
 	want := fmt.Sprintf("match-%02d", perPage)
 	if m.logs.app != want {
