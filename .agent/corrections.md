@@ -65,3 +65,27 @@
 - Enforced by: TestComposeCleanupFailureIsLogged and the effective-user check in refuseComposeCleanup.
 - Proven: The original fixture failed under root; the fixed fixture skips there and remains exercised as a non-root user.
 - Existing violations: One fixed; broader fixture audit outside this review was not performed.
+
+## 2026-11-30: Order timestamp comparison fixtures
+- Rule: In tests that compare persisted timestamps, set distinct fixture times because millisecond clock resolution can make sequential records equal.
+- Level: 2; the affected behavior tests enforce the required ordering, while a general pattern check cannot identify which timestamps a test compares.
+- Enforced by: TestSchemaRevertToTargetsRecordedRelease, TestSchemaRevertRefusesNewerReleaseWithoutTarget, and TestSchemaRevertOperationRecordsRefusal.
+- Proven: all three failed when their fixture timestamps were made equal.
+- Existing violations: 3 fixed; no other comparisons of release creation with migration start were found.
+- Follow-up: none.
+
+## 2026-11-30: Cancel a blocked drain
+- Rule: In tests of cancellation during a wait, establish that the call is blocked before cancelling because an already cancelled context exercises only entry handling.
+- Level: 2; the behavioral test detects the regression, while a general pattern check cannot establish when a concurrent call blocks.
+- Enforced by: TestDrainReturnsWhenTheOperationsHaveEnded.
+- Proven: the test failed when Drain checked cancellation only at entry.
+- Existing violations: 1 fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Share job cancellation setup
+- Rule: In the two job cancellation tests, share the run-and-cancel fixture because duplicate synchronization can drift.
+- Level: 1; both tests use runCancelledJob; a broader rule would require judgment about unrelated tests.
+- Enforced by: runCancelledJob.
+- Proven: both tests failed when the fake stopped signalling container-wait entry.
+- Existing violations: 2 duplicated sequences consolidated.
+- Follow-up: none.
