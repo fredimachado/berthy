@@ -167,7 +167,6 @@ type appsModel struct {
 	apps      []api.App
 	shown     []int
 	loaded    bool
-	all       bool
 }
 
 func newAppsModel(st styles) appsModel {
@@ -190,15 +189,15 @@ func (a *appsModel) selected() (api.App, bool) {
 }
 
 // setApps replaces the apps and keeps the cursor on the same app.
-func (a *appsModel) setApps(apps []api.App) {
+func (a *appsModel) setApps(apps []api.App, all bool) {
 	prev, had := a.selected()
 	a.apps = apps
 	a.loaded = true
-	a.refilterAndRestore(prev, had)
+	a.refilterAndRestore(prev, had, all)
 }
 
-func (a *appsModel) refilterAndRestore(prev api.App, had bool) {
-	a.refilter()
+func (a *appsModel) refilterAndRestore(prev api.App, had, all bool) {
+	a.refilter(all)
 	if had {
 		for i, idx := range a.shown {
 			if appKey(a.apps[idx]) == appKey(prev) {
@@ -210,13 +209,13 @@ func (a *appsModel) refilterAndRestore(prev api.App, had bool) {
 }
 
 // refilter works out which apps the filter shows. The filter text being typed counts as well as the one applied.
-func (a *appsModel) refilter() {
+func (a *appsModel) refilter(all bool) {
 	query := a.query
 	if a.filtering {
 		query = a.filter.Value()
 	}
 	a.shown = a.shown[:0]
-	indices, _ := api.InventoryRows(a.apps, a.all)
+	indices, _ := api.InventoryRows(a.apps, all)
 	for _, i := range indices {
 		app := a.apps[i]
 		matched := matches(app.DisplayName(), query) || matches(app.DisplayDockerName(), query)
@@ -358,7 +357,7 @@ func (a *appsModel) refresh(st styles, now time.Time, w int) {
 }
 
 // update handles a key of the apps tab. It reports whether the key was used.
-func (a *appsModel) update(msg tea.Msg, k keyMap) (cmd tea.Cmd, used bool) {
+func (a *appsModel) update(msg tea.Msg, k keyMap, all bool) (cmd tea.Cmd, used bool) {
 	if a.filtering {
 		if km, ok := msg.(tea.KeyPressMsg); ok {
 			switch {
@@ -366,36 +365,31 @@ func (a *appsModel) update(msg tea.Msg, k keyMap) (cmd tea.Cmd, used bool) {
 				a.filtering = false
 				a.query = a.filter.Value()
 				a.filter.Blur()
-				a.refilter()
+				a.refilter(all)
 				return nil, true
 			case key.Matches(km, k.Clear):
 				a.filtering = false
 				a.query = ""
 				a.filter.Reset()
 				a.filter.Blur()
-				a.refilter()
+				a.refilter(all)
 				return nil, true
 			}
 		}
 		var c tea.Cmd
 		a.filter, c = a.filter.Update(msg)
-		a.refilter()
+		a.refilter(all)
 		return c, true
 	}
 	if km, ok := msg.(tea.KeyPressMsg); ok {
 		switch {
-		case key.Matches(km, k.ToggleScope):
-			prev, had := a.selected()
-			a.all = !a.all
-			a.refilterAndRestore(prev, had)
-			return nil, true
 		case key.Matches(km, k.Filter):
 			a.filtering = true
 			return a.filter.Focus(), true
 		case key.Matches(km, k.Clear) && a.query != "":
 			a.query = ""
 			a.filter.Reset()
-			a.refilter()
+			a.refilter(all)
 			return nil, true
 		}
 	}
@@ -405,7 +399,7 @@ func (a *appsModel) update(msg tea.Msg, k keyMap) (cmd tea.Cmd, used bool) {
 }
 
 // view draws the pane's content: the table, a summary and the filter.
-func (a *appsModel) view(st styles, w, h int) string {
+func (a *appsModel) view(st styles, w, h int, all bool) string {
 	if !a.loaded {
 		return ""
 	}
@@ -436,7 +430,7 @@ func (a *appsModel) view(st styles, w, h int) string {
 		msg := st.muted.Render("No apps deployed yet.")
 		if a.query != "" || (a.filtering && a.filter.Value() != "") {
 			msg = st.muted.Render("No app matches the filter.")
-		} else if _, showingAll := api.InventoryRows(a.apps, a.all); !showingAll {
+		} else if _, showingAll := api.InventoryRows(a.apps, all); !showingAll {
 			msg = st.muted.Render("No managed apps deployed yet.")
 		}
 		body := lipgloss.Place(w, max(h-1, 1), lipgloss.Center, lipgloss.Center, msg)

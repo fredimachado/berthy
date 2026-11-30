@@ -51,6 +51,7 @@ type logLine struct {
 // logsModel is the logs tab: a picker of apps, then the followed logs of the chosen one.
 type logsModel struct {
 	picker   list.Model
+	apps     []api.App
 	vp       viewport.Model
 	grep     textinput.Model
 	grepping bool
@@ -130,19 +131,30 @@ func pickerItemStyles(st styles) list.DefaultItemStyles {
 }
 
 // setApps fills the picker with the apps. apiName maps an app to the name the API takes.
-func (l *logsModel) setApps(apps []api.App, apiName func(api.App) string, now time.Time) tea.Cmd {
-	items := make([]list.Item, 0, len(apps))
-	apps = append([]api.App(nil), apps...)
-	sort.SliceStable(apps, func(i, j int) bool { return apps[i].Ref.Name < apps[j].Ref.Name })
-	for _, a := range apps {
+func (l *logsModel) setApps(apps []api.App, all bool, apiName func(api.App) string, now time.Time) tea.Cmd {
+	l.apps = apps
+	prev, had := l.selectedItem()
+	indices, _ := api.InventoryRows(apps, all)
+	sort.SliceStable(indices, func(i, j int) bool { return apps[indices[i]].Ref.Name < apps[indices[j]].Ref.Name })
+	items := make([]list.Item, 0, len(indices))
+	for _, i := range indices {
+		a := apps[i]
 		sum := summarize(a, now)
-		items = append(items, appItem{
-			name: sanitize(a.Ref.Name),
-			path: apiName(a),
-			desc: fmt.Sprintf("%s %s %d/%d %s %s", a.Ref.Kind, glyphDot, sum.running, sum.desired, glyphDot, sum.health.glyph()+" "+sum.health.label()),
-		})
+		items = append(items, appItem{name: sanitize(a.Ref.Name), path: apiName(a), desc: fmt.Sprintf("%s %s %d/%d %s %s", a.Ref.Kind, glyphDot, sum.running, sum.desired, glyphDot, sum.health.glyph()+" "+sum.health.label())})
 	}
-	return l.picker.SetItems(items)
+	cmd := l.picker.SetItems(items)
+	if cmd != nil {
+		l.picker, _ = l.picker.Update(cmd())
+	}
+	if had {
+		for i, item := range l.picker.VisibleItems() {
+			if item.(appItem).path == prev.path {
+				l.picker.Select(i)
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // srcPalette is the set of colours the log sources take turns in.

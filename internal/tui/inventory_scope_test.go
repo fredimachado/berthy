@@ -221,3 +221,73 @@ func TestAppsUnmanagedOnlyToggleOpensBeforeRender(t *testing.T) {
 		t.Errorf("unmanaged detail not opened:\n%s", view)
 	}
 }
+func TestSharedInventoryScope(t *testing.T) {
+	yes, no := true, false
+	apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "managed"}, Managed: &yes}, {Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Managed: &no}}
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *Model)
+	}{
+		{"default", func(t *testing.T, m *Model) {
+			keys(m, "2")
+			v := plain(m)
+			if !strings.Contains(v, "Logs · managed") || strings.Contains(v, "foreign") {
+				t.Fatal(v)
+			}
+		}},
+		{"apps to logs", func(t *testing.T, m *Model) {
+			keys(m, "a", "2")
+			v := plain(m)
+			if !strings.Contains(v, "Logs · all") || !strings.Contains(v, "foreign") {
+				t.Fatal(v)
+			}
+		}},
+		{"logs to apps", func(t *testing.T, m *Model) {
+			keys(m, "a", "2", "down", "a", "a")
+			if item, ok := m.logs.selectedItem(); !ok || item.name != "managed" {
+				t.Fatalf("picker lost selection when expanding: %+v", item)
+			}
+			keys(m, "a")
+			if item, ok := m.logs.selectedItem(); !ok || item.name != "managed" {
+				t.Fatalf("picker lost selection: %+v", item)
+			}
+			keys(m, "1")
+			v := plain(m)
+			if !strings.Contains(v, "Apps · managed") || strings.Contains(v, "foreign") {
+				t.Fatal(v)
+			}
+		}},
+		{"typing", func(t *testing.T, m *Model) {
+			keys(m, "2", "/", "a")
+			v := plain(m)
+			if !strings.Contains(v, "Logs · managed") || m.logs.picker.FilterValue() != "a" {
+				t.Fatal(v)
+			}
+		}},
+		{"refresh", func(t *testing.T, m *Model) {
+			keys(m, "a")
+			send(m, appsMsg{apps: apps})
+			keys(m, "2")
+			if v := plain(m); !strings.Contains(v, "Logs · all") || !strings.Contains(v, "foreign") {
+				t.Fatal(v)
+			}
+			keys(m, "1")
+			if v := plain(m); !strings.Contains(v, "Apps · all") || !strings.Contains(v, "foreign") {
+				t.Fatal(v)
+			}
+		}},
+		{"legacy", func(t *testing.T, m *Model) {
+			legacy := []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "old-service"}}}
+			send(m, appsMsg{apps: legacy})
+			if v := plain(m); !strings.Contains(v, "Apps · all") || !strings.Contains(v, "old-service") {
+				t.Fatal(v)
+			}
+			keys(m, "2")
+			if v := plain(m); !strings.Contains(v, "Logs · all") || !strings.Contains(v, "old-service") {
+				t.Fatal(v)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { m := newTestModel(t, 120, 40); send(m, appsMsg{apps: apps}); tc.run(t, m) })
+	}
+}
