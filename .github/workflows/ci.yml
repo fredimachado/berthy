@@ -85,13 +85,6 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} "$(go env GOPATH)/bin/golangci-lint" run --config .golangci.yml ./...
           done
 
-      - name: Report advisory lint findings
-        run: |
-          for target in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
-            echo "golangci-lint report ($target)"
-            GOOS=${target%/*} GOARCH=${target#*/} "$(go env GOPATH)/bin/golangci-lint" run --config .golangci-report.yml --issues-exit-code=0 ./...
-          done
-
   tests:
     needs: changes
     if: needs.changes.outputs.go == 'true'

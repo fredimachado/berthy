@@ -75,10 +75,9 @@
 - A flaky test is a bug until shown otherwise. Find the cause instead of
   rerunning it or adding a sleep; several flakes here were real bugs. Run the
   tests with `-race` in WSL, because some races only show there.
-- CI reports test `time.Sleep` calls with forbidigo; this check is report-only
-  until a follow-up makes it blocking.
-- CI reports errcheck and staticcheck findings without blocking until a
-  follow-up resolves them. Explain intentional error discards at the call.
+- CI blocks test `time.Sleep` calls with forbidigo.
+- CI blocks errcheck findings. Explain intentional error discards at the call.
+  CI also blocks staticcheck findings.
 - Decode JSON log records into a struct or `map[string]any`: slog attributes
   can be numbers or booleans. An errcheck `//nolint` reason names the step or
   earlier error that determines the result the caller sees.
