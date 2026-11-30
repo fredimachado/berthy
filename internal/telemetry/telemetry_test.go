@@ -493,9 +493,28 @@ func TestReconfigurationSwitchesEndpointAndStopsWhenOff(t *testing.T) {
 	}
 	startExporter(t, e)
 	waitEvent(t, "an export to the first endpoint", first.delivered)
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancelWait()
+	firstPipeline, err := e.waitLive(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertShutdown := func(p *pipeline) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		if err := p.provider.ForceFlush(ctx); !errors.Is(err, sdkmetric.ErrReaderShutdown) {
+			t.Fatalf("previous provider flush: %v, want reader shutdown", err)
+		}
+	}
 
 	setConfig(&Config{Endpoint: second.srv.URL, Headers: map[string]string{"x-team": "two"}})
 	waitEvent(t, "an export to the second endpoint", second.delivered)
+	assertShutdown(firstPipeline)
+	secondPipeline, err := e.waitLive(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := second.snapshot()[0].header.Get("X-Team"); got != "two" {
 		t.Fatalf("second endpoint got the header %q, want the new one", got)
 	}
@@ -509,6 +528,7 @@ func TestReconfigurationSwitchesEndpointAndStopsWhenOff(t *testing.T) {
 	setConfig(nil)
 	waitEvent(t, "the off configuration to be read", offReads)
 	waitEvent(t, "the off configuration to be applied", offReads)
+	assertShutdown(secondPipeline)
 	stopped := second.count()
 	waitEvent(t, "the off configuration to remain applied", offReads)
 	if second.count() != stopped {
