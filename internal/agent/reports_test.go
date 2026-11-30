@@ -404,9 +404,10 @@ func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *test
 	r.OperationEnded(ctx, restartEnd)
 	r.Wait()
 
-	recs := rc.waitRecords(t, 4)
+	rc.waitRecords(t, 4)
 	cancel()
 	<-done
+	recs := rc.records()
 	if len(recs) != 4 {
 		t.Fatalf("%d records", len(recs))
 	}
@@ -487,9 +488,10 @@ func TestReportsTellTelemetryOfAResumedEndButNotTelegram(t *testing.T) {
 	e.State, e.Resumed = "failed", true
 	r.OperationEnded(ctx, e)
 	r.Wait()
-	recs := rc.waitRecords(t, 1)
+	rc.waitRecords(t, 1)
 	cancel()
 	<-done
+	recs := rc.records()
 	if len(recs) != 1 || recs[0].GetBody().GetStringValue() != "deploy failed" {
 		t.Fatalf("records: %v", recs)
 	}
