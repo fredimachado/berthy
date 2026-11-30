@@ -191,7 +191,7 @@ func cloudflareGuide(name, token string, dns bool) secretGuide {
 	if dns {
 		perms = append(perms, cloudflarePermission{Key: cloudflareDNSPermission, Type: "edit"})
 	}
-	keys, _ := json.Marshal(perms) //nolint:errcheck // A list of strings always marshals to JSON.
+	keys, _ := json.Marshal(perms) //nolint:errcheck // Each permission has only the string fields Key and Type.
 	link := cloudflareTokenTemplate + url.QueryEscape(string(keys)) + "&name=" + url.QueryEscape(token)
 	intro := []string{name + " is the Cloudflare API token for managed ingress."}
 	if dns {
