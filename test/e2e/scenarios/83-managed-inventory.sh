@@ -201,7 +201,7 @@ out=$(drive inventory "$BIN ui -e $ENVN --project $PROJECT --config $RUN/admin.j
   {"snapshot":"managed"},
   {"keys":["2"]}, {"wait_text":"Logs · managed"}, {"snapshot":"logs-managed"},
   {"keys":["1","a"]}, {"wait_text":"Apps · all"}, {"resize":"1000x40"}, {"keys":["2"]}, {"wait_text":"Logs · all"},
-  {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"swarm ·"}, {"wait_text":"$foreign"}, {"snapshot":"logs-all"},
+  {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"“"}, {"wait_text":"swarm ·"}, {"wait_text":"$foreign"}, {"snapshot":"logs-all"},
   {"keys":["esc","a"]}, {"wait_text":"Logs · managed"}, {"keys":["1"]}, {"wait_text":"Apps · managed"},
   {"keys":["a"]}, {"wait_text":"Apps · all"}, {"resize":"1000x40"},
   {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"filter: $foreign"}, {"snapshot":"foreign"},
@@ -223,7 +223,7 @@ if [ "$code" -eq 0 ]; then
   if python3 - "$LOG/tui-inventory/out/logs-all.txt" "$foreign" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
-pattern = r"(?m)^│[│ ]\s*" + re.escape(sys.argv[2]) + r"\s*│\s*\n│[│ ]\s*swarm\s*·"
+pattern = r"(?m)^│[│ ]\s*" + re.escape(sys.argv[2]) + r"[ \t]*…?│[ \t]*\r?\n│[│ ][ \t]*swarm[ \t]*·"
 sys.exit(0 if re.search(pattern, text) else 1)
 PY
   then pass "logs all scope includes foreign service"; else fail "logs all scope includes foreign service" "$logs_all"; fi
