@@ -470,7 +470,7 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 		gate := &cancelRaceEngine{cancelFake: f, armed: make(chan struct{}), entered: make(chan struct{}), release: make(chan struct{})}
 		c.Engine = gate
 		c.barrierWrite = nil
-		if i%2 != 0 {
+		if i == 1 {
 			c.Engine = f
 			c.barrierWrite = func(ctx context.Context, id string, intent state.Intent) error {
 				close(gate.entered)
@@ -501,10 +501,11 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 			err  error
 		}
 		result := make(chan cancelResult, 1)
+		startCancel := make(chan struct{})
 		exited := make(chan struct{})
 		go func() {
 			defer close(exited)
-			<-gate.release
+			<-startCancel
 			plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
 			result <- cancelResult{plan, err}
 		}()
@@ -516,12 +517,21 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 				t.Error("cancel did not exit during cleanup")
 			}
 		})
-		release.Do(func() { close(gate.release) })
+		close(startCancel)
+		if i != 0 {
+			release.Do(func() { close(gate.release) })
+		}
 		var cancelled cancelResult
 		select {
 		case cancelled = <-result:
 		case <-time.After(testWait):
 			t.Fatal("cancel did not finish")
+		}
+		if i == 0 {
+			if cancelled.err != nil || !cancelled.plan.Accepted {
+				t.Fatalf("held task cancellation: %+v, %v", cancelled.plan, cancelled.err)
+			}
+			release.Do(func() { close(gate.release) })
 		}
 		select {
 		case <-exited:
@@ -529,6 +539,9 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 			t.Fatal("cancel did not exit")
 		}
 		plan, cancelErr := cancelled.plan, cancelled.err
+		if i == 1 && (cancelErr == nil || plan.Accepted) {
+			t.Fatalf("barrier cancellation: %+v, %v", plan, cancelErr)
+		}
 		got := waitOperation(t, c, op.ID)
 		after, err := s.Applied(context.Background(), "web")
 		if err != nil {
