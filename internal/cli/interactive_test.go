@@ -56,9 +56,12 @@ func (w *countingSessionFailure) Write([]byte) (int, error) {
 	return 0, errors.New("write failed")
 }
 
-type recordingSessionClose struct{ closed bool }
+type recordingSessionClose struct {
+	closed bool
+	closes int
+}
 
-func (c *recordingSessionClose) Close() error { c.closed = true; return nil }
+func (c *recordingSessionClose) Close() error { c.closed = true; c.closes++; return nil }
 
 func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
 	for _, tc := range []struct {
@@ -81,8 +84,9 @@ func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
 
 func TestInteractiveClosesSessionWhenResizeFails(t *testing.T) {
 	conn := &recordingSessionClose{}
-	if sendSessionResize(session.NewWriter(confirmationWriter{errors.New("write failed")}), conn, &session.Size{Rows: 24, Cols: 80}) || !conn.closed {
-		t.Fatal("failed resize frame left the session open")
+	w := session.NewWriter(sessionWriteCloser{Writer: confirmationWriter{errors.New("write failed")}, Closer: conn})
+	if sendSessionResize(w, &session.Size{Rows: 24, Cols: 80}) || conn.closes != 1 {
+		t.Fatalf("failed resize: closes=%d, want 1", conn.closes)
 	}
 }
 
