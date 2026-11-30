@@ -100,8 +100,12 @@ func TestPollProgressUntilMatchingRun(t *testing.T) {
 				if got := errout.String(); got != want {
 					t.Errorf("frame: got %q want %q", got, want)
 				}
+				released := time.Now()
 				releaseWaitGate(release)
 				waitProgressEvent(t, enteredSecond, "second status request")
+				if elapsed := time.Since(released); elapsed > 2*time.Second {
+					t.Errorf("second status request after %v, want within 2s", elapsed)
+				}
 				synctest.Wait()
 				select {
 				case code := <-done:
@@ -409,8 +413,12 @@ func TestPollOutcomeProgress(t *testing.T) {
 					if !strings.Contains(before, "waiting for "+kind) {
 						t.Errorf("missing frame: %q", before)
 					}
+					released := time.Now()
 					releaseWaitGate(gate)
 					code := waitProgressResult(t, done)
+					if elapsed := time.Since(released); elapsed > 3*time.Second {
+						t.Errorf("poll outcome after %v, want within 3s", elapsed)
+					}
 					got := combined.String()
 					if scenario == "timeout" {
 						if code != 1 || !strings.Contains(got, "did not finish in time") && !strings.Contains(got, "has not ended yet") {
@@ -531,8 +539,12 @@ func TestPollFinalLookupErrorsClearProgress(t *testing.T) {
 					if !strings.Contains(output.String(), "waiting for "+kind) {
 						t.Errorf("missing frame: %q", output.String())
 					}
+					released := time.Now()
 					releaseWaitGate(gate)
 					code := waitProgressResult(t, done)
+					if elapsed := time.Since(released); elapsed > 15*time.Second {
+						t.Errorf("final lookup after %v, want within 15s", elapsed)
+					}
 					wantCount := 3
 					diagnostic := "run status unavailable\n"
 					if scenario == "reset failures" {
