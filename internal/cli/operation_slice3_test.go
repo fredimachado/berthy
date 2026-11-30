@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 )
 
 func TestOperationTerminalStepMatrix(t *testing.T) {
@@ -106,19 +105,20 @@ func TestRollbackProgressLabel(t *testing.T) {
 			return &http.Response{StatusCode: 200, Body: reader, Header: make(http.Header), Request: r}, nil
 		})}
 		base, _ := url.Parse("http://agent.invalid")
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		go func() {
-			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, &errs, false, "rollback")
+			done <- watchOperation(ctx, client, watchTestTarget(base, "token", "/v1/"), "op", &out, errs, false, "rollback")
 		}()
 		synctest.Wait()
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "operation frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "following rollback") {
 			t.Errorf("initial frame: %q", errs.String())
 		}
 		fmt.Fprint(writer, "id: 1\nevent: rollout\ndata: {\"role\":\"web\",\"status\":\"ready\"}\n\n")
 		synctest.Wait()
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "operation frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "rolling back 1 ready of 1 started") {
 			t.Errorf("rollout frame: %q", errs.String())
@@ -192,7 +192,8 @@ func TestApprovedOperationWatcherIdentity(t *testing.T) {
 				reader, writer := io.Pipe()
 				ctx, cancel := context.WithCancel(context.Background())
 				done := make(chan int, 1)
-				defer func() { cancel(); writer.Close(); <-done }()
+				finished := make(chan struct{})
+				defer func() { cancel(); writer.Close(); <-finished }()
 				client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 					body := io.ReadCloser(io.NopCloser(strings.NewReader(`{"state":"succeeded"}`)))
 					if strings.HasSuffix(r.URL.Path, "/events") {
@@ -213,18 +214,21 @@ func TestApprovedOperationWatcherIdentity(t *testing.T) {
 					return []byte(`{"operation_id":"op","events_url":"/v1/operations/op/events"}`), 202, nil
 				}
 				base, _ := url.Parse("http://agent.invalid")
-				var out, errs progressTestBuffer
+				var out progressTestBuffer
+				errs := newProgressEventBuffer()
 				go func() {
-					done <- runApprove(ctx, call, client, commandFlags{pos: []string{"ap1"}}, base, "/v1/", "token", &out, &errs)
+					defer close(finished)
+					done <- runApprove(ctx, call, client, commandFlags{pos: []string{"ap1"}}, base, "/v1/", "token", &out, errs)
 				}()
 				synctest.Wait()
-				time.Sleep(250 * time.Millisecond)
+				waitProgressEvent(t, errs.frames, "operation frame")
 				synctest.Wait()
 				if !strings.Contains(errs.String(), tc.label) {
 					t.Errorf("frame = %q, want %q", errs.String(), tc.label)
 				}
 				fmt.Fprint(writer, "id: 1\nevent: step\ndata: {\"step\":\"visible\"}\n\nid: 2\nevent: succeeded\ndata: {}\n\n")
 				writer.Close()
+				waitProgressResult(t, done)
 				synctest.Wait()
 				if !strings.Contains(out.String(), "  visible\n") {
 					t.Errorf("step = %q", out.String())

@@ -173,26 +173,35 @@ func TestSecretCheckAndRegistryDiagnosticsRedactBothValues(t *testing.T) {
 	t.Run("wait clear", func(t *testing.T) {
 		slice4cTerminal(t)
 		synctest.Test(t, func(t *testing.T) {
-			var output progressTestBuffer
+			output := newProgressEventBuffer()
 			gate := make(chan struct{})
 			var once sync.Once
 			done := make(chan askResult, 1)
-			defer func() { once.Do(func() { close(gate) }); <-done }()
+			finished := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			defer func() { once.Do(func() { close(gate) }); <-finished }()
 			g := secretGuide{check: func(context.Context, string) checkResult {
+				entered <- struct{}{}
 				<-gate
 				return checkResult{notes: []string{"entered-credential\rnote"}, refusal: "entered-credential"}
 			}}
 			go func() {
-				_, result := askSecret(context.Background(), g, "prompt: ", func() ([]byte, error) { return []byte("entered-credential"), nil }, &output, true, "test-token")
+				defer close(finished)
+				_, result := askSecret(context.Background(), g, "prompt: ", func() ([]byte, error) { return []byte("entered-credential"), nil }, output, true, "test-token")
 				done <- result
 			}()
-			synctest.Wait()
-			time.Sleep(250 * time.Millisecond)
+			waitProgressEvent(t, entered, "secret check")
+			waitProgressEvent(t, output.frames, "secret frame")
 			synctest.Wait()
 			if !strings.Contains(output.String(), "checking secret") {
 				t.Error("missing wait frame")
 			}
 			once.Do(func() { close(gate) })
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("secret check did not finish")
+			}
 			synctest.Wait()
 			got := output.String()
 			if !strings.Contains(got, "\r\x1b[2K[redacted]") || strings.Contains(got, "entered-credential") {
@@ -203,26 +212,35 @@ func TestSecretCheckAndRegistryDiagnosticsRedactBothValues(t *testing.T) {
 	t.Run("json suppresses checker frame", func(t *testing.T) {
 		slice4cTerminal(t)
 		synctest.Test(t, func(t *testing.T) {
-			var output progressTestBuffer
+			output := newProgressEventBuffer()
 			gate := make(chan struct{})
 			var once sync.Once
 			done := make(chan askResult, 1)
-			defer func() { once.Do(func() { close(gate) }); <-done }()
+			finished := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			defer func() { once.Do(func() { close(gate) }); <-finished }()
 			g := secretGuide{check: func(context.Context, string) checkResult {
+				entered <- struct{}{}
 				<-gate
 				return checkResult{refusal: "test-token entered-credential"}
 			}}
 			go func() {
-				_, result := askSecret(context.Background(), g, "prompt: ", func() ([]byte, error) { return []byte("entered-credential"), nil }, &output, false, "test-token")
+				defer close(finished)
+				_, result := askSecret(context.Background(), g, "prompt: ", func() ([]byte, error) { return []byte("entered-credential"), nil }, output, false, "test-token")
 				done <- result
 			}()
-			synctest.Wait()
-			time.Sleep(time.Second)
+			waitProgressEvent(t, entered, "secret check")
+			observeAt(t, time.Second)
 			synctest.Wait()
 			if output.String() != "prompt: \n" {
 				t.Error("JSON checker emitted progress")
 			}
 			once.Do(func() { close(gate) })
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("secret check did not finish")
+			}
 			synctest.Wait()
 			if output.String() != "prompt: \nnot stored: [redacted] [redacted]\n" {
 				t.Error("JSON checker refusal was not plain and redacted")
