@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -104,20 +103,6 @@ func (rc *logReceiver) first() receivedLogs {
 	return rc.requests[0]
 }
 
-func startLogs(t *testing.T, l *Logs) {
-	t.Helper()
-	ctx, stop := context.WithCancel(context.Background())
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		l.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-finished
-	})
-}
-
 func sampleRecord(body string) LogRecord {
 	return LogRecord{
 		Time:     time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
@@ -177,20 +162,22 @@ func TestLogsPostsProtobufRecordsWithHeadersAndResource(t *testing.T) {
 
 func TestLogsSendsNothingWithoutAConfiguration(t *testing.T) {
 	rc := newLogReceiver(t)
-	var calls atomic.Int32
-	l := &Logs{Env: "lab", Config: func(context.Context) (*Config, error) { calls.Add(1); return nil, nil }}
+	calls := 0
+	l := &Logs{Env: "lab", Config: func(context.Context) (*Config, error) { calls++; return nil, nil }}
 	l.Emit(t.Context(), sampleRecord("deploy started"))
-	startLogs(t, l)
-	waitFor(t, "the configuration to be read", func() bool { return calls.Load() > 0 })
-	time.Sleep(50 * time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	l.Run(ctx)
+	if calls == 0 {
+		t.Fatal("configuration was not read")
+	}
 	if n := len(rc.records()); n != 0 {
 		t.Fatalf("%d records sent without a configuration", n)
 	}
 	// And with no Config function at all.
 	l2 := &Logs{Env: "lab"}
 	l2.Emit(t.Context(), sampleRecord("deploy started"))
-	startLogs(t, l2)
-	time.Sleep(50 * time.Millisecond)
+	l2.Run(ctx)
 	if n := len(rc.records()); n != 0 {
 		t.Fatalf("%d records sent without a Config function", n)
 	}
