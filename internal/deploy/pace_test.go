@@ -186,18 +186,27 @@ func TestHealthWaitSurvivesTheFeedDroppingMidWait(t *testing.T) {
 		defer cancel()
 		e := newEventedHealth()
 		polls := make(chan int32, 4)
-		e.onPoll = func(n int32) { polls <- n }
+		e.onPoll = func(n int32) {
+			if n <= 2 {
+				polls <- n
+			}
+		}
 		done := runWait(t, ctx, e)
 		select {
 		case <-polls:
 		case <-time.After(testWait):
 			t.Fatal("first poll did not start")
 		}
+		synctest.Wait()
+		start := time.Now()
 		e.live.Store(false) // the stream is killed; no event will come
 		select {
 		case n := <-polls:
 			if n != 2 {
 				t.Fatalf("poll %d after feed drop", n)
+			}
+			if elapsed := time.Since(start); elapsed != 100*time.Millisecond {
+				t.Fatalf("fallback poll after %v, want 100ms", elapsed)
 			}
 		case err := <-done:
 			t.Fatalf("wait ended after feed drop: %v", err)

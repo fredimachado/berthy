@@ -19,15 +19,15 @@ type straddlingHealth struct {
 	*eventedHealth
 	tasks         []engine.ServiceTask
 	started       chan struct{}
-	polled        chan int32
+	polled        chan struct{}
 	release       chan struct{}
 	slow, stopped bool
 }
 
 func (f *straddlingHealth) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
 	n := f.polls.Add(1)
-	if f.polled != nil {
-		f.polled <- n
+	if f.polled != nil && n == 3 {
+		f.polled <- struct{}{}
 	}
 	return f.tasks, nil
 }
@@ -50,7 +50,7 @@ func TestRolloutPollMustStartAfterHoldBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		one, two := runningTask("one", "op"), runningTask("two", "op")
 		two.Slot = 2
-		f := &straddlingHealth{eventedHealth: newEventedHealth(), tasks: []engine.ServiceTask{one, two}, started: make(chan struct{}), release: make(chan struct{}), polled: make(chan int32, 16)}
+		f := &straddlingHealth{eventedHealth: newEventedHealth(), tasks: []engine.ServiceTask{one, two}, started: make(chan struct{}), release: make(chan struct{}), polled: make(chan struct{}, 1)}
 		ctx, cancel := context.WithCancel(context.Background())
 		done, exited := make(chan error, 1), make(chan struct{})
 		var release sync.Once
@@ -69,17 +69,12 @@ func TestRolloutPollMustStartAfterHoldBoundary(t *testing.T) {
 		}
 		f.stopped = true
 		time.AfterFunc(300*time.Millisecond, func() { release.Do(func() { close(f.release) }) })
-		for {
-			select {
-			case n := <-f.polled:
-				if n >= 3 {
-					goto confirmedPoll
-				}
-			case <-time.After(testWait):
-				t.Fatal("no fresh poll after boundary")
-			}
+		select {
+		case <-f.polled:
+		case <-time.After(testWait):
+			t.Fatal("no fresh poll after boundary")
 		}
-	confirmedPoll:
+
 		synctest.Wait()
 		select {
 		case err := <-done:
