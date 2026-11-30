@@ -28,9 +28,10 @@ func TestOlderAgentFallbackStylesOnlyFixedGuidance(t *testing.T) {
 				var out, errs bytes.Buffer
 				slice5Destination(t, &errs)
 				args := []string{command}
-				if command == "restart" {
+				switch command {
+				case "restart":
 					args = append(args, "api")
-				} else if command == "token" {
+				case "token":
 					args = append(args, "list")
 				}
 				args = append(args, "-e", "dev", "--config", cfg)
@@ -53,9 +54,10 @@ func TestOlderAgentFallbackStylesOnlyFixedGuidance(t *testing.T) {
 		for _, command := range []string{"ps", "restart", "token"} {
 			var out, errs bytes.Buffer
 			args := []string{command}
-			if command == "restart" {
+			switch command {
+			case "restart":
 				args = append(args, "api")
-			} else if command == "token" {
+			case "token":
 				args = append(args, "list")
 			}
 			args = append(args, "-e", "dev", "--config", cfg)

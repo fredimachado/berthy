@@ -411,7 +411,7 @@ func TestDeployChangedPreviewCompatibility(t *testing.T) {
 
 func TestDeployDetailedExitCode(t *testing.T) {
 	const reason = "stateful app db would recreate database; deploy with --allow-recreate and an admin token"
-	compose := fmt.Sprintf(`{"app":"db","image":"","roles":[],"compose":{"project":"demo-dev-db","services":[{"name":"database","action":"recreate"}],"volumes":[]},"diff":{"changes":[{"area":"compose","change":"recreate database"}]},"release_diff":{"base":2,"fields":[{"path":["compose","database"],"note":"recreate database"}]}}`)
+	compose := `{"app":"db","image":"","roles":[],"compose":{"project":"demo-dev-db","services":[{"name":"database","action":"recreate"}],"volumes":[]},"diff":{"changes":[{"area":"compose","change":"recreate database"}]},"release_diff":{"base":2,"fields":[{"path":["compose","database"],"note":"recreate database"}]}}`
 	blocked := fmt.Sprintf(`{"app":"db","image":"","roles":[],"blockers":[%q],"compose":{"project":"demo-dev-db","services":[{"name":"database","action":"recreate"}],"volumes":[],"blockers":[%q]},"diff":{"changes":[{"area":"compose","change":"recreate database"}]},"release_diff":{"base":2,"fields":[{"path":["compose","database"],"note":"recreate database"}]}}`, reason, reason)
 	for _, tc := range []struct {
 		name, plan, diagnostic string

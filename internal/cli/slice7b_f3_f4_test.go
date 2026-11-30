@@ -30,9 +30,10 @@ func TestExactLegacyMessageRequiresSuccessfulProbe(t *testing.T) {
 						slice5Destination(t, &errs)
 					}
 					args := []string{cmd}
-					if cmd == "restart" {
+					switch cmd {
+					case "restart":
 						args = append(args, "api")
-					} else if cmd == "token" {
+					case "token":
 						args = append(args, "list")
 					}
 					args = append(args, "-e", "dev", "--config", cfg)

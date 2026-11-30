@@ -136,8 +136,8 @@ func TestProtectedProjectDeployDiffReviewsOnce(t *testing.T) {
 				compose := strings.Index(transcript, "\n    recreate database\n")
 				atPrompt := strings.Index(transcript, prompt)
 				if mode == "declined" && (later >= 0 || compose >= 0) ||
-					mode == "confirmed" && !(atPrompt < later && later < compose) ||
-					mode == "stale later app" && !(atPrompt < later && compose < 0) {
+					mode == "confirmed" && (atPrompt >= later || later >= compose) ||
+					mode == "stale later app" && (atPrompt >= later || compose >= 0) {
 					t.Errorf("later field blocks: %q", transcript)
 				}
 			}

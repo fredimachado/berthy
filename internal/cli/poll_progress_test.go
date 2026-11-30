@@ -65,7 +65,7 @@ func TestPollProgressUntilMatchingRun(t *testing.T) {
 					if kind == "cancellation" {
 						body = `{"state":"failed"}`
 					}
-					var reader io.ReadCloser = io.NopCloser(strings.NewReader(body))
+					var reader = io.NopCloser(strings.NewReader(body))
 					if strings.Contains(r.URL.Path, "/runs") || kind == "cancellation" {
 						polls++
 						gate := release
@@ -208,7 +208,7 @@ func TestPollCancellationClearsProgress(t *testing.T) {
 							body = `{"state_backup_run_id":7}`
 						}
 					}
-					var rd io.ReadCloser = io.NopCloser(strings.NewReader(body))
+					var rd = io.NopCloser(strings.NewReader(body))
 					if strings.Contains(r.URL.Path, "/runs") || kind == "cancellation" {
 						rd = &waitBody{r.Context(), entered, gate, strings.NewReader(body)}
 					}
@@ -389,7 +389,7 @@ func TestPollOutcomeProgress(t *testing.T) {
 								body = `{}`
 							}
 						}
-						var rd io.ReadCloser = io.NopCloser(strings.NewReader(body))
+						var rd = io.NopCloser(strings.NewReader(body))
 						if gated && polls == 1 {
 							rd = &waitBody{r.Context(), entered, gate, strings.NewReader(body)}
 						}
@@ -544,7 +544,7 @@ func TestPollFinalLookupErrorsClearProgress(t *testing.T) {
 								body = `[{"id":7,"status":"running"}]`
 							}
 						}
-						var rd io.ReadCloser = io.NopCloser(strings.NewReader(body))
+						var rd = io.NopCloser(strings.NewReader(body))
 						if isPoll && len(queries) == 1 {
 							rd = &waitBody{r.Context(), entered, gate, strings.NewReader(body)}
 						}
@@ -669,7 +669,7 @@ func TestPollJSONOutput(t *testing.T) {
 					if strings.Contains(r.URL.Path, "/runs") {
 						body = `[{"id":7,"status":"succeeded"}]`
 					}
-					var rd io.ReadCloser = io.NopCloser(strings.NewReader(body))
+					var rd = io.NopCloser(strings.NewReader(body))
 					if gated {
 						rd = &waitBody{r.Context(), entered, gate, strings.NewReader(body)}
 					}

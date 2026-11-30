@@ -381,7 +381,7 @@ func TestSetupClusterSecretWritesOnlyTheClaimedStore(t *testing.T) {
 	}
 	for _, path := range []string{"state.db", "state.db-wal"} {
 		raw, err := os.ReadFile(filepath.Join(cluster.StateDir, path))
-		if err != nil && !(path == "state.db-wal" && errors.Is(err, os.ErrNotExist)) {
+		if err != nil && (path != "state.db-wal" || !errors.Is(err, os.ErrNotExist)) {
 			t.Fatal(err)
 		}
 		if bytes.Contains(raw, []byte(value)) {

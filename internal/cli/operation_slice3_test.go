@@ -50,12 +50,13 @@ func TestOperationTerminalStepMatrix(t *testing.T) {
 				if cmd == "exec" || cmd == "run" {
 					child = "raw\x1b[31m"
 				}
-				if mode == "terminal" {
+				switch mode {
+				case "terminal":
 					want := "  hello [redacted]\\x1b\n  ✓ good [redacted]\\x1b\n  ! caution\n  ? unsure\n  plain\n" + child + "state: succeeded\n"
 					if got != want {
 						t.Errorf("human transcript = %q, want %q", got, want)
 					}
-				} else if mode == "pipe" {
+				case "pipe":
 					first := "accepted\nstep\n"
 					if cmd == "remove" || cmd == "destroy" || cmd == "restore" {
 						first = "accepted\n  hello [redacted]\\x1b\n"
@@ -64,7 +65,7 @@ func TestOperationTerminalStepMatrix(t *testing.T) {
 					if got != want {
 						t.Errorf("legacy pipe = %q, want %q", got, want)
 					}
-				} else {
+				default:
 					var result struct {
 						Checks []map[string]any `json:"checks"`
 					}
