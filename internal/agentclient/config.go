@@ -53,7 +53,7 @@ func (c *Config) Put(project, env string, e Environment) (changed bool, err erro
 	if err := (scope.ID{Project: project, Environment: env}).CheckLength(); err != nil {
 		return false, err
 	}
-	if _, err := parseAgentURL(e.URL); err != nil {
+	if _, err := ParseAgentURL(e.URL); err != nil {
 		return false, err
 	}
 	if !ValidTokenEnv(e.TokenEnv) {

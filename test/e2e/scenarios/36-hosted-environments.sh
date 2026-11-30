@@ -110,6 +110,17 @@ out=$(unset BERTHY_ADMIN_TOKEN "$v2" "$v3"; BERTHY_ENV="$ENVN" "$BIN" context cu
 expect_code "offline current refuses ambiguity" 1 "$code" "$out"
 expect_contains "offline current names ambiguity" "$out" "exists in several projects"
 
+# Each configured entry is checked with its own credential, even if another fails.
+jq --arg p "$PROJECT" --arg q "$SECOND" --arg e "$ENVN"   '{projects: {($p): {environments: {($e): .projects[$p].environments[$e]}}, ($q): {environments: {($e): .projects[$q].environments[$e]}}}}'   "$RUN/admin.json" > "$RUN/context-check.json" || exit 1
+out=$("$BIN" context list --check --config "$RUN/context-check.json" --json 2>&1); code=$?
+expect_code "both contexts answer" 0 "$code" "$out"
+expect_eq "both checks are present and answer" 2 "$(jq '[.[] | select(.check == "answers")] | length' <<< "$out")"
+out=$(unset "$v2"; "$BIN" context list --check --config "$RUN/context-check.json" --json 2>&1); code=$?
+expect_code "a missing token fails the check" 1 "$code" "$out"
+expect_eq "both rows survive a failed check" 2 "$(jq 'length' <<< "$out")"
+expect_eq "the other context still answers" answers "$(jq -r --arg p "$PROJECT" '.[] | select(.project == $p) | .check' <<< "$out")"
+expect_eq "the missing token is reported" 'no token' "$(jq -r --arg p "$SECOND" '.[] | select(.project == $p) | .check' <<< "$out")"
+
 # 4. The restarts lost nothing.
 out=$(env_cmd "$PROJECT" "$ENVN" history web 2>&1); code=$?
 expect_code "history of $PROJECT/$ENVN" 0 "$code" "$out"

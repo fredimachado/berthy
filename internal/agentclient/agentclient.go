@@ -49,6 +49,23 @@ type Config struct {
 	Projects map[string]Project `json:"projects"`
 }
 
+// SortedIDs returns configured pairs in project and environment order.
+func (c Config) SortedIDs() []scope.ID {
+	var ids []scope.ID
+	for project, p := range c.Projects {
+		for env := range p.Environments {
+			ids = append(ids, scope.ID{Project: project, Environment: env})
+		}
+	}
+	slices.SortFunc(ids, func(a, b scope.ID) int {
+		if n := strings.Compare(a.Project, b.Project); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Environment, b.Environment)
+	})
+	return ids
+}
+
 // ErrEarlierLayout is the refusal of a CLI configuration written as environments.<environment>, before projects.
 var ErrEarlierLayout = errors.New("the CLI configuration is in the layout of an earlier release: run berthy setup again, or write it as projects.<project>.environments.<environment>")
 
@@ -231,7 +248,7 @@ func InspectTarget(config ChoiceValue, sel Selector, envFrom string) (TargetDeta
 	if err != nil {
 		return TargetDetails{}, err
 	}
-	u, err := parseAgentURL(selected.entry.URL)
+	u, err := ParseAgentURL(selected.entry.URL)
 	if err != nil {
 		return TargetDetails{}, err
 	}
@@ -256,15 +273,15 @@ func resolve(path string, sel Selector, store credstore.Store) (*Target, error) 
 	if err != nil {
 		return nil, err
 	}
-	u, err := parseAgentURL(entry.URL)
+	u, err := ParseAgentURL(entry.URL)
 	if err != nil {
 		return nil, err
 	}
 	return &Target{Project: project, Env: env, Base: u, Prefix: strings.TrimRight(u.Path, "/") + scope.ID{Project: project, Environment: env}.APIPath(), Token: token}, nil
 }
 
-// parseAgentURL is the URL rule Resolve and Put share: http, a host, no user, query or fragment.
-func parseAgentURL(raw string) (*url.URL, error) {
+// ParseAgentURL is the URL rule Resolve and Put share: http, a host, no user, query or fragment.
+func ParseAgentURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("invalid agent URL")

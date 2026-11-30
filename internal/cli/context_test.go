@@ -230,15 +230,21 @@ func TestContextListReportsNoContexts(t *testing.T) {
 	missing := filepath.Join(dir, "missing.json")
 	for _, cfg := range []string{empty, missing} {
 		for _, tc := range []struct {
-			name string
-			json bool
-			want string
+			name  string
+			json  bool
+			check bool
+			want  string
 		}{
 			{name: "human", want: "no contexts configured\n"},
 			{name: "json", json: true, want: "[]\n"},
+			{name: "checked human", check: true, want: "no contexts configured\n"},
+			{name: "checked json", check: true, json: true, want: "[]\n"},
 		} {
 			t.Run(filepath.Base(cfg)+"/"+tc.name, func(t *testing.T) {
 				args := []string{"context", "list", "--config", cfg}
+				if tc.check {
+					args = append(args, "--check")
+				}
 				if tc.json {
 					args = append(args, "--json")
 				}

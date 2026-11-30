@@ -94,7 +94,11 @@ func TestContextCurrentReportsOverridesAndConfigSources(t *testing.T) {
 	config := currentFixture(t)
 	t.Setenv("BERTHY_ENV", "prod")
 	var out, errs bytes.Buffer
-	code := Run([]string{"context", "current", "--config", config, "--project", "shop", "-e", "prod", "--json"}, &out, &errs)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: todo\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code := Run([]string{"context", "current", "--config", config, "--manifest-dir", dir, "--project", "shop", "-e", "prod", "--json"}, &out, &errs)
 	if code != 0 || !strings.Contains(out.String(), `"from": "--project"`) || !strings.Contains(out.String(), `"from": "--config"`) {
 		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
 	}
