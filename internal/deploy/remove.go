@@ -712,7 +712,10 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 		}
 		return errRemoveCompose
 	}
-	return c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(true))
+	if err := c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(true)); err != nil {
+		return errRemoveJournal
+	}
+	return nil
 }
 
 // composeDown runs `compose down --remove-orphans`, with --volumes when asked, confirms no container of the project is

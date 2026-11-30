@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/state"
 )
 
@@ -208,5 +210,50 @@ func TestCancelReportsAuditWriteFailure(t *testing.T) {
 	}
 	if records := localLogs(t, &output, "audit record failed"); len(records) != 1 || strings.Contains(output.String(), "private-audit-detail") {
 		t.Fatalf("want one fixed audit diagnostic without store details, got %s", output.String())
+	}
+}
+
+func TestSuccessfulComposeDownReportsUnwrittenReceipt(t *testing.T) {
+	ctx := context.Background()
+	c, old, runner, _ := composeRemoveFixture(t, false)
+	if err := c.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release, err := old.Applied(ctx, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	seed, _, err := s.Admit(ctx, state.Admission{RequestID: "seed", ActorID: "admin", Kind: "deploy", App: "db", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish(ctx, seed.ID, state.Outcome{State: "succeeded", Release: &release}); err != nil {
+		t.Fatal(err)
+	}
+	c.Store = s
+	refuseFinishedReceipt(t, dir, composeDownKind)
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "remove-receipt", Kind: "remove", App: "db"}}
+	started, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	op, err := s.Operation(ctx, started.ID)
+	if err != nil || op.State != "failed" || op.Err != string(errRemoveJournal) {
+		t.Fatalf("operation: %+v, %v", op, err)
+	}
+	if len(downRuns(runner)) != 1 {
+		t.Fatalf("down calls: %v", downRuns(runner))
+	}
+	if _, err := os.Stat(c.composeDir("shop-test-db")); !os.IsNotExist(err) {
+		t.Fatalf("project directory remains: %v", err)
+	}
+	steps, err := s.Intents(ctx, op.ID)
+	if err != nil || len(steps) != 1 || steps[0].Phase != "issued" {
+		t.Fatalf("issued intent: %+v, %v", steps, err)
 	}
 }
