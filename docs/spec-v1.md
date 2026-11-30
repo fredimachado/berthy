@@ -432,6 +432,8 @@ Run from the application's repository, setup reads these values from the merged 
 
 The agent's configuration names the listen address, the Docker socket, and an `environments` list. Each entry is one hosted environment: `project`, `environment`, `state_dir`, `key_file`, `protected`, `tokens`, and `network` (the overlay network its apps join). Every hosted environment has state and a key. Setup writes `network` from the manifest, or defaults it to `<project>-<environment>`. `doctor` checks the network the entry names, and when it names none, the network of the environment's settings. With neither, the check is left out, as on a fresh hosted environment before its first deploy. The agent's version is in its `agent` check and in `GET /v1/projects/<project>/environments/<env>/agent`. A capable agent always includes `effective_protected` on that response. It is a JSON boolean when the effective policy is known, and explicit `null` when it cannot be determined. A legacy response omits the field. `protected` keeps its configured-only meaning.
 
+`GET /v1/projects/<project>/environments/<env>/cluster/environments` authenticates a token for the environment in the URL and returns only the agent's hosted names as a JSON array, sorted by project and then environment, for example `["shop/prod","todo/prod"]`. Any valid environment token can read the names, including in protected environments; it cannot thereby read a peer environment's contents. Hosted names are also visible in the `hosted:<project>/<environment>` rows of scoped `GET checks`.
+
 ### What it does not do
 
 - It does not create the server, its users, its firewall rules or its private network. The private address must exist before setup runs.
