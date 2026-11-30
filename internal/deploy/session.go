@@ -11,6 +11,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/session"
 )
 
@@ -329,7 +330,9 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 			timedOut.Store(true)
 			stopCtx, cancel := captureContext(s.ctx)
 			defer cancel()
-			_ = e.StopContainer(stopCtx, container, runStopGrace)
+			if err := e.StopContainer(stopCtx, container, runStopGrace); err != nil {
+				logctx.From(stopCtx, c.Log).ErrorContext(stopCtx, "session timeout stop failed")
+			}
 		})
 	}
 	s.wait = func(ctx context.Context) (int, error) {
