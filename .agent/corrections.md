@@ -113,3 +113,11 @@
 - Proven: a one-second delay after the read made all four cases fail.
 - Existing violations: one fixed; no baseline added.
 - Follow-up: none.
+
+## 2026-11-30: Check Compose event subscriptions
+- Rule: In a Compose health-event test, check the subscription matcher before sending the event because direct channel delivery can hide a rejected event.
+- Level: 2; the test checks the matcher through sendComposeHealth. A generic channel-send guard cannot distinguish events already checked by their tests.
+- Enforced by: TestComposeRequiresFullReadyHold/event_before_boundary and sendComposeHealth.
+- Proven: rejecting project health events made the test fail at the matcher assertion.
+- Existing violations: one fixed; two other timed direct health sends remain outside this requested test.
+- Follow-up: inspect the remaining timed sends when their tests are next changed.

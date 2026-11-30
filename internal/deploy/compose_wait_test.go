@@ -662,25 +662,13 @@ func observeComposeAfter(t *testing.T, runner *fakeCompose, done <-chan error, d
 func TestComposeRequiresFullReadyHold(t *testing.T) {
 	t.Run("event before boundary", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			eventPoll := make(chan struct{}, 1)
-			runner := &fakeCompose{ps: []string{psWeb}, onPS: func(_ context.Context, poll int) error {
-				if poll == 2 {
-					eventPoll <- struct{}{}
-				}
-				return nil
-			}}
+			runner := &fakeCompose{ps: []string{psWeb}}
 			start := time.Now()
 			docker, done := startComposeWait(t, runner, nil)
 			requireComposeWaiting(t, done, "before the readiness hold ended")
 			polls := runner.psRuns()
-			ev := engine.Event{Type: "container", Action: "health_status", Attributes: map[string]string{"com.docker.compose.project": "shop-db"}}
-			time.AfterFunc(2*time.Second, func() { docker.events <- ev })
-			select {
-			case <-eventPoll:
-			case <-time.After(testWait):
-				t.Fatal("event poll did not start")
-			}
-			synctest.Wait()
+			<-time.After(2 * time.Second)
+			sendComposeHealth(t, docker)
 			if runner.psRuns() <= polls {
 				t.Fatal("the event did not wake a poll during the hold")
 			}
