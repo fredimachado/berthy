@@ -33,17 +33,21 @@ func TestContextListCheckReadsEachStoredTokenOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before := store.Calls()
 	old := agentclient.TokenStore
 	agentclient.TokenStore = store
 	t.Cleanup(func() { agentclient.TokenStore = old })
 	t.Setenv("SHOP_TOKEN", "")
-	t.Setenv("TODO_TOKEN", "env-todo")
-	var out, errs bytes.Buffer
-	code := Run([]string{"context", "list", "--check", "--config", config}, &out, &errs)
-	if code != 0 || store.Calls()-before != 2 || len(auth) != 2 || auth[0] != "Bearer stored-shop" || auth[1] != "Bearer env-todo" {
-		t.Fatalf("code %d out %q err %q calls %d auth %v", code, out.String(), errs.String(), store.Calls()-before, auth)
+	for _, tc := range []struct{ envToken, todoBearer string }{{"", "Bearer stored-todo"}, {"env-todo", "Bearer env-todo"}} {
+		t.Setenv("TODO_TOKEN", tc.envToken)
+		auth = nil
+		before := store.Calls()
+		var out, errs bytes.Buffer
+		code := Run([]string{"context", "list", "--check", "--config", config}, &out, &errs)
+		if code != 0 || store.Calls()-before != 2 || len(auth) != 2 || auth[0] != "Bearer stored-shop" || auth[1] != tc.todoBearer {
+			t.Errorf("code %d out %q err %q calls %d auth %v", code, out.String(), errs.String(), store.Calls()-before, auth)
+		}
 	}
+
 }
 
 func TestContextListCheckUsesEachEntriesOwnTarget(t *testing.T) {

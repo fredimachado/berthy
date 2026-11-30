@@ -38,6 +38,6 @@
 - Rule: In checked context listing, reuse each entry's credential-store result for its probe because repeating the lookup can prompt twice and return a different token.
 - Level: 2. A counting fake checks the lookup count and the actual bearer; the API still permits callers to make separate lookups.
 - Enforced by: TestContextListCheckReadsEachStoredTokenOnce.
-- Proven: The test observed three reads for two entries before the fix and two after it, with the environment token taking precedence.
+- Proven: The test observed four reads for two stored entries and three with an environment override before the fix; both cases use two after it, with the environment token taking precedence.
 - Existing violations: One duplicate lookup fixed; none baselined in checked listing.
 - Follow-up: none.
