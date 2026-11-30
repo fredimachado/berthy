@@ -86,3 +86,4 @@
 81-operation-watch 180
 82-deploy-comparison-exit 60
 83-managed-inventory 120
+84-hosted-environments 60

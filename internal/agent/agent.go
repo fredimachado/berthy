@@ -68,6 +68,7 @@ type Config struct {
 	// Hosted environments get read access to the cluster's readiness and persisted checks.
 	clusterChecks    func(context.Context) []api.Check
 	clusterCheckRows func(context.Context) ([]clusterCheckRow, error)
+	hostedNames      []string
 }
 
 // outboundHTTP returns the HTTP client for those services: nil, which is each package's default, unless a test set dial.
@@ -312,6 +313,14 @@ func (rt *routeRuntime) handleAgent(call routeCall) {
 	}
 	writeReadResult(call.w, api.AgentInfo{Project: c.Project, Environment: c.Environment, Hostname: host,
 		Protected: c.Protected, Version: version.String(), EffectiveProtected: effective}, nil)
+}
+
+func (rt *routeRuntime) handleHostedEnvironments(call routeCall) {
+	names := rt.c.hostedNames
+	if names == nil {
+		names = []string{rt.c.ID().String()}
+	}
+	writeReadResult(call.w, names, nil)
 }
 
 func (rt *routeRuntime) handleApps(call routeCall) {

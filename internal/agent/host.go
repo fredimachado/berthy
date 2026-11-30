@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"berthy/internal/api"
@@ -48,9 +49,24 @@ func Open(sh Shared, f File) (*Host, error) {
 	}
 	ctx := context.Background()
 	seen := map[state.Claim]scope.ID{}
-	for _, c := range f.Configs() {
+	configs := f.Configs()
+	for _, c := range configs {
+		h.ids = append(h.ids, c.ID())
+	}
+	sorted := slices.Clone(h.ids)
+	slices.SortFunc(sorted, func(a, b scope.ID) int {
+		if n := strings.Compare(a.Project, b.Project); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Environment, b.Environment)
+	})
+	names := make([]string, 0, len(sorted))
+	for _, id := range sorted {
+		names = append(names, id.String())
+	}
+	for _, c := range configs {
 		id := c.ID()
-		h.ids = append(h.ids, id)
+		c.hostedNames = names
 		c.startupChecks = h.startupChecks
 		c.clusterChecks = cluster.ChannelChecks
 		c.clusterCheckRows = cluster.CheckRows

@@ -171,6 +171,7 @@ func declaredRoutes() []envRoute {
 		jsonRoute[api.RejectRequest](envRoute{pattern: "approvals/{id}/reject", method: "POST", scope: "admin", lane: approvalRoute, optionalBody: true}, (*routeRuntime).handleReject),
 
 		{pattern: "agent", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleAgent},
+		{pattern: "cluster/environments", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleHostedEnvironments},
 		{pattern: "apps", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleApps},
 		{pattern: "apps/{app}", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleApp},
 		{pattern: "apps/{app}/logs", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleAppLogs},
