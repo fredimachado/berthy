@@ -6,6 +6,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"berthy/internal/state"
 )
 
 func refuseFinishedReceipt(t *testing.T, dir, kind string) {
@@ -42,4 +44,34 @@ func TestComposeFailureReportsUnwrittenReceipt(t *testing.T) {
 		}
 	}
 	t.Fatalf("issued intent not retained: %+v", steps)
+}
+
+func TestRemoveFailureReportsUnwrittenReceipt(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne, downErr: errors.New("down failed")}
+	c, _ := composeController(t, runner, newComposeDocker())
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	c.Store = s
+	ctx := context.Background()
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "receipt-failure", ActorID: "admin", Kind: "remove", App: "db", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuseFinishedReceipt(t, dir, composeDownKind)
+	journal := 0
+	err = c.removeProject(ctx, op.ID, "shop-test-db", false, &journal)
+	if err != errRemoveJournal {
+		t.Errorf("removeProject = %v, want %v", err, errRemoveJournal)
+	}
+	steps, readErr := s.Intents(ctx, op.ID)
+	if readErr != nil || len(steps) != 1 || steps[0].Phase != "issued" {
+		t.Errorf("issued intent: %+v, %v", steps, readErr)
+	}
+	if err := c.Recover(ctx); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	stored, err := s.Operation(ctx, op.ID)
+	if err != nil || stored.State != "interrupted" {
+		t.Fatalf("recovered operation: %+v, %v", stored, err)
+	}
 }

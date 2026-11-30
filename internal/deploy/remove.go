@@ -703,7 +703,9 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 		return c.Store.MarkStep(ctx, opID, ordinal, "issued", receipt(false))
 	})
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(false))
+		if err := c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(false)); err != nil {
+			return errRemoveJournal
+		}
 		var refusal Refusal
 		if errors.As(err, &refusal) {
 			return err
