@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/engine"
@@ -710,6 +711,52 @@ func TestRunAbandonsRunsOfAPreviousProcessAndKeepsScheduling(t *testing.T) {
 	if len(runs) != 2 || runs[0].Status != "succeeded" || !runs[0].Scheduled.Equal(time.Date(2026, 11, 16, 10, 1, 0, 0, time.UTC)) {
 		t.Fatalf("finished runs: %+v", runs)
 	}
+}
+
+func TestRunAbandonsRunsAcrossVirtualTicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, map[string]manifest.Job{"tick": tickJob()})
+		r.sched.tick = time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// The previous process was running the 10:00 occurrence when it stopped.
+		stale, err := r.store.StartJobRun(ctx, state.JobRun{Job: "tick", App: "api", Trigger: "schedule", Scheduled: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC), Started: r.clock.Now(), Container: "old"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); r.sched.Run(ctx) }()
+		synctest.Wait()
+		runs := r.runs(t, "tick")
+		if len(runs) != 1 || runs[0].ID != stale || runs[0].Status != "failed" || runs[0].Detail != "agent restarted during the run" {
+			t.Fatalf("abandoned run: %+v", runs)
+		}
+		if n := r.exec.count(); n != 0 {
+			t.Fatalf("the restarted agent ran the occurrence that already had a run: %d", n)
+		}
+		<-time.After(time.Second)
+		synctest.Wait()
+		if n := r.exec.count(); n != 0 {
+			t.Fatalf("the restarted agent retried the abandoned occurrence: %d", n)
+		}
+		r.clock.Add(time.Minute)
+		<-time.After(time.Second)
+		synctest.Wait()
+		if n := r.exec.count(); n != 1 {
+			t.Fatalf("next occurrence ran %d times, want 1", n)
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("scheduler did not stop after cancellation")
+		}
+		runs = r.runs(t, "tick")
+		if len(runs) != 2 || runs[0].Status != "succeeded" {
+			t.Fatalf("finished runs: %+v", runs)
+		}
+	})
 }
 
 func TestRunReturnsOnlyAfterItsRunsEnd(t *testing.T) {
