@@ -67,6 +67,9 @@ func TestStartupReadCannotOutliveTheCutoff(t *testing.T) {
 					if !reader.ended.Equal(cutoff) {
 						t.Fatalf("read ended at %v, want cutoff %v", reader.ended, cutoff)
 					}
+					if now := time.Now(); !now.Equal(cutoff) {
+						t.Fatalf("wait returned at %v, want cutoff %v", now, cutoff)
+					}
 				case <-time.After(40 * time.Second):
 					t.Fatal("startup read did not end")
 				}
