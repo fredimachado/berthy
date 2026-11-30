@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"berthy/internal/api"
 	"berthy/internal/logs"
@@ -26,6 +27,9 @@ import (
 
 // maxLogLines is how many lines the logs view keeps.
 const maxLogLines = 5000
+
+// Keep a useful prefix while bounding the viewport's repeated scans of each wrapped line.
+const maxLogDisplayBytes = 2 << 10
 
 // appItem is an app in the picker of the logs tab.
 type appItem struct {
@@ -179,6 +183,14 @@ func renderLine(st styles, r logs.Record) logLine {
 	pal := srcPalette(st)
 	srcStyle := pal[int(h.Sum32())%len(pal)]
 	msg := sanitize(r.Message)
+	display := msg
+	if len(display) > maxLogDisplayBytes {
+		end := maxLogDisplayBytes
+		for !utf8.RuneStart(display[end]) {
+			end--
+		}
+		display = display[:end] + logs.TruncationMarker
+	}
 	msgStyle := st.text
 	if r.Stream == "stderr" {
 		msgStyle = st.err
@@ -188,7 +200,7 @@ func renderLine(st styles, r logs.Record) logLine {
 		rec:      r,
 		source:   src,
 		plain:    src + " " + msg,
-		rendered: st.faint.Render(ts) + " " + srcStyle.Render(src) + " " + msgStyle.Render(msg),
+		rendered: st.faint.Render(ts) + " " + srcStyle.Render(src) + " " + msgStyle.Render(display),
 	}
 }
 
