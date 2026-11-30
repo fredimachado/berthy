@@ -170,7 +170,7 @@ type checkWriteSubscription struct {
 	updates chan state.CheckState
 }
 
-func subscribeCheckWrites(t *testing.T, name string) (int64, <-chan state.CheckState, func()) {
+func subscribeCheckWrites(t *testing.T, name string) (int64, <-chan state.CheckState) {
 	t.Helper()
 	checkWriteOnce.Do(func() {
 		checkWriteRegisterErr = sqlite.RegisterScalarFunction("agent_test_check_write", 5, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -209,12 +209,12 @@ func subscribeCheckWrites(t *testing.T, name string) (int64, <-chan state.CheckS
 		checkWriteObserver.Unlock()
 	}
 	t.Cleanup(release)
-	return id, updates, release
+	return id, updates
 }
 
 func newObservedCheckStore(t *testing.T, check string) (*state.Store, <-chan state.CheckState) {
 	t.Helper()
-	id, updates, _ := subscribeCheckWrites(t, check)
+	id, updates := subscribeCheckWrites(t, check)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -246,8 +246,12 @@ func newObservedCheckStore(t *testing.T, check string) (*state.Store, <-chan sta
 }
 
 func TestCheckWriteSubscriptionIsReleased(t *testing.T) {
-	id, _, release := subscribeCheckWrites(t, "fixture")
-	release()
+	var id int64
+	if !t.Run("subscription", func(t *testing.T) {
+		id, _ = subscribeCheckWrites(t, "fixture")
+	}) {
+		return
+	}
 	checkWriteObserver.Lock()
 	_, exists := checkWriteObserver.subscribers[id]
 	checkWriteObserver.Unlock()
