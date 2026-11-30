@@ -55,7 +55,10 @@ func TestCommandContextSignalsUnix(t *testing.T) {
 			_, _ = io.Copy(io.Discard, os.Stdin)
 			t.Fatal("second SIGTERM did not terminate the child")
 		}
-		if !stop() || !stop() {
+		if !stop() {
+			t.Fatal("stop did not consistently report interruption")
+		}
+		if !stop() {
 			t.Fatal("stop did not consistently report interruption")
 		}
 		return

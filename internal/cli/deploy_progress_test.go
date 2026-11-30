@@ -79,7 +79,7 @@ func TestDeployProgressReplayFailureKeepsStatus(t *testing.T) {
 					if streams == 1 {
 						fmt.Fprint(w, "id: 1\nevent: accepted\ndata: {}\n\nid: 2\nevent: verify\ndata: {")
 					} else {
-						http.Error(w, "unavailable", 503)
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 					}
 					return
 				}

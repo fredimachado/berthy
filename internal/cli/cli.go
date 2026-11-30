@@ -141,13 +141,14 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 				return 2
 			}
 			i++
-			if args[i-1] == "--config" {
+			switch args[i-1] {
+			case "--config":
 				config = args[i]
 				configGiven = true
-			} else if args[i-1] == "--project" {
+			case "--project":
 				project = args[i]
 				projectGiven = true
-			} else {
+			default:
 				env = args[i]
 				envGiven = true
 			}

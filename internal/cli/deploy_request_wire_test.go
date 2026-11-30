@@ -60,9 +60,10 @@ func TestFullDeployRequestWire(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			args := []string{"-e", "lab", "--config", envCLIConfig(t, srv.URL, "lab"), "--json", "--dry-run", "--request-id", "r"}
-			if tc.path == "deploys" {
+			switch tc.path {
+			case "deploys":
 				args = append(args, "--manifest-dir", secretManifestDir(t, "project: demo\nnetwork: overlay\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"))
-			} else if tc.path == "ingress/apply" {
+			case "ingress/apply":
 				args = append(args, "--manifest-dir", secretManifestDir(t, strings.Replace(ingressBerthyYML, ":2026.11.0", "@sha256:"+strings.Repeat("c", 64), 1)))
 			}
 			args = append(append([]string{tc.args[0]}, args...), tc.args[1:]...)

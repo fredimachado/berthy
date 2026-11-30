@@ -179,7 +179,7 @@ func TestProjectDeployDiffRunsInDependencyOrder(t *testing.T) {
 			assertFieldProjectCalls(t, agent, want...)
 			text := output.String()
 			api, redis, compose := strings.Index(text, "Deploy demo/dev app api"), strings.Index(text, "Deploy demo/dev app redis"), strings.Index(text, "Deploy demo/dev app zstack")
-			if (mode == "success" || mode == "preview") && !(api >= 0 && api < redis && redis < compose && strings.Contains(text, "    recreate database")) {
+			if (mode == "success" || mode == "preview") && (api < 0 || api >= redis || redis >= compose || !strings.Contains(text, "    recreate database")) {
 				t.Errorf("field blocks are missing or out of order: %q", text)
 			}
 			if mode == "preview refused" && (redis >= 0 || compose < 0 || !strings.Contains(text, "plan refused for redis")) {
