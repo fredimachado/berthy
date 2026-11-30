@@ -134,18 +134,7 @@ func TestAFailedDeployIsOnePostAndOneTelegramMessage(t *testing.T) {
 	r.OperationEnded(context.Background(), succeededDeploy())
 	r.OperationEnded(context.Background(), failedDeploy())
 	r.Wait()
-	var texts []string
-	for _, text := range tg.texts() {
-		if strings.Contains(text, "probe:site") {
-			texts = append(texts, text)
-		}
-	}
-	var calls []hookCall
-	for _, call := range hook.received() {
-		if call.body["kind"] == "check" && call.body["name"] == "probe:site" {
-			calls = append(calls, call)
-		}
-	}
+	texts, calls := tg.texts(), hook.received()
 	if len(texts) != 1 || len(calls) != 1 {
 		t.Fatalf("telegram %q, webhook %d calls", texts, len(calls))
 	}
@@ -278,7 +267,18 @@ func TestAFailingProbeIsOnePostAndOneTelegramMessage(t *testing.T) {
 	waitAlert(t, tg, hook, "probe:site", "check", "probe:site")
 	cancel()
 	<-done
-	texts, calls := tg.texts(), hook.received()
+	var texts []string
+	for _, text := range tg.texts() {
+		if strings.Contains(text, "probe:site") {
+			texts = append(texts, text)
+		}
+	}
+	var calls []hookCall
+	for _, call := range hook.received() {
+		if call.body["kind"] == "check" && call.body["name"] == "probe:site" {
+			calls = append(calls, call)
+		}
+	}
 	if len(texts) != 1 || len(calls) != 1 {
 		t.Fatalf("telegram %q, webhook %d calls", texts, len(calls))
 	}
