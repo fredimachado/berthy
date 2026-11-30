@@ -89,3 +89,27 @@
 - Proven: both tests failed when the fake stopped signalling container-wait entry.
 - Existing violations: 2 duplicated sequences consolidated.
 - Follow-up: none.
+
+## 2026-11-30: Observe rollout boundaries exactly
+- Rule: In rollout hold tests, assert the exact virtual completion time and a fresh poll because a late confirmation can otherwise pass.
+- Level: 2; the behavior tests detect the timing regression, which a generic lint rule cannot identify.
+- Enforced by: TestComposeRequiresFullReadyHold, TestComposeReadyHoldRestartsAfterGap, TestRolloutRequiresAFullHealthyMonitor, TestRolloutRestartsTheHealthyMonitor and TestRolloutPollMustStartAfterHoldBoundary.
+- Proven: each affected hold failed with a six-second completion for a five-second hold.
+- Existing violations: five affected tests fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Bound poll notifications and cancellation races
+- Rule: In test fakes, signal only events the test consumes and make race outcomes deterministic where they are required, because blocked notification sends can hang teardown and scheduling cannot guarantee an accepted cancellation.
+- Level: 2; the behavior tests check bounded notification and both guaranteed cancellation outcomes.
+- Enforced by: TestHealthWaitSurvivesTheFeedDroppingMidWait, TestRolloutPollMustStartAfterHoldBoundary and TestCancelRacesThePointOfNoReturn.
+- Proven: continuous-poll mutations failed without hanging; forced refusal and a missing refusal error failed their guaranteed rounds.
+- Existing violations: three affected tests fixed; no baseline added.
+- Follow-up: none.
+
+## 2026-11-30: Check the caller return at a cutoff
+- Rule: In cutoff tests, assert when the worker returns as well as when its blocked read ends, because it can return late after the read expires.
+- Level: 2; TestStartupReadCannotOutliveTheCutoff checks both times.
+- Enforced by: TestStartupReadCannotOutliveTheCutoff.
+- Proven: a one-second delay after the read made all four cases fail.
+- Existing violations: one fixed; no baseline added.
+- Follow-up: none.
