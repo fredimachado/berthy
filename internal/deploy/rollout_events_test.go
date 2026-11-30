@@ -53,14 +53,7 @@ func admitAndDrain(t *testing.T, c *Controller, req Request) state.Operation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got, err := c.Store.Operation(ctx, op.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
+	return waitOperation(t, c, op.ID)
 }
 
 // apiRoleManifest is webManifest with role "api" so app and role ids differ.

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
@@ -108,9 +108,12 @@ func TestAdmittedOperationLogsCarryIdentity(t *testing.T) {
 
 // recordingObserver keeps every event it hears, in order.
 type recordingObserver struct {
-	mu      sync.Mutex
-	started []OperationEvent
-	ended   []OperationEvent
+	mu       sync.Mutex
+	started  []OperationEvent
+	ended    []OperationEvent
+	store    *state.Store
+	stored   []state.Operation
+	storeErr error
 }
 
 func (r *recordingObserver) OperationStarted(_ context.Context, e OperationEvent) {
@@ -123,24 +126,22 @@ func (r *recordingObserver) OperationEnded(_ context.Context, e OperationEvent) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ended = append(r.ended, e)
+	if r.store != nil {
+		op, err := r.store.Operation(context.Background(), e.OperationID)
+		r.stored = append(r.stored, op)
+		r.storeErr = err
+	}
 }
 
-// waitEnded returns the first n end events, waiting for them: the observer is told just after the state is written.
+// waitEnded reads events after the worker or synchronous recovery has returned.
 func (r *recordingObserver) waitEnded(t *testing.T, n int) []OperationEvent {
 	t.Helper()
-	deadline := time.Now().Add(testWait)
-	for {
-		r.mu.Lock()
-		got := append([]OperationEvent(nil), r.ended...)
-		r.mu.Unlock()
-		if len(got) >= n {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("observer heard %d ends, want %d", len(got), n)
-		}
-		time.Sleep(5 * time.Millisecond)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.ended) < n {
+		t.Fatalf("observer heard %d ends, want %d", len(r.ended), n)
 	}
+	return append([]OperationEvent(nil), r.ended...)
 }
 
 func (r *recordingObserver) starts() []OperationEvent {
@@ -152,16 +153,19 @@ func (r *recordingObserver) starts() []OperationEvent {
 func TestObserverHearsASuccessfulDeploy(t *testing.T) {
 	s := openStore(t)
 	digest := "sha256:" + strings.Repeat("c", 64)
-	obs := &recordingObserver{}
+	obs := &recordingObserver{store: s}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: &boundFake{}, digest: digest}, Store: s, Environment: "prod", Observer: obs}
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "ok", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("state %s: %s", got.State, got.Err)
 	}
 	ends := obs.waitEnded(t, 1)
+	if obs.storeErr != nil || len(obs.stored) != 1 || obs.stored[0].State != "succeeded" {
+		t.Fatalf("state at end event: %+v, %v", obs.stored, obs.storeErr)
+	}
 	starts := obs.starts()
 	if len(starts) != 1 || len(ends) != 1 {
 		t.Fatalf("starts %d ends %d", len(starts), len(ends))
@@ -191,26 +195,28 @@ func TestObserverHearsADeployByDigestWithTheShortDigestAsItsVersion(t *testing.T
 }
 
 func TestObserverHearsAFailedDeployWithItsPublicReason(t *testing.T) {
-	s := openStore(t)
-	obs := &recordingObserver{}
-	one := 1
-	m := manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{unhealthy: true}, Store: s, Environment: "prod", Observer: obs}
-	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := waitOperation(t, s, op.ID)
-	end := obs.waitEnded(t, 1)[0]
-	if end.State != got.State || (end.State != "failed" && end.State != "rolled_back") {
-		t.Fatalf("event state %s, operation %s", end.State, got.State)
-	}
-	if end.Reason != got.Reason || end.Err != got.Err || end.Err == "" {
-		t.Fatalf("event reason %q err %q, operation reason %q err %q", end.Reason, end.Err, got.Reason, got.Err)
-	}
-	if end.Digest != "sha256:"+strings.Repeat("a", 64) {
-		t.Fatalf("digest %q", end.Digest)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := openStore(t)
+		obs := &recordingObserver{}
+		one := 1
+		m := manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
+		c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{unhealthy: true}, Store: s, Environment: "prod", Observer: obs}
+		op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitOperation(t, c, op.ID)
+		end := obs.waitEnded(t, 1)[0]
+		if end.State != got.State || (end.State != "failed" && end.State != "rolled_back") {
+			t.Fatalf("event state %s, operation %s", end.State, got.State)
+		}
+		if end.Reason != got.Reason || end.Err != got.Err || end.Err == "" {
+			t.Fatalf("event reason %q err %q, operation reason %q err %q", end.Reason, end.Err, got.Reason, got.Err)
+		}
+		if end.Digest != "sha256:"+strings.Repeat("a", 64) {
+			t.Fatalf("digest %q", end.Digest)
+		}
+	})
 }
 
 func TestObserverHearsARollbackWithTheVersionItReturnsTo(t *testing.T) {

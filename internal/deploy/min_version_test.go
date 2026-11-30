@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"berthy/internal/api"
 	"berthy/internal/manifest"
@@ -53,7 +52,7 @@ func TestAgentRefusesAManifestNewerThanItsRelease(t *testing.T) {
 		t.Errorf("deploy admit: %v", err)
 	}
 	if err == nil {
-		waitOperation(t, s, op.ID)
+		waitOperation(t, c, op.ID)
 	}
 	_, err = c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()}})
 	if !errors.As(err, &refusal) || string(refusal) != agentRefusal {
@@ -81,7 +80,7 @@ func TestAgentSkipsTheVersionCheckInADevelopmentBuild(t *testing.T) {
 		t.Errorf("deploy admit: %v", err)
 	}
 	if err == nil {
-		waitOperation(t, s, op.ID)
+		waitOperation(t, c, op.ID)
 	}
 	_, err = c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()}})
 	if needsBerthy(err) {
@@ -101,7 +100,6 @@ func seedStoredRelease(t *testing.T, s *state.Store, requestID, digest string, m
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "web", Digest: digest, Manifest: raw}}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * time.Millisecond)
 }
 
 // TestRollbackDoesNotCheckTheStoredManifest: a rollback runs a manifest the agent stored earlier, so the request's

@@ -156,7 +156,7 @@ func composeOutcome(t *testing.T, runner *fakeCompose) (*Controller, string, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitComposeOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State == "succeeded" {
 		if _, err := s.Applied(context.Background(), "db"); err != nil {
 			t.Fatalf("no release recorded: %v", err)

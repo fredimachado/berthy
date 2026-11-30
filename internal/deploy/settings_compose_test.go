@@ -20,7 +20,7 @@ func TestAComposeDeployWritesTheSettingsAndItsRollbackDoesNot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %s %s", tc.id, got.State, got.Err)
 		}
 		if got := settingsChat(t, s); got != tc.chat {
@@ -31,7 +31,7 @@ func TestAComposeDeployWritesTheSettingsAndItsRollbackDoesNot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitComposeOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
 		t.Fatalf("rollback %s: %s", got.State, got.Err)
 	}
 	if got := settingsChat(t, s); got != "2" {

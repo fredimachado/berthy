@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -48,31 +49,21 @@ func TestAdmitCreatesHealthyFirstRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(testWait)
-	for time.Now().Before(deadline) {
-		got, err := store.Operation(context.Background(), op.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var public struct {
-			App     string `json:"app"`
-			Version string `json:"version"`
-		}
-		if err := json.Unmarshal(got.PublicRequest, &public); err != nil {
-			t.Fatal(err)
-		}
-		if public.App != req.App || public.Version != req.Version {
-			t.Fatalf("stored public request: got app %q version %q, want %q and %q", public.App, public.Version, req.App, req.Version)
-		}
-		if got.State != "running" {
-			if got.State != "succeeded" {
-				t.Fatalf("state %s: %s", got.State, got.Err)
-			}
-			return
-		}
-		time.Sleep(time.Millisecond * 10)
+	got := waitOperation(t, &c, op.ID)
+	var public struct {
+		App     string `json:"app"`
+		Version string `json:"version"`
 	}
-	t.Fatal("operation did not finish")
+	if err := json.Unmarshal(got.PublicRequest, &public); err != nil {
+		t.Fatal(err)
+	}
+	if public.App != req.App || public.Version != req.Version {
+		t.Fatalf("stored public request: got app %q version %q, want %q and %q", public.App, public.Version, req.App, req.Version)
+	}
+	if got.State != "succeeded" {
+		t.Fatalf("state %s: %s", got.State, got.Err)
+	}
+
 }
 
 type positiveEngine struct {
@@ -135,47 +126,39 @@ func (e *positiveEngine) InspectContainerHealth(context.Context, string) (string
 }
 
 func TestUnhealthyFirstReleaseRemovesCreatedService(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	key := filepath.Join(dir, "key")
-	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := state.Open(dir, key, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	e := &positiveEngine{unhealthy: true}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: store, Environment: "test"}
-	one := 1
-	req := Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
-	op, _, err := admit(t, &c, context.Background(), Actor{ID: "actor"}, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(testWait)
-	for time.Now().Before(deadline) {
-		got, err := store.Operation(context.Background(), op.ID)
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		key := filepath.Join(dir, "key")
+		if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := state.Open(dir, key, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.State != "running" {
-			if got.State != "failed" {
-				t.Fatalf("state %s: %s", got.State, got.Err)
-			}
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			if e.spec != nil {
-				t.Fatal("created service still exists")
-			}
-			return
+		t.Cleanup(func() { store.Close() })
+		e := &positiveEngine{unhealthy: true}
+		c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: store, Environment: "test"}
+		one := 1
+		req := Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
+		op, _, err := admit(t, &c, context.Background(), Actor{ID: "actor"}, req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond * 10)
-	}
-	t.Fatal("operation did not finish")
+		got := waitOperation(t, &c, op.ID)
+		if got.State != "failed" {
+			t.Fatalf("state %s: %s", got.State, got.Err)
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.spec != nil {
+			t.Fatal("created service still exists")
+		}
+
+	})
 }
 
 func TestRecoveryCleansObservedCreate(t *testing.T) {
@@ -241,22 +224,9 @@ func TestManagedReleaseUpdatesBoundService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(testWait)
-		for {
-			got, err := s.Operation(context.Background(), op.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.State != "running" {
-				if got.State != "succeeded" {
-					t.Fatalf("%s: %s %s", id, got.State, got.Err)
-				}
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out")
-			}
-			time.Sleep(10 * time.Millisecond)
+		got := waitOperation(t, &c, op.ID)
+		if got.State != "succeeded" {
+			t.Fatalf("%s: %s %s", id, got.State, got.Err)
 		}
 	}
 	e.mu.Lock()
@@ -292,22 +262,9 @@ func TestDeployRestoresManifestReplicasAfterScaleToZero(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(testWait)
-		for {
-			got, err := s.Operation(context.Background(), op.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.State != "running" {
-				if got.State != "succeeded" {
-					t.Fatalf("%s: %s %s", id, got.State, got.Err)
-				}
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out")
-			}
-			time.Sleep(10 * time.Millisecond)
+		got := waitOperation(t, &c, op.ID)
+		if got.State != "succeeded" {
+			t.Fatalf("%s: %s %s", id, got.State, got.Err)
 		}
 	}
 	// engineService decodes the service spec the engine holds.
@@ -417,22 +374,9 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(testWait)
-		for {
-			got, err := s.Operation(context.Background(), op.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.State != "running" {
-				if got.State != "succeeded" {
-					t.Fatalf("%s: %s %s", id, got.State, got.Err)
-				}
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out")
-			}
-			time.Sleep(10 * time.Millisecond)
+		got := waitOperation(t, &c, op.ID)
+		if got.State != "succeeded" {
+			t.Fatalf("%s: %s %s", id, got.State, got.Err)
 		}
 	}
 	// scaleToZero does what berthy scale --replicas 0 does to the service: it sets the replicas the engine holds to zero.
@@ -705,22 +649,9 @@ func TestAdoptionPersistsBindingWithoutServiceWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(testWait)
-	for {
-		got, err := s.Operation(context.Background(), op.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.State != "running" {
-			if got.State != "succeeded" {
-				t.Fatalf("%s: %s", got.State, got.Err)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out")
-		}
-		time.Sleep(10 * time.Millisecond)
+	got := waitOperation(t, &c, op.ID)
+	if got.State != "succeeded" {
+		t.Fatalf("%s: %s", got.State, got.Err)
 	}
 	b, err := s.Bindings(context.Background(), "web")
 	if err != nil || len(b) != 1 || b[0].ServiceID != "id" {
@@ -769,22 +700,9 @@ func TestDeployUpdatesUnlabeledAdoptedService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(testWait)
-		for {
-			got, err := s.Operation(context.Background(), op.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.State != "running" {
-				if got.State != "succeeded" {
-					t.Fatalf("%s: %s %s", req.RequestID, got.State, got.Err)
-				}
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out")
-			}
-			time.Sleep(10 * time.Millisecond)
+		got := waitOperation(t, &c, op.ID)
+		if got.State != "succeeded" {
+			t.Fatalf("%s: %s %s", req.RequestID, got.State, got.Err)
 		}
 	}
 	e.mu.Lock()
@@ -1072,8 +990,6 @@ func seedTaggedRelease(t *testing.T, s *state.Store, requestID, digest, tag stri
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "web", Digest: digest, Tag: tag, Manifest: raw, Bindings: bindings}}); err != nil {
 		t.Fatal(err)
 	}
-	// Later operations must start after this one, so the timestamps order them.
-	time.Sleep(3 * time.Millisecond)
 }
 
 // boundBinding is the binding of the web role of app web to a service.
@@ -1088,7 +1004,7 @@ func runBound(t *testing.T, s *state.Store, c *Controller, req Request) state.Op
 	if err != nil {
 		t.Fatal(err)
 	}
-	return waitOperation(t, s, op.ID)
+	return waitOperation(t, c, op.ID)
 }
 
 func TestBoundServiceGoneIsRecreatedUnderBoundName(t *testing.T) {
@@ -1248,7 +1164,7 @@ func TestAdoptedServiceWithDockerStoredEmptySettingsIsAdoptedAndUpdated(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %s %s", req.RequestID, got.State, got.Err)
 		}
 	}
@@ -1514,7 +1430,7 @@ func TestDeployReportsAnAdoptedNetworkNameClash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || got.Err != "network name api-web is shared by roles api/web and web/web" {
 		t.Fatalf("operation: %+v", got)
 	}
@@ -1546,7 +1462,7 @@ func TestIngressApplyReportsConflictingConnectorDNSNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := waitOperation(t, s, op.ID)
+	got := waitOperation(t, c, op.ID)
 	if got.State != "failed" || !strings.Contains(got.Err, "shop-prod-ingress-connector") {
 		t.Fatalf("operation: %+v", got)
 	}

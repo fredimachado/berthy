@@ -186,7 +186,7 @@ func TestDeployPostCommandBackupRunsNewRelease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := waitOperation(t, s, op.ID)
+		got := waitOperation(t, c, op.ID)
 		if err := c.Drain(ctx); err != nil {
 			t.Fatal(err)
 		}

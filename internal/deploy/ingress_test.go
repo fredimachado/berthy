@@ -254,7 +254,7 @@ func (f *ingressFixture) run(req Request) state.Operation {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return waitOperation(f.t, f.store, op.ID)
+	return waitOperation(f.t, f.ctrl, op.ID)
 }
 
 // tunnel returns the environment's tunnel, or nil when Cloudflare has none with the configured name.

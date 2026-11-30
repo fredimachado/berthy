@@ -104,7 +104,7 @@ func TestDeployGivesNewServicesDefaultLogRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+	if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 		t.Fatalf("state %s: %s", got.State, got.Err)
 	}
 	pe.mu.Lock()
@@ -130,7 +130,7 @@ func TestDeployReplacesLogRotationWithTheRolesLogging(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := waitOperation(t, s, op.ID); got.State != "succeeded" {
+		if got := waitOperation(t, &c, op.ID); got.State != "succeeded" {
 			t.Fatalf("%s: %s %s", req.RequestID, got.State, got.Err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestDeployFailsWithoutTheDaemonLogDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := waitOperation(t, s, op.ID); got.State == "succeeded" {
+	if got := waitOperation(t, &c, op.ID); got.State == "succeeded" {
 		t.Fatal("deploy succeeded without the daemon's log driver")
 	}
 	pe.mu.Lock()

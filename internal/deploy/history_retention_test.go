@@ -387,7 +387,19 @@ func TestUncommittedOutcomeSendsNoTerminalEvent(t *testing.T) {
 	if _, err := db.Exec(`CREATE TRIGGER fail_outcome BEFORE UPDATE OF state ON operations WHEN OLD.state='running' BEGIN SELECT RAISE(ABORT,'fixture outcome error'); END`); err != nil {
 		t.Fatal(err)
 	}
-	op := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "app"}})
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
+	if err := c.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	op, err = c.Store.Operation(context.Background(), op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if op.State != "running" || len(obs.ended) != 0 || len(localLogs(t, output, "operation ended")) != 0 ||
 		len(localLogs(t, output, "operation committed with history cleanup pending")) != 0 {
 		t.Fatalf("uncommitted restart %s, ends %+v, logs %s", op.State, obs.ended, output)

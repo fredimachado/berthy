@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"berthy/internal/api"
 	"berthy/internal/manifest"
@@ -77,8 +76,6 @@ func seedDeploy(t *testing.T, s *state.Store, requestID, image string, out state
 	if err = s.Finish(ctx, op.ID, out); err != nil {
 		t.Fatal(err)
 	}
-	// Later operations must start and release strictly after this one, so the timestamps order them.
-	time.Sleep(3 * time.Millisecond)
 }
 
 // releaseOf is the release a successful deploy of image records.

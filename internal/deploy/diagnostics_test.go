@@ -196,7 +196,7 @@ func deployWeb(t *testing.T, c *Controller, s *state.Store, request, digest stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	return waitOperation(t, s, op.ID)
+	return waitOperation(t, c, op.ID)
 }
 
 func storedDiagnostics(t *testing.T, s *state.Store, id string) []Diagnostic {

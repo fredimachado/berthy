@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,16 +48,18 @@ func execRestoreRequest(id string) Request {
 
 func TestRestoreIntoACommandRunsUnderTheLockAndAuditedAndFeedsTheCommand(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{})}
+	var release sync.Once
 	c, _ := execRestoreController(t, r)
 	op, created, err := admit(t, c, context.Background(), restoreAdmin, execRestoreRequest("x1"))
+	t.Cleanup(func() { release.Do(func() { close(r.block) }) })
 	if err != nil || !created || op.Kind != "restore" {
 		t.Fatalf("admit: %+v %v %v", op, created, err)
 	}
 	if _, _, err = admit(t, c, context.Background(), restoreAdmin, Request{DeployRequest: api.DeployRequest{RequestID: "x2", Kind: "prune"}}); !errors.Is(err, state.ErrConflict) {
 		t.Fatalf("a second operation during the restore: %v", err)
 	}
-	close(r.block)
-	done := waitComposeOperation(t, c.Store, op.ID)
+	release.Do(func() { close(r.block) })
+	done := waitOperation(t, c, op.ID)
 	if done.State != "succeeded" || done.Err != "" {
 		t.Fatalf("operation: %+v", done)
 	}
@@ -89,7 +92,7 @@ func TestRestoreIntoACommandOfAnImageAppNamesItsRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done := waitComposeOperation(t, c.Store, op.ID); done.State != "succeeded" {
+	if done := waitOperation(t, c, op.ID); done.State != "succeeded" {
 		t.Fatalf("operation: %+v", done)
 	}
 	if len(r.execJobs) != 1 || r.execJobs[0].Role != "web" || r.execJobs[0].Service != "" || r.execJobs[0].Timeout != "2h" {
@@ -184,7 +187,7 @@ func TestAFailedRestoreCommandReportsItsExitCodeAndTheEndOfItsStderr(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := waitComposeOperation(t, c.Store, op.ID)
+	done := waitOperation(t, c, op.ID)
 	if done.State != "failed" || done.Err != string(errRestoreCommandFailed) || !PublicMessage(done.Err) {
 		t.Fatalf("operation: %+v", done)
 	}
@@ -227,7 +230,7 @@ func TestARestoreIntoACommandThatTimedOutOrCouldNotRunSaysSo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		done := waitComposeOperation(t, c.Store, op.ID)
+		done := waitOperation(t, c, op.ID)
 		if done.State != "failed" || done.Err != tc.want || done.Reason != tc.reason {
 			t.Errorf("%s: %+v", name, done)
 		}
@@ -235,7 +238,7 @@ func TestARestoreIntoACommandThatTimedOutOrCouldNotRunSaysSo(t *testing.T) {
 }
 
 func TestAnInterruptedRestoreIntoACommandSaysTheCommandMayHaveLoadedPartOfTheBackup(t *testing.T) {
-	r := &fakeRestorer{block: make(chan struct{})}
+	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
 	c, _ := execRestoreController(t, r)
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, execRestoreRequest("x1"))
 	if err != nil {
