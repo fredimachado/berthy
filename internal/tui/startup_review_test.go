@@ -1,23 +1,26 @@
 package tui
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
+	"berthy/internal/agentclient"
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
-func reviewPicker(t *testing.T, choices []targetChoice, notices []string, config string) (*startupPicker, *scope.ID) {
+func reviewPicker(t *testing.T, choices []targetChoice, notices []string) (*startupPicker, *scope.ID) {
 	t.Helper()
 	selected := new(scope.ID)
-	m := newStartupPicker(choices, notices, config, selected)
+	m := newStartupPicker(choices, notices, selected)
 	m.Init()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, selected
@@ -31,7 +34,7 @@ func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
 	for i := range 12 {
 		choices = append(choices, targetChoice{id: scope.ID{Project: fmt.Sprintf("remote%02d", i), Environment: "dev"}, url: "http://agent"})
 	}
-	m, selected := reviewPicker(t, choices, nil, "")
+	m, selected := reviewPicker(t, choices, nil)
 	for _, want := range []scope.ID{choices[0].id, choices[1].id} {
 		view := ansi.Strip(m.View().Content)
 		if len(strings.Split(view, "\n")) > 24 || !strings.Contains(view, want.String()) || *selected != want {
@@ -60,7 +63,7 @@ func TestStartupPickerFilterDoesNotDismiss(t *testing.T) {
 		{id: scope.ID{Project: "demo", Environment: "prod"}, url: "http://agent", configured: true},
 		{id: scope.ID{Project: "qa", Environment: "prod"}, url: "http://agent", configured: true},
 	}
-	m, selected := reviewPicker(t, choices, nil, "")
+	m, selected := reviewPicker(t, choices, nil)
 	for _, key := range []tea.KeyPressMsg{{Code: '/', Text: "/"}, {Code: 'q', Text: "q"}, {Code: 'a', Text: "a"}, {Code: tea.KeyEscape}} {
 		m.Update(key)
 		if m.dismissed || m.interrupted {
@@ -80,37 +83,51 @@ func TestStartupPickerFilterDoesNotDismiss(t *testing.T) {
 	}
 }
 
-func TestStartupPickerContextAddInstructionUsesRealFlags(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "operator's config.json")
-	choice := targetChoice{id: scope.ID{Project: "remote", Environment: "dev"}, url: "http://127.0.0.1:9000/base"}
-	got := remoteInstruction(choice, path)
-	want := fmt.Sprintf("remote/dev at http://127.0.0.1:9000/base: not configured; run berthy context add --project remote -e dev --url %s --token-env YOUR_TOKEN_ENV --config %s (replace YOUR_TOKEN_ENV)", quotePickerArg(choice.url), quotePickerArg(path))
-	if got != want {
-		t.Fatalf("instruction = %q, want %q", got, want)
+func TestStartupPickerNoticeForUnconfiguredPair(t *testing.T) {
+	choices := []targetChoice{
+		{id: scope.ID{Project: "shop", Environment: "prod"}, url: "http://agent/a", configured: true},
+		{id: scope.ID{Project: "remote", Environment: "dev"}, url: "http://agent/a"},
 	}
-	binary := filepath.Join(dir, "berthy")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
+	m, _ := reviewPicker(t, choices, nil)
+	want := "remote/dev at http://agent/a: not configured; add it with berthy context add"
+	if len(m.noticeText) != 1 || m.noticeText[0] != want {
+		t.Fatalf("notice = %q, want %q", m.noticeText, want)
 	}
-	build := exec.Command("go", "build", "-o", binary, "./cmd/berthy")
-	build.Dir = filepath.Join("..", "..")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
+}
+
+func TestStartupPickerNoticeForPairConfiguredOnAnotherAgent(t *testing.T) {
+	t.Setenv("UI_DEMO_TOKEN", "")
+	t.Setenv("UI_SHOP_TOKEN", "shop-secret-token")
+	t.Setenv("UI_REMOTE_TOKEN", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `["demo/prod","shop/prod","remote/dev"]`)
+	}))
+	defer server.Close()
+	config := agentclient.Config{Projects: map[string]agentclient.Project{
+		"demo":   {Environments: map[string]agentclient.Environment{"prod": {URL: server.URL + "/a", TokenEnv: "UI_DEMO_TOKEN"}}},
+		"shop":   {Environments: map[string]agentclient.Environment{"prod": {URL: server.URL + "/a", TokenEnv: "UI_SHOP_TOKEN"}}},
+		"remote": {Environments: map[string]agentclient.Environment{"dev": {URL: server.URL + "/b", TokenEnv: "UI_REMOTE_TOKEN"}}},
+	}}
+	path := filepath.Join(t.TempDir(), "O’Brien config.json")
+	if err := agentclient.WriteConfig(path, config); err != nil {
+		t.Fatal(err)
 	}
-	_, args, ok := strings.Cut(got, "run berthy ")
-	if !ok {
-		t.Fatal("instruction has no command")
+	choices, notices, err := discoverChoices(context.Background(), path, startupChoices(config, "", ""), "", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	args = strings.TrimSuffix(args, " (replace YOUR_TOKEN_ENV)")
-	command := quotePickerArg(binary) + " " + args
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "& "+command)
-	} else {
-		cmd = exec.Command("sh", "-c", command)
+	m, _ := reviewPicker(t, choices, notices)
+	want := "remote/dev at " + server.URL + "/a: not configured here; this config uses " + server.URL + "/b for it"
+	found := false
+	for _, notice := range m.noticeText {
+		if notice == want {
+			found = true
+		}
+		if strings.Contains(notice, "shop-secret-token") || strings.Contains(notice, "UI_SHOP_TOKEN") || strings.Contains(notice, "O’Brien") {
+			t.Fatalf("notice exposed credential: %s", notice)
+		}
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("context add rejected the instructed command: %v %s", err, out)
+	if !found {
+		t.Fatalf("notices = %q, want %q", m.noticeText, want)
 	}
 }

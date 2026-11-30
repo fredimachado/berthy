@@ -138,6 +138,7 @@
 - Proven: Scratch regressions for shutdown-only processing, outgoing requests without configuration, missing provider shutdown, missing startup, duplicate scheduling and a stopped scheduler loop each failed their matching test.
 - Existing violations: Five fixed. None baselined; other tests were not exhaustively audited.
 - Follow-up: None.
+
 ## 2026-11-30: Keep picker selection visible
 - Rule: In the startup picker, reserve space for the selected context while notices scroll, because notices can otherwise hide the selection on an 80x24 terminal.
 - Level: 2; visible terminal layout needs a behavioral test.
@@ -154,12 +155,12 @@
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
 
-## 2026-11-30: Make context instructions executable
-- Rule: In remote-only picker notices, include the agent URL, token variable placeholder and selected config, because `context add` needs them to create the intended entry.
-- Level: 2; the command is checked against the real CLI.
-- Enforced by: `TestStartupPickerContextAddInstructionUsesRealFlags`.
-- Proven: Changing `--token-env` to an unsupported flag made the test fail.
-- Existing violations: 1 fixed, 0 baselined.
+## 2026-11-30: Describe remote-only contexts safely
+- Rule: In remote-only picker notices, show fixed guidance instead of a shell command, and name any other configured URL, because quoting is shell-specific and `context add` can replace an existing entry.
+- Level: 2; behavioral tests check both fixed notices and the two-agent configuration.
+- Enforced by: `TestStartupPickerNoticeForUnconfiguredPair` and `TestStartupPickerNoticeForPairConfiguredOnAnotherAgent`.
+- Proven: Swapping the two notices made both tests fail.
+- Existing violations: 1 generated command replaced, 0 baselined.
 - Follow-up: none.
 
 ## 2026-11-30: Keep remote names unselectable

@@ -177,12 +177,12 @@ func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
 	if !remote {
 		t.Fatalf("remote name missing: %+v", got)
 	}
-	m, selected := reviewPicker(t, got, nil, path)
+	m, selected := reviewPicker(t, got, nil)
 	for range 8 {
 		m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "remote/dev at "+server.URL+"/a") || !strings.Contains(view, "berthy context add") {
+	if !strings.Contains(view, "remote/dev at "+server.URL+"/a") || !strings.Contains(view, "not configured here") {
 		t.Fatalf("remote-only instruction missing: %q", view)
 	}
 	for range 3 {

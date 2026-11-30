@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"strings"
 
 	"berthy/internal/agentclient"
@@ -76,7 +75,7 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 		return scope.ID{}, false, err
 	}
 	var selected scope.ID
-	model := newStartupPicker(choices, notices, path, &selected)
+	model := newStartupPicker(choices, notices, &selected)
 	if model.field == nil {
 		return scope.ID{}, false, nil
 	}
@@ -93,25 +92,23 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 	return selected, true, nil
 }
 
-func quotePickerArg(s string) string {
-	if runtime.GOOS == "windows" {
-		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+func newStartupPicker(choices []targetChoice, notices []string, selected *scope.ID) *startupPicker {
+	configured := make(map[scope.ID]string)
+	for _, choice := range choices {
+		if choice.configured {
+			configured[choice.id] = choice.url
+		}
 	}
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
-}
-
-func remoteInstruction(choice targetChoice, path string) string {
-	return fmt.Sprintf("%s at %s: not configured; run berthy context add --project %s -e %s --url %s --token-env YOUR_TOKEN_ENV --config %s (replace YOUR_TOKEN_ENV)",
-		choice.id, choice.url, choice.id.Project, choice.id.Environment, quotePickerArg(choice.url), quotePickerArg(path))
-}
-
-func newStartupPicker(choices []targetChoice, notices []string, path string, selected *scope.ID) *startupPicker {
 	var options []huh.Option[scope.ID]
 	for _, choice := range choices {
 		if choice.configured {
 			options = append(options, huh.NewOption(choice.id.String()+" at "+choice.url, choice.id))
 		} else {
-			notices = append(notices, remoteInstruction(choice, path))
+			if url, found := configured[choice.id]; found {
+				notices = append(notices, fmt.Sprintf("%s at %s: not configured here; this config uses %s for it", choice.id, choice.url, url))
+			} else {
+				notices = append(notices, fmt.Sprintf("%s at %s: not configured; add it with berthy context add", choice.id, choice.url))
+			}
 		}
 	}
 	if len(options) == 0 {
