@@ -4,9 +4,19 @@ linters:
   default: none
   enable:
     - depguard
+    - errcheck
     - forbidigo
     - funlen
   settings:
+    errcheck:
+      check-blank: true
+      verbose: true
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*database/sql.Tx).Rollback
+        - (*net/http.ResponseController).SetWriteDeadline
     depguard:
       rules:
         credential-store:
@@ -34,6 +44,13 @@ linters:
     paths:
       - '^third_party/'
     rules:
+      - linters: [errcheck]
+        path: '_test\.go$'
+      - linters: [errcheck]
+        path: '^test/'
+      - linters: [errcheck]
+        text: 'Error return value of `\((io\.Closer|net\.Conn|\*os\.File|\*os\.Root|\*database/sql\.(Rows|Conn)|\*debug/elf\.File|\*compress/gzip\.Reader)\)\.Close` is not checked'
+        source: '^\s*defer\s+.*\.Close\('
       - linters: [forbidigo]
         text: 'Agent routes must use the shared body decoder\.'
         path-except: '^internal/agent/[^/]*\.go$'
