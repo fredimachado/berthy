@@ -256,19 +256,19 @@ func TestContextListWaitModes(t *testing.T) {
 				if mode != "quick" {
 					waitProgressEvent(t, entered, "credential lookup")
 				}
-				if mode == "timeout" {
+				switch mode {
+				case "timeout":
 					waitProgressEvent(t, errs.frames, "credential frame")
-				} else if mode == "json" {
+				case "json":
 					observeAt(t, 250*time.Millisecond)
 				}
 				synctest.Wait()
-				if mode == "timeout" {
+				switch mode {
+				case "timeout":
 					if !strings.Contains(errs.String(), "checking credentials") {
 						t.Errorf("missing frame: %q", errs.String())
 					}
-
-				}
-				if mode == "json" {
+				case "json":
 					if errs.String() != "" {
 						t.Errorf("JSON wait: %q", errs.String())
 					}
