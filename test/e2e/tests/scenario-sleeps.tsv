@@ -15,12 +15,12 @@ test/e2e/scenarios/08c-interactive.sh	91	  {"resize": "100x30"}, {"sleep": "500m
 test/e2e/scenarios/08c-interactive.sh	105	out=$(drive run-left "$BIN run web -i -e $ENVN --config $RUN/admin.json -- sleep 300" <<'JSON'	Keep the run session alive until the driver disconnects.
 test/e2e/scenarios/08c-interactive.sh	107	  {"sleep": "3s"},	Allow the run session to start before disconnecting.
 test/e2e/scenarios/08c-interactive.sh	123	  sleep 1	Poll until the service accepts interactive exec.
-test/e2e/scenarios/08c-interactive.sh	153	out=$(adm run web -i --timeout 2s -- sleep 30 </dev/null 2>&1); code=$?	Keep the interactive run alive past its timeout.
-test/e2e/scenarios/08c-interactive.sh	162	adm exec web -i -- sleep 20 </dev/null >/dev/null 2>&1 &	Keep an exec session active during a deploy.
-test/e2e/scenarios/08c-interactive.sh	164	sleep 2	Allow the exec session to start before deploying.
-test/e2e/scenarios/08c-interactive.sh	190	adm run web -i -- sleep 300 </dev/null >"$LOG/stopping.out" 2>&1 &	Keep a run session active while stopping the agent.
-test/e2e/scenarios/08c-interactive.sh	203	adm run web -i -- sleep 300 </dev/null >/dev/null 2>&1 &	Keep a run session active while killing the agent.
-test/e2e/scenarios/08c-interactive.sh	208	sleep 1	Allow the killed agent to exit before restart.
+test/e2e/scenarios/08c-interactive.sh	157	out=$(adm run web -i --timeout 2s -- sleep 30 </dev/null 2>&1); code=$?	Keep the interactive run alive past its timeout.
+test/e2e/scenarios/08c-interactive.sh	166	adm exec web -i -- sleep 20 </dev/null >/dev/null 2>&1 &	Keep an exec session active during a deploy.
+test/e2e/scenarios/08c-interactive.sh	168	sleep 2	Allow the exec session to start before deploying.
+test/e2e/scenarios/08c-interactive.sh	194	adm run web -i -- sleep 300 </dev/null >"$LOG/stopping.out" 2>&1 &	Keep a run session active while stopping the agent.
+test/e2e/scenarios/08c-interactive.sh	207	adm run web -i -- sleep 300 </dev/null >/dev/null 2>&1 &	Keep a run session active while killing the agent.
+test/e2e/scenarios/08c-interactive.sh	212	sleep 1	Allow the killed agent to exit before restart.
 test/e2e/scenarios/09a-secret-mapping.sh	65	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/11-deploy-reports.sh	56	    sleep 0.25	Poll for deploy report messages.
 test/e2e/scenarios/11-deploy-reports.sh	58	  sleep 3	Allow any additional report messages to arrive.
