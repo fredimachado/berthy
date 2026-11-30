@@ -39,30 +39,43 @@ func slice4cTerminal(t *testing.T) {
 func TestSecretWaitStartsAfterHiddenRead(t *testing.T) {
 	slice4cTerminal(t)
 	synctest.Test(t, func(t *testing.T) {
-		var errs progressTestBuffer
+		errs := newProgressEventBuffer()
 		input, check := make(chan struct{}), make(chan struct{})
+		inputEntered, checkEntered := make(chan struct{}, 1), make(chan struct{}, 1)
 		var inputOnce, checkOnce sync.Once
 		done := make(chan askResult, 1)
-		defer func() { inputOnce.Do(func() { close(input) }); checkOnce.Do(func() { close(check) }); <-done }()
-		g := secretGuide{check: func(ctx context.Context, value string) checkResult { <-check; return checkResult{refusal: "refused"} }}
+		finished := make(chan struct{})
+		defer func() { inputOnce.Do(func() { close(input) }); checkOnce.Do(func() { close(check) }); <-finished }()
+		g := secretGuide{check: func(ctx context.Context, value string) checkResult {
+			checkEntered <- struct{}{}
+			<-check
+			return checkResult{refusal: "refused"}
+		}}
 		go func() {
-			_, result := askSecret(context.Background(), g, "prompt: ", func() ([]byte, error) { <-input; return []byte("fixture"), nil }, &errs, true, "")
+			defer close(finished)
+			_, result := askSecret(context.Background(), g, "prompt: ", func() ([]byte, error) { inputEntered <- struct{}{}; <-input; return []byte("fixture"), nil }, errs, true, "")
 			done <- result
 		}()
-		synctest.Wait()
-		time.Sleep(time.Second)
+		waitProgressEvent(t, inputEntered, "hidden input")
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if got := errs.String(); got != "prompt: " {
 			t.Errorf("hidden input: %q", got)
 		}
 		inputOnce.Do(func() { close(input) })
+		waitProgressEvent(t, checkEntered, "secret check")
 		synctest.Wait()
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "checking secret") {
 			t.Errorf("missing checker frame: %q", errs.String())
 		}
 		checkOnce.Do(func() { close(check) })
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("secret prompt did not finish")
+		}
 		synctest.Wait()
 		if !strings.HasSuffix(errs.String(), "\r\x1b[2Knot stored: refused\n") {
 			t.Errorf("final diagnostic: %q", errs.String())
@@ -81,11 +94,13 @@ func TestGuideRequestErrorAfterProgressClear(t *testing.T) {
 	for _, failure := range []string{"connection", "body"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				var out, errs progressTestBuffer
+				var out progressTestBuffer
+				errs := newProgressEventBuffer()
 				gate := make(chan struct{})
 				var once sync.Once
 				done := make(chan guideResult, 1)
-				defer func() { once.Do(func() { close(gate) }); <-done }()
+				finished := make(chan struct{})
+				defer func() { once.Do(func() { close(gate) }); <-finished }()
 				client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 					if r.Method == http.MethodGet {
 						return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]"))}, nil
@@ -97,16 +112,22 @@ func TestGuideRequestErrorAfterProgressClear(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &slice4cFailBody{gate}}, nil
 				})}
 				go func() {
-					_, result := guideSecrets(context.Background(), client, &agentclient.Target{Base: base, Prefix: "/v1/", Token: "fixture-token"}, m, dir, "dev", func() ([]byte, error) { return []byte("fixture-value"), nil }, &out, &errs)
+					defer close(finished)
+					_, result := guideSecrets(context.Background(), client, &agentclient.Target{Base: base, Prefix: "/v1/", Token: "fixture-token"}, m, dir, "dev", func() ([]byte, error) { return []byte("fixture-value"), nil }, &out, errs)
 					done <- result
 				}()
 				synctest.Wait()
-				time.Sleep(250 * time.Millisecond)
+				waitProgressEvent(t, errs.frames, "progress frame")
 				synctest.Wait()
 				if !strings.Contains(errs.String(), "storing secret") {
 					t.Errorf("missing submission frame: %q", errs.String())
 				}
 				once.Do(func() { close(gate) })
+				select {
+				case <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatal("secret guide did not finish")
+				}
 				synctest.Wait()
 				diagnostic := "agent connection failed at agent.invalid:80: connection failed\n"
 				if failure == "body" {
@@ -116,7 +137,7 @@ func TestGuideRequestErrorAfterProgressClear(t *testing.T) {
 				if !strings.HasSuffix(got, "\r\x1b[2K"+diagnostic) || strings.Count(got, diagnostic) != 1 {
 					t.Errorf("final diagnostic: %q", got)
 				}
-				time.Sleep(time.Second)
+				observeAt(t, time.Second)
 				synctest.Wait()
 				if errs.String() != got {
 					t.Error("write after diagnostic")
@@ -150,7 +171,8 @@ func TestContextListShowsSlowStoreWait(t *testing.T) {
 	agentclient.TokenStore, agentclient.StoreWait = s, 5*time.Second
 	t.Cleanup(func() { agentclient.TokenStore, agentclient.StoreWait = oldStore, oldWait })
 	synctest.Test(t, func(t *testing.T) {
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		gate, entered := make(chan struct{}), make(chan struct{}, 1)
 		var once sync.Once
 		s.Block = gate
@@ -166,20 +188,20 @@ func TestContextListShowsSlowStoreWait(t *testing.T) {
 			s.Block = nil
 			s.OnCall = nil
 		}()
-		go func() { done <- runContextList([]string{"--config", cfg}, &out, &errs) }()
+		go func() { done <- runContextList([]string{"--config", cfg}, &out, errs) }()
 		synctest.Wait()
 		select {
 		case <-entered:
 		default:
 			t.Fatal("credential lookup did not enter the store")
 		}
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "checking credentials") {
 			t.Errorf("missing store frame: %q", errs.String())
 		}
 		once.Do(func() { close(gate) })
-		code := <-done
+		code := waitProgressResult(t, done)
 		returned = true
 		if code != 0 {
 			t.Errorf("exit = %d, want 0", code)
@@ -207,8 +229,11 @@ func TestContextListWaitModes(t *testing.T) {
 			agentclient.TokenStore, agentclient.StoreWait = s, time.Second
 			defer func() { agentclient.TokenStore, agentclient.StoreWait = oldStore, oldWait }()
 			synctest.Test(t, func(t *testing.T) {
-				var out, errs progressTestBuffer
+				var out progressTestBuffer
+				errs := newProgressEventBuffer()
 				gate := make(chan struct{})
+				entered := make(chan struct{}, 1)
+				s.OnCall = func() { entered <- struct{}{} }
 				var once sync.Once
 				if mode != "quick" {
 					s.Block = gate
@@ -226,26 +251,30 @@ func TestContextListWaitModes(t *testing.T) {
 				if mode == "json" {
 					args = append(args, "--json")
 				}
-				go func() { done <- runContextList(args, &out, &errs) }()
+				go func() { done <- runContextList(args, &out, errs) }()
 				synctest.Wait()
 				if mode != "quick" {
-					time.Sleep(250 * time.Millisecond)
-					synctest.Wait()
+					waitProgressEvent(t, entered, "credential lookup")
 				}
-				if mode == "timeout" {
+				switch mode {
+				case "timeout":
+					waitProgressEvent(t, errs.frames, "credential frame")
+				case "json":
+					observeAt(t, 250*time.Millisecond)
+				}
+				synctest.Wait()
+				switch mode {
+				case "timeout":
 					if !strings.Contains(errs.String(), "checking credentials") {
 						t.Errorf("missing frame: %q", errs.String())
 					}
-					time.Sleep(time.Second)
-					synctest.Wait()
-				}
-				if mode == "json" {
+				case "json":
 					if errs.String() != "" {
 						t.Errorf("JSON wait: %q", errs.String())
 					}
 					once.Do(func() { close(gate) })
 				}
-				if got := <-done; got != 0 {
+				if got := waitProgressResult(t, done); got != 0 {
 					t.Errorf("exit %d", got)
 				}
 				returned = true
@@ -287,7 +316,7 @@ func TestContextCredentialWritesClearBeforeResult(t *testing.T) {
 			agentclient.TokenStore, agentclient.StoreWait = s, 5*time.Second
 			defer func() { agentclient.TokenStore, agentclient.StoreWait = oldStore, oldWait }()
 			synctest.Test(t, func(t *testing.T) {
-				var combined progressTestBuffer
+				combined := newProgressEventBuffer()
 				gate, entered := make(chan struct{}), make(chan struct{}, 1)
 				var once sync.Once
 				s.Block = gate
@@ -303,9 +332,9 @@ func TestContextCredentialWritesClearBeforeResult(t *testing.T) {
 				}()
 				go func() {
 					if mode == "set" {
-						done <- saveContextToken("demo", "dev", entry, &combined, &combined)
+						done <- saveContextToken("demo", "dev", entry, combined, combined)
 					} else {
-						done <- runContextRemove([]string{"--project", "demo", "-e", "dev", "--config", cfg, "--delete-token"}, &combined, &combined)
+						done <- runContextRemove([]string{"--project", "demo", "-e", "dev", "--config", cfg, "--delete-token"}, combined, combined)
 					}
 				}()
 				synctest.Wait()
@@ -314,7 +343,7 @@ func TestContextCredentialWritesClearBeforeResult(t *testing.T) {
 				default:
 					t.Fatal("credential write did not enter the store")
 				}
-				time.Sleep(250 * time.Millisecond)
+				waitProgressEvent(t, combined.frames, "progress frame")
 				synctest.Wait()
 				label := "saving credential"
 				if mode == "delete" {
@@ -324,7 +353,7 @@ func TestContextCredentialWritesClearBeforeResult(t *testing.T) {
 					t.Errorf("missing frame: %q", combined.String())
 				}
 				once.Do(func() { close(gate) })
-				if got := <-done; got != 0 {
+				if got := waitProgressResult(t, done); got != 0 {
 					t.Errorf("exit %d", got)
 				}
 				returned = true
@@ -365,7 +394,8 @@ func TestContextStoreInterruptClearsAndStops(t *testing.T) {
 			agentclient.TokenStore, agentclient.StoreWait = s, 5*time.Second
 			defer func() { agentclient.TokenStore, agentclient.StoreWait = oldStore, oldWait }()
 			synctest.Test(t, func(t *testing.T) {
-				var out, errs progressTestBuffer
+				var out progressTestBuffer
+				errs := newProgressEventBuffer()
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				contextStoreContext = func() (context.Context, func() bool) { return ctx, func() bool { return ctx.Err() != nil } }
@@ -386,11 +416,11 @@ func TestContextStoreInterruptClearsAndStops(t *testing.T) {
 				go func() {
 					switch mode {
 					case "add":
-						done <- runContextAdd([]string{"--project", "demo", "-e", "dev", "--url", "http://localhost", "--token-env", "SLICE4C_TOKEN", "--config", cfg, "--save-token"}, &out, &errs)
+						done <- runContextAdd([]string{"--project", "demo", "-e", "dev", "--url", "http://localhost", "--token-env", "SLICE4C_TOKEN", "--config", cfg, "--save-token"}, &out, errs)
 					case "list":
-						done <- runContextList([]string{"--config", cfg}, &out, &errs)
+						done <- runContextList([]string{"--config", cfg}, &out, errs)
 					case "remove":
-						done <- runContextRemove([]string{"--project", "demo", "-e", "dev", "--config", cfg, "--delete-token"}, &out, &errs)
+						done <- runContextRemove([]string{"--project", "demo", "-e", "dev", "--config", cfg, "--delete-token"}, &out, errs)
 					}
 				}()
 				synctest.Wait()
@@ -399,7 +429,7 @@ func TestContextStoreInterruptClearsAndStops(t *testing.T) {
 				default:
 					t.Fatal("store call not entered")
 				}
-				time.Sleep(250 * time.Millisecond)
+				waitProgressEvent(t, errs.frames, "progress frame")
 				synctest.Wait()
 				if !strings.Contains(errs.String(), "credential") {
 					t.Errorf("no frame: %q", errs.String())
@@ -439,11 +469,12 @@ func TestContextStoreInterruptClearsAndStops(t *testing.T) {
 func TestSecretCheckerParentCancellationClearsWait(t *testing.T) {
 	slice4cTerminal(t)
 	synctest.Test(t, func(t *testing.T) {
-		var errs progressTestBuffer
+		errs := newProgressEventBuffer()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		done := make(chan askResult, 1)
 		release := make(chan struct{})
+		entered := make(chan struct{}, 1)
 		returned := false
 		defer func() {
 			close(release)
@@ -452,6 +483,7 @@ func TestSecretCheckerParentCancellationClearsWait(t *testing.T) {
 			}
 		}()
 		g := secretGuide{check: func(ctx context.Context, _ string) checkResult {
+			entered <- struct{}{}
 			select {
 			case <-ctx.Done():
 			case <-release:
@@ -459,11 +491,11 @@ func TestSecretCheckerParentCancellationClearsWait(t *testing.T) {
 			return checkResult{refusal: "cancelled"}
 		}}
 		go func() {
-			_, res := askSecret(ctx, g, "prompt: ", func() ([]byte, error) { return []byte("fixture-value"), nil }, &errs, true, "")
+			_, res := askSecret(ctx, g, "prompt: ", func() ([]byte, error) { return []byte("fixture-value"), nil }, errs, true, "")
 			done <- res
 		}()
-		synctest.Wait()
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, entered, "secret check")
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "checking secret") {
 			t.Errorf("missing frame: %q", errs.String())
@@ -558,7 +590,8 @@ func TestContextInterruptDuringFinalClear(t *testing.T) {
 		contextStoreContext, agentclient.TokenStore, agentclient.StoreWait = oldContext, oldStore, oldWait
 	}()
 	synctest.Test(t, func(t *testing.T) {
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		ctx, cancel := context.WithCancel(context.Background())
 		contextStoreContext = func() (context.Context, func() bool) { return ctx, func() bool { return ctx.Err() != nil } }
 		gate, clearGate, clearEntered := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
@@ -584,7 +617,7 @@ func TestContextInterruptDuringFinalClear(t *testing.T) {
 		}}
 		go func() { done <- runContextList([]string{"--config", cfg}, &out, writer) }()
 		synctest.Wait()
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "checking credentials") {
 			t.Fatalf("missing frame: %q", errs.String())
@@ -598,7 +631,7 @@ func TestContextInterruptDuringFinalClear(t *testing.T) {
 		}
 		cancel()
 		clearOnce.Do(func() { close(clearGate) })
-		if code := <-done; code != 130 {
+		if code := waitProgressResult(t, done); code != 130 {
 			t.Errorf("exit %d, want 130", code)
 		}
 		returned = true

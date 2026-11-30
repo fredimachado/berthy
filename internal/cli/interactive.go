@@ -55,7 +55,7 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		}
 	})
 	defer stop()
-	w := session.NewWriter(conn)
+	w := session.NewWriter(sessionWriteCloser{Writer: conn, Closer: conn})
 	if req.TTY {
 		state, err := term.MakeRaw(in.Fd())
 		if err != nil {
@@ -69,7 +69,7 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		go func() {
 			for range terminalResizes(ctx, screen.Fd()) {
 				if size := terminalSize(screen.Fd()); size != nil {
-					if !sendSessionResize(w, conn, size) {
+					if !sendSessionResize(w, size) {
 						return
 					}
 				}
@@ -77,7 +77,7 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 		}()
 	}
 	// A read of the terminal cannot be cancelled, so this goroutine may outlive the session; the process exits with it.
-	go forwardSessionInput(stdin, w, conn)
+	go forwardSessionStdin(stdin, w)
 	for {
 		kind, payload, err := session.ReadFrame(br)
 		if err != nil {
@@ -113,26 +113,32 @@ func runInteractive(ctx context.Context, t *agentclient.Target, req session.Requ
 	}
 }
 
-func sendSessionResize(w *session.Writer, conn io.Closer, size *session.Size) bool {
-	if w.Frame(session.Resize, size.Encode()) != nil {
-		conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
-		return false
-	}
-	return true
+func sendSessionResize(w *session.Writer, size *session.Size) bool {
+	return w.Frame(session.Resize, size.Encode()) == nil
 }
 
-func forwardSessionInput(stdin io.Reader, w *session.Writer, conn io.Closer) {
+type sessionWriteCloser struct {
+	io.Writer
+	io.Closer
+}
+
+func (c sessionWriteCloser) Write(p []byte) (int, error) {
+	n, err := c.Writer.Write(p)
+	if err != nil {
+		c.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
+	}
+	return n, err
+}
+
+func forwardSessionStdin(stdin io.Reader, w *session.Writer) {
 	buf := make([]byte, stdinChunk)
 	for {
 		n, err := stdin.Read(buf)
 		if n > 0 && w.Frame(session.Stdin, buf[:n]) != nil {
-			conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
 			return
 		}
 		if err != nil {
-			if w.Frame(session.CloseStdin, nil) != nil {
-				conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
-			}
+			w.Frame(session.CloseStdin, nil) //nolint:errcheck // The connection writer closes on failure and the reader reports it.
 			return
 		}
 	}

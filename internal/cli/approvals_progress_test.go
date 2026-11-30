@@ -36,7 +36,7 @@ func TestApproveReplanProgressAndRedaction(t *testing.T) {
 	t.Cleanup(func() { progressWidth = old })
 	synctest.Test(t, func(t *testing.T) {
 		var out progressTestBuffer
-		var errs progressTestBuffer
+		errs := newProgressEventBuffer()
 		release := make(chan struct{})
 		done := make(chan int, 1)
 		call := func(method, endpoint, query string, body []byte) ([]byte, int, error) {
@@ -48,7 +48,7 @@ func TestApproveReplanProgressAndRedaction(t *testing.T) {
 		}
 		base, _ := url.Parse("http://agent.invalid")
 		go func() {
-			done <- runApprove(context.Background(), call, &http.Client{}, commandFlags{pos: []string{"ap1"}}, base, "/v1/", "secret", &out, &errs)
+			done <- runApprove(context.Background(), call, &http.Client{}, commandFlags{pos: []string{"ap1"}}, base, "/v1/", "secret", &out, errs)
 		}()
 		var releaseOnce sync.Once
 		returned := false
@@ -62,13 +62,13 @@ func TestApproveReplanProgressAndRedaction(t *testing.T) {
 		if !strings.Contains(out.String(), "plan:") || strings.Contains(out.String(), "\x1b") {
 			t.Fatalf("before delay: %q", out.String())
 		}
-		time.Sleep(250 * time.Millisecond)
+		waitProgressEvent(t, errs.frames, "approval frame")
 		synctest.Wait()
 		if !strings.Contains(errs.String(), "approving") {
 			t.Fatalf("missing approval wait: %q", errs.String())
 		}
 		releaseOnce.Do(func() { close(release) })
-		got := <-done
+		got := waitProgressResult(t, done)
 		returned = true
 		if got != 1 {
 			t.Fatalf("exit = %d", got)
@@ -78,7 +78,7 @@ func TestApproveReplanProgressAndRedaction(t *testing.T) {
 			t.Fatalf("diagnostic: %q, want %q", errs.String(), want)
 		}
 		beforeOut, beforeErr := out.String(), errs.String()
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if out.String() != beforeOut || errs.String() != beforeErr {
 			t.Fatalf("write after response: stdout %q, stderr %q", out.String(), errs.String())

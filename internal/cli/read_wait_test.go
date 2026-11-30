@@ -41,6 +41,55 @@ func (b *waitBody) Read(p []byte) (int, error) {
 }
 func (b *waitBody) Close() error { return nil }
 
+// progressEventBuffer reports a rendered frame without blocking later frames.
+type progressEventBuffer struct {
+	progressTestBuffer
+	frames chan struct{}
+}
+
+func newProgressEventBuffer() *progressEventBuffer {
+	return &progressEventBuffer{frames: make(chan struct{}, 1)}
+}
+
+func (b *progressEventBuffer) Write(p []byte) (int, error) {
+	n, err := b.progressTestBuffer.Write(p)
+	if bytes.HasPrefix(p, []byte("\r\x1b[2K")) && len(p) > len("\r\x1b[2K") {
+		select {
+		case b.frames <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func waitProgressEvent(t *testing.T, event <-chan struct{}, name string) {
+	t.Helper()
+	select {
+	case <-event:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s not observed", name)
+	}
+}
+
+func releaseWaitGate(gate chan struct{}) {
+	select {
+	case <-gate:
+	default:
+		close(gate)
+	}
+}
+
+func waitProgressResult(t *testing.T, done <-chan int) int {
+	t.Helper()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(30 * time.Second):
+		t.Fatal("command did not finish")
+		return 0
+	}
+}
+
 func TestReadWaitStopsBeforeResponse(t *testing.T) {
 	t.Setenv("TERM", "xterm")
 	t.Setenv("NO_COLOR", "1")
@@ -53,33 +102,36 @@ func TestReadWaitStopsBeforeResponse(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		release := make(chan struct{})
-		defer close(release)
 		entered := make(chan struct{}, 1)
 		client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, strings.NewReader(`[]`)}, Request: r}, nil
 		})}
 		u, _ := url.Parse("http://agent.invalid/ps")
-		var out, errout progressTestBuffer
+		var out progressTestBuffer
+		errout := newProgressEventBuffer()
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		go func() {
-			done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, false, false, false, false, &out, &errout)
+			defer close(finished)
+			done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, false, false, false, false, &out, errout)
 		}()
-		<-entered
-		time.Sleep(250 * time.Millisecond)
+		defer func() { cancel(); releaseWaitGate(release); <-finished }()
+		waitProgressEvent(t, entered, "response body read")
+		waitProgressEvent(t, errout.frames, "progress frame")
 		synctest.Wait()
 		if got := errout.String(); got != "\r\x1b[2K| reading ps (0.2s)" {
 			t.Errorf("first frame: %q", got)
 		}
 		cancel()
 		synctest.Wait()
-		if code := <-done; code != 1 {
+		if code := waitProgressResult(t, done); code != 1 {
 			t.Errorf("exit=%d", code)
 		}
 		if got := errout.String(); got != "\r\x1b[2K| reading ps (0.2s)\r\x1b[2Kagent response could not be read\n" {
 			t.Errorf("clear before diagnostic: %q", got)
 		}
 		before := errout.String()
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if errout.String() != before {
 			t.Error("write after return")
@@ -111,27 +163,27 @@ func TestReadWaitResultModes(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				release := make(chan struct{})
-				released := false
-				defer func() {
-					if !released {
-						close(release)
-					}
-				}()
 				entered := make(chan struct{}, 1)
 				client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, strings.NewReader(tc.body)}, Request: r}, nil
 				})}
 				u, _ := url.Parse("http://agent.invalid/ps")
-				var out, errs progressTestBuffer
+				var out progressTestBuffer
+				errs := newProgressEventBuffer()
 				done := make(chan int, 1)
+				finished := make(chan struct{})
 				go func() {
-					done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, tc.stream, tc.json, false, false, &out, &errs)
+					defer close(finished)
+					done <- runReadRequest(ctx, client, u, "token", "ps", scope.ID{}, tc.stream, tc.json, false, false, &out, errs)
 				}()
-				<-entered
-				if !tc.fast {
-					time.Sleep(250 * time.Millisecond)
-					synctest.Wait()
+				defer func() { cancel(); releaseWaitGate(release); <-finished }()
+				waitProgressEvent(t, entered, "response body read")
+				if tc.frame {
+					waitProgressEvent(t, errs.frames, "progress frame")
+				} else if !tc.fast {
+					observeAt(t, 250*time.Millisecond)
 				}
+				synctest.Wait()
 				wantErr := ""
 				if tc.frame {
 					wantErr = "\r\x1b[2K| reading ps (0.2s)"
@@ -139,10 +191,9 @@ func TestReadWaitResultModes(t *testing.T) {
 				if errs.String() != wantErr {
 					t.Errorf("frame=%q want %q", errs.String(), wantErr)
 				}
-				close(release)
-				released = true
+				releaseWaitGate(release)
 				synctest.Wait()
-				if code := <-done; code != 0 {
+				if code := waitProgressResult(t, done); code != 0 {
 					t.Errorf("exit=%d", code)
 				}
 				if tc.frame {
@@ -151,7 +202,7 @@ func TestReadWaitResultModes(t *testing.T) {
 				if errs.String() != wantErr || out.String() != tc.want {
 					t.Errorf("out=%q err=%q", out.String(), errs.String())
 				}
-				time.Sleep(time.Second)
+				observeAt(t, time.Second)
 				synctest.Wait()
 				if errs.String() != wantErr {
 					t.Errorf("late write=%q", errs.String())
@@ -192,39 +243,36 @@ func TestWaitCommandClearsBeforeRefusal(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		release := make(chan struct{})
-		released := false
-		defer func() {
-			if !released {
-				close(release)
-			}
-		}()
 		entered := make(chan struct{}, 1)
 		c := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 403, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, strings.NewReader(`{"message":"refused"}`)}, Request: r}, nil
 		})}
 		u, _ := url.Parse("http://agent.invalid")
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		go func() {
-			done <- sendCommand(ctx, c, u, "/v1/", "token", "GET", "wait", nil, commandFlags{}, "wait", &out, &errs)
+			defer close(finished)
+			done <- sendCommand(ctx, c, u, "/v1/", "token", "GET", "wait", nil, commandFlags{}, "wait", &out, errs)
 		}()
-		<-entered
-		time.Sleep(250 * time.Millisecond)
+		defer func() { cancel(); releaseWaitGate(release); <-finished }()
+		waitProgressEvent(t, entered, "response body read")
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
 		if got := errs.String(); got != "\r\x1b[2K| waiting for app (0.2s)" {
 			t.Errorf("frame=%q", got)
 		}
-		close(release)
-		released = true
+		releaseWaitGate(release)
 		synctest.Wait()
-		if code := <-done; code != 1 {
+		if code := waitProgressResult(t, done); code != 1 {
 			t.Errorf("exit=%d", code)
 		}
 		want := "\r\x1b[2K| waiting for app (0.2s)\r\x1b[2Kagent returned HTTP 403: refused\n"
 		if errs.String() != want || out.String() != "" {
 			t.Errorf("out=%q err=%q", out.String(), errs.String())
 		}
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if errs.String() != want {
 			t.Error("late write")
@@ -244,14 +292,9 @@ func TestDeployWaitClearsBeforeWatcher(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		release := make(chan struct{})
-		released := false
-		defer func() {
-			if !released {
-				close(release)
-			}
-		}()
 		entered := make(chan struct{}, 1)
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		var atHandoff string
 		c := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			status := 200
@@ -270,16 +313,18 @@ func TestDeployWaitClearsBeforeWatcher(t *testing.T) {
 		})}
 		u, _ := url.Parse("http://agent.invalid")
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		go func() {
-			done <- sendCommand(ctx, c, u, "/v1/", "token", "POST", "deploys", nil, commandFlags{}, "deploy", &out, &errs)
+			defer close(finished)
+			done <- sendCommand(ctx, c, u, "/v1/", "token", "POST", "deploys", nil, commandFlags{}, "deploy", &out, errs)
 		}()
-		<-entered
-		time.Sleep(250 * time.Millisecond)
+		defer func() { cancel(); releaseWaitGate(release); <-finished }()
+		waitProgressEvent(t, entered, "response body read")
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
-		close(release)
-		released = true
+		releaseWaitGate(release)
 		synctest.Wait()
-		if code := <-done; code != 0 {
+		if code := waitProgressResult(t, done); code != 0 {
 			t.Errorf("exit=%d err=%q", code, errs.String())
 		}
 		want := "\r\x1b[2K| deploying (0.2s)\r\x1b[2K"
@@ -290,7 +335,7 @@ func TestDeployWaitClearsBeforeWatcher(t *testing.T) {
 			t.Errorf("result=%q", got)
 		}
 		before := errs.String()
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if errs.String() != before {
 			t.Error("late write")
@@ -314,36 +359,33 @@ func TestReadWaitClearsBeforeReadFailure(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		release := make(chan struct{})
-		released := false
-		defer func() {
-			if !released {
-				close(release)
-			}
-		}()
 		entered := make(chan struct{}, 1)
 		c := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, brokenWaitReader{}}, Request: r}, nil
 		})}
 		u, _ := url.Parse("http://agent.invalid")
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		go func() {
-			done <- runReadRequest(ctx, c, u, "token", "ps", scope.ID{}, false, false, false, false, &out, &errs)
+			defer close(finished)
+			done <- runReadRequest(ctx, c, u, "token", "ps", scope.ID{}, false, false, false, false, &out, errs)
 		}()
-		<-entered
-		time.Sleep(250 * time.Millisecond)
+		defer func() { cancel(); releaseWaitGate(release); <-finished }()
+		waitProgressEvent(t, entered, "response body read")
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
-		close(release)
-		released = true
+		releaseWaitGate(release)
 		synctest.Wait()
-		if code := <-done; code != 1 {
+		if code := waitProgressResult(t, done); code != 1 {
 			t.Errorf("exit=%d", code)
 		}
 		want := "\r\x1b[2K| reading ps (0.2s)\r\x1b[2Kagent response could not be read\n"
 		if errs.String() != want || out.String() != "" {
 			t.Errorf("out=%q err=%q", out.String(), errs.String())
 		}
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if errs.String() != want {
 			t.Error("late write")
@@ -363,32 +405,29 @@ func TestWaitCommandClearsBeforeReadFailure(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		release := make(chan struct{})
-		released := false
-		defer func() {
-			if !released {
-				close(release)
-			}
-		}()
 		entered := make(chan struct{}, 1)
 		c := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: &waitBody{r.Context(), entered, release, brokenWaitReader{}}, Request: r}, nil
 		})}
 		u, _ := url.Parse("http://agent.invalid")
-		var out, errs progressTestBuffer
+		var out progressTestBuffer
+		errs := newProgressEventBuffer()
 		done := make(chan int, 1)
+		finished := make(chan struct{})
 		go func() {
-			done <- sendCommand(ctx, c, u, "/v1/", "token", "GET", "wait", nil, commandFlags{}, "wait", &out, &errs)
+			defer close(finished)
+			done <- sendCommand(ctx, c, u, "/v1/", "token", "GET", "wait", nil, commandFlags{}, "wait", &out, errs)
 		}()
-		<-entered
-		time.Sleep(250 * time.Millisecond)
+		defer func() { cancel(); releaseWaitGate(release); <-finished }()
+		waitProgressEvent(t, entered, "response body read")
+		waitProgressEvent(t, errs.frames, "progress frame")
 		synctest.Wait()
 		if got := errs.String(); got != "\r\x1b[2K| waiting for app (0.2s)" {
 			t.Errorf("frame=%q", got)
 		}
-		close(release)
-		released = true
+		releaseWaitGate(release)
 		synctest.Wait()
-		if code := <-done; code != 1 {
+		if code := waitProgressResult(t, done); code != 1 {
 			t.Errorf("exit=%d", code)
 		}
 		want := "\r\x1b[2K| waiting for app (0.2s)\r\x1b[2Kinvalid agent response\n"
@@ -399,7 +438,7 @@ func TestWaitCommandClearsBeforeReadFailure(t *testing.T) {
 			t.Errorf("stdout=%q", got)
 		}
 		before := errs.String()
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if got := errs.String(); got != before {
 			t.Errorf("late stderr=%q", got)
