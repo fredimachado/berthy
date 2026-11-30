@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -16,6 +17,69 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+type frameWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	started time.Time
+	frames  chan time.Duration
+}
+
+func newFrameWriter() *frameWriter {
+	return &frameWriter{started: time.Now(), frames: make(chan time.Duration, 32)}
+}
+
+func (w *frameWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(b)
+	if bytes.HasPrefix(b, []byte("\r\x1b[2K")) && len(b) > len("\r\x1b[2K") {
+		w.frames <- time.Since(w.started)
+	}
+	return n, err
+}
+
+func (w *frameWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func (w *frameWriter) Len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Len()
+}
+
+func (w *frameWriter) Reset() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Reset()
+}
+
+// observeAt schedules a boundary observation on the synctest clock.
+func observeAt(t *testing.T, d time.Duration) {
+	t.Helper()
+	started := time.Now()
+	observed := make(chan time.Time, 1)
+	time.AfterFunc(d, func() { observed <- time.Now() })
+	if elapsed := (<-observed).Sub(started); elapsed != d {
+		t.Fatalf("observation at %v, want %v", elapsed, d)
+	}
+}
+
+func frameAt(t *testing.T, w *frameWriter, want time.Duration) {
+	t.Helper()
+	select {
+	case got := <-w.frames:
+		if got != want {
+			t.Fatalf("frame at %v, want %v", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("frame not written")
+	}
+	synctest.Wait()
+}
+
 func TestProgressShortLongAndClosed(t *testing.T) {
 	t.Setenv("TERM", "xterm")
 	t.Setenv("NO_COLOR", "1")
@@ -24,17 +88,17 @@ func TestProgressShortLongAndClosed(t *testing.T) {
 	progressWidth = func(io.Writer) (int, error) { return 80, nil }
 	t.Cleanup(func() { progressWidth = old })
 	synctest.Test(t, func(t *testing.T) {
-		var out bytes.Buffer
-		p := newProgressLine(&out, true)
+		out := newFrameWriter()
+		p := newProgressLine(out, true)
 		defer p.Close()
 		p.Start("quick")
-		p.Finish(&out, setup.StepResult{Step: "quick", Status: "ok", Detail: "quick done"}, true)
+		p.Finish(out, setup.StepResult{Step: "quick", Status: "ok", Detail: "quick done"}, true)
 		if strings.Contains(out.String(), "\033") {
 			t.Fatalf("short work flashed: %q", out.String())
 		}
 		out.Reset()
 		p.Start("check")
-		time.Sleep(249 * time.Millisecond)
+		observeAt(t, 249*time.Millisecond)
 		synctest.Wait()
 		p.mu.Lock()
 		short := out.String()
@@ -42,41 +106,38 @@ func TestProgressShortLongAndClosed(t *testing.T) {
 		if short != "" {
 			t.Fatalf("short wait flashed: %q", short)
 		}
-		time.Sleep(time.Millisecond)
-		synctest.Wait()
+		frameAt(t, out, 250*time.Millisecond)
 		p.mu.Lock()
 		first := out.String()
 		p.mu.Unlock()
-		time.Sleep(100 * time.Millisecond)
-		synctest.Wait()
+		frameAt(t, out, 350*time.Millisecond)
 		p.mu.Lock()
 		second := out.String()
 		p.mu.Unlock()
 		if first != "\r\x1b[2K| check (0.2s)" || second != first+"\r\x1b[2K/ check (0.3s)" {
 			t.Fatalf("unexpected spinner frames: first %q, second %q", first, second)
 		}
-		p.Message(func() { fmt.Fprintln(&out, "a message") })
+		p.Message(func() { fmt.Fprintln(out, "a message") })
 		p.mu.Lock()
 		afterMessage := out.String()
 		p.mu.Unlock()
 		if want := second + "\r\x1b[2Ka message\n"; afterMessage != want {
 			t.Fatalf("message did not clear frame: %q, want %q", afterMessage, want)
 		}
-		time.Sleep(100 * time.Millisecond)
-		synctest.Wait()
+		frameAt(t, out, 450*time.Millisecond)
 		p.mu.Lock()
 		third := out.String()
 		p.mu.Unlock()
 		if want := second + "\r\x1b[2Ka message\n\r\x1b[2K- check (0.5s)"; third != want {
 			t.Fatalf("frame before finish: %q, want %q", third, want)
 		}
-		p.Finish(&out, setup.StepResult{Step: "check", Status: "ok", Detail: "done"}, true)
+		p.Finish(out, setup.StepResult{Step: "check", Status: "ok", Detail: "done"}, true)
 		p.Close()
 		before := out.String()
 		if want := third + "\r\x1b[2Kok check       done (0.5s)\n"; before != want {
 			t.Fatalf("finish did not clear frame: %q, want %q", before, want)
 		}
-		time.Sleep(time.Second)
+		observeAt(t, time.Second)
 		synctest.Wait()
 		if out.String() != before {
 			t.Fatal("write after close")
@@ -95,12 +156,11 @@ func TestProgressFitsLongLabel(t *testing.T) {
 	progressWidth = func(io.Writer) (int, error) { return 30, nil }
 	t.Cleanup(func() { progressWidth = old })
 	synctest.Test(t, func(t *testing.T) {
-		var out bytes.Buffer
-		p := newProgressLine(&out, true)
+		out := newFrameWriter()
+		p := newProgressLine(out, true)
 		defer p.Close()
 		p.Start(strings.Repeat("x", 80) + "\x1b[31m")
-		time.Sleep(250 * time.Millisecond)
-		synctest.Wait()
+		frameAt(t, out, 250*time.Millisecond)
 		p.mu.Lock()
 		frame := strings.TrimPrefix(out.String(), "\r\x1b[2K")
 		p.mu.Unlock()
@@ -165,7 +225,7 @@ func TestProgressElapsedUsesObservedTime(t *testing.T) {
 		p := newProgressLine(&out, true)
 		defer p.Close()
 		p.Start("check")
-		time.Sleep(2 * time.Second)
+		observeAt(t, 2*time.Second)
 		synctest.Wait()
 		p.Finish(&out, setup.StepResult{Step: "check", Status: "ok", Detail: "done"}, true)
 		if !strings.Contains(out.String(), "2.0s") {
@@ -174,7 +234,7 @@ func TestProgressElapsedUsesObservedTime(t *testing.T) {
 		out.Reset()
 		p = newProgressLine(&out, false)
 		p.Start("check")
-		time.Sleep(2 * time.Second)
+		observeAt(t, 2*time.Second)
 		p.Finish(&out, setup.StepResult{Step: "check", Status: "ok", Detail: "done"}, false)
 		if strings.Contains(out.String(), "2.0s") {
 			t.Fatalf("plain output gained elapsed: %q", out.String())
@@ -274,25 +334,31 @@ func TestProgressWriterMatrix(t *testing.T) {
 				t.Setenv("NO_COLOR", "")
 			}
 			synctest.Test(t, func(t *testing.T) {
-				var out, errout progressTestBuffer
+				var out progressTestBuffer
+				errout := newFrameWriter()
 				progressWidth = func(w io.Writer) (int, error) {
-					if w == &out && tc.outTerm || w == &errout && tc.errTerm {
+					if w == &out && tc.outTerm || w == errout && tc.errTerm {
 						return tc.width, nil
 					}
 					return 0, errors.New("pipe")
 				}
 				progressVT = func(io.Writer, string) bool { return tc.vt }
-				p := newProgressLine(&errout, tc.errTerm)
+				p := newProgressLine(errout, tc.errTerm)
+				defer p.Close()
 				p.Start("check")
-				time.Sleep(249 * time.Millisecond)
+				observeAt(t, 249*time.Millisecond)
 				synctest.Wait()
 				if errout.Len() != 0 || out.Len() != 0 {
 					t.Fatal("early output")
 				}
-				time.Sleep(time.Millisecond)
-				synctest.Wait()
-				frame := errout.String()
 				wantFrame := tc.errTerm && tc.vt && tc.width >= 30
+				if wantFrame {
+					frameAt(t, errout, 250*time.Millisecond)
+				} else {
+					observeAt(t, time.Millisecond)
+					synctest.Wait()
+				}
+				frame := errout.String()
 				if strings.Contains(frame, "\r\x1b[2K| check") != wantFrame {
 					t.Fatalf("frame %q", frame)
 				}
