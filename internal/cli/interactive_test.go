@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -43,10 +44,20 @@ type recordingSessionClose struct{ closed bool }
 func (c *recordingSessionClose) Close() error { c.closed = true; return nil }
 
 func TestInteractiveClosesSessionWhenInputEndFails(t *testing.T) {
-	conn := &recordingSessionClose{}
-	forwardSessionInput(strings.NewReader(""), session.NewWriter(confirmationWriter{errors.New("write failed")}), conn)
-	if !conn.closed {
-		t.Fatal("failed close-stdin frame left the session open")
+	for _, tc := range []struct {
+		name  string
+		input io.Reader
+	}{
+		{"close-stdin", strings.NewReader("")},
+		{"final-data", iotest.DataErrReader(strings.NewReader("last bytes"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &recordingSessionClose{}
+			forwardSessionInput(tc.input, session.NewWriter(confirmationWriter{errors.New("write failed")}), conn)
+			if !conn.closed {
+				t.Fatal("failed input frame left the session open")
+			}
+		})
 	}
 }
 

@@ -126,6 +126,7 @@ func forwardSessionInput(stdin io.Reader, w *session.Writer, conn io.Closer) {
 	for {
 		n, err := stdin.Read(buf)
 		if n > 0 && w.Frame(session.Stdin, buf[:n]) != nil {
+			conn.Close() //nolint:errcheck // Closing wakes the reader, which reports the failed session.
 			return
 		}
 		if err != nil {
