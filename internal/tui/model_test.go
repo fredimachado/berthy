@@ -371,9 +371,9 @@ func TestLogsFollowPastAnOversizedRecord(t *testing.T) {
 		streamStateMsg{gen: gen, kind: "logs", state: streamLive},
 		logMsg{gen: gen, rec: logRec(0, "web", "1", "stdout", "long-before-64")},
 	}})
-	record := logRec(1, "web", "1", "stdout", message)
-	record.Truncated = true
-	send(m, batchMsg{kind: "logs", gen: gen, closed: true, msgs: []tea.Msg{logMsg{gen: gen, rec: record}}})
+	send(m, batchMsg{kind: "logs", gen: gen, closed: true, msgs: []tea.Msg{
+		logMsg{gen: gen, rec: logRec(1, "web", "1", "stdout", message)},
+	}})
 	content := stripANSIForTest(m.logs.vp.GetContent())
 	if n := len(content); n > 2200 {
 		t.Fatalf("viewport received %d bytes of text for a single oversized record, want at most 2200", n)
