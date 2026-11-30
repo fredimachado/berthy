@@ -2,6 +2,7 @@ package cli
 
 import (
 	"berthy/internal/agentclient"
+	"berthy/internal/credstore/credtest"
 	"bytes"
 	"errors"
 	"fmt"
@@ -12,6 +13,38 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestContextListCheckReadsEachStoredTokenOnce(t *testing.T) {
+	var auth []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		parts := strings.Split(r.URL.Path, "/")
+		fmt.Fprintf(w, `{"project":%q,"environment":%q}`, parts[3], parts[5])
+	}))
+	defer server.Close()
+	config := filepath.Join(t.TempDir(), "config.json")
+	data := fmt.Sprintf(`{"projects":{"shop":{"environments":{"prod":{"url":%q,"token_env":"SHOP_TOKEN"}}},"todo":{"environments":{"prod":{"url":%q,"token_env":"TODO_TOKEN"}}}}}`, server.URL, server.URL)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := credtest.NewMemory()
+	for _, pair := range []struct{ project, variable, token string }{{"shop", "SHOP_TOKEN", "stored-shop"}, {"todo", "TODO_TOKEN", "stored-todo"}} {
+		if err := store.Set(agentclient.StoreKey(pair.project, "prod", agentclient.Environment{URL: server.URL, TokenEnv: pair.variable}), pair.token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := store.Calls()
+	old := agentclient.TokenStore
+	agentclient.TokenStore = store
+	t.Cleanup(func() { agentclient.TokenStore = old })
+	t.Setenv("SHOP_TOKEN", "")
+	t.Setenv("TODO_TOKEN", "env-todo")
+	var out, errs bytes.Buffer
+	code := Run([]string{"context", "list", "--check", "--config", config}, &out, &errs)
+	if code != 0 || store.Calls()-before != 2 || len(auth) != 2 || auth[0] != "Bearer stored-shop" || auth[1] != "Bearer env-todo" {
+		t.Fatalf("code %d out %q err %q calls %d auth %v", code, out.String(), errs.String(), store.Calls()-before, auth)
+	}
+}
 
 func TestContextListCheckUsesEachEntriesOwnTarget(t *testing.T) {
 	var requests []string

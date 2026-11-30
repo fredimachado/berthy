@@ -18,6 +18,20 @@ import (
 var contextStoreContext = commandContext
 var contextCheckClient = agentclient.NewHTTPClient
 
+type contextTokenLookup struct {
+	credstore.Store
+	key   credstore.Key
+	token string
+	err   error
+}
+
+func (s contextTokenLookup) Get(key credstore.Key) (string, error) {
+	if key == s.key {
+		return s.token, s.err
+	}
+	return s.Store.Get(key)
+}
+
 const contextUsage = "usage: berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--save-token] [--config FILE]\n" +
 	"       berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]\n" +
 	"       berthy context list [--config FILE] [--check] [--json]\n" +
@@ -293,8 +307,11 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 		e := c.Projects[project].Environments[env]
 		status := "unknown"
 		stored := false
+		entryStore := store
 		if agentclient.StoreUsable(project, env, e) {
-			_, storeErr := store.Get(agentclient.StoreKey(project, env, e))
+			key := agentclient.StoreKey(project, env, e)
+			token, storeErr := store.Get(key)
+			entryStore = contextTokenLookup{Store: store, key: key, token: token, err: storeErr}
 			if ctx.Err() != nil {
 				progress.Close()
 				stop()
@@ -314,7 +331,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 				r.Check = "invalid context"
 			} else {
 				r.URL = u.String()
-				target, resolveErr := agentclient.ResolveContext(ctx, path, agentclient.Selector{Project: project, Environment: env})
+				target, resolveErr := agentclient.ResolveWithStore(path, agentclient.Selector{Project: project, Environment: env}, entryStore)
 				var missing *agentclient.MissingTokenError
 				switch {
 				case errors.As(resolveErr, &missing):

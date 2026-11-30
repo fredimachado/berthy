@@ -175,6 +175,11 @@ func ResolveContext(ctx context.Context, path string, sel Selector) (*Target, er
 	return resolve(path, sel, Tokens(ctx))
 }
 
+// ResolveWithStore resolves a target using the supplied credential store.
+func ResolveWithStore(path string, sel Selector, store credstore.Store) (*Target, error) {
+	return resolve(path, sel, store)
+}
+
 // ResolveEnvOnly resolves a target using only its token variable.
 func ResolveEnvOnly(path string, sel Selector) (*Target, error) {
 	return resolve(path, sel, nil)
