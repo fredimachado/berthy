@@ -21,6 +21,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
@@ -142,6 +143,12 @@ func (c *Controller) newComposeDir(prefix string) (string, error) {
 	return dir, nil
 }
 
+func (c *Controller) cleanupCompose(ctx context.Context, dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		logctx.From(ctx, c.Log).ErrorContext(ctx, "compose temporary cleanup failed")
+	}
+}
+
 // composeEnvValue quotes v for a Compose environment file. A value with no single quote is single-quoted, which Compose
 // reads literally. Any other value is double-quoted with backslash, double quote and dollar escaped. A value with a line
 // break or NUL cannot be written and reports false.
@@ -220,7 +227,7 @@ func (c *Controller) stageCompose(ctx context.Context, dir string, req Request) 
 		return "", err
 	}
 	if err = os.WriteFile(filepath.Join(authDir, "config.json"), b, 0600); err != nil {
-		os.RemoveAll(authDir) //nolint:errcheck // The failed registry config write determines the refusal.
+		c.cleanupCompose(ctx, authDir)
 		return "", errComposeFiles
 	}
 	return authDir, nil
@@ -731,13 +738,13 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 	if err != nil {
 		return Plan{}, err
 	}
-	defer os.RemoveAll(dir) //nolint:errcheck // Compose config and inventory determine the plan result.
+	defer c.cleanupCompose(ctx, dir)
 	auth, err := c.stageCompose(ctx, dir, req)
 	if err != nil {
 		return Plan{}, err
 	}
 	if auth != "" {
-		defer os.RemoveAll(auth) //nolint:errcheck // Compose processing determines the result; this only removes temporary credentials.
+		defer c.cleanupCompose(ctx, auth)
 	}
 	plan, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt)
 	if err != nil {
@@ -825,13 +832,13 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if err != nil {
 		return failedWith(err)
 	}
-	defer os.RemoveAll(stage) //nolint:errcheck // The deploy outcome is determined by planning and the rollout.
+	defer c.cleanupCompose(ctx, stage)
 	auth, err := c.stageCompose(ctx, stage, req)
 	if err != nil {
 		return failedWith(err)
 	}
 	if auth != "" {
-		defer os.RemoveAll(auth) //nolint:errcheck // Compose processing determines the result; this only removes temporary credentials.
+		defer c.cleanupCompose(ctx, auth)
 	}
 	var reserved reservation
 	defer func() {
@@ -1282,13 +1289,13 @@ func (c *Controller) composeNamesWithLabels(ctx context.Context, req Request) ([
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.RemoveAll(dir) //nolint:errcheck // Compose config and inventory determine the plan result.
+	defer c.cleanupCompose(ctx, dir)
 	auth, err := c.stageCompose(ctx, dir, req)
 	if err != nil {
 		return nil, nil, err
 	}
 	if auth != "" {
-		defer os.RemoveAll(auth) //nolint:errcheck // Compose processing determines the result; this only removes temporary credentials.
+		defer c.cleanupCompose(ctx, auth)
 	}
 	return c.composeNamesIn(ctx, dir, req)
 }

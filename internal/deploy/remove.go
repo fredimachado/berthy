@@ -800,7 +800,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 		if run.Dir, err = c.newComposeDir(".down-"); err != nil {
 			return err
 		}
-		defer os.RemoveAll(run.Dir) //nolint:errcheck // Compose down and container inspection determine the removal result.
+		defer c.cleanupCompose(ctx, run.Dir)
 		run.NoFiles = true
 	}
 	dctx, cancel := context.WithTimeout(ctx, composeDownLimit)
