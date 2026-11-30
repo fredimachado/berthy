@@ -728,7 +728,9 @@ func TestRunReturnsAfterCancelAfterFinalFlush(t *testing.T) {
 	cfg := &Config{Endpoint: rc.srv.URL}
 	e := &Exporter{Env: "lab", Collector: testCollector(t), Config: fixedConfig(cfg), exportEvery: time.Hour, configEvery: time.Hour}
 	cancel, done := startExporter(t, e)
-	if _, err := e.waitLive(t.Context()); err != nil {
+	waitCtx, stopWaiting := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stopWaiting()
+	if _, err := e.waitLive(waitCtx); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
