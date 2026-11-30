@@ -23,3 +23,21 @@
 - Proven: The fixture reported no violation on cbda3ee and passes after lexical scope lookup.
 - Existing violations: One guard regression fixed. None baselined.
 - Follow-up: none.
+
+## 2026-11-30: Keep context diagnostics terminal safe
+
+- Rule: In `context current`, sanitize resolution diagnostics before display because configuration and manifest paths can contain terminal controls.
+- Level: 2 for this command. A general structural rule cannot distinguish fixed errors from errors carrying external text without data-flow analysis.
+- Enforced by: TestContextCurrentMakesResolutionErrorsTerminalSafe.
+- Proven: The test failed in both output modes with a raw newline and escape, then passed with sanitized output.
+- Existing violations: One resolution diagnostic fixed; none baselined in this command.
+- Follow-up: none.
+
+## 2026-11-30: Reuse checked context credential lookups
+
+- Rule: In checked context listing, reuse each entry's credential-store result for its probe because repeating the lookup can prompt twice and return a different token.
+- Level: 2. A counting fake checks the lookup count and the actual bearer; the API still permits callers to make separate lookups.
+- Enforced by: TestContextListCheckReadsEachStoredTokenOnce.
+- Proven: The test observed three reads for two entries before the fix and two after it, with the environment token taking precedence.
+- Existing violations: One duplicate lookup fixed; none baselined in checked listing.
+- Follow-up: none.
