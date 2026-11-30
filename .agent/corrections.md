@@ -121,3 +121,11 @@
 - Proven: rejecting project health events made the test fail at the matcher assertion.
 - Existing violations: one fixed; two other timed direct health sends remain outside this requested test.
 - Follow-up: inspect the remaining timed sends when their tests are next changed.
+
+## 2026-11-30: Observe rollout waits before their deadlines
+- Rule: In rollout deadline tests, assert the fake state was read and the wait returned at its virtual deadline, because any early error can otherwise pass without exercising the wait.
+- Level: 2; the affected behavior tests detect the regression, which depends on the semantics of each wait.
+- Enforced by: TestHealthWaitHonorsDeadline, TestDrainWaitsForRetiringTask, TestUpdateWaitsForNativeCompletion, TestWaitHealthyIgnoresFailuresOfOtherGenerationsAndBelowTheLimit and TestWaitHealthyWithoutALimitNeverGivesUp.
+- Proven: deadline errors after the first read made all five tests fail their elapsed-time assertions; errors before the first read made the three observation tests fail their read assertions.
+- Existing violations: five tests fixed; no baseline added.
+- Follow-up: none.

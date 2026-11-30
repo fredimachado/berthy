@@ -122,12 +122,33 @@ func TestHealthRejectsOldGeneration(t *testing.T) {
 	}
 }
 
+type observedHealthFake struct {
+	healthFake
+	taskReads int
+}
+
+func (h *observedHealthFake) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+	h.taskReads++
+	return h.healthFake.ServiceTasks(ctx, id)
+}
+
 func TestHealthWaitHonorsDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	if _, err := waitHealthy(ctx, healthFake{}, "s", "op", 1, startBudget{}, rolloutTiming{}); err == nil {
-		t.Fatal("unhealthy service passed")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		e := &observedHealthFake{}
+		_, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{}, rolloutTiming{})
+		if err == nil || err.Error() != "service health deadline exceeded" {
+			t.Fatalf("health wait error: %v", err)
+		}
+		if e.taskReads == 0 {
+			t.Fatal("health wait never read tasks")
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Fatalf("health wait ended after %v, want 3s", elapsed)
+		}
+	})
 }
 
 func TestCreatedSpecRejectsHostPrivileges(t *testing.T) {
@@ -218,12 +239,22 @@ func TestUpdateRoleUsesCurrentVersion(t *testing.T) {
 }
 
 func TestDrainWaitsForRetiringTask(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	e := healthFake{tasks: []engine.ServiceTask{{ServiceID: "s", State: "running", Labels: map[string]string{"berthy.operation": "old"}}}}
-	if waitDrain(ctx, e, "s", "new") == nil {
-		t.Fatal("old task still running")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		e := &observedHealthFake{healthFake: healthFake{tasks: []engine.ServiceTask{{ServiceID: "s", State: "running", Labels: map[string]string{"berthy.operation": "old"}}}}}
+		err := waitDrain(ctx, e, "s", "new")
+		if err == nil || err.Error() != "service drain deadline exceeded" {
+			t.Fatalf("drain wait error: %v", err)
+		}
+		if e.taskReads == 0 {
+			t.Fatal("drain wait never read tasks")
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Fatalf("drain wait ended after %v, want 3s", elapsed)
+		}
+	})
 }
 
 func TestRejectsInheritedCapabilities(t *testing.T) {
@@ -233,13 +264,33 @@ func TestRejectsInheritedCapabilities(t *testing.T) {
 	}
 }
 
+type observedMutationFake struct {
+	mutationFake
+	serviceReads int
+}
+
+func (m *observedMutationFake) InspectService(ctx context.Context, id string) (engine.ServiceSnapshot, error) {
+	m.serviceReads++
+	return m.mutationFake.InspectService(ctx, id)
+}
+
 func TestUpdateWaitsForNativeCompletion(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-	defer cancel()
-	e := &mutationFake{live: engine.ServiceSnapshot{ID: "id", UpdateStatus: engine.UpdateStatus{State: "updating"}}}
-	if waitUpdate(ctx, e, "svc", "id") == nil {
-		t.Fatal("unfinished update accepted")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		e := &observedMutationFake{mutationFake: mutationFake{live: engine.ServiceSnapshot{ID: "id", UpdateStatus: engine.UpdateStatus{State: "updating"}}}}
+		err := waitUpdate(ctx, e, "svc", "id")
+		if err == nil || err.Error() != "update completion deadline exceeded" {
+			t.Fatalf("update wait error: %v", err)
+		}
+		if e.serviceReads == 0 {
+			t.Fatal("update wait never read service state")
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Fatalf("update wait ended after %v, want 3s", elapsed)
+		}
+	})
 }
 
 type lateCompletionEngine struct{ mutationFake }
@@ -574,12 +625,16 @@ func TestWaitHealthyGivesUpAtTheStartAttemptLimit(t *testing.T) {
 func TestWaitHealthyIgnoresFailuresOfOtherGenerationsAndBelowTheLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := healthFake{tasks: []engine.ServiceTask{failedTask("o1", "failed", "other"), failedTask("o2", "failed", "other"), failedTask("o3", "failed", "other"), failedTask("o4", "failed", "other"), failedTask("t1", "failed", "op"), failedTask("t2", "failed", "op")}, status: "starting"}
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 		defer cancel()
 		_, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{})
 		var gave *errStartAttempts
 		if err == nil || errors.As(err, &gave) {
 			t.Fatalf("error %v, want the deadline", err)
+		}
+		if elapsed := time.Since(start); elapsed != 600*time.Millisecond {
+			t.Fatalf("wait ended after %v, want 600ms", elapsed)
 		}
 	})
 }
@@ -590,12 +645,16 @@ func TestWaitHealthyWithoutALimitNeverGivesUp(t *testing.T) {
 		for i := 0; i < 20; i++ {
 			tasks = append(tasks, failedTask(fmt.Sprintf("t%d", i), "failed", "op"))
 		}
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 		defer cancel()
 		_, err := waitHealthy(ctx, healthFake{tasks: tasks, status: "starting"}, "s", "op", 1, startBudget{}, rolloutTiming{})
 		var gave *errStartAttempts
 		if err == nil || errors.As(err, &gave) {
 			t.Fatalf("error %v, want the deadline", err)
+		}
+		if elapsed := time.Since(start); elapsed != 600*time.Millisecond {
+			t.Fatalf("wait ended after %v, want 600ms", elapsed)
 		}
 	})
 }
