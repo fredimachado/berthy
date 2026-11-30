@@ -28,21 +28,7 @@ func TestPollProgressUntilMatchingRun(t *testing.T) {
 				defer cancel()
 				release := make(chan struct{})
 				releaseSecond := make(chan struct{})
-				defer func() {
-					select {
-					case <-releaseSecond:
-					default:
-						close(releaseSecond)
-					}
-				}()
 				polls := 0
-				defer func() {
-					select {
-					case <-release:
-					default:
-						close(release)
-					}
-				}()
 				entered := make(chan struct{}, 1)
 				enteredSecond := make(chan struct{}, 1)
 				base, _ := url.Parse("http://agent.invalid")
@@ -84,46 +70,39 @@ func TestPollProgressUntilMatchingRun(t *testing.T) {
 					}
 					return &http.Response{StatusCode: status, Header: make(http.Header), Body: reader, Request: r}, nil
 				})}
-				var out, errout progressTestBuffer
+				var out progressTestBuffer
+				errout := newProgressEventBuffer()
 				done := make(chan int, 1)
+				finished := make(chan struct{})
 				go func() {
+					defer close(finished)
 					switch kind {
 					case "job":
-						done <- runJobRun(ctx, client, base, "", "token", "task", false, &out, &errout)
+						done <- runJobRun(ctx, client, base, "", "token", "task", false, &out, errout)
 					case "backup":
-						done <- runBackupRun(ctx, client, base, "", "token", "task", false, &out, &errout)
+						done <- runBackupRun(ctx, client, base, "", "token", "task", false, &out, errout)
 					case "state backup":
-						done <- runStateBackup(ctx, client, base, "", "token", false, &out, &errout)
+						done <- runStateBackup(ctx, client, base, "", "token", false, &out, errout)
 					case "cancellation":
-						done <- reportCancel(ctx, client, base, "", "token", []byte(`{"operation_id":"op7","kind":"deploy","accepted":true}`), commandFlags{}, &out, &errout)
+						done <- reportCancel(ctx, client, base, "", "token", []byte(`{"operation_id":"op7","kind":"deploy","accepted":true}`), commandFlags{}, &out, errout)
 					}
 				}()
+				defer func() { cancel(); releaseWaitGate(release); releaseWaitGate(releaseSecond); <-finished }()
 				synctest.Wait()
 				select {
 				case <-entered:
 				default:
-					cancel()
-					close(release)
-					<-done
 					t.Fatal("status request was not reached")
 				}
-				time.Sleep(250 * time.Millisecond)
+				waitProgressEvent(t, errout.frames, "progress frame")
 				synctest.Wait()
 				want := "\r\x1b[2K| waiting for " + kind + " (0.2s)"
 				if got := errout.String(); got != want {
 					t.Errorf("frame: got %q want %q", got, want)
 				}
-				close(release)
-				time.Sleep(2 * time.Second)
+				releaseWaitGate(release)
+				waitProgressEvent(t, enteredSecond, "second status request")
 				synctest.Wait()
-				select {
-				case <-enteredSecond:
-				default:
-					cancel()
-					close(releaseSecond)
-					<-done
-					t.Fatal("second status request was not reached")
-				}
 				select {
 				case code := <-done:
 					t.Fatalf("second response was not gated: exit %d", code)
@@ -132,9 +111,9 @@ func TestPollProgressUntilMatchingRun(t *testing.T) {
 				if got := errout.String(); strings.HasSuffix(got, "\r\x1b[2K") || strings.Contains(got, "\r\x1b[2K\r\x1b[2K") || !strings.Contains(got, "waiting for "+kind) {
 					t.Errorf("progress did not span polls: %q", got)
 				}
-				close(releaseSecond)
+				releaseWaitGate(releaseSecond)
 				synctest.Wait()
-				if code := <-done; code != 0 {
+				if code := waitProgressResult(t, done); code != 0 {
 					t.Errorf("exit: %d; output %q; stderr %q", code, out.String(), errout.String())
 				}
 				if got := errout.String(); !strings.HasSuffix(got, "\r\x1b[2K") {
@@ -148,7 +127,7 @@ func TestPollProgressUntilMatchingRun(t *testing.T) {
 					t.Errorf("result: %q", out.String())
 				}
 				before := errout.String()
-				time.Sleep(time.Second)
+				observeAt(t, time.Second)
 				synctest.Wait()
 				if errout.String() != before {
 					t.Error("late write")
@@ -192,7 +171,6 @@ func TestPollCancellationClearsProgress(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				gate := make(chan struct{})
-				defer close(gate)
 				entered := make(chan struct{}, 1)
 				base, _ := url.Parse("http://agent.invalid")
 				client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -214,33 +192,35 @@ func TestPollCancellationClearsProgress(t *testing.T) {
 					}
 					return &http.Response{StatusCode: status, Header: make(http.Header), Body: rd, Request: r}, nil
 				})}
-				var out, errout progressTestBuffer
+				var out progressTestBuffer
+				errout := newProgressEventBuffer()
 				done := make(chan int, 1)
+				finished := make(chan struct{})
 				go func() {
+					defer close(finished)
 					switch kind {
 					case "job":
-						done <- runJobRun(ctx, client, base, "", "token", "task", false, &out, &errout)
+						done <- runJobRun(ctx, client, base, "", "token", "task", false, &out, errout)
 					case "backup":
-						done <- runBackupRun(ctx, client, base, "", "token", "task", false, &out, &errout)
+						done <- runBackupRun(ctx, client, base, "", "token", "task", false, &out, errout)
 					case "state backup":
-						done <- runStateBackup(ctx, client, base, "", "token", false, &out, &errout)
+						done <- runStateBackup(ctx, client, base, "", "token", false, &out, errout)
 					case "cancellation":
-						done <- reportCancel(ctx, client, base, "", "token", []byte(`{"operation_id":"op7","kind":"deploy","accepted":true}`), commandFlags{}, &out, &errout)
+						done <- reportCancel(ctx, client, base, "", "token", []byte(`{"operation_id":"op7","kind":"deploy","accepted":true}`), commandFlags{}, &out, errout)
 					}
 				}()
+				defer func() { cancel(); releaseWaitGate(gate); <-finished }()
 				synctest.Wait()
 				select {
 				case <-entered:
 				default:
-					cancel()
-					<-done
 					t.Fatal("status request was not reached")
 				}
-				time.Sleep(250 * time.Millisecond)
+				waitProgressEvent(t, errout.frames, "progress frame")
 				synctest.Wait()
 				cancel()
 				synctest.Wait()
-				if code := <-done; code != 1 {
+				if code := waitProgressResult(t, done); code != 1 {
 					t.Errorf("exit: %d", code)
 				}
 				diagnostic := "stopped waiting; run 7 continues on the agent\n"
@@ -252,7 +232,7 @@ func TestPollCancellationClearsProgress(t *testing.T) {
 					t.Errorf("stderr: got %q want %q", got, want)
 				}
 				before := errout.String()
-				time.Sleep(time.Second)
+				observeAt(t, time.Second)
 				synctest.Wait()
 				if errout.String() != before {
 					t.Error("late write")
@@ -337,13 +317,6 @@ func TestPollOutcomeProgress(t *testing.T) {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
 					gate := make(chan struct{})
-					defer func() {
-						select {
-						case <-gate:
-						default:
-							close(gate)
-						}
-					}()
 					entered := make(chan struct{}, 1)
 					base, _ := url.Parse("http://agent.invalid")
 					polls := 0
@@ -395,29 +368,29 @@ func TestPollOutcomeProgress(t *testing.T) {
 						}
 						return &http.Response{StatusCode: status, Header: make(http.Header), Body: rd, Request: r}, nil
 					})}
-					var combined progressTestBuffer
+					combined := newProgressEventBuffer()
 					done := make(chan int, 1)
+					finished := make(chan struct{})
 					go func() {
+						defer close(finished)
 						switch kind {
 						case "job":
-							done <- runJobRun(ctx, client, base, "", "token", "task", false, &combined, &combined)
+							done <- runJobRun(ctx, client, base, "", "token", "task", false, combined, combined)
 						case "backup":
-							done <- runBackupRun(ctx, client, base, "", "token", "task", false, &combined, &combined)
+							done <- runBackupRun(ctx, client, base, "", "token", "task", false, combined, combined)
 						case "state backup":
-							done <- runStateBackup(ctx, client, base, "", "token", false, &combined, &combined)
+							done <- runStateBackup(ctx, client, base, "", "token", false, combined, combined)
 						case "cancellation":
-							done <- reportCancel(ctx, client, base, "", "token", []byte(`{"operation_id":"op7","kind":"deploy","accepted":true}`), commandFlags{}, &combined, &combined)
+							done <- reportCancel(ctx, client, base, "", "token", []byte(`{"operation_id":"op7","kind":"deploy","accepted":true}`), commandFlags{}, combined, combined)
 						}
 					}()
+					defer func() { cancel(); releaseWaitGate(gate); <-finished }()
 					synctest.Wait()
 					if scenario == "held" {
 						var code int
 						select {
 						case code = <-done:
 						default:
-							cancel()
-							close(gate)
-							<-done
 							t.Fatal("held admission continued polling")
 						}
 						if code != exitHeld || !strings.Contains(combined.String(), "held for approval: a7") || strings.Contains(combined.String(), "\x1b") || polls != 0 {
@@ -428,27 +401,16 @@ func TestPollOutcomeProgress(t *testing.T) {
 					select {
 					case <-entered:
 					default:
-						cancel()
-						<-done
 						t.Fatal("status body not entered")
 					}
-					time.Sleep(250 * time.Millisecond)
+					waitProgressEvent(t, combined.frames, "progress frame")
 					synctest.Wait()
 					before := combined.String()
 					if !strings.Contains(before, "waiting for "+kind) {
 						t.Errorf("missing frame: %q", before)
 					}
-					close(gate)
-					time.Sleep(3 * time.Second)
-					synctest.Wait()
-					var code int
-					select {
-					case code = <-done:
-					default:
-						cancel()
-						<-done
-						t.Fatal("poll did not finish")
-					}
+					releaseWaitGate(gate)
+					code := waitProgressResult(t, done)
 					got := combined.String()
 					if scenario == "timeout" {
 						if code != 1 || !strings.Contains(got, "did not finish in time") && !strings.Contains(got, "has not ended yet") {
@@ -478,7 +440,7 @@ func TestPollOutcomeProgress(t *testing.T) {
 						t.Errorf("clear before output: %q", got)
 					}
 					final := combined.String()
-					time.Sleep(time.Second)
+					observeAt(t, time.Second)
 					synctest.Wait()
 					if combined.String() != final {
 						t.Error("late write")
@@ -507,13 +469,6 @@ func TestPollFinalLookupErrorsClearProgress(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					gate := make(chan struct{})
-					defer func() {
-						select {
-						case <-gate:
-						default:
-							close(gate)
-						}
-					}()
 					entered := make(chan struct{}, 1)
 					base, _ := url.Parse("http://agent.invalid")
 					var queries []string
@@ -550,42 +505,34 @@ func TestPollFinalLookupErrorsClearProgress(t *testing.T) {
 						}
 						return &http.Response{StatusCode: status, Header: make(http.Header), Body: rd, Request: r}, nil
 					})}
-					var output progressTestBuffer
+					output := newProgressEventBuffer()
 					done := make(chan int, 1)
+					finished := make(chan struct{})
 					go func() {
+						defer close(finished)
 						switch kind {
 						case "job":
-							done <- runJobRun(ctx, client, base, "", "token", "task", false, &output, &output)
+							done <- runJobRun(ctx, client, base, "", "token", "task", false, output, output)
 						case "backup":
-							done <- runBackupRun(ctx, client, base, "", "token", "task", false, &output, &output)
+							done <- runBackupRun(ctx, client, base, "", "token", "task", false, output, output)
 						case "state backup":
-							done <- runStateBackup(ctx, client, base, "", "token", false, &output, &output)
+							done <- runStateBackup(ctx, client, base, "", "token", false, output, output)
 						}
 					}()
+					defer func() { cancel(); releaseWaitGate(gate); <-finished }()
 					synctest.Wait()
 					select {
 					case <-entered:
 					default:
-						cancel()
-						<-done
 						t.Fatal("first poll not reached")
 					}
-					time.Sleep(250 * time.Millisecond)
+					waitProgressEvent(t, output.frames, "progress frame")
 					synctest.Wait()
 					if !strings.Contains(output.String(), "waiting for "+kind) {
 						t.Errorf("missing frame: %q", output.String())
 					}
-					close(gate)
-					time.Sleep(15 * time.Second)
-					synctest.Wait()
-					var code int
-					select {
-					case code = <-done:
-					default:
-						cancel()
-						<-done
-						t.Fatal("poll did not finish")
-					}
+					releaseWaitGate(gate)
+					code := waitProgressResult(t, done)
 					wantCount := 3
 					diagnostic := "run status unavailable\n"
 					if scenario == "reset failures" {
@@ -605,7 +552,7 @@ func TestPollFinalLookupErrorsClearProgress(t *testing.T) {
 						t.Errorf("clear before diagnostic: %q", got)
 					}
 					final := output.String()
-					time.Sleep(time.Second)
+					observeAt(t, time.Second)
 					synctest.Wait()
 					if output.String() != final {
 						t.Error("late write")
@@ -636,13 +583,6 @@ func TestPollJSONOutput(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				gate := make(chan struct{})
-				defer func() {
-					select {
-					case <-gate:
-					default:
-						close(gate)
-					}
-				}()
 				entered := make(chan struct{}, 1)
 				base, _ := url.Parse("http://agent.invalid")
 				gets := 0
@@ -677,7 +617,9 @@ func TestPollJSONOutput(t *testing.T) {
 				})}
 				var out, errout progressTestBuffer
 				done := make(chan int, 1)
+				finished := make(chan struct{})
 				go func() {
+					defer close(finished)
 					switch kind {
 					case "job":
 						done <- runJobRun(ctx, client, base, "", "token", "task", true, &out, &errout)
@@ -689,27 +631,24 @@ func TestPollJSONOutput(t *testing.T) {
 						done <- sendCommand(ctx, client, base, "/v1/", "token", "POST", "cancel", nil, commandFlags{json: true}, "cancel", &out, &errout)
 					}
 				}()
+				defer func() { cancel(); releaseWaitGate(gate); <-finished }()
 				synctest.Wait()
 				select {
 				case <-entered:
 				default:
-					cancel()
-					<-done
 					t.Fatal("response body not reached")
 				}
-				time.Sleep(250 * time.Millisecond)
+				observeAt(t, 250*time.Millisecond)
 				synctest.Wait()
 				if out.String() != "" || errout.String() != "" {
 					t.Errorf("pending stdout=%q stderr=%q", out.String(), errout.String())
 				}
-				close(gate)
+				releaseWaitGate(gate)
 				synctest.Wait()
 				var code int
 				select {
 				case code = <-done:
 				default:
-					cancel()
-					<-done
 					t.Fatal("command did not finish")
 				}
 				if code != 0 || out.String() != want[kind] || errout.String() != "" {
@@ -719,7 +658,7 @@ func TestPollJSONOutput(t *testing.T) {
 					t.Errorf("cancel JSON made %d GET requests", gets)
 				}
 				beforeOut, beforeErr := out.String(), errout.String()
-				time.Sleep(time.Second)
+				observeAt(t, time.Second)
 				synctest.Wait()
 				if out.String() != beforeOut || errout.String() != beforeErr {
 					t.Error("late write")
