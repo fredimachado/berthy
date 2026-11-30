@@ -224,6 +224,7 @@ func TestDoctorReceivesSlowTunnelWarning(t *testing.T) {
 		defer peerConn.Close()
 
 		peerErr := make(chan error, 1)
+		observed := make(chan time.Duration, 1)
 		go func() {
 			var err error
 			defer func() { peerErr <- err }()
@@ -234,9 +235,10 @@ func TestDoctorReceivesSlowTunnelWarning(t *testing.T) {
 			}
 			io.Copy(io.Discard, req.Body)
 			req.Body.Close()
-			time.Sleep(9 * time.Second)
-			time.Sleep(4 * time.Second)
-			time.Sleep(8 * time.Second)
+			started := time.Now()
+			boundary := make(chan time.Duration, 1)
+			time.AfterFunc(21*time.Second, func() { boundary <- time.Since(started) })
+			observed <- <-boundary
 			body := []byte(`{"checks":[{"name":"ingress_tunnel","ok":false,"critical":false,"detail":"unavailable"},{"name":"compose","ok":true,"critical":false,"detail":"v2.29.0"}]}`)
 			resp := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Type: application/json\r\n\r\n%s", len(body), body)
 			_, err = io.WriteString(peerConn, resp)
@@ -254,7 +256,12 @@ func TestDoctorReceivesSlowTunnelWarning(t *testing.T) {
 		code := runReadRequest(context.Background(), client, u, "token", "doctor", scope.ID{}, false, true, false, false, &out, &errout)
 		clientConn.Close()
 		peerConn.Close()
-		<-peerErr
+		if err := <-peerErr; err != nil {
+			t.Fatalf("peer response: %v", err)
+		}
+		if elapsed := <-observed; elapsed != 21*time.Second {
+			t.Errorf("response at %v, want 21s", elapsed)
+		}
 
 		if code != 0 {
 			t.Fatalf("exit %d, stderr %q, stdout %q", code, errout.String(), out.String())
