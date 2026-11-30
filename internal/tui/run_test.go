@@ -29,7 +29,6 @@ func isolatedUserConfig(t *testing.T) string {
 func TestRunRefusesBadArguments(t *testing.T) {
 	t.Setenv(agentclient.EnvironmentEnv, "")
 	for name, args := range map[string][]string{
-		"no env":        {"--config", "x"},
 		"unknown flag":  {"-e", "prod", "--config", "x", "--json"},
 		"missing value": {"-e"},
 		"bad env":       {"-e", "Prod!", "--config", "x"},

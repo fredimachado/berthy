@@ -33,7 +33,7 @@ The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass
 ## How to read the commands
 
 - `prod` is the environment in the story, of the project `todo`. The server is `192.168.50.5`, and its agent listens on `192.168.50.5:7710`.
-- Commands that target one environment need `-e prod`, which names the environment. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context current` also reads it to inspect the target offline. `context add`, `context list` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
+- Commands that target one environment need `-e prod`, which names the environment; `ui` can also choose a configured context at startup. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context current` also reads it to inspect the target offline. `context add`, `context list` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
 
   1. `--config <file>`
   2. the `BERTHY_CONFIG` environment variable
@@ -2840,6 +2840,8 @@ berthy ui -e prod
 
 A full-screen live view, built for reading first. It needs a real terminal (it refuses to start without one), works at 80×24 and up, and follows your terminal's light or dark colours. `NO_COLOR=1` turns colours off; every state also has a glyph and a word, so nothing depends on colour. It uses the same configuration and token as every other command. A `read` token shows every view. The token is never drawn, logged or written.
 
+Without `-e`, `berthy ui` opens the only eligible configured context or offers a picker when there are several. `--project` and `BERTHY_ENV` filter the choices; when `BERTHY_ENV` is set, a project in the current manifest selects that project. The picker lists names not in the config with a suggestion to use `berthy context add`. If a name is configured at another URL, the notice names that URL instead. Use Page Up and Page Down to scroll the notices. Configure a name before selecting it. An older agent without hosted listing leaves the configured choices available. An explicit `-e` opens its resolved context directly.
+
 The header shows the environment, a badge when it is protected, and the host. Four tabs:
 
 | Tab | What it shows |
@@ -3039,7 +3041,7 @@ Practise this on a test server before you need it.
 
 ### Commands
 
-Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
+Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given; `ui` can also choose a configured context at startup. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
 
 A name from the manifest's `aliases` runs the command line it stands for; see [Aliases](#aliases). It is expanded before any flag is checked. Quotes are not interpreted, `-e` and `--config` are not allowed in it, the environment comes from `-e` or `$BERTHY_ENV` as for other agent commands, the arguments you give after the name are appended, and the MCP server does not offer it.
 
@@ -3137,7 +3139,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | `agent token` | `--project`, `-e`, `--agent`, `--name`, `--scope read\|deploy\|admin`, `--config` | Make a token offline and print it once, with its digest and the object for the `tokens` list of `agent.json`, and a `context add` line for another machine. No agent, no network. To make a token on a running agent, use `token create`. |
 | `state-restore` | `--project`, `--manifest-dir`, `--endpoint`, `--bucket`, `--region`, `--object`, `--out`, `--key-file` | Rebuild the agent's state from a snapshot. `--project` may be omitted when the manifest or the bucket names one project for the snapshot's environment. Credentials from `BERTHY_S3_ACCESS_KEY` and `BERTHY_S3_SECRET_KEY`. |
 | `agent` | `--config <file>` | Run the agent (Linux only). `berthy.service` runs this. |
-| `ui` | `-e`, `--config` | The terminal UI. |
+| `ui` | `-e`, `--project`, `--config` | The terminal UI. Without `-e`, opens one eligible context or offers a picker. |
 | `mcp` | `-e`, `--config`, `--manifest-dir` | The MCP server on standard input and output. |
 
 `setup` is the only command that uses SSH. It uses your own `ssh`, needs root or passwordless `sudo` on the server, is not available through the API or MCP, and is not recorded in the agent's audit log (the server's SSH and `sudo` logs record it). `context` edits the CLI configuration on this machine and contacts no agent. Every other command goes through the agent's API.

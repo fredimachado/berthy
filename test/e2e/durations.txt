@@ -82,8 +82,8 @@
 77-disk-inodes 13
 78-agent-logging 125
 79-setup-state-rollback 180
-80-setup-v080-config 90
+80-setup-v080-config 120
 81-operation-watch 180
 82-deploy-comparison-exit 60
 83-managed-inventory 120
-84-hosted-environments 60
+84-hosted-environments 120
