@@ -142,20 +142,19 @@ func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 
 func (f *approvalFixture) waitEnded(id string) state.Operation {
 	f.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		op, err := f.s.Operation(context.Background(), id)
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		if op.State != "running" {
-			return op
-		}
-		if time.Now().After(deadline) {
-			f.t.Fatal("the operation did not end")
-		}
-		time.Sleep(5 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		f.t.Fatal(err)
 	}
+	op, err := f.s.Operation(context.Background(), id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if op.State == "running" {
+		f.t.Fatal("the operation did not end")
+	}
+	return op
 }
 
 func TestCancelNeedsTheDeployScope(t *testing.T) {
@@ -243,10 +242,17 @@ func TestCancelDryRunAnswersWithoutCancelling(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	f.waitEnded(id)
+	var found bool
 	for _, line := range f.audit() {
-		if strings.Contains(line, "cancel:") && !strings.HasSuffix(line, "accepted") {
-			t.Errorf("audit: %s", line)
+		if strings.Contains(line, "cancel:") {
+			found = true
+			if !strings.HasSuffix(line, "accepted") {
+				t.Errorf("audit: %s", line)
+			}
 		}
+	}
+	if !found {
+		t.Fatal("missing cancellation audit")
 	}
 }
 
@@ -261,7 +267,6 @@ func TestAnAgentTokensCancelOnAProtectedEnvironmentIsHeldAndNothingStops(t *test
 	if err != nil || a.Summary != "cancel "+id {
 		t.Errorf("approval %+v %v", a, err)
 	}
-	time.Sleep(50 * time.Millisecond)
 	if got, _ := f.s.Operation(context.Background(), id); got.State != "running" {
 		t.Fatalf("a held cancel stopped the operation: %s", got.State)
 	}
@@ -292,12 +297,26 @@ func TestJobCancelStopsTheRunningJobAndNeedsTheDeployScope(t *testing.T) {
 	ctx := context.Background()
 	recordRelease(t, s, "release-jobs", jobsManifest)
 	started := make(chan struct{}, 1)
+	release := make(chan struct{})
 	exec := jobs.RunnerFunc(func(c context.Context, _ manifest.Manifest, _ string, _ manifest.Job, _ int64) (jobs.Outcome, error) {
 		started <- struct{}{}
-		<-c.Done()
-		return jobs.Outcome{Container: "container-1"}, c.Err()
+		select {
+		case <-c.Done():
+			return jobs.Outcome{Container: "container-1"}, c.Err()
+		case <-release:
+			return jobs.Outcome{Container: "container-1"}, nil
+		}
 	})
 	sched := jobScheduler(s, exec)
+	var finished chan struct{}
+	t.Cleanup(func() {
+		close(release)
+		if finished != nil {
+			<-finished
+		} else {
+			sched.Wait()
+		}
+	})
 	h := NewDeploymentHandlerWithJobs(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Name: "reader", Digest: Digest(monitoringToken("a")), Scope: "read"}, {Name: "ci", Digest: Digest(monitoringToken("b")), Scope: "deploy"}}}, nil, nil, &deploy.Controller{Store: s, Environment: "lab"}, nil, sched)
 	cancelPath := "/v1/projects/demo/environments/lab/jobs/manual/cancel"
 	if w := serveRequest(t, h, http.MethodPost, cancelPath, monitoringToken("b")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "job is not running") {
@@ -309,7 +328,11 @@ func TestJobCancelStopsTheRunningJobAndNeedsTheDeployScope(t *testing.T) {
 	if w := serveRequest(t, h, http.MethodPost, "/v1/projects/demo/environments/lab/jobs/manual/run", monitoringToken("b")); w.Code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", w.Code, w.Body.String())
 	}
-	<-started
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("job did not start")
+	}
 	if w := serveRequest(t, h, http.MethodPost, cancelPath, monitoringToken("a")); w.Code != http.StatusForbidden {
 		t.Fatalf("a read token: %d", w.Code)
 	}
@@ -319,19 +342,16 @@ func TestJobCancelStopsTheRunningJobAndNeedsTheDeployScope(t *testing.T) {
 	if w := serveRequest(t, h, http.MethodPost, cancelPath, monitoringToken("b")); w.Code != http.StatusOK {
 		t.Fatalf("cancel: %d %s", w.Code, w.Body.String())
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		runs, _ := s.JobRuns(ctx, "manual", 5)
-		if len(runs) == 1 && runs[0].Status != "running" {
-			if runs[0].Status != "failed" || runs[0].Detail != "cancelled by ci" {
-				t.Fatalf("run %+v", runs[0])
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the job did not stop")
-		}
-		time.Sleep(5 * time.Millisecond)
+	finished = make(chan struct{})
+	go func() { sched.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(30 * time.Second):
+		t.Fatal("job did not stop")
+	}
+	runs, err := s.JobRuns(ctx, "manual", 5)
+	if err != nil || len(runs) != 1 || runs[0].Status != "failed" || runs[0].Detail != "cancelled by ci" {
+		t.Fatalf("runs %+v: %v", runs, err)
 	}
 	rows, _ := s.AuditLog(ctx, 20)
 	var asked bool

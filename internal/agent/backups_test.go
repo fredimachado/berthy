@@ -85,15 +85,23 @@ func TestBackupStateFailuresOmitDriverText(t *testing.T) {
 // fakeArchiveEngine is the Docker side of the archive and restore containers. A volume archives to its payload; a restore
 // records the bytes it was fed.
 type fakeArchiveEngine struct {
-	mu         sync.Mutex
-	volumes    map[string]string // volume -> what its archive container prints
-	fed        map[string]string // volume -> what a restore container was fed
-	containers map[string]fakeArchiveContainer
-	archived   []string
-	block      chan struct{} // an archive does not end until this is closed, when set
-	inventory  []engine.InventoryContainer
-	removedC   []string
-	n          int
+	mu          sync.Mutex
+	volumes     map[string]string // volume -> what its archive container prints
+	fed         map[string]string // volume -> what a restore container was fed
+	containers  map[string]fakeArchiveContainer
+	archived    []string
+	block       chan struct{} // an archive does not end until this is closed, when set
+	entered     chan struct{}
+	unblockOnce sync.Once
+	inventory   []engine.InventoryContainer
+	removedC    []string
+	n           int
+}
+
+func (f *fakeArchiveEngine) unblock() {
+	if f.block != nil {
+		f.unblockOnce.Do(func() { close(f.block) })
+	}
 }
 
 type fakeArchiveContainer struct {
@@ -122,14 +130,21 @@ func (f *fakeArchiveEngine) CreateContainer(_ context.Context, _ string, spec js
 }
 
 type waitReader struct {
-	r     io.Reader
-	block chan struct{}
-	done  bool
+	r       io.Reader
+	block   chan struct{}
+	entered chan struct{}
+	done    bool
 }
 
 func (w *waitReader) Read(p []byte) (int, error) {
 	n, err := w.r.Read(p)
 	if err == io.EOF && !w.done && w.block != nil {
+		if w.entered != nil {
+			select {
+			case w.entered <- struct{}{}:
+			default:
+			}
+		}
 		<-w.block
 		w.done = true
 	}
@@ -157,7 +172,7 @@ func (f *fakeArchiveEngine) Attach(_ context.Context, id string, stdin bool) (io
 		return io.NopCloser(strings.NewReader("")), captureStdin{f, c.volume}, engine.NewBoundedBuffer(16), nil
 	}
 	f.archived = append(f.archived, c.volume)
-	return io.NopCloser(&waitReader{r: strings.NewReader(f.volumes[c.volume]), block: f.block}), nil, engine.NewBoundedBuffer(16), nil
+	return io.NopCloser(&waitReader{r: strings.NewReader(f.volumes[c.volume]), block: f.block, entered: f.entered}), nil, engine.NewBoundedBuffer(16), nil
 }
 
 func (f *fakeArchiveEngine) StartContainer(context.Context, string) error { return nil }
@@ -275,8 +290,13 @@ func newBackupRig(t *testing.T) *backupRig {
 	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "berthy-helper:aabbccddeeff", nil }, Project: "demo", Env: "lab"}
 	g.backups = newBackups("lab", g.ctrl, arch, nil, nil)
 	g.ctx, g.cancel = context.WithCancel(context.Background())
+	// These fixtures start runs manually; stop the schedulers before waiting for runs.
+	schedulerCtx, stopSchedulers := context.WithCancel(context.Background())
+	g.backups.Start(schedulerCtx)
+	stopSchedulers()
+	g.backups.Wait()
 	g.backups.Start(g.ctx)
-	t.Cleanup(func() { g.cancel(); g.backups.Wait() })
+	t.Cleanup(func() { g.cancel(); g.docker.unblock(); g.backups.Wait() })
 	ctx := context.Background()
 	for name, value := range map[string]string{"S3_ACCESS_KEY": "AKIATESTACCESS", "S3_SECRET_KEY": "test-secret-key-0123456789"} {
 		if err := s.PutSecret(ctx, state.Actor{ID: "ops", Name: "ops"}, state.SecretInfo{Name: name}, []byte(value)); err != nil {
@@ -316,23 +336,34 @@ func (g *backupRig) run(name string) api.BackupRun {
 	return g.wait(name, accepted.ID)
 }
 
+func (g *backupRig) waitBackups() {
+	g.t.Helper()
+	done := make(chan struct{})
+	go func() { g.backups.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		g.cancel()
+		g.docker.unblock()
+		<-done
+		g.t.Fatal("backup worker did not finish")
+	}
+}
+
 func (g *backupRig) wait(name string, id int64) api.BackupRun {
 	g.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		w := g.call("GET", "/v1/projects/demo/environments/lab/backups/"+name+"/runs?limit=100", readToken, "")
-		var runs []api.BackupRun
-		if err := json.Unmarshal(w.Body.Bytes(), &runs); err != nil {
-			g.t.Fatalf("runs: %d %s", w.Code, w.Body.String())
-		}
-		for _, r := range runs {
-			if r.ID == id && r.Status != "running" {
-				return r
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
+	g.waitBackups()
+	w := g.call("GET", "/v1/projects/demo/environments/lab/backups/"+name+"/runs?limit=100", readToken, "")
+	var runs []api.BackupRun
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &runs) != nil {
+		g.t.Fatalf("runs: %d %s", w.Code, w.Body.String())
 	}
-	g.t.Fatal("the run did not end")
+	for _, r := range runs {
+		if r.ID == id && r.Status != "running" {
+			return r
+		}
+	}
+	g.t.Fatalf("completed run %d not found: %+v", id, runs)
 	return api.BackupRun{}
 }
 
@@ -348,19 +379,16 @@ func (g *backupRig) list(query string) []api.BackupEntry {
 
 func (g *backupRig) waitOperation(id string) state.Operation {
 	g.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		op, err := g.store.Operation(context.Background(), id)
-		if err != nil {
-			g.t.Fatal(err)
-		}
-		if op.State != "running" {
-			return op
-		}
-		time.Sleep(5 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := g.ctrl.Drain(ctx); err != nil {
+		g.t.Fatal(err)
 	}
-	g.t.Fatal("operation did not finish")
-	return state.Operation{}
+	op, err := g.store.Operation(context.Background(), id)
+	if err != nil || op.State == "running" {
+		g.t.Fatalf("operation %s: %+v, %v", id, op, err)
+	}
+	return op
 }
 
 func TestBackupOfAnImageAppVolumeRunsListsAndAudits(t *testing.T) {
@@ -524,7 +552,7 @@ func TestASecondBackupOfTheSameVolumeIsAConflict(t *testing.T) {
 	if len(runs) != 1 || runs[0].Status != "running" {
 		t.Fatalf("runs while one runs: %+v", runs)
 	}
-	close(g.docker.block)
+	g.docker.unblock()
 	if run := g.wait("uploads", accepted.ID); run.Status != "succeeded" {
 		t.Fatalf("first run: %+v", run)
 	}
@@ -533,6 +561,7 @@ func TestASecondBackupOfTheSameVolumeIsAConflict(t *testing.T) {
 func TestStoppingTheAgentRecordsTheRunAsStopped(t *testing.T) {
 	g := newBackupRig(t)
 	g.docker.block = make(chan struct{})
+	g.docker.entered = make(chan struct{}, 1)
 	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
 	var accepted struct {
 		ID int64 `json:"backup_run_id"`
@@ -540,9 +569,13 @@ func TestStoppingTheAgentRecordsTheRunAsStopped(t *testing.T) {
 	if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &accepted) != nil {
 		t.Fatalf("run: %d %s", w.Code, w.Body.String())
 	}
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-g.docker.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("backup did not reach archive read")
+	}
 	g.cancel()
-	close(g.docker.block)
+	g.docker.unblock()
 	g.backups.Wait()
 	runs, _ := g.store.BackupRuns(context.Background(), "uploads", 10)
 	if len(runs) != 1 || runs[0].Status != "failed" || runs[0].Detail != "agent stopped during the backup" {

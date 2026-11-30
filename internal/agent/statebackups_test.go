@@ -86,40 +86,29 @@ func TestStateBackupRunsOnDemandThroughTheAdminAPI(t *testing.T) {
 	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.ID == 0 {
 		t.Fatalf("start: %d %s", w.Code, w.Body.String())
 	}
+	g.waitBackups()
 	var run api.StateBackupRun
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		runs := g.stateRuns()
-		if len(runs) > 0 && runs[0].ID == accepted.ID && runs[0].Status != "running" {
-			run = runs[0]
+	for _, candidate := range g.stateRuns() {
+		if candidate.ID == accepted.ID {
+			run = candidate
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("run %d did not finish: %+v", accepted.ID, runs)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	if run.Status != "succeeded" || !strings.HasPrefix(run.Key, "demo/lab/state/lab/") || !strings.HasSuffix(run.Key, ".db") || run.Size == 0 || len(run.SHA256) != 64 || run.Trigger != "manual" {
+	if run.ID != accepted.ID || run.Status != "succeeded" || !strings.HasPrefix(run.Key, "demo/lab/state/lab/") || !strings.HasSuffix(run.Key, ".db") || run.Size == 0 || len(run.SHA256) != 64 || run.Trigger != "manual" {
 		t.Fatalf("run: %+v", run)
 	}
-	// The outcome is audited just after the run record is finished, so the audit log is read until it has both steps.
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		audit, err := g.store.AuditLog(g.ctx, 20)
-		if err != nil {
-			t.Fatal(err)
+	audit, err := g.store.AuditLog(g.ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes := map[string]bool{}
+	for _, a := range audit {
+		if a.Action == "state_backup" {
+			outcomes[a.Outcome] = true
 		}
-		outcomes := map[string]bool{}
-		for _, a := range audit {
-			if a.Action == "state_backup" {
-				outcomes[a.Outcome] = true
-			}
-		}
-		if outcomes["started"] && outcomes["succeeded"] {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("audit of the run: %+v", audit)
-		}
+	}
+	if !outcomes["started"] || !outcomes["succeeded"] {
+		t.Fatalf("audit of the run: %+v", audit)
 	}
 }
 

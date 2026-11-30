@@ -125,26 +125,16 @@ func TestTelemetryConfigFollowsLastManifest(t *testing.T) {
 	}
 }
 
-// waitForStatus polls the exporter until its status reports an error or configured state, and fails when it does not.
-func waitForStatus(t *testing.T, exp *telemetry.Exporter, what string, done func(configured bool, lastErr string) bool) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		configured, lastErr, _ := exp.Status()
-		if done(configured, lastErr) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 func TestDoctorReportsTelemetryExport(t *testing.T) {
 	s := telemetryStore(t, `,"telemetry":{"otlp_endpoint":"http://10.0.0.5:4318","headers_secret":"OTLP_HEADERS"}`)
 	col := metrics.New(metrics.NewHostReader(), nil)
-	exp := NewTelemetry(monitoringConfig(""), col, &deploy.Controller{Store: s, Environment: "lab"}, nil)
+	logged := make(chan string, 1)
+	exp := NewTelemetry(monitoringConfig(""), col, &deploy.Controller{Store: s, Environment: "lab"}, func(line string) {
+		select {
+		case logged <- line:
+		default:
+		}
+	})
 	if exp == nil {
 		t.Fatal("no exporter for an agent with state")
 	}
@@ -160,9 +150,18 @@ func TestDoctorReportsTelemetryExport(t *testing.T) {
 		<-done
 	})
 	// The secret is not stored, so the export stays off and the doctor says why.
-	waitForStatus(t, exp, "the missing secret to be recorded", func(configured bool, lastErr string) bool {
-		return !configured && lastErr == missingHeadersSecret
-	})
+	select {
+	case line := <-logged:
+		if line != "telemetry: "+missingHeadersSecret {
+			t.Fatalf("telemetry log: %q", line)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("telemetry configuration error not reported")
+	}
+	configured, lastErr, _ := exp.Status()
+	if configured || lastErr != missingHeadersSecret {
+		t.Fatalf("telemetry status: configured=%v error=%q", configured, lastErr)
+	}
 	h := NewDeploymentHandlerWithTelemetry(monitoringConfig(""), nil, col, &deploy.Controller{Store: s, Environment: "lab"}, exp)
 	checks := doctorChecks(t, h)
 	c, ok := findCheck(checks, "telemetry")
