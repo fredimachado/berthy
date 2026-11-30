@@ -178,7 +178,7 @@ func (c *Controller) planRestore(ctx context.Context, actor Actor, req Request) 
 func (c *Controller) runRestore(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
 	step := func(text string) {
 		if data, err := json.Marshal(api.StepEvent{Step: text}); err == nil {
-			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data})
+			_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "step", Data: data}) //nolint:errcheck // The restore and its receipt determine the outcome; this event only reports progress.
 		}
 	}
 	if _, err := c.restoreCheck(ctx, actor, req); err != nil {

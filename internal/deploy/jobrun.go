@@ -103,7 +103,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 	defer func() {
 		rmCtx, cancel := captureContext(ctx)
 		defer cancel()
-		_ = e.RemoveContainer(rmCtx, cid)
+		_ = e.RemoveContainer(rmCtx, cid) //nolint:errcheck // The command exit, stream error or timeout determines the job result.
 	}()
 	var tail string
 	var inErr error
@@ -115,7 +115,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 			// with it, which is why the command runs in one.
 			capCtx, cancel := captureContext(ctx)
 			defer cancel()
-			_ = e.StopContainer(capCtx, cid, runStopGrace)
+			_ = e.StopContainer(capCtx, cid, runStopGrace) //nolint:errcheck // The stream or wait error determines the result; deferred removal also attempts to stop the container.
 			if cancelledJob(ctx) {
 				out.Output = c.lastLines(capCtx, tail)
 				return out, err
@@ -134,7 +134,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 	capCtx, cancel := captureContext(ctx)
 	defer cancel()
 	if err != nil {
-		_ = e.StopContainer(capCtx, cid, runStopGrace)
+		_ = e.StopContainer(capCtx, cid, runStopGrace) //nolint:errcheck // The stream or wait error determines the result; deferred removal also attempts to stop the container.
 		if cancelledJob(ctx) {
 			// A cancel stopped it: the last lines it wrote are kept, as for a run that failed.
 			out.Output = c.jobOutput(capCtx, cid, streamed, tail)

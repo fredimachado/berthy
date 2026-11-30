@@ -143,7 +143,7 @@ func (c *Controller) askOutside(ctx context.Context, role, host string) verifyRe
 			status = 0
 			continue
 		}
-		resp.Body.Close()
+		resp.Body.Close() //nolint:errcheck // The HTTP status already determines the outside check.
 		status = resp.StatusCode
 		if status < 500 {
 			return verifyResult{"ok", fmt.Sprintf("role %s: %s answers with status %d from outside", role, url, status)}
@@ -161,5 +161,5 @@ func (c *Controller) verifyEvent(ctx context.Context, opID, role, check, status,
 	if err != nil {
 		return
 	}
-	_ = c.Store.AppendEvent(ctx, opID, state.Event{Kind: "verify", Data: data})
+	_ = c.Store.AppendEvent(ctx, opID, state.Event{Kind: "verify", Data: data}) //nolint:errcheck // The completed probe determines its result; this event only reports it.
 }

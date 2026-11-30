@@ -247,7 +247,7 @@ func (c *Controller) Cancel(ctx context.Context, actor Actor, id string, dryRun 
 	plan := CancelPlan{OperationID: op.ID, Kind: op.Kind, App: op.App}
 	audit := func(outcome string) {
 		if !dryRun {
-			_ = c.Store.RecordAudit(ctx, state.Actor{ID: actor.ID, Name: actor.Name, Remote: actor.Remote}, "cancel:"+op.ID, outcome)
+			_ = c.Store.RecordAudit(ctx, state.Actor{ID: actor.ID, Name: actor.Name, Remote: actor.Remote}, "cancel:"+op.ID, outcome) //nolint:errcheck // The accepted or refused cancellation determines the response.
 		}
 	}
 	refuse := func(reason string) (CancelPlan, error) {

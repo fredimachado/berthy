@@ -265,7 +265,7 @@ func capDiagnostics(d []Diagnostic) []Diagnostic {
 	sizes := make([]int, len(d))
 	total := 0
 	for i := range d {
-		b, _ := json.Marshal(d[i])
+		b, _ := json.Marshal(d[i]) //nolint:errcheck // Diagnostic fields are strings, numbers and valid captured or decoded timestamps.
 		sizes[i] = len(b)
 		total += len(b)
 	}
