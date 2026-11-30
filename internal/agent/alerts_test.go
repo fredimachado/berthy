@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -189,39 +192,117 @@ func TestWebhookFollowsTheDeploysPolicyOfTheAlertsBlock(t *testing.T) {
 }
 
 func TestAWebhookThatDoesNotAnswerNeitherDelaysADeployNorHoldsBackTelegram(t *testing.T) {
-	tg, hook := newReportsTelegram(t), newHookReceiver(t)
-	hook.block = make(chan struct{})
-	cfg := monitoringConfig(tg.srv.URL)
-	cfg.dial = (&net.Dialer{}).DialContext
-	logged := make(chan string, 1)
-	r := NewReports(cfg, bothChannelsStore(t, hook.url(), "", ""), testMessageLogger(func(line string) {
+	s := bothChannelsStore(t, "http://webhook.invalid"+hookPath, "", "")
+	synctest.Test(t, func(t *testing.T) {
+		type delivery struct {
+			channel string
+			text    string
+			body    map[string]any
+		}
+		deliveries := make(chan delivery, 8)
+		errors := make(chan error, 8)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		var servers sync.WaitGroup
+		cfg := monitoringConfig("http://telegram.invalid")
+		cfg.dial = func(_ context.Context, _, address string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			if host != "webhook.invalid" && host != "telegram.invalid" {
+				return nil, fmt.Errorf("unexpected host %q", host)
+			}
+			client, peer := net.Pipe()
+			servers.Add(1)
+			go func() {
+				defer servers.Done()
+				defer peer.Close()
+				req, err := http.ReadRequest(bufio.NewReader(peer))
+				if err != nil {
+					errors <- err
+					return
+				}
+				defer req.Body.Close()
+				d := delivery{}
+				response := ""
+				if host == "webhook.invalid" {
+					d.channel = "webhook"
+					if err := json.NewDecoder(req.Body).Decode(&d.body); err != nil {
+						errors <- err
+						return
+					}
+					deliveries <- d
+					<-release
+				} else {
+					d.channel = "telegram"
+					if err := req.ParseForm(); err != nil {
+						errors <- err
+						return
+					}
+					d.text = req.PostForm.Get("text")
+					deliveries <- d
+					response = `{"ok":true,"result":{}}`
+				}
+				if _, err := fmt.Fprintf(peer, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(response), response); err != nil {
+					errors <- err
+				}
+			}()
+			return client, nil
+		}
+		r := NewReports(cfg, s, nil)
+		returned := make(chan struct{})
+		go func() { r.OperationEnded(context.Background(), failedDeploy()); close(returned) }()
+		defer func() { releaseOnce.Do(func() { close(release) }); <-returned; r.Wait(); servers.Wait() }()
+		var got []delivery
+		watchdog := time.NewTimer(time.Minute)
+		defer watchdog.Stop()
+		for len(got) < 2 {
+			select {
+			case d := <-deliveries:
+				got = append(got, d)
+			case err := <-errors:
+				t.Fatalf("notification transport: %v", err)
+			case <-watchdog.C:
+				t.Fatal("both alert channels did not receive the notification")
+			}
+		}
+		synctest.Wait()
 		select {
-		case logged <- line:
+		case <-returned:
+		default:
+			t.Fatal("operation waited for the blocked webhook")
+		}
+		releaseOnce.Do(func() { close(release) })
+		r.Wait()
+		servers.Wait()
+		for len(deliveries) > 0 {
+			got = append(got, <-deliveries)
+		}
+		select {
+		case err := <-errors:
+			t.Fatalf("notification transport: %v", err)
 		default:
 		}
-	}))
-	var release sync.Once
-	returned := make(chan struct{})
-	go func() { r.OperationEnded(context.Background(), failedDeploy()); close(returned) }()
-	t.Cleanup(func() { release.Do(func() { close(hook.block) }); <-returned; r.Wait() })
-	waitAlert(t, tg, hook, "demo/lab", "deploy", "api")
-	select {
-	case <-returned:
-		select {
-		case line := <-logged:
-			t.Fatalf("alert finished before operation returned: %s", line)
-		default:
+		var telegram, webhook int
+		for _, d := range got {
+			switch d.channel {
+			case "telegram":
+				telegram++
+				if !strings.Contains(d.text, "demo/lab: api") {
+					t.Errorf("telegram %q", d.text)
+				}
+			case "webhook":
+				webhook++
+				if d.body["kind"] != "deploy" || d.body["name"] != "api" {
+					t.Errorf("webhook %+v", d.body)
+				}
+			}
 		}
-	case line := <-logged:
-		t.Fatalf("alert finished before operation returned: %s", line)
-	case <-time.After(30 * time.Second):
-		t.Fatal("operation waited for the alert")
-	}
-	release.Do(func() { close(hook.block) })
-	r.Wait()
-	if len(tg.texts()) != 1 || len(hook.received()) != 1 {
-		t.Fatalf("telegram %q, webhook %+v", tg.texts(), hook.received())
-	}
+		if telegram != 1 || webhook != 1 {
+			t.Fatalf("deliveries: %+v", got)
+		}
+	})
 }
 
 func TestWebhookFailuresAreLoggedWithoutTheURLOrTheHeaders(t *testing.T) {
