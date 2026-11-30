@@ -77,7 +77,7 @@ func (f *fakeAgent) handler(prefix string) http.Handler {
 		f.reqs = append(f.reqs, request{r.Method, strings.TrimPrefix(r.URL.Path, prefix), body})
 		f.mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer "+actionToken {
-			http.Error(w, `{"message":"unauthorized"}`, 401)
+			http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, prefix)
@@ -198,8 +198,7 @@ func expandCmds(msg tea.Msg) []tea.Cmd {
 func settle(t *testing.T, m *Model, done func() bool, cmds ...tea.Cmd) {
 	t.Helper()
 	results := make(chan tea.Msg, 256)
-	var launch func(c tea.Cmd)
-	launch = func(c tea.Cmd) {
+	launch := func(c tea.Cmd) {
 		if c != nil {
 			go func() { results <- c() }()
 		}

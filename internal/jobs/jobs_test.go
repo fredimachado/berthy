@@ -655,31 +655,61 @@ func TestRunAndWaitReturnsTheFinishedRun(t *testing.T) {
 
 func TestRunAbandonsRunsOfAPreviousProcessAndKeepsScheduling(t *testing.T) {
 	r := newRig(t, map[string]manifest.Job{"tick": tickJob()})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 	// The previous process was running the 10:00 occurrence when it stopped.
 	stale, err := r.store.StartJobRun(ctx, state.JobRun{Job: "tick", App: "api", Trigger: "schedule", Scheduled: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC), Started: r.clock.Now(), Container: "old"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); r.sched.Run(ctx) }()
-	waitFor(t, "the abandoned run", func() bool {
-		runs := r.runs(t, "tick")
-		return len(runs) == 1 && runs[0].ID == stale && runs[0].Status == "failed" && runs[0].Detail == "agent restarted during the run"
-	})
-	time.Sleep(50 * time.Millisecond)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer func() { cancel(); <-done }()
+	entered := make(chan struct{}, 1)
+	originalManifest := r.sched.Manifest
+	r.sched.Manifest = func(ctx context.Context) (manifest.Manifest, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		return manifest.Manifest{}, sql.ErrNoRows
+	}
+	go func() { defer close(done); r.sched.Run(runCtx) }()
+	waitEvent(t, "scheduler entry after restart", entered)
+	cancel()
+	<-done
+	r.sched.Manifest = originalManifest
+	runs := r.runs(t, "tick")
+	if len(runs) != 1 || runs[0].ID != stale || runs[0].Status != "failed" || runs[0].Detail != "agent restarted during the run" {
+		t.Fatalf("abandoned run: %+v", runs)
+	}
+	r.settle(ctx)
 	if n := r.exec.count(); n != 0 {
 		t.Fatalf("the restarted agent ran the occurrence that already had a run: %d", n)
 	}
+	firstPass := make(chan struct{}, 1)
+	started := make(chan struct{}, 1)
+	var first sync.Once
+	r.sched.Now = func() time.Time {
+		now := r.clock.Now()
+		first.Do(func() { firstPass <- struct{}{} })
+		return now
+	}
+	r.exec.fn = func(context.Context, string, []string) (engine.ExecResult, error) {
+		started <- struct{}{}
+		return engine.ExecResult{}, nil
+	}
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	loopDone := make(chan struct{})
+	go func() { defer close(loopDone); r.sched.Run(loopCtx) }()
+	defer func() { stopLoop(); <-loopDone }()
+	waitEvent(t, "the live scheduler's first pass", firstPass)
 	r.clock.Add(time.Minute)
-	waitFor(t, "the next occurrence", func() bool { return r.exec.count() == 1 })
-	cancel()
-	<-done
-	waitFor(t, "the run to finish", func() bool {
-		runs := r.runs(t, "tick")
-		return len(runs) == 2 && runs[0].Status == "succeeded"
-	})
+	waitEvent(t, "the next scheduled run", started)
+	r.sched.Wait()
+	stopLoop()
+	<-loopDone
+	runs = r.runs(t, "tick")
+	if len(runs) != 2 || runs[0].Status != "succeeded" || !runs[0].Scheduled.Equal(time.Date(2026, 11, 16, 10, 1, 0, 0, time.UTC)) {
+		t.Fatalf("finished runs: %+v", runs)
+	}
 }
 
 func TestRunReturnsOnlyAfterItsRunsEnd(t *testing.T) {
@@ -712,14 +742,12 @@ func TestRunReturnsOnlyAfterItsRunsEnd(t *testing.T) {
 	}
 }
 
-func waitFor(t *testing.T, what string, ok func() bool) {
+func waitEvent(t *testing.T, what string, event <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-event:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 

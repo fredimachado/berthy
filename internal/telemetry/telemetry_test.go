@@ -88,10 +88,12 @@ func testChecks(context.Context) ([]state.CheckState, error) {
 func testCollector(t *testing.T) *metrics.Collector {
 	t.Helper()
 	col := metrics.New(fakeHost{host: testHost()}, fakeDocker{})
+	sampled, unsubscribe := col.Subscribe()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go col.Run(ctx)
-	waitFor(t, "the first sample", func() bool { _, ok := col.Latest(); return ok })
+	done := make(chan struct{})
+	go func() { defer close(done); col.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; unsubscribe() })
+	waitEvent(t, "the first sample", sampled)
 	return col
 }
 
@@ -243,7 +245,8 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 
 // receiver is an OTLP/HTTP metrics endpoint. It decodes each accepted request and keeps the headers it arrived with.
 type receiver struct {
-	srv *httptest.Server
+	srv       *httptest.Server
+	delivered chan struct{}
 
 	mu       sync.Mutex
 	status   int    // when not zero, every request is answered with this status and is not recorded
@@ -258,7 +261,7 @@ type received struct {
 
 func newReceiver(t *testing.T) *receiver {
 	t.Helper()
-	rc := &receiver{}
+	rc := &receiver{delivered: make(chan struct{}, 1)}
 	rc.srv = httptest.NewServer(http.HandlerFunc(rc.serve))
 	t.Cleanup(rc.srv.Close)
 	return rc
@@ -298,6 +301,10 @@ func (rc *receiver) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc.requests = append(rc.requests, received{header: r.Header.Clone(), request: &req})
+	select {
+	case rc.delivered <- struct{}{}:
+	default:
+	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
 }
@@ -360,15 +367,12 @@ func numberPoints(m *metricspb.Metric) []*metricspb.NumberDataPoint {
 	return m.GetSum().GetDataPoints()
 }
 
-// waitFor polls cond until it holds, and fails the test when the deadline passes first.
-func waitFor(t *testing.T, what string, cond func() bool) {
+func waitEvent(t *testing.T, what string, event <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-event:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
@@ -433,7 +437,7 @@ func TestExportDeliversMetricsWithHeaders(t *testing.T) {
 	cfg := &Config{Endpoint: rc.srv.URL, Headers: map[string]string{"authorization": "Bearer TEST-ONLY-1"}}
 	e := &Exporter{Env: "lab", Collector: testCollector(t), Checks: testChecks, Config: fixedConfig(cfg), exportEvery: 20 * time.Millisecond, configEvery: time.Hour}
 	startExporter(t, e)
-	waitFor(t, "an export", func() bool { return rc.count() > 0 })
+	waitEvent(t, "an export", rc.delivered)
 	reqs := rc.snapshot()
 
 	h := reqs[0].header
@@ -468,6 +472,7 @@ func TestExportDeliversMetricsWithHeaders(t *testing.T) {
 func TestReconfigurationSwitchesEndpointAndStopsWhenOff(t *testing.T) {
 	first, second := newReceiver(t), newReceiver(t)
 	var mu sync.Mutex
+	offReads := make(chan struct{}, 1)
 	current := &Config{Endpoint: first.srv.URL, Headers: map[string]string{"x-team": "one"}}
 	setConfig := func(c *Config) {
 		mu.Lock()
@@ -478,27 +483,54 @@ func TestReconfigurationSwitchesEndpointAndStopsWhenOff(t *testing.T) {
 	e.Config = func(context.Context) (*Config, error) {
 		mu.Lock()
 		defer mu.Unlock()
+		if current == nil {
+			select {
+			case offReads <- struct{}{}:
+			default:
+			}
+		}
 		return current, nil
 	}
 	startExporter(t, e)
-	waitFor(t, "an export to the first endpoint", func() bool { return first.count() > 0 })
+	waitEvent(t, "an export to the first endpoint", first.delivered)
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancelWait()
+	firstPipeline, err := e.waitLive(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertShutdown := func(p *pipeline) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		if err := p.provider.ForceFlush(ctx); !errors.Is(err, sdkmetric.ErrReaderShutdown) {
+			t.Fatalf("previous provider flush: %v, want reader shutdown", err)
+		}
+	}
 
 	setConfig(&Config{Endpoint: second.srv.URL, Headers: map[string]string{"x-team": "two"}})
-	waitFor(t, "an export to the second endpoint", func() bool { return second.count() > 0 })
+	waitEvent(t, "an export to the second endpoint", second.delivered)
+	assertShutdown(firstPipeline)
+	secondPipeline, err := e.waitLive(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := second.snapshot()[0].header.Get("X-Team"); got != "two" {
 		t.Fatalf("second endpoint got the header %q, want the new one", got)
 	}
 	// The old provider is shut down before the new one starts, so the first endpoint gets nothing more.
 	before := first.count()
-	time.Sleep(150 * time.Millisecond)
+	waitEvent(t, "another export to the second endpoint", second.delivered)
 	if first.count() != before {
 		t.Fatal("the old endpoint still receives exports after the switch")
 	}
 
 	setConfig(nil)
-	waitFor(t, "export to stop", func() bool { configured, _, _ := e.Status(); return !configured })
+	waitEvent(t, "the off configuration to be read", offReads)
+	waitEvent(t, "the off configuration to be applied", offReads)
+	assertShutdown(secondPipeline)
 	stopped := second.count()
-	time.Sleep(150 * time.Millisecond)
+	waitEvent(t, "the off configuration to remain applied", offReads)
 	if second.count() != stopped {
 		t.Fatal("exports continued after the configuration was turned off")
 	}
@@ -692,9 +724,10 @@ func TestConfigErrorsAreReportedAndExportNothing(t *testing.T) {
 		},
 	}
 	for name, tc := range cases {
-		e := &Exporter{Env: "lab", Config: tc.config, exportEvery: 20 * time.Millisecond, configEvery: time.Hour}
+		reported := make(chan struct{}, 1)
+		e := &Exporter{Env: "lab", Config: tc.config, exportEvery: 20 * time.Millisecond, configEvery: time.Hour, Log: func(string) { reported <- struct{}{} }}
 		startExporter(t, e)
-		waitFor(t, name, func() bool { _, lastErr, _ := e.Status(); return lastErr != "" })
+		waitEvent(t, name, reported)
 		configured, lastErr, _ := e.Status()
 		if configured || !strings.HasPrefix(lastErr, tc.want) {
 			t.Fatalf("%s: configured %v, lastErr %q", name, configured, lastErr)
@@ -715,7 +748,11 @@ func TestRunReturnsAfterCancelAfterFinalFlush(t *testing.T) {
 	cfg := &Config{Endpoint: rc.srv.URL}
 	e := &Exporter{Env: "lab", Collector: testCollector(t), Config: fixedConfig(cfg), exportEvery: time.Hour, configEvery: time.Hour}
 	cancel, done := startExporter(t, e)
-	waitFor(t, "the export to be configured", func() bool { configured, _, _ := e.Status(); return configured })
+	waitCtx, stopWaiting := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stopWaiting()
+	if _, err := e.waitLive(waitCtx); err != nil {
+		t.Fatal(err)
+	}
 	cancel()
 	select {
 	case <-done:

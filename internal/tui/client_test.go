@@ -28,7 +28,7 @@ func agentServer(t *testing.T, routes map[string]http.HandlerFunc) (*client, *ht
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+testToken {
-			http.Error(w, `{"code":"unauthorized","message":"unauthorized"}`, 401)
+			http.Error(w, `{"code":"unauthorized","message":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
 		h, ok := routes[r.URL.Path]
@@ -106,7 +106,7 @@ func TestFetchesDecodeTypedMessages(t *testing.T) {
 func TestFetchErrors(t *testing.T) {
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
 		"/v1/projects/demo/environments/prod/apps": func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"code":"forbidden","message":"forbidden `+testToken+`"}`, 403)
+			http.Error(w, `{"code":"forbidden","message":"forbidden `+testToken+`"}`, http.StatusForbidden)
 		},
 		"/v1/projects/demo/environments/prod/lock": jsonReply(`not json`),
 		"/v1/projects/demo/environments/prod/df":   func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", 500) },
@@ -247,7 +247,7 @@ func TestStatsStreamAndCancel(t *testing.T) {
 func TestStreamRefusalIsReportedAndRetried(t *testing.T) {
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
 		"/v1/projects/demo/environments/prod/apps/api/logs": func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"code":"too_many_followers","message":"too many followers"}`, 503)
+			http.Error(w, `{"code":"too_many_followers","message":"too many followers"}`, http.StatusServiceUnavailable)
 		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())

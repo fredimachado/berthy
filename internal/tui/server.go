@@ -334,9 +334,9 @@ func (s *serverModel) containerRows(st styles) []table.Row {
 		if !known {
 			nameStyle = st.faint
 		}
-		cpu, cpuStyle := st.faint.Render("-"), st.faint
+		cpu := st.faint.Render("-")
 		if c.CPUPercent != nil {
-			cpuStyle = st.text
+			cpuStyle := st.text
 			switch {
 			case *c.CPUPercent >= 90:
 				cpuStyle = st.err

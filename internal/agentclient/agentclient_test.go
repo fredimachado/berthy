@@ -502,22 +502,29 @@ func TestAgentClientExpiresIdleConnection(t *testing.T) {
 		}
 		request()
 		synctest.Wait()
-		time.Sleep(60*time.Second - time.Nanosecond)
-		synctest.Wait()
-		select {
-		case err := <-results[0]:
-			t.Fatalf("peer closed before expiry: %v", err)
-		default:
+		start := time.Now()
+		before := make(chan bool, 1)
+		time.AfterFunc(60*time.Second-time.Nanosecond, func() {
+			select {
+			case <-results[0]:
+				before <- true
+			default:
+				before <- false
+			}
+		})
+		if <-before {
+			t.Fatal("peer closed before expiry")
 		}
-		time.Sleep(time.Nanosecond)
-		synctest.Wait()
 		select {
 		case err := <-results[0]:
 			if err != io.EOF {
 				t.Fatalf("peer read: %v, want EOF", err)
 			}
+			if elapsed := time.Since(start); elapsed != 60*time.Second {
+				t.Fatalf("peer closed at %s, want 1m0s", elapsed)
+			}
 			results[0] = nil
-		default:
+		case <-time.After(time.Nanosecond * 2):
 			t.Fatal("peer remained open at idle expiry")
 		}
 		request()
