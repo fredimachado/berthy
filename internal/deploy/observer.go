@@ -58,6 +58,12 @@ func (c *Controller) finish(ctx context.Context, op state.Operation, o state.Out
 	return nil
 }
 
+func (c *Controller) finishWorker(ctx context.Context, op state.Operation, o state.Outcome, t target) {
+	if err := c.finish(ctx, op, o, t); err != nil {
+		logctx.From(ctx, c.Log).ErrorContext(ctx, "operation finish write failed")
+	}
+}
+
 func (c *Controller) reportHistoryMaintenance(ctx context.Context, err error) error {
 	var pending *state.CommittedMaintenanceError
 	if !errors.As(err, &pending) {

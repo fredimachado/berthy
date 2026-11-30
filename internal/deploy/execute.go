@@ -61,7 +61,7 @@ func (c *Controller) execute(ctx context.Context, op state.Operation, actor Acto
 		outcome, t = c.runDeploy(ctx, op, actor, resolved, false)
 		t.Manifest = &resolved.Manifest
 	}
-	_ = c.finish(ctx, op, outcome, t)
+	c.finishWorker(ctx, op, outcome, t)
 }
 
 func deployDrainTimeout(app manifest.App) string {

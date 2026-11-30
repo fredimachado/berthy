@@ -365,6 +365,28 @@ func TestAnUnwrittenFinishIsNotReported(t *testing.T) {
 	}
 }
 
+func TestWorkerLogsUnwrittenFinish(t *testing.T) {
+	s := openStore(t)
+	obs := &recordingObserver{}
+	var output bytes.Buffer
+	c := &Controller{Store: s, Observer: obs, Log: slog.New(slog.NewJSONHandler(&output, nil))}
+	op := state.Operation{ID: "unknown"}
+	c.start(op.ID, c.OperationLogger(op), func(ctx context.Context) {
+		c.execute(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "web"}})
+	})
+	if err := c.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if records := localLogs(t, &output, "operation finish write failed"); len(records) != 1 {
+		t.Errorf("want one finish diagnostic, got %s", output.String())
+	}
+	obs.mu.Lock()
+	defer obs.mu.Unlock()
+	if len(obs.ended) != 0 {
+		t.Errorf("observer heard %+v", obs.ended)
+	}
+}
+
 func TestVersionParts(t *testing.T) {
 	d := "sha256:" + strings.Repeat("e", 64)
 	for _, tc := range []struct{ in, tag, digest string }{

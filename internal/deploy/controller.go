@@ -614,12 +614,12 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	case "ingress":
 		c.start(op.ID, logger, func(run context.Context) {
 			outcome := c.runIngress(run, op, actor, req)
-			_ = c.finish(run, op, outcome, target{})
+			c.finishWorker(run, op, outcome, target{})
 		})
 	default:
 		c.start(op.ID, logger, func(run context.Context) {
 			outcome := c.runOperation(run, op, actor, req)
-			_ = c.finish(run, op, outcome, target{})
+			c.finishWorker(run, op, outcome, target{})
 		})
 	}
 	return op, true, nil
