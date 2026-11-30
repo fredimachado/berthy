@@ -288,7 +288,7 @@ func TestSessionStreamsStdinStdoutAndExit(t *testing.T) {
 	}
 	f.waitHandler()
 	lines := f.auditLines()
-	if lines[0] != "alice session exec web started: sh -c echo [redacted]" || lines[1] != "alice session exec web ended: exit 7" {
+	if len(lines) != 2 || lines[0] != "alice session exec web started: sh -c echo [redacted]" || lines[1] != "alice session exec web ended: exit 7" {
 		t.Fatalf("audit %q", lines)
 	}
 	for _, l := range f.audit() {
@@ -499,7 +499,7 @@ func TestRunSessionStreamsAndRemovesItsContainer(t *testing.T) {
 	}
 	f.waitHandler()
 	lines := f.auditLines()
-	if lines[0] != "alice session run api/web started: rails console" || lines[1] != "alice session run api/web ended: exit 4" {
+	if len(lines) != 2 || lines[0] != "alice session run api/web started: rails console" || lines[1] != "alice session run api/web ended: exit 4" {
 		t.Fatalf("audit %q", lines)
 	}
 }
