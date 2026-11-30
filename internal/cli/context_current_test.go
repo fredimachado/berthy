@@ -130,6 +130,22 @@ func TestContextCurrentRefusesAmbiguousProd(t *testing.T) {
 	}
 }
 
+func TestContextCurrentMakesResolutionErrorsTerminalSafe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing\n\x1b[31m.json")
+	for _, json := range []bool{false, true} {
+		args := []string{"context", "current", "--config", path, "-e", "prod"}
+		if json {
+			args = append(args, "--json")
+		}
+		var out, errs bytes.Buffer
+		code := Run(args, &out, &errs)
+		want := "cannot read config " + terminalSafe(path) + "\n"
+		if code != 1 || out.Len() != 0 || errs.String() != want {
+			t.Errorf("json %t: code %d stdout %q stderr %q, want %q", json, code, out.String(), errs.String(), want)
+		}
+	}
+}
+
 func TestContextCurrentNeverReadsCredentialsOrCallsTheAgent(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))

@@ -81,7 +81,7 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 	}
 	details, err := agentclient.InspectTarget(location, agentclient.Selector{Project: *project, Environment: name, ManifestDir: *dir}, from)
 	if err != nil {
-		fmt.Fprintln(errout, err)
+		fmt.Fprintln(errout, terminalSafe(err.Error()))
 		return 1
 	}
 	if *asJSON {
