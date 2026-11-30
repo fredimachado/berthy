@@ -166,7 +166,7 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 		}
 	}
 
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Scopes: map[ast.Node]*types.Scope{}}
 	config := types.Config{Importer: importer.Default(), Error: func(error) {}}
 	_, _ = config.Check(file.Name.Name, fset, []*ast.File{file}, info)
 	bindings, members := memberBindings(file, info)
@@ -190,7 +190,14 @@ func checkMemberUses(fset *token.FileSet, file *ast.File, owned map[string]bool,
 	}
 	spelling := func(expr ast.Expr) string {
 		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			binding := bindings[info.ObjectOf(id)]
+			obj := info.ObjectOf(id)
+			if obj == nil {
+				// Type checking can skip literal keys when their type is declared in another file.
+				if scope := info.Scopes[file].Innermost(id.Pos()); scope != nil {
+					_, obj = scope.LookupParent(id.Name, id.Pos())
+				}
+			}
+			binding := bindings[obj]
 			if binding.pos < id.Pos() {
 				return binding.name
 			}
@@ -422,6 +429,30 @@ func agentReply(plan map[string]any) {
 	got := memberErrors(t, source, map[string]int{"example.go:localFormat:index:release_diff": 1})
 	if len(got) != 2 || !strings.Contains(got[0], "example.go:4:") || !strings.Contains(got[1], "example.go:7:") {
 		t.Fatalf("got %v, want the second use and the use in agentReply", got)
+	}
+}
+
+func TestMemberOwnershipDetectsKeyWithSiblingMapType(t *testing.T) {
+	fset := token.NewFileSet()
+	_, err := parser.ParseFile(fset, "payload.go", "package example\ntype payload map[string]string", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := parser.ParseFile(fset, "example.go", `package example
+func read() {
+	const field = "release_diff"
+	{ const field = "local"; _ = payload{field: "x"} }
+	_ = payload{field: "x"}
+}`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	checkMemberUses(fset, file, map[string]bool{"release_diff": true}, nil, func(format string, args ...any) {
+		got = append(got, fmt.Sprintf(format, args...))
+	})
+	if len(got) != 1 || !strings.Contains(got[0], `map key "release_diff"`) {
+		t.Fatalf("got %v, want one map key violation", got)
 	}
 }
 

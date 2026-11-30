@@ -14,3 +14,12 @@
 - Enforced by: TestAgentJSONMemberOwnership, TestMemberOwnershipDetectsLocalSpellings and TestMemberOwnershipLimitsExceptions.
 - Proven: The production guard reported history and dry-run literals. The in-memory tests reproduced the missed references and exception scope before the fix.
 - Existing violations: Two reader sites fixed. None baselined.
+
+## 2026-11-30: Resolve cross-file map keys in the ownership guard
+
+- Rule: In the JSON member ownership guard, resolve local literal keys even when their map type is declared in a sibling file, because partial type checking can skip those identifiers.
+- Level: 2. A regression test detects missed keys and checks shadowing; package declarations can still change.
+- Enforced by: TestMemberOwnershipDetectsKeyWithSiblingMapType.
+- Proven: The fixture reported no violation on cbda3ee and passes after lexical scope lookup.
+- Existing violations: One guard regression fixed. None baselined.
+- Follow-up: none.
