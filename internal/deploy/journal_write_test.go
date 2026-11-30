@@ -137,3 +137,42 @@ func TestRestoreFailureReportsUnwrittenReceipt(t *testing.T) {
 		t.Fatalf("issued intent: %+v, %v", steps, err)
 	}
 }
+
+func TestRestoreCommandFailureReportsUnwrittenReceipt(t *testing.T) {
+	ctx := context.Background()
+	r := &fakeRestorer{execErr: errors.New("command failed")}
+	c, _ := execRestoreController(t, r)
+	release, err := c.Store.Applied(ctx, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	seed, _, err := s.Admit(ctx, state.Admission{RequestID: "seed", ActorID: "admin", Kind: "deploy", App: "db", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish(ctx, seed.ID, state.Outcome{State: "succeeded", Release: &release}); err != nil {
+		t.Fatal(err)
+	}
+	c.Store = s
+	refuseFinishedReceipt(t, dir, restoreKind)
+	started, _, err := admit(t, c, ctx, restoreAdmin, execRestoreRequest("receipt-failure"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	op, err := s.Operation(ctx, started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.State != "failed" || op.Err != string(errRestoreJournal) {
+		t.Fatalf("operation %s %q, want journal failure", op.State, op.Err)
+	}
+	steps, err := s.Intents(ctx, op.ID)
+	if err != nil || len(steps) != 1 || steps[0].Phase != "issued" {
+		t.Fatalf("issued intent: %+v, %v", steps, err)
+	}
+}

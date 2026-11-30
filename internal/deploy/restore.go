@@ -252,7 +252,9 @@ func (c *Controller) runRestoreCommand(ctx context.Context, op state.Operation, 
 	step("restoring " + req.RestoreKey + " into the command on " + target)
 	_, err = c.Restorer.RestoreCommand(ctx, op.ID, req.RestoreKey, job)
 	if err != nil {
-		_ = c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`))
+		if err := c.Store.MarkStep(ctx, op.ID, 1, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
+			return state.Outcome{State: "failed", Err: string(errRestoreJournal)}
+		}
 		var failure *backup.CommandError
 		if !errors.As(err, &failure) {
 			return state.Outcome{State: "failed", Err: string(restoreRefusal(err, errRestoreFailed))}
