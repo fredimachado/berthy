@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -663,23 +664,39 @@ func TestRunAbandonsRunsOfAPreviousProcessAndKeepsScheduling(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
+	defer func() { cancel(); <-done }()
+	checked := make(chan struct{}, 1)
+	started := make(chan struct{}, 1)
+	var clockReads atomic.Int32
+	r.sched.Now = func() time.Time {
+		// Due, Claim and occur each read the clock during the first pass.
+		if clockReads.Add(1) == 4 {
+			checked <- struct{}{}
+		}
+		return r.clock.Now()
+	}
+	r.exec.fn = func(context.Context, string, []string) (engine.ExecResult, error) {
+		started <- struct{}{}
+		return engine.ExecResult{}, nil
+	}
 	go func() { defer close(done); r.sched.Run(ctx) }()
-	waitFor(t, "the abandoned run", func() bool {
-		runs := r.runs(t, "tick")
-		return len(runs) == 1 && runs[0].ID == stale && runs[0].Status == "failed" && runs[0].Detail == "agent restarted during the run"
-	})
-	time.Sleep(50 * time.Millisecond)
+	waitEvent(t, "the first scheduling pass", checked)
+	runs := r.runs(t, "tick")
+	if len(runs) != 1 || runs[0].ID != stale || runs[0].Status != "failed" || runs[0].Detail != "agent restarted during the run" {
+		t.Fatalf("abandoned run: %+v", runs)
+	}
 	if n := r.exec.count(); n != 0 {
 		t.Fatalf("the restarted agent ran the occurrence that already had a run: %d", n)
 	}
 	r.clock.Add(time.Minute)
-	waitFor(t, "the next occurrence", func() bool { return r.exec.count() == 1 })
+	waitEvent(t, "the next occurrence", started)
+	r.sched.Wait()
 	cancel()
 	<-done
-	waitFor(t, "the run to finish", func() bool {
-		runs := r.runs(t, "tick")
-		return len(runs) == 2 && runs[0].Status == "succeeded"
-	})
+	runs = r.runs(t, "tick")
+	if len(runs) != 2 || runs[0].Status != "succeeded" {
+		t.Fatalf("finished runs: %+v", runs)
+	}
 }
 
 func TestRunReturnsOnlyAfterItsRunsEnd(t *testing.T) {
@@ -712,14 +729,12 @@ func TestRunReturnsOnlyAfterItsRunsEnd(t *testing.T) {
 	}
 }
 
-func waitFor(t *testing.T, what string, ok func() bool) {
+func waitEvent(t *testing.T, what string, event <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-event:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
