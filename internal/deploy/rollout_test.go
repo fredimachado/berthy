@@ -572,28 +572,32 @@ func TestWaitHealthyGivesUpAtTheStartAttemptLimit(t *testing.T) {
 }
 
 func TestWaitHealthyIgnoresFailuresOfOtherGenerationsAndBelowTheLimit(t *testing.T) {
-	e := healthFake{tasks: []engine.ServiceTask{failedTask("o1", "failed", "other"), failedTask("o2", "failed", "other"), failedTask("o3", "failed", "other"), failedTask("o4", "failed", "other"), failedTask("t1", "failed", "op"), failedTask("t2", "failed", "op")}, status: "starting"}
-	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-	defer cancel()
-	_, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{})
-	var gave *errStartAttempts
-	if err == nil || errors.As(err, &gave) {
-		t.Fatalf("error %v, want the deadline", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := healthFake{tasks: []engine.ServiceTask{failedTask("o1", "failed", "other"), failedTask("o2", "failed", "other"), failedTask("o3", "failed", "other"), failedTask("o4", "failed", "other"), failedTask("t1", "failed", "op"), failedTask("t2", "failed", "op")}, status: "starting"}
+		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+		_, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{})
+		var gave *errStartAttempts
+		if err == nil || errors.As(err, &gave) {
+			t.Fatalf("error %v, want the deadline", err)
+		}
+	})
 }
 
 func TestWaitHealthyWithoutALimitNeverGivesUp(t *testing.T) {
-	var tasks []engine.ServiceTask
-	for i := 0; i < 20; i++ {
-		tasks = append(tasks, failedTask(fmt.Sprintf("t%d", i), "failed", "op"))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-	defer cancel()
-	_, err := waitHealthy(ctx, healthFake{tasks: tasks, status: "starting"}, "s", "op", 1, startBudget{}, rolloutTiming{})
-	var gave *errStartAttempts
-	if err == nil || errors.As(err, &gave) {
-		t.Fatalf("error %v, want the deadline", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var tasks []engine.ServiceTask
+		for i := 0; i < 20; i++ {
+			tasks = append(tasks, failedTask(fmt.Sprintf("t%d", i), "failed", "op"))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+		_, err := waitHealthy(ctx, healthFake{tasks: tasks, status: "starting"}, "s", "op", 1, startBudget{}, rolloutTiming{})
+		var gave *errStartAttempts
+		if err == nil || errors.As(err, &gave) {
+			t.Fatalf("error %v, want the deadline", err)
+		}
+	})
 }
 
 // Swarm keeps few old tasks, so the count must not depend on seeing every failure at once.
