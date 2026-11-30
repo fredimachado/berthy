@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,12 +19,16 @@ type straddlingHealth struct {
 	*eventedHealth
 	tasks         []engine.ServiceTask
 	started       chan struct{}
+	polled        chan int32
 	release       chan struct{}
 	slow, stopped bool
 }
 
 func (f *straddlingHealth) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
-	f.polls.Add(1)
+	n := f.polls.Add(1)
+	if f.polled != nil {
+		f.polled <- n
+	}
 	return f.tasks, nil
 }
 func (f *straddlingHealth) InspectContainerHealth(ctx context.Context, id string) (string, error) {
@@ -45,50 +50,93 @@ func TestRolloutPollMustStartAfterHoldBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		one, two := runningTask("one", "op"), runningTask("two", "op")
 		two.Slot = 2
-		f := &straddlingHealth{eventedHealth: newEventedHealth(), tasks: []engine.ServiceTask{one, two}, started: make(chan struct{}), release: make(chan struct{})}
+		f := &straddlingHealth{eventedHealth: newEventedHealth(), tasks: []engine.ServiceTask{one, two}, started: make(chan struct{}), release: make(chan struct{}), polled: make(chan int32, 16)}
 		ctx, cancel := context.WithCancel(context.Background())
 		done, exited := make(chan error, 1), make(chan struct{})
+		var release sync.Once
 		go func() {
 			defer close(exited)
 			_, err := waitHealthy(ctx, f, "s", "op", 2, startBudget{limit: 1}, rolloutTiming{hold: rolloutMonitor})
 			done <- err
 		}()
-		defer func() { cancel(); <-exited }()
+		defer func() { cancel(); release.Do(func() { close(f.release) }); <-exited }()
 		synctest.Wait()
-		time.Sleep(4800 * time.Millisecond)
-		f.slow = true
-		f.send(healthStatus("s"))
-		synctest.Wait()
+		time.AfterFunc(4800*time.Millisecond, func() { f.slow = true; f.send(healthStatus("s")) })
 		select {
 		case <-f.started:
-		default:
+		case <-time.After(testWait):
 			t.Fatal("slow poll did not start")
 		}
-		time.Sleep(100 * time.Millisecond)
 		f.stopped = true
-		time.Sleep(200 * time.Millisecond)
-		close(f.release)
+		time.AfterFunc(300*time.Millisecond, func() { release.Do(func() { close(f.release) }) })
+		for {
+			select {
+			case n := <-f.polled:
+				if n >= 3 {
+					goto confirmedPoll
+				}
+			case <-time.After(testWait):
+				t.Fatal("no fresh poll after boundary")
+			}
+		}
+	confirmedPoll:
 		synctest.Wait()
 		select {
 		case err := <-done:
 			t.Fatalf("straddling poll confirmed stopped replica: %v", err)
 		default:
 		}
-		if f.polls.Load() < 3 {
-			t.Fatal("no fresh poll after boundary")
-		}
 		f.stopped = false
 		f.send(healthStatus("s"))
 		synctest.Wait()
-		time.Sleep(5 * time.Second)
-		synctest.Wait()
+		start := time.Now()
+		before := make(chan struct {
+			at    time.Time
+			polls int32
+			ended bool
+			err   error
+		}, 1)
+		time.AfterFunc(rolloutMonitor-time.Millisecond, func() {
+			state := struct {
+				at    time.Time
+				polls int32
+				ended bool
+				err   error
+			}{at: time.Now(), polls: f.polls.Load()}
+			select {
+			case state.err = <-done:
+				state.ended = true
+			default:
+			}
+			before <- state
+		})
+		var observed struct {
+			at    time.Time
+			polls int32
+			ended bool
+			err   error
+		}
+		select {
+		case observed = <-before:
+		case <-time.After(testWait):
+			t.Fatal("boundary observation did not occur")
+		}
+		if observed.ended {
+			t.Fatalf("returned before replacement interval: %v", observed.err)
+		}
+		if observed.at.Sub(start) != rolloutMonitor-time.Millisecond {
+			t.Fatalf("observation at %v", observed.at.Sub(start))
+		}
 		select {
 		case err := <-done:
 			if err != nil {
 				t.Fatal(err)
 			}
-		default:
+		case <-time.After(testWait):
 			t.Fatal("healthy replacement interval did not confirm")
+		}
+		if f.polls.Load() <= observed.polls {
+			t.Fatal("replacement interval lacked fresh confirmation")
 		}
 	})
 }

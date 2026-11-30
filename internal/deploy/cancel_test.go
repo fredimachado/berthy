@@ -418,6 +418,38 @@ func TestCancelTwiceIsHarmless(t *testing.T) {
 	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
 }
 
+type cancelRaceEngine struct {
+	*cancelFake
+	armed, entered, release chan struct{}
+	want                    string
+	once                    sync.Once
+}
+
+func (f *cancelRaceEngine) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+	tasks, err := f.cancelFake.ServiceTasks(ctx, id)
+	if err != nil {
+		return tasks, err
+	}
+	select {
+	case <-f.armed:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	for _, task := range tasks {
+		if task.Labels["berthy.operation"] == f.want {
+			f.once.Do(func() {
+				close(f.entered)
+				select {
+				case <-f.release:
+				case <-ctx.Done():
+				}
+			})
+			break
+		}
+	}
+	return tasks, err
+}
+
 // The cancel races the step that crosses the point of no return. Whichever the operation learns first decides, and the two
 // never disagree: an accepted cancel ends the operation as failed or rolled_back with no release, and a refused one leaves a
 // deploy that succeeds.
@@ -429,22 +461,74 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 	if first.State != "succeeded" {
 		t.Fatalf("first deploy: %s %s", first.State, first.Err)
 	}
-	// How long a deploy takes, so the rounds that follow cancel at every point of it.
-	started := time.Now()
-	if op := deployWeb(t, c, s, "calibrate", "b", webManifest(testDeployTimeout, nil)); op.State != "succeeded" {
-		t.Fatalf("calibration deploy: %s %s", op.State, op.Err)
-	}
-	took := time.Since(started)
 	var accepted, refused atomic.Int32
 	for i := range 60 {
 		before, err := s.Applied(context.Background(), "web")
 		if err != nil {
 			t.Fatal(err)
 		}
+		gate := &cancelRaceEngine{cancelFake: f, armed: make(chan struct{}), entered: make(chan struct{}), release: make(chan struct{})}
+		c.Engine = gate
+		c.barrierWrite = nil
+		if i%2 != 0 {
+			c.Engine = f
+			c.barrierWrite = func(ctx context.Context, id string, intent state.Intent) error {
+				close(gate.entered)
+				select {
+				case <-gate.release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return s.RecordIntent(ctx, id, intent)
+			}
+		}
+		var release sync.Once
 		// Each round deploys a digest the app does not run, so a deploy that succeeds is told from one that was cancelled.
 		op := deployCancellable(t, c, "race-"+strconv.Itoa(i), hexDigit(i+1), webManifest(testDeployTimeout, nil))
-		time.Sleep(took * time.Duration(i) / 30)
-		plan, cancelErr := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+		t.Cleanup(func() {
+			release.Do(func() { close(gate.release) })
+			_, _ = c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+		})
+		gate.want = op.ID
+		close(gate.armed)
+		select {
+		case <-gate.entered:
+		case <-time.After(testWait):
+			t.Fatal("new task was not observed")
+		}
+		type cancelResult struct {
+			plan CancelPlan
+			err  error
+		}
+		result := make(chan cancelResult, 1)
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			<-gate.release
+			plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+			result <- cancelResult{plan, err}
+		}()
+		t.Cleanup(func() {
+			release.Do(func() { close(gate.release) })
+			select {
+			case <-exited:
+			case <-time.After(testWait):
+				t.Error("cancel did not exit during cleanup")
+			}
+		})
+		release.Do(func() { close(gate.release) })
+		var cancelled cancelResult
+		select {
+		case cancelled = <-result:
+		case <-time.After(testWait):
+			t.Fatal("cancel did not finish")
+		}
+		select {
+		case <-exited:
+		case <-time.After(testWait):
+			t.Fatal("cancel did not exit")
+		}
+		plan, cancelErr := cancelled.plan, cancelled.err
 		got := waitOperation(t, c, op.ID)
 		after, err := s.Applied(context.Background(), "web")
 		if err != nil {
@@ -469,6 +553,9 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 				t.Fatalf("round %d: a refused cancel (%s) left %s %q, release %d -> %d", i, r, got.State, got.Reason, before.ID, after.ID)
 			}
 		}
+	}
+	if accepted.Load() == 0 || refused.Load() == 0 {
+		t.Fatalf("accepted %d, refused %d", accepted.Load(), refused.Load())
 	}
 	t.Logf("accepted %d, refused %d", accepted.Load(), refused.Load())
 }
