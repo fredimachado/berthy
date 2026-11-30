@@ -2,7 +2,12 @@ package agent
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"berthy/internal/api"
 	"berthy/internal/deploy"
@@ -33,14 +40,24 @@ func shopMonitoring(t *testing.T, d *downFake) (*Monitoring, *state.Store) {
 }
 
 // runHub runs the engine's event hub until the test ends and waits until the feed is open.
-func runHub(t *testing.T, e *engine.Engine) {
+func runHub(t *testing.T, d *downFake) {
 	t.Helper()
-	hub := engine.NewEventHub(e)
+	hub := engine.NewEventHub(d.eng)
+	events, stop := d.eng.Watch(func(e engine.Event) bool { return e.Type == "container" && e.Action == "die" })
+	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); hub.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	waitUntil(t, "the event feed to open", e.EventsLive)
+	d.push(dieEvent)
+	select {
+	case <-events:
+		if !d.eng.EventsLive() {
+			t.Fatal("event feed is not live")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("event feed did not open")
+	}
 }
 
 func TestEventsMapToTheChecksTheyWake(t *testing.T) {
@@ -98,7 +115,7 @@ func TestInventoryIsReadWhenDueNotAtEveryRebuild(t *testing.T) {
 	}
 
 	// With the feed open it is read every few minutes; the rebuilds between keep the same checks.
-	runHub(t, d.eng)
+	runHub(t, d)
 	for i := 0; i < 5; i++ {
 		if got := rebuild(30 * time.Second); !slices.Equal(got, first) {
 			t.Fatalf("the checks changed between reads: %v, want %v", got, first)
@@ -126,7 +143,7 @@ func TestAFailedReadIsTriedAgainAtTheNextRebuild(t *testing.T) {
 	now := time.Now()
 	w.now = func() time.Time { return now }
 	m := &manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"api": {Kind: "image"}, "db": {Kind: "compose"}}}
-	runHub(t, d.eng)
+	runHub(t, d)
 	w.appChecks(context.Background(), m)
 	d.setDown(true)
 	now = now.Add(monitor.InventoryEvery)
@@ -139,55 +156,134 @@ func TestAFailedReadIsTriedAgainAtTheNextRebuild(t *testing.T) {
 	}
 }
 
+var checkNotificationID atomic.Uint64
+
 func TestAnOOMEventRaisesTheConditionWithoutWaitingForAPoll(t *testing.T) {
+	const check = "restarts:shop-lab-db/db"
+	updates := make(chan state.CheckState, 8)
+	function := fmt.Sprintf("test_agent_check_%d", checkNotificationID.Add(1))
+	if err := sqlite.RegisterScalarFunction(function, 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		name, _ := args[0].(string)
+		if name == check {
+			status, _ := args[1].(string)
+			detail, _ := args[2].(string)
+			select {
+			case updates <- state.CheckState{Name: name, State: status, Detail: detail}:
+			default:
+			}
+		}
+		return int64(0), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	d := newDownFake(t)
-	w, s := shopMonitoring(t, d)
-	runHub(t, d.eng)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "key")
+	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := state.Open(dir, key, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"INSERT", "UPDATE"} {
+		statement := fmt.Sprintf(`CREATE TRIGGER notify_%s AFTER %s ON checks BEGIN SELECT %s(NEW.name, NEW.state, NEW.detail); END`, action, action, function)
+		if _, err := db.Exec(statement); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recordBoundRelease(t, s, "rel-shop", shopRelease, []state.Binding{{App: "api", Role: "web", Name: "shop-api-web", ServiceID: "svc-1"}})
+	w := NewMonitoring(monitoringConfig(""), d.eng, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {})
+	now := time.Now()
+	w.now = func() time.Time { return now }
+	w.mon.Now = w.now
+	runHub(t, d)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); w.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-
-	const check = "restarts:shop-lab-db/db"
-	stored := func() state.CheckState {
-		checks, _ := s.Checks(context.Background())
-		for _, c := range checks {
-			if c.Name == check {
-				return c
+	waitState := func(want string) state.CheckState {
+		t.Helper()
+		watchdog := time.NewTimer(30 * time.Second)
+		defer watchdog.Stop()
+		for {
+			select {
+			case got := <-updates:
+				if got.State == want {
+					checks, err := s.Checks(context.Background())
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, c := range checks {
+						if c.Name == check {
+							return c
+						}
+					}
+					t.Fatalf("check %s missing after write", check)
+				}
+			case <-watchdog.C:
+				t.Fatalf("check %s did not reach %s", check, want)
 			}
 		}
-		return state.CheckState{}
 	}
-	// The restart watch answers unknown until one RestartWindow has passed, so the first inventory is not ok.
-	waitUntil(t, "the restart check to see inventory", func() bool {
-		got := stored()
-		return got.State == monitor.Unknown && got.Detail == "watching restarts since agent start"
-	})
-
+	initial := waitState(monitor.Unknown)
+	if initial.State != monitor.Unknown || initial.Detail != "watching restarts since agent start" {
+		t.Fatalf("initial check: %+v", initial)
+	}
 	d.setOOM(true)
-	start := time.Now()
 	d.push(oomEvent)
-	waitUntil(t, "the restart check to report the out-of-memory kill", func() bool { return stored().State == monitor.Warning })
-	if took := time.Since(start); took > 4*time.Second {
-		t.Fatalf("the condition took %v to show; the periodic read is a minute away", took)
-	}
-	if got := stored().Detail; !strings.Contains(got, "OOM killed") {
-		t.Fatalf("detail %q", got)
+	got := waitState(monitor.Warning)
+	if got.State != monitor.Warning || !strings.Contains(got.Detail, "OOM killed") {
+		t.Fatalf("warning: %+v", got)
 	}
 }
 
 func TestADieEventAsksForAReadOfTheInventory(t *testing.T) {
 	d := newDownFake(t)
 	w, _ := shopMonitoring(t, d)
-	runHub(t, d.eng)
+	runHub(t, d)
 	ch, stop := d.eng.Watch(func(engine.Event) bool { return true })
 	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
+	input := make(chan engine.Event)
+	forwarded := make(chan struct{})
 	done := make(chan struct{})
-	go func() { defer close(done); w.followEvents(ctx, ch) }()
-	defer func() { cancel(); <-done }()
+	go func() {
+		defer close(forwarded)
+		select {
+		case event := <-ch:
+			select {
+			case input <- event:
+			case <-ctx.Done():
+			}
+		case <-ctx.Done():
+		}
+	}()
+	go func() { defer close(done); w.followEvents(ctx, input) }()
+	defer func() { cancel(); <-forwarded; <-done }()
 	d.push(dieEvent)
-	waitUntil(t, "the die event to ask for a read", w.readNow.Load)
+	select {
+	case <-forwarded:
+	case <-time.After(30 * time.Second):
+		t.Fatal("die event was not forwarded")
+	}
+	cancel()
+	<-done
+	if !w.readNow.Load() {
+		t.Fatal("die event did not ask for an inventory read")
+	}
 }
 
 type monitorDeployEngine struct {
@@ -342,7 +438,7 @@ func TestContainerStartsWakeDownCheckThroughHub(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			d := newDownFake(t)
 			w, s := shopMonitoring(t, d)
-			runHub(t, d.eng)
+			runHub(t, d)
 			filters := <-d.filters
 			if !slices.Contains(filters["event"], action) {
 				t.Fatalf("Docker subscription omits %s: %v", action, filters)

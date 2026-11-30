@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,18 +76,6 @@ func (h *hookReceiver) received() []hookCall {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]hookCall(nil), h.calls...)
-}
-
-// waitUntil waits up to 10 seconds for cond.
-func waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 func waitAlert(t *testing.T, tg *reportsTelegram, hook *hookReceiver, text, kind, name string) {
@@ -197,16 +186,37 @@ func TestWebhookFollowsTheDeploysPolicyOfTheAlertsBlock(t *testing.T) {
 func TestAWebhookThatDoesNotAnswerNeitherDelaysADeployNorHoldsBackTelegram(t *testing.T) {
 	tg, hook := newReportsTelegram(t), newHookReceiver(t)
 	hook.block = make(chan struct{})
-	r := NewReports(monitoringConfig(tg.srv.URL), bothChannelsStore(t, hook.url(), "", ""), nil)
-	started := time.Now()
-	r.OperationEnded(context.Background(), failedDeploy())
-	if took := time.Since(started); took > time.Second {
-		t.Fatalf("the operation waited %v for its alert", took)
+	cfg := monitoringConfig(tg.srv.URL)
+	cfg.dial = (&net.Dialer{}).DialContext
+	logged := make(chan string, 1)
+	r := NewReports(cfg, bothChannelsStore(t, hook.url(), "", ""), testMessageLogger(func(line string) {
+		select {
+		case logged <- line:
+		default:
+		}
+	}))
+	var release sync.Once
+	returned := make(chan struct{})
+	go func() { r.OperationEnded(context.Background(), failedDeploy()); close(returned) }()
+	t.Cleanup(func() { release.Do(func() { close(hook.block) }); <-returned; r.Wait() })
+	waitAlert(t, tg, hook, "demo/lab", "deploy", "api")
+	select {
+	case <-returned:
+		select {
+		case line := <-logged:
+			t.Fatalf("alert finished before operation returned: %s", line)
+		default:
+		}
+	case line := <-logged:
+		t.Fatalf("alert finished before operation returned: %s", line)
+	case <-time.After(30 * time.Second):
+		t.Fatal("operation waited for the alert")
 	}
-	waitUntil(t, "the Telegram message", func() bool { return len(tg.texts()) == 1 })
-	waitUntil(t, "the webhook request", func() bool { return len(hook.received()) == 1 })
-	close(hook.block)
+	release.Do(func() { close(hook.block) })
 	r.Wait()
+	if len(tg.texts()) != 1 || len(hook.received()) != 1 {
+		t.Fatalf("telegram %q, webhook %+v", tg.texts(), hook.received())
+	}
 }
 
 func TestWebhookFailuresAreLoggedWithoutTheURLOrTheHeaders(t *testing.T) {
