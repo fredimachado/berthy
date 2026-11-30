@@ -92,16 +92,33 @@ func TestContextCurrentSelectsTheSameProdAsAgentInfo(t *testing.T) {
 
 func TestContextCurrentReportsOverridesAndConfigSources(t *testing.T) {
 	config := currentFixture(t)
-	t.Setenv("BERTHY_ENV", "prod")
-	var out, errs bytes.Buffer
+	t.Setenv("BERTHY_ENV", "staging")
+	t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "other.json"))
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: todo\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	code := Run([]string{"context", "current", "--config", config, "--manifest-dir", dir, "--project", "shop", "-e", "prod", "--json"}, &out, &errs)
-	if code != 0 || !strings.Contains(out.String(), `"from": "--project"`) || !strings.Contains(out.String(), `"from": "--config"`) {
-		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
+	var out, errs bytes.Buffer
+	args := []string{"context", "current", "--config", config, "--manifest-dir", dir, "--project", "shop", "-e", "prod"}
+	code := Run(append(append([]string{}, args...), "--json"), &out, &errs)
+	var got agentclient.TargetDetails
+	want := agentclient.TargetDetails{
+		Project:     agentclient.ChoiceValue{Value: "shop", From: "--project"},
+		Environment: agentclient.ChoiceValue{Value: "prod", From: "-e"},
+		URL:         agentclient.ChoiceValue{Value: "http://localhost:1234", From: "projects.shop.environments.prod.url"},
+		Config:      agentclient.ChoiceValue{Value: config, From: "--config"},
 	}
+	if code != 0 || errs.Len() != 0 || json.Unmarshal(out.Bytes(), &got) != nil || got != want {
+		t.Fatalf("code %d out %q err %q details %+v", code, out.String(), errs.String(), got)
+	}
+	out.Reset()
+	errs.Reset()
+	code = Run(args, &out, &errs)
+	wantHuman := fmt.Sprintf("project: shop (--project)\nenvironment: prod (-e)\nurl: http://localhost:1234 (projects.shop.environments.prod.url)\nconfig: %s (--config)\n", config)
+	if code != 0 || errs.Len() != 0 || out.String() != wantHuman {
+		t.Fatalf("code %d out %q err %q, want %q", code, out.String(), errs.String(), wantHuman)
+	}
+	t.Setenv("BERTHY_ENV", "prod")
 	out.Reset()
 	errs.Reset()
 	t.Setenv("BERTHY_CONFIG", config)
