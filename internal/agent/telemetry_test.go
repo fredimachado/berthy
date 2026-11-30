@@ -158,6 +158,10 @@ func TestDoctorReportsTelemetryExport(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("telemetry configuration error not reported")
 	}
+	configured, lastErr, _ := exp.Status()
+	if configured || lastErr != missingHeadersSecret {
+		t.Fatalf("telemetry status: configured=%v error=%q", configured, lastErr)
+	}
 	h := NewDeploymentHandlerWithTelemetry(monitoringConfig(""), nil, col, &deploy.Controller{Store: s, Environment: "lab"}, exp)
 	checks := doctorChecks(t, h)
 	c, ok := findCheck(checks, "telemetry")
