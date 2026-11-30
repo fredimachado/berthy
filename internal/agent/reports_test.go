@@ -361,20 +361,6 @@ func telemetryAlertStore(t *testing.T, endpoint string) *state.Store {
 	return s
 }
 
-func waitRecords(t *testing.T, rc *logsReceiver, n int) []*logspb.LogRecord {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		if got := rc.records(); len(got) >= n {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("received %d log records, want %d", len(rc.records()), n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *testing.T) {
 	rc := newLogsReceiver(t)
 	r := NewReports(monitoringConfig(""), telemetryAlertStore(t, rc.srv.URL), nil)
@@ -395,8 +381,11 @@ func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *test
 	r.OperationEnded(ctx, end)
 	r.OperationStarted(ctx, restartStart)
 	r.OperationEnded(ctx, restartEnd)
+	r.Wait()
 
-	recs := waitRecords(t, rc, 4)
+	cancel()
+	<-done
+	recs := rc.records()
 	if len(recs) != 4 {
 		t.Fatalf("%d records", len(recs))
 	}
@@ -456,7 +445,7 @@ func TestReportsSendNoTelemetryWithoutAConfiguration(t *testing.T) {
 	go func() { defer close(done); r.Run(ctx) }()
 	r.OperationStarted(ctx, failedDeploy())
 	r.OperationEnded(ctx, succeededDeploy())
-	time.Sleep(100 * time.Millisecond)
+	r.Wait()
 	cancel()
 	<-done
 	if n := len(rc.records()); n != 0 {
@@ -477,7 +466,11 @@ func TestReportsTellTelemetryOfAResumedEndButNotTelegram(t *testing.T) {
 	e.State, e.Resumed = "failed", true
 	r.OperationEnded(ctx, e)
 	r.Wait()
-	waitRecords(t, rc, 1)
+	cancel()
+	<-done
+	if recs := rc.records(); len(recs) != 1 || recs[0].GetBody().GetStringValue() != "deploy failed" {
+		t.Fatalf("records: %v", recs)
+	}
 	if got := tg.texts(); len(got) != 0 {
 		t.Fatalf("messages %q", got)
 	}
