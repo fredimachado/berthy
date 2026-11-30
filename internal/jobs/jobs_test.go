@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,45 +655,39 @@ func TestRunAndWaitReturnsTheFinishedRun(t *testing.T) {
 
 func TestRunAbandonsRunsOfAPreviousProcessAndKeepsScheduling(t *testing.T) {
 	r := newRig(t, map[string]manifest.Job{"tick": tickJob()})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 	// The previous process was running the 10:00 occurrence when it stopped.
 	stale, err := r.store.StartJobRun(ctx, state.JobRun{Job: "tick", App: "api", Trigger: "schedule", Scheduled: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC), Started: r.clock.Now(), Container: "old"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
+	runCtx, cancel := context.WithCancel(ctx)
 	defer func() { cancel(); <-done }()
-	checked := make(chan struct{}, 1)
-	started := make(chan struct{}, 1)
-	var clockReads atomic.Int32
-	r.sched.Now = func() time.Time {
-		// Due, Claim and occur each read the clock during the first pass.
-		if clockReads.Add(1) == 4 {
-			checked <- struct{}{}
-		}
-		return r.clock.Now()
+	entered := make(chan struct{}, 1)
+	originalManifest := r.sched.Manifest
+	r.sched.Manifest = func(ctx context.Context) (manifest.Manifest, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		return manifest.Manifest{}, sql.ErrNoRows
 	}
-	r.exec.fn = func(context.Context, string, []string) (engine.ExecResult, error) {
-		started <- struct{}{}
-		return engine.ExecResult{}, nil
-	}
-	go func() { defer close(done); r.sched.Run(ctx) }()
-	waitEvent(t, "the first scheduling pass", checked)
+	go func() { defer close(done); r.sched.Run(runCtx) }()
+	waitEvent(t, "scheduler entry after restart", entered)
+	cancel()
+	<-done
+	r.sched.Manifest = originalManifest
 	runs := r.runs(t, "tick")
 	if len(runs) != 1 || runs[0].ID != stale || runs[0].Status != "failed" || runs[0].Detail != "agent restarted during the run" {
 		t.Fatalf("abandoned run: %+v", runs)
 	}
+	r.settle(ctx)
 	if n := r.exec.count(); n != 0 {
 		t.Fatalf("the restarted agent ran the occurrence that already had a run: %d", n)
 	}
 	r.clock.Add(time.Minute)
-	waitEvent(t, "the next occurrence", started)
-	r.sched.Wait()
-	cancel()
-	<-done
+	r.settle(ctx)
 	runs = r.runs(t, "tick")
-	if len(runs) != 2 || runs[0].Status != "succeeded" {
+	if len(runs) != 2 || runs[0].Status != "succeeded" || !runs[0].Scheduled.Equal(time.Date(2026, 11, 16, 10, 1, 0, 0, time.UTC)) {
 		t.Fatalf("finished runs: %+v", runs)
 	}
 }
