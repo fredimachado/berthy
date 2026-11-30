@@ -100,7 +100,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		return runSetup(args, out, errout)
 	}
 	if cmd == "context" {
-		// Local: it edits the CLI configuration on this machine and contacts no agent.
+		// Context commands inspect or edit local configuration; list --check also contacts each agent.
 		return runContext(args, out, errout)
 	}
 	if cmd == "state-restore" {

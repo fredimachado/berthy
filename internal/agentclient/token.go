@@ -38,6 +38,11 @@ func StoreUsable(project, env string, e Environment) bool {
 	return scope.ValidProject(project) && scope.ValidEnvironment(env) && ValidTokenEnv(e.TokenEnv)
 }
 
+// MissingTokenError indicates that an entry has no available credential.
+type MissingTokenError struct{ message string }
+
+func (e *MissingTokenError) Error() string { return e.message }
+
 // FindToken reads the variable first, then the store when provided.
 func FindToken(getenv func(string) string, store credstore.Store, project, env string, e Environment) (string, TokenSource, error) {
 	if token := getenv(e.TokenEnv); token != "" {
@@ -45,14 +50,14 @@ func FindToken(getenv func(string) string, store credstore.Store, project, env s
 	}
 	prefix := fmt.Sprintf("no token for %s/%s: its token variable is empty", project, env)
 	if store == nil {
-		return "", "", errors.New(prefix + " (berthy context list names it)")
+		return "", "", &MissingTokenError{prefix + " (berthy context list names it)"}
 	}
 	token, err := store.Get(StoreKey(project, env, e))
 	if err == nil {
 		return token, TokenFromStore, nil
 	}
 	if errors.Is(err, credstore.ErrNotFound) {
-		return "", "", fmt.Errorf("%s and the %s has none saved for it; run berthy setup --new-token, or set the variable (berthy context list names it)", prefix, store.Name())
+		return "", "", &MissingTokenError{fmt.Sprintf("%s and the %s has none saved for it; run berthy setup --new-token, or set the variable (berthy context list names it)", prefix, store.Name())}
 	}
-	return "", "", errors.New(prefix + " and this machine has no credential store; set the variable (berthy context list names it)")
+	return "", "", &MissingTokenError{prefix + " and this machine has no credential store; set the variable (berthy context list names it)"}
 }

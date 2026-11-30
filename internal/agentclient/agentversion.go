@@ -125,19 +125,41 @@ func AgentProtection(ctx context.Context, c *http.Client, t *Target) (Protection
 }
 
 // AgentVersion asks the agent of target for its version. It returns "" with no error when the agent answers without one.
-func AgentVersion(ctx context.Context, c *http.Client, t *Target) (string, error) {
+// HTTPStatusError is a non-success response from the agent.
+type HTTPStatusError struct{ Status int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("agent returned HTTP %d", e.Status) }
+
+func readAgentInfo(ctx context.Context, c *http.Client, t *Target) (api.AgentInfo, error) {
 	data, status, err := Do(ctx, c, t.Base, t.Prefix, t.Token, "GET", "agent", "", nil)
 	if err != nil {
-		return "", err
+		return api.AgentInfo{}, err
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("agent returned HTTP %d", status)
+		return api.AgentInfo{}, &HTTPStatusError{status}
 	}
 	var answer api.AgentInfo
 	if json.Unmarshal(data, &answer) != nil {
-		return "", ErrInvalidResponse
+		return api.AgentInfo{}, ErrInvalidResponse
 	}
-	return answer.Version, nil
+	return answer, nil
+}
+
+// CheckContext checks whether the agent identifies itself as the selected pair.
+func CheckContext(ctx context.Context, c *http.Client, t *Target) error {
+	answer, err := readAgentInfo(ctx, c, t)
+	if err != nil {
+		return err
+	}
+	if answer.Project != t.Project || answer.Environment != t.Env {
+		return ErrInvalidResponse
+	}
+	return nil
+}
+
+func AgentVersion(ctx context.Context, c *http.Client, t *Target) (string, error) {
+	answer, err := readAgentInfo(ctx, c, t)
+	return answer.Version, err
 }
 
 // CheckAgentVersion refuses, before anything is sent, a manifest whose min_version is above the agent's release: "this manifest

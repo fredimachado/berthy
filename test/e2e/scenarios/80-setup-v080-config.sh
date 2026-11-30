@@ -40,6 +40,11 @@ inside cat "$agent_config" > "$private/original.json"
 check jq -e 'has("environments") and (has("cluster") | not)' "$private/original.json"
 pass "$label"
 
+label="the candidate checks the v0.8.0 agent"
+"$candidate" context list --check --config "$cfg" --json > "$private/context-check.json" 2> "$private/context-check.stderr" || die "context check failed"
+check jq -e --arg p "$PROJECT" --arg e "$ENVN" 'length == 1 and .[0].project == $p and .[0].environment == $e and .[0].check == "answers"' "$private/context-check.json"
+pass "$label"
+
 label="v0.8.0 stores a hosted secret and deploys v1"
 fixture_value=postgres://before-the-upgrade
 printf '%s' "$fixture_value" | cli "$old" secret set WEB_DB > "$private/secret.log" 2>&1 || die "secret set failed"

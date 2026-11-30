@@ -8,26 +8,44 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/credstore"
+	"berthy/internal/manifest"
+	"berthy/internal/scope"
 )
 
 var contextStoreContext = commandContext
+var contextCheckClient = agentclient.NewHTTPClient
+
+type contextTokenLookup struct {
+	credstore.Store
+	key   credstore.Key
+	token string
+	err   error
+}
+
+func (s contextTokenLookup) Get(key credstore.Key) (string, error) {
+	if key == s.key {
+		return s.token, s.err
+	}
+	return s.Store.Get(key)
+}
 
 const contextUsage = "usage: berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--save-token] [--config FILE]\n" +
-	"       berthy context list [--config FILE] [--json]\n" +
+	"       berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]\n" +
+	"       berthy context list [--config FILE] [--check] [--json]\n" +
 	"       berthy context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
 
-// runContext runs "context add", "context list" and "context remove": they edit the CLI configuration on this machine and
-// never contact an agent.
+// runContext runs commands that inspect or edit the CLI configuration.
 func runContext(args []string, out, errout io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(errout, contextUsage)
 		return 2
 	}
 	switch args[0] {
+	case "current":
+		return runContextCurrent(args[1:], out, errout)
 	case "add":
 		return runContextAdd(args[1:], out, errout)
 	case "list":
@@ -38,6 +56,68 @@ func runContext(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, contextUsage)
 		return 2
 	}
+}
+
+func runContextCurrent(args []string, out, errout io.Writer) int {
+	fset := flag.NewFlagSet("context current", flag.ContinueOnError)
+	fset.SetOutput(errout)
+	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
+	env := fset.String("e", "", "environment")
+	project := fset.String("project", "", "project")
+	config := fset.String("config", "", "CLI configuration file")
+	dir := fset.String("manifest-dir", manifest.DefaultDir(), "manifest directory")
+	asJSON := fset.Bool("json", false, "print JSON")
+	if fset.Parse(args) != nil {
+		return 2
+	}
+	envGiven, projectGiven := false, false
+	fset.Visit(func(f *flag.Flag) {
+		if f.Name == "e" {
+			envGiven = true
+		}
+		if f.Name == "project" {
+			projectGiven = true
+		}
+	})
+	name, fromVariable := agentclient.EnvironmentName(*env, envGiven)
+	if fromVariable && !scope.ValidEnvironment(name) {
+		fmt.Fprintln(errout, "BERTHY_ENV is not a valid environment")
+		return 2
+	}
+	if fset.NArg() != 0 || !scope.ValidEnvironment(name) || (projectGiven && !scope.ValidProject(*project)) {
+		fmt.Fprintln(errout, "valid environment and project selectors required")
+		return 2
+	}
+	from := "-e"
+	if fromVariable {
+		from = "BERTHY_ENV"
+	}
+	location, err := agentclient.ConfigLocation(*config)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	details, err := agentclient.InspectTarget(location, agentclient.Selector{Project: *project, Environment: name, ManifestDir: *dir}, from)
+	if err != nil {
+		fmt.Fprintln(errout, terminalSafe(err.Error()))
+		return 1
+	}
+	if *asJSON {
+		b, err := json.MarshalIndent(details, "", "  ")
+		if err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+		fmt.Fprintln(out, string(b))
+	} else {
+		for _, item := range []struct {
+			name   string
+			choice agentclient.ChoiceValue
+		}{{"project", details.Project}, {"environment", details.Environment}, {"url", details.URL}, {"config", details.Config}} {
+			fmt.Fprintf(out, "%s: %s (%s)\n", item.name, terminalSafe(item.choice.Value), terminalSafe(item.choice.From))
+		}
+	}
+	return 0
 }
 
 func runContextAdd(args []string, out, errout io.Writer) int {
@@ -190,6 +270,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
 	cliConfig := fset.String("config", "", "CLI configuration file")
 	asJSON := fset.Bool("json", false, "print JSON")
+	check := fset.Bool("check", false, "check each agent")
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -215,49 +296,76 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 		TokenEnv     string `json:"token_env"`
 		TokenSet     bool   `json:"token_set"`
 		TokenStored  bool   `json:"token_stored"`
+		Check        string `json:"check,omitempty"`
 		storedStatus string
 	}
 	rows := []row{}
-	projects := make([]string, 0, len(c.Projects))
-	for name := range c.Projects {
-		projects = append(projects, name)
-	}
-	slices.Sort(projects)
 	ctx, stop := contextStoreContext()
 	defer finishInterrupt(ctx, stop, &code)
 	store := agentclient.Tokens(ctx)
 	progress := startWait(errout, !*asJSON, "checking credentials")
-	for _, project := range projects {
-		envs := make([]string, 0, len(c.Projects[project].Environments))
-		for name := range c.Projects[project].Environments {
-			envs = append(envs, name)
+	client := contextCheckClient()
+	failed := false
+	for _, id := range c.SortedIDs() {
+		project, env := id.Project, id.Environment
+		e := c.Projects[project].Environments[env]
+		status := "unknown"
+		stored := false
+		entryStore := store
+		if agentclient.StoreUsable(project, env, e) {
+			key := agentclient.StoreKey(project, env, e)
+			token, storeErr := store.Get(key)
+			entryStore = contextTokenLookup{Store: store, key: key, token: token, err: storeErr}
+			if ctx.Err() != nil {
+				progress.Close()
+				stop()
+				return credentialSignalStatus(ctx)
+			}
+			if storeErr == nil {
+				status, stored = "stored", true
+			} else if errors.Is(storeErr, credstore.ErrNotFound) {
+				status = "not stored"
+			}
 		}
-		slices.Sort(envs)
-		for _, env := range envs {
-			e := c.Projects[project].Environments[env]
-			status := "unknown"
-			stored := false
-			if agentclient.StoreUsable(project, env, e) {
-				_, storeErr := store.Get(agentclient.StoreKey(project, env, e))
-				if ctx.Err() != nil {
-					progress.Close()
-					stop()
-					return credentialSignalStatus(ctx)
-				}
-				if storeErr == nil {
-					status = "stored"
-					stored = true
-				} else if errors.Is(storeErr, credstore.ErrNotFound) {
-					status = "not stored"
+		r := row{TokenStored: stored, storedStatus: status, Project: project, Environment: env, TokenEnv: e.TokenEnv, TokenSet: os.Getenv(e.TokenEnv) != ""}
+		if *check {
+			r.URL = "<invalid URL>"
+			u, urlErr := agentclient.ParseAgentURL(e.URL)
+			if urlErr != nil {
+				r.Check = "invalid context"
+			} else {
+				r.URL = u.String()
+				target, resolveErr := agentclient.ResolveWithStore(path, agentclient.Selector{Project: project, Environment: env}, entryStore)
+				var missing *agentclient.MissingTokenError
+				switch {
+				case errors.As(resolveErr, &missing):
+					r.Check = "no token"
+				case resolveErr != nil:
+					r.Check = "invalid context"
+				default:
+					probeErr := agentclient.CheckContext(ctx, client, target)
+					var httpErr *agentclient.HTTPStatusError
+					switch {
+					case probeErr == nil:
+						r.Check = "answers"
+					case errors.As(probeErr, &httpErr):
+						r.Check = fmt.Sprintf("HTTP %d", httpErr.Status)
+					case errors.Is(probeErr, agentclient.ErrInvalidResponse):
+						r.Check = "invalid agent response"
+					default:
+						r.Check = agentclient.ConnectionMessage(target.Base, probeErr, target.Redact)
+					}
 				}
 			}
-			rows = append(rows, row{
-				TokenStored: stored, storedStatus: status,
-				Project: project, Environment: env, URL: e.URL, TokenEnv: e.TokenEnv,
-				TokenSet: os.Getenv(e.TokenEnv) != "",
-			})
+			if r.Check != "answers" {
+				failed = true
+			}
+		} else {
+			r.URL = e.URL
 		}
+		rows = append(rows, r)
 	}
+
 	progress.Close()
 	if stop() {
 		return credentialSignalStatus(ctx)
@@ -269,6 +377,9 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 			return 1
 		}
 		fmt.Fprintln(out, string(b))
+		if failed {
+			return 1
+		}
 		return 0
 	}
 	if len(rows) == 0 {
@@ -282,10 +393,17 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 		if r.TokenSet {
 			set = "yes"
 		}
-		table.row(terminalSafe(r.Project), terminalSafe(r.Environment), terminalSafe(r.URL), terminalSafe(r.TokenEnv), set, s.Status(r.storedStatus))
+		columns := []string{terminalSafe(r.Project), terminalSafe(r.Environment), terminalSafe(r.URL), terminalSafe(r.TokenEnv), set, s.Status(r.storedStatus)}
+		if *check {
+			columns = append(columns, terminalSafe(r.Check))
+		}
+		table.row(columns...)
 	}
 	if err := table.write(out, s); err != nil {
 		fmt.Fprintln(errout, err)
+		return 1
+	}
+	if failed {
 		return 1
 	}
 	return 0
