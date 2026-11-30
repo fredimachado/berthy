@@ -148,8 +148,9 @@ func dockerFrame(stream byte, payload []byte) []byte {
 // server.
 type sessionFixture struct {
 	*approvalFixture
-	docker *sessionDocker
-	srv    *httptest.Server
+	docker    *sessionDocker
+	srv       *httptest.Server
+	completed chan struct{}
 }
 
 func newSessionFixture(t *testing.T, protected bool) *sessionFixture {
@@ -171,17 +172,22 @@ func newSessionFixture(t *testing.T, protected bool) *sessionFixture {
 	f.ctrl.Engine = docker
 	// A session outlives the test unless it is closed: its handler must be done before the store closes.
 	var handlers sync.WaitGroup
+	completed := make(chan struct{}, 64)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()
 		f.h.ServeHTTP(w, r)
+		select {
+		case completed <- struct{}{}:
+		default:
+		}
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() {
 		f.ctrl.CloseSessions(context.Background())
 		handlers.Wait()
 	})
-	return &sessionFixture{approvalFixture: f, docker: docker, srv: srv}
+	return &sessionFixture{approvalFixture: f, docker: docker, srv: srv, completed: completed}
 }
 
 // open sends a session request and returns the connection after the answer, and the answer.
@@ -280,7 +286,7 @@ func TestSessionStreamsStdinStdoutAndExit(t *testing.T) {
 	if _, _, err := session.ReadFrame(br); err != io.EOF {
 		t.Fatalf("after Exit: %v", err)
 	}
-	waitFor(t, func() bool { return len(f.auditLines()) == 2 })
+	f.waitHandler()
 	lines := f.auditLines()
 	if lines[0] != "alice session exec web started: sh -c echo [redacted]" || lines[1] != "alice session exec web ended: exit 7" {
 		t.Fatalf("audit %q", lines)
@@ -293,15 +299,13 @@ func TestSessionStreamsStdinStdoutAndExit(t *testing.T) {
 	f.noOperation()
 }
 
-func waitFor(t *testing.T, ok func() bool) {
-	t.Helper()
-	for i := 0; i < 200; i++ {
-		if ok() {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+func (f *sessionFixture) waitHandler() {
+	f.t.Helper()
+	select {
+	case <-f.completed:
+	case <-time.After(30 * time.Second):
+		f.t.Fatal("session handler did not finish")
 	}
-	t.Fatal("timed out")
 }
 
 func TestSessionWithoutATerminalKeepsStdoutAndStderrApart(t *testing.T) {
@@ -422,11 +426,13 @@ func TestSeventeenthSessionIsTurnedAway(t *testing.T) {
 	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(body), "too many interactive sessions") {
 		t.Fatalf("%d %s", resp.StatusCode, body)
 	}
+	f.waitHandler() // the rejected request
 	conns[0].Close()
-	waitFor(t, func() bool {
-		_, _, resp := f.open(apAdminToken, nil, sessionBody)
-		return resp.StatusCode == http.StatusSwitchingProtocols
-	})
+	f.waitHandler() // the closed session releases its slot
+	_, _, resp = f.open(apAdminToken, nil, sessionBody)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("released slot: %d", resp.StatusCode)
+	}
 }
 
 func TestClientDisconnectEndsTheSession(t *testing.T) {
@@ -443,8 +449,8 @@ func TestClientDisconnectEndsTheSession(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the command's stream stayed open")
 	}
-	waitFor(t, func() bool { return len(f.auditLines()) == 2 })
-	if got := f.auditLines()[1]; got != "alice session exec web ended: client disconnected" {
+	f.waitHandler()
+	if got := f.auditLines(); len(got) != 2 || got[1] != "alice session exec web ended: client disconnected" {
 		t.Fatalf("audit %q", got)
 	}
 }
@@ -460,8 +466,8 @@ func TestShutdownClosesOpenSessions(t *testing.T) {
 	if k, p := readFrame(t, br); k != session.Failure || p != "the agent is stopping" {
 		t.Fatalf("frame %d %q", k, p)
 	}
-	waitFor(t, func() bool { return len(f.auditLines()) == 2 })
-	if got := f.auditLines()[1]; got != "alice session exec web ended: the agent is stopping" {
+	f.waitHandler()
+	if got := f.auditLines(); len(got) != 2 || got[1] != "alice session exec web ended: the agent is stopping" {
 		t.Fatalf("audit %q", got)
 	}
 }
@@ -491,7 +497,7 @@ func TestRunSessionStreamsAndRemovesItsContainer(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the container was not removed")
 	}
-	waitFor(t, func() bool { return len(f.auditLines()) == 2 })
+	f.waitHandler()
 	lines := f.auditLines()
 	if lines[0] != "alice session run api/web started: rails console" || lines[1] != "alice session run api/web ended: exit 4" {
 		t.Fatalf("audit %q", lines)
