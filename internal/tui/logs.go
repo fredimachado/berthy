@@ -48,10 +48,16 @@ type logLine struct {
 	rendered string
 }
 
+type pickerSelection struct {
+	path  string
+	index int
+}
+
 // logsModel is the logs tab: a picker of apps, then the followed logs of the chosen one.
 type logsModel struct {
 	picker   list.Model
 	apps     []api.App
+	restore  *pickerSelection
 	vp       viewport.Model
 	grep     textinput.Model
 	grepping bool
@@ -133,7 +139,8 @@ func pickerItemStyles(st styles) list.DefaultItemStyles {
 // setApps fills the picker with the apps. apiName maps an app to the name the API takes.
 func (l *logsModel) setApps(apps []api.App, all bool, apiName func(api.App) string, now time.Time) tea.Cmd {
 	l.apps = apps
-	prev, had := l.selectedItem()
+	prev, _ := l.selectedItem()
+	l.restore = &pickerSelection{path: prev.path, index: l.picker.Index()}
 	indices, _ := api.InventoryRows(apps, all)
 	sort.SliceStable(indices, func(i, j int) bool { return apps[indices[i]].Ref.Name < apps[indices[j]].Ref.Name })
 	items := make([]list.Item, 0, len(indices))
@@ -143,18 +150,56 @@ func (l *logsModel) setApps(apps []api.App, all bool, apiName func(api.App) stri
 		items = append(items, appItem{name: sanitize(a.Ref.Name), path: apiName(a), desc: fmt.Sprintf("%s %s %d/%d %s %s", a.Ref.Kind, glyphDot, sum.running, sum.desired, glyphDot, sum.health.glyph()+" "+sum.health.label())})
 	}
 	cmd := l.picker.SetItems(items)
-	if cmd != nil {
-		l.picker, _ = l.picker.Update(cmd())
+	if cmd == nil {
+		l.restoreSelection()
 	}
-	if had {
-		for i, item := range l.picker.VisibleItems() {
-			if item.(appItem).path == prev.path {
-				l.picker.Select(i)
-				break
+	return pickerCommand(cmd)
+}
+
+type logsPickerMsg struct{ msg tea.Msg }
+
+func pickerCommand(cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			wrapped := make(tea.BatchMsg, len(batch))
+			for i, child := range batch {
+				wrapped[i] = pickerCommand(child)
 			}
+			return wrapped
+		}
+		return logsPickerMsg{msg: msg}
+	}
+}
+
+func (l *logsModel) updatePicker(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	l.picker, cmd = l.picker.Update(msg)
+	if _, ok := msg.(list.FilterMatchesMsg); ok {
+		// bubbles updates the matches without recalculating pages or bindings.
+		l.picker.SetSize(l.picker.Width(), l.picker.Height())
+		l.restoreSelection()
+	}
+	return pickerCommand(cmd)
+}
+
+func (l *logsModel) restoreSelection() {
+	if l.restore == nil {
+		return
+	}
+	items := l.picker.VisibleItems()
+	index := max(0, min(l.restore.index, len(items)-1))
+	for i, item := range items {
+		if l.restore.path != "" && item.(appItem).path == l.restore.path {
+			index = i
+			break
 		}
 	}
-	return nil
+	l.picker.Select(index)
+	l.restore = nil
 }
 
 // srcPalette is the set of colours the log sources take turns in.

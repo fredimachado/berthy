@@ -298,6 +298,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case batchMsg:
 		add(m.stream(msg))
+	case logsPickerMsg:
+		add(m.logs.updatePicker(msg.msg))
 	case infoMsg:
 		m.ok("info")
 		m.host, m.secure, m.status.infoKnown = msg.Hostname, msg.Protected, true
@@ -364,12 +366,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.openApp != "" {
 			add(m.openApp(msg.openApp))
-		}
-	default:
-		if m.active == tabLogs {
-			var c tea.Cmd
-			m.logs.picker, c = m.logs.picker.Update(msg)
-			add(c)
 		}
 	}
 	if o := m.overlay; o != nil {
@@ -829,9 +825,7 @@ func (m *Model) keyLogs(msg tea.KeyPressMsg) tea.Cmd {
 			m.logs.grep.Reset()
 			return m.startLogs()
 		}
-		var c tea.Cmd
-		m.logs.picker, c = m.logs.picker.Update(msg)
-		return c
+		return m.logs.updatePicker(msg)
 	}
 	if !m.logs.grepping && m.logs.pattern == "" && m.logs.replica == "" && key.Matches(msg, k.Back) {
 		m.stopLogs()

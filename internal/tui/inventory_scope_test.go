@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,7 +14,6 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
-	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -267,13 +267,14 @@ func TestSharedInventoryScope(t *testing.T) {
 		}},
 		{"refresh", func(t *testing.T, m *Model) {
 			keys(m, "a")
-			send(m, appsMsg{apps: apps})
+			refreshed := []api.App{apps[0], {Ref: api.AppRef{Kind: "swarm", Name: "replacement"}, Managed: &no}}
+			send(m, appsMsg{apps: refreshed})
 			keys(m, "2")
-			if v := plain(m); !strings.Contains(v, "Logs · all") || !strings.Contains(v, "foreign") {
+			if v := plain(m); !strings.Contains(v, "Logs · all") || !strings.Contains(v, "replacement") || strings.Contains(v, "foreign") {
 				t.Fatal(v)
 			}
 			keys(m, "1")
-			if v := plain(m); !strings.Contains(v, "Apps · all") || !strings.Contains(v, "foreign") {
+			if v := plain(m); !strings.Contains(v, "Apps · all") || !strings.Contains(v, "replacement") || strings.Contains(v, "foreign") {
 				t.Fatal(v)
 			}
 		}},
@@ -305,7 +306,7 @@ func deliverPickerCommands(m *Model, cmd tea.Cmd) {
 		}
 		return
 	}
-	if _, ok := msg.(list.FilterMatchesMsg); ok {
+	if _, ok := msg.(logsPickerMsg); ok {
 		_, next := m.Update(msg)
 		deliverPickerCommands(m, next)
 	}
@@ -322,5 +323,42 @@ func TestLogsPickerFilterOpensMatch(t *testing.T) {
 	m.Update(keypress("enter"))
 	if m.logs.app != "beta" {
 		t.Fatalf("opened %q, want beta", m.logs.app)
+	}
+}
+
+func TestLogsPickerScopeClampsSelection(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	yes, no := true, false
+	send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "image", Name: "alpha"}, Managed: &yes}, {Ref: api.AppRef{Kind: "swarm", Name: "zulu"}, Managed: &no}}})
+	keys(m, "2", "a", "down", "a", "enter")
+	if m.logs.app != "alpha" {
+		t.Fatalf("opened %q, want alpha", m.logs.app)
+	}
+}
+
+func TestLogsPickerFilteredScopePagination(t *testing.T) {
+	m := newTestModel(t, 80, 14)
+	m.logs.picker.FilterInput.SetVirtualCursor(false)
+	yes, no := true, false
+	apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "match-00"}, Managed: &yes}}
+	for i := 1; i <= 12; i++ {
+		apps = append(apps, api.App{Ref: api.AppRef{Kind: "swarm", Name: fmt.Sprintf("match-%02d", i)}, Managed: &no})
+	}
+	send(m, appsMsg{apps: apps})
+	for _, k := range []string{"2", "/", "m", "a", "t", "c", "h", "enter", "a"} {
+		_, cmd := m.Update(keypress(k))
+		deliverPickerCommands(m, cmd)
+	}
+	perPage := m.logs.picker.Paginator.PerPage
+	if perPage >= len(apps) {
+		t.Fatalf("fixture needs multiple pages, got %d per page", perPage)
+	}
+	for i := 0; i < perPage; i++ {
+		keys(m, "down")
+	}
+	m.Update(keypress("enter"))
+	want := fmt.Sprintf("match-%02d", perPage)
+	if m.logs.app != want {
+		t.Fatalf("opened %q, want %q on page two", m.logs.app, want)
 	}
 }

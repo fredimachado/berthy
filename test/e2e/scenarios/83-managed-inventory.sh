@@ -219,7 +219,13 @@ if [ "$code" -eq 0 ]; then
   logs_managed=$(cat "$LOG/tui-inventory/out/logs-managed.txt")
   logs_all=$(cat "$LOG/tui-inventory/out/logs-all.txt")
   expect_not_contains "logs managed scope excludes foreign service" "$logs_managed" "$foreign"
-  expect_contains "logs all scope includes foreign service" "$logs_all" "$foreign"
+  if python3 - "$LOG/tui-inventory/out/logs-all.txt" "$foreign" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+pattern = r"(?m)^│[│ ]\s*" + re.escape(sys.argv[2]) + r"\s*│\s*\n│[│ ]\s*swarm\s*·"
+sys.exit(0 if re.search(pattern, text) else 1)
+PY
+  then pass "logs all scope includes foreign service"; else fail "logs all scope includes foreign service" "$logs_all"; fi
   managed=$(cat "$LOG/tui-inventory/out/managed.txt")
   expect_not_contains "terminal managed scope excludes foreign service" "$managed" "$foreign"
   expect_not_contains "terminal managed scope excludes similar service" "$managed" "$similar"
