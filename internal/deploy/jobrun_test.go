@@ -206,12 +206,40 @@ func TestRunJobStopsTheContainerOfATimedOutRunAndKeepsItsOutput(t *testing.T) {
 func TestRunJobOfACanceledRunStopsAndRemovesTheContainer(t *testing.T) {
 	c, f := jobFixture(t)
 	f.block = true
+	f.waitEntered = make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		out jobs.Outcome
+		err error
+	}
+	done := make(chan result, 1)
+	workerDone := make(chan struct{})
 	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
+		defer close(workerDone)
+		out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, 10)
+		done <- result{out, err}
 	}()
-	out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, 10)
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-workerDone:
+		case <-time.After(testWait):
+			t.Error("job did not stop during cleanup")
+		}
+	})
+	select {
+	case <-f.waitEntered:
+	case <-time.After(testWait):
+		t.Fatal("the job never entered the container wait")
+	}
+	cancel()
+	var resultValue result
+	select {
+	case resultValue = <-done:
+	case <-time.After(testWait):
+		t.Fatal("job did not finish after cancellation")
+	}
+	out, err := resultValue.out, resultValue.err
 	if !errors.Is(err, context.Canceled) || out.TimedOut || out.Output != "" {
 		t.Fatalf("outcome %+v %v", out, err)
 	}
@@ -226,12 +254,40 @@ func TestRunJobStoppedByACancelKeepsItsOutput(t *testing.T) {
 	c, f := jobFixture(t)
 	f.block = true
 	f.tail = "halfway there\n"
+	f.waitEntered = make(chan struct{})
 	ctx, cancel := context.WithCancelCause(context.Background())
+	type result struct {
+		out jobs.Outcome
+		err error
+	}
+	done := make(chan result, 1)
+	workerDone := make(chan struct{})
 	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel(&jobs.Cancelled{By: "tok"})
+		defer close(workerDone)
+		out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, 11)
+		done <- result{out, err}
 	}()
-	out, err := c.RunJob(ctx, imageJobManifest(), "report", webJob, 11)
+	t.Cleanup(func() {
+		cancel(&jobs.Cancelled{By: "tok"})
+		select {
+		case <-workerDone:
+		case <-time.After(testWait):
+			t.Error("job did not stop during cleanup")
+		}
+	})
+	select {
+	case <-f.waitEntered:
+	case <-time.After(testWait):
+		t.Fatal("the job never entered the container wait")
+	}
+	cancel(&jobs.Cancelled{By: "tok"})
+	var resultValue result
+	select {
+	case resultValue = <-done:
+	case <-time.After(testWait):
+		t.Fatal("job did not finish after cancellation")
+	}
+	out, err := resultValue.out, resultValue.err
 	if !errors.Is(err, context.Canceled) || out.TimedOut || out.Output != "halfway there\n" || out.Container == "" {
 		t.Fatalf("outcome %+v %v", out, err)
 	}
