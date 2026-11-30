@@ -148,7 +148,8 @@ func TestContextCurrentRefusesAmbiguousProd(t *testing.T) {
 }
 
 func TestContextCurrentMakesResolutionErrorsTerminalSafe(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing\n\x1b[31m.json")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing\n\x1b[31m.json")
 	for _, json := range []bool{false, true} {
 		args := []string{"context", "current", "--config", path, "-e", "prod"}
 		if json {
@@ -156,7 +157,7 @@ func TestContextCurrentMakesResolutionErrorsTerminalSafe(t *testing.T) {
 		}
 		var out, errs bytes.Buffer
 		code := Run(args, &out, &errs)
-		want := "cannot read config " + terminalSafe(path) + "\n"
+		want := "cannot read config " + filepath.Join(dir, "missing") + ` \x1b[31m.json` + "\n"
 		if code != 1 || out.Len() != 0 || errs.String() != want {
 			t.Errorf("json %t: code %d stdout %q stderr %q, want %q", json, code, out.String(), errs.String(), want)
 		}
