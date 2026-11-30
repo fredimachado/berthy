@@ -685,3 +685,22 @@ func TestInteractiveResizePanicDropsVolumeLease(t *testing.T) {
 		t.Fatalf("lease finishes: %d", finished)
 	}
 }
+
+// closeErrorConn closes its peer while reporting that the close failed.
+type closeErrorConn struct{ net.Conn }
+
+func (c closeErrorConn) Close() error {
+	_ = c.Conn.Close()
+	return errors.New("close failed")
+}
+
+func TestSessionCloseReportsStreamCloseFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a, b := net.Pipe()
+	defer b.Close()
+	c := &Controller{}
+	s := &Session{ctx: ctx, cancel: cancel, stream: engine.NewStream(ctx, closeErrorConn{a}), c: c, release: func(context.Context) error { return nil }}
+	if err := s.Close(context.Background()); err == nil || err.Error() != "close failed" {
+		t.Fatalf("Close = %v, want stream close failure", err)
+	}
+}

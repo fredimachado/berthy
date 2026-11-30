@@ -381,8 +381,11 @@ func (s *Session) Wait(ctx context.Context) (int, error) { return s.wait(ctx) }
 func (s *Session) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.cancel()
-		s.stream.Close()
+		streamErr := s.stream.Close()
 		s.closeErr = s.release(ctx)
+		if s.closeErr == nil {
+			s.closeErr = streamErr
+		}
 		s.c.sessions.remove(s)
 	})
 	return s.closeErr
