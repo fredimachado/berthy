@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -161,27 +162,48 @@ func TestLogsPostsProtobufRecordsWithHeadersAndResource(t *testing.T) {
 }
 
 func TestLogsSendsNothingWithoutAConfiguration(t *testing.T) {
-	rc := newLogReceiver(t)
-	calls := 0
-	l := &Logs{Env: "lab", Config: func(context.Context) (*Config, error) { calls++; return nil, nil }}
-	l.Emit(t.Context(), sampleRecord("deploy started"))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	l.Run(ctx)
-	if calls == 0 {
-		t.Fatal("configuration was not read")
-	}
-	if n := len(rc.records()); n != 0 {
-		t.Fatalf("%d records sent without a configuration", n)
-	}
-	// And with no Config function at all.
-	l2 := &Logs{Env: "lab"}
-	l2.Emit(t.Context(), sampleRecord("deploy started"))
-	l2.Run(ctx)
-	if n := len(rc.records()); n != 0 {
-		t.Fatalf("%d records sent without a Config function", n)
+	var attempts atomic.Int32
+	previous := http.DefaultClient.Transport
+	http.DefaultClient.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+	})
+	t.Cleanup(func() { http.DefaultClient.Transport = previous })
+	for _, withConfig := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			read := make(chan struct{}, 1)
+			l := &Logs{Env: "lab"}
+			if withConfig {
+				l.Config = func(context.Context) (*Config, error) { read <- struct{}{}; return nil, nil }
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); l.Run(ctx) }()
+			defer func() { cancel(); <-done }()
+			l.Emit(ctx, sampleRecord("deploy started"))
+			synctest.Wait()
+			if withConfig {
+				select {
+				case <-read:
+				default:
+					t.Fatal("configuration was not read while running")
+				}
+			}
+			if len(l.q()) != 0 {
+				t.Fatal("record was not processed while running")
+			}
+			cancel()
+			<-done
+			if n := attempts.Load(); n != 0 {
+				t.Fatalf("%d HTTP attempts without configuration (Config present: %v)", n, withConfig)
+			}
+		})
 	}
 }
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestLogsFullQueueDropsInsteadOfBlocking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
