@@ -459,22 +459,18 @@ func TestApprovedOperationReportsItsOperationAndRunsAsTheAgent(t *testing.T) {
 	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.OperationID == "" || w.Header().Get("Location") != accepted.EventsURL {
 		t.Fatalf("approve: %d %v %s", w.Code, w.Header(), w.Body.String())
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		op, err := f.s.Operation(context.Background(), accepted.OperationID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if op.ActorName != "claude-admin (approved by alice)" || op.ActorID == "" {
-			t.Fatalf("the operation did not run as the agent: %q", op.ActorName)
-		}
-		if op.State != "running" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("operation did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := f.ctrl.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	op, err := f.s.Operation(context.Background(), accepted.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.ActorName != "claude-admin (approved by alice)" || op.ActorID == "" {
+		t.Fatalf("the operation did not run as the agent: %q", op.ActorName)
+	}
+	if op.State == "running" {
+		t.Fatal("operation did not finish")
 	}
 	if a, _ := f.s.Approval(context.Background(), h.ID); a.Result != "operation "+accepted.OperationID {
 		t.Fatalf("result %q", a.Result)
