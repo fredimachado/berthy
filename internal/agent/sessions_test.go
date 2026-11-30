@@ -283,8 +283,14 @@ func TestSessionStreamsStdinStdoutAndExit(t *testing.T) {
 	if k, p := readFrame(t, br); k != session.Exit || p != `{"code":7}` {
 		t.Fatalf("frame %d %q", k, p)
 	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := session.ReadFrame(br); err != io.EOF {
 		t.Fatalf("after Exit: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
 	}
 	f.waitHandler()
 	lines := f.auditLines()
@@ -461,10 +467,19 @@ func TestShutdownClosesOpenSessions(t *testing.T) {
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("%d", resp.StatusCode)
 	}
-	_ = conn
-	f.ctrl.CloseSessions(context.Background())
+	shutdownDone := make(chan struct{})
+	go func() { f.ctrl.CloseSessions(context.Background()); close(shutdownDone) }()
+	defer func() { conn.Close(); <-shutdownDone }()
 	if k, p := readFrame(t, br); k != session.Failure || p != "the agent is stopping" {
 		t.Fatalf("frame %d %q", k, p)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-shutdownDone:
+	case <-time.After(30 * time.Second):
+		t.Fatal("session shutdown did not finish")
 	}
 	f.waitHandler()
 	if got := f.auditLines(); len(got) != 2 || got[1] != "alice session exec web ended: the agent is stopping" {
@@ -488,6 +503,9 @@ func TestRunSessionStreamsAndRemovesItsContainer(t *testing.T) {
 	session.WriteFrame(conn, session.CloseStdin, nil)
 	if k, p := readFrame(t, br); k != session.Exit || p != `{"code":4}` {
 		t.Fatalf("frame %d %q", k, p)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case id := <-f.docker.removed:
