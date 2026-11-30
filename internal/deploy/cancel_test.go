@@ -92,9 +92,9 @@ func requireRefused(t *testing.T, c *Controller, id, want string) {
 
 func requireNothingDeployed(t *testing.T, f *cancelFake, s *state.Store) {
 	t.Helper()
-	f.positiveEngine.mu.Lock()
-	defer f.positiveEngine.mu.Unlock()
-	if f.positiveEngine.spec != nil {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.spec != nil {
 		t.Error("a service exists")
 	}
 	if _, err := s.Applied(context.Background(), "web"); !errors.Is(err, sql.ErrNoRows) {
@@ -228,9 +228,9 @@ func TestCancelWhileWaitingForHealthRestoresThePreviousVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCancelled(t, waitOperation(t, s, op.ID), "rolled_back")
-	f.positiveEngine.mu.Lock()
-	spec := string(f.positiveEngine.spec)
-	f.positiveEngine.mu.Unlock()
+	f.mu.Lock()
+	spec := string(f.spec)
+	f.mu.Unlock()
 	if !strings.Contains(spec, first.ID) || strings.Contains(spec, op.ID) {
 		t.Errorf("the previous version is not back: %s", spec)
 	}

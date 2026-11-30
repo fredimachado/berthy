@@ -58,8 +58,8 @@ func (f *budgetEngine) UpdateService(_ context.Context, id string, _ uint64, spe
 	if f.start.IsZero() {
 		f.start = time.Now()
 	}
-	f.boundFake.mu.Lock()
-	defer f.boundFake.mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for i := range f.services {
 		if f.services[i].ID == id {
 			f.updates++

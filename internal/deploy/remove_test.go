@@ -33,7 +33,7 @@ func (d *volumeDocker) DeleteService(ctx context.Context, id string) error {
 	if d.onDelete != nil {
 		d.onDelete(id)
 	}
-	d.loggedEngine.calls.add("service delete " + id)
+	d.calls.add("service delete " + id)
 	return d.loggedEngine.DeleteService(ctx, id)
 }
 
@@ -56,7 +56,7 @@ func (d *volumeDocker) RemoveVolume(_ context.Context, name string) error {
 	}
 	delete(d.volumes, name)
 	d.removed = append(d.removed, name)
-	d.loggedEngine.calls.add("volume remove " + name)
+	d.calls.add("volume remove " + name)
 	return nil
 }
 
