@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -67,32 +66,58 @@ func TestStatsRouteRequiresAuthentication(t *testing.T) {
 		t.Fatalf("stats: %d %s", w.Code, w.Body.String())
 	}
 }
-func TestStatsWatchStreamsInitialSample(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c := metrics.New(metrics.NewHostReader(), nilDocker{})
-	go c.Run(ctx)
-	deadline := time.Now().Add(time.Second)
-	for {
-		if _, ok := c.Latest(); ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no sample")
-		}
-		runtime.Gosched()
+
+type flushRecorder struct {
+	*httptest.ResponseRecorder
+	flushed chan struct{}
+}
+
+func (w *flushRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	select {
+	case w.flushed <- struct{}{}:
+	default:
 	}
+}
+
+func TestStatsWatchStreamsInitialSample(t *testing.T) {
+	collectorCtx, stopCollector := context.WithCancel(context.Background())
+	cpu := 42.0
+	c := metrics.New(fixedHost{metrics.Host{CPUPercent: &cpu}}, nilDocker{})
+	sampled, stop := c.Subscribe()
+	defer stop()
+	collectorDone := make(chan struct{})
+	go func() { c.Run(collectorCtx); close(collectorDone) }()
+	defer func() { stopCollector(); <-collectorDone }()
+	select {
+	case <-sampled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no sample")
+	}
+	stopCollector()
+	<-collectorDone
+	ctx, cancel := context.WithCancel(context.Background())
 	cfg := Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest("bty.demo.lab." + strings.Repeat("a", 64)), Scope: "read"}}}
 	req := httptest.NewRequest("GET", "/v1/projects/demo/environments/lab/stats?watch=1", nil).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer bty.demo.lab."+strings.Repeat("a", 64))
-	w := httptest.NewRecorder()
+	w := &flushRecorder{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{}, 1)}
 	done := make(chan struct{})
 	go func() { HandlerWithMetrics(cfg, nil, c).ServeHTTP(w, req); close(done) }()
-	time.Sleep(50 * time.Millisecond)
+	defer func() { cancel(); <-done }()
+	select {
+	case <-w.flushed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stats stream did not flush")
+	}
 	cancel()
 	<-done
-	if !strings.Contains(w.Body.String(), "data: ") {
-		t.Fatalf("missing event: %s", w.Body.String())
+	event, _, ok := strings.Cut(w.Body.String(), "\n\n")
+	if !ok || !strings.HasPrefix(event, "event: stats\ndata: ") {
+		t.Fatalf("invalid stats event: %s", w.Body.String())
+	}
+	var sample metrics.Sample
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(event, "event: stats\ndata: ")), &sample); err != nil || sample.Host.CPUPercent == nil || *sample.Host.CPUPercent != cpu {
+		t.Fatalf("invalid stats sample: %s (%v)", event, err)
 	}
 }
 

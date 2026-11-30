@@ -437,7 +437,7 @@ func TestSetDryRunFindsTheTagNameBeforeTheComma(t *testing.T) {
 	for _, v := range []any{&struct {
 		DryRun bool `json:"dry_runs"`
 	}{}, &struct {
-		DryRun bool `json:"x,dry_run"`
+		DryRun bool `json:"x,dry_run"` //nolint:staticcheck // The invalid option tests tag-name matching.
 	}{}, reflect.New(reflect.StructOf([]reflect.StructField{{Name: "dryRun", PkgPath: "agent", Type: reflect.TypeOf(false), Tag: `json:"dry_run"`}})).Interface()} {
 		if setDryRun(v) {
 			t.Errorf("matched %T", v)

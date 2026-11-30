@@ -7,8 +7,8 @@ import (
 )
 
 func TestReadSharedContracts(t *testing.T) {
-	var _ func(state.Operation) api.Operation = publicOperation
-	var _ func(state.Release) api.HistoryEntry = publicRelease
+	var _ func(state.Operation) api.Operation = publicOperation //nolint:staticcheck // The explicit signature checks the wire contract.
+	var _ func(state.Release) api.HistoryEntry = publicRelease  //nolint:staticcheck // The explicit signature checks the wire contract.
 	_ = api.TerminalEvent{}
 	_ = api.OperationOutput{}
 	_ = api.Diagnostics{}

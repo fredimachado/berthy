@@ -371,7 +371,7 @@ func (w *Monitoring) serviceTarget(ctx context.Context, m manifest.Manifest, s m
 // excepted.
 func (w *Monitoring) projectServices(ctx context.Context, project string) ([]string, error) {
 	if w.engine == nil {
-		return nil, errors.New("Docker unavailable")
+		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	}
 	containers, err := w.engine.InventoryContainers(ctx)
 	if err != nil {
@@ -536,7 +536,7 @@ func (w *Monitoring) staleAppChecks(ctx context.Context) []monitor.Check {
 // inventory returns the apps and their replicas, as the API shows them.
 func (w *Monitoring) inventory(ctx context.Context) ([]api.App, error) {
 	if w.engine == nil {
-		return nil, errors.New("Docker unavailable")
+		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	}
 	ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -52,8 +52,8 @@ func TestLockDriftRefused(t *testing.T) {
 }
 
 func TestLockSharedContract(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.LockRequest]) = (*routeRuntime).handleLockAcquire
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.LockRequest]) = (*routeRuntime).handleLockRelease
+	var _ func(*routeRuntime, routeCall, readRouteBody[api.LockRequest]) = (*routeRuntime).handleLockAcquire //nolint:staticcheck // The explicit signature checks the wire contract.
+	var _ func(*routeRuntime, routeCall, readRouteBody[api.LockRequest]) = (*routeRuntime).handleLockRelease //nolint:staticcheck // The explicit signature checks the wire contract.
 	_ = api.LockPlan{Action: "lock release"}
 	_ = api.LockStatus{Locked: false}
 	_ = api.OK{OK: true}

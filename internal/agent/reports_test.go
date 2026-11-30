@@ -297,15 +297,16 @@ func TestDeployReportsLogAMissingBotTokenSecret(t *testing.T) {
 
 // logsReceiver is an OTLP/HTTP logs endpoint that keeps the records it receives.
 type logsReceiver struct {
-	srv *httptest.Server
-	mu  sync.Mutex
-	got []*logspb.LogRecord
-	res map[string]string
+	srv      *httptest.Server
+	mu       sync.Mutex
+	got      []*logspb.LogRecord
+	res      map[string]string
+	received chan struct{}
 }
 
 func newLogsReceiver(t *testing.T) *logsReceiver {
 	t.Helper()
-	rc := &logsReceiver{res: map[string]string{}}
+	rc := &logsReceiver{res: map[string]string{}, received: make(chan struct{}, 1)}
 	rc.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.URL.Path != "/v1/logs" || r.Header.Get("Authorization") != "Bearer TEST-ONLY-LOGS" {
@@ -327,6 +328,10 @@ func newLogsReceiver(t *testing.T) *logsReceiver {
 				rc.got = append(rc.got, sl.GetLogRecords()...)
 			}
 		}
+		select {
+		case rc.received <- struct{}{}:
+		default:
+		}
 	}))
 	t.Cleanup(rc.srv.Close)
 	return rc
@@ -336,6 +341,22 @@ func (rc *logsReceiver) records() []*logspb.LogRecord {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	return append([]*logspb.LogRecord(nil), rc.got...)
+}
+
+func (rc *logsReceiver) waitRecords(t *testing.T, count int) []*logspb.LogRecord {
+	t.Helper()
+	watchdog := time.NewTimer(15 * time.Second)
+	defer watchdog.Stop()
+	for {
+		if records := rc.records(); len(records) >= count {
+			return records
+		}
+		select {
+		case <-rc.received:
+		case <-watchdog.C:
+			t.Fatalf("received %d log records, want %d while the worker is running", len(rc.records()), count)
+		}
+	}
 }
 
 func recordAttrs(r *logspb.LogRecord) (map[string]string, map[string]int64) {
@@ -361,20 +382,6 @@ func telemetryAlertStore(t *testing.T, endpoint string) *state.Store {
 	return s
 }
 
-func waitRecords(t *testing.T, rc *logsReceiver, n int) []*logspb.LogRecord {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		if got := rc.records(); len(got) >= n {
-			return got
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("received %d log records, want %d", len(rc.records()), n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *testing.T) {
 	rc := newLogsReceiver(t)
 	r := NewReports(monitoringConfig(""), telemetryAlertStore(t, rc.srv.URL), nil)
@@ -395,8 +402,12 @@ func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *test
 	r.OperationEnded(ctx, end)
 	r.OperationStarted(ctx, restartStart)
 	r.OperationEnded(ctx, restartEnd)
+	r.Wait()
 
-	recs := waitRecords(t, rc, 4)
+	rc.waitRecords(t, 4)
+	cancel()
+	<-done
+	recs := rc.records()
 	if len(recs) != 4 {
 		t.Fatalf("%d records", len(recs))
 	}
@@ -456,7 +467,7 @@ func TestReportsSendNoTelemetryWithoutAConfiguration(t *testing.T) {
 	go func() { defer close(done); r.Run(ctx) }()
 	r.OperationStarted(ctx, failedDeploy())
 	r.OperationEnded(ctx, succeededDeploy())
-	time.Sleep(100 * time.Millisecond)
+	r.Wait()
 	cancel()
 	<-done
 	if n := len(rc.records()); n != 0 {
@@ -477,7 +488,13 @@ func TestReportsTellTelemetryOfAResumedEndButNotTelegram(t *testing.T) {
 	e.State, e.Resumed = "failed", true
 	r.OperationEnded(ctx, e)
 	r.Wait()
-	waitRecords(t, rc, 1)
+	rc.waitRecords(t, 1)
+	cancel()
+	<-done
+	recs := rc.records()
+	if len(recs) != 1 || recs[0].GetBody().GetStringValue() != "deploy failed" {
+		t.Fatalf("records: %v", recs)
+	}
 	if got := tg.texts(); len(got) != 0 {
 		t.Fatalf("messages %q", got)
 	}

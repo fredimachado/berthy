@@ -142,13 +142,13 @@ func TestDoctorAsksTheRegistryAboutItsPassword(t *testing.T) {
 	putRegistryPassword(t, s, host, "pw-one")
 	cfg := monitoringConfig("")
 
-	checks, body := credentialDoctor(t, cfg, s)
+	checks, _ := credentialDoctor(t, cfg, s)
 	if c := checks["registry:"+host]; !c.OK || c.Critical || c.Detail != "accepted" {
 		t.Fatalf("right password: %+v", c)
 	}
 
 	reg.accept("pw-two")
-	checks, body = credentialDoctor(t, cfg, s)
+	checks, body := credentialDoctor(t, cfg, s)
 	c := checks["registry:"+host]
 	if c.OK || c.Critical || !strings.HasPrefix(c.Detail, "refused: ") || !strings.HasSuffix(c.Detail, "run berthy secret set REGISTRY_TOKEN --registry "+host+" -e lab") {
 		t.Fatalf("changed password: %+v", c)
@@ -256,26 +256,26 @@ func TestDoctorAsksCloudflareAboutItsToken(t *testing.T) {
 	setIngress(t, s)
 	putPlainSecret(t, s, "CF_API_TOKEN", "cf-token-1")
 
-	checks, body := credentialDoctor(t, cfg, s)
+	checks, _ := credentialDoctor(t, cfg, s)
 	if c := checks["cloudflare_token"]; !c.OK || c.Critical || c.Detail != "accepted" {
 		t.Fatalf("active token: %+v", c)
 	}
 
 	far := time.Now().Add(40 * 24 * time.Hour)
 	f.SetTokenExpiry(far)
-	checks, body = credentialDoctor(t, cfg, s)
+	checks, _ = credentialDoctor(t, cfg, s)
 	if c := checks["cloudflare_token"]; !c.OK || c.Critical || c.Detail != "accepted, expires "+far.UTC().Format("2006-01-02") {
 		t.Fatalf("far expiry: %+v", c)
 	}
 
 	f.SetTokenExpiry(time.Now().Add(5 * 24 * time.Hour))
-	checks, body = credentialDoctor(t, cfg, s)
+	checks, _ = credentialDoctor(t, cfg, s)
 	if c := checks["cloudflare_token"]; c.OK || c.Critical || !strings.HasPrefix(c.Detail, "expires in ") || !strings.Contains(c.Detail, "berthy secret set CF_API_TOKEN -e lab") {
 		t.Fatalf("near expiry: %+v", c)
 	}
 
 	putPlainSecret(t, s, "CF_API_TOKEN", "cf-token-2")
-	checks, body = credentialDoctor(t, cfg, s)
+	checks, body := credentialDoctor(t, cfg, s)
 	if c := checks["cloudflare_token"]; c.OK || c.Critical || c.Detail != "refused: Cloudflare does not accept the token: it is wrong, expired or disabled: run berthy secret set CF_API_TOKEN -e lab" {
 		t.Fatalf("wrong token: %+v", c)
 	}
@@ -407,7 +407,7 @@ func TestDoctorPutsCredentialChecksAfterCompose(t *testing.T) {
 		return -1
 	}
 	compose, credential, lock := index("compose"), index("registry:"+host), index("lock")
-	if compose < 0 || credential < 0 || lock < 0 || !(compose < credential && credential < lock) {
+	if compose < 0 || credential < 0 || lock < 0 || (compose >= credential || credential >= lock) {
 		t.Fatalf("order: compose %d, credential %d, lock %d in %v", compose, credential, lock, names)
 	}
 }

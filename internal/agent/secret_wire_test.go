@@ -99,8 +99,8 @@ func TestGuidedSecretProtectedPlanWire(t *testing.T) {
 }
 
 func TestSecretSharedContracts(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.SecretRequest]) = (*routeRuntime).handleSecretSet
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.SecretRequest]) = (*routeRuntime).handleSecretDelete
+	var _ func(*routeRuntime, routeCall, readRouteBody[api.SecretRequest]) = (*routeRuntime).handleSecretSet    //nolint:staticcheck // The explicit signature checks the wire contract.
+	var _ func(*routeRuntime, routeCall, readRouteBody[api.SecretRequest]) = (*routeRuntime).handleSecretDelete //nolint:staticcheck // The explicit signature checks the wire contract.
 	_ = api.SecretInfo{}
 	_ = api.SecretPlan{}
 	_ = api.SecretSetResult{}

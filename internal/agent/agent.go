@@ -325,7 +325,7 @@ func (rt *routeRuntime) handleHostedEnvironments(call routeCall) {
 
 func (rt *routeRuntime) handleApps(call routeCall) {
 	if rt.e == nil {
-		writeReadResult(call.w, nil, fmt.Errorf("Docker unavailable"))
+		writeReadResult(call.w, nil, fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 		return
 	}
 	apps, err := appInventory(call.readCtx, rt.e, rt.d)
@@ -339,7 +339,7 @@ func (rt *routeRuntime) handleApps(call routeCall) {
 func (rt *routeRuntime) handleApp(call routeCall) {
 	w, ctx, name := call.w, call.readCtx, call.rest[1]
 	if rt.e == nil {
-		writeReadResult(w, nil, fmt.Errorf("Docker unavailable"))
+		writeReadResult(w, nil, fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 		return
 	}
 	apps, err := appInventory(ctx, rt.e, rt.d)
@@ -440,7 +440,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		MinAPIVersion string
 	}
 	if e == nil {
-		err = fmt.Errorf("Docker unavailable")
+		err = fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	} else {
 		err = e.Get(ctx, "/version", &dockerVersion)
 	}
