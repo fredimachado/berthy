@@ -184,7 +184,9 @@ func newSessionFixture(t *testing.T, protected bool) *sessionFixture {
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() {
-		f.ctrl.CloseSessions(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		f.ctrl.CloseSessions(ctx)
 		handlers.Wait()
 	})
 	return &sessionFixture{approvalFixture: f, docker: docker, srv: srv, completed: completed}
@@ -467,9 +469,10 @@ func TestShutdownClosesOpenSessions(t *testing.T) {
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("%d", resp.StatusCode)
 	}
+	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	shutdownDone := make(chan struct{})
-	go func() { f.ctrl.CloseSessions(context.Background()); close(shutdownDone) }()
-	defer func() { conn.Close(); <-shutdownDone }()
+	go func() { f.ctrl.CloseSessions(shutdownCtx); close(shutdownDone) }()
+	defer func() { conn.Close(); cancelShutdown(); <-shutdownDone }()
 	if k, p := readFrame(t, br); k != session.Failure || p != "the agent is stopping" {
 		t.Fatalf("frame %d %q", k, p)
 	}
