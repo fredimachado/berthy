@@ -831,7 +831,9 @@ func (c *Controller) recoverRemove(ctx context.Context, op state.Operation, inte
 		switch i.Kind {
 		case removeServiceKind:
 			if err := c.deleteBoundService(ctx, i); err == nil {
-				_ = c.Store.MarkStep(ctx, op.ID, i.Ordinal, "finished", json.RawMessage(`{}`))
+				if err := c.Store.MarkStep(ctx, op.ID, i.Ordinal, "finished", json.RawMessage(`{}`)); err != nil {
+					return errRemoveJournal
+				}
 			}
 		case composeDownKind:
 			// A later removal reserves the project before repeating its destructive down.

@@ -10,7 +10,7 @@ import (
 	"berthy/internal/state"
 )
 
-func refuseFinishedReceipt(t *testing.T, dir, kind string) {
+func refuseFinishedReceipt(t *testing.T, dir, kind string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
 	if err != nil {
@@ -21,6 +21,7 @@ func refuseFinishedReceipt(t *testing.T, dir, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return db
 }
 
 func TestComposeFailureReportsUnwrittenReceipt(t *testing.T) {
@@ -73,5 +74,38 @@ func TestRemoveFailureReportsUnwrittenReceipt(t *testing.T) {
 	stored, err := s.Operation(ctx, op.ID)
 	if err != nil || stored.State != "interrupted" {
 		t.Fatalf("recovered operation: %+v, %v", stored, err)
+	}
+}
+
+func TestRecoveryKeepsRemovalWhenReceiptCannotBeWritten(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "recover-receipt", ActorID: "admin", Kind: "remove", App: "web", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 1, Kind: removeServiceKind, Name: "gone", ServiceID: "id", Desired: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	db := refuseFinishedReceipt(t, dir, removeServiceKind)
+	c := &Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
+	err = c.Recover(ctx)
+	if err == nil {
+		t.Error("recovery succeeded without its receipt")
+	}
+	active, readErr := s.Active(ctx)
+	if readErr != nil || active.ID != op.ID || active.State != "running" {
+		t.Errorf("active operation: %+v, %v", active, readErr)
+	}
+	if _, err = db.Exec(`DROP TRIGGER refuse_finished`); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Recover(ctx); err != nil {
+		t.Fatalf("retry recovery: %v", err)
+	}
+	got, err := s.Operation(ctx, op.ID)
+	if err != nil || got.State != "interrupted" {
+		t.Fatalf("operation: %+v, %v", got, err)
 	}
 }
