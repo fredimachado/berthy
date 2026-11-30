@@ -1,10 +1,13 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"berthy/internal/state"
@@ -174,5 +177,36 @@ func TestRestoreCommandFailureReportsUnwrittenReceipt(t *testing.T) {
 	steps, err := s.Intents(ctx, op.ID)
 	if err != nil || len(steps) != 1 || steps[0].Phase != "issued" {
 		t.Fatalf("issued intent: %+v, %v", steps, err)
+	}
+}
+
+func TestCancelReportsAuditWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "audit", ActorID: "admin", Kind: "remove", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish(ctx, op.ID, state.Outcome{State: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err = db.Exec(`CREATE TRIGGER refuse_cancel_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT,'private-audit-detail'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	c := &Controller{Store: s, Log: slog.New(slog.NewJSONHandler(&output, nil))}
+	plan, err := c.Cancel(ctx, Actor{ID: "admin", Name: "ops"}, op.ID, false)
+	var refusal CancelRefused
+	if !errors.As(err, &refusal) || string(refusal) != "a remove cannot be cancelled" || plan.Accepted {
+		t.Fatalf("cancel: %+v, %v", plan, err)
+	}
+	if records := localLogs(t, &output, "audit record failed"); len(records) != 1 || strings.Contains(output.String(), "private-audit-detail") {
+		t.Fatalf("want one fixed audit diagnostic without store details, got %s", output.String())
 	}
 }
