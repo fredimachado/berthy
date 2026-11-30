@@ -219,11 +219,12 @@ func TestSessionNeedsAnAdministratorAndAValidRequest(t *testing.T) {
 // runSessionFake is the Docker side of a run session: the run fake with attach and resize.
 type runSessionFake struct {
 	*runFake
-	streams *pipeStreams
-	stopped chan struct{}
-	once    sync.Once
-	hold    bool          // WaitContainer returns only once the container is stopped
-	gate    chan struct{} // when set, AttachSession returns only once it is closed
+	streams  *pipeStreams
+	stopped  chan struct{}
+	once     sync.Once
+	hold     bool          // WaitContainer returns only once the container is stopped
+	gate     chan struct{} // when set, AttachSession returns only once it is closed
+	attached chan struct{}
 }
 
 func newRunSessionFake() *runSessionFake {
@@ -231,6 +232,9 @@ func newRunSessionFake() *runSessionFake {
 }
 func (f *runSessionFake) AttachSession(ctx context.Context, id string) (*engine.Stream, error) {
 	f.log("attach " + id)
+	if f.attached != nil {
+		f.attached <- struct{}{}
+	}
 	if f.gate != nil {
 		<-f.gate
 	}
@@ -393,16 +397,28 @@ func TestRunSessionPastItsTimeoutIsStoppedAndReported(t *testing.T) {
 func TestRunSessionWithoutATimeoutHasNoTimeLimit(t *testing.T) {
 	c, f := runSessionFixture(t)
 	f.hold = true
-	ctx := context.Background()
-	s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close(ctx)
-	time.Sleep(1200 * time.Millisecond)
-	if strings.Contains(f.callList(), "stop") {
-		t.Errorf("stopped without a limit: %s", f.callList())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		start := time.Now()
+		s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close(ctx)
+		type observation struct {
+			at    time.Time
+			calls string
+		}
+		observed := make(chan observation, 1)
+		time.AfterFunc(2*time.Hour, func() { observed <- observation{time.Now(), f.callList()} })
+		got := <-observed
+		if elapsed := got.at.Sub(start); elapsed != 2*time.Hour {
+			t.Fatalf("observed after %v", elapsed)
+		}
+		if strings.Contains(got.calls, "stop") {
+			t.Errorf("stopped without a limit: %s", got.calls)
+		}
+	})
 }
 
 func TestSessionIsRefusedBeforeAnythingIsCreated(t *testing.T) {
@@ -554,22 +570,43 @@ func TestNoSessionOpensOnceTheAgentIsStopping(t *testing.T) {
 func TestCloseSessionsWhileASessionIsBeingOpenedLeavesNothingHalfClosed(t *testing.T) {
 	c, f := runSessionFixture(t)
 	f.gate = make(chan struct{})
+	f.attached = make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
 	opened := make(chan error, 1)
+	exited := make(chan struct{})
+	var release sync.Once
 	go func() {
-		_, err := c.OpenSession(context.Background(), sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"cat"}})
+		defer close(exited)
+		s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"cat"}})
+		if s != nil {
+			_ = s.Close(context.Background())
+		}
 		opened <- err
 	}()
-	for i := 0; i < 200 && !strings.Contains(f.callList(), "attach"); i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !strings.Contains(f.callList(), "attach") {
+	t.Cleanup(func() {
+		cancel()
+		release.Do(func() { close(f.gate) })
+		select {
+		case <-exited:
+		case <-time.After(testWait):
+			t.Error("opening session did not exit during cleanup")
+		}
+	})
+	select {
+	case <-f.attached:
+	case <-time.After(testWait):
 		t.Fatal("the session did not get as far as the attach")
 	}
 	c.CloseSessions(context.Background())
-	close(f.gate)
-	var r Refusal
-	if err := <-opened; !errors.As(err, &r) || r != errSessionsStopped {
-		t.Fatalf("the session that was opening: %v", err)
+	release.Do(func() { close(f.gate) })
+	select {
+	case err := <-opened:
+		var r Refusal
+		if !errors.As(err, &r) || r != errSessionsStopped {
+			t.Fatalf("the session that was opening: %v", err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the opening session did not finish")
 	}
 	if got := f.callList(); !strings.HasSuffix(got, "remove") || c.sessions.used != 0 {
 		t.Errorf("calls %s, %d sessions", got, c.sessions.used)
