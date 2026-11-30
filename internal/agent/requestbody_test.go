@@ -554,7 +554,13 @@ func TestRequestBodyDeadline(t *testing.T) {
 				default:
 					t.Fatal("handler did not start")
 				}
-				time.Sleep(10*time.Second - time.Nanosecond)
+				start := time.Now()
+				boundaries := make(chan time.Time, 2)
+				time.AfterFunc(10*time.Second-time.Nanosecond, func() { boundaries <- time.Now() })
+				time.AfterFunc(10*time.Second, func() { boundaries <- time.Now() })
+				if at := <-boundaries; !at.Equal(start.Add(10*time.Second - time.Nanosecond)) {
+					t.Fatalf("first observation at %v", at)
+				}
 				synctest.Wait()
 				select {
 				case got := <-answer:
@@ -562,7 +568,9 @@ func TestRequestBodyDeadline(t *testing.T) {
 					t.Fatalf("request ended before deadline: %+v", got)
 				default:
 				}
-				time.Sleep(time.Nanosecond)
+				if at := <-boundaries; !at.Equal(start.Add(10 * time.Second)) {
+					t.Fatalf("deadline observation at %v", at)
+				}
 				synctest.Wait()
 				select {
 				case got := <-answer:
