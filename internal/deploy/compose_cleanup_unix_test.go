@@ -9,6 +9,9 @@ import (
 )
 
 func refuseComposeCleanup(t *testing.T, dir string) error {
+	if os.Geteuid() == 0 {
+		t.Skip("requires directory write permissions enforced against a non-root user")
+	}
 	parent := filepath.Dir(dir)
 	if err := os.Chmod(parent, 0500); err != nil {
 		return err
