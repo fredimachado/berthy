@@ -221,3 +221,21 @@
 - Proven: Reusing the service inspection label for the running image check failed the image mismatch assertion.
 - Existing violations: One shared label split across four check categories; none baselined.
 - Follow-up: none.
+
+## 2026-12-01: Record all Compose preflight failures
+
+- Rule: In Compose execution, route staging and planning failures through one diagnostic recording path because registry credentials can fail before the Compose plan starts.
+- Level: 2. The execution path and HTTP response require a behavioral regression test.
+- Enforced by: TestComposePreflightDiagnosticsAreAvailableOverHTTP.
+- Proven: Restricting recording to composePlanIn returned HTTP 404 for the missing registry credential.
+- Existing violations: One incomplete recording path fixed; none baselined.
+- Follow-up: none.
+
+## 2026-12-01: Distinguish deploy preparation checks
+
+- Rule: In image deploy preflight, identify the failing preparation check because network and registry failures need different follow-up.
+- Level: 2. Runtime failures need a behavioral check.
+- Enforced by: TestDeployPreflightDistinguishesNetworkAndImageResolution.
+- Proven: Reusing the overlay label for image resolution failed the image-resolution assertion.
+- Existing violations: One shared label split by preparation check; none baselined.
+- Follow-up: none.

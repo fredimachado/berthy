@@ -89,7 +89,13 @@ func requestedTag(image string) string {
 	return ""
 }
 
-func (c *Controller) prepare(ctx context.Context, req Request, image string) (Plan, error) {
+func (c *Controller) prepare(ctx context.Context, req Request, image string) (result Plan, resultErr error) {
+	check := "deployment role health configuration"
+	defer func() {
+		if resultErr != nil {
+			resultErr = preflightCheck(check, resultErr)
+		}
+	}()
 	// The tag is read from the requested image: prepare pins p.Image to its digest below.
 	p := Plan{App: req.App, Image: image, Tag: requestedTag(image)}
 	app := req.Manifest.Apps[req.App]
@@ -110,6 +116,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (Pl
 		}
 	}
 
+	check = "deployment overlay network"
 	if c.Engine == nil {
 		return Plan{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
@@ -120,20 +127,24 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (Pl
 	if n.Name != req.Manifest.NetworkName(c.Environment) || n.Driver != "overlay" || n.Scope != "swarm" || !n.Attachable {
 		return Plan{}, errors.New("network must be an attachable swarm overlay")
 	}
+	check = "deployment image reference"
 	named, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
 		return Plan{}, err
 	}
 	host := reference.Domain(named)
+	check = "deployment registry credentials"
 	auth, err := c.registryAuth(ctx, req.Manifest, host, req.DryRun)
 	if err != nil {
 		return Plan{}, err
 	}
+	check = "deployment workload secrets"
 	for _, name := range app.Env.SecretNames() {
 		if _, err := c.workloadSecret(ctx, name); err != nil {
 			return Plan{}, err
 		}
 	}
+	check = "deployment image resolution"
 	if _, ok := named.(reference.Canonical); !ok {
 		d, err := c.Engine.ResolveImage(ctx, image, auth)
 		if err != nil {
@@ -145,6 +156,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (Pl
 		}
 		p.Image = pinned.String()
 	}
+	check = "deployment routes"
 	if req.DryRun {
 		wants, err := c.routeWants(ctx, req.Manifest, []string{req.App})
 		if err != nil {

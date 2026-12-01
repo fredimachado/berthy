@@ -168,37 +168,58 @@ func (unusedComposeRunner) Run(context.Context, engine.ComposeRun) ([]byte, []by
 }
 
 func TestComposePreflightDiagnosticsAreAvailableOverHTTP(t *testing.T) {
-	f := newDiagnosticsFixture(t)
-	ctx := context.Background()
-	c := &deploy.Controller{Store: f.store, Project: "demo", Environment: "lab", StateDir: t.TempDir(), Engine: failedComposeNetwork{}, Compose: unusedComposeRunner{}}
-	m := manifest.Manifest{Project: "demo", Network: "demo", Apps: map[string]manifest.App{"web": {Kind: "compose", File: "compose.yaml"}}}
-	req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: "compose-preflight", Kind: "deploy", App: "web", Manifest: m, ComposeFile: "services:\n  web:\n    image: alpine:3.20\n"}}
-	op, created, err := c.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, req)
-	if err != nil || !created {
-		t.Fatalf("admit created=%v: %v", created, err)
-	}
-	if err := c.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
-	result, err := f.store.Operation(ctx, op.ID)
-	if err != nil || result.State != "failed" || result.Err != "overlay network unavailable" {
-		t.Fatalf("operation %+v: %v", result, err)
-	}
-	f.h = NewDeploymentHandler(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(f.deployer), Scope: "deploy"}}}, nil, nil, c)
-	w := f.get("/operations/"+op.ID+"/diagnostics", f.deployer)
-	if w.Code != http.StatusOK {
-		t.Fatalf("diagnostics HTTP %d: %s", w.Code, w.Body.String())
-	}
-	var got struct {
-		Diagnostics []api.Diagnostic `json:"diagnostics"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Diagnostics) != 1 || got.Diagnostics[0].Kind != "preflight" || got.Diagnostics[0].Name != "compose overlay network" || got.Diagnostics[0].Error != "check failed" {
-		t.Fatalf("diagnostics: %s", w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "private Docker diagnostic") {
-		t.Fatal("diagnostics exposed Docker error")
+	for _, tc := range []struct {
+		name, operationError, check, category string
+		registry                              bool
+	}{
+		{"overlay inspection", "overlay network unavailable", "compose overlay network", "check failed", false},
+		{"missing registry credential", "registry credential unavailable", "compose registry credentials", "credential unavailable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDiagnosticsFixture(t)
+			ctx := context.Background()
+			c := &deploy.Controller{Store: f.store, Project: "demo", Environment: "lab", StateDir: t.TempDir(), Engine: failedComposeNetwork{}, Compose: unusedComposeRunner{}}
+			m := manifest.Manifest{Project: "demo", Network: "demo", Apps: map[string]manifest.App{"web": {Kind: "compose", File: "compose.yaml"}}}
+			if tc.registry {
+				m.Registries = map[string]manifest.Registry{"registry.example": {Username: "robot", PasswordSecret: "ABSENT"}}
+			}
+			req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: "compose-preflight", Kind: "deploy", App: "web", Manifest: m, ComposeFile: "services:\n  web:\n    image: alpine:3.20\n"}}
+			op, created, err := c.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, req)
+			if err != nil || !created {
+				t.Fatalf("admit created=%v: %v", created, err)
+			}
+			if err := c.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			result, err := f.store.Operation(ctx, op.ID)
+			if err != nil || result.State != "failed" || result.Err != tc.operationError {
+				t.Fatalf("operation %+v: %v", result, err)
+			}
+			f.h = NewDeploymentHandler(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(f.deployer), Scope: "deploy"}}}, nil, nil, c)
+			w := f.get("/operations/"+op.ID+"/diagnostics", f.deployer)
+			if w.Code != http.StatusOK {
+				t.Fatalf("diagnostics HTTP %d: %s", w.Code, w.Body.String())
+			}
+			var got struct {
+				Diagnostics []api.Diagnostic `json:"diagnostics"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Diagnostics) != 1 || got.Diagnostics[0].Kind != "preflight" || got.Diagnostics[0].Name != tc.check || got.Diagnostics[0].Error != tc.category {
+				t.Fatalf("diagnostics: %s", w.Body.String())
+			}
+			stored, err := f.store.Diagnostics(ctx, op.ID)
+			if err != nil || len(stored) != 1 {
+				t.Fatalf("stored diagnostics %s: %v", stored, err)
+			}
+			var item api.Diagnostic
+			if err := json.Unmarshal(stored[0], &item); err != nil || item.Kind != "preflight" || item.Name != tc.check || item.Error != tc.category {
+				t.Fatalf("stored diagnostic %s: %v", stored[0], err)
+			}
+			if strings.Contains(w.Body.String(), "private Docker diagnostic") {
+				t.Fatal("diagnostics exposed Docker error")
+			}
+		})
 	}
 }
