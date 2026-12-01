@@ -33,6 +33,7 @@ func (c *Controller) runAdoption(ctx context.Context, op state.Operation, req Re
 	outcome := state.Outcome{State: "failed", Err: "deployment preflight failed"}
 	plan, bindings, e := c.planAdoption(ctx, req)
 	if e != nil {
+		c.recordPreflight(ctx, op.ID, "adoption plan", e)
 		outcome.Err = "adoption preflight failed"
 		return outcome
 	}

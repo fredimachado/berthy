@@ -749,15 +749,45 @@ drive() {
 # Assertions. Each prints "  ok   NAME" or "  FAIL NAME: DETAIL" and counts the failures in E2E_FAILS.
 E2E_FAILS=0
 
+declare -A captured_diagnostics=()
+
+capture_diagnostics() {
+  local line id env project flag value i
+  local -a words
+  while IFS= read -r line; do
+    [[ $line =~ ^diagnostics:\ berthy\ diagnostics\ ([0-9a-f]{32})([[:space:]]|$) ]] || continue
+    id=${BASH_REMATCH[1]}
+    [[ ${captured_diagnostics[$id]+set} ]] && continue
+    captured_diagnostics[$id]=1
+    env=$ENVN
+    project=$PROJECT
+    read -r -a words <<<"$line"
+    for ((i=4; i<${#words[@]}; i++)); do
+      flag=${words[i]}
+      case "$flag" in
+        -e|--project)
+          ((i+=1))
+          value=${words[i]:-}
+          case "$flag" in -e) env=$value ;; --project) project=$value ;; esac
+          ;;
+      esac
+    done
+    if ! "$BIN" diagnostics -e "$env" --config "$RUN/admin.json" "$id" --project "$project" --json >"$LOG/diagnostics-$id.json" 2>"$LOG/diagnostics-$id.err"; then
+      printf '  diagnostics capture failed for %s (see diagnostics-%s.err)\n' "$id" "$id"
+    fi
+  done <<<"$1"
+}
+
 pass() { printf '  ok   %s\n' "$1"; }
 
 fail() {
   printf '  FAIL %s: %s\n' "$1" "$2"
   E2E_FAILS=$((E2E_FAILS + 1))
+  capture_diagnostics "$2"
 }
 
 # detail_block TEXT: shows the start of TEXT under a failure, so the FAIL line stays on one line.
-detail_block() { printf '%s\n' "$1" | head -n 20 | cut -c1-300 | sed 's/^/       | /'; }
+detail_block() { capture_diagnostics "$1"; printf '%s\n' "$1" | head -n 20 | cut -c1-300 | sed 's/^/       | /'; }
 
 # expect_eq NAME WANT GOT
 expect_eq() {
@@ -765,6 +795,7 @@ expect_eq() {
     pass "$1"
   else
     fail "$1" "want '$2', got '$3'"
+    capture_diagnostics "$3"
   fi
 }
 

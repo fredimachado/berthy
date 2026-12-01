@@ -246,7 +246,13 @@ func adoptionVolumeMismatch(live, desired json.RawMessage) error {
 }
 
 // planAdoption inspects existing services without creating, updating, or pulling anything.
-func (c *Controller) planAdoption(ctx context.Context, req Request) (Plan, []state.Binding, error) {
+func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, resultBindings []state.Binding, resultErr error) {
+	check := "adoption manifest"
+	defer func() {
+		if resultErr != nil {
+			resultErr = preflightCheck(check, resultErr)
+		}
+	}()
 	if err := req.Manifest.Validate(); err != nil {
 		return Plan{}, nil, err
 	}
@@ -257,18 +263,22 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (Plan, []sta
 	if c.Engine == nil {
 		return Plan{}, nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
+	check = "adoption network"
 	net, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
 	if err != nil || net.Name != req.Manifest.NetworkName(c.Environment) || net.Driver != "overlay" || net.Scope != "swarm" || !net.Attachable {
 		return Plan{}, nil, errors.New("overlay network unavailable")
 	}
+	check = "adoption log driver"
 	daemonDriver, err := c.daemonLogDriver(ctx)
 	if err != nil {
 		return Plan{}, nil, err
 	}
+	check = "adoption image"
 	expected, err := reference.ParseNormalizedNamed(app.Image)
 	if err != nil {
 		return Plan{}, nil, err
 	}
+	check = "adoption bindings"
 	var existing []state.Binding
 	if c.Store != nil {
 		existing, err = c.Store.Bindings(ctx, "")
@@ -284,6 +294,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (Plan, []sta
 	p := Plan{App: req.App, Roles: roles}
 	bindings := make([]state.Binding, 0, len(roles))
 	for _, role := range roles {
+		check = "adoption service"
 		r := app.Roles[role]
 		if r.Service == "" {
 			return Plan{}, nil, errors.New("adoption requires a service name for every role")
@@ -340,10 +351,12 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (Plan, []sta
 		if e = adoptableService(live.Spec, net.ID); e != nil {
 			return Plan{}, nil, errors.New("unsafe or incompatible adoption service")
 		}
+		check = "adoption volumes"
 		if e = adoptionVolumeMismatch(live.Spec, desired); e != nil {
 			return Plan{}, nil, e
 		}
 		p.Changes = append(p.Changes, specChanges(role, live.Spec, desired)...)
+		check = "adoption health configuration"
 		threshold, e := r.Health.UptimeThreshold()
 		if e != nil {
 			return Plan{}, nil, e
@@ -351,24 +364,33 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (Plan, []sta
 		if threshold > 0 {
 			p.Changes = append(p.Changes, fmt.Sprintf("role %s: the first deploy disables the Docker health check and applies uptime %s", role, threshold))
 		}
+		check = "adoption health"
 		tasks, e := c.Engine.ServiceTasks(ctx, live.ID)
 		if e != nil {
-			return Plan{}, nil, errors.New("adoption health unavailable")
+			return Plan{}, nil, &preflightFailure{check: check, category: "task list unavailable", err: errors.New("adoption health unavailable")}
 		}
 		slots := map[uint64]bool{}
+		inspectFailed := false
 		for _, t := range tasks {
 			if t.ServiceID == live.ID && t.DesiredState == "running" && t.State == "running" && t.Slot > 0 && t.ContainerID != "" {
 				health, e := c.Engine.InspectContainerHealth(ctx, t.ContainerID)
-				if e == nil && health == "healthy" {
+				if e != nil {
+					inspectFailed = true
+				} else if health == "healthy" {
 					slots[t.Slot] = true
 				}
 			}
 		}
 		if !slotsCover(slots, spec.Mode.Replicated.Replicas) {
-			return Plan{}, nil, errors.New("adoption service is not healthy")
+			category := "service not healthy"
+			if inspectFailed {
+				category = "container health unavailable"
+			}
+			return Plan{}, nil, &preflightFailure{check: check, category: category, err: errors.New("adoption service is not healthy")}
 		}
 		bindings = append(bindings, state.Binding{App: req.App, Role: role, Name: r.Service, ServiceID: live.ID})
 	}
+	check = "adoption selector"
 	if req.Version != "" {
 		selected, e := req.Manifest.CheckImageDeploy(req.App, req.Version, true)
 		if e != nil || selected != p.Image {
