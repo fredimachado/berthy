@@ -160,10 +160,15 @@ type destroyFixture struct {
 
 func newDestroyFixture(t *testing.T, adoptRecord bool) *destroyFixture {
 	t.Helper()
+	return newDestroyFixtureWithStore(t, adoptRecord, openStore(t))
+}
+
+func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) *destroyFixture {
+	t.Helper()
 	removeVolumeWait = 50 * time.Millisecond
 	destroyTunnelWait = 200 * time.Millisecond
 	t.Cleanup(func() { removeVolumeWait, destroyTunnelWait = 20*time.Second, time.Minute })
-	f := newIngressFixture(t)
+	f := newIngressFixtureWithStore(t, s)
 	f.ctrl.Project = "demo"
 	vd := &volumeDocker{loggedEngine: f.docker, volumes: map[string]string{"demo-test_data": ""}}
 	d := &destroyDocker{volumeDocker: vd, bound: f.bound}
@@ -652,7 +657,7 @@ func TestDestroyTunnelWithoutManagedIngressReportsNoManagedTunnel(t *testing.T) 
 }
 
 func TestRecoveryFinishesAnInterruptedDestroy(t *testing.T) {
-	f := newDestroyFixture(t, true)
+	f := newDestroyFixtureWithStore(t, true, openDurableStore(t))
 	ctx := context.Background()
 	web, worker := idOf2(t, f, "demo-test-api-web"), idOf2(t, f, "demo-test-api-worker")
 	live, _ := f.docker.InspectService(ctx, "demo-test-api-web")

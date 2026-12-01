@@ -382,7 +382,7 @@ func TestRemovalReleasesAServiceConfirmedGone(t *testing.T) {
 
 func TestRemoveWithoutVolumesKeepsTheVolumesClaim(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	claim := state.Claim{Kind: state.ClaimVolume, Name: "data"}
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
@@ -420,7 +420,7 @@ func TestRemoveWithoutVolumesKeepsTheVolumesClaim(t *testing.T) {
 
 func TestRemoveWithVolumesReleasesTheVolumesClaim(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	claim := state.Claim{Kind: state.ClaimVolume, Name: "data"}
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
@@ -897,7 +897,7 @@ func TestAnInvalidExplicitNetworkIsRefusedBeforeClaims(t *testing.T) {
 
 func TestAdmissionRetryFindsRecordedRequestBeforeNameChecks(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	one := 1
 	req := Request{DeployRequest: api.DeployRequest{App: "api", Version: "sha256:" + strings.Repeat("a", 64), RequestID: "retry", Manifest: manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"api": {Kind: "image", Image: "example/api", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
 	copyReq := req
@@ -945,7 +945,7 @@ func (d *volumeRetryBarrier) RemoveVolume(ctx context.Context, name string) erro
 }
 func TestVolumeRemovalReservesAcrossRetries(t *testing.T) {
 	ctx := context.Background()
-	a, b := openStore(t), openStore(t)
+	a, b := openDurableStore(t), openDurableStore(t)
 	var mu sync.Mutex
 	reserve := func(own, other *state.Store) func(context.Context, []state.Claim) ([]state.Claim, error) {
 		return func(ctx context.Context, claims []state.Claim) ([]state.Claim, error) {
@@ -1067,7 +1067,7 @@ func TestComposeDownKeepsExternalNetworkClaims(t *testing.T) {
 
 func TestFirstDeployRefusesExistingServiceAndKeepsItsClaim(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "deploy", ActorID: "actor", Kind: "deploy", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -1140,7 +1140,7 @@ func (*unknownClaimEngine) InspectService(context.Context, string) (engine.Servi
 }
 func TestRecoveryKeepsClaimsWhenAbsenceCannotBeConfirmed(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	_, _, err := s.Admit(ctx, state.Admission{RequestID: "recover-unknown", ActorID: "actor", Kind: "deploy", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -1161,7 +1161,7 @@ func TestRecoveryKeepsClaimsWhenAbsenceCannotBeConfirmed(t *testing.T) {
 
 func TestRemovalSettlesClaimOfAlreadyAbsentDeclaredVolume(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	claim := state.Claim{Kind: state.ClaimVolume, Name: "shop-test_data"}
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
@@ -1274,7 +1274,7 @@ func TestRecoveryDoesNotReserveOrReleaseClaims(t *testing.T) {
 	for _, kind := range []string{"remove", "restore"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
-			s := openStore(t)
+			s := openDurableStore(t)
 			op, _, err := s.Admit(ctx, state.Admission{RequestID: "recover", ActorID: "admin", Kind: kind, PublicRequest: []byte(`{}`)})
 			if err != nil {
 				t.Fatal(err)
@@ -1330,7 +1330,7 @@ func TestComposeDownKeepsExternalVolumeClaimWhenAbsent(t *testing.T) {
 
 func TestRepeatedComposeRemoveReleasesPreviouslyLeasedManagedNetwork(t *testing.T) {
 	ctx := context.Background()
-	c, s, runner, docker := composeRemoveFixture(t, false)
+	c, s, runner, docker := composeRemoveFixtureWithStore(t, false, openDurableStore(t))
 	runner.config = `{"services":{"database":{"image":"alpine"}},"networks":{"managed":{"name":"compose-net"},"external":{"name":"external-net","external":true}}}`
 	c.Engine = &removedComposeNetworkEngine{docker}
 	c.Reserve = s.AddClaimsNew
@@ -1402,7 +1402,7 @@ func TestFailedComposeRemovalKeepsClaims(t *testing.T) {
 
 func TestRetryReleasesNetworkInventoriedBeforeInterruptedDown(t *testing.T) {
 	ctx := context.Background()
-	c, s, runner, docker := composeRemoveFixture(t, false)
+	c, s, runner, docker := composeRemoveFixtureWithStore(t, false, openDurableStore(t))
 	runner.config = `{"services":{"database":{"image":"alpine"}}}`
 	c.Engine = &removedComposeNetworkEngine{docker}
 	c.Reserve = s.AddClaimsNew
@@ -1540,7 +1540,7 @@ func TestRetriedRemoveKeepsComposeClaimOfAppliedApp(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	docker := newComposeDocker(engine.ComposeContainer{ID: "alpha", Service: "database", State: "running"})
 	runner.onDown = func(engine.ComposeRun) { docker.containers = nil }
-	c, s := composeController(t, runner, docker)
+	c, s := composeControllerWithStore(t, runner, docker, openDurableStore(t))
 	c.Reserve = s.AddClaimsNew
 	actor := Actor{ID: "admin", Admin: true}
 	deploy := func(name string) {

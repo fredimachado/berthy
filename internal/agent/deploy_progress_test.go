@@ -42,7 +42,7 @@ func TestStreamOperationDrainsCommittedFinalEvents(t *testing.T) {
 			if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 				t.Fatal(err)
 			}
-			s, err := state.Open(dir, key, "lab")
+			s, err := state.OpenForTest(dir, key, "lab")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,21 +128,9 @@ func TestStreamOperationDrainsCommittedFinalEvents(t *testing.T) {
 	}
 }
 
-func streamTestStore(t *testing.T) (*state.Store, state.Operation) {
+func streamTestStore(t *testing.T, open func(string, string, string) (*state.Store, error)) (*state.Store, state.Operation) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	key := filepath.Join(dir, "key")
-	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := state.Open(dir, key, "lab")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
+	s := openIngressStoreWithOpener(t, open)
 	op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "app", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +139,7 @@ func streamTestStore(t *testing.T) (*state.Store, state.Operation) {
 }
 
 func TestStreamOperationRecoveryChangesDuringFlush(t *testing.T) {
-	s, op := streamTestStore(t)
+	s, op := streamTestStore(t, state.Open)
 	ctx := context.Background()
 	if err := s.Finish(ctx, op.ID, state.Outcome{State: "recovery_required"}); err != nil {
 		t.Fatal(err)
@@ -192,7 +180,7 @@ func TestStreamOperationRecoveryChangesDuringFlush(t *testing.T) {
 }
 
 func TestStreamOperationCancellationDuringFinalFlush(t *testing.T) {
-	s, op := streamTestStore(t)
+	s, op := streamTestStore(t, state.OpenForTest)
 	if err := s.Finish(context.Background(), op.ID, state.Outcome{State: "succeeded"}); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +218,7 @@ func TestStreamOperationCancellationDuringFinalFlush(t *testing.T) {
 func TestStreamOperationDrainsTerminalPagesImmediately(t *testing.T) {
 	for _, progress := range []bool{false, true} {
 		t.Run(fmt.Sprintf("progress=%t", progress), func(t *testing.T) {
-			s, op := streamTestStore(t)
+			s, op := streamTestStore(t, state.OpenForTest)
 			ctx := context.Background()
 			for i := 0; i < 201; i++ {
 				if err := s.AppendEvent(ctx, op.ID, state.Event{Kind: "rollout", Data: []byte(`{"role":"web","status":"started"}`)}); err != nil {

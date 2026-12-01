@@ -92,12 +92,20 @@ type gateRow struct {
 }
 
 func gateRows(t *testing.T, protected bool) map[string]gateRow {
-	fixture := func(t *testing.T) *approvalFixture {
-		f := newApprovalFixture(t, protected, nil)
+	t.Helper()
+	return gateRowsWithOpener(t, protected, state.OpenForTest)
+}
+
+func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, string) (*state.Store, error)) map[string]gateRow {
+	t.Helper()
+	fixtureWithOpener := func(t *testing.T, openStore func(string, string, string) (*state.Store, error)) *approvalFixture {
+		f := newApprovalFixtureWithOpener(t, protected, nil, openStore)
 		ctrl := f.ctrl
-		t.Cleanup(func() { _ = ctrl.Drain(context.Background()) })
+		t.Cleanup(func() { drainApprovalController(t, ctrl) })
 		return f
 	}
+	fixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, open) }
+	durableFixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, state.Open) }
 	nothing := func(*approvalFixture) {}
 	lock := func(f *approvalFixture) string {
 		v, err := f.s.Lock(context.Background())
@@ -176,7 +184,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 		"destroy": {"POST", "/destroy", `{"request_id":"r","confirm":"demo/lab"}`, fixture, func(f *approvalFixture) { f.ctrl.Engine = gateEngine{} }, operation("r")},
 		"restore": {"POST", "/restore", `{"key":"demo/lab/api/uploads/uploads/20261116T120000Z-1.tar.gz","into":"restored-1","request_id":"r"}`, func(t *testing.T) *approvalFixture {
 			f := fixture(t)
-			g := newBackupRig(t)
+			g := newBackupRigWithOpener(t, open)
 			g.backups.Runner.Now = func() time.Time { return apStartTime }
 			m, err := manifest.DecodeJSON([]byte(backupManifest(g.url)))
 			if err != nil {
@@ -189,7 +197,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 			f.s, f.ctrl = g.store, g.ctrl
 			f.ctrl.Protected = protected
 			f.h = NewDeploymentHandlerWithBackups(f.cfg, nil, nil, f.ctrl, nil, nil, g.backups)
-			t.Cleanup(func() { _ = g.ctrl.Drain(context.Background()) })
+			t.Cleanup(func() { drainApprovalController(t, g.ctrl) })
 			return f
 		}, nothing, operation("r")},
 		"ingress apply": {"POST", "/ingress/apply", strings.Replace(string(ingressTestRequest(t, false)), `"dry_run":true`, `"dry_run":false`, 1), fixture, func(f *approvalFixture) {
@@ -202,10 +210,10 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 			f.t.Cleanup(srv.Close)
 			f.ctrl.CloudflareURL = srv.URL + "/client/v4"
 			f.ctrl.Engine = gateEngine{}
-			f.t.Cleanup(func() { _ = f.ctrl.Drain(context.Background()) })
+			f.t.Cleanup(func() { drainApprovalController(f.t, f.ctrl) })
 		}, operation("ingress-test")},
-		"lock acquire": {"POST", "/lock/acquire", `{"message":"m"}`, fixture, nothing, lock},
-		"lock release": {"POST", "/lock/release", `{}`, fixture, func(f *approvalFixture) {
+		"lock acquire": {"POST", "/lock/acquire", `{"message":"m"}`, durableFixture, nothing, lock},
+		"lock release": {"POST", "/lock/release", `{}`, durableFixture, func(f *approvalFixture) {
 			if err := f.s.AcquireManual(context.Background(), state.Actor{ID: "human", Name: "human"}, "human", "held"); err != nil {
 				f.t.Fatal(err)
 			}
@@ -221,7 +229,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 			}
 		}, secrets},
 		"cancel": {"POST", "/operations/{id}/cancel", `{}`, fixture, func(f *approvalFixture) { runningRun(f.t, f) }, cancelState},
-		"recovery resolve": {"POST", "/operations/{id}/resolve", `{"reason":"gone"}`, fixture, func(f *approvalFixture) {
+		"recovery resolve": {"POST", "/operations/{id}/resolve", `{"reason":"gone"}`, durableFixture, func(f *approvalFixture) {
 			op, _, err := f.s.Admit(context.Background(), state.Admission{RequestID: "stuck", ActorID: "a", Kind: "deploy", App: "api", PublicRequest: []byte(`{}`)})
 			if err != nil {
 				f.t.Fatal(err)
@@ -244,7 +252,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 }
 
 func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
-	rows := gateRows(t, true)
+	rows := gateRowsWithOpener(t, true, state.Open)
 	for _, kind := range dryRunKinds {
 		row, ok := rows[kind]
 		if !ok {
@@ -252,6 +260,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 		}
 		t.Run(kind, func(t *testing.T) {
 			f := row.fixture(t)
+			f.observeTerminal()
 			row.setup(f)
 			path := row.path
 			if strings.Contains(path, "{id}") {
@@ -292,7 +301,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 				t.Fatalf("approve: %d %s", w.Code, w.Body.String())
 			}
 			if kind == "cancel" {
-				if stream := f.waitTerminal(strings.Split(path, "/")[2]); !strings.Contains(stream, "event: terminal") {
+				if stream := f.waitTerminal(strings.Split(path, "/")[2]).Body.String(); !strings.Contains(stream, "event: terminal") {
 					t.Fatalf("missing terminal: %s", stream)
 				}
 			} else if strings.HasPrefix(row.watched(f), "admitted") {
@@ -305,7 +314,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 				if e, ok := f.ctrl.Engine.(*runEngine); ok {
 					e.once.Do(func() { close(e.release) })
 				}
-				if stream := f.waitTerminal(answer.ID); !strings.Contains(stream, "event: terminal") {
+				if stream := f.waitTerminal(answer.ID).Body.String(); !strings.Contains(stream, "event: terminal") {
 					t.Fatalf("missing terminal: %s", stream)
 				}
 			}

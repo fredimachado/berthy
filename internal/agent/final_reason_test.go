@@ -109,7 +109,7 @@ func TestOperationExposesFinalVerificationReason(t *testing.T) {
 		{"unconfirmed cleanup", "recovery_required", "rollout recovery required", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := openIngressStore(t)
+			s := openIngressStoreWithOpener(t, state.Open)
 			f := &finalReasonEngine{store: s, foreign: tc.foreign}
 			c := &deploy.Controller{Store: s, Engine: f, Environment: "lab"}
 			one := 1

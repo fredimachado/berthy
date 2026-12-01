@@ -77,11 +77,16 @@ func (f *jobFake) stream(stdin io.Reader, stdout io.Writer) {
 
 func jobFixture(t *testing.T) (*Controller, *jobFake) {
 	t.Helper()
+	return jobFixtureWithStore(t, openStore(t))
+}
+
+func jobFixtureWithStore(t *testing.T, store *state.Store) (*Controller, *jobFake) {
+	t.Helper()
 	m := runManifest("web", "worker")
 	web := m.Apps["web"].Roles["web"]
 	web.Volumes = []string{"uploads:/data", "cache:/cache:ro"}
 	m.Apps["web"].Roles["web"] = web
-	c, f, _ := runFixture(t, m)
+	c, f, _ := runFixtureWithStore(t, m, store)
 	jf := &jobFake{runFake: f}
 	c.Engine = jf
 	return c, jf
@@ -158,7 +163,7 @@ func TestRunJobRunsInItsOwnContainerOfTheAppliedRelease(t *testing.T) {
 }
 
 func TestRunJobNeedsNoReplicaAndTakesNoLock(t *testing.T) {
-	c, f := jobFixture(t)
+	c, f := jobFixtureWithStore(t, openDurableStore(t))
 	// Nothing is running: the fake knows no service task, and the lock is held by another operation.
 	if _, _, err := c.Store.Admit(context.Background(), state.Admission{RequestID: "hold", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)}); err != nil {
 		t.Fatal(err)

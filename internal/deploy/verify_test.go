@@ -218,7 +218,7 @@ func TestDeployReportsTheStatusAHostnameAnswersWith(t *testing.T) {
 }
 
 func TestDeployRetriesAHostnameThatAnswersWithAnErrorThenWarns(t *testing.T) {
-	f := newIngressFixture(t)
+	f := newIngressFixtureWithStore(t, openDurableStore(t))
 	hits := f.outside(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) })
 	op := ingressDeploy(t, f)
 	want := []string{"role web: https://api.example.com answers with status 502 from outside; the route or the app is not ready"}

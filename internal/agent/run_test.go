@@ -103,7 +103,7 @@ func TestRunRefusalsAreSentToTheClient(t *testing.T) {
 }
 
 func TestRunOutputIsServedForARunOperation(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	ctx := context.Background()
 	op, _, err := f.s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "run", App: "api", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

@@ -18,7 +18,7 @@ func TestEventDataWire(t *testing.T) {
 	if got := string(reasonEvent("blocked")); got != `{"reason":"blocked"}` {
 		t.Fatalf("reason: %s", got)
 	}
-	s := openStore(t)
+	s := openDurableStore(t)
 	op, _, err := s.Admit(t.Context(), state.Admission{RequestID: "wire", ActorID: "ci", Kind: "deploy", App: "api", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatal(err)

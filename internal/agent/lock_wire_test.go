@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"berthy/internal/api"
+	"berthy/internal/state"
 )
 
 func TestLockWire(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	readFixture := func(name string) string {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join("..", "api", "testdata", name))
@@ -44,7 +45,7 @@ func TestLockWire(t *testing.T) {
 }
 
 func TestLockDriftRefused(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	w := f.call("POST", "/lock/acquire", apAdminToken, `{"dry_run":false,"message_renamed":"compat"}`)
 	if w.Code != 400 || w.Body.String() != "{\"code\":\"bad_request\",\"message\":\"invalid request\"}\n" {
 		t.Fatalf("%d %q", w.Code, w.Body.String())

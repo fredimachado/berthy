@@ -376,22 +376,30 @@ func TestRunSessionClosedBeforeItEndsStopsAndRemovesTheContainer(t *testing.T) {
 }
 
 func TestRunSessionPastItsTimeoutIsStoppedAndReported(t *testing.T) {
-	c, f := runSessionFixture(t)
-	f.hold = true
-	ctx := context.Background()
-	s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}, Timeout: "1s"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close(ctx)
-	_, err = s.Wait(ctx)
-	var r Refusal
-	if !errors.As(err, &r) || string(r) != "run timed out after 1s" || !PublicMessage(string(r)) {
-		t.Fatalf("wait: %v", err)
-	}
-	if !strings.Contains(f.callList(), "stop") {
-		t.Errorf("calls %s", f.callList())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, f := runSessionFixture(t)
+		f.hold = true
+		ctx := context.Background()
+		start := time.Now()
+		s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}, Timeout: "1s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close(ctx)
+		watchdog, cancel := context.WithTimeout(ctx, testWait)
+		defer cancel()
+		_, err = s.Wait(watchdog)
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Errorf("run session ended after %v, want 1s", elapsed)
+		}
+		var r Refusal
+		if !errors.As(err, &r) || string(r) != "run timed out after 1s" || !PublicMessage(string(r)) {
+			t.Fatalf("wait: %v", err)
+		}
+		if !strings.Contains(f.callList(), "stop") {
+			t.Errorf("calls %s", f.callList())
+		}
+	})
 }
 
 func TestRunSessionWithoutATimeoutHasNoTimeLimit(t *testing.T) {

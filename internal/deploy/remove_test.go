@@ -78,10 +78,15 @@ type removeFixture struct {
 
 func newRemoveFixture(t *testing.T) *removeFixture {
 	t.Helper()
+	return newRemoveFixtureWithStore(t, openStore(t))
+}
+
+func newRemoveFixtureWithStore(t *testing.T, s *state.Store) *removeFixture {
+	t.Helper()
 	previous := removeVolumeWait
 	removeVolumeWait = 50 * time.Millisecond
 	t.Cleanup(func() { removeVolumeWait = previous })
-	f := newIngressFixture(t)
+	f := newIngressFixtureWithStore(t, s)
 	docker := &volumeDocker{loggedEngine: f.docker, volumes: map[string]string{"demo-test_data": ""}}
 	f.ctrl.Engine = docker
 	m := withIngress(t, removeApps("api.example.com", "b.example.com"))
@@ -184,7 +189,7 @@ func TestRemoveDeletesServicesRoutesAndStateAndKeepsVolumesAndHistory(t *testing
 }
 
 func TestRemoveJournalsEachServiceBeforeDeletingIt(t *testing.T) {
-	f := newRemoveFixture(t)
+	f := newRemoveFixtureWithStore(t, openDurableStore(t))
 	ctx := context.Background()
 	var journaled [][]string
 	f.docker.onDelete = func(id string) {
@@ -445,7 +450,7 @@ func idOf(t *testing.T, f *removeFixture, name string) string {
 }
 
 func TestRecoveryFinishesAnInterruptedRemoval(t *testing.T) {
-	f := newRemoveFixture(t)
+	f := newRemoveFixtureWithStore(t, openDurableStore(t))
 	ctx := context.Background()
 	web, worker := idOf(t, f, "demo-test-api-web"), idOf(t, f, "demo-test-api-worker")
 	live, err := f.docker.InspectService(ctx, "demo-test-api-web")
@@ -489,7 +494,7 @@ func TestRecoveryFinishesAnInterruptedRemoval(t *testing.T) {
 }
 
 func TestRecoveryLeavesAServiceItDoesNotRecognise(t *testing.T) {
-	f := newRemoveFixture(t)
+	f := newRemoveFixtureWithStore(t, openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := f.store.Admit(ctx, state.Admission{RequestID: "crashed", ActorID: "admin", Kind: "remove", App: "api", PublicRequest: json.RawMessage(`{"app":"api"}`)})
 	if err != nil {
@@ -554,11 +559,16 @@ func TestRemovedAppsImagesBecomePrunable(t *testing.T) {
 // downDocker is the Compose fake's Docker: containers and volumes that the fake runner's down removes.
 func composeRemoveFixture(t *testing.T, stateful bool) (*Controller, *state.Store, *fakeCompose, *composeDocker) {
 	t.Helper()
+	return composeRemoveFixtureWithStore(t, stateful, openStore(t))
+}
+
+func composeRemoveFixtureWithStore(t *testing.T, stateful bool, store *state.Store) (*Controller, *state.Store, *fakeCompose, *composeDocker) {
+	t.Helper()
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	docker := newComposeDocker(engine.ComposeContainer{ID: "c1", Service: "database", ConfigHash: "hash-0000000000000001", State: "running"})
 	docker.projectVolumes = []string{"shop-test-db_data"}
 	runner.onDown = func(r engine.ComposeRun) { docker.containers = nil }
-	c, s := composeController(t, runner, docker)
+	c, s := composeControllerWithStore(t, runner, docker, store)
 	m := composeApp(stateful)
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "ci", Admin: true}, composeReq("deploy", composeFileOne, m))
 	if err != nil {
@@ -712,7 +722,7 @@ func TestRemoveComposeFailureKeepsTheAppAndItsFiles(t *testing.T) {
 }
 
 func TestRecoveryLeavesInterruptedComposeDownForAnotherRemoval(t *testing.T) {
-	c, s, runner, docker := composeRemoveFixture(t, false)
+	c, s, runner, docker := composeRemoveFixtureWithStore(t, false, openDurableStore(t))
 	ctx := context.Background()
 	// The process stopped after journaling the down and before it finished.
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "crashed", ActorID: "admin", Kind: "remove", App: "db", PublicRequest: json.RawMessage(`{"app":"db","volumes":true}`)})

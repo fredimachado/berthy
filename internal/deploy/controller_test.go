@@ -36,7 +36,7 @@ func TestAdmitCreatesHealthyFirstRelease(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := state.Open(dir, key, "test")
+	store, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestUnhealthyFirstReleaseRemovesCreatedService(t *testing.T) {
 		if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 			t.Fatal(err)
 		}
-		store, err := state.Open(dir, key, "test")
+		store, err := state.OpenForTest(dir, key, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +206,7 @@ func TestManagedReleaseUpdatesBoundService(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestDeployRestoresManifestReplicasAfterScaleToZero(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestRollbackSelectsPriorSuccessfulRelease(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +626,7 @@ func TestAdoptionPersistsBindingWithoutServiceWrite(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +673,7 @@ func TestDeployUpdatesUnlabeledAdoptedService(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -721,7 +721,7 @@ func TestSchemaRevertRequiresKnownTargetBeforeRollout(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,10 +765,20 @@ func admit(t *testing.T, c *Controller, ctx context.Context, actor Actor, req Re
 
 func openStore(t *testing.T) *state.Store {
 	t.Helper()
+	return openStoreWithOpener(t, t.TempDir(), state.OpenForTest)
+}
+
+func openDurableStore(t *testing.T) *state.Store {
+	t.Helper()
 	return openStoreAt(t, t.TempDir())
 }
 
 func openStoreAt(t testing.TB, dir string) *state.Store {
+	t.Helper()
+	return openStoreWithOpener(t, dir, state.Open)
+}
+
+func openStoreWithOpener(t testing.TB, dir string, open func(string, string, string) (*state.Store, error)) *state.Store {
 	t.Helper()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -777,7 +787,7 @@ func openStoreAt(t testing.TB, dir string) *state.Store {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +796,7 @@ func openStoreAt(t testing.TB, dir string) *state.Store {
 }
 
 func TestRecoveryKeepsRecordedSchemaStates(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -813,7 +823,7 @@ func (absentContainers) InspectContainer(context.Context, string) (engine.Contai
 }
 
 func TestRecoveryRestoresSchemaFromOneOffReceipt(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -836,7 +846,7 @@ func TestRecoveryRestoresSchemaFromOneOffReceipt(t *testing.T) {
 }
 
 func TestRecoveryPendingDoesNotRepeatAudit(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -1008,7 +1018,7 @@ func runBound(t *testing.T, s *state.Store, c *Controller, req Request) state.Op
 }
 
 func TestBoundServiceGoneIsRecreatedUnderBoundName(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	seedRelease(t, s, "prior", "sha256:"+strings.Repeat("a", 64), boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
@@ -1111,7 +1121,7 @@ func TestRollbackRecreatesBoundServiceGone(t *testing.T) {
 }
 
 func TestRecoveryRemovesUnobservedRecreateByBoundName(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "recreate", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

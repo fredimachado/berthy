@@ -172,7 +172,7 @@ func (f *blockedReceiptEngine) InspectService(ctx context.Context, ref string) (
 func TestReceiptInspectionStopsAtStartupCutoff(t *testing.T) {
 	for _, kind := range []string{"create", "update"} {
 		t.Run(kind, func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			base := &budgetEngine{boundFake: &boundFake{}}
 			if kind == "update" {
 				seedBudgetUpdate(t, s, base)

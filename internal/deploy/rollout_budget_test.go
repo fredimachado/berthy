@@ -345,7 +345,7 @@ func TestDeployRenewsDeadlineForHealthyReplicas(t *testing.T) {
 		{"fourth stalls", "failed", healthSample{after: time.Hour}, 180 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			f := &budgetEngine{boundFake: &boundFake{}, samples: map[string][]healthSample{"new-1": fourReplicaProgress(tc.last)}}
 			op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "replica-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(4, false)}})
 			ended := f.finished
@@ -361,7 +361,7 @@ func TestDeployRenewsDeadlineForHealthyReplicas(t *testing.T) {
 }
 
 func TestDeployRenewsDeadlineOnlyForMoreCoverage(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	f := &budgetEngine{boundFake: &boundFake{}, samples: map[string][]healthSample{"new-1": {
 		{after: 40 * time.Second, slots: 1},
 		{after: 45 * time.Second, slots: 1},
@@ -378,7 +378,7 @@ func TestDeployRenewsDeadlineOnlyForMoreCoverage(t *testing.T) {
 }
 
 func TestVerifiedRoleStartsTheNextProgressWindow(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	firstHealthy := []healthSample{{after: 40 * time.Second, slots: 1}}
 	f := &budgetEngine{boundFake: &boundFake{}, samples: map[string][]healthSample{"new-1": firstHealthy, "new-2": firstHealthy}}
 	op, intents := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "role-progress", App: "web", Version: digestOfLetter("a"), Manifest: progressManifest(1, true)}})
@@ -447,7 +447,7 @@ func TestCreateRoleWritesVerifiedWithRenewedDeadline(t *testing.T) {
 
 func TestRolloutDoesNotBankUnusedGrace(t *testing.T) {
 	t.Run("second role", func(t *testing.T) {
-		s := openStore(t)
+		s := openDurableStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, secondReady: 16 * time.Second}
 		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "budget", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
@@ -471,7 +471,7 @@ func TestRolloutDoesNotBankUnusedGrace(t *testing.T) {
 		}
 	})
 	t.Run("native completion", func(t *testing.T) {
-		s := openStore(t)
+		s := openDurableStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, nativeSlow: true, secondReady: 27 * time.Second}
 		seedBudgetUpdate(t, s, f)
 		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "native", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
@@ -499,7 +499,7 @@ func TestRolloutDoesNotBankUnusedGrace(t *testing.T) {
 
 func TestDeployReservesMonitorTimeForEachRole(t *testing.T) {
 	t.Run("confirmation and final verification", func(t *testing.T) {
-		s := openStore(t)
+		s := openDurableStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, secondReady: 14500 * time.Millisecond, confirmSlow: true, finalSlow: true}
 		op, intents := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "reserve", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
@@ -537,7 +537,7 @@ func TestDeployReservesMonitorTimeForEachRole(t *testing.T) {
 		}
 	})
 	t.Run("never healthy", func(t *testing.T) {
-		s := openStore(t)
+		s := openDurableStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, never: true}
 		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "never", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
@@ -552,7 +552,7 @@ func TestDeployReservesMonitorTimeForEachRole(t *testing.T) {
 		}
 	})
 	t.Run("coverage lost after startup cutoff", func(t *testing.T) {
-		s := openStore(t)
+		s := openDurableStore(t)
 		f := &budgetEngine{boundFake: &boundFake{}, secondReady: 14500 * time.Millisecond, dropAfter: 25500 * time.Millisecond}
 		op, _ := budgetDeploy(t, f, s, Request{DeployRequest: api.DeployRequest{RequestID: "lost", App: "web", Version: digestOfLetter("a"), Manifest: budgetManifest()}})
 		requireBudgetStarted(t, f, op)
@@ -584,7 +584,7 @@ func TestNativeCompletionUsesTheExtendedRoleDeadline(t *testing.T) {
 		{"completed only after drain deadline", 51 * time.Second, "rolled_back"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			f := &budgetEngine{boundFake: &boundFake{}, nativeSlow: true, nativeReady: tc.ready}
 			seedBudgetUpdate(t, s, f)
 			m := budgetManifest()
@@ -647,7 +647,7 @@ func TestDeployBoundsDrainSeparately(t *testing.T) {
 			{"stuck", "rolled_back", 66 * time.Second},
 		} {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
-				s := openStore(t)
+				s := openDurableStore(t)
 				f := &budgetEngine{boundFake: &boundFake{}, oldReady: tc.stopAt, secondReady: 54 * time.Second}
 				if nativePending {
 					f.nativeSlow, f.nativeReady = true, tc.stopAt
@@ -710,7 +710,7 @@ func (f *observedCrashEngine) InspectContainerHealth(ctx context.Context, id str
 func TestDeployUnwindsAHealthyTaskThatThenFails(t *testing.T) {
 	for _, kind := range []string{"create", "update"} {
 		t.Run(kind, func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			f := newDiagFake()
 			f.diagnose = map[string]engine.ContainerDiagnosis{
 				"c-bad":  {State: "exited", ExitCode: 1, Health: "healthy"},

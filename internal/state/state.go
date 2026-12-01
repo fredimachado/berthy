@@ -140,6 +140,10 @@ type IngressRoute struct {
 }
 
 func Open(stateDir, keyFile, environment string) (*Store, error) {
+	return open(stateDir, keyFile, environment, "FULL")
+}
+
+func open(stateDir, keyFile, environment, synchronous string) (*Store, error) {
 	if environment == "" || stateDir == "" || keyFile == "" {
 		return nil, errors.New("state directory, key file and environment required")
 	}
@@ -176,7 +180,8 @@ func Open(stateDir, keyFile, environment string) (*Store, error) {
 		s.Close() //nolint:errcheck // The initialization error determines the result; close releases the store.
 		return nil, err
 	}
-	if _, err = db.Exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`); err != nil {
+	// Set synchronous before switching to WAL, which can flush a fresh database.
+	if _, err = db.Exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=` + synchronous + `; PRAGMA journal_mode=WAL;`); err != nil {
 		return fail(err)
 	}
 	var version int

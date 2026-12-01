@@ -221,7 +221,7 @@ func TestNetworkConfigFieldIsNamedNetwork(t *testing.T) {
 
 func TestDoctorReportsTheDeployLockWithoutItsToken(t *testing.T) {
 	e, _ := doctorDocker(t, map[string]string{"demo": attachableOverlay})
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	recordRelease(t, s, "release-lock", monitoredManifest(""))
 	h := NewDeploymentHandler(monitoringConfig(""), e, nil, &deploy.Controller{Store: s, Environment: "lab"})
 	c, ok := findCheck(doctorChecks(t, h), "lock")
@@ -244,7 +244,7 @@ func TestDoctorReportsTheDeployLockWithoutItsToken(t *testing.T) {
 
 func TestDoctorKeepsItsOrderWithTheAgentFirst(t *testing.T) {
 	e, _ := doctorDocker(t, map[string]string{"demo": attachableOverlay})
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	recordRelease(t, s, "release-order", monitoredManifest(""))
 	h := NewDeploymentHandler(monitoringConfig(""), e, nil, &deploy.Controller{Store: s, Environment: "lab"})
 	var names []string

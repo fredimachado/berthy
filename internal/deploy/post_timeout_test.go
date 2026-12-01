@@ -25,7 +25,7 @@ func (f *postTimeoutEngine) WaitContainer(ctx context.Context, id string) (int, 
 }
 
 func TestPostDeployTimeoutRecordsRecovery(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	base := &budgetEngine{boundFake: &boundFake{}}
 	seedBudgetUpdate(t, s, base)
 	ctx := context.Background()

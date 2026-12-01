@@ -172,7 +172,10 @@ func exitedContainers(n int, health string) map[string]engine.ContainerDiagnosis
 
 func diagController(t *testing.T, f *diagFake) (*Controller, *state.Store) {
 	t.Helper()
-	s := openStore(t)
+	return diagControllerWithStore(f, openStore(t))
+}
+
+func diagControllerWithStore(f *diagFake, s *state.Store) (*Controller, *state.Store) {
 	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: new(time.Duration)}
 	return c, s
 }
@@ -535,7 +538,7 @@ func TestFailedMigrationApplyStoresOutputAndNamesTheMigration(t *testing.T) {
 func TestTimedOutOneOffKeepsItsOutputAndIsNotStopped(t *testing.T) {
 	f := newDiagFake()
 	f.waitErr = context.DeadlineExceeded
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -562,7 +565,7 @@ func TestRecoveryCapturesEvidenceBeforeCompensating(t *testing.T) {
 	f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 2) }
 	f.diagnose = exitedContainers(2, "starting")
 	f.tails = map[string]string{"c1": "boom one\n", "c2": "boom two\n"}
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -596,7 +599,7 @@ func TestRecoveryKeepsDiagnosticsAnOperationAlreadyHas(t *testing.T) {
 	f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 2) }
 	f.diagnose = exitedContainers(2, "starting")
 	f.tails = map[string]string{"c1": "x\n", "c2": "y\n"}
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -622,7 +625,7 @@ func TestRecoveryKeepsDiagnosticsAnOperationAlreadyHas(t *testing.T) {
 }
 
 func TestPruneIncludesFinishedMigrationAndTimedOutOneOffs(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "p", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -733,28 +736,30 @@ func TestRoleThatStartsOnItsLastAttemptSucceeds(t *testing.T) {
 		state    string
 	}{{3, "succeeded"}, {2, "failed"}} {
 		t.Run(fmt.Sprint(tc.attempts), func(t *testing.T) {
-			f := newDiagFake()
-			var polls atomic.Int32
-			f.tasksFor = func(generation, image string) []engine.ServiceTask {
-				// The role fails twice, then runs: Swarm replaced the failed task, and the third one is healthy.
-				if polls.Add(1) <= 2 {
-					return failedTasks(generation, int(polls.Load()))
+			synctest.Test(t, func(t *testing.T) {
+				f := newDiagFake()
+				var polls atomic.Int32
+				f.tasksFor = func(generation, image string) []engine.ServiceTask {
+					// The role fails twice, then runs: Swarm replaced the failed task, and the third one is healthy.
+					if polls.Add(1) <= 2 {
+						return failedTasks(generation, int(polls.Load()))
+					}
+					tasks := failedTasks(generation, 2)
+					return append(tasks, engine.ServiceTask{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image})
 				}
-				tasks := failedTasks(generation, 2)
-				return append(tasks, engine.ServiceTask{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image})
-			}
-			f.diagnose = exitedContainers(2, "starting")
-			c, s := diagController(t, f)
-			op := deployWeb(t, c, s, "first", "a", webManifest("1m", withStartAttempts(tc.attempts)))
-			if op.State != tc.state {
-				t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
-			}
+				f.diagnose = exitedContainers(2, "starting")
+				c, s := diagController(t, f)
+				op := deployWeb(t, c, s, "first", "a", webManifest("1m", withStartAttempts(tc.attempts)))
+				if op.State != tc.state {
+					t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
+				}
+			})
 		})
 	}
 }
 
 func TestRecoveryRestoresTheSpecOfAnUpdateThatBerthyWasWatching(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -846,7 +851,7 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
 	}
 	f.diagnose = exitedContainers(2, "starting")
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	first := Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}}
 	if op := admitAndDrain(t, c, first); op.State != "succeeded" {
 		t.Fatalf("first: %+v", op)
@@ -973,7 +978,7 @@ func (f *interruptedDiagnosticsEngine) LogTail(ctx context.Context, id string, l
 }
 
 func TestInterruptedRolloutOmitsReadyUptimeSibling(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	docker := &interruptedDiagnosticsEngine{boundFake: &boundFake{}, diagnostics: newDiagFake()}
 	c := Controller{Engine: docker, Store: s, Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
@@ -1068,7 +1073,7 @@ func TestRolloutFailureKeepsHistoryWithoutBlamingRecoveredRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDiagFake()
-			c, s := diagController(t, f)
+			c, s := diagControllerWithStore(f, openDurableStore(t))
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
 				op, _, err := s.Admit(ctx, state.Admission{RequestID: "recovered", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: json.RawMessage("{}")})

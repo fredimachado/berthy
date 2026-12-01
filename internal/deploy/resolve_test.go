@@ -29,7 +29,7 @@ func stuckOperation(t *testing.T, s *state.Store) state.Operation {
 }
 
 func TestResolveRecoveryRequiresAdministrator(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	op := stuckOperation(t, s)
 	c := Controller{Store: s}
 	ctx := context.Background()
@@ -42,7 +42,7 @@ func TestResolveRecoveryRequiresAdministrator(t *testing.T) {
 }
 
 func TestResolveRecoveryRefusesOtherOperations(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	op := stuckOperation(t, s)
 	c := Controller{Store: s}
 	ctx := context.Background()
@@ -55,7 +55,7 @@ func TestResolveRecoveryRefusesOtherOperations(t *testing.T) {
 }
 
 func TestResolveRecoveryDryRunShowsStepsWithoutEnvironment(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	op := stuckOperation(t, s)
 	c := Controller{Store: s}
 	ctx := context.Background()
@@ -77,7 +77,7 @@ func TestResolveRecoveryDryRunShowsStepsWithoutEnvironment(t *testing.T) {
 }
 
 func TestResolveRecoveryReleasesLockForRecover(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	op := stuckOperation(t, s)
 	c := Controller{Engine: &positiveEngine{}, Store: s}
 	ctx := context.Background()
@@ -102,7 +102,7 @@ func TestResolveRecoveryReleasesLockForRecover(t *testing.T) {
 
 // Recover and ResolveRecovery share recoverMu, so neither can run while the other holds it.
 func TestRecoverAndResolveWaitForEachOther(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	op := stuckOperation(t, s)
 	c := &Controller{Engine: &positiveEngine{spec: json.RawMessage(`{"Name":"foreign"}`)}, Store: s}
 	calls := map[string]func() error{

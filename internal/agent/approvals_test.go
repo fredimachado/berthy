@@ -48,9 +48,15 @@ type approvalFixture struct {
 	cfg       Config
 	ctrl      *deploy.Controller
 	approvals func() []state.Approval
+	ended     approvalTerminalEvents
 }
 
 func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *approvalFixture {
+	t.Helper()
+	return newApprovalFixtureWithOpener(t, protected, mutate, state.OpenForTest)
+}
+
+func newApprovalFixtureWithOpener(t *testing.T, protected bool, mutate func(*Config), open func(string, string, string) (*state.Store, error)) *approvalFixture {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -60,7 +66,7 @@ func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *app
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "lab")
+	s, err := open(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,13 +91,63 @@ func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *app
 
 func (f *approvalFixture) call(method, path, token, body string) *httptest.ResponseRecorder {
 	f.t.Helper()
-	r := httptest.NewRequest(method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
+	return f.callWithContext(context.Background(), method, path, token, body)
+}
+
+func (f *approvalFixture) callWithContext(ctx context.Context, method, path, token, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	r := httptest.NewRequestWithContext(ctx, method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
 	return w
+}
+
+type approvalTerminalEvents chan string
+
+func (approvalTerminalEvents) OperationStarted(context.Context, deploy.OperationEvent) {}
+
+func (ends approvalTerminalEvents) OperationEnded(_ context.Context, event deploy.OperationEvent) {
+	// Each fixture expects one end. The worker must be able to exit even if the test has already failed.
+	select {
+	case ends <- event.OperationID:
+	default:
+	}
+}
+
+func (f *approvalFixture) observeTerminal() {
+	f.ended = make(approvalTerminalEvents, 1)
+	f.ctrl.Observer = f.ended
+}
+
+func (f *approvalFixture) waitTerminal(id string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	watchdog, stop := context.WithTimeout(f.t.Context(), 30*time.Second)
+	defer stop()
+	select {
+	case ended := <-f.ended:
+		if ended != id {
+			f.t.Fatalf("terminal event for operation %s, want %s", ended, id)
+		}
+	case <-watchdog.Done():
+		f.t.Fatalf("no terminal event for operation %s: %v", id, watchdog.Err())
+	}
+	w := f.callWithContext(watchdog, "GET", "/operations/"+id+"/events", apReadToken, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "event: terminal\n") {
+		f.t.Fatalf("terminal stream for operation %s: %d %s", id, w.Code, w.Body.String())
+	}
+	return w
+}
+
+func drainApprovalController(t *testing.T, ctrl *deploy.Controller) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := ctrl.Drain(ctx); err != nil {
+		t.Errorf("drain controller during cleanup: %v", err)
+	}
 }
 
 // held is the answer to a request that an agent token made on a protected environment.
@@ -325,7 +381,7 @@ func TestAgentDeployOnProtectedEnvironmentIsHeldAndNothingRuns(t *testing.T) {
 }
 
 func TestAgentTokensActLikeAnyTokenOnAnUnprotectedEnvironment(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	w := f.call("POST", "/lock/acquire", apAgentDeploy, `{"message":"freeze"}`)
 	if w.Code != http.StatusOK || w.Header().Get("Berthy-Approval") != "" {
 		t.Fatalf("lock on an unprotected environment: %d %s", w.Code, w.Body.String())
@@ -337,7 +393,7 @@ func TestAgentTokensActLikeAnyTokenOnAnUnprotectedEnvironment(t *testing.T) {
 
 func TestAProtectedDeployMakesTheEnvironmentProtectedForAgentTokensToo(t *testing.T) {
 	// The agent config is not marked protected, but a protected deploy marked the state.
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	m, err := manifest.DecodeJSON([]byte(`{"project":"demo","network":"overlay","protected":true,"apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}}}}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +421,7 @@ func mustJSON(t *testing.T, v any) []byte {
 }
 
 func TestPeopleAndCITokensAreNeverHeld(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	if w := f.call("POST", "/secrets", apAdminToken, `{"name":"A","value":"v"}`); w.Code != http.StatusOK {
 		t.Fatalf("admin token: %d %s", w.Code, w.Body.String())
 	}
@@ -375,7 +431,7 @@ func TestPeopleAndCITokensAreNeverHeld(t *testing.T) {
 }
 
 func TestAgentReadTokenStillCannotWrite(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	for path, body := range map[string]string{"/deploys": deployBody(t, false), "/lock/acquire": `{"message":"x"}`, "/secrets": `{"name":"A","value":"v"}`} {
 		if w := f.call("POST", path, apAgentRead, body); w.Code != http.StatusForbidden {
 			t.Errorf("%s: %d %s", path, w.Code, w.Body.String())
@@ -416,7 +472,7 @@ func TestAgentSecretSetIsHeldAndTheValueIsNeverStoredInTheClear(t *testing.T) {
 }
 
 func TestApproveExecutesTheStoredRequestAsTheAgentAndAuditsTheApprover(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"freeze for review"}`)
 	f.now = f.now.Add(2 * time.Minute)
 	w := f.call("POST", "/approvals/"+h.ID+"/approve", apAdminToken, "")
@@ -480,7 +536,7 @@ func TestApprovedOperationReportsItsOperationAndRunsAsTheAgent(t *testing.T) {
 }
 
 func TestAgentTokensCannotApproveOrReject(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 	for _, token := range []string{apAgentAdmin, apAgentAdminTwo, apAgentRead, apAgentDeploy, apReadToken, apDeployToken} {
 		for _, verb := range []string{"approve", "reject"} {
@@ -501,7 +557,7 @@ func TestAgentTokensCannotApproveOrReject(t *testing.T) {
 }
 
 func TestExpiredApprovalCannotRunAndIsMarkedExpired(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 	f.now = f.now.Add(15*time.Minute + time.Second)
 	w := f.call("POST", "/approvals/"+h.ID+"/approve", apAdminToken, "")
@@ -523,7 +579,7 @@ func TestExpiredApprovalCannotRunAndIsMarkedExpired(t *testing.T) {
 }
 
 func TestListingExpiresStaleRequestsAndHonoursTheConfiguredLifetime(t *testing.T) {
-	f := newApprovalFixture(t, true, func(c *Config) { c.ApprovalTTL = "2m" })
+	f := newApprovalFixtureWithOpener(t, true, func(c *Config) { c.ApprovalTTL = "2m" }, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 	if !h.Expires.Equal(apStartTime.Add(2 * time.Minute)) {
 		t.Fatalf("expires %v", h.Expires)
@@ -563,7 +619,7 @@ func TestApproveRefusesWhenThePlanChangedSinceTheRequest(t *testing.T) {
 }
 
 func TestApproveRefusesWhenTheRequestingTokenIsGone(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 	// The agent restarts with the token removed from its configuration.
 	cfg := f.cfg
@@ -585,7 +641,7 @@ func TestApproveRefusesWhenTheRequestingTokenIsGone(t *testing.T) {
 }
 
 func TestRejectRecordsTheReasonAndStopsTheRequest(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 	if w := f.call("POST", "/approvals/"+h.ID+"/reject", apAdminToken, `{"reason":"not during the sale"}`); w.Code != http.StatusOK {
 		t.Fatalf("reject: %d %s", w.Code, w.Body.String())
@@ -703,7 +759,7 @@ func TestEverySummaryIsOneShortPrintableLine(t *testing.T) {
 }
 
 func TestOnlyDeployScopeSeesThePlansInTheListing(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"freeze"}`)
 	type row struct {
 		ID, Summary, Status string
@@ -732,7 +788,7 @@ func TestOnlyDeployScopeSeesThePlansInTheListing(t *testing.T) {
 }
 
 func TestAManagedSecretValueInAPlanIsStoredAndListedRedacted(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	const value = "s3cret-canary-value"
 	if err := f.s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "API_KEY"}, []byte(value)); err != nil {
 		t.Fatal(err)
@@ -759,7 +815,7 @@ func TestAManagedSecretValueInAPlanIsStoredAndListedRedacted(t *testing.T) {
 }
 
 func TestSecretAndLockDryRunsReturnARealPlan(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	plan := func(path, token, body string) string {
 		t.Helper()
 		w := f.call("POST", path, token, body)
@@ -1069,7 +1125,7 @@ func TestLegacyAmbiguousDeployApprovalIsRefusedBeforeReplan(t *testing.T) {
 }
 
 func TestTheGateAsksForThePlanOutOfBandAndNeverRewritesTheBody(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	gate := &approvalGate{c: f.cfg, d: f.ctrl, tokens: newTokenSource(f.cfg, f.s)}
 	type call struct {
 		plan bool

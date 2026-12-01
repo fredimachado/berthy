@@ -33,7 +33,7 @@ func (commandPlanRestorer) CheckRestoreCommand(_ context.Context, key string) (d
 }
 
 func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
-	rows := gateRows(t, false)
+	rows := gateRowsWithOpener(t, false, state.Open)
 	fields := map[string]string{"deploy": "image", "rollback": "image", "restart": "roles", "scale": "roles", "exec": "exec", "run": "command", "prune": "roles", "remove": "remove", "destroy": "destroy", "restore": "restore", "apply": "changes", "ingress apply": "ingress", "secret set": "action", "secret delete": "action", "secret import": "action", "secret generate": "action", "secret generate declared": "action", "lock acquire": "action", "lock release": "action", "recovery resolve": "resolved", "cancel": "accepted"}
 	for kind, row := range rows {
 		t.Run(kind, func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		w := f.call("POST", "/images/resolve", apAdminToken, string(b))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"image":`) {
 			t.Fatalf("lookup: %d %s", w.Code, w.Body.String())
@@ -128,7 +128,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		f.ctrl.Engine = gateEngine{}
 		for _, name := range []string{"PASSWORD", "API_TOKEN", "ACCESS", "SECRET"} {
 			if err := f.s.PutSecret(context.Background(), state.Actor{ID: "human"}, state.SecretInfo{Name: name}, []byte("value")); err != nil {
@@ -162,7 +162,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		f.ctrl.Engine = &generateComposeEngine{volumes: map[string]bool{}}
 		w := f.call("POST", "/secrets/generate", apAdminToken, string(b))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"action":"secret generate"`) {
@@ -170,7 +170,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		}
 	})
 	t.Run("session size", func(t *testing.T) {
-		f := newSessionFixture(t, false)
+		f := newSessionFixtureWithOpener(t, false, state.Open)
 		b, err := json.Marshal(session.Request{Kind: "exec", App: "web", Command: []string{"sh"}, TTY: true, Size: &session.Size{Rows: 24, Cols: 80}})
 		if err != nil {
 			t.Fatal(err)
@@ -183,7 +183,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 	})
 	for _, body := range []string{"", `{"reason":"reason"}`} {
 		t.Run("reject/"+body, func(t *testing.T) {
-			f := newApprovalFixture(t, true, nil)
+			f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 			h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 			w := f.call("POST", "/approvals/"+h.ID+"/reject", apAdminToken, body)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"rejected"`) {
@@ -192,7 +192,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		})
 	}
 	t.Run("token and key requests", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		f.makeToken(`{"name":"victim","scope":"read"}`)
 		for _, tc := range []struct{ method, path, body, field string }{
 			{"POST", "/tokens", `{"name":"other","scope":"read","agent":false,"dry_run":true}`, `"action":"token create"`},
@@ -240,6 +240,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		t.Run("tui execute/"+kind, func(t *testing.T) {
 			row := rows[kind]
 			f := row.fixture(t)
+			f.observeTerminal()
 			row.setup(f)
 			body := map[string]any{"app": "api", "request_id": "r", "dry_run": false}
 			if kind == "restart" {
@@ -258,7 +259,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
 				t.Fatalf("execute: %d %s", w.Code, w.Body.String())
 			}
-			if stream := f.waitTerminal(result.ID); !strings.Contains(stream, "event: terminal") {
+			if stream := f.waitTerminal(result.ID).Body.String(); !strings.Contains(stream, "event: terminal") {
 				t.Fatalf("terminal: %s", stream)
 			}
 		})
@@ -279,7 +280,8 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		})
 	}
 	t.Run("cancel request", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+		f.observeTerminal()
 		id, _ := runningRun(t, f)
 		body, err := json.Marshal(api.DryRunRequest{})
 		if err != nil {
@@ -294,8 +296,8 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 }
 
 func TestABodyThatIsNotAnObjectIsRefused(t *testing.T) {
-	rows := gateRows(t, false)
-	base := func(t *testing.T) *approvalFixture { return newApprovalFixture(t, false, nil) }
+	rows := gateRowsWithOpener(t, false, state.Open)
+	base := func(t *testing.T) *approvalFixture { return newApprovalFixtureWithOpener(t, false, nil, state.Open) }
 	rows["key rotate"] = gateRow{method: "POST", path: "/key/rotate", fixture: base, setup: func(*approvalFixture) {}, watched: func(f *approvalFixture) string { return string(f.keyBytes()) }}
 	rows["token create"] = gateRow{method: "POST", path: "/tokens", fixture: base, setup: func(*approvalFixture) {}, watched: func(f *approvalFixture) string {
 		v, err := f.s.Tokens(t.Context())

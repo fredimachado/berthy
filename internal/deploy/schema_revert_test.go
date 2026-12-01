@@ -236,7 +236,7 @@ func TestSchemaRevertPlanRequiresAdminWithoutMutation(t *testing.T) {
 }
 
 func TestSchemaRevertUncertainKeepsLock(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	seedDeploy(t, s, "old", "", state.Outcome{State: "succeeded", Release: releaseOf(oldImage)})
 	seedDeploy(t, s, "bad", newImage, state.Outcome{State: "failed", SchemaBefore: "v1", SchemaAfter: "v2"})
 	op := admitRevert(t, s)

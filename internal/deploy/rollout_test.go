@@ -838,30 +838,40 @@ func TestWaitHealthyWithoutALimitNeverGivesUp(t *testing.T) {
 
 // Swarm keeps few old tasks, so the count must not depend on seeing every failure at once.
 func TestWaitHealthyCountsFailuresAcrossPolls(t *testing.T) {
-	e := &seqHealth{step: func(poll int) []engine.ServiceTask {
-		return []engine.ServiceTask{failedTask(fmt.Sprintf("t%d", poll), "failed", "op")} // only the newest failure is ever listed
-	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{})
-	var gave *errStartAttempts
-	if !errors.As(err, &gave) || gave.Failed != 3 || e.polls != 3 {
-		t.Fatalf("error %v after %d polls", err, e.polls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := &seqHealth{step: func(poll int) []engine.ServiceTask {
+			return []engine.ServiceTask{failedTask(fmt.Sprintf("t%d", poll), "failed", "op")} // only the newest failure is ever listed
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{})
+		var gave *errStartAttempts
+		if e.polls != 3 {
+			t.Fatalf("health polls = %d, want 3 (error: %v)", e.polls, err)
+		}
+		if !errors.As(err, &gave) || gave.Failed != 3 {
+			t.Fatalf("error %v after %d polls", err, e.polls)
+		}
+	})
 }
 
 func TestWaitHealthySucceedsAfterFailuresBelowTheLimit(t *testing.T) {
-	e := &seqHealth{step: func(poll int) []engine.ServiceTask {
-		if poll <= 2 {
-			return []engine.ServiceTask{failedTask(fmt.Sprintf("t%d", poll), "failed", "op")}
+	synctest.Test(t, func(t *testing.T) {
+		e := &seqHealth{step: func(poll int) []engine.ServiceTask {
+			if poll <= 2 {
+				return []engine.ServiceTask{failedTask(fmt.Sprintf("t%d", poll), "failed", "op")}
+			}
+			return []engine.ServiceTask{failedTask("t1", "failed", "op"), failedTask("t2", "failed", "op"), runningTask("t3", "op")}
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{}); err != nil {
+			t.Fatalf("a role that started on its third try failed: %v", err)
 		}
-		return []engine.ServiceTask{failedTask("t1", "failed", "op"), failedTask("t2", "failed", "op"), runningTask("t3", "op")}
-	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := waitHealthy(ctx, e, "s", "op", 1, startBudget{limit: 3}, rolloutTiming{}); err != nil {
-		t.Fatalf("a role that started on its third try failed: %v", err)
-	}
+		if e.polls != 3 {
+			t.Fatalf("health polls = %d, want 3", e.polls)
+		}
+	})
 }
 
 func TestCreateRoleStopsAtTheStartAttemptLimit(t *testing.T) {

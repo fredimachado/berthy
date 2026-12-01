@@ -31,10 +31,9 @@ func refuseFinishedReceipt(t *testing.T, dir, kind string) *sql.DB {
 
 func TestComposeFailureReportsUnwrittenReceipt(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne, upErr: errors.New("up failed")}
-	c, _ := composeController(t, runner, newComposeDocker())
 	dir := t.TempDir()
 	s := openStoreAt(t, dir)
-	c.Store = s
+	c, _ := composeControllerWithStore(t, runner, newComposeDocker(), s)
 	refuseFinishedReceipt(t, dir, "compose")
 	op := admitAndDrain(t, c, composeReq("receipt-failure", composeFileOne, composeApp(false)))
 	if op.State != "failed" || op.Err != string(errComposeJournal) {
@@ -54,10 +53,9 @@ func TestComposeFailureReportsUnwrittenReceipt(t *testing.T) {
 
 func TestRemoveFailureReportsUnwrittenReceipt(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne, downErr: errors.New("down failed")}
-	c, _ := composeController(t, runner, newComposeDocker())
 	dir := t.TempDir()
 	s := openStoreAt(t, dir)
-	c.Store = s
+	c, _ := composeControllerWithStore(t, runner, newComposeDocker(), s)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "receipt-failure", ActorID: "admin", Kind: "remove", App: "db", PublicRequest: []byte(`{}`)})
 	if err != nil {
@@ -117,10 +115,9 @@ func TestRecoveryKeepsRemovalWhenReceiptCannotBeWritten(t *testing.T) {
 
 func TestRestoreFailureReportsUnwrittenReceipt(t *testing.T) {
 	r := &fakeRestorer{err: errors.New("restore failed")}
-	c := restoreController(t, r)
 	dir := t.TempDir()
 	s := openStoreAt(t, dir)
-	c.Store = s
+	c := restoreControllerWithStore(r, s)
 	refuseFinishedReceipt(t, dir, restoreKind)
 	ctx := context.Background()
 	started, _, err := admit(t, c, ctx, restoreAdmin, restoreRequest("receipt-failure"))
@@ -146,7 +143,7 @@ func TestRestoreFailureReportsUnwrittenReceipt(t *testing.T) {
 func TestRestoreCommandFailureReportsUnwrittenReceipt(t *testing.T) {
 	ctx := context.Background()
 	r := &fakeRestorer{execErr: errors.New("command failed")}
-	c, _ := execRestoreController(t, r)
+	c, _ := execRestoreControllerWithStore(t, r, openDurableStore(t))
 	release, err := c.Store.Applied(ctx, "db")
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +212,7 @@ func TestCancelReportsAuditWriteFailure(t *testing.T) {
 
 func TestSuccessfulComposeDownReportsUnwrittenReceipt(t *testing.T) {
 	ctx := context.Background()
-	c, old, runner, _ := composeRemoveFixture(t, false)
+	c, old, runner, _ := composeRemoveFixtureWithStore(t, false, openDurableStore(t))
 	if err := c.Drain(ctx); err != nil {
 		t.Fatal(err)
 	}

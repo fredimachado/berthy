@@ -151,7 +151,12 @@ func TestParseComposePS(t *testing.T) {
 // composeOutcome deploys composeFileOne with the polls of ps the test gives and returns the finished operation.
 func composeOutcome(t *testing.T, runner *fakeCompose) (*Controller, string, string) {
 	t.Helper()
-	c, s := composeController(t, runner, newComposeDocker())
+	return composeOutcomeWithStore(t, runner, openStore(t))
+}
+
+func composeOutcomeWithStore(t *testing.T, runner *fakeCompose, s *state.Store) (*Controller, string, string) {
+	t.Helper()
+	c, s := composeControllerWithStore(t, runner, newComposeDocker(), s)
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "ci"}, composeReq("wait", composeFileOne, composeApp(false)))
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +246,7 @@ func TestComposeDeployTimesOut(t *testing.T) {
 
 func TestComposeDeployRetriesAPSThatFails(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne, ps: []string{psWeb}, psFails: 2}
-	_, state, err := composeOutcome(t, runner)
+	_, state, err := composeOutcomeWithStore(t, runner, openDurableStore(t))
 	if state != "succeeded" || runner.psRuns() <= runner.psFails {
 		t.Fatalf("deploy %s: %q after %d polls", state, err, runner.psRuns())
 	}

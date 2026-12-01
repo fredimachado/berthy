@@ -178,7 +178,11 @@ func (f *runtimeEngine) InspectContainerHealth(context.Context, string) (string,
 
 func runtimeSwarmFixture(t *testing.T) (*Controller, *runtimeEngine) {
 	t.Helper()
-	s := openStore(t)
+	return runtimeSwarmFixtureWithStore(t, openStore(t))
+}
+
+func runtimeSwarmFixtureWithStore(t *testing.T, s *state.Store) (*Controller, *runtimeEngine) {
+	t.Helper()
 	ctx := t.Context()
 	first, _, err := s.Admit(ctx, state.Admission{RequestID: "first", ActorID: "a", Kind: "deploy", App: "app", PublicRequest: []byte(`{}`)})
 	if err != nil {
@@ -202,7 +206,7 @@ func admitSwarmRuntime(t *testing.T, f *runtimeEngine, kind string) state.Operat
 }
 
 func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
-	c, f := runtimeSwarmFixture(t)
+	c, f := runtimeSwarmFixtureWithStore(t, openDurableStore(t))
 	restart := admitSwarmRuntime(t, f, "restart")
 	f.writtenStatus = "updating"
 	synctest.Test(t, func(t *testing.T) {
@@ -260,7 +264,7 @@ func TestRuntimeFailsWithoutRecoveryWhenHandUpdateDoesNotSettle(t *testing.T) {
 		{Kind: "scale", App: "app", Replicas: &two},
 	} {
 		t.Run(req.Kind, func(t *testing.T) {
-			c, f := runtimeSwarmFixture(t)
+			c, f := runtimeSwarmFixtureWithStore(t, openDurableStore(t))
 			op := admitSwarmRuntime(t, f, req.Kind)
 			f.updateStatus.State = "updating"
 			synctest.Test(t, func(t *testing.T) {
@@ -302,7 +306,7 @@ func TestRuntimeRequiresRecoveryWhenSwarmDoesNotComplete(t *testing.T) {
 	} {
 		for _, status := range []string{"paused", "rollback_completed", "updating"} {
 			t.Run(req.Kind+"/"+status, func(t *testing.T) {
-				c, f := runtimeSwarmFixture(t)
+				c, f := runtimeSwarmFixtureWithStore(t, openDurableStore(t))
 				op := admitSwarmRuntime(t, f, req.Kind)
 				f.writtenStatus = status
 				synctest.Test(t, func(t *testing.T) {
@@ -333,7 +337,7 @@ func TestRuntimeRecoveryLogsPreWriteInspection(t *testing.T) {
 		{"service_changed", func(live *engine.ServiceSnapshot) error { live.ID = "other"; return nil }},
 	} {
 		t.Run(tc.category, func(t *testing.T) {
-			c, f := runtimeSwarmFixture(t)
+			c, f := runtimeSwarmFixtureWithStore(t, openDurableStore(t))
 			op := admitSwarmRuntime(t, f, "restart")
 			var output bytes.Buffer
 			c.Log = slog.New(slog.NewJSONHandler(&output, nil))
@@ -362,7 +366,7 @@ func TestRuntimeRecoveryLogsPreWriteInspection(t *testing.T) {
 }
 
 func TestRuntimeRecoveryLogsUpdatePhase(t *testing.T) {
-	c, f := runtimeSwarmFixture(t)
+	c, f := runtimeSwarmFixtureWithStore(t, openDurableStore(t))
 	op := admitSwarmRuntime(t, f, "restart")
 	f.fail = true
 	var output bytes.Buffer
@@ -454,7 +458,7 @@ func TestRestartRefusesAServiceOfAnotherProjectThanTheAppliedRelease(t *testing.
 			os.Chmod(dir, 0700)
 			key := filepath.Join(dir, "key")
 			os.WriteFile(key, make([]byte, 32), 0600)
-			s, err := state.Open(dir, key, "stage")
+			s, err := state.OpenForTest(dir, key, "stage")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -490,7 +494,7 @@ func TestScaleToZeroStopsTheRole(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "stage")
+	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +638,7 @@ func TestPruneProtectsContainersAndRetainedReleases(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "stage")
+	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +732,7 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "stage")
+	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +848,7 @@ func TestWaitWithoutRoleChecksAllBindings(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "stage")
+	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,7 +989,7 @@ func TestExecPlanNamesTheCommandSoAPersonCanReviewIt(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "stage")
+	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}

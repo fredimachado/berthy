@@ -200,7 +200,7 @@ func TestPinnedLabelReachesHookIdentity(t *testing.T) {
 
 func TestPinnedReplayAfterConcurrentCompletion(t *testing.T) {
 	ctx := context.Background()
-	store := openStore(t)
+	store := openDurableStore(t)
 	obs := &recordingObserver{}
 	c := &Controller{Store: store, Engine: &positiveEngine{}, Environment: "test", Protected: true, Observer: obs, rolloutHold: new(time.Duration)}
 	t.Cleanup(func() {

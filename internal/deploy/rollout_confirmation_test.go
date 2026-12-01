@@ -186,7 +186,7 @@ func (f *recoveryObservationEngine) DeleteService(ctx context.Context, id string
 
 func TestRecoveryKeepsUnhealthyCandidateAfterRecordedBarrier(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)

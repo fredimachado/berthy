@@ -159,7 +159,7 @@ func TestDeployConflictStopsBeforeAnyChange(t *testing.T) {
 }
 
 func TestDeployWithoutAppliedIngressFailsBeforeAnyChange(t *testing.T) {
-	f := newIngressFixture(t)
+	f := newIngressFixtureWithStore(t, openDurableStore(t))
 	ctx := context.Background()
 	op := f.deploy("deploy", "api", apiFirst, ingressManifest(t, ""))
 	if op.State != "failed" || op.Err != "managed ingress is not applied; run ingress apply" {

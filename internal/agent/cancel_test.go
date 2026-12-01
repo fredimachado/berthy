@@ -65,7 +65,7 @@ func runningRun(t *testing.T, f *approvalFixture) (string, *runEngine) {
 	f.ctrl.Engine = e
 	t.Cleanup(func() {
 		e.once.Do(func() { close(e.release) })
-		_ = f.ctrl.Drain(context.Background())
+		drainApprovalController(t, f.ctrl)
 	})
 	w := f.call("POST", "/run", apAdminToken, `{"app":"api","command":["sleep","60"],"request_id":"r1"}`)
 	var accepted struct {
@@ -74,17 +74,17 @@ func runningRun(t *testing.T, f *approvalFixture) (string, *runEngine) {
 	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.ID == "" {
 		t.Fatalf("run: %d %s", w.Code, w.Body.String())
 	}
-	<-e.started
+	select {
+	case <-e.started:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("run %s did not start waiting for its container", accepted.ID)
+	}
 	return accepted.ID, e
-}
-
-func (f *approvalFixture) waitTerminal(id string) string {
-	f.t.Helper()
-	return f.call("GET", "/operations/"+id+"/events", apReadToken, "").Body.String()
 }
 
 func TestAnAgentsCancelWithNoBodyIsHeldAndApprovalCarriesItOut(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
+	f.observeTerminal()
 	id, _ := runningRun(t, f)
 	h := f.hold("POST", "/operations/"+id+"/cancel", apAgentDeploy, "")
 	op, err := f.s.Operation(t.Context(), id)
@@ -100,7 +100,7 @@ func TestAnAgentsCancelWithNoBodyIsHeldAndApprovalCarriesItOut(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", w.Code, w.Body.String())
 	}
-	if stream := f.waitTerminal(id); !strings.Contains(stream, "cancelled by claude (approved by alice)") {
+	if stream := f.waitTerminal(id).Body.String(); !strings.Contains(stream, "cancelled by claude (approved by alice)") {
 		t.Fatalf("terminal: %s", stream)
 	}
 }
@@ -108,7 +108,8 @@ func TestAnAgentsCancelWithNoBodyIsHeldAndApprovalCarriesItOut(t *testing.T) {
 func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 	for _, body := range []string{"", " \r\n\t"} {
 		t.Run("cancel/"+body, func(t *testing.T) {
-			f := newApprovalFixture(t, false, nil)
+			f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+			f.observeTerminal()
 			id, _ := runningRun(t, f)
 			w := f.call("POST", "/operations/"+id+"/cancel", apAdminToken, body)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), `"accepted":true`) {
@@ -118,7 +119,7 @@ func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 		})
 	}
 	t.Run("cancel/non-json-space", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		id, _ := runningRun(t, f)
 		w := f.call("POST", "/operations/"+id+"/cancel", apAdminToken, "\u00a0")
 		op, err := f.s.Operation(t.Context(), id)
@@ -127,7 +128,7 @@ func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 		}
 	})
 	t.Run("reject", func(t *testing.T) {
-		f := newApprovalFixture(t, true, nil)
+		f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 		h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 		w := f.call("POST", "/approvals/"+h.ID+"/reject", apAdminToken, "\u00a0")
 		if w.Code != 400 || !strings.Contains(w.Body.String(), `"message":"invalid request"`) || f.status(h.ID) != "pending" {

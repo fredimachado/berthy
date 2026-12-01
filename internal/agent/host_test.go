@@ -108,6 +108,8 @@ func environmentOfAgentInfo(t *testing.T, w *httptest.ResponseRecorder) scope.ID
 
 func TestEventsURLIsUnderTheProjectPath(t *testing.T) {
 	f := newApprovalFixture(t, false, func(c *Config) { c.Project = "demo" })
+	f.observeTerminal()
+	t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
 	// api was deployed and then removed, so removing it again is a plan that needs no Docker.
 	recordAppRelease(t, f.s, "api", "api", apManifestSource)
 	forgetApp(t, f.s, "api")
@@ -124,7 +126,7 @@ func TestEventsURLIsUnderTheProjectPath(t *testing.T) {
 		t.Fatalf("events_url %q, Location %q, want %q", accepted.EventsURL, w.Header().Get("Location"), want)
 	}
 	// The URL the agent hands out is one it serves.
-	events := f.call("GET", "/operations/"+accepted.OperationID+"/events", apReadToken, "")
+	events := f.waitTerminal(accepted.OperationID)
 	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), "event: terminal") {
 		t.Fatalf("events: %d %s", events.Code, events.Body.String())
 	}

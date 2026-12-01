@@ -35,7 +35,7 @@ func TestKeyRotateRefusesACaseVariantDryRun(t *testing.T) {
 
 func TestOnlyAnAdminPersonRotatesTheStateKey(t *testing.T) {
 	for _, protected := range []bool{false, true} {
-		f := newApprovalFixture(t, protected, nil)
+		f := newApprovalFixtureWithOpener(t, protected, nil, state.Open)
 		before, id := f.keyBytes(), f.s.KeyID()
 		for token, want := range map[string]int{apReadToken: 403, apDeployToken: 403, apAgentRead: 403, apAgentDeploy: 403, apAgentAdmin: 403} {
 			w := f.call("POST", "/key/rotate", token, `{}`)
@@ -103,7 +103,7 @@ func TestRotateKeyDryRunChangesNothing(t *testing.T) {
 }
 
 func TestRotateKeyIsRefusedWhileTheEnvironmentIsLocked(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	if w := f.call("POST", "/lock/acquire", apAdminToken, `{"message":"freeze"}`); w.Code != http.StatusOK {
 		t.Fatal(w.Body.String())
 	}
@@ -118,7 +118,7 @@ func TestRotateKeyIsRefusedWhileTheEnvironmentIsLocked(t *testing.T) {
 }
 
 func TestDoctorReportsTheActiveKeyIDAcrossRotation(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	doctor := func() string {
 		t.Helper()
 		w := f.call("GET", "/doctor", apReadToken, "")
@@ -145,7 +145,7 @@ func TestDoctorReportsTheActiveKeyIDAcrossRotation(t *testing.T) {
 
 func TestDoctorSaysWhenAPreviousStateKeyIsKept(t *testing.T) {
 	e, _ := doctorDocker(t, map[string]string{"demo": attachableOverlay})
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	recordRelease(t, s, "release-key", monitoredManifest(""))
 	h := NewDeploymentHandler(monitoringConfig(""), e, nil, &deploy.Controller{Store: s, Environment: "lab"})
 	if c, ok := findCheck(doctorChecks(t, h), "state_key"); ok {

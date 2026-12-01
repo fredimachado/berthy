@@ -390,7 +390,7 @@ func TestDoctorPutsCredentialChecksAfterCompose(t *testing.T) {
 	reg := newCredentialRegistry(t, "pw-one")
 	host := reg.host()
 	e, _ := doctorDocker(t, map[string]string{"demo": attachableOverlay})
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	recordRelease(t, s, "release-credential-order", registryManifest(host))
 	putRegistryPassword(t, s, host, "pw-one")
 	h := NewDeploymentHandler(monitoringConfig(""), e, nil, &deploy.Controller{Store: s, Environment: "lab"})

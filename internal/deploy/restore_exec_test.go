@@ -24,9 +24,14 @@ const dumpKey = "db/command/main-db/20261116T100000Z-1.gz"
 // and a restorer that stands for the agent's.
 func execRestoreController(t *testing.T, r *fakeRestorer) (*Controller, *jobFake) {
 	t.Helper()
+	return execRestoreControllerWithStore(t, r, openStore(t))
+}
+
+func execRestoreControllerWithStore(t *testing.T, r *fakeRestorer, store *state.Store) (*Controller, *jobFake) {
+	t.Helper()
 	m := runManifest("web")
 	m.Apps["db"] = manifest.App{Kind: "compose"}
-	c, f, s := runFixture(t, m)
+	c, f, s := runFixtureWithStore(t, m, store)
 	raw, _ := json.Marshal(m)
 	op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "seed-db", ActorID: "admin", Kind: "deploy", App: "db", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -49,7 +54,7 @@ func execRestoreRequest(id string) Request {
 func TestRestoreIntoACommandRunsUnderTheLockAndAuditedAndFeedsTheCommand(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{})}
 	var release sync.Once
-	c, _ := execRestoreController(t, r)
+	c, _ := execRestoreControllerWithStore(t, r, openDurableStore(t))
 	op, created, err := admit(t, c, context.Background(), restoreAdmin, execRestoreRequest("x1"))
 	t.Cleanup(func() { release.Do(func() { close(r.block) }) })
 	if err != nil || !created || op.Kind != "restore" {
@@ -102,7 +107,7 @@ func TestRestoreIntoACommandOfAnImageAppNamesItsRole(t *testing.T) {
 
 func TestRestoreIntoACommandRefusesWhatCannotWorkBeforeAnythingIsLocked(t *testing.T) {
 	r := &fakeRestorer{}
-	c, jf := execRestoreController(t, r)
+	c, jf := execRestoreControllerWithStore(t, r, openDurableStore(t))
 	for name, tc := range map[string]struct {
 		mutate func(*Request)
 		actor  Actor
@@ -239,7 +244,7 @@ func TestARestoreIntoACommandThatTimedOutOrCouldNotRunSaysSo(t *testing.T) {
 
 func TestAnInterruptedRestoreIntoACommandSaysTheCommandMayHaveLoadedPartOfTheBackup(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
-	c, _ := execRestoreController(t, r)
+	c, _ := execRestoreControllerWithStore(t, r, openDurableStore(t))
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, execRestoreRequest("x1"))
 	if err != nil {
 		t.Fatal(err)

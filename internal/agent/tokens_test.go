@@ -78,7 +78,7 @@ func (f *approvalFixture) listTokens(token string) map[string]api.TokenInfo {
 }
 
 func TestATokenMadeThroughTheAPIWorksAtOnceAndOnlyItsDigestIsStored(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	got := f.makeToken(`{"name":"deployer","scope":"deploy"}`)
 	if !tokenPattern(scope.ID{Project: "demo", Environment: "lab"}).MatchString(got.Token) || got.Name != "deployer" || got.Scope != "deploy" || got.Agent || got.Expires != nil {
 		t.Fatalf("answer: %+v", got)
@@ -107,7 +107,7 @@ func TestATokenMadeThroughTheAPIWorksAtOnceAndOnlyItsDigestIsStored(t *testing.T
 }
 
 func TestARevokedTokenGets401AtItsNextRequest(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	got := f.makeToken(`{"name":"deployer","scope":"deploy"}`)
 	if w := f.call("GET", "/audit", got.Token, ""); w.Code != http.StatusOK {
 		t.Fatalf("before: %d", w.Code)
@@ -192,7 +192,7 @@ func TestAnAgentTokenCannotManageTokensAndIsNeverHeld(t *testing.T) {
 }
 
 func TestAnAgentTokenMadeThroughTheAPIIsAnAgentToken(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	bot := f.makeToken(`{"name":"bot","scope":"admin","agent":true}`)
 	if !bot.Agent {
 		t.Fatalf("answer: %+v", bot)
@@ -349,7 +349,7 @@ func TestADryRunChangesNothing(t *testing.T) {
 }
 
 func TestAnApprovalHeldByATokenThatIsRevokedCannotBeApproved(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	bot := f.makeToken(`{"name":"bot","scope":"deploy","agent":true}`)
 	h := f.hold("POST", "/lock/acquire", bot.Token, `{"message":"x"}`)
 	if w := f.call("DELETE", "/tokens/bot", apAdminToken, `{}`); w.Code != http.StatusOK {
@@ -365,7 +365,7 @@ func TestAnApprovalHeldByATokenThatIsRevokedCannotBeApproved(t *testing.T) {
 }
 
 func TestAnApprovalHeldByAnAPITokenIsCarriedOutAsThatToken(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	bot := f.makeToken(`{"name":"bot","scope":"deploy","agent":true}`)
 	h := f.hold("POST", "/lock/acquire", bot.Token, `{"message":"x"}`)
 	if w := f.call("POST", "/approvals/"+h.ID+"/approve", apAdminToken, ""); w.Code != http.StatusOK {

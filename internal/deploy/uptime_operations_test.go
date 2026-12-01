@@ -115,7 +115,7 @@ func TestUptimeRestartAllowsAllReplacementBatches(t *testing.T) {
 		{"scale", 1, []time.Duration{startup, 2 * startup, 3 * startup, startup}, 17 * time.Minute},
 	} {
 		t.Run(tc.kind+"/"+strconv.Itoa(tc.parallelism), func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			m := uptimeManifest("3m", "5m")
 			prior := seedUptimeRelease(t, s, m, boundBinding("existing", "id"))
 			spec := uptimeRuntimeSpec(prior.ID, `["NONE"]`, "")
@@ -155,7 +155,7 @@ func TestCommandHealthOperationsAllowReplacementBatches(t *testing.T) {
 		{"scale", []time.Duration{45 * time.Second, 90 * time.Second, 135 * time.Second, 45 * time.Second}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			m := dockerManifest(nil)
 			app := m.Apps["web"]
 			app.Deploy.DeployTimeout = "60s"
@@ -242,7 +242,7 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 	} {
 		for _, kind := range []string{"restart", "scale", "exec"} {
 			t.Run(tc.name+"/"+kind, func(t *testing.T) {
-				s := openStore(t)
+				s := openDurableStore(t)
 				m := uptimeManifest("20s", "1m")
 				prior := seedUptimeRelease(t, s, m, boundBinding("existing", "id"))
 				mounts := ""
@@ -292,7 +292,7 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 func TestUptimeRestartUsesAppliedStartupBudget(t *testing.T) {
 	for _, caller := range []time.Duration{0, 4 * time.Minute} {
 		t.Run(caller.String(), func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			prior := seedUptimeRelease(t, s, uptimeManifest("3m", "5m"), boundBinding("existing", "id"))
 			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, `["NONE"]`, "")}, uptime: 3 * time.Minute}
 			c := &Controller{Store: s, Engine: f, Environment: "test"}
@@ -323,7 +323,7 @@ func TestUptimeRestartUsesAppliedStartupBudget(t *testing.T) {
 }
 
 func TestRestartAfterAdoptionWaitsForRetainedDockerHealth(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	role := adoptionRole()
 	spec := changedByHand(t, role, func(service, container, _ map[string]any) {
 		delete(service, "Labels")

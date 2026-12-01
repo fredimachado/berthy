@@ -89,7 +89,11 @@ func (f *fakeRestorer) Restore(_ context.Context, opID, key, into string) error 
 
 func restoreController(t *testing.T, r *fakeRestorer) *Controller {
 	t.Helper()
-	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{}, Store: openStore(t), Environment: "test", Restorer: r}
+	return restoreControllerWithStore(r, openStore(t))
+}
+
+func restoreControllerWithStore(r *fakeRestorer, s *state.Store) *Controller {
+	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{}, Store: s, Environment: "test", Restorer: r}
 }
 
 var restoreAdmin = Actor{ID: "admin", Name: "ops", Admin: true}
@@ -119,7 +123,7 @@ func stepsOf(t *testing.T, s *state.Store, id string) []string {
 func TestRestoreRunsUnderTheDeployLockAndReportsItsSteps(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{})}
 	var release sync.Once
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	op, created, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	t.Cleanup(func() { release.Do(func() { close(r.block) }) })
 	if err != nil || !created || op.Kind != "restore" {
@@ -182,7 +186,7 @@ func TestRestoreNeedsAnAdministratorAndBothNames(t *testing.T) {
 
 func TestRestoreRefusesAtAdmissionWhatTheCheckRefuses(t *testing.T) {
 	r := &fakeRestorer{checkErr: backup.ErrVolumeExists}
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	_, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	var refusal Refusal
 	if !errors.As(err, &refusal) || string(refusal) != backup.ErrVolumeExists.Error() || !PublicMessage(string(refusal)) {
@@ -298,7 +302,7 @@ func interruptedRestore(t *testing.T, docker *restoreDocker, label func(opID str
 	t.Helper()
 	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
 	// The worker stays blocked, as the worker of a dead agent does, until the test ends.
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	c.Engine = docker
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	if err != nil {
@@ -342,7 +346,7 @@ func TestAnInterruptedRestoreKeepsItsPartialVolumeAndRemovesItsHelperAtRecovery(
 
 func TestRestoreRecoveryKeepsVolumeAndClaimsAndOnlyRemovesItsHelper(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "restore-recovery", ActorID: "admin", Kind: "restore", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +379,7 @@ func TestRestoreRecoveryKeepsVolumeAndClaimsAndOnlyRemovesItsHelper(t *testing.T
 
 func TestRestoreRecoveryKeepsClaimWhenVolumeIsAbsent(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "missing-restore", ActorID: "admin", Kind: "restore", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +433,7 @@ func TestRecoveryOfARestoreSaysWhenTheVolumeCouldNotBeRemoved(t *testing.T) {
 func TestARestoreThatJournaledItsSuccessIsNotUndoneByRecovery(t *testing.T) {
 	r := &fakeRestorer{}
 	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}}
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	c.Engine = docker
 	ctx := context.Background()
 	// The worker ran to the end of the restore and died before it recorded the outcome.
@@ -451,7 +455,7 @@ func TestARestoreThatJournaledItsSuccessIsNotUndoneByRecovery(t *testing.T) {
 
 func TestAnInterruptedRestoreWithoutVolumeAccessEndsInterrupted(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	if err != nil {
 		t.Fatal(err)

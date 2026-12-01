@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -23,7 +24,8 @@ type runFake struct {
 	specs       []json.RawMessage
 	exit        int
 	logs        []byte
-	block       bool // WaitContainer returns only when its context ends
+	block       bool
+	release     chan struct{} // cleanup can unblock a wait whose context never ends
 	waitEntered chan struct{}
 	running     map[string]bool
 	labels      map[string]map[string]string
@@ -60,8 +62,11 @@ func (f *runFake) WaitContainer(ctx context.Context, id string) (int, error) {
 		close(f.waitEntered)
 	}
 	if f.block {
-		<-ctx.Done()
-		return 0, ctx.Err()
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-f.release:
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -116,7 +121,11 @@ func runManifest(roles ...string) manifest.Manifest {
 // runFixture is a controller whose app web runs release v1 with the given manifest. Nothing is applied when m has no apps.
 func runFixture(t *testing.T, m manifest.Manifest) (*Controller, *runFake, *state.Store) {
 	t.Helper()
-	s := openStore(t)
+	return runFixtureWithStore(t, m, openStore(t))
+}
+
+func runFixtureWithStore(t *testing.T, m manifest.Manifest, s *state.Store) (*Controller, *runFake, *state.Store) {
+	t.Helper()
 	ctx := context.Background()
 	if err := s.PutSecret(ctx, state.Actor{ID: "a"}, state.SecretInfo{Name: "TOKEN"}, []byte("s3cret")); err != nil {
 		t.Fatal(err)
@@ -165,7 +174,7 @@ func runOutput(t *testing.T, s *state.Store, op string) (output string, exit int
 }
 
 func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	f.logs = []byte("hi main v1 s3cret\n")
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "sh", "-c", "echo $GREETING"))
 	if err != nil {
@@ -222,7 +231,7 @@ func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
 }
 
 func TestRunRemovesTheContainerAndFailsOnANonzeroExit(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	f.exit, f.logs = 3, []byte("boom\n")
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "false"))
 	if err != nil {
@@ -244,28 +253,38 @@ func TestRunRemovesTheContainerAndFailsOnANonzeroExit(t *testing.T) {
 }
 
 func TestRunTimeoutStopsAndRemovesTheContainerAndReleasesTheLock(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
-	f.block, f.logs = true, []byte("partial\n")
-	req := runRequest("r1", "sleep", "30")
-	req.Timeout = "1s"
-	op, _, err := admit(t, c, context.Background(), runAdmin, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := waitOperation(t, c, op.ID)
-	if got.State != "failed" || got.Err != "run timed out after 1s" || !PublicMessage(got.Err) {
-		t.Fatalf("outcome %s %q", got.State, got.Err)
-	}
-	calls := f.callList()
-	if !strings.Contains(calls, "stop") || !strings.HasSuffix(calls, "logs,remove") {
-		t.Errorf("calls %s", calls)
-	}
-	if output, _ := runOutput(t, s, op.ID); output != "partial\n" {
-		t.Errorf("output %q", output)
-	}
-	if _, err = s.Active(context.Background()); err == nil {
-		t.Error("the deploy lock is still held")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
+		f.block, f.logs = true, []byte("partial\n")
+		release := make(chan struct{})
+		f.release = release
+		req := runRequest("r1", "sleep", "30")
+		req.Timeout = "1s"
+		start := time.Now()
+		op, _, err := admit(t, c, context.Background(), runAdmin, req)
+		// Cleanup runs in reverse order, so this releases the fake before admit drains the worker.
+		t.Cleanup(func() { close(release) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitOperation(t, c, op.ID)
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Errorf("run ended after %v, want 1s", elapsed)
+		}
+		if got.State != "failed" || got.Err != "run timed out after 1s" || !PublicMessage(got.Err) {
+			t.Fatalf("outcome %s %q", got.State, got.Err)
+		}
+		calls := f.callList()
+		if !strings.Contains(calls, "stop") || !strings.HasSuffix(calls, "logs,remove") {
+			t.Errorf("calls %s", calls)
+		}
+		if output, _ := runOutput(t, s, op.ID); output != "partial\n" {
+			t.Errorf("output %q", output)
+		}
+		if _, err = s.Active(context.Background()); err == nil {
+			t.Error("the deploy lock is still held")
+		}
+	})
 }
 
 func TestRunIsRefusedBeforeItIsJournaled(t *testing.T) {
@@ -290,7 +309,7 @@ func TestRunIsRefusedBeforeItIsJournaled(t *testing.T) {
 		"compose app":   {manifest.Manifest{Project: "p", Apps: map[string]manifest.App{"web": {Kind: "compose"}}}, runRequest("x", "true"), errRunCompose},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, f, s := runFixture(t, tc.manifest)
+			c, f, s := runFixtureWithStore(t, tc.manifest, openDurableStore(t))
 			_, _, err := admit(t, c, context.Background(), runAdmin, tc.req)
 			var r Refusal
 			if !errors.As(err, &r) || r != tc.want || !PublicMessage(string(r)) {
@@ -353,7 +372,7 @@ func TestRunPlanNamesTheImageAndRoleAndIsStable(t *testing.T) {
 }
 
 func TestRecoveryStopsTheContainerOfACrashedRun(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "crash", ActorID: "admin", Kind: "run", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

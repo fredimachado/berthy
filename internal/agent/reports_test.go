@@ -74,7 +74,11 @@ func (f *reportsTelegram) texts() []string {
 // block, and that holds the bot token.
 func alertStore(t *testing.T, deploysMember string) *state.Store {
 	t.Helper()
-	s := openIngressStore(t)
+	return alertStoreWithStore(t, openIngressStore(t), deploysMember)
+}
+
+func alertStoreWithStore(t *testing.T, s *state.Store, deploysMember string) *state.Store {
+	t.Helper()
 	if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "TELEGRAM_BOT_TOKEN"}, []byte(reportsBotToken)); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +217,7 @@ func TestDeployReportsPolicies(t *testing.T) {
 
 func TestDeployReportsNeverSendForOtherKindsOrForARecoveryThatWasAlreadyAlerted(t *testing.T) {
 	tg := newReportsTelegram(t)
-	r := NewReports(monitoringConfig(tg.srv.URL), alertStore(t, `,"deploys":"all"`), nil)
+	r := NewReports(monitoringConfig(tg.srv.URL), alertStoreWithStore(t, openIngressStoreWithOpener(t, state.Open), `,"deploys":"all"`), nil)
 	restart := failedDeploy()
 	restart.Kind = "restart"
 	resumed := failedDeploy()
@@ -380,7 +384,11 @@ func recordAttrs(r *logspb.LogRecord) (map[string]string, map[string]int64) {
 
 func telemetryAlertStore(t *testing.T, endpoint string) *state.Store {
 	t.Helper()
-	s := openIngressStore(t)
+	return telemetryAlertStoreWithStore(t, openIngressStore(t), endpoint)
+}
+
+func telemetryAlertStoreWithStore(t *testing.T, s *state.Store, endpoint string) *state.Store {
+	t.Helper()
 	if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "OTLP_HEADERS"}, []byte("authorization=Bearer TEST-ONLY-LOGS")); err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +492,7 @@ func TestReportsSendNoTelemetryWithoutAConfiguration(t *testing.T) {
 func TestReportsTellTelemetryOfAResumedEndButNotTelegram(t *testing.T) {
 	rc := newLogsReceiver(t)
 	tg := newReportsTelegram(t)
-	s := telemetryAlertStore(t, rc.srv.URL)
+	s := telemetryAlertStoreWithStore(t, openIngressStoreWithOpener(t, state.Open), rc.srv.URL)
 	r := NewReports(monitoringConfig(tg.srv.URL), s, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

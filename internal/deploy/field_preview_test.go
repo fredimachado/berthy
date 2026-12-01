@@ -116,10 +116,10 @@ func TestFieldPreviewAdmissionUsesFrozenSelection(t *testing.T) {
 				req := Request{DeployRequest: api.DeployRequest{RequestID: "preview", App: "web", Version: "v1", Manifest: dockerManifest(nil)}}
 				if mode == "compose" {
 					runner = &fakeCompose{config: configOne, hashes: hashOne}
-					c, _ = composeController(t, runner, newComposeDocker())
+					c, _ = composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
 					req = composeReq("preview", composeFileTwo, composeApp(false))
 				} else {
-					c = &Controller{Store: openStore(t), Engine: moving, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+					c = &Controller{Store: openDurableStore(t), Engine: moving, Environment: "test", rolloutHold: zeroTestRolloutHold()}
 				}
 				t.Cleanup(func() { drainFieldPreviewController(t, c) })
 				wantImage := "docker.io/example/web@" + moving.digest

@@ -32,6 +32,11 @@ func (planEngine) InspectNetwork(_ context.Context, name string) (engine.Network
 // openIngressStore returns an empty encrypted state store for environment lab.
 func openIngressStore(t *testing.T) *state.Store {
 	t.Helper()
+	return openIngressStoreWithOpener(t, state.OpenForTest)
+}
+
+func openIngressStoreWithOpener(t *testing.T, open func(string, string, string) (*state.Store, error)) *state.Store {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -40,7 +45,7 @@ func openIngressStore(t *testing.T) *state.Store {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "lab")
+	s, err := open(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}

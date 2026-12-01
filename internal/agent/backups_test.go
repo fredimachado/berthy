@@ -274,13 +274,18 @@ func backupManifest(endpoint string) string {
 
 func newBackupRig(t *testing.T) *backupRig {
 	t.Helper()
+	return newBackupRigWithOpener(t, state.OpenForTest)
+}
+
+func newBackupRigWithOpener(t *testing.T, open func(string, string, string) (*state.Store, error)) *backupRig {
+	t.Helper()
 	backend := s3mem.New()
 	if err := backend.CreateBucket("bkt"); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(gofakes3.New(backend).Server())
 	t.Cleanup(srv.Close)
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, open)
 	g := &backupRig{t: t, url: srv.URL, store: s, docker: newFakeArchiveEngine(), compose: &configCompose{out: `{"volumes":{"docs":{"name":"files_docs"},"shared":{"name":"team-shared","external":true}}}`}}
 	g.docker.volumes["demo-lab_uploads"] = "uploads-payload"
 	g.docker.volumes["files_docs"] = "docs-payload"
@@ -536,7 +541,7 @@ func TestBackupRunRefusalsRecordNothing(t *testing.T) {
 }
 
 func TestASecondBackupOfTheSameVolumeIsAConflict(t *testing.T) {
-	g := newBackupRig(t)
+	g := newBackupRigWithOpener(t, state.Open)
 	g.docker.block = make(chan struct{})
 	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
 	var accepted struct {
