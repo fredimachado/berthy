@@ -87,3 +87,4 @@
 82-deploy-comparison-exit 60
 83-managed-inventory 120
 84-hosted-environments 120
+85-readiness-gate 80
