@@ -256,7 +256,7 @@ func TestObserverHearsEveryKindOfOperation(t *testing.T) {
 }
 
 func TestObserverHearsAnOperationThatRecoveryInterrupted(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", ActorName: "ci", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{"version":"v2"}`)})
 	if err != nil {
@@ -287,7 +287,7 @@ func TestObserverHearsAnOperationThatRecoveryInterrupted(t *testing.T) {
 // An operation that ends as recovery_required and is later decided by a person is told twice, and the second end says it
 // resumes the first, so the alert channel stays quiet.
 func TestObserverMarksTheLaterEndOfARecoveryRequiredOperation(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -324,7 +324,7 @@ func TestObserverMarksTheLaterEndOfARecoveryRequiredOperation(t *testing.T) {
 }
 
 func TestRecoveryThatLaterFinishesARecoveryRequiredOperationIsMarkedResumed(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

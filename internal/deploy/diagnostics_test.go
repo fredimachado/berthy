@@ -172,7 +172,10 @@ func exitedContainers(n int, health string) map[string]engine.ContainerDiagnosis
 
 func diagController(t *testing.T, f *diagFake) (*Controller, *state.Store) {
 	t.Helper()
-	s := openStore(t)
+	return diagControllerWithStore(f, openStore(t))
+}
+
+func diagControllerWithStore(f *diagFake, s *state.Store) (*Controller, *state.Store) {
 	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: new(time.Duration)}
 	return c, s
 }
@@ -562,7 +565,7 @@ func TestRecoveryCapturesEvidenceBeforeCompensating(t *testing.T) {
 	f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 2) }
 	f.diagnose = exitedContainers(2, "starting")
 	f.tails = map[string]string{"c1": "boom one\n", "c2": "boom two\n"}
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -596,7 +599,7 @@ func TestRecoveryKeepsDiagnosticsAnOperationAlreadyHas(t *testing.T) {
 	f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 2) }
 	f.diagnose = exitedContainers(2, "starting")
 	f.tails = map[string]string{"c1": "x\n", "c2": "y\n"}
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -754,7 +757,7 @@ func TestRoleThatStartsOnItsLastAttemptSucceeds(t *testing.T) {
 }
 
 func TestRecoveryRestoresTheSpecOfAnUpdateThatBerthyWasWatching(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -973,7 +976,7 @@ func (f *interruptedDiagnosticsEngine) LogTail(ctx context.Context, id string, l
 }
 
 func TestInterruptedRolloutOmitsReadyUptimeSibling(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	docker := &interruptedDiagnosticsEngine{boundFake: &boundFake{}, diagnostics: newDiagFake()}
 	c := Controller{Engine: docker, Store: s, Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {

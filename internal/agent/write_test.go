@@ -39,7 +39,7 @@ func TestOperationProjectionAndEventReplay(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "lab")
+	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestHistoryDoesNotExposeManifest(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "lab")
+	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestTerminalStreamCarriesStatus(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "lab")
+	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestWaitRejectsUnboundedTimeout(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "lab")
+	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestExecOutputIsAdminOnly(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "lab")
+	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestHistoryIncludesFailuresWithoutPrivateErrors(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.Open(dir, key, "lab")
+	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}

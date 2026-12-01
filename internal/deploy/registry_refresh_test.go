@@ -82,7 +82,7 @@ func newRefreshFixture(t *testing.T) *refreshFixture {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "stage")
+	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}

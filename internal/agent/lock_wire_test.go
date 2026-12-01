@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"berthy/internal/api"
+	"berthy/internal/state"
 )
 
 func TestLockWire(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	readFixture := func(name string) string {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join("..", "api", "testdata", name))

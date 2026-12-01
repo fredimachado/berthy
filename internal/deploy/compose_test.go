@@ -249,8 +249,12 @@ func (d *composeDocker) InspectVolume(_ context.Context, name string) (string, m
 
 func composeController(t *testing.T, runner *fakeCompose, docker *composeDocker) (*Controller, *state.Store) {
 	t.Helper()
+	return composeControllerWithStore(t, runner, docker, openStore(t))
+}
+
+func composeControllerWithStore(t *testing.T, runner *fakeCompose, docker *composeDocker, s *state.Store) (*Controller, *state.Store) {
+	t.Helper()
 	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
-	s := openStore(t)
 	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: docker, Store: s, Environment: "test", Compose: runner, StateDir: t.TempDir()}, s
 }
 
@@ -583,7 +587,7 @@ func TestComposeRollbackRedeploysStoredFile(t *testing.T) {
 
 func TestComposeRecoveryFinishesInterruptedRunAsInterrupted(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, s := composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "crash", ActorID: "ci", Kind: "deploy", App: "db", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

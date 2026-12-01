@@ -52,6 +52,11 @@ type approvalFixture struct {
 
 func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *approvalFixture {
 	t.Helper()
+	return newApprovalFixtureWithOpener(t, protected, mutate, state.OpenForTest)
+}
+
+func newApprovalFixtureWithOpener(t *testing.T, protected bool, mutate func(*Config), open func(string, string, string) (*state.Store, error)) *approvalFixture {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -60,7 +65,7 @@ func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *app
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "lab")
+	s, err := open(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}

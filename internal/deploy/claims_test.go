@@ -740,7 +740,7 @@ func TestSchemaRevertChecksRollbackNamesBeforeImageWork(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.Open(dir, key, "test")
+	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1140,7 +1140,7 @@ func (*unknownClaimEngine) InspectService(context.Context, string) (engine.Servi
 }
 func TestRecoveryKeepsClaimsWhenAbsenceCannotBeConfirmed(t *testing.T) {
 	ctx := context.Background()
-	s := openStore(t)
+	s := openDurableStore(t)
 	_, _, err := s.Admit(ctx, state.Admission{RequestID: "recover-unknown", ActorID: "actor", Kind: "deploy", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -1274,7 +1274,7 @@ func TestRecoveryDoesNotReserveOrReleaseClaims(t *testing.T) {
 	for _, kind := range []string{"remove", "restore"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
-			s := openStore(t)
+			s := openDurableStore(t)
 			op, _, err := s.Admit(ctx, state.Admission{RequestID: "recover", ActorID: "admin", Kind: kind, PublicRequest: []byte(`{}`)})
 			if err != nil {
 				t.Fatal(err)

@@ -245,7 +245,7 @@ func finishRetentionFixture(t *testing.T, s *state.Store, op state.Operation, ou
 }
 
 func TestRetentionPreservesRecoveryAndRollbackSources(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := t.Context()
 	compose := admitRetentionFixture(t, s, "compose", "deploy", "db")
 	if err := s.RecordIntent(ctx, compose.ID, state.Intent{Kind: "compose_source", Desired: []byte(`{"compose_file":"services: {db: {image: alpine}}"}`)}); err != nil {

@@ -116,7 +116,11 @@ func runManifest(roles ...string) manifest.Manifest {
 // runFixture is a controller whose app web runs release v1 with the given manifest. Nothing is applied when m has no apps.
 func runFixture(t *testing.T, m manifest.Manifest) (*Controller, *runFake, *state.Store) {
 	t.Helper()
-	s := openStore(t)
+	return runFixtureWithStore(t, m, openStore(t))
+}
+
+func runFixtureWithStore(t *testing.T, m manifest.Manifest, s *state.Store) (*Controller, *runFake, *state.Store) {
+	t.Helper()
 	ctx := context.Background()
 	if err := s.PutSecret(ctx, state.Actor{ID: "a"}, state.SecretInfo{Name: "TOKEN"}, []byte("s3cret")); err != nil {
 		t.Fatal(err)
@@ -353,7 +357,7 @@ func TestRunPlanNamesTheImageAndRoleAndIsStable(t *testing.T) {
 }
 
 func TestRecoveryStopsTheContainerOfACrashedRun(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "crash", ActorID: "admin", Kind: "run", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

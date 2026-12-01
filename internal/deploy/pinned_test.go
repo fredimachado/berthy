@@ -27,7 +27,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := state.Open(dir, key, "test")
+	store, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"berthy/internal/deploy"
 	"berthy/internal/manifest"
+	"berthy/internal/state"
 )
 
 // applyBody is the body of an apply of the manifest in JSON.
@@ -105,7 +106,7 @@ func TestApplyChangesAProbeWithoutADeploy(t *testing.T) {
 }
 
 func TestApplyIsRefusedWhileTheLockIsHeld(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	recordRelease(t, f.s, "first", twoAppManifest("* * * * *", "0 * * * *", "1"))
 	if w := f.call("POST", "/lock/acquire", apDeployToken, `{"message":"maintenance"}`); w.Code != http.StatusOK {
 		t.Fatalf("lock: %d %s", w.Code, w.Body.String())

@@ -167,7 +167,7 @@ func TestDockerStoredSpecUpdatesToAppWithoutEnv(t *testing.T) {
 }
 
 func TestRecoveryAcceptsJournaledNullEnv(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -350,7 +350,7 @@ func TestRoleWithANamedVolumeDeploysAndUpdates(t *testing.T) {
 }
 
 func TestRecoveryAcceptsAJournaledVolumeMount(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

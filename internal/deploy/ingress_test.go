@@ -162,7 +162,11 @@ type ingressFixture struct {
 
 func newIngressFixture(t *testing.T) *ingressFixture {
 	t.Helper()
-	s := openStore(t)
+	return newIngressFixtureWithStore(t, openStore(t))
+}
+
+func newIngressFixtureWithStore(t *testing.T, s *state.Store) *ingressFixture {
+	t.Helper()
 	if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: ingressSecret}, []byte(ingressToken)); err != nil {
 		t.Fatal(err)
 	}
