@@ -129,6 +129,7 @@ func declaredRoutes() []envRoute {
 		{pattern: "wait/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleWait},
 		{pattern: "applied/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleApplied},
 		{pattern: "audit", method: "GET", scope: "read", handle: (*routeRuntime).handleAudit},
+		{pattern: "whoami", method: "GET", scope: "read", handle: (*routeRuntime).handleWhoami},
 		{pattern: "lock", method: "GET", scope: "read", handle: (*routeRuntime).handleLockStatus},
 		jsonRoute[api.LockRequest](envRoute{pattern: "lock/acquire", method: "POST", scope: "deploy", kind: "lock acquire", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockAcquire),
 		jsonRoute[api.LockRequest](envRoute{pattern: "lock/release", method: "POST", scope: "deploy", kind: "lock release", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockRelease),
