@@ -612,7 +612,13 @@ func firstDifference(p ComposePlan) string {
 }
 
 // composePlanIn plans req inside dir, which holds the staged files. It makes no changes.
-func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (ComposePlan, error) {
+func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (plan ComposePlan, resultErr error) {
+	check := "compose overlay network"
+	defer func() {
+		if resultErr != nil {
+			resultErr = preflightCheck(check, resultErr)
+		}
+	}()
 	project := req.Manifest.ComposeProject(c.Environment, req.App)
 	app := req.Manifest.Apps[req.App]
 	if !req.rollback {
@@ -625,6 +631,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return ComposePlan{}, errComposeOverlay
 		}
 	}
+	check = "compose configuration"
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
 	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
 	if err != nil {
@@ -634,9 +641,11 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
 		return ComposePlan{}, errComposeConfig
 	}
+	check = "compose networks"
 	if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
 		return ComposePlan{}, err
 	}
+	check = "compose name reservation"
 	names, err := composeConfigNames(project, cfg, false)
 	if err != nil {
 		return ComposePlan{}, err
@@ -649,6 +658,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return ComposePlan{}, sanitizeComposeConflict(err, composeClaimLabels(project, cfg))
 		}
 	}
+	check = "compose configuration hashes"
 	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--hash", "*"}})
 	if err != nil {
 		return ComposePlan{}, errComposeConfig
@@ -662,6 +672,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return ComposePlan{}, errComposeConfig
 		}
 	}
+	check = "compose containers"
 	ce, ok := c.Engine.(composeEngine)
 	if !ok {
 		return ComposePlan{}, errComposeUnavailable
@@ -670,6 +681,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if err != nil {
 		return ComposePlan{}, errComposePlan
 	}
+	check = "compose volumes"
 	inspector, _ := c.Engine.(interface {
 		InspectVolume(context.Context, string) (string, map[string]string, error)
 	})
@@ -856,6 +868,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	}
 	plan, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
 	if err != nil {
+		c.recordPreflight(ctx, op.ID, "compose plan", err)
 		return failedWith(err)
 	}
 	for _, b := range plan.Blockers {

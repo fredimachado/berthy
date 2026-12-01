@@ -203,3 +203,21 @@
 - Proven: Removing the timeout from the container listing made the failure-reporting watchdog expire.
 - Existing violations: Three fixed; none baselined.
 - Follow-up: none.
+
+## 2026-12-01: Preserve Compose planning diagnostics
+
+- Rule: In Compose execution, record a fixed check and category when planning fails because the admitted operation exposes a diagnostics endpoint.
+- Level: 2. Planning and diagnostic retrieval cross an execution boundary, so an HTTP behavior test checks both.
+- Enforced by: TestComposePreflightDiagnosticsAreAvailableOverHTTP.
+- Proven: Removing the recording call returned HTTP 404 in the test.
+- Existing violations: One execution path fixed; none baselined.
+- Follow-up: none.
+
+## 2026-12-01: Distinguish adoption checks
+
+- Rule: In adoption preflight diagnostics, label each service inspection, binding, image and health configuration check separately because they require different follow-up evidence.
+- Level: 2. The check depends on runtime service data, so a behavior test compares failure diagnostics.
+- Enforced by: TestAdoptionPreflightDistinguishesServiceAndImageChecks.
+- Proven: Reusing the service inspection label for the running image check failed the image mismatch assertion.
+- Existing violations: One shared label split across four check categories; none baselined.
+- Follow-up: none.

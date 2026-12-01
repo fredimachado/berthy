@@ -294,20 +294,23 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 	p := Plan{App: req.App, Roles: roles}
 	bindings := make([]state.Binding, 0, len(roles))
 	for _, role := range roles {
-		check = "adoption service"
+		check = "adoption service name"
 		r := app.Roles[role]
 		if r.Service == "" {
 			return Plan{}, nil, errors.New("adoption requires a service name for every role")
 		}
+		check = "adoption service inspection"
 		live, e := c.Engine.InspectService(ctx, r.Service)
 		if e != nil || live.ID == "" {
 			return Plan{}, nil, errors.New("adoption service unavailable")
 		}
+		check = "adoption binding conflict"
 		for _, b := range existing {
 			if (b.Name == r.Service || b.ServiceID == live.ID) && (b.App != req.App || b.Role != role) {
 				return Plan{}, nil, errors.New("service binding conflict")
 			}
 		}
+		check = "adoption service specification"
 		var spec struct {
 			Name         string
 			TaskTemplate struct {
@@ -322,6 +325,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || spec.Mode.Replicated == nil || spec.Mode.Replicated.Replicas < 1 {
 			return Plan{}, nil, errors.New("incompatible adoption service")
 		}
+		check = "adoption running image"
 		img, e := reference.ParseNormalizedNamed(spec.TaskTemplate.ContainerSpec.Image)
 		if e != nil {
 			return Plan{}, nil, errors.New("running image identity unavailable")
@@ -335,6 +339,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		p.Image = img.String()
 		// The release's spec of the role, which the first deploy sends. It runs the image the service runs now, so that the
 		// image is not a difference, and takes the service's own values for the secret variables, which are read at deploy.
+		check = "adoption health configuration"
 		order, _ := app.UpdateOrder(role)
 		desired, e := serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), "adoption", net.ID, spec.TaskTemplate.ContainerSpec.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, adoptionEnv(app.Env, spec.TaskTemplate.ContainerSpec.Env), r, order, func() string {
 			if app.Deploy.DrainTimeout == "" {
@@ -345,6 +350,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		if e != nil {
 			return Plan{}, nil, errors.New("adoption health configuration unavailable")
 		}
+		check = "adoption service specification"
 		if desired, e = renamed(desired, r.Service); e != nil {
 			return Plan{}, nil, errors.New("invalid desired role")
 		}
