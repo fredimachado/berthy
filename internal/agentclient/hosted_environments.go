@@ -19,17 +19,17 @@ func HostedEnvironments(ctx context.Context, c *http.Client, configPath string, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		target, err := ResolveContext(ctx, configPath, Selector{Project: id.Project, Environment: id.Environment})
-		if err != nil {
+		target, resolveErr := ResolveContext(ctx, configPath, Selector{Project: id.Project, Environment: id.Environment})
+		if resolveErr != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			var missing *MissingTokenError
-			if errors.As(err, &missing) {
-				lastErr = err
+			if errors.As(resolveErr, &missing) {
+				lastErr = resolveErr
 				continue
 			}
-			return nil, err
+			return nil, resolveErr
 		}
 		result, err := DoResult(ctx, c, target.Base, target.Prefix, target.Token, http.MethodGet, "cluster/environments", "", nil)
 		if err != nil {
