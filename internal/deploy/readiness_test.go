@@ -13,9 +13,9 @@ import (
 
 var webReadiness = manifest.ReadinessPolicy{Path: "/healthz", Status: 200, Timeout: 5 * time.Second}
 
-// waitReadyResult runs waitReady for role web of service demo-web on port 8080 inside a synctest bubble, and returns its
-// error and how long it took. A watchdog fails the test if it never returns.
-func waitReadyResult(t *testing.T, ctx context.Context, r Reacher, policy manifest.ReadinessPolicy) (error, time.Duration) {
+// waitReadyResult runs waitReady for role web of service demo-web on port 8080 inside a synctest bubble, and returns how
+// long it took and its error. A watchdog fails the test if it never returns.
+func waitReadyResult(t *testing.T, ctx context.Context, r Reacher, policy manifest.ReadinessPolicy) (time.Duration, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	start := time.Now()
@@ -27,10 +27,10 @@ func waitReadyResult(t *testing.T, ctx context.Context, r Reacher, policy manife
 	defer func() { cancel(); <-exited }()
 	select {
 	case err := <-done:
-		return err, time.Since(start)
+		return time.Since(start), err
 	case <-time.After(time.Hour):
 		t.Fatal("waitReady did not return")
-		return nil, 0
+		return 0, nil
 	}
 }
 
@@ -61,7 +61,7 @@ func TestReadinessRetriesUntilTheRoleAnswers(t *testing.T) {
 			}
 			return nil
 		})
-		err, took := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
+		took, err := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
 		if err != nil || took != 2*time.Second || *calls != 3 {
 			t.Fatalf("err %v after %v and %d calls, want nil after 2 pauses and 3 calls", err, took, *calls)
 		}
@@ -82,7 +82,7 @@ func TestReadinessGivesUpAtItsTimeoutWithTheLastAnswer(t *testing.T) {
 				<-ctx.Done()
 				return unavailable()
 			})
-			err, took := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
+			took, err := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
 			requireNotReady(t, err, "role web: not ready: HTTP 404, want 200")
 			if took != 5*time.Second {
 				t.Fatalf("gave up after %v, want 5s", took)
@@ -96,7 +96,7 @@ func TestReadinessGivesUpAtItsTimeoutWithTheLastAnswer(t *testing.T) {
 				<-ctx.Done()
 				return &WrongStatus{Got: 404}
 			})
-			err, took := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
+			took, err := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
 			requireNotReady(t, err, "role web: not ready: HTTP 404, want 200")
 			if took != 5*time.Second {
 				t.Fatalf("gave up after %v, want 5s", took)
@@ -110,7 +110,7 @@ func TestReadinessNeverCountsAnUnavailableHelper(t *testing.T) {
 	t.Run("always unavailable", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			get, _ := answers(func(int, context.Context) error { return unavailable() })
-			err, took := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
+			took, err := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
 			requireNotReady(t, err, reason)
 			if took != 5*time.Second {
 				t.Fatalf("gave up after %v, want 5s", took)
@@ -119,7 +119,7 @@ func TestReadinessNeverCountsAnUnavailableHelper(t *testing.T) {
 	})
 	t.Run("no reacher", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			err, took := waitReadyResult(t, context.Background(), nil, webReadiness)
+			took, err := waitReadyResult(t, context.Background(), nil, webReadiness)
 			requireNotReady(t, err, reason)
 			if took != 0 {
 				t.Fatalf("gave up after %v, want at once", took)
@@ -132,7 +132,7 @@ func TestReadinessNeverCountsAnUnavailableHelper(t *testing.T) {
 				<-ctx.Done()
 				return unavailable()
 			})
-			err, took := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
+			took, err := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
 			requireNotReady(t, err, reason)
 			if took != 5*time.Second {
 				t.Fatalf("gave up after %v, want 5s", took)
@@ -148,7 +148,7 @@ func TestReadinessStopsAtTheDeployDeadline(t *testing.T) {
 		get, _ := answers(func(int, context.Context) error { return errors.New("connection refused") })
 		policy := webReadiness
 		policy.Timeout = 30 * time.Second
-		err, took := waitReadyResult(t, ctx, &fakeReacher{get: get}, policy)
+		took, err := waitReadyResult(t, ctx, &fakeReacher{get: get}, policy)
 		requireNotReady(t, err, "role web: not ready: port 8080 did not answer HTTP")
 		if took != 10*time.Second {
 			t.Fatalf("gave up after %v, want the deploy deadline at 10s", took)
@@ -165,7 +165,7 @@ func TestReadinessNeverCountsALateSuccess(t *testing.T) {
 			<-ctx.Done()
 			return nil
 		})
-		err, took := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
+		took, err := waitReadyResult(t, context.Background(), &fakeReacher{get: get}, webReadiness)
 		requireNotReady(t, err, "role web: not ready: HTTP 404, want 200")
 		var failure *readinessFailure
 		if errors.As(err, &failure) && failure.got != 404 {
