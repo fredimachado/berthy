@@ -11,10 +11,12 @@ import (
 	"testing"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -64,6 +66,7 @@ func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
 		choices = append(choices, targetChoice{id: scope.ID{Project: fmt.Sprintf("remote%02d", i), Environment: "dev"}, url: "http://agent"})
 	}
 	m, selected := reviewPicker(t, choices, nil)
+	m.Update(fleetMsg{id: choices[1].id, status: fleetStatus{failure: "no token"}})
 	for _, want := range []scope.ID{choices[0].id, choices[1].id} {
 		view := ansi.Strip(m.View().Content)
 		if len(strings.Split(view, "\n")) > 24 || !strings.Contains(view, want.String()) || *selected != want {
@@ -84,6 +87,60 @@ func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
 		if name := fmt.Sprintf("remote%02d/dev", i); !strings.Contains(views.String(), name) {
 			t.Errorf("notice %s was unreachable", name)
 		}
+	}
+}
+
+func TestStartupPickerShowsStatusOnItsRowAt80Columns(t *testing.T) {
+	choices := []targetChoice{
+		{id: scope.ID{Project: "demo", Environment: "prod"}, group: "rack-a", configured: true},
+		{id: scope.ID{Project: "shop-" + strings.Repeat("x", 18), Environment: "prod"}, group: "rack-b" + strings.Repeat("b", 18), configured: true},
+	}
+	m, selected := reviewPicker(t, choices, nil)
+	if view := ansi.Strip(m.View().Content); strings.Count(view, "checking…") != 2 {
+		t.Errorf("unread rows: %q", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(fleetMsg{id: choices[0].id, status: fleetStatus{failure: "no token"}})
+	setOperation := func(state string) {
+		m.Update(fleetMsg{id: choices[1].id, status: newFleetStatus(agentclient.ContextStatus{
+			Apps:      []api.App{fleetTestApp("healthy", nil)},
+			Operation: &api.Operation{Kind: "deploy", App: "payments-worker", State: state},
+		}, nil)})
+	}
+	setOperation("rolled_back")
+	var demo, shop string
+	for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if lipgloss.Width(line) > 80 {
+			t.Errorf("line exceeds 80 cells: %q", line)
+		}
+		if strings.Contains(line, "demo/prod") {
+			demo = line
+		}
+		if strings.Contains(line, "shop-") {
+			shop = line
+		}
+	}
+	if !strings.Contains(demo, "no token") || !strings.Contains(shop, "● healthy") || !strings.Contains(shop, "rolled back") {
+		t.Errorf("rendered rows: demo = %q, shop = %q", demo, shop)
+	}
+	if *selected != choices[1].id {
+		t.Errorf("selected %v after refresh, want %v", *selected, choices[1].id)
+	}
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m.Update(tea.PasteMsg{Content: choices[1].group})
+	setOperation("failed")
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "demo/prod") || !strings.Contains(view, "failed") || !strings.Contains(view, "esc apply") {
+		t.Errorf("view after a status message while filtering: %q", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	setOperation("interrupted")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "demo/prod") || !strings.Contains(view, "interrupted") {
+		t.Errorf("view after refreshing the applied filter: %q", view)
+	}
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
 	}
 }
 

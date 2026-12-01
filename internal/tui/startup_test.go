@@ -141,6 +141,47 @@ func TestUIStartupUsesPickerOnlyForMultipleEligibleContexts(t *testing.T) {
 	}
 }
 
+func TestStartupPickerOrdersRowsBySortedIDsWithinGroups(t *testing.T) {
+	const urlA, urlB = "http://agent/a", "http://agent/b"
+	t.Run("same group keeps project order", func(t *testing.T) {
+		config := agentclient.Config{Projects: map[string]agentclient.Project{
+			"demo":     {Environments: map[string]agentclient.Environment{"prod": {URL: urlA}}},
+			"demo-two": {Environments: map[string]agentclient.Environment{"prod": {URL: urlA}}},
+		}}
+		m, selected := reviewPicker(t, startupChoices(config, "", ""), nil)
+		view := ansi.Strip(m.View().Content)
+		first, second := strings.Index(view, "demo/prod"), strings.Index(view, "demo-two/prod")
+		if first < 0 || second <= first || selected.String() != "demo/prod" {
+			t.Fatalf("initial selection = %v, view = %q", *selected, view)
+		}
+	})
+	t.Run("host label groups different URLs", func(t *testing.T) {
+		config := agentclient.Config{Projects: map[string]agentclient.Project{
+			"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: urlA, Host: "rack-1"}}},
+			"shop": {Environments: map[string]agentclient.Environment{"prod": {URL: urlB, Host: "rack-1"}}},
+			"qa":   {Environments: map[string]agentclient.Environment{"prod": {URL: urlA}}},
+			"bad":  {Environments: map[string]agentclient.Environment{"prod": {URL: urlB, Host: "bad label"}}},
+		}}
+		m, _ := reviewPicker(t, startupChoices(config, "", ""), nil)
+		view := ansi.Strip(m.View().Content)
+		lines := strings.Split(view, "\n")
+		var grouped bool
+		for i, line := range lines[:len(lines)-1] {
+			if strings.Contains(line, "rack-1") && strings.Contains(line, "demo/prod") && strings.Contains(lines[i+1], "shop/prod") {
+				grouped = true
+			}
+		}
+		if !grouped || strings.Count(view, "rack-1") != 1 || !strings.Contains(view, urlA) || !strings.Contains(view, urlB) {
+			t.Fatalf("grouped view = %q", view)
+		}
+		m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		m.Update(tea.PasteMsg{Content: "shop"})
+		if view := ansi.Strip(m.View().Content); !strings.Contains(view, "rack-1") || !strings.Contains(view, "shop/prod") || strings.Contains(view, "demo/prod") {
+			t.Fatalf("filtered group = %q", view)
+		}
+	})
+}
+
 func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
 	t.Setenv("BERTHY_ENV", "")
 	t.Setenv("UI_DEMO_TOKEN", "")
@@ -191,9 +232,7 @@ func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
 	if *selected != (scope.ID{Project: "demo", Environment: "prod"}) {
 		t.Fatalf("remote-only row became selectable: %v", *selected)
 	}
-	for range 2 {
-		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if *selected != (scope.ID{Project: "shop", Environment: "prod"}) {
 		t.Fatalf("selected %v", *selected)
 	}
@@ -208,6 +247,12 @@ func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
 	var out, errs bytes.Buffer
 	if code := runWithUI(t.Context(), []string{"--config", path}, strings.NewReader(""), &out, &errs, func(any) bool { return true }, choose, dashboard); code != 0 || target == nil || target.Project != "shop" || target.Token != "shop-token" {
 		t.Fatalf("dashboard target: %+v, code %d, %s", target, code, errs.String())
+	}
+	for _, want := range []string{"remote/dev", "demo/prod"} {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		if selected.String() != want {
+			t.Errorf("selected %v, want %s", *selected, want)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()

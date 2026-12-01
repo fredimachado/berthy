@@ -100,7 +100,10 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 }
 
 func newStartupPicker(choices []targetChoice, notices []string, selected *scope.ID) *startupPicker {
-	m := &startupPicker{selected: selected, query: textinput.New(), notices: viewport.New()}
+	m := &startupPicker{
+		selected: selected, query: textinput.New(), notices: viewport.New(),
+		statuses: make(map[scope.ID]fleetStatus), width: 80,
+	}
 	configured := make(map[scope.ID]string)
 	for _, choice := range choices {
 		if choice.configured {
@@ -121,6 +124,7 @@ func newStartupPicker(choices []targetChoice, notices []string, selected *scope.
 	if len(m.rows) == 0 {
 		return &startupPicker{}
 	}
+	slices.SortStableFunc(m.rows, func(a, b targetChoice) int { return strings.Compare(a.group, b.group) })
 	m.query.SetVirtualCursor(false)
 	m.field = huh.NewSelect[scope.ID]().Title("Choose a context").Options(m.options()...).Value(selected)
 	keymap := huh.NewDefaultKeyMap()
@@ -179,12 +183,13 @@ type startupPicker struct {
 	form                   *huh.Form
 	field                  *huh.Select[scope.ID]
 	rows                   []targetChoice
+	statuses               map[scope.ID]fleetStatus
 	query                  textinput.Model
 	filtering              bool
 	selected               *scope.ID
 	notices                viewport.Model
 	noticeText             []string
-	height                 int
+	width, height          int
 	dismissed, interrupted bool
 }
 
@@ -204,9 +209,20 @@ func (m *startupPicker) visibleRows() []targetChoice {
 
 func (m *startupPicker) options() []huh.Option[scope.ID] {
 	rows := m.visibleRows()
+	budget := max(m.width-4, 0)
+	hostWidth, idWidth, outcomeWidth := fleetWidths(rows, budget)
 	options := make([]huh.Option[scope.ID], 0, len(rows))
-	for _, row := range rows {
-		options = append(options, huh.NewOption(row.id.String()+" at "+row.url, row.id))
+	for i, row := range rows {
+		var host string
+		if i == 0 || row.group != rows[i-1].group {
+			host = sanitize(row.group)
+		}
+		health, outcome := "checking…", ""
+		if status, ok := m.statuses[row.id]; ok {
+			health, outcome = status.cells(outcomeWidth)
+		}
+		label := fit(host, hostWidth) + fleetGap + fit(row.id.String(), idWidth) + fleetGap + fit(health, fleetHealthWidth) + fleetGap + outcome
+		options = append(options, huh.NewOption(clip(label, budget), row.id))
 	}
 	return options
 }
@@ -302,10 +318,16 @@ func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.form == nil {
 		return m, nil
 	}
-	if size, ok := msg.(tea.WindowSizeMsg); ok {
-		m.height = size.Height
-		m.notices.SetWidth(size.Width)
-		m.form.WithWidth(size.Width).WithHeight(min(max(size.Height-5, 4), 12))
+	switch event := msg.(type) {
+	case fleetMsg:
+		m.statuses[event.id] = event.status
+		m.refresh()
+		return m, filterCmd
+	case tea.WindowSizeMsg:
+		m.width, m.height = event.Width, event.Height
+		m.notices.SetWidth(event.Width)
+		m.form.WithWidth(event.Width).WithHeight(min(max(event.Height-5, 4), 12))
+		m.refresh()
 	}
 	_, cmd := m.form.Update(msg)
 	return m, tea.Batch(filterCmd, cmd)
