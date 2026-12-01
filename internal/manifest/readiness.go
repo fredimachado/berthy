@@ -58,15 +58,16 @@ func (a App) ReadinessPolicy(role string) (*ReadinessPolicy, error) {
 	budget, err := time.ParseDuration(budgetText)
 	budgetOK := err == nil && budget > 0
 	timeout := min(defaultReadinessTimeout, budget)
-	if r.Timeout != "" {
+	switch {
+	case !budgetOK:
+		// The deploy check reports the budget. A timeout is judged only against a valid budget.
+		errs = append(errs, &readinessError{"", "invalid deploy_timeout"})
+	case r.Timeout != "":
 		var err error
 		timeout, err = time.ParseDuration(r.Timeout)
-		if err != nil || timeout < minReadinessTimeout || budgetOK && timeout > budget {
+		if err != nil || timeout < minReadinessTimeout || timeout > budget {
 			errs = append(errs, &readinessError{"timeout", "readiness timeout must be from 1s to deploy_timeout"})
 		}
-	}
-	if !budgetOK {
-		errs = append(errs, &readinessError{"", "invalid deploy_timeout"})
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)

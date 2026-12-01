@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -73,5 +75,20 @@ func TestReadinessPolicyResolvesTheEffectiveTimeout(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, *tc.want)
 			}
 		})
+	}
+}
+
+func TestReadinessAddsNoTimeoutProblemToABadDeployTimeout(t *testing.T) {
+	_, err := loadWorkerHealth(t, "        port: 8080\n        readiness: {path: /h, timeout: 500ms}", "soon")
+	var problems Problems
+	if !errors.As(err, &problems) {
+		t.Fatalf("got %v, want problems", err)
+	}
+	var paths []string
+	for _, p := range problems {
+		paths = append(paths, p.Path)
+	}
+	if want := []string{"apps.api.deploy.deploy_timeout"}; !slices.Equal(paths, want) {
+		t.Fatalf("problems at %q, want only %q", paths, want)
 	}
 }

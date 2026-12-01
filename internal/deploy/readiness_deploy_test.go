@@ -9,8 +9,11 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/manifest"
+	"berthy/internal/state"
 )
 
 // readyManifest is webManifest with role web on port 8080. With ready, the role has readiness on /healthz within 5s.
@@ -62,12 +65,42 @@ func getCalls(r *fakeReacher) []string {
 	return out
 }
 
+// watchedDeploy is finalDeploy with a watchdog that fires only on failure: if the deploy never ends, it calls release to free
+// what the test's fakes hold, waits for the deploy to end, and fails the test.
+func watchedDeploy(t *testing.T, c *Controller, s *state.Store, request, digit string, m manifest.Manifest, release func()) state.Operation {
+	t.Helper()
+	ctx := context.Background()
+	op, _, err := c.Admit(ctx, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: request, App: "web", Version: digestOfLetter(digit), Manifest: m}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Drain(ctx) }()
+	select {
+	case err = <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Hour):
+		release()
+		<-done
+		t.Fatal("the deploy did not end; the readiness fake was released")
+	}
+	op, err = s.Operation(ctx, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
 // requireUnreadyRolledBack deploys candidate "b" over the ready release "a" with answer as the candidate's readiness, and
 // checks the deploy was taken back: the previous release and service stay, nothing was recorded past the rollout, and the
-// lock is free.
-func requireUnreadyRolledBack(t *testing.T, m manifest.Manifest, answer func(ctx context.Context) error, reason string) *fakeReacher {
+// lock is free. release frees whatever answer may wait on. It runs if the deploy never ends, and at cleanup before the
+// fixture drains.
+func requireUnreadyRolledBack(t *testing.T, m manifest.Manifest, answer func(ctx context.Context) error, release func(), reason string) *fakeReacher {
 	t.Helper()
 	c, s, f := finalFixture(t, "", 1)
+	t.Cleanup(release)
 	sw := &switchedGet{}
 	r := &fakeReacher{get: sw.get}
 	c.Reacher = r
@@ -85,7 +118,7 @@ func requireUnreadyRolledBack(t *testing.T, m manifest.Manifest, answer func(ctx
 		t.Fatal(err)
 	}
 	sw.set(answer)
-	op := finalDeploy(t, c, s, "candidate", "b", m)
+	op := watchedDeploy(t, c, s, "candidate", "b", m, release)
 	if op.State != "rolled_back" || op.Err != "rollout failed and was cleaned up" || op.Reason != reason {
 		t.Fatalf("candidate: state %s, err %q, reason %q; want rolled_back with %q", op.State, op.Err, op.Reason, reason)
 	}
@@ -116,13 +149,18 @@ func TestUnreadyCandidateRestoresThePreviousRelease(t *testing.T) {
 	const reason = "role web: not ready: HTTP 404, want 200"
 	t.Run("wrong status", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			requireUnreadyRolledBack(t, readyManifest(true, nil), func(context.Context) error { return &WrongStatus{Got: 404} }, reason)
+			requireUnreadyRolledBack(t, readyManifest(true, nil), func(context.Context) error { return &WrongStatus{Got: 404} }, func() {}, reason)
 		})
 	})
 	t.Run("late success", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
+			// The second answer waits for its deadline. freed, which the test owns, ends that wait if a regression gives
+			// Get a context with no deadline.
 			var mu sync.Mutex
 			calls := 0
+			freed := make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(freed) }) }
 			answer := func(ctx context.Context) error {
 				mu.Lock()
 				calls++
@@ -131,10 +169,13 @@ func TestUnreadyCandidateRestoresThePreviousRelease(t *testing.T) {
 				if n == 1 {
 					return &WrongStatus{Got: 404}
 				}
-				<-ctx.Done()
+				select {
+				case <-ctx.Done():
+				case <-freed:
+				}
 				return nil
 			}
-			requireUnreadyRolledBack(t, readyManifest(true, nil), answer, reason)
+			requireUnreadyRolledBack(t, readyManifest(true, nil), answer, release, reason)
 		})
 	})
 }
@@ -143,7 +184,7 @@ func TestVerifyOffDoesNotTurnOffReadiness(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		off := false
 		m := readyManifest(true, func(a *manifest.App) { a.Deploy.Verify = &off })
-		r := requireUnreadyRolledBack(t, m, func(context.Context) error { return &WrongStatus{Got: 404} }, "role web: not ready: HTTP 404, want 200")
+		r := requireUnreadyRolledBack(t, m, func(context.Context) error { return &WrongStatus{Got: 404} }, func() {}, "role web: not ready: HTTP 404, want 200")
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		for _, c := range r.calls {

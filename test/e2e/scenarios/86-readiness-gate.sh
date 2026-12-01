@@ -1,5 +1,5 @@
 #!/bin/bash
-# 85-readiness-gate proves a role's readiness on the real Swarm. Before a deploy records its release, the overlay helper sends
+# 86-readiness-gate proves a role's readiness on the real Swarm. Before a deploy records its release, the overlay helper sends
 # GET <path> to the role's port on the shared network until it answers the wanted status. A role that is not ready within
 # its timeout fails the deploy, which exits 1 and is rolled back: every running task runs the previous digest, another app
 # still reaches the role, the applied release is unchanged, and the deploy lock is free. Two ways of not being ready are

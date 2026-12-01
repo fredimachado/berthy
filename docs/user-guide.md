@@ -1482,7 +1482,7 @@ The lines are events of the operation. `berthy deploy` and `berthy rollback` pri
           path: /healthz
 ```
 
-After the rollout is verified and before the deploy records the release, the overlay helper sends `GET /healthz` to `<service>:8080` about once a second until it answers `status` (200 by default). Redirects are not followed, so a redirect counts as its own status. The wait lasts `timeout`, which is 30 seconds by default, or `deploy_timeout` when that is shorter. It never runs past the deploy deadline. A ready role prints `role web: ready: GET /healthz answered 200 on the network`.
+After the rollout is verified and before the deploy records the release, the overlay helper sends `GET /healthz` to `<service>:8080`, with a one-second pause after each attempt that fails, until it answers `status` (200 by default). Redirects are not followed, so a redirect counts as its own status. The wait lasts `timeout`, which is 30 seconds by default, or `deploy_timeout` when that is shorter. It never runs past the deploy deadline. A ready role prints `role web: ready: GET /healthz answered 200 on the network`.
 
 A role that is not ready fails the deploy before the switch, and the previous version is restored as for any other rollout failure: an update ends `rolled_back`, a first deploy `failed`. The reason says why:
 
