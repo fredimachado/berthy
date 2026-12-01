@@ -199,6 +199,10 @@ out=$(drive inventory "$BIN ui -e $ENVN --project $PROJECT --config $RUN/admin.j
   {"wait_text":"Apps · managed", "timeout":"30s"},
   {"wait_text":"web", "timeout":"30s"},
   {"snapshot":"managed"},
+  {"keys":["2"]}, {"wait_text":"Logs · managed"}, {"snapshot":"logs-managed"},
+  {"keys":["1","a"]}, {"wait_text":"Apps · all"}, {"resize":"1000x40"}, {"keys":["2"]}, {"wait_text":"Logs · all"},
+  {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"“"}, {"wait_text":"swarm ·"}, {"wait_text":"$foreign"}, {"snapshot":"logs-all"},
+  {"keys":["esc","a"]}, {"wait_text":"Logs · managed"}, {"keys":["1"]}, {"wait_text":"Apps · managed"},
   {"keys":["a"]}, {"wait_text":"Apps · all"}, {"resize":"1000x40"},
   {"keys":["/"]}, {"type":"$foreign"}, {"keys":["enter"]}, {"wait_text":"filter: $foreign"}, {"snapshot":"foreign"},
   {"keys":["esc","/"]}, {"type":"$similar"}, {"keys":["enter"]}, {"wait_text":"filter: $similar"}, {"snapshot":"similar"},
@@ -213,6 +217,16 @@ JSON
 ); code=$?
 expect_code "terminal managed and all scopes" 0 "$code" "$out"
 if [ "$code" -eq 0 ]; then
+  logs_managed=$(cat "$LOG/tui-inventory/out/logs-managed.txt")
+  logs_all=$(cat "$LOG/tui-inventory/out/logs-all.txt")
+  expect_not_contains "logs managed scope excludes foreign service" "$logs_managed" "$foreign"
+  if python3 - "$LOG/tui-inventory/out/logs-all.txt" "$foreign" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+pattern = r"(?m)^│[│ ]\s*" + re.escape(sys.argv[2]) + r"[ \t]*…?│[ \t]*\r?\n│[│ ][ \t]*swarm[ \t]*·"
+sys.exit(0 if re.search(pattern, text) else 1)
+PY
+  then pass "logs all scope includes foreign service"; else fail "logs all scope includes foreign service" "$logs_all"; fi
   managed=$(cat "$LOG/tui-inventory/out/managed.txt")
   expect_not_contains "terminal managed scope excludes foreign service" "$managed" "$foreign"
   expect_not_contains "terminal managed scope excludes similar service" "$managed" "$similar"

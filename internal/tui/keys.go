@@ -77,7 +77,7 @@ func (c contextKeys) ShortHelp() []key.Binding {
 	case helpDetail:
 		return []key.Binding{k.Up, k.Restart, k.Rollback, k.Logs, k.Back, k.Help, k.Quit}
 	case helpLogsPick:
-		return []key.Binding{k.Up, k.Open, k.Filter, k.NextTab, k.Help, k.Quit}
+		return []key.Binding{k.Up, k.Open, k.Filter, k.ToggleScope, k.NextTab, k.Help, k.Quit}
 	case helpLogs:
 		return []key.Binding{k.Up, k.Follow, k.Replica, k.Filter, k.Back, k.Help, k.Quit}
 	case helpServer:

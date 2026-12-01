@@ -74,6 +74,7 @@ type Model struct {
 	// noAnim draws the meters at their value at once; the tests use it.
 	noAnim bool
 
+	allApps   bool
 	active    tab
 	apps      appsModel
 	detail    *detailModel
@@ -297,15 +298,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case batchMsg:
 		add(m.stream(msg))
+	case logsPickerMsg:
+		add(m.logs.updatePicker(msg.msg))
 	case infoMsg:
 		m.ok("info")
 		m.host, m.secure, m.status.infoKnown = msg.Hostname, msg.Protected, true
 	case appsMsg:
 		m.ok("apps")
 		m.lastRefresh = m.now()
-		m.apps.setApps(msg.apps)
+		m.apps.setApps(msg.apps, m.allApps)
 		m.server.setNames(msg.apps)
-		add(m.logs.setApps(msg.apps, m.appPath, m.now()))
+		add(m.logs.setApps(msg.apps, m.allApps, m.appPath, m.now()))
 		if m.detail != nil {
 			for _, a := range msg.apps {
 				if appKey(a) == m.detail.key {
@@ -762,6 +765,8 @@ func (m *Model) keyApps(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if !m.apps.filtering {
 		switch {
+		case key.Matches(msg, k.ToggleScope):
+			return m.toggleScope()
 		case key.Matches(msg, k.Open):
 			if app, ok := m.apps.selected(); ok {
 				m.detail = newDetail(app, m.appPath(app))
@@ -780,8 +785,15 @@ func (m *Model) keyApps(msg tea.KeyPressMsg) tea.Cmd {
 			return m.startAction(actRollback)
 		}
 	}
-	c, _ := m.apps.update(msg, k)
+	c, _ := m.apps.update(msg, k, m.allApps)
 	return c
+}
+
+func (m *Model) toggleScope() tea.Cmd {
+	prev, had := m.apps.selected()
+	m.allApps = !m.allApps
+	m.apps.refilterAndRestore(prev, had, m.allApps)
+	return m.logs.setApps(m.logs.apps, m.allApps, m.appPath, m.now())
 }
 
 // openLogs goes to the logs tab with an app chosen.
@@ -800,6 +812,9 @@ func (m *Model) openLogs(app api.App) tea.Cmd {
 func (m *Model) keyLogs(msg tea.KeyPressMsg) tea.Cmd {
 	k := m.keys
 	if m.logs.app == "" {
+		if !m.logs.picker.SettingFilter() && key.Matches(msg, k.ToggleScope) {
+			return m.toggleScope()
+		}
 		if !m.logs.picker.SettingFilter() && key.Matches(msg, k.Open) {
 			it, ok := m.logs.selectedItem()
 			if !ok {
@@ -810,9 +825,7 @@ func (m *Model) keyLogs(msg tea.KeyPressMsg) tea.Cmd {
 			m.logs.grep.Reset()
 			return m.startLogs()
 		}
-		var c tea.Cmd
-		m.logs.picker, c = m.logs.picker.Update(msg)
-		return c
+		return m.logs.updatePicker(msg)
 	}
 	if !m.logs.grepping && m.logs.pattern == "" && m.logs.replica == "" && key.Matches(msg, k.Back) {
 		m.stopLogs()
@@ -1017,16 +1030,11 @@ func (m *Model) body(w, h int) string {
 		if len(m.apps.shown) > 0 {
 			right = st.faint.Render(fmt.Sprintf("%d/%d", m.apps.table.Cursor()+1, len(m.apps.shown)))
 		}
-		_, showingAll := api.InventoryRows(m.apps.apps, m.apps.all)
-		scope := "managed"
-		if showingAll {
-			scope = "all"
-		}
-		return st.pane("Apps · "+scope, right, m.apps.view(st, iw, ih), w, h)
+		return st.pane("Apps · "+m.scopeLabel(), right, m.apps.view(st, iw, ih, m.allApps), w, h)
 	case tabLogs:
 		spin := m.status.spin.View()
 		if m.logs.app == "" {
-			return st.pane("Logs", st.faint.Render("choose an app"), m.logs.view(st, spin, iw, ih), w, h)
+			return st.pane("Logs · "+m.scopeLabel(), st.faint.Render("choose an app"), m.logs.view(st, spin, iw, ih), w, h)
 		}
 		return st.pane("Logs "+glyphArrow+" "+m.logs.label, m.logs.status(st, spin), m.logs.view(st, spin, iw, ih), w, h)
 	case tabServer:
@@ -1049,6 +1057,14 @@ func (m *Model) body(w, h int) string {
 		}
 	}
 	return st.pane("Approvals", right, a.view(st, iw, ih), w, h)
+}
+
+func (m *Model) scopeLabel() string {
+	_, all := api.InventoryRows(m.apps.apps, m.allApps)
+	if all {
+		return "all"
+	}
+	return "managed"
 }
 
 // loadingView is a spinner and a line, in the middle of a pane.

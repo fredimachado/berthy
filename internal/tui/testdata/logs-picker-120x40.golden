@@ -1,6 +1,6 @@
  berthy  ▐ demo/prod ▌ ▐ protected ▌                                                                              lab-1 
    1 Apps ▐ 2 Logs ▌  3 Server   4 Approvals  1                                                                  ? help 
-╭─ Logs ──────────────────────────────────────────────────────────────────────────────────────────────── choose an app ╮
+╭─ Logs · managed ────────────────────────────────────────────────────────────────────────────────────── choose an app ╮
 │                                                                                                                      │
 │ 3 apps                                                                                                               │
 ││ api                                                                                                                 │
@@ -37,4 +37,4 @@
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  ● connected │ 🔒 locked by ci: migrating │ backup failed │ 1 pending                                    updated 0s ago 
-↑/k up • enter open • / filter • tab next tab • ? help • q quit                                                         
+↑/k up • enter open • / filter • a scope • tab next tab • ? help • q quit                                               
