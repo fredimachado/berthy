@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -241,13 +242,15 @@ func TestUpdateRoleUsesCurrentVersion(t *testing.T) {
 type handUpdateFake struct {
 	mutationFake
 	events            chan engine.Event
-	watching          bool
+	matchEvent        func(engine.Event) bool
 	completeOnInspect bool
+	firstWriteErr     error
+	writeVersions     []uint64
 }
 
-func (f *handUpdateFake) Watch(func(engine.Event) bool) (<-chan engine.Event, func()) {
-	f.watching = true
-	return f.events, func() { f.watching = false }
+func (f *handUpdateFake) Watch(match func(engine.Event) bool) (<-chan engine.Event, func()) {
+	f.matchEvent = match
+	return f.events, func() { f.matchEvent = nil }
 }
 
 func (f *handUpdateFake) EventsLive() bool { return true }
@@ -264,12 +267,19 @@ func (f *handUpdateFake) InspectService(ctx context.Context, name string) (engin
 func (f *handUpdateFake) completeHandUpdate() {
 	f.live.UpdateStatus.State = "completed"
 	f.live.Version++
-	if f.watching {
-		f.events <- engine.Event{Type: "service", ID: f.live.ID}
+	ev := engine.Event{Type: "service", ID: f.live.ID}
+	if f.matchEvent != nil && f.matchEvent(ev) {
+		f.events <- ev
 	}
 }
 
 func (f *handUpdateFake) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
+	f.writeVersions = append(f.writeVersions, version)
+	if len(f.writeVersions) == 1 && f.firstWriteErr != nil {
+		f.live.UpdateStatus.State = "updating"
+		f.live.Version++
+		return f.firstWriteErr
+	}
 	if f.live.UpdateStatus.State == "updating" {
 		// Swarm commits completion between the deploy's inspect and write.
 		f.live.UpdateStatus.State = "completed"
@@ -332,6 +342,52 @@ func TestDeployCatchesHandUpdateCompletionAfterFirstInspect(t *testing.T) {
 			t.Fatalf("deploy after first inspect: elapsed=%v version=%d error=%v, want immediate success at version 10", elapsed, f.updateVersion, err)
 		}
 	})
+}
+
+func TestDeployRetriesOnlyConfirmedStaleWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		retry   bool
+	}{
+		{"out of sequence", engine.ErrServiceVersionConflict, true},
+		{"unknown server failure", &engine.StatusError{Code: 500}, false},
+		{"no response", errors.New("connection lost"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, intent := handUpdateFixture()
+				f.live.UpdateStatus.State = ""
+				f.firstWriteErr = tc.refusal
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				start := time.Now()
+				timing := rolloutTiming{cutoff: start.Add(time.Second)}
+				done := make(chan error, 1)
+				go func() {
+					done <- updateRole(ctx, &journalFake{}, f, "op", intent, nil, 1, startBudget{}, timing)
+				}()
+				synctest.Wait()
+				if len(f.writeVersions) != 1 || f.writeVersions[0] != 9 {
+					t.Fatalf("writes before the hand update settled = %v, want [9]", f.writeVersions)
+				}
+				f.completeHandUpdate()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if tc.retry {
+						if !slices.Equal(f.writeVersions, []uint64{9, 11}) || err != nil || !time.Now().Equal(start) {
+							t.Fatalf("confirmed conflict: writes=%v error=%v elapsed=%v, want [9 11], success and no delay", f.writeVersions, err, time.Since(start))
+						}
+					} else if len(f.writeVersions) != 1 || !errors.Is(err, errServiceUpdateUncertain) {
+						t.Fatalf("ambiguous write: writes=%v error=%v, want [9] and uncertain outcome", f.writeVersions, err)
+					}
+				default:
+					t.Fatal("deploy still waiting after the Swarm completion event")
+				}
+			})
+		})
+	}
 }
 
 func TestDeployNamesUnsettledHandUpdate(t *testing.T) {

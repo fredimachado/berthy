@@ -128,22 +128,8 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 			}
 		}
 	case "update":
-		live, err := inspectSettledUpdateTarget(ctx, e, i)
-		if err != nil {
-			return beforeServiceMutation{err}
-		}
-		if err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth); err != nil {
-			after, inspectErr := e.InspectService(ctx, i.Name)
-			if inspectErr != nil || after.ID != i.ServiceID || !matchesStoredSpec(i.Desired, after.Spec) {
-				var status *engine.StatusError
-				code := 0
-				if errors.As(err, &status) {
-					code = status.Code
-				}
-				logctx.From(ctx, nil).InfoContext(ctx, "service update outcome is uncertain", "role", i.Role,
-					"docker_status", code, "sent_version", live.Version, "observed_version", after.Version)
-				return errServiceUpdateUncertain
-			}
+		if err := applyUpdateIntent(ctx, e, i, auth); err != nil {
+			return err
 		}
 	default:
 		return beforeServiceMutation{errors.New("invalid service intent")}
@@ -152,6 +138,37 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 		return intentJournalError{err}
 	}
 	return nil
+}
+
+func applyUpdateIntent(ctx context.Context, e serviceMutator, i state.Intent, auth *engine.RegistryAuth) error {
+	for {
+		live, err := inspectSettledUpdateTarget(ctx, e, i)
+		if err != nil {
+			return beforeServiceMutation{err}
+		}
+		err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, engine.ErrServiceVersionConflict) {
+			if _, bounded := ctx.Deadline(); !bounded {
+				return beforeServiceMutation{err}
+			}
+			continue
+		}
+		after, inspectErr := e.InspectService(ctx, i.Name)
+		if inspectErr == nil && after.ID == i.ServiceID && matchesStoredSpec(i.Desired, after.Spec) {
+			return nil
+		}
+		var status *engine.StatusError
+		code := 0
+		if errors.As(err, &status) {
+			code = status.Code
+		}
+		logctx.From(ctx, nil).InfoContext(ctx, "service update outcome is uncertain", "role", i.Role,
+			"docker_status", code, "sent_version", live.Version, "observed_version", after.Version)
+		return errServiceUpdateUncertain
+	}
 }
 
 // Swarm writes the service version when a native update settles. Use the version from the settled inspection.
