@@ -177,6 +177,7 @@ jobs:
         run: |
           python3 test/e2e/tests/scenarios.py
           bash test/e2e/tests/managed-inventory-cleanup.sh
+          bash test/e2e/tests/diagnostics.sh
           python3 test/e2e/tests/managed-inventory-rows.py
 
       - name: Check repository agent ignore

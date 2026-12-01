@@ -12,6 +12,34 @@ import (
 	"github.com/distribution/reference"
 )
 
+type preflightFailure struct {
+	check    string
+	category string
+	err      error
+}
+
+func (e *preflightFailure) Error() string { return e.err.Error() }
+func (e *preflightFailure) Unwrap() error { return e.err }
+
+func preflightCheck(check string, err error) error {
+	var failure *preflightFailure
+	if errors.As(err, &failure) {
+		return err
+	}
+	return &preflightFailure{check: check, category: "check failed", err: err}
+}
+
+func (c *Controller) recordPreflight(ctx context.Context, opID, fallback string, err error) {
+	check, category := fallback, "check failed"
+	var failure *preflightFailure
+	if errors.As(err, &failure) {
+		check, category = failure.check, failure.category
+	}
+	captureCtx, cancel := captureContext(ctx)
+	defer cancel()
+	c.storeDiagnostics(captureCtx, opID, []Diagnostic{{Kind: "preflight", Name: check, Error: category, Captured: time.Now().UTC()}})
+}
+
 type roleWork struct {
 	intent   state.Intent
 	replicas int
@@ -111,6 +139,7 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 	p, err := c.plan(checkCtx, actor, req)
 	stopCheck()
 	if err != nil {
+		c.recordPreflight(ctx, op.ID, "deployment plan", err)
 		// A secret the app reads but the agent does not hold is named, so the operator knows what to set.
 		var refusal Refusal
 		if errors.As(err, &refusal) && (secretMessage.MatchString(string(refusal)) || networkNameMessage.MatchString(string(refusal))) {
@@ -121,6 +150,7 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 	if c.Reserve != nil {
 		claims, err := c.reserveNames(ctx, req)
 		if err != nil {
+			c.recordPreflight(ctx, op.ID, "name reservation", err)
 			var refusal Refusal
 			if errors.As(err, &refusal) && PublicMessage(string(refusal)) {
 				outcome.Err = string(refusal)

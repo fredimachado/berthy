@@ -186,3 +186,57 @@
 - Enforced by: `TestUpdateServiceClassifiesSwarmVersionConflict`, `TestDeployRetriesOnlyConfirmedStaleWrite`, and `TestDeployWaitsForHandUpdate`.
 - Proven: Retrying ambiguous errors, dropping the retry, broadly matching Docker's error message, and subscribing by service name each failed a test.
 - Existing violations: Two fixed, none baselined.
+
+## 2026-12-01: Capture raw expectation output
+
+- Rule: In e2e expectations, capture diagnostics from raw command output before formatting the failure, because added quotes can corrupt a command argument and consume its one capture attempt.
+- Level: 2. The argument values are runtime data, so a behavioral test checks the invocation.
+- Enforced by: test/e2e/tests/diagnostics.sh, run in CI.
+- Proven: Reordering expect_eq to capture after the formatted failure passed a trailing quote in the project and failed the test.
+- Existing violations: One fixed; the other three expectation helpers now capture before formatting as a precaution. None baselined.
+- Follow-up: none.
+
+## 2026-12-01: Bound adoption failure evidence
+
+- Rule: In scenario 58, bound each Docker evidence call because a stalled capture must not prevent the original failure from being reported.
+- Level: 2. The harness test checks saved evidence and confirms each stalled external call was entered.
+- Enforced by: test/e2e/tests/diagnostics.sh, run in CI.
+- Proven: Removing a capture lost its saved evidence; skipping a call under a stall failed its entry assertion. Removing the timeout from the container listing made the failure-reporting watchdog expire.
+- Existing violations: Three fixed; none baselined.
+- Follow-up: none.
+
+## 2026-12-01: Preserve Compose planning diagnostics
+
+- Rule: In Compose execution, record a fixed check and category when planning fails because the admitted operation exposes a diagnostics endpoint.
+- Level: 2. Planning and diagnostic retrieval cross an execution boundary, so an HTTP behavior test checks both.
+- Enforced by: TestComposePreflightDiagnosticsAreAvailableOverHTTP.
+- Proven: Removing the recording call returned HTTP 404 in the test.
+- Existing violations: One execution path fixed; none baselined.
+- Follow-up: none.
+
+## 2026-12-01: Distinguish adoption checks
+
+- Rule: In adoption preflight diagnostics, label each service inspection, binding, image and health configuration check separately because they require different follow-up evidence.
+- Level: 2. The check depends on runtime service data, so a behavior test compares failure diagnostics.
+- Enforced by: TestAdoptionPreflightDistinguishesServiceAndImageChecks.
+- Proven: Reusing the service inspection label for the running image check failed the image mismatch assertion.
+- Existing violations: One shared label split across four check categories; none baselined.
+- Follow-up: none.
+
+## 2026-12-01: Record all Compose preflight failures
+
+- Rule: In Compose execution, route staging and planning failures through one diagnostic recording path because registry credentials can fail before the Compose plan starts.
+- Level: 2. The execution path and HTTP response require a behavioral regression test.
+- Enforced by: TestComposePreflightDiagnosticsAreAvailableOverHTTP.
+- Proven: Restricting recording to composePlanIn returned HTTP 404 for the missing registry credential.
+- Existing violations: One incomplete recording path fixed; none baselined.
+- Follow-up: none.
+
+## 2026-12-01: Distinguish deploy preparation checks
+
+- Rule: In image deploy preflight, identify the failing preparation check because network and registry failures need different follow-up.
+- Level: 2. Runtime failures need a behavioral check.
+- Enforced by: TestDeployPreflightDistinguishesNetworkAndImageResolution.
+- Proven: Reusing the overlay label for image resolution failed the image-resolution assertion.
+- Existing violations: One shared label split by preparation check; none baselined.
+- Follow-up: none.

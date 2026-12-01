@@ -299,16 +299,24 @@ func (c *Controller) checkExpectedApplied(ctx context.Context, req Request) erro
 	return nil
 }
 
-func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (Plan, error) {
+func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result Plan, resultErr error) {
+	check := "local changes"
+	defer func() {
+		if resultErr != nil {
+			resultErr = preflightCheck(check, resultErr)
+		}
+	}()
 	if err := c.refuseLocalChanges(ctx, req); err != nil {
 		return Plan{}, err
 	}
+	check = "authorization"
 	if req.ReplaceExisting && !actor.Admin {
 		return Plan{}, errReplaceAdmin
 	}
 	if req.AllowRecreate && !actor.Admin {
 		return Plan{}, errAllowRecreateAdmin
 	}
+	check = "version"
 	if req.KeepVersion || req.KeepDigest != "" {
 		resolved, err := c.resolveKeepVersion(ctx, req)
 		if err != nil {
@@ -316,11 +324,13 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (Plan, 
 		}
 		return c.plan(ctx, actor, resolved)
 	}
+	check = "network names"
 	if req.Kind == "" || req.Kind == "deploy" || (req.Kind == "ingress" && req.Manifest.Ingress != nil) {
 		if err := c.checkNetworkNames(ctx, req); err != nil {
 			return Plan{}, err
 		}
 	}
+	check = "operation plan"
 	if req.Kind == "ingress" {
 		return c.planIngress(ctx, actor, req)
 	}
@@ -357,9 +367,11 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (Plan, 
 	if req.Kind != "" && req.Kind != "deploy" && req.Kind != "rollback" {
 		return c.planOperation(ctx, actor, req)
 	}
+	check = "manifest validation"
 	if err := req.Manifest.Validate(); err != nil {
 		return Plan{}, err
 	}
+	check = "compose plan"
 	if composeRequest(req) {
 		p, err := c.planCompose(ctx, actor, req)
 		if err != nil {
@@ -370,6 +382,7 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (Plan, 
 		}
 		return p, nil
 	}
+	check = "image selection"
 	if err := checkComposeRequest(req); err != nil {
 		return Plan{}, err
 	}
@@ -391,6 +404,7 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (Plan, 
 	if req.Kind != "" && req.Kind != "deploy" {
 		return Plan{}, errors.New("unsupported operation")
 	}
+	check = "deployment preparation"
 	p, err := c.prepare(ctx, req, image)
 	if err != nil {
 		return Plan{}, err

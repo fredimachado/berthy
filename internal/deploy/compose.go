@@ -612,7 +612,13 @@ func firstDifference(p ComposePlan) string {
 }
 
 // composePlanIn plans req inside dir, which holds the staged files. It makes no changes.
-func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (ComposePlan, error) {
+func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (plan ComposePlan, resultErr error) {
+	check := "compose overlay network"
+	defer func() {
+		if resultErr != nil {
+			resultErr = preflightCheck(check, resultErr)
+		}
+	}()
 	project := req.Manifest.ComposeProject(c.Environment, req.App)
 	app := req.Manifest.Apps[req.App]
 	if !req.rollback {
@@ -625,6 +631,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return ComposePlan{}, errComposeOverlay
 		}
 	}
+	check = "compose configuration"
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
 	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
 	if err != nil {
@@ -634,9 +641,11 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
 		return ComposePlan{}, errComposeConfig
 	}
+	check = "compose networks"
 	if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
 		return ComposePlan{}, err
 	}
+	check = "compose name reservation"
 	names, err := composeConfigNames(project, cfg, false)
 	if err != nil {
 		return ComposePlan{}, err
@@ -649,6 +658,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return ComposePlan{}, sanitizeComposeConflict(err, composeClaimLabels(project, cfg))
 		}
 	}
+	check = "compose configuration hashes"
 	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--hash", "*"}})
 	if err != nil {
 		return ComposePlan{}, errComposeConfig
@@ -662,6 +672,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return ComposePlan{}, errComposeConfig
 		}
 	}
+	check = "compose containers"
 	ce, ok := c.Engine.(composeEngine)
 	if !ok {
 		return ComposePlan{}, errComposeUnavailable
@@ -670,6 +681,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if err != nil {
 		return ComposePlan{}, errComposePlan
 	}
+	check = "compose volumes"
 	inspector, _ := c.Engine.(interface {
 		InspectVolume(context.Context, string) (string, map[string]string, error)
 	})
@@ -808,15 +820,35 @@ func composeDigest(file string) string {
 // runCompose deploys a Compose app, or with adoption records it when nothing would change. Nothing changes when the
 // plan has a blocker.
 func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor Actor, req Request, rollback bool) (outcome state.Outcome) {
+	failPreflight := func(err error) state.Outcome {
+		var refusal Refusal
+		if errors.As(err, &refusal) {
+			switch refusal {
+			case errComposeRegistry:
+				err = &preflightFailure{check: "compose registry credentials", category: "credential unavailable", err: err}
+			case errComposeFiles:
+				err = preflightCheck("compose staging files", err)
+			case errComposeConfig, errComposeFile, errComposeNotCompose:
+				err = preflightCheck("compose configuration", err)
+			case errComposeUnavailable:
+				err = preflightCheck("compose availability", err)
+			case errComposeEnv, errComposeSecret:
+				err = preflightCheck("compose environment", err)
+			}
+		}
+		c.recordPreflight(ctx, op.ID, "compose plan", err)
+		return failedWith(err)
+	}
+
 	req.rollback = rollback
 	if err := req.Manifest.Validate(); err != nil {
-		return failedWith(errComposeConfig)
+		return failPreflight(errComposeConfig)
 	}
 	if err := checkComposeRequest(req); err != nil {
-		return failedWith(err)
+		return failPreflight(err)
 	}
 	if err := c.composeReady(); err != nil {
-		return failedWith(err)
+		return failPreflight(err)
 	}
 	app := req.Manifest.Apps[req.App]
 	project := req.Manifest.ComposeProject(c.Environment, req.App)
@@ -824,18 +856,18 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if app.Deploy.DeployTimeout != "" {
 		d, err := time.ParseDuration(app.Deploy.DeployTimeout)
 		if err != nil || d < time.Second {
-			return failedWith(errComposeConfig)
+			return failPreflight(errComposeConfig)
 		}
 		budget = d
 	}
 	stage, err := c.newComposeDir(".plan-")
 	if err != nil {
-		return failedWith(err)
+		return failPreflight(err)
 	}
 	defer c.cleanupCompose(ctx, stage)
 	auth, err := c.stageCompose(ctx, stage, req)
 	if err != nil {
-		return failedWith(err)
+		return failPreflight(err)
 	}
 	if auth != "" {
 		defer c.cleanupCompose(ctx, auth)
@@ -856,17 +888,17 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	}
 	plan, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
 	if err != nil {
-		return failedWith(err)
+		return failPreflight(err)
 	}
 	for _, b := range plan.Blockers {
 		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(b)}) //nolint:errcheck // The first blocker determines the refusal.
 	}
 	if len(plan.Blockers) > 0 {
-		return failedWith(Refusal(plan.Blockers[0]))
+		return failPreflight(Refusal(plan.Blockers[0]))
 	}
 	if req.Adopt {
 		if first := firstDifference(plan); first != "" {
-			return failedWith(Refusal("adoption would change " + first + "; align the manifest first"))
+			return failPreflight(Refusal("adoption would change " + first + "; align the manifest first"))
 		}
 	}
 	source, err := json.Marshal(struct {

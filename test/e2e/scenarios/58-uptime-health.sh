@@ -435,8 +435,23 @@ wait_for 'worker for adoption becomes Docker healthy' adoptable_worker_healthy |
   die 'worker for adoption becomes Docker healthy'
 before_spec=$(d service inspect -f '{{json .Spec}}' "$adopted_service")
 
-out=$(adm deploy "$adopted_app" --adopt --version "$adopted_digest" --manifest-dir "$MAN" 2>&1) ||
+if ! out=$(adm deploy "$adopted_app" --adopt --version "$adopted_digest" --manifest-dir "$MAN" 2>&1); then
+  D_TIMEOUT=5 d service ps --no-trunc "$adopted_service" >"$LOG/uptime-adoption-service-ps.txt" 2>&1 ||
+    echo 'could not capture adoption service tasks' >&2
+  if ids=$(D_TIMEOUT=5 d ps -aq --no-trunc --filter "label=com.docker.swarm.service.name=$adopted_service"); then
+    if [ -n "$ids" ]; then
+      # IDs from Docker are whitespace-delimited and contain no shell metacharacters.
+      # shellcheck disable=SC2086
+      D_TIMEOUT=5 d inspect --format '{{json .State}}' $ids >"$LOG/uptime-adoption-container-state.jsonl" 2>&1 ||
+        echo 'could not capture adoption container health' >&2
+    else
+      echo 'no adoption containers found' >"$LOG/uptime-adoption-container-state.jsonl"
+    fi
+  else
+    echo 'could not list adoption containers' >&2
+  fi
   die 'adopt command-checked worker with an uptime manifest' "$out"
+fi
 expect_contains 'adoption succeeds' "$out" 'state: succeeded'
 expect_eq 'adoption preserves the live spec' "$before_spec" "$(d service inspect -f '{{json .Spec}}' "$adopted_service")"
 
