@@ -152,7 +152,7 @@ func TestExecOutputIsAdminOnly(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.OpenForTest(dir, key, "lab")
+	s, err := state.Open(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
 	}

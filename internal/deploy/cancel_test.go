@@ -59,7 +59,10 @@ func (f *cancelFake) WaitContainer(ctx context.Context, id string) (int, error) 
 
 func cancelController(t *testing.T, f *cancelFake) (*Controller, *state.Store) {
 	t.Helper()
-	s := openStore(t)
+	return cancelControllerWithStore(f, openStore(t))
+}
+
+func cancelControllerWithStore(f *cancelFake, s *state.Store) (*Controller, *state.Store) {
 	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}, s
 }
 
@@ -126,7 +129,7 @@ func requireCancelled(t *testing.T, got state.Operation, state string) {
 func TestCancelWhilePullingStopsAndChangesNothing(t *testing.T) {
 	f := newCancelFake()
 	f.pullBlocks = true
-	c, s := cancelController(t, f)
+	c, s := cancelControllerWithStore(f, openDurableStore(t))
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, nil))
 	select {
 	case <-f.pulling:
@@ -143,7 +146,7 @@ func TestCancelWhilePullingStopsAndChangesNothing(t *testing.T) {
 
 func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 	f := newCancelFake()
-	c, s := cancelController(t, f)
+	c, s := cancelControllerWithStore(f, openDurableStore(t))
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
 		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
 	}))
@@ -303,7 +306,7 @@ func TestCancelAfterTheMigrationStillRestoresWhileWaitingForHealth(t *testing.T)
 
 func TestCancelWhileWaitingForHealthRestoresThePreviousVersion(t *testing.T) {
 	f := newCancelFake()
-	c, s := cancelController(t, f)
+	c, s := cancelControllerWithStore(f, openDurableStore(t))
 	first := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil))
 	if first.State != "succeeded" {
 		t.Fatalf("first deploy: %s %s", first.State, first.Err)
@@ -550,7 +553,7 @@ func (f *cancelRaceEngine) ServiceTasks(ctx context.Context, id string) ([]engin
 func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 	f := newCancelFake()
 	f.releaseCommands()
-	c, s := cancelController(t, f)
+	c, s := cancelControllerWithStore(f, openDurableStore(t))
 	first := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil))
 	if first.State != "succeeded" {
 		t.Fatalf("first deploy: %s %s", first.State, first.Err)
@@ -670,7 +673,7 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 func hexDigit(i int) string { return string("0123456789abcdef"[i%16]) }
 
 func TestCancelAPendingRunStopsItsContainer(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	f.block, f.logs = true, []byte("partial\n")
 	f.waitEntered = make(chan struct{})
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "sleep", "60"))

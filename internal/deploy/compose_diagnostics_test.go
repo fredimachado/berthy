@@ -123,7 +123,7 @@ func TestComposeDiagnosticTailLimits(t *testing.T) {
 
 func TestComposeUpDiagnosticFailsClosed(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne, upErr: errors.New("exit status 1"), upStderr: "raw fixture marker"}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, s := composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
 	if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "PASSWORD"}, []byte("fixture-value")); err != nil {
 		t.Fatal(err)
 	}

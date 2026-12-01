@@ -64,7 +64,7 @@ func (e loggingDeployEngine) CreateService(ctx context.Context, spec json.RawMes
 }
 
 func TestAdmittedOperationLogsCarryIdentity(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	digest := "sha256:" + strings.Repeat("c", 64)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "prod")
@@ -151,7 +151,7 @@ func (r *recordingObserver) starts() []OperationEvent {
 }
 
 func TestObserverHearsASuccessfulDeploy(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	digest := "sha256:" + strings.Repeat("c", 64)
 	obs := &recordingObserver{store: s}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: &boundFake{}, digest: digest}, Store: s, Environment: "prod", Observer: obs}

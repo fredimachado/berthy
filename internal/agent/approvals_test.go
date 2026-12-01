@@ -421,7 +421,7 @@ func mustJSON(t *testing.T, v any) []byte {
 }
 
 func TestPeopleAndCITokensAreNeverHeld(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	if w := f.call("POST", "/secrets", apAdminToken, `{"name":"A","value":"v"}`); w.Code != http.StatusOK {
 		t.Fatalf("admin token: %d %s", w.Code, w.Body.String())
 	}
@@ -431,7 +431,7 @@ func TestPeopleAndCITokensAreNeverHeld(t *testing.T) {
 }
 
 func TestAgentReadTokenStillCannotWrite(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	for path, body := range map[string]string{"/deploys": deployBody(t, false), "/lock/acquire": `{"message":"x"}`, "/secrets": `{"name":"A","value":"v"}`} {
 		if w := f.call("POST", path, apAgentRead, body); w.Code != http.StatusForbidden {
 			t.Errorf("%s: %d %s", path, w.Code, w.Body.String())
@@ -579,7 +579,7 @@ func TestExpiredApprovalCannotRunAndIsMarkedExpired(t *testing.T) {
 }
 
 func TestListingExpiresStaleRequestsAndHonoursTheConfiguredLifetime(t *testing.T) {
-	f := newApprovalFixture(t, true, func(c *Config) { c.ApprovalTTL = "2m" })
+	f := newApprovalFixtureWithOpener(t, true, func(c *Config) { c.ApprovalTTL = "2m" }, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 	if !h.Expires.Equal(apStartTime.Add(2 * time.Minute)) {
 		t.Fatalf("expires %v", h.Expires)
@@ -759,7 +759,7 @@ func TestEverySummaryIsOneShortPrintableLine(t *testing.T) {
 }
 
 func TestOnlyDeployScopeSeesThePlansInTheListing(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"freeze"}`)
 	type row struct {
 		ID, Summary, Status string
@@ -1125,7 +1125,7 @@ func TestLegacyAmbiguousDeployApprovalIsRefusedBeforeReplan(t *testing.T) {
 }
 
 func TestTheGateAsksForThePlanOutOfBandAndNeverRewritesTheBody(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	gate := &approvalGate{c: f.cfg, d: f.ctrl, tokens: newTokenSource(f.cfg, f.s)}
 	type call struct {
 		plan bool

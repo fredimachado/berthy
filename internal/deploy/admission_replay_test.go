@@ -13,7 +13,7 @@ func TestAdmissionReplaysFrozenHash(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			req := admissionSample()
 			req.Kind, req.RequestID, req.DryRun = tc.kind, tc.id, false
-			s := openStore(t)
+			s := openDurableStore(t)
 			op := seedAdmissionBytes(t, s, req, []byte(tc.preimage))
 			c := Controller{Store: s}
 			got, created, err := c.Admit(t.Context(), Actor{ID: "admin", Admin: true}, req)

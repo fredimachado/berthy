@@ -186,7 +186,7 @@ func TestRestoreNeedsAnAdministratorAndBothNames(t *testing.T) {
 
 func TestRestoreRefusesAtAdmissionWhatTheCheckRefuses(t *testing.T) {
 	r := &fakeRestorer{checkErr: backup.ErrVolumeExists}
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	_, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	var refusal Refusal
 	if !errors.As(err, &refusal) || string(refusal) != backup.ErrVolumeExists.Error() || !PublicMessage(string(refusal)) {

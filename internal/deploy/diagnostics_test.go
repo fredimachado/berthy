@@ -538,7 +538,7 @@ func TestFailedMigrationApplyStoresOutputAndNamesTheMigration(t *testing.T) {
 func TestTimedOutOneOffKeepsItsOutputAndIsNotStopped(t *testing.T) {
 	f := newDiagFake()
 	f.waitErr = context.DeadlineExceeded
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "r", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -625,7 +625,7 @@ func TestRecoveryKeepsDiagnosticsAnOperationAlreadyHas(t *testing.T) {
 }
 
 func TestPruneIncludesFinishedMigrationAndTimedOutOneOffs(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := context.Background()
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "p", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -1073,7 +1073,7 @@ func TestRolloutFailureKeepsHistoryWithoutBlamingRecoveredRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDiagFake()
-			c, s := diagController(t, f)
+			c, s := diagControllerWithStore(f, openDurableStore(t))
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
 				op, _, err := s.Admit(ctx, state.Admission{RequestID: "recovered", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: json.RawMessage("{}")})

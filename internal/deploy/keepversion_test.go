@@ -113,7 +113,7 @@ func TestKeepVersionStillRefusesAnImageOfAnotherRepository(t *testing.T) {
 // TestKeepVersionIsPartOfTheRequestHash: the same request id with keep_version is the same request, and with a version in
 // its place a different one.
 func TestKeepVersionIsPartOfTheRequestHash(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	seedRelease(t, s, "current", keepDigest("b"))
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
 	ctx := context.Background()

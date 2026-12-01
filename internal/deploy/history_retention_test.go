@@ -19,7 +19,7 @@ import (
 )
 
 func TestRollbackReportsRetiredTarget(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := t.Context()
 	m := revertManifest()
 	a := m.Apps["app"]
@@ -115,7 +115,7 @@ func TestRollbackReportsRetiredTarget(t *testing.T) {
 }
 
 func TestRetiredTargetsUseTheSameRefusal(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	ctx := t.Context()
 	keep := 1
 	m := apiManifest(func(_ *manifest.Manifest, a *manifest.App) { a.Deploy.Retain = &keep })

@@ -108,7 +108,7 @@ func TestAnAgentsCancelWithNoBodyIsHeldAndApprovalCarriesItOut(t *testing.T) {
 func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 	for _, body := range []string{"", " \r\n\t"} {
 		t.Run("cancel/"+body, func(t *testing.T) {
-			f := newApprovalFixture(t, false, nil)
+			f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 			f.observeTerminal()
 			id, _ := runningRun(t, f)
 			w := f.call("POST", "/operations/"+id+"/cancel", apAdminToken, body)
@@ -119,7 +119,7 @@ func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 		})
 	}
 	t.Run("cancel/non-json-space", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		id, _ := runningRun(t, f)
 		w := f.call("POST", "/operations/"+id+"/cancel", apAdminToken, "\u00a0")
 		op, err := f.s.Operation(t.Context(), id)
@@ -128,7 +128,7 @@ func TestAnEmptyBodyIsZeroBytesOrJSONWhiteSpaceOnly(t *testing.T) {
 		}
 	})
 	t.Run("reject", func(t *testing.T) {
-		f := newApprovalFixture(t, true, nil)
+		f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 		h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 		w := f.call("POST", "/approvals/"+h.ID+"/reject", apAdminToken, "\u00a0")
 		if w.Code != 400 || !strings.Contains(w.Body.String(), `"message":"invalid request"`) || f.status(h.ID) != "pending" {

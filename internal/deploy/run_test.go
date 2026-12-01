@@ -24,7 +24,8 @@ type runFake struct {
 	specs       []json.RawMessage
 	exit        int
 	logs        []byte
-	block       bool // WaitContainer returns only when its context ends
+	block       bool
+	release     chan struct{} // cleanup can unblock a wait whose context never ends
 	waitEntered chan struct{}
 	running     map[string]bool
 	labels      map[string]map[string]string
@@ -61,8 +62,11 @@ func (f *runFake) WaitContainer(ctx context.Context, id string) (int, error) {
 		close(f.waitEntered)
 	}
 	if f.block {
-		<-ctx.Done()
-		return 0, ctx.Err()
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-f.release:
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -170,7 +174,7 @@ func runOutput(t *testing.T, s *state.Store, op string) (output string, exit int
 }
 
 func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	f.logs = []byte("hi main v1 s3cret\n")
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "sh", "-c", "echo $GREETING"))
 	if err != nil {
@@ -227,7 +231,7 @@ func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
 }
 
 func TestRunRemovesTheContainerAndFailsOnANonzeroExit(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
+	c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 	f.exit, f.logs = 3, []byte("boom\n")
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "false"))
 	if err != nil {
@@ -252,10 +256,14 @@ func TestRunTimeoutStopsAndRemovesTheContainerAndReleasesTheLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 		f.block, f.logs = true, []byte("partial\n")
+		release := make(chan struct{})
+		f.release = release
 		req := runRequest("r1", "sleep", "30")
 		req.Timeout = "1s"
 		start := time.Now()
 		op, _, err := admit(t, c, context.Background(), runAdmin, req)
+		// Cleanup runs in reverse order, so this releases the fake before admit drains the worker.
+		t.Cleanup(func() { close(release) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -301,7 +309,7 @@ func TestRunIsRefusedBeforeItIsJournaled(t *testing.T) {
 		"compose app":   {manifest.Manifest{Project: "p", Apps: map[string]manifest.App{"web": {Kind: "compose"}}}, runRequest("x", "true"), errRunCompose},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, f, s := runFixture(t, tc.manifest)
+			c, f, s := runFixtureWithStore(t, tc.manifest, openDurableStore(t))
 			_, _, err := admit(t, c, context.Background(), runAdmin, tc.req)
 			var r Refusal
 			if !errors.As(err, &r) || r != tc.want || !PublicMessage(string(r)) {

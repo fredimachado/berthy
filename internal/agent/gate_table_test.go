@@ -92,13 +92,19 @@ type gateRow struct {
 }
 
 func gateRows(t *testing.T, protected bool) map[string]gateRow {
-	fixtureWithOpener := func(t *testing.T, open func(string, string, string) (*state.Store, error)) *approvalFixture {
-		f := newApprovalFixtureWithOpener(t, protected, nil, open)
+	t.Helper()
+	return gateRowsWithOpener(t, protected, state.OpenForTest)
+}
+
+func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, string) (*state.Store, error)) map[string]gateRow {
+	t.Helper()
+	fixtureWithOpener := func(t *testing.T, openStore func(string, string, string) (*state.Store, error)) *approvalFixture {
+		f := newApprovalFixtureWithOpener(t, protected, nil, openStore)
 		ctrl := f.ctrl
 		t.Cleanup(func() { drainApprovalController(t, ctrl) })
 		return f
 	}
-	fixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, state.OpenForTest) }
+	fixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, open) }
 	durableFixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, state.Open) }
 	nothing := func(*approvalFixture) {}
 	lock := func(f *approvalFixture) string {
@@ -178,7 +184,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 		"destroy": {"POST", "/destroy", `{"request_id":"r","confirm":"demo/lab"}`, fixture, func(f *approvalFixture) { f.ctrl.Engine = gateEngine{} }, operation("r")},
 		"restore": {"POST", "/restore", `{"key":"demo/lab/api/uploads/uploads/20261116T120000Z-1.tar.gz","into":"restored-1","request_id":"r"}`, func(t *testing.T) *approvalFixture {
 			f := fixture(t)
-			g := newBackupRig(t)
+			g := newBackupRigWithOpener(t, open)
 			g.backups.Runner.Now = func() time.Time { return apStartTime }
 			m, err := manifest.DecodeJSON([]byte(backupManifest(g.url)))
 			if err != nil {
@@ -246,7 +252,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 }
 
 func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
-	rows := gateRows(t, true)
+	rows := gateRowsWithOpener(t, true, state.Open)
 	for _, kind := range dryRunKinds {
 		row, ok := rows[kind]
 		if !ok {

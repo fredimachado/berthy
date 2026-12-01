@@ -206,7 +206,7 @@ func admitSwarmRuntime(t *testing.T, f *runtimeEngine, kind string) state.Operat
 }
 
 func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
-	c, f := runtimeSwarmFixture(t)
+	c, f := runtimeSwarmFixtureWithStore(t, openDurableStore(t))
 	restart := admitSwarmRuntime(t, f, "restart")
 	f.writtenStatus = "updating"
 	synctest.Test(t, func(t *testing.T) {
@@ -548,7 +548,7 @@ func TestExecStoresRedactedOutputPrivately(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.OpenForTest(dir, key, "stage")
+	s, err := state.Open(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +813,7 @@ func TestPruneRemovesOnlyJournaledStoppedHook(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
-	s, err := state.OpenForTest(dir, key, "stage")
+	s, err := state.Open(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -107,7 +107,7 @@ func (f *lateFirstRoleEngine) InspectContainerHealth(ctx context.Context, id str
 	return f.budgetEngine.InspectContainerHealth(ctx, id)
 }
 func TestUnwindIgnoresUntouchedUpdate(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	base := &budgetEngine{boundFake: &boundFake{}}
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior-b", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})
@@ -205,7 +205,7 @@ func (f *slowPreUpdateEngine) InspectContainerHealth(ctx context.Context, id str
 }
 
 func TestUnwindIgnoresUpdateStoppedBeforeMutation(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	base := &budgetEngine{boundFake: &boundFake{}}
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior-ab", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})

@@ -76,13 +76,18 @@ type refreshFixture struct {
 
 func newRefreshFixture(t *testing.T) *refreshFixture {
 	t.Helper()
+	return newRefreshFixtureWithOpener(t, state.OpenForTest)
+}
+
+func newRefreshFixtureWithOpener(t *testing.T, open func(string, string, string) (*state.Store, error)) *refreshFixture {
+	t.Helper()
 	dir := t.TempDir()
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := state.OpenForTest(dir, key, "stage")
+	s, err := open(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +175,7 @@ func TestRefreshRegistryAuthLeavesOtherServicesAlone(t *testing.T) {
 }
 
 func TestRefreshRegistryAuthRetriesOnceWhenTheServiceChangedMeanwhile(t *testing.T) {
-	f := newRefreshFixture(t)
+	f := newRefreshFixtureWithOpener(t, state.Open)
 	f.password("REGISTRY_TOKEN", refreshHost, "new")
 	name := f.app("web", refreshHost+"/acme/web:1", ghcr())
 	f.engine.failures[name] = 1

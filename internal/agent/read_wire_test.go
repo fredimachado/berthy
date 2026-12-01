@@ -44,7 +44,7 @@ func wireReadCheck(t *testing.T, name string, w *httptest.ResponseRecorder, ids 
 }
 
 func TestOperationReadWire(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	ctx := t.Context()
 	op, _, err := f.s.Admit(ctx, state.Admission{RequestID: "wire", ActorID: "ci", Kind: "deploy", App: "api", PublicRequest: []byte(`{}`)})
 	if err != nil {

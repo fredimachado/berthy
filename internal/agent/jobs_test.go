@@ -66,7 +66,7 @@ func jobScheduler(s *state.Store, exec jobs.Runner) *jobs.Scheduler {
 }
 
 func TestJobChecksReportTheLastFinishedRun(t *testing.T) {
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	ctx := context.Background()
 	recordRelease(t, s, "release-jobs", jobsManifest)
 	w := NewMonitoring(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {})
@@ -190,7 +190,7 @@ func TestJobCheckWarnsForFirstUnhandledSlot(t *testing.T) {
 }
 
 func TestJobCheckUsesScheduledOccurrencesOfEveryStatus(t *testing.T) {
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	ctx := context.Background()
 	recordRelease(t, s, "release", strings.Replace(jobsManifest, "* * * * *", "*/10 * * * *", 1))
 	now := at(10, 0, 0)
@@ -358,7 +358,7 @@ func TestJobCheckRestartsGraceAfterTimezoneOnlyApply(t *testing.T) {
 }
 
 func TestJobCheckKeepsLastGoodRebuildOnInvalidSchedule(t *testing.T) {
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	ctx := context.Background()
 	hourly := strings.Replace(jobsManifest, "* * * * *", "0 * * * *", 1)
 	recordRelease(t, s, "valid", hourly)
@@ -542,7 +542,7 @@ func TestJobLogsNeedDeployScopeAndShowTheOutputOfAFailedRun(t *testing.T) {
 }
 
 func TestJobRunNeedsDeployScopeAndRunsInTheBackground(t *testing.T) {
-	s := openIngressStore(t)
+	s := openIngressStoreWithOpener(t, state.Open)
 	ctx := context.Background()
 	recordRelease(t, s, "release-jobs", jobsManifest)
 	exec := &blockingExec{release: make(chan struct{}), started: make(chan struct{}, 2)}

@@ -290,7 +290,7 @@ func digestOf(file string) string {
 
 func TestComposeDeploySucceedsAndRecordsRelease(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, s := composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
 	op, created, err := admit(t, c, context.Background(), Actor{ID: "ci", Name: "ci"}, composeReq("one", composeFileOne, composeApp(true)))
 	if err != nil || !created {
 		t.Fatalf("admit: %v %v", created, err)
@@ -346,7 +346,7 @@ func TestComposeDeploySucceedsAndRecordsRelease(t *testing.T) {
 func TestComposeUpFailureIsReported(t *testing.T) {
 	const marker = "missing fixture executable"
 	runner := &fakeCompose{config: configOne, hashes: hashOne, upErr: errors.New("exit status 1"), upStderr: marker}
-	c, s := composeController(t, runner, newComposeDocker())
+	c, s := composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
 	ctx := context.Background()
 	got := admitAndDrain(t, c, composeReq("up-fail", composeFileOne, composeApp(false)))
 	if got.State != "failed" || got.Err != "compose up failed" {
@@ -1153,8 +1153,13 @@ func (f *composeExecEngine) Exec(_ context.Context, id string, _ []string) (engi
 // the containers given. Exec runs in those containers and records which one it ran in.
 func execComposeController(t *testing.T, containers ...engine.ComposeContainer) (*Controller, *state.Store, *composeExecEngine) {
 	t.Helper()
+	return execComposeControllerWithStore(t, openStore(t), containers...)
+}
+
+func execComposeControllerWithStore(t *testing.T, s *state.Store, containers ...engine.ComposeContainer) (*Controller, *state.Store, *composeExecEngine) {
+	t.Helper()
 	docker := &composeExecEngine{composeDocker: newComposeDocker(containers...)}
-	c, s := composeController(t, &fakeCompose{}, docker.composeDocker)
+	c, s := composeControllerWithStore(t, &fakeCompose{}, docker.composeDocker, s)
 	c.Engine = docker
 	ctx := context.Background()
 	b, _ := json.Marshal(composeApp(false))
@@ -1171,7 +1176,7 @@ func execComposeController(t *testing.T, containers ...engine.ComposeContainer) 
 // TestComposeExecRunsInTheNamedServiceAndStoresTheReceipt: the exec runs in the running container of the named service, and
 // its output and exit code are stored as the operation's receipt.
 func TestComposeExecRunsInTheNamedServiceAndStoresTheReceipt(t *testing.T) {
-	c, s, docker := execComposeController(t,
+	c, s, docker := execComposeControllerWithStore(t, openDurableStore(t),
 		engine.ComposeContainer{ID: "pg-old", Service: "postgres", State: "exited", Number: 1},
 		engine.ComposeContainer{ID: "side-1", Service: "side", State: "running", Number: 1},
 		engine.ComposeContainer{ID: "pg-2", Service: "postgres", State: "running", Number: 2},

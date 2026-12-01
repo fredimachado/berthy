@@ -59,7 +59,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		}
 	}
 	t.Run("operation", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		f.ctrl.Engine = gateEngine{}
 		t.Cleanup(func() {
 			if err := f.ctrl.Drain(context.Background()); err != nil {
@@ -90,7 +90,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		}
 	})
 	t.Run("approval", func(t *testing.T) {
-		f := newApprovalFixture(t, true, nil)
+		f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 		w := f.call("POST", "/lock/acquire", apAgentDeploy, `{"dry_run":false,"message":"freeze"}`)
 		var h struct {
 			ID string `json:"approval_id"`
@@ -111,7 +111,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		check(t, f.call("GET", "/approvals", apDeployToken, ""), 200, "approval-list-rejected.golden", h.ID)
 	})
 	t.Run("job", func(t *testing.T) {
-		s := openIngressStore(t)
+		s := openIngressStoreWithOpener(t, state.Open)
 		recordRelease(t, s, "release-jobs", jobsManifest)
 		runner := &acceptedWireRunner{started: make(chan struct{}, 1), release: make(chan struct{})}
 		sched := jobScheduler(s, runner)
@@ -152,7 +152,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		<-done
 	})
 	t.Run("backup", func(t *testing.T) {
-		g := newBackupRig(t)
+		g := newBackupRigWithOpener(t, state.Open)
 		w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
 		var started struct {
 			RunID int64 `json:"backup_run_id"`
@@ -165,7 +165,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 		g.backups.Wait()
 	})
 	t.Run("state backup", func(t *testing.T) {
-		g := newBackupRig(t)
+		g := newBackupRigWithOpener(t, state.Open)
 		recordAppRelease(t, g.store, "r-state", "api", stateBackupManifest(g.url))
 		w := g.call("POST", "/v1/projects/demo/environments/lab/state-backup", adminToken, "")
 		var started struct {

@@ -122,7 +122,7 @@ func (f *uptimeRestoreEngine) InspectContainerHealth(_ context.Context, containe
 }
 
 func TestCompensationAllowsAllTouchedCommandHealthRoles(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	f := &uptimeRestoreEngine{
 		restoredAt: map[string]time.Time{},
 		ready: map[string][]time.Duration{
@@ -227,7 +227,7 @@ func TestStopFirstRestoresLongUptimePredecessor(t *testing.T) {
 	} {
 		roles := tc.roles
 		t.Run(fmt.Sprintf("%d-roles-%d-aux", len(roles), tc.auxReplicas), func(t *testing.T) {
-			s := openStore(t)
+			s := openDurableStore(t)
 			f := &uptimeRestoreEngine{uptime: true, restoredAt: map[string]time.Time{}}
 			c := &Controller{Store: s, Engine: f, Environment: "test", rolloutHold: zeroTestRolloutHold()}
 			prior := uptimeManifest("3m", "5m")

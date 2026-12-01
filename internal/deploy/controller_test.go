@@ -1018,7 +1018,7 @@ func runBound(t *testing.T, s *state.Store, c *Controller, req Request) state.Op
 }
 
 func TestBoundServiceGoneIsRecreatedUnderBoundName(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	seedRelease(t, s, "prior", "sha256:"+strings.Repeat("a", 64), boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}

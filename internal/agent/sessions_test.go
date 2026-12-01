@@ -155,7 +155,12 @@ type sessionFixture struct {
 
 func newSessionFixture(t *testing.T, protected bool) *sessionFixture {
 	t.Helper()
-	f := newApprovalFixture(t, protected, nil)
+	return newSessionFixtureWithOpener(t, protected, state.OpenForTest)
+}
+
+func newSessionFixtureWithOpener(t *testing.T, protected bool, open func(string, string, string) (*state.Store, error)) *sessionFixture {
+	t.Helper()
+	f := newApprovalFixtureWithOpener(t, protected, nil, open)
 	ctx := context.Background()
 	op, _, err := f.s.Admit(ctx, state.Admission{RequestID: "seed-web", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

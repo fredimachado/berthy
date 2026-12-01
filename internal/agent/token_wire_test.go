@@ -10,6 +10,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/scope"
+	"berthy/internal/state"
 )
 
 func TestTokenWire(t *testing.T) {
@@ -59,7 +60,7 @@ func TestControlWire(t *testing.T) {
 		return string(b)
 	}
 	t.Run("key", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		w := f.call("POST", "/key/rotate", apAdminToken, fixture("control-dry-run.json"))
 		want := fmt.Sprintf("{\"old_key_id\":%q,\"values\":1,\"key_file\":%q,\"dry_run\":true}\n", f.s.KeyID(), filepath.Join(f.dir, "key"))
 		if w.Code != 200 || w.Body.String() != want {
@@ -67,7 +68,7 @@ func TestControlWire(t *testing.T) {
 		}
 	})
 	t.Run("cancel", func(t *testing.T) {
-		f := newApprovalFixture(t, false, nil)
+		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 		f.observeTerminal()
 		id, engine := runningRun(t, f)
 		w := f.call("POST", "/operations/"+id+"/cancel", apAdminToken, fixture("control-dry-run.json"))
@@ -79,7 +80,7 @@ func TestControlWire(t *testing.T) {
 		f.waitTerminal(id)
 	})
 	t.Run("reject", func(t *testing.T) {
-		f := newApprovalFixture(t, true, nil)
+		f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 		h := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"message":"x"}`)
 		w := f.call("POST", "/approvals/"+h.ID+"/reject", apAdminToken, fixture("control-reject.json"))
 		want := fmt.Sprintf("{\"id\":%q,\"status\":\"rejected\"}\n", h.ID)

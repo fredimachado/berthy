@@ -28,7 +28,7 @@ func TestImageLookupRequiresHumanAdminBeforeOutbound(t *testing.T) {
 	private := strings.Replace(public, `"network":"overlay"`, `"network":"overlay","registries":{"`+host+`":{"username":"user","password_secret":"REGISTRY_PASSWORD"}}`, 1)
 	for _, policy := range []string{"unprotected", "configured", "sticky"} {
 		t.Run(policy, func(t *testing.T) {
-			f := newApprovalFixture(t, policy == "configured", nil)
+			f := newApprovalFixtureWithOpener(t, policy == "configured", nil, state.Open)
 			if policy == "sticky" {
 				m, err := manifest.DecodeJSON([]byte(apManifestSource))
 				if err != nil {

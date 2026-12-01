@@ -27,7 +27,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := state.OpenForTest(dir, key, "test")
+	store, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestPinnedLabelReachesHookIdentity(t *testing.T) {
 
 func TestPinnedReplayAfterConcurrentCompletion(t *testing.T) {
 	ctx := context.Background()
-	store := openStore(t)
+	store := openDurableStore(t)
 	obs := &recordingObserver{}
 	c := &Controller{Store: store, Engine: &positiveEngine{}, Environment: "test", Protected: true, Observer: obs, rolloutHold: new(time.Duration)}
 	t.Cleanup(func() {

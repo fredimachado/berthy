@@ -89,7 +89,7 @@ func TestAdmissionHashCoversRequestFields(t *testing.T) {
 	fields := admissionFields(t)
 	req := admissionSample()
 	req.DryRun = false
-	s := openStore(t)
+	s := openDurableStore(t)
 	op := seedAdmission(t, s, req)
 	c := Controller{Store: s}
 	actor := Actor{ID: "admin", Admin: true}
