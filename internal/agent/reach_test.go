@@ -137,3 +137,42 @@ func TestACheckRenewsTheLeaseOfTheHelper(t *testing.T) {
 		t.Fatalf("%d helpers created, want 1", r.docker.createCount())
 	}
 }
+
+func TestGetProbesThePathOnTheHelper(t *testing.T) {
+	r := newReachHelper(t)
+	r.answer = map[string]any{"ok": true, "detail": "HTTP 204"}
+	if err := r.Get(context.Background(), "lab-net", "demo-api-web", 8080, "/healthz", 204); err != nil {
+		t.Fatal(err)
+	}
+	want := []monitor.HelperProbe{{Kind: monitor.KindHTTP, Target: "demo-api-web:8080", Path: "/healthz", Expect: []int{204}, TimeoutMS: 3000}}
+	if !reflect.DeepEqual(r.probes, want) {
+		t.Fatalf("probes %+v, want %+v", r.probes, want)
+	}
+}
+
+func TestGetReportsTheStatusTheRoleAnswered(t *testing.T) {
+	r := newReachHelper(t)
+	r.answer = map[string]any{"ok": false, "detail": "HTTP 404"}
+	err := r.Get(context.Background(), "lab-net", "demo-api-web", 8080, "/healthz", 200)
+	var wrong *deploy.WrongStatus
+	if !errors.As(err, &wrong) || wrong.Got != 404 {
+		t.Fatalf("err %v: want WrongStatus 404", err)
+	}
+	r.answer = map[string]any{"ok": false, "detail": "connection refused"}
+	err = r.Get(context.Background(), "lab-net", "demo-api-web", 8080, "/healthz", 200)
+	if err == nil || errors.As(err, &wrong) || errors.Is(err, deploy.ErrReachUnavailable) {
+		t.Fatalf("err %v: want a plain error for a port that does not answer", err)
+	}
+}
+
+func TestGetSaysWhenTheHelperCannotRun(t *testing.T) {
+	r := newReachHelper(t)
+	delete(r.docker.networks, "lab-net")
+	err := r.Get(context.Background(), "lab-net", "demo-api-web", 8080, "/healthz", 200)
+	if !errors.Is(err, deploy.ErrReachUnavailable) {
+		t.Fatalf("err %v: want ErrReachUnavailable", err)
+	}
+	if len(r.probes) != 0 {
+		t.Fatalf("probes %+v with no helper", r.probes)
+	}
+}

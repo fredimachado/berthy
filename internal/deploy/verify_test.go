@@ -19,11 +19,23 @@ import (
 	"berthy/internal/state"
 )
 
-// fakeReacher answers every Reach with err and records what it was asked.
+// fakeReacher answers every Reach with err and every Get with get (nil: ready), and records what it was asked.
 type fakeReacher struct {
 	mu    sync.Mutex
 	err   error
+	get   func(ctx context.Context, path string, status int) error
 	calls []string
+}
+
+func (r *fakeReacher) Get(ctx context.Context, network, host string, port int, path string, status int) error {
+	r.mu.Lock()
+	r.calls = append(r.calls, fmt.Sprintf("%s %s:%d GET %s %d", network, host, port, path, status))
+	get := r.get
+	r.mu.Unlock()
+	if get == nil {
+		return nil
+	}
+	return get(ctx, path, status)
 }
 
 func (r *fakeReacher) Reach(_ context.Context, network, host string, port int) error {

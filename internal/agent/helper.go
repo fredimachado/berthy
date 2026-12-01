@@ -192,6 +192,31 @@ func (m *helperManager) Reach(ctx context.Context, network, host string, port in
 	return nil
 }
 
+// httpStatusDetail is the detail of a helper HTTP probe that got an answer: the status, and nothing of the body.
+var httpStatusDetail = regexp.MustCompile(`^HTTP ([1-5][0-9]{2})$`)
+
+// Get asks GET path of host:port from the shared network, on the helper, wanting status, and implements deploy.Reacher. It
+// starts and leases the helper as Reach does. An error that wraps deploy.ErrReachUnavailable means the helper could not run
+// the check; a *deploy.WrongStatus means the role answered another status; any other error means nothing answered.
+func (m *helperManager) Get(ctx context.Context, network, host string, port int, path string, status int) error {
+	if err := m.lease(ctx, network); err != nil {
+		return fmt.Errorf("%w: %s", deploy.ErrReachUnavailable, err)
+	}
+	probe := monitor.HelperProbe{Kind: monitor.KindHTTP, Target: host + ":" + strconv.Itoa(port), Path: path, Expect: []int{status}, TimeoutMS: int(reachTimeout / time.Millisecond)}
+	ok, detail, err := m.Probe(ctx, probe)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %s", deploy.ErrReachUnavailable, err)
+	case ok:
+		return nil
+	}
+	if match := httpStatusDetail.FindStringSubmatch(detail); match != nil {
+		got, _ := strconv.Atoi(match[1]) //nolint:errcheck // The pattern admits only three digits, which always parse.
+		return &deploy.WrongStatus{Got: got}
+	}
+	return errors.New(detail)
+}
+
 // lease makes sure the helper runs on network and holds the lease on it. It does not wait for the monitor's minute between
 // two runs, and it leaves that minute alone.
 func (m *helperManager) lease(ctx context.Context, network string) error {

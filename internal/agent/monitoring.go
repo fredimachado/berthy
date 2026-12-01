@@ -97,6 +97,11 @@ func (w *Monitoring) Reach(ctx context.Context, network, host string, port int) 
 	return w.helper.Reach(ctx, network, host, port)
 }
 
+// Get is the deploy's HTTP readiness check of a role on the shared network, which the overlay helper makes.
+func (w *Monitoring) Get(ctx context.Context, network, host string, port int, path string, status int) error {
+	return w.helper.Get(ctx, network, host, port, path, status)
+}
+
 // Run runs the monitor until ctx ends, and follows Docker's events to wake it early. It does nothing on a nil Monitoring.
 func (w *Monitoring) Run(ctx context.Context) {
 	if w == nil {
