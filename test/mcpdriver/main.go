@@ -5,11 +5,11 @@
 //
 // calls.json is [{"tool":"list_resources","args":{}}, {"prompt":"explain_failed_deploy","arguments":{"resource_name":"web"}}, ...].
 // results.json holds the server's name and version, the tool and prompt names, and one entry per call: a tool's structured
-// content, a prompt's text, and whether the server marked it as an error. A tool error is an answer, not a failure, and so is a
-// prompt the server refuses (an unknown prompt, a missing argument): it is recorded with the JSON-RPC error_code. The exit code is
-// non-zero only when the protocol failed (the server did not start or initialize, a request got no answer). The value of every
-// environment variable whose name starts with BERTHY_ and contains TOKEN, and of those named by --redact-env, is replaced by
-// [redacted] in the results and in the server's stderr.
+// content, a prompt's text, and whether the server marked it as an error. A refused tool or prompt call is recorded with its
+// JSON-RPC error_code and the script continues. The results count the child's stdout lines that are not protocol frames.
+// The exit code is non-zero when the protocol fails, such as when the server cannot initialize or a request gets no answer.
+// The value of every environment variable whose name starts with BERTHY_ and contains TOKEN, and of those named by --redact-env,
+// is replaced by [redacted] in the results and in the server's stderr.
 package main
 
 import (
@@ -70,6 +70,8 @@ type results struct {
 	Tools   []string       `json:"tools"`
 	Prompts []listedPrompt `json:"prompts"`
 	Calls   []callResult   `json:"calls"`
+	// StdoutNonFrames is the number of non-protocol lines in the child's stdout.
+	StdoutNonFrames int `json:"stdout_non_frames"`
 	// Error is the protocol failure that ended the run, when there was one.
 	Error string `json:"error,omitempty"`
 }
@@ -216,12 +218,113 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// frameCounter reads the child's stdout to EOF on its own goroutine. It forwards bytes to the SDK and counts lines
+// that are not one JSON object with "jsonrpc":"2.0", including a non-empty fragment at EOF. It keeps only the count.
+type frameCounter struct {
+	nonFrames int
+	done      chan struct{}
+}
+
+func (fc *frameCounter) countLine(line []byte) {
+	var frame map[string]json.RawMessage
+	var version string
+	if json.Unmarshal(line, &frame) != nil || json.Unmarshal(frame["jsonrpc"], &version) != nil || version != "2.0" {
+		fc.nonFrames++
+	}
+}
+
+// pumpStdout keeps consuming the child's stdout after the SDK closes its end of the pipe.
+func pumpStdout(child io.Reader) (sdkSide io.ReadCloser, fc *frameCounter) {
+	reader, writer := io.Pipe()
+	fc = &frameCounter{done: make(chan struct{})}
+	go func() {
+		defer close(fc.done)
+		defer writer.Close()
+		var buf [32 * 1024]byte
+		var line []byte
+		forward := true
+		for {
+			n, readErr := child.Read(buf[:])
+			for chunk := buf[:n]; len(chunk) > 0; {
+				prefix, rest, complete := bytes.Cut(chunk, []byte{'\n'})
+				line = append(line, prefix...)
+				if complete {
+					fc.countLine(line)
+					line = line[:0]
+				}
+				chunk = rest
+			}
+			if forward && n > 0 {
+				_, err := writer.Write(buf[:n])
+				forward = err == nil
+			}
+			if readErr != nil {
+				if len(line) > 0 {
+					fc.nonFrames++
+				}
+				return
+			}
+		}
+	}()
+	return reader, fc
+}
+
+// nopCloser lets the SDK close its transport without closing the child's stdin.
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
+
+func waitForChild(ctx context.Context, cmd *exec.Cmd, fc *frameCounter) error {
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		<-fc.done
+		_ = cmd.Wait() // Once the child has answered, its exit status does not decide the protocol result.
+	}()
+	select {
+	case <-waited:
+		if ctx.Err() == nil {
+			return nil
+		}
+	case <-ctx.Done():
+		_ = cmd.Process.Kill() // The context may already have killed the child.
+		<-waited
+	}
+	return errors.New("stdout did not end")
+}
+
 // drive connects, lists the tools and makes the calls. It fills res as it goes, so a failure keeps what came before it.
-func drive(ctx context.Context, words []string, steps []step, res *results, serverErr *bytes.Buffer) error {
-	cmd := exec.Command(words[0], words[1:]...)
+func drive(ctx context.Context, words []string, steps []step, res *results, serverErr *bytes.Buffer) (failure error) {
+	cmd := exec.CommandContext(ctx, words[0], words[1:]...)
 	cmd.Stderr = serverErr
+	childOut, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("child stdout: %w", err)
+	}
+	defer childOut.Close()
+	childIn, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("child stdin: %w", err)
+	}
+	defer childIn.Close()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start child: %w", err)
+	}
+	sdkOut, frames := pumpStdout(childOut)
+	defer func() {
+		_ = sdkOut.Close()  // A failed connect can leave the pump waiting for an SDK reader.
+		_ = childIn.Close() // Closing stdin after the session lets the child finish.
+		err := waitForChild(ctx, cmd, frames)
+		res.StdoutNonFrames = frames.nonFrames
+		if err != nil {
+			failure = err
+		} else if failure != nil && frames.nonFrames != 0 {
+			// SDK decoding errors can quote fields from a malformed message.
+			failure = errors.New("child stdout contained a non-protocol line")
+		}
+	}()
 	client := sdk.NewClient(&sdk.Implementation{Name: "mcpdriver", Version: "v1"}, nil)
-	session, err := client.Connect(ctx, &sdk.CommandTransport{Command: cmd}, nil)
+	session, err := client.Connect(ctx, &sdk.IOTransport{Reader: sdkOut, Writer: nopCloser{childIn}}, nil)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
@@ -255,6 +358,11 @@ func drive(ctx context.Context, words []string, steps []step, res *results, serv
 			args = map[string]any{}
 		}
 		out, err := session.CallTool(ctx, &sdk.CallToolParams{Name: s.Tool, Arguments: args})
+		var refusal *jsonrpc.Error
+		if errors.As(err, &refusal) {
+			res.Calls = append(res.Calls, callResult{Index: i, Tool: s.Tool, Args: args, IsError: true, ErrorCode: refusal.Code, Text: refusal.Message})
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("call %d (%s): %w", i, s.Tool, err)
 		}
