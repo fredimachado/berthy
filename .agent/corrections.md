@@ -278,3 +278,11 @@
 - Proven: Removing `finish` fails the scenario checker; removing the flag from the recorder produces a missing-names diff. A scratch run with the second deploy forced to fail exits 1.
 - Existing violations: 3 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-02: Validate lock status and preserve JSON errors
+
+- Rule: In CLI lock waits, retry a free lock only when the status explicitly says `locked: false`, and use the shared connection diagnostic for transport errors, because incomplete responses cannot prove the lock is free and batch JSON needs the error result.
+- Level: 2. `TestLockWaitAlreadyFree/incomplete`, `TestLockWaitJSONConnectionFailure`, and `TestLockWaitBatchJSONPreservesConnectionFailure` exercise the response boundary; a general structural rule cannot determine response completeness or output behavior.
+- Proven: Restoring zero-value lock decoding made incomplete-status tests resend; restoring raw stderr made the transport and batch JSON tests fail.
+- Existing violations: 2 fixed, 0 baselined. The shared wait path is the only affected caller.
+- Follow-up: none.

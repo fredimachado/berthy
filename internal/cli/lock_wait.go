@@ -16,10 +16,14 @@ import (
 
 var errLockWaitTerminal = errors.New("terminal event")
 
+type lockWaitMessage string
+
+func (e lockWaitMessage) Error() string { return string(e) }
+
 func waitForDeployLock(ctx context.Context, client *http.Client, target *agentclient.Target, u *url.URL, method string, payload []byte, f commandFlags, result agentclient.Result, errout io.Writer) (agentclient.Result, error) {
 	duration, err := time.ParseDuration(f.lockWait)
 	if err != nil || duration <= 0 {
-		return result, fmt.Errorf("--lock-wait requires a positive duration")
+		return result, lockWaitMessage("--lock-wait requires a positive duration")
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
@@ -27,7 +31,7 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 	holder := ""
 	retry := func() (agentclient.Result, error) {
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-			return result, fmt.Errorf("deploy lock still held by %s after %s", holder, f.lockWait)
+			return result, lockWaitMessage(fmt.Sprintf("deploy lock still held by %s after %s", holder, f.lockWait))
 		}
 		if err := waitCtx.Err(); err != nil {
 			return result, err
@@ -38,15 +42,16 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 		status, err := askAgent(waitCtx, client, agentURL(target.Base, target.Prefix, "lock"), target.Token, http.MethodGet, nil)
 		if err != nil {
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				return result, fmt.Errorf("deploy lock still held by %s after %s", holder, f.lockWait)
+				return result, lockWaitMessage(fmt.Sprintf("deploy lock still held by %s after %s", holder, f.lockWait))
 			}
 			return result, err
 		}
 		var lock api.LockStatus
-		if status.Status != http.StatusOK || json.Unmarshal(status.Data, &lock) != nil {
-			return result, errors.New("invalid lock status response")
+		var fields map[string]json.RawMessage
+		if status.Status != http.StatusOK || json.Unmarshal(status.Data, &lock) != nil || json.Unmarshal(status.Data, &fields) != nil || (string(fields["locked"]) != "true" && string(fields["locked"]) != "false") {
+			return result, agentclient.ErrInvalidResponse
 		}
-		if !lock.Locked {
+		if string(fields["locked"]) == "false" {
 			return retry()
 		}
 		if lock.OperationID == nil || *lock.OperationID == "" {
@@ -73,13 +78,13 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 				break
 			}
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				return result, fmt.Errorf("deploy lock still held by %s after %s", holder, f.lockWait)
+				return result, lockWaitMessage(fmt.Sprintf("deploy lock still held by %s after %s", holder, f.lockWait))
 			}
 			if err != nil {
 				return result, err
 			}
 			if stream.Status != http.StatusOK {
-				return result, errors.New(agentclient.Message(stream.Status, stream.Data))
+				return result, lockWaitMessage(agentclient.Message(stream.Status, stream.Data))
 			}
 		}
 		result, err = retry()

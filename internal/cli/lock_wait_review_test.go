@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -48,6 +50,76 @@ func TestLockWaitAlreadyFree(t *testing.T) {
 			}
 			if code != want || len(requests) != 2 || requests[0] != requests[1] || locks != 1 {
 				t.Fatalf("exit=%d requests=%v locks=%d out=%q err=%q", code, requests, locks, out.String(), errs.String())
+			}
+		})
+	}
+	t.Run("incomplete", lockWaitIncompleteStatus)
+}
+
+func lockWaitIncompleteStatus(t *testing.T) {
+	for _, body := range []string{`{}`, `null`, `{"locked":null}`, `{"Locked":false}`, `{"locked":"false"}`} {
+		t.Run(body, func(t *testing.T) {
+			base, _ := url.Parse("http://agent.invalid")
+			requests := 0
+			client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+				status, data := http.StatusOK, body
+				if r.URL.Path == "/v1/deploys" {
+					requests++
+					if requests == 1 {
+						status, data = http.StatusConflict, `{"code":"conflict","message":"environment or request conflict"}`
+					} else {
+						data = `{"ok":true}`
+					}
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data)), Request: r}, nil
+			})}
+			var out, errs bytes.Buffer
+			code := sendCommand(t.Context(), client, base, "/v1/", "token", "POST", "deploys", map[string]string{"request_id": "same"}, commandFlags{lockWait: "2m"}, "deploy", &out, &errs)
+			if code != 1 || requests != 1 || out.Len() != 0 || errs.String() != "invalid agent response\n" {
+				t.Fatalf("exit=%d requests=%d out=%q err=%q", code, requests, out.String(), errs.String())
+			}
+		})
+	}
+}
+
+func TestLockWaitJSONConnectionFailure(t *testing.T) {
+	for _, stage := range []string{"lock status", "events", "retry"} {
+		t.Run(stage, func(t *testing.T) {
+			base, _ := url.Parse("http://agent.invalid")
+			requests := 0
+			client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+				status, body := http.StatusOK, ""
+				switch r.URL.Path {
+				case "/v1/deploys":
+					requests++
+					if requests == 2 && stage == "retry" {
+						return nil, syscall.ECONNREFUSED
+					}
+					status, body = http.StatusConflict, `{"code":"conflict","message":"environment or request conflict"}`
+				case "/v1/lock":
+					if stage == "lock status" {
+						return nil, syscall.ECONNREFUSED
+					}
+					body = `{"locked":true,"holder":"alice","operation_id":"holder-op"}`
+				case "/v1/operations/holder-op/events":
+					if stage == "events" {
+						return nil, syscall.ECONNREFUSED
+					}
+					body = "event: terminal\ndata: {}\n\n"
+				default:
+					return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			var out, errs bytes.Buffer
+			code := sendCommand(t.Context(), client, base, "/v1/", "token", "POST", "deploys", map[string]string{"request_id": "same"}, commandFlags{lockWait: "2m", json: true}, "deploy", &out, &errs)
+			checkConnectionResult(t, code, &out, &errs, true, "agent.invalid:80", "connection refused")
+			want := 1
+			if stage == "retry" {
+				want = 2
+			}
+			if requests != want {
+				t.Errorf("requests=%d, want %d", requests, want)
 			}
 		})
 	}
@@ -144,5 +216,51 @@ func TestLockWaitRejectsExplicitInvalidDuration(t *testing.T) {
 				t.Fatalf("exit=%d requests=%d out=%q err=%q", code, calls.Load(), out.String(), errs.String())
 			}
 		})
+	}
+}
+
+func TestLockWaitBatchJSONPreservesConnectionFailure(t *testing.T) {
+	var calls atomic.Int32
+	agent := &fakeDeployAgent{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/deploys"):
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"code":"conflict","message":"environment or request conflict"}`)
+				return
+			}
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+		case strings.HasSuffix(r.URL.Path, "/lock"):
+			fmt.Fprint(w, `{"locked":true,"holder":"alice","operation_id":"holder-op"}`)
+		case strings.HasSuffix(r.URL.Path, "/operations/holder-op/events"):
+			fmt.Fprint(w, "event: terminal\ndata: {}\n\n")
+		default:
+			agent.serve(w, r)
+		}
+	}))
+	defer server.Close()
+	config := ingressCLIConfig(t, server.URL)
+	var out, errs bytes.Buffer
+	code := Run([]string{"deploy", "--version", "api=" + fieldDiffImage, "--manifest-dir", apiManifestDir(t), "-e", "dev", "--config", config, "--lock-wait", "2m", "--json"}, &out, &errs)
+	var doc struct {
+		Apps []deployAllEntry `json:"apps"`
+	}
+	var result struct {
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Apps) != 1 {
+		t.Fatalf("exit=%d out=%q err=%q decode=%v", code, out.String(), errs.String(), err)
+	}
+	entry := doc.Apps[0]
+	u, _ := url.Parse(server.URL)
+	if code != 1 || calls.Load() != 2 || entry.App != "api" || entry.Exit == nil || *entry.Exit != 1 || json.Unmarshal(entry.Result, &result) != nil || result.Code != "agent_connection_failed" || result.Reason != "agent connection failed at "+u.Host+": connection failed" {
+		t.Fatalf("exit=%d calls=%d entry=%+v result=%+v stderr=%q", code, calls.Load(), entry, result, errs.String())
 	}
 }

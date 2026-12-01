@@ -1132,7 +1132,13 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 	if f.lockWait != "" && result.Status == http.StatusConflict {
 		result, err = waitForDeployLock(ctx, client, target, u, method, payload, f, result, errout)
 		if err != nil {
-			fmt.Fprintln(errout, safeSecretText(err.Error(), token))
+			var message lockWaitMessage
+			if errors.As(err, &message) {
+				fmt.Fprintln(errout, safeSecretText(message.Error(), token))
+			} else {
+				extra := append([]string{f.redactToken}, enteredValues...)
+				printAgentRequestError(out, errout, *target, err, f.json, extra...)
+			}
 			return 1
 		}
 	}
