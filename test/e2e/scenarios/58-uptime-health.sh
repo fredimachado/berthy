@@ -436,13 +436,13 @@ wait_for 'worker for adoption becomes Docker healthy' adoptable_worker_healthy |
 before_spec=$(d service inspect -f '{{json .Spec}}' "$adopted_service")
 
 if ! out=$(adm deploy "$adopted_app" --adopt --version "$adopted_digest" --manifest-dir "$MAN" 2>&1); then
-  d service ps --no-trunc "$adopted_service" >"$LOG/uptime-adoption-service-ps.txt" 2>&1 ||
+  D_TIMEOUT=5 d service ps --no-trunc "$adopted_service" >"$LOG/uptime-adoption-service-ps.txt" 2>&1 ||
     echo 'could not capture adoption service tasks' >&2
-  if ids=$(d ps -aq --no-trunc --filter "label=com.docker.swarm.service.name=$adopted_service"); then
+  if ids=$(D_TIMEOUT=5 d ps -aq --no-trunc --filter "label=com.docker.swarm.service.name=$adopted_service"); then
     if [ -n "$ids" ]; then
       # IDs from Docker are whitespace-delimited and contain no shell metacharacters.
       # shellcheck disable=SC2086
-      d inspect --format '{{json .State}}' $ids >"$LOG/uptime-adoption-container-state.jsonl" 2>&1 ||
+      D_TIMEOUT=5 d inspect --format '{{json .State}}' $ids >"$LOG/uptime-adoption-container-state.jsonl" 2>&1 ||
         echo 'could not capture adoption container health' >&2
     else
       echo 'no adoption containers found' >"$LOG/uptime-adoption-container-state.jsonl"

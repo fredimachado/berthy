@@ -794,8 +794,8 @@ expect_eq() {
   if [ "$2" = "$3" ]; then
     pass "$1"
   else
-    fail "$1" "want '$2', got '$3'"
     capture_diagnostics "$3"
+    fail "$1" "want '$2', got '$3'"
   fi
 }
 
@@ -804,6 +804,7 @@ expect_contains() {
   if [[ $2 == *"$3"* ]]; then
     pass "$1"
   else
+    capture_diagnostics "$2"
     fail "$1" "does not contain '$3'"
     detail_block "$2"
   fi
@@ -814,6 +815,7 @@ expect_not_contains() {
   if [[ $2 != *"$3"* ]]; then
     pass "$1"
   else
+    capture_diagnostics "$2"
     fail "$1" "unexpectedly contains '$3'"
     detail_block "$2"
   fi
@@ -824,6 +826,7 @@ expect_code() {
   if [ "$2" = "$3" ]; then
     pass "$1"
   else
+    capture_diagnostics "${4:-}"
     fail "$1" "exit $3, want $2"
     if [ -n "${4:-}" ]; then
       detail_block "$4"
