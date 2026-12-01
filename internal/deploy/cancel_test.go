@@ -3,12 +3,15 @@ package deploy
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -153,6 +156,97 @@ func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 		t.Errorf("the command's container %s was not stopped: %v", name, f.calls)
 	}
 	requireNothingDeployed(t, f, s)
+}
+
+type preHookStartingFake struct {
+	*cancelFake
+	starting     chan string
+	releaseStart chan struct{}
+	removeErr    error
+}
+
+func (f *preHookStartingFake) CreateContainer(context.Context, string, json.RawMessage) (string, error) {
+	return "hook-container-id", nil
+}
+
+func (f *preHookStartingFake) StartContainer(ctx context.Context, id string) error {
+	f.starting <- id
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.releaseStart:
+		return errors.New("test released the container start")
+	}
+}
+
+func (f *preHookStartingFake) StopContainer(context.Context, string, int) error {
+	// Docker returns 304 when the container exists but has never started.
+	return &engine.StatusError{Code: http.StatusNotModified}
+}
+
+func (f *preHookStartingFake) RemoveContainer(_ context.Context, id string) error {
+	f.record("RemoveContainer:" + id)
+	return f.removeErr
+}
+
+func TestCancelWhileStartingAPreDeployCommandReleasesTheLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got, s, f := cancelStartingPreDeployCommand(t, nil, "finished")
+		requireNothingDeployed(t, f, s)
+		requireCancelled(t, got, "failed")
+	})
+}
+
+func TestCancelWhileStartingAPreDeployCommandKeepsTheLockIfRemovalFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got, s, _ := cancelStartingPreDeployCommand(t, errors.New("private Docker diagnostic"), "start_pending")
+		if got.State != "recovery_required" || got.Err != "one-off outcome uncertain" || got.Reason != "cancelled by tok" {
+			t.Errorf("operation %s %q %q, want recovery_required with one-off outcome uncertain and cancelled by tok", got.State, got.Err, got.Reason)
+		}
+		if active, err := s.Active(context.Background()); err != nil || active.ID != got.ID {
+			t.Errorf("active operation %q, %v, want %q", active.ID, err, got.ID)
+		}
+	})
+}
+
+func cancelStartingPreDeployCommand(t *testing.T, removeErr error, wantPhase string) (state.Operation, *state.Store, *cancelFake) {
+	t.Helper()
+	f := &preHookStartingFake{
+		cancelFake:   newCancelFake(),
+		starting:     make(chan string, 1),
+		releaseStart: make(chan struct{}),
+		removeErr:    removeErr,
+	}
+	c, s := cancelController(t, f.cancelFake)
+	c.Engine = f
+	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
+		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
+	}))
+	t.Cleanup(func() {
+		close(f.releaseStart)
+		f.releaseCommands()
+	})
+
+	id := receive(t, f.starting)
+	plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+	if err != nil || !plan.Accepted {
+		t.Fatalf("cancel: %+v, %v", plan, err)
+	}
+	got := waitOperation(t, c, op.ID)
+	if f.callIndex("RemoveContainer:"+id) < 0 {
+		t.Errorf("force-remove was not called for container %q", id)
+	}
+	intents, err := s.Intents(context.Background(), op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(intents) != 1 {
+		t.Fatalf("got %d intents, want one hook intent", len(intents))
+	}
+	if gotPhase := intents[0].Phase; gotPhase != wantPhase {
+		t.Errorf("hook intent phase %q, want %q", gotPhase, wantPhase)
+	}
+	return got, s, f.cancelFake
 }
 
 func TestCancelDuringAMigrationIsRefusedAndTheDeployGoesOn(t *testing.T) {
@@ -606,6 +700,73 @@ func TestCancelAPendingRunStopsItsContainer(t *testing.T) {
 	if _, err = s.Active(context.Background()); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("the lock is held: %v", err)
 	}
+}
+
+type runExitedBeforeStartReply struct {
+	*runFake
+	exited       chan string
+	releaseStart chan struct{}
+}
+
+func (f *runExitedBeforeStartReply) StartContainer(ctx context.Context, id string) error {
+	f.log("start")
+	f.exited <- id
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.releaseStart:
+		return errors.New("test released the container start")
+	}
+}
+
+func (f *runExitedBeforeStartReply) StopContainer(ctx context.Context, id string, _ int) error {
+	f.log("stop")
+	if _, err := f.InspectContainer(ctx, id); err != nil {
+		return err
+	}
+	return &engine.StatusError{Code: http.StatusNotModified}
+}
+
+func (f *runExitedBeforeStartReply) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
+	if _, err := f.InspectContainer(ctx, id); err != nil {
+		return nil, err
+	}
+	return f.runFake.ContainerLogs(ctx, id)
+}
+
+func TestCancelRunBeforeStartReplyPreservesContainerOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const output = "finished\n"
+		ctx := context.Background()
+		c, base, s := runFixture(t, runManifest("main"))
+		base.logs = []byte(output)
+		f := &runExitedBeforeStartReply{runFake: base, exited: make(chan string, 1), releaseStart: make(chan struct{})}
+		c.Engine = f
+		op, _, err := admit(t, c, ctx, runAdmin, runRequest("r1", "echo", "finished"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { close(f.releaseStart) })
+		id := receive(t, f.exited)
+		steps, err := s.Intents(ctx, op.ID)
+		if err != nil || len(steps) != 1 || steps[0].Phase != "start_pending" {
+			t.Fatalf("run intents %+v, %v, want one start_pending intent", steps, err)
+		}
+		plan, err := c.Cancel(ctx, cancelAdmin, op.ID, false)
+		if err != nil || !plan.Accepted {
+			t.Fatalf("cancel: %+v, %v", plan, err)
+		}
+		got := waitOperation(t, c, op.ID)
+		if calls := f.callList(); strings.Contains(calls, "remove") {
+			t.Errorf("run container was removed before its output could be preserved: %s", calls)
+		}
+		if logs, err := f.ContainerLogs(ctx, id); err != nil || string(logs) != output {
+			t.Errorf("run container output %q, %v, want %q", logs, err, output)
+		}
+		if got.State != "recovery_required" || got.Reason != "cancelled by tok" {
+			t.Errorf("operation %s %q, want recovery_required cancelled by tok", got.State, got.Reason)
+		}
+	})
 }
 
 // A Compose deploy has no compensation, so its point of no return is the first change to the project: once up has begun a cancel

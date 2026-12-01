@@ -240,3 +240,11 @@
 - Proven: Reusing the overlay label for image resolution failed the image-resolution assertion.
 - Existing violations: One shared label split by preparation check; none baselined.
 - Follow-up: none.
+
+## 2026-12-01: Preserve cancelled run output
+- Rule: In startup cancellation, force-remove only pre-deploy hooks, because a cancelled run may still need its container for output capture and recovery.
+- Level: 2. The shared settlement uses the journaled role and Docker status.
+- Enforced by: `TestCancelRunBeforeStartReplyPreservesContainerOutput`.
+- Proven: Force-removing every `start_pending` one-off made the test observe container removal and a 404 when reading its output.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
