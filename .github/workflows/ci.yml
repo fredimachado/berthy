@@ -197,7 +197,6 @@ jobs:
     env:
       PROJECT: shop
       ENVN: stage
-      DOCKER_BUILDKIT: "0"
     name: ${{ format('End-to-end ({0}/{1})', matrix.shard, strategy.job-total) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -221,6 +220,7 @@ jobs:
 
       - name: Prepare the fixture
         env:
+          DOCKER_BUILDKIT: "0"
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |

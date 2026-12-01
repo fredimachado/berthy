@@ -99,7 +99,7 @@ Scenarios:
 
 ## Base image and notes
 
-The Dockerfile pins `debian:12` to:
+The Dockerfile pins `mirror.gcr.io/library/debian` to:
 `sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8`
 (multi-arch index for `docker.io/library/debian:12`). Update the pin and the
 matching digest in `test/e2e/ci-images.sh` to pick up base image updates.
