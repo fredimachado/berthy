@@ -27,7 +27,7 @@ for version in v1 v2; do
 done
 "$DOCKER_BIN" swarm init
 for version in v1 v2; do
-  "$DOCKER_BIN" build --tag "127.0.0.1:15001/berthy-phase2/web:$version" - <<EOF
+  "$DOCKER_BIN" build --pull=false --tag "127.0.0.1:15001/berthy-phase2/web:$version" - <<EOF
 FROM nginx:alpine
 LABEL berthy.test.version=$version
 EOF

@@ -129,7 +129,7 @@ install_keys() {
 
 # --- commands ---------------------------------------------------------------
 cmd_build() {
-  d build -t "$IMAGE" "$HERE"
+  d build --pull=false -t "$IMAGE" "$HERE"
   d image inspect -f 'built {{.RepoTags}} {{.Id}}' "$IMAGE"
 }
 

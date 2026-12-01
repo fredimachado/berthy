@@ -1,6 +1,6 @@
 # A disposable "fresh Debian server": systemd as PID 1, sshd, a sudo user, no Docker.
 # Run it privileged (see fakeserver.sh) so Docker + Swarm can run nested inside.
-FROM debian:12
+FROM debian:12@sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8
 
 ENV container=docker \
     DEBIAN_FRONTEND=noninteractive
