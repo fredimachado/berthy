@@ -82,6 +82,31 @@ func lockWaitIncompleteStatus(t *testing.T) {
 	}
 }
 
+func TestLockWaitJSONMalformedEvent(t *testing.T) {
+	base, _ := url.Parse("http://agent.invalid")
+	requests := 0
+	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, ""
+		switch r.URL.Path {
+		case "/v1/deploys":
+			requests++
+			status, body = http.StatusConflict, `{"code":"conflict","message":"environment or request conflict"}`
+		case "/v1/lock":
+			body = `{"locked":true,"holder":"alice","operation_id":"holder-op"}`
+		case "/v1/operations/holder-op/events":
+			body = "event: terminal\n\n"
+		default:
+			return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	var out, errs bytes.Buffer
+	code := sendCommand(t.Context(), client, base, "/v1/", "token", "POST", "deploys", map[string]string{"request_id": "same"}, commandFlags{lockWait: "2m", json: true}, "deploy", &out, &errs)
+	if code != 1 || requests != 1 || out.Len() != 0 || errs.String() != "invalid agent response\n" {
+		t.Fatalf("exit=%d requests=%d out=%q err=%q", code, requests, out.String(), errs.String())
+	}
+}
+
 func TestLockWaitJSONConnectionFailure(t *testing.T) {
 	for _, stage := range []string{"lock status", "events", "retry"} {
 		t.Run(stage, func(t *testing.T) {

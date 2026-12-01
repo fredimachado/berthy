@@ -286,3 +286,11 @@
 - Proven: Restoring zero-value lock decoding made incomplete-status tests resend; restoring raw stderr made the transport and batch JSON tests fail.
 - Existing violations: 2 fixed, 0 baselined. The shared wait path is the only affected caller.
 - Follow-up: none.
+
+## 2026-12-02: Classify invalid operation events
+
+- Rule: In operation event streams, classify malformed and oversized frames as invalid responses, because callers must distinguish unusable agent data from a retryable connection failure. Preserve transport and interrupted-stream errors.
+- Level: 2. `TestLockWaitJSONMalformedEvent` checks the CLI result and `TestReadOperationEventsRejectsInvalidFrames` checks the error classification across malformed and oversized frames.
+- Proven: Removing the validation error's `Unwrap` makes the malformed HTTP 200 event produce `agent_connection_failed` and fail the CLI test.
+- Existing violations: 1 parser fixed, 0 baselined.
+- Follow-up: none.

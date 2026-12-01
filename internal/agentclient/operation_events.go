@@ -72,11 +72,16 @@ func ReadOperationEvents(ctx context.Context, client *http.Client, target *Targe
 	return last, result, err
 }
 
+type operationEventValidationError string
+
+func (e operationEventValidationError) Error() string { return string(e) }
+func (e operationEventValidationError) Unwrap() error { return ErrInvalidResponse }
+
 // readOperationEvents commits only frames terminated by a blank line.
 func readOperationEvents(r io.Reader, after uint64, accept func(OperationEvent) error) (last uint64, err error) {
 	const maxLine = 1 << 20
-	invalid := errors.New("invalid operation event frame")
-	oversized := errors.New("operation event line too large")
+	invalid := operationEventValidationError("invalid operation event frame")
+	oversized := operationEventValidationError("operation event line too large")
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, maxLine+1)
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
