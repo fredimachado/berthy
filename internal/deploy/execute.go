@@ -45,6 +45,8 @@ type roleWork struct {
 	replicas int
 	// Recovery allowance if this role and every earlier role in the rollout need to be unwound.
 	recoveryAllowance time.Duration
+	// readiness is the role's readiness policy, checked before the barrier. Nil: the role sets none.
+	readiness *manifest.ReadinessPolicy
 }
 
 func (c *Controller) execute(ctx context.Context, op state.Operation, actor Actor, req Request) {
@@ -181,6 +183,9 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 	verifyCtx, stopVerify := context.WithDeadline(ctx, d.deadline)
 	defer stopVerify()
 	if !c.verifyDeployRoles(ctx, verifyCtx, &d) {
+		return d.outcome, planned
+	}
+	if !c.readyDeployRoles(ctx, verifyCtx, &d) {
 		return d.outcome, planned
 	}
 	if !c.crossDeployBarrier(ctx, verifyCtx, &d, p.Tag) {

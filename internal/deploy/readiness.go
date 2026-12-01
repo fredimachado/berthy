@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"berthy/internal/manifest"
+	"berthy/internal/state"
 )
 
 // readinessPause is the time between two readiness requests.
@@ -79,4 +80,33 @@ func waitReady(ctx context.Context, r Reacher, network, role, service string, po
 		case <-time.After(pause):
 		}
 	}
+}
+
+// readyDeployRoles waits, role by role in rollout order, for each role with a readiness policy and replicas, before the
+// barrier. A role that is not ready, or a cancel accepted during the wait, takes the rollout back as a failed final
+// verification does. deploy.verify does not turn it off.
+func (c *Controller) readyDeployRoles(ctx, verifyCtx context.Context, d *deployRun) bool {
+	req := d.prepared.Request
+	app := req.Manifest.Apps[req.App]
+	network := req.Manifest.NetworkName(c.Environment)
+	for _, w := range d.work {
+		if w.readiness == nil || w.replicas == 0 {
+			continue
+		}
+		role := w.intent.Role
+		waitCtx, stop := interruptible(verifyCtx)
+		err := waitReady(waitCtx, c.Reacher, network, role, w.intent.Name, app.Roles[role].Port, *w.readiness, readinessPause)
+		stop()
+		if err == nil {
+			c.verifyEvent(ctx, d.opID, role, "readiness", "ok", fmt.Sprintf("role %s: ready: GET %s answered %d on the network", role, w.readiness.Path, w.readiness.Status))
+			continue
+		}
+		if cancelErr := cancelledBy(ctx); cancelErr != nil {
+			err = cancelErr
+		}
+		d.outcome = state.Outcome{SchemaBefore: d.outcome.SchemaBefore, SchemaAfter: d.outcome.SchemaAfter}
+		c.unwindDeploy(ctx, d, err, d.work)
+		return false
+	}
+	return true
 }

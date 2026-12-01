@@ -139,6 +139,11 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		d.outcome.Err = "role preflight failed"
 		return false
 	}
+	readiness, e := app.ReadinessPolicy(role)
+	if e != nil {
+		d.outcome.Err = "role preflight failed"
+		return false
+	}
 	replicas := 1
 	if r.Replicas != nil {
 		replicas = *r.Replicas
@@ -264,7 +269,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		}
 	}
 	intent.Uptime = uptime
-	d.work = append(d.work, roleWork{intent: intent, replicas: replicas, recoveryAllowance: recoveryAllowance})
+	d.work = append(d.work, roleWork{intent: intent, replicas: replicas, recoveryAllowance: recoveryAllowance, readiness: readiness})
 	return true
 }
 
