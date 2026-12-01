@@ -57,6 +57,7 @@ var sealedColumns = []sealedColumn{
 	}},
 	{"job_runs", "output_sealed", `SELECT rowid,environment,CAST(id AS TEXT),'',output_sealed FROM job_runs WHERE output_sealed IS NOT NULL`, func(id, _ string) (string, error) { return jobOutputRecord(id), nil }},
 	{"approvals", "request_sealed", `SELECT rowid,environment,id,'',request_sealed FROM approvals`, func(id, _ string) (string, error) { return approvalRecord(id), nil }},
+	{"backup_keys", "sealed", `SELECT rowid,environment,key_id,'',sealed FROM backup_keys`, func(id, _ string) (string, error) { return backupKeyRecord(id), nil }},
 }
 
 type sealedValue struct {
@@ -194,6 +195,20 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 			}
 			rep.Values++
 		}
+	}
+	// The old key's backup key is kept, sealed with the next key, so backups sealed under it still restore once the previous
+	// key is forgotten. It is inserted after the loop, which opens every row with the old key.
+	retired, err := deriveBackupKey(old.current.raw)
+	if err != nil {
+		return rep, err
+	}
+	oldID := old.current.id.String()
+	sealedRetired, err := sealWith(next, s.env, backupKeyRecord(oldID), retired[:])
+	if err != nil {
+		return rep, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO backup_keys VALUES(?,?,?)`, s.env, oldID, sealedRetired); err != nil {
+		return rep, err
 	}
 	if err = auditTx(ctx, tx, s.env, "", Admission{ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: "key_rotate"}, "succeeded"); err != nil {
 		return rep, err
