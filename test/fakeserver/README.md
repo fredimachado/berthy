@@ -99,10 +99,10 @@ Scenarios:
 
 ## Base image and notes
 
-`FROM debian:12`. Pulled digest at the time of writing:
+The Dockerfile pins `mirror.gcr.io/library/debian` to:
 `sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8`
-(multi-arch index for `docker.io/library/debian:12`). The tag is pinned to the
-major release; rebuild to pick up security updates.
+(multi-arch index for `docker.io/library/debian:12`). Update the pin and the
+matching digest in `test/e2e/ci-images.sh` to pick up base image updates.
 
 Masked units (everything else runs): `getty.target`, `getty@tty1`,
 `console-getty`, `serial-getty@ttyS0` (no ttys); `systemd-remount-fs`,
