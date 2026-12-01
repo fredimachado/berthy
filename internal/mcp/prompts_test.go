@@ -2,8 +2,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,31 +56,85 @@ func promptRefusal(t *testing.T, cs *sdk.ClientSession, name string, args map[st
 }
 
 func TestPromptsListTheRecipesWithTheirArguments(t *testing.T) {
-	_, u := newFakeAgent(t)
-	cs := connect(t, testConfig(u, t.TempDir()))
-	got := map[string]string{}
-	for _, p := range listPrompts(t, cs) {
-		if p.Description == "" {
-			t.Errorf("%s has no description", p.Name)
-		}
-		var args []string
-		for _, a := range p.Arguments {
-			if a.Required {
-				args = append(args, a.Name+":required")
-			} else {
-				args = append(args, a.Name)
+	for _, mode := range []struct {
+		name   string
+		writes bool
+	}{{"writes", true}, {"read_only", false}} {
+		t.Run(mode.name, func(t *testing.T) {
+			_, u := newFakeAgent(t)
+			cfg := testConfig(u, t.TempDir())
+			cfg.Writes = mode.writes
+			cs := connect(t, cfg)
+			got := map[string]string{}
+			for _, p := range listPrompts(t, cs) {
+				if p.Description == "" {
+					t.Errorf("%s has no description", p.Name)
+				}
+				var args []string
+				for _, a := range p.Arguments {
+					if a.Required {
+						args = append(args, a.Name+":required")
+					} else {
+						args = append(args, a.Name)
+					}
+				}
+				got[p.Name] = strings.Join(args, ",")
 			}
-		}
-		got[p.Name] = strings.Join(args, ",")
+			want := map[string]string{"explain_failed_deploy": "resource_name:required", "troubleshoot_resource": "resource_name:required", "health_report": ""}
+			if !maps.Equal(got, want) {
+				t.Errorf("prompts %v, want %v", got, want)
+			}
+		})
 	}
-	want := map[string]string{"explain_failed_deploy": "resource_name:required", "troubleshoot_resource": "resource_name:required", "health_report": ""}
-	if len(got) != len(want) {
-		t.Fatalf("prompts %v, want %v", got, want)
+}
+
+func TestTheReadOnlyServerNeverNamesTheWriteTool(t *testing.T) {
+	_, u := newFakeAgent(t)
+	cfg := testConfig(u, t.TempDir())
+	cfg.Writes = false
+	cs := connect(t, cfg)
+	const writeTool = "execute_resource_command"
+	instructions := cs.InitializeResult().Instructions
+	if strings.Contains(instructions, writeTool) {
+		t.Error("instructions name the write tool")
 	}
-	for name, args := range want {
-		if got[name] != args {
-			t.Errorf("%s takes %q, want %q", name, got[name], args)
+	list, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, tool := range list.Tools {
+		registered[tool.Name] = true
+		if strings.Contains(tool.Description, writeTool) {
+			t.Errorf("%s description names the write tool", tool.Name)
 		}
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("encode %s input schema: %v", tool.Name, err)
+		}
+		if strings.Contains(string(schema), writeTool) {
+			t.Errorf("%s input schema names the write tool", tool.Name)
+		}
+	}
+	var names []string
+	for _, p := range listPrompts(t, cs) {
+		names = append(names, p.Name)
+		args := map[string]string{}
+		for _, a := range p.Arguments {
+			args[a.Name] = "web"
+		}
+		text := promptText(t, cs, p.Name, args)
+		if strings.Contains(text, writeTool) {
+			t.Errorf("%s names the write tool", p.Name)
+		}
+		if p.Name != "health_report" && !strings.Contains(text, "Name the berthy command a person would run to carry it out") {
+			t.Errorf("%s does not give CLI guidance for a fix", p.Name)
+		}
+		checkPromptToolNames(t, p.Name, text, registered)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, promptNames) {
+		t.Errorf("prompts %v, want %v", names, promptNames)
 	}
 }
 
@@ -125,6 +182,9 @@ func TestServerInstructionsListThePromptsAndTheCapabilityIsAdvertised(t *testing
 	if init.Capabilities == nil || init.Capabilities.Prompts == nil {
 		t.Fatal("the server does not advertise the prompts capability")
 	}
+	if !strings.Contains(init.Instructions, "a fix is a separate execute_resource_command call") {
+		t.Error("the instructions do not name the write tool for a fix")
+	}
 	for _, name := range promptNames {
 		if !strings.Contains(init.Instructions, name) {
 			t.Errorf("the instructions do not list %s: %q", name, init.Instructions)
@@ -144,20 +204,30 @@ func TestPromptsNameOnlyRegisteredTools(t *testing.T) {
 	for _, tool := range list.Tools {
 		registered[tool.Name] = true
 	}
-	toolName := regexp.MustCompile("`([a-z_]+)`")
 	for _, p := range listPrompts(t, cs) {
 		args := map[string]string{}
 		for _, a := range p.Arguments {
 			args[a.Name] = "web"
 		}
-		named := toolName.FindAllStringSubmatch(promptText(t, cs, p.Name, args), -1)
-		if len(named) == 0 {
-			t.Errorf("%s names no tool", p.Name)
+		text := promptText(t, cs, p.Name, args)
+		if p.Name != "health_report" && !strings.Contains(text, "`execute_resource_command`") {
+			t.Errorf("%s does not name the write tool for a fix", p.Name)
 		}
-		for _, m := range named {
-			if !registered[m[1]] {
-				t.Errorf("%s names %q, which is not a registered tool", p.Name, m[1])
-			}
+		checkPromptToolNames(t, p.Name, text, registered)
+	}
+}
+
+var backtickedName = regexp.MustCompile("`([^`]+)`")
+
+func checkPromptToolNames(t *testing.T, prompt, text string, registered map[string]bool) {
+	t.Helper()
+	named := backtickedName.FindAllStringSubmatch(text, -1)
+	if len(named) == 0 {
+		t.Errorf("%s names no tool", prompt)
+	}
+	for _, match := range named {
+		if !registered[match[1]] {
+			t.Errorf("%s names %q, which is not a registered tool", prompt, match[1])
 		}
 	}
 }

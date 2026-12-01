@@ -27,6 +27,7 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/dialtest"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -130,6 +131,7 @@ func testConfig(u *url.URL, dir string) Config {
 		Target:       &agentclient.Target{Project: "demo", Env: "dev", Base: u, Prefix: base, Token: testToken},
 		ManifestDir:  dir,
 		Version:      "test",
+		Writes:       true,
 		PollInterval: 2 * time.Millisecond,
 	}
 }
@@ -241,6 +243,38 @@ func TestToolsListIsExactlyTheToolSet(t *testing.T) {
 				t.Error("execute_resource_command is not marked destructive")
 			}
 		}
+	}
+}
+
+func TestTheZeroConfigOffersOnlyReadTools(t *testing.T) {
+	agent, u := newFakeAgent(t)
+	agent.on(http.MethodPost, "restart", http.StatusForbidden, `{"code":"forbidden","message":"forbidden"}`)
+	cfg := testConfig(u, t.TempDir())
+	cfg.Writes = false
+	cs := connect(t, cfg)
+	list, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	want := []string{"describe_resource", "doctor", "get_deploy_diagnostics", "get_stats", "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "wait_for_resources"}
+	if !slices.Equal(names, want) {
+		t.Errorf("tools %v, want %v", names, want)
+	}
+	_, err = cs.CallTool(t.Context(), &sdk.CallToolParams{
+		Name:      "execute_resource_command",
+		Arguments: map[string]any{"command": "restart", "resource_name": "web"},
+	})
+	var rpc *jsonrpc.Error
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams || !strings.Contains(rpc.Message, "unknown tool") {
+		t.Errorf("calling execute_resource_command returned %v, want invalid params with unknown tool", err)
+	}
+	if got := agent.requests(); len(got) != 0 {
+		t.Errorf("the read-only server sent %d agent requests, want zero", len(got))
 	}
 }
 

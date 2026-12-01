@@ -74,7 +74,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return 1
 	}
-	server := NewServer(Config{Target: target, ConfigPath: config, ManifestDir: dir, Version: Version})
+	server := NewServer(Config{Target: target, ConfigPath: config, ManifestDir: dir, Version: Version, Writes: true})
 	err = server.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(stdin), Writer: nopCloser{stdout}})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(stderr, "mcp server stopped:", target.Redact(err.Error()))
