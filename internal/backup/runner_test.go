@@ -722,6 +722,27 @@ func TestRestoreRemovesTheNewVolumeWhenTheChecksumDiffers(t *testing.T) {
 	}
 }
 
+// The sidecar's size is checked on its own: a sidecar whose digest still matches but whose size does not is a mismatch.
+func TestRestoreRefusesASidecarWhoseSizeAloneDiffers(t *testing.T) {
+	g := newRig(t)
+	g.archive("the-archive-bytes")
+	res := g.run("uploads")
+	sc := g.sidecarOf(res.Key)
+	sc.Size++
+	body, err := json.Marshal(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.objs.put(sidecarKeyOf(res.Key), body)
+	g.docker = fresh(g, "")
+	if err := g.runner.Restore(context.Background(), g.m, res.Key, "restored-1", "op-1"); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("restore: %v", err)
+	}
+	if _, ok := g.docker.volumes["restored-1"]; ok {
+		t.Fatal("the new volume was kept after a size mismatch")
+	}
+}
+
 func TestRestoreRefusesAKeyWithoutASidecar(t *testing.T) {
 	g := newRig(t)
 	g.archive("data")
