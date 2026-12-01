@@ -156,11 +156,13 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 
 // Swarm writes the service version when a native update settles. Use the version from the settled inspection.
 func inspectSettledUpdateTarget(ctx context.Context, e serviceMutator, i state.Intent) (engine.ServiceSnapshot, error) {
-	var pace *pacer
+	pace := newPacer(e, serviceEvents(i.ServiceID))
+	defer pace.close()
+	waiting := false
 	for {
 		live, err := e.InspectService(ctx, i.Name)
 		if err := ctx.Err(); err != nil {
-			if pace != nil && errors.Is(err, context.DeadlineExceeded) {
+			if waiting && errors.Is(err, context.DeadlineExceeded) {
 				return engine.ServiceSnapshot{}, errPreviousUpdateUnsettled
 			}
 			return engine.ServiceSnapshot{}, err
@@ -174,10 +176,7 @@ func inspectSettledUpdateTarget(ctx context.Context, e serviceMutator, i state.I
 		if live.UpdateStatus.State != "updating" && live.UpdateStatus.State != "rollback_started" {
 			return live, nil
 		}
-		if pace == nil {
-			pace = newPacer(e, serviceEvents(i.ServiceID))
-			defer pace.close()
-		}
+		waiting = true
 		if !pace.wait(ctx) {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return engine.ServiceSnapshot{}, errPreviousUpdateUnsettled

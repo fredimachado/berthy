@@ -253,6 +253,47 @@ func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
 	})
 }
 
+func TestRuntimeFailsWithoutRecoveryWhenHandUpdateDoesNotSettle(t *testing.T) {
+	two := 2
+	for _, req := range []api.DeployRequest{
+		{Kind: "restart", App: "app"},
+		{Kind: "scale", App: "app", Replicas: &two},
+	} {
+		t.Run(req.Kind, func(t *testing.T) {
+			c, f := runtimeSwarmFixture(t)
+			op := admitSwarmRuntime(t, f, req.Kind)
+			f.updateStatus.State = "updating"
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				var deadline time.Time
+				f.inspect = func(ctx context.Context, live engine.ServiceSnapshot) (engine.ServiceSnapshot, error) {
+					if d, ok := ctx.Deadline(); ok {
+						deadline = d
+					}
+					return live, nil
+				}
+				out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: req})
+				if deadline.IsZero() || !time.Now().Equal(deadline) {
+					t.Errorf("returned at %v, want operation deadline %v", time.Now(), deadline)
+				}
+				const want = "deadline exceeded before the previous service update settled"
+				if out.State != "failed" || out.Err != want || f.updates != 0 {
+					t.Errorf("outcome = %s: %s, writes %d, want failed: %s, writes 0", out.State, out.Err, f.updates, want)
+				}
+				if !PublicMessage(want) {
+					t.Errorf("failure message %q is not public", want)
+				}
+				if err := c.finish(ctx, op, out, target{}); err != nil {
+					t.Fatal(err)
+				}
+				if lock, err := c.Store.Lock(ctx); !errors.Is(err, sql.ErrNoRows) {
+					t.Errorf("environment lock = %+v, error %v, want no lock", lock, err)
+				}
+			})
+		})
+	}
+}
+
 func TestRuntimeRequiresRecoveryWhenSwarmDoesNotComplete(t *testing.T) {
 	two := 2
 	for _, req := range []api.DeployRequest{

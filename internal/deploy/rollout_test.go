@@ -240,14 +240,34 @@ func TestUpdateRoleUsesCurrentVersion(t *testing.T) {
 
 type handUpdateFake struct {
 	mutationFake
-	events chan engine.Event
+	events            chan engine.Event
+	watching          bool
+	completeOnInspect bool
 }
 
 func (f *handUpdateFake) Watch(func(engine.Event) bool) (<-chan engine.Event, func()) {
-	return f.events, func() {}
+	f.watching = true
+	return f.events, func() { f.watching = false }
 }
 
 func (f *handUpdateFake) EventsLive() bool { return true }
+
+func (f *handUpdateFake) InspectService(ctx context.Context, name string) (engine.ServiceSnapshot, error) {
+	live, err := f.mutationFake.InspectService(ctx, name)
+	if f.completeOnInspect {
+		f.completeOnInspect = false
+		f.completeHandUpdate()
+	}
+	return live, err
+}
+
+func (f *handUpdateFake) completeHandUpdate() {
+	f.live.UpdateStatus.State = "completed"
+	f.live.Version++
+	if f.watching {
+		f.events <- engine.Event{Type: "service", ID: f.live.ID}
+	}
+}
 
 func (f *handUpdateFake) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
 	if f.live.UpdateStatus.State == "updating" {
@@ -288,16 +308,28 @@ func TestDeployWaitsForHandUpdate(t *testing.T) {
 			t.Fatalf("deploy returned before Swarm completed the hand update: %v", err)
 		default:
 		}
-		f.live.UpdateStatus.State = "completed"
-		f.live.Version++
-		f.events <- engine.Event{Type: "service", ID: "id"}
+		f.completeHandUpdate()
+		synctest.Wait()
 		select {
 		case err := <-done:
 			if err != nil || f.updateVersion != 10 || !sameSpec(f.live.Spec, intent.Desired) {
 				t.Fatalf("deploy after hand update: version=%d spec=%s err=%v", f.updateVersion, f.live.Spec, err)
 			}
-		case <-ctx.Done():
-			t.Fatal("deploy did not finish after Swarm completed the hand update")
+		default:
+			t.Fatal("deploy did not finish on the Swarm completion event")
+		}
+	})
+}
+
+func TestDeployCatchesHandUpdateCompletionAfterFirstInspect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, intent := handUpdateFixture()
+		f.completeOnInspect = true
+		start := time.Now()
+		timing := rolloutTiming{cutoff: start.Add(time.Second)}
+		err := updateRole(t.Context(), &journalFake{}, f, "op", intent, nil, 1, startBudget{}, timing)
+		if elapsed := time.Since(start); err != nil || elapsed != 0 || f.updateVersion != 10 {
+			t.Fatalf("deploy after first inspect: elapsed=%v version=%d error=%v, want immediate success at version 10", elapsed, f.updateVersion, err)
 		}
 	})
 }
