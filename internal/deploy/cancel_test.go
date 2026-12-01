@@ -702,6 +702,73 @@ func TestCancelAPendingRunStopsItsContainer(t *testing.T) {
 	}
 }
 
+type runExitedBeforeStartReply struct {
+	*runFake
+	exited       chan string
+	releaseStart chan struct{}
+}
+
+func (f *runExitedBeforeStartReply) StartContainer(ctx context.Context, id string) error {
+	f.log("start")
+	f.exited <- id
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.releaseStart:
+		return errors.New("test released the container start")
+	}
+}
+
+func (f *runExitedBeforeStartReply) StopContainer(ctx context.Context, id string, _ int) error {
+	f.log("stop")
+	if _, err := f.InspectContainer(ctx, id); err != nil {
+		return err
+	}
+	return &engine.StatusError{Code: http.StatusNotModified}
+}
+
+func (f *runExitedBeforeStartReply) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
+	if _, err := f.InspectContainer(ctx, id); err != nil {
+		return nil, err
+	}
+	return f.runFake.ContainerLogs(ctx, id)
+}
+
+func TestCancelRunBeforeStartReplyPreservesContainerOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const output = "finished\n"
+		ctx := context.Background()
+		c, base, s := runFixture(t, runManifest("main"))
+		base.logs = []byte(output)
+		f := &runExitedBeforeStartReply{runFake: base, exited: make(chan string, 1), releaseStart: make(chan struct{})}
+		c.Engine = f
+		op, _, err := admit(t, c, ctx, runAdmin, runRequest("r1", "echo", "finished"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { close(f.releaseStart) })
+		id := receive(t, f.exited)
+		steps, err := s.Intents(ctx, op.ID)
+		if err != nil || len(steps) != 1 || steps[0].Phase != "start_pending" {
+			t.Fatalf("run intents %+v, %v, want one start_pending intent", steps, err)
+		}
+		plan, err := c.Cancel(ctx, cancelAdmin, op.ID, false)
+		if err != nil || !plan.Accepted {
+			t.Fatalf("cancel: %+v, %v", plan, err)
+		}
+		got := waitOperation(t, c, op.ID)
+		if calls := f.callList(); strings.Contains(calls, "remove") {
+			t.Errorf("run container was removed before its output could be preserved: %s", calls)
+		}
+		if logs, err := f.ContainerLogs(ctx, id); err != nil || string(logs) != output {
+			t.Errorf("run container output %q, %v, want %q", logs, err, output)
+		}
+		if got.State != "recovery_required" || got.Reason != "cancelled by tok" {
+			t.Errorf("operation %s %q, want recovery_required cancelled by tok", got.State, got.Reason)
+		}
+	})
+}
+
 // A Compose deploy has no compensation, so its point of no return is the first change to the project: once up has begun a cancel
 // is refused, and the deploy goes on to its end.
 func TestCancelOfAComposeDeployIsRefusedOnceTheProjectChanges(t *testing.T) {

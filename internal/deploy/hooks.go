@@ -219,7 +219,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	stopCtx, done := captureContext(ctx)
 	defer done()
 	err = e.StopContainer(stopCtx, container, runStopGrace)
-	if step.Phase == "start_pending" && statusIs(err, http.StatusNotModified) {
+	if step.Role == "pre_hook" && step.Phase == "start_pending" && statusIs(err, http.StatusNotModified) {
 		// Docker can report the container stopped before handling the interrupted start. Remove it so it cannot start later.
 		remover, ok := e.(runEngine)
 		if !ok {
