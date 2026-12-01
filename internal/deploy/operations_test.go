@@ -107,6 +107,7 @@ type runtimeEngine struct {
 	version        uint64
 	writtenVersion uint64
 	updateStatus   engine.UpdateStatus
+	writtenStatus  string
 	swarmCompleted <-chan struct{}
 	inspect        func(context.Context, engine.ServiceSnapshot) (engine.ServiceSnapshot, error)
 }
@@ -140,7 +141,9 @@ func (f *runtimeEngine) UpdateService(ctx context.Context, id string, v uint64, 
 	}
 	replacesTasks := updateHasTasks(f.spec) && updateHasTasks(spec)
 	f.spec = spec
-	if f.updateStatus.State == "" && replacesTasks {
+	if f.writtenStatus != "" {
+		f.updateStatus.State = f.writtenStatus
+	} else if replacesTasks {
 		f.updateStatus.State = "completed"
 	}
 	return nil
@@ -201,7 +204,7 @@ func admitSwarmRuntime(t *testing.T, f *runtimeEngine, kind string) state.Operat
 func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
 	c, f := runtimeSwarmFixture(t)
 	restart := admitSwarmRuntime(t, f, "restart")
-	f.updateStatus.State = "updating"
+	f.writtenStatus = "updating"
 	synctest.Test(t, func(t *testing.T) {
 		completed := make(chan struct{})
 		f.swarmCompleted = completed
@@ -238,7 +241,7 @@ func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
 		}
 
 		scale := admitSwarmRuntime(t, f, "scale")
-		f.updateStatus.State = ""
+		f.writtenStatus = ""
 		two := 2
 		out := c.runOperation(ctx, scale, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "app", Replicas: &two}})
 		if out.State != "succeeded" || f.updates != 2 || f.writtenVersion != 10 {
@@ -248,6 +251,47 @@ func TestRestartWaitsForSwarmBeforeNextScale(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestRuntimeFailsWithoutRecoveryWhenHandUpdateDoesNotSettle(t *testing.T) {
+	two := 2
+	for _, req := range []api.DeployRequest{
+		{Kind: "restart", App: "app"},
+		{Kind: "scale", App: "app", Replicas: &two},
+	} {
+		t.Run(req.Kind, func(t *testing.T) {
+			c, f := runtimeSwarmFixture(t)
+			op := admitSwarmRuntime(t, f, req.Kind)
+			f.updateStatus.State = "updating"
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				var deadline time.Time
+				f.inspect = func(ctx context.Context, live engine.ServiceSnapshot) (engine.ServiceSnapshot, error) {
+					if d, ok := ctx.Deadline(); ok {
+						deadline = d
+					}
+					return live, nil
+				}
+				out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: req})
+				if deadline.IsZero() || !time.Now().Equal(deadline) {
+					t.Errorf("returned at %v, want operation deadline %v", time.Now(), deadline)
+				}
+				const want = "deadline exceeded before the previous service update settled"
+				if out.State != "failed" || out.Err != want || f.updates != 0 {
+					t.Errorf("outcome = %s: %s, writes %d, want failed: %s, writes 0", out.State, out.Err, f.updates, want)
+				}
+				if !PublicMessage(want) {
+					t.Errorf("failure message %q is not public", want)
+				}
+				if err := c.finish(ctx, op, out, target{}); err != nil {
+					t.Fatal(err)
+				}
+				if lock, err := c.Store.Lock(ctx); !errors.Is(err, sql.ErrNoRows) {
+					t.Errorf("environment lock = %+v, error %v, want no lock", lock, err)
+				}
+			})
+		})
+	}
 }
 
 func TestRuntimeRequiresRecoveryWhenSwarmDoesNotComplete(t *testing.T) {
@@ -260,7 +304,7 @@ func TestRuntimeRequiresRecoveryWhenSwarmDoesNotComplete(t *testing.T) {
 			t.Run(req.Kind+"/"+status, func(t *testing.T) {
 				c, f := runtimeSwarmFixture(t)
 				op := admitSwarmRuntime(t, f, req.Kind)
-				f.updateStatus.State = status
+				f.writtenStatus = status
 				synctest.Test(t, func(t *testing.T) {
 					ctx := t.Context()
 					out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: req})

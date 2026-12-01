@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,10 +17,14 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/dockername"
+	"berthy/internal/strictjson"
 )
 
 const maxDockerResponse = 8 << 20
 const maxCommandOutput = 1 << 20
+
+// ErrServiceVersionConflict means Docker refused the update before writing the service.
+var ErrServiceVersionConflict = errors.New("service update out of sequence")
 
 type RegistryAuth struct {
 	Username      string `json:"username"`
@@ -104,6 +109,18 @@ func authHeader(auth *RegistryAuth) (string, error) {
 	return base64.URLEncoding.EncodeToString(b), nil
 }
 func (e *Engine) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
+	resp, err := e.sendRequest(ctx, method, path, body, auth, stream)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
+		return nil, &StatusError{Code: resp.StatusCode}
+	}
+	return resp, nil
+}
+
+func (e *Engine) sendRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker/v1.44"+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("invalid Docker request")
@@ -131,10 +148,6 @@ func (e *Engine) request(ctx context.Context, method, path string, body []byte, 
 			return nil, ctx.Err()
 		}
 		return nil, fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
-		return nil, &StatusError{Code: resp.StatusCode}
 	}
 	return resp, nil
 }
@@ -193,7 +206,28 @@ func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, s
 	if !validSpec(spec) {
 		return fmt.Errorf("invalid service spec")
 	}
-	return e.jsonRequest(ctx, "POST", "/services/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, auth, nil)
+	resp, err := e.sendRequest(ctx, "POST", "/services/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, auth, false)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Docker 28.5.2 exposes this Swarm refusal as a generic HTTP 500 with only a message.
+		if resp.StatusCode == http.StatusInternalServerError {
+			const limit = 4096
+			var body struct {
+				Message string `json:"message"`
+			}
+			data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if err == nil && len(data) <= limit && strictjson.Unmarshal(data, &body) == nil &&
+				body.Message == "rpc error: code = Unknown desc = update out of sequence" {
+				return ErrServiceVersionConflict
+			}
+		}
+		return &StatusError{Code: resp.StatusCode}
+	}
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse))
+	return err
 }
 func (e *Engine) DeleteService(ctx context.Context, id string) error {
 	p, err := pathID(id)

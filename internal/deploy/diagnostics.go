@@ -526,6 +526,11 @@ func rolloutFallback(cause error) string {
 	if errors.As(cause, &gaveUp) {
 		return fmt.Sprintf("role %s: gave up after %d failed starts", printable(gaveUp.Role, 64), gaveUp.Limit)
 	}
+	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain} {
+		if errors.Is(cause, known) {
+			return known.Error()
+		}
+	}
 	if cause != nil {
 		switch cause.Error() {
 		case "service health deadline exceeded":
@@ -534,6 +539,8 @@ func rolloutFallback(cause error) string {
 			return "deploy deadline exceeded before the service update completed"
 		case "native update did not complete":
 			return "service update did not complete"
+		case "updated service cannot be verified", "update status unavailable":
+			return cause.Error()
 		}
 	}
 	return "rollout failed"

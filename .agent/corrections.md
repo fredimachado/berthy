@@ -170,3 +170,19 @@
 - Proven: Making remote-only entries selectable while keeping their notices made the keyboard selection assertion fail.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-01: Observe hand-update completion before writing
+
+- Rule: In the Swarm service pre-write wait, subscribe before inspecting so the completion event can wake the wait. If a restart or scale reaches its deadline here, finish as failed and release the lock because it made no service write.
+- Level: 2. Behavioral tests check the lock and distinguish an event wake from a timer tick.
+- Enforced by: `TestRuntimeFailsWithoutRecoveryWhenHandUpdateDoesNotSettle`, `TestDeployCatchesHandUpdateCompletionAfterFirstInspect`, and `TestDeployWaitsForHandUpdate`.
+- Proven: Restoring recovery on timeout, subscribing after inspection, and ignoring the completion event each failed its test.
+- Existing violations: Three fixed, none baselined.
+
+## 2026-12-01: Retry confirmed Swarm version refusals
+
+- Rule: In a Swarm service write, retry only a confirmed stale-version refusal after rechecking the original service and spec. A transport failure or an unclassified server error can leave the write outcome unknown.
+- Level: 2. The Docker boundary test checks the refusal envelope, and the deploy tests check the write attempts and event delivery.
+- Enforced by: `TestUpdateServiceClassifiesSwarmVersionConflict`, `TestDeployRetriesOnlyConfirmedStaleWrite`, and `TestDeployWaitsForHandUpdate`.
+- Proven: Retrying ambiguous errors, dropping the retry, broadly matching Docker's error message, and subscribing by service name each failed a test.
+- Existing violations: Two fixed, none baselined.

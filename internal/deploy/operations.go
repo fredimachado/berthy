@@ -20,6 +20,8 @@ import (
 	"github.com/distribution/reference"
 )
 
+const errRuntimePreviousUpdateUnsettled Refusal = "deadline exceeded before the previous service update settled"
+
 func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, operation, kind string, count *int) (json.RawMessage, int, error) {
 	var spec map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -307,6 +309,9 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	deadline, _ := ctx.Deadline()
 	i := state.Intent{Ordinal: 1, Kind: "update", Role: b.Role, Name: b.Name, ServiceID: b.ServiceID, SeenVersion: live.Version, Generation: op.ID, Deadline: deadline, Before: live.Spec, Desired: desired, Uptime: uptime}
 	if err = applyIntent(ctx, c.Store, c.Engine, op.ID, i, auth); err != nil {
+		if errors.Is(err, errPreviousUpdateUnsettled) {
+			return state.Outcome{State: "failed", Err: string(errRuntimePreviousUpdateUnsettled)}
+		}
 		return c.runtimeRecovery(ctx, "update", "service update requires recovery", err)
 	}
 	if _, err = waitHealthy(ctx, c.Engine, b.ServiceID, op.ID, n, startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {

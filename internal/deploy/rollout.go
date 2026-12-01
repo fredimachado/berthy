@@ -9,6 +9,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
+	"berthy/internal/logctx"
 	"berthy/internal/state"
 )
 
@@ -103,6 +104,7 @@ var (
 	errServiceInspectBeforeUpdate = errors.New("service inspection failed before update")
 	errServiceChangedBeforeUpdate = errors.New("service changed before update")
 	errServiceUpdateUncertain     = errors.New("service update outcome is uncertain")
+	errPreviousUpdateUnsettled    = errors.New("deploy deadline exceeded before the previous service update settled")
 	errNativeUpdateIncomplete     = errors.New("native update did not complete")
 )
 
@@ -126,21 +128,8 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 			}
 		}
 	case "update":
-		live, err := e.InspectService(ctx, i.Name)
-		if err := ctx.Err(); err != nil {
-			return beforeServiceMutation{err}
-		}
-		if err != nil {
-			return beforeServiceMutation{errServiceInspectBeforeUpdate}
-		}
-		if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
-			return beforeServiceMutation{errServiceChangedBeforeUpdate}
-		}
-		if err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth); err != nil {
-			live, inspectErr := e.InspectService(ctx, i.Name)
-			if inspectErr != nil || live.ID != i.ServiceID || !matchesStoredSpec(i.Desired, live.Spec) {
-				return errServiceUpdateUncertain
-			}
+		if err := applyUpdateIntent(ctx, e, i, auth); err != nil {
+			return err
 		}
 	default:
 		return beforeServiceMutation{errors.New("invalid service intent")}
@@ -149,6 +138,69 @@ func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i 
 		return intentJournalError{err}
 	}
 	return nil
+}
+
+func applyUpdateIntent(ctx context.Context, e serviceMutator, i state.Intent, auth *engine.RegistryAuth) error {
+	for {
+		live, err := inspectSettledUpdateTarget(ctx, e, i)
+		if err != nil {
+			return beforeServiceMutation{err}
+		}
+		err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, engine.ErrServiceVersionConflict) {
+			if _, bounded := ctx.Deadline(); !bounded {
+				return beforeServiceMutation{err}
+			}
+			continue
+		}
+		after, inspectErr := e.InspectService(ctx, i.Name)
+		if inspectErr == nil && after.ID == i.ServiceID && matchesStoredSpec(i.Desired, after.Spec) {
+			return nil
+		}
+		var status *engine.StatusError
+		code := 0
+		if errors.As(err, &status) {
+			code = status.Code
+		}
+		logctx.From(ctx, nil).InfoContext(ctx, "service update outcome is uncertain", "role", i.Role,
+			"docker_status", code, "sent_version", live.Version, "observed_version", after.Version)
+		return errServiceUpdateUncertain
+	}
+}
+
+// Swarm writes the service version when a native update settles. Use the version from the settled inspection.
+func inspectSettledUpdateTarget(ctx context.Context, e serviceMutator, i state.Intent) (engine.ServiceSnapshot, error) {
+	pace := newPacer(e, serviceEvents(i.ServiceID))
+	defer pace.close()
+	waiting := false
+	for {
+		live, err := e.InspectService(ctx, i.Name)
+		if err := ctx.Err(); err != nil {
+			if waiting && errors.Is(err, context.DeadlineExceeded) {
+				return engine.ServiceSnapshot{}, errPreviousUpdateUnsettled
+			}
+			return engine.ServiceSnapshot{}, err
+		}
+		if err != nil {
+			return engine.ServiceSnapshot{}, errServiceInspectBeforeUpdate
+		}
+		if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
+			return engine.ServiceSnapshot{}, errServiceChangedBeforeUpdate
+		}
+		if live.UpdateStatus.State != "updating" && live.UpdateStatus.State != "rollback_started" {
+			return live, nil
+		}
+		waiting = true
+		if !pace.wait(ctx) {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return engine.ServiceSnapshot{}, errPreviousUpdateUnsettled
+			}
+			return engine.ServiceSnapshot{}, ctx.Err()
+		}
+	}
 }
 
 // compensate touches only a service that still exactly matches the journaled target.
