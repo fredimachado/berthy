@@ -177,7 +177,8 @@ func testMCPSignalExit(t *testing.T, sig syscall.Signal) {
 			t.Errorf("MCP wait status=%v exit=%d (%v), want termination by SIGHUP", status, child.ProcessState.ExitCode(), err)
 		}
 	}
-	if errs.Len() != 0 {
-		t.Errorf("interrupted MCP: stderr=%q", errs.String())
+	want := "berthy mcp offers read tools only: cannot verify the token: agent connection failed at 127.0.0.1:1: connection refused\n"
+	if errs.String() != want {
+		t.Errorf("interrupted MCP: stderr=%q, want %q", errs.String(), want)
 	}
 }

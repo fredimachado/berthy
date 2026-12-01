@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,26 +18,15 @@ import (
 	"berthy/internal/agentclient"
 	"berthy/internal/credstore/credtest"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// lockedBuffer is a bytes.Buffer that several goroutines may write.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
+const (
+	deployAgentIdentity = `{"scope":"deploy","agent":true}`
+	personalIdentity    = `{"scope":"admin","agent":false}`
+	wantReadOnly        = "berthy mcp offers read tools only: "
+)
 
 func writeConfig(t *testing.T, url string) string {
 	t.Helper()
@@ -107,7 +97,7 @@ func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
 	dir := isolatedUserConfig(t)
 	agent, u := newFakeAgent(t)
-	agent.on("GET", "apps", 200, `[]`)
+	agent.on("GET", "whoami", 200, deployAgentIdentity)
 	b, err := os.ReadFile(writeConfig(t, u.String()))
 	if err != nil {
 		t.Fatal(err)
@@ -133,36 +123,85 @@ func TestRunNamesTheMissingDefaultFile(t *testing.T) {
 	}
 }
 
-func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
-	agent, u := newFakeAgent(t)
-	agent.on("GET", "apps", 200, `[{"ref":{"kind":"image","name":"api"}}]`)
-	config := writeConfig(t, u.String())
-	dir := manifestDir(t)
-
+// runMCPSession captures every stdout write, even if the SDK stops reading the pipe.
+func runMCPSession(t *testing.T, args []string, exercise func(context.Context, *sdk.ClientSession)) (stdout, stderr string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	watchdog, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	var wire, stderr lockedBuffer
-	done := make(chan int, 1)
+	var wire, errs bytes.Buffer
+	var code int
+	done := make(chan struct{})
 	go func() {
-		code := Run(t.Context(), []string{"-e", "dev", "--config", config, "--manifest-dir", dir}, inR, outW, &stderr)
-		outW.Close()
-		done <- code
+		defer close(done)
+		defer outW.Close()
+		code = Run(ctx, args, inR, io.MultiWriter(&wire, outW), &errs)
+	}()
+	defer func() {
+		cancel()
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		<-done
 	}()
 	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "v1"}, nil)
-	cs, err := client.Connect(context.Background(), &sdk.IOTransport{Reader: io.NopCloser(io.TeeReader(outR, &wire)), Writer: inW}, nil)
+	cs, err := client.Connect(watchdog, &sdk.IOTransport{Reader: outR, Writer: inW}, nil)
 	if err != nil {
-		t.Fatalf("connect: %v\nstderr: %s", err, stderr.String())
+		t.Fatalf("connect: %v", err)
 	}
-	res := call(t, cs, "list_resources", nil)
+	defer cs.Close()
+	exercise(watchdog, cs)
+	if err := inW.Close(); err != nil {
+		t.Fatalf("close MCP stdin: %v", err)
+	}
+	select {
+	case <-done:
+	case <-watchdog.Done():
+		t.Fatal("MCP did not exit when stdin closed")
+	}
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errs.String())
+	}
+	return wire.String(), errs.String()
+}
+
+func requireRunResources(t *testing.T, ctx context.Context, cs *sdk.ClientSession) {
+	t.Helper()
+	res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "list_resources", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("list_resources: %v", err)
+	}
 	if res.IsError || !strings.Contains(text(t, res), "api") {
 		t.Fatalf("list_resources: %v %q", res.IsError, text(t, res))
 	}
-	cs.Close()
-	if code := <-done; code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+}
+
+func requireRunRequests(t *testing.T, agent *fakeAgent, paths ...string) {
+	t.Helper()
+	got := agent.requests()
+	if len(got) != len(paths) {
+		t.Errorf("got %d agent requests, want %d", len(got), len(paths))
 	}
-	for _, line := range strings.Split(strings.TrimSpace(wire.String()), "\n") {
+	for i, path := range paths[:min(len(got), len(paths))] {
+		req := got[i]
+		if req.Method != http.MethodGet || req.Path != path || req.Auth != "Bearer "+testToken {
+			t.Errorf("request %d = %s %s, bearer matches = %t, want GET %s with the bearer", i+1, req.Method, req.Path, req.Auth == "Bearer "+testToken, path)
+		}
+	}
+}
+
+func requireRunFrames(t *testing.T, stdout, stderr string) {
+	t.Helper()
+	if strings.Contains(stdout, testToken) || strings.Contains(stderr, testToken) {
+		t.Fatal("the token was printed")
+	}
+	lines, complete := strings.CutSuffix(stdout, "\n")
+	if !complete {
+		t.Fatal("stdout did not end with a complete protocol line")
+	}
+	for _, line := range strings.Split(lines, "\n") {
 		var frame struct {
 			JSONRPC string `json:"jsonrpc"`
 		}
@@ -170,12 +209,99 @@ func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
 			t.Errorf("stdout has a line that is not a protocol frame: %q", line)
 		}
 	}
-	if strings.Contains(wire.String(), testToken) || strings.Contains(stderr.String(), testToken) {
-		t.Fatal("the token was printed")
+}
+
+func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
+	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	agent, u := newFakeAgent(t)
+	agent.on("GET", "whoami", 200, deployAgentIdentity)
+	agent.on("GET", "apps", 200, `[{"ref":{"kind":"image","name":"api"}}]`)
+	config := writeConfig(t, u.String())
+	stdout, stderr := runMCPSession(t, []string{"-e", "dev", "--config", config, "--manifest-dir", manifestDir(t)}, func(ctx context.Context, cs *sdk.ClientSession) {
+		requireRunResources(t, ctx, cs)
+	})
+	requireRunFrames(t, stdout, stderr)
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
 	}
-	if got := agent.requests(); len(got) != 1 || got[0].Auth != "Bearer "+testToken {
-		t.Fatalf("agent requests %+v", got)
+	requireRunRequests(t, agent, base+"whoami", base+"apps")
+}
+
+func TestRunOffersTheWriteToolOnlyToAnAgentTokenThatMayChange(t *testing.T) {
+	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		writes     bool
+		reason     string
+	}{
+		{"deploy agent", deployAgentIdentity, 200, true, ""},
+		{"admin agent", `{"scope":"admin","agent":true}`, 200, true, ""},
+		{"personal admin", personalIdentity, 200, false, "the token is not an agent token, so the agent would not hold its changes for approval; give berthy mcp a token made with berthy token create --agent"},
+		{"read agent", `{"scope":"read","agent":true}`, 200, false, "the agent token has the read scope; execute_resource_command needs deploy or admin"},
+		{"old agent", `{"code":"not_found","message":"not found"}`, 404, false, "the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)"},
+		{"server failure", `{"message":"` + testToken + `"}`, 500, false, "cannot verify the token: agent returned HTTP 500"},
+		{"malformed identity", `{"scope":"deploy","agent":"yes"}`, 200, false, "cannot verify the token: invalid agent response"},
+		{"invalid UTF-8", `{"scope":"deploy","agent":true,"x":"` + "\xff" + `"}`, 200, false, "cannot verify the token: invalid agent response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, u := newFakeAgent(t)
+			agent.on("GET", "whoami", tc.status, tc.body)
+			agent.on("GET", "apps", 200, `[{"ref":{"kind":"image","name":"api"}}]`)
+			paths := []string{base + "whoami"}
+			if tc.status == http.StatusNotFound {
+				const legacy = "/v1/environments/dev/agent"
+				agent.routes["GET "+legacy] = func(request) reply { return reply{Status: http.StatusNotFound} }
+				paths = append(paths, legacy)
+			}
+			paths = append(paths, base+"apps")
+			config := writeConfig(t, u.String())
+			stdout, stderr := runMCPSession(t, []string{"-e", "dev", "--config", config, "--manifest-dir", t.TempDir()}, func(ctx context.Context, cs *sdk.ClientSession) {
+				list, err := cs.ListTools(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writes := false
+				for _, tool := range list.Tools {
+					if tool.Name == "execute_resource_command" {
+						writes = true
+					}
+				}
+				if writes != tc.writes {
+					t.Errorf("write tool listed = %t, want %t", writes, tc.writes)
+				}
+				requireRunResources(t, ctx, cs)
+			})
+			requireRunFrames(t, stdout, stderr)
+			want := ""
+			if tc.reason != "" {
+				want = wantReadOnly + tc.reason + "\n"
+			}
+			if stderr != want {
+				t.Errorf("stderr = %q, want %q", stderr, want)
+			}
+			requireRunRequests(t, agent, paths...)
+		})
 	}
+}
+
+func TestRunWithAPersonalTokenSubmitsNothing(t *testing.T) {
+	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	agent, u := newFakeAgent(t)
+	agent.on("GET", "whoami", 200, personalIdentity)
+	agent.on("POST", "deploys", 403, `{"code":"forbidden","message":"forbidden"}`)
+	config := writeConfig(t, u.String())
+	runMCPSession(t, []string{"-e", "dev", "--config", config, "--manifest-dir", manifestDir(t)}, func(ctx context.Context, cs *sdk.ClientSession) {
+		_, err := cs.CallTool(ctx, &sdk.CallToolParams{
+			Name:      "execute_resource_command",
+			Arguments: map[string]any{"command": "deploy", "resource_name": "api", "version": "v1"},
+		})
+		var rpc *jsonrpc.Error
+		if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams || !strings.Contains(rpc.Message, "unknown tool") {
+			t.Errorf("calling execute_resource_command returned %v, want invalid params with unknown tool", err)
+		}
+	})
+	requireRunRequests(t, agent, base+"whoami")
 }
 
 func TestRunStopsOnContextCancellation(t *testing.T) {
@@ -207,7 +333,8 @@ func TestRunStopsOnContextCancellation(t *testing.T) {
 		case <-time.After(time.Minute):
 			t.Fatal("MCP stayed open with stdin held open after cancellation")
 		}
-		if code != 0 || errs.Len() != 0 {
+		line, ends := strings.CutSuffix(errs.String(), "\n")
+		if code != 0 || !ends || strings.Contains(line, "\n") || !strings.HasPrefix(line, wantReadOnly+"cannot verify the token: agent connection failed at 127.0.0.1:1: ") {
 			t.Fatalf("exit=%d stderr=%q", code, errs.String())
 		}
 	})

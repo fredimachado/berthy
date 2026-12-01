@@ -40,7 +40,8 @@ const instructionsReadOnly = "Berthy MCP server: inspect one Berthy environment.
 // Config is what a server needs.
 type Config struct {
 	Target *agentclient.Target
-	// Writes enables execute_resource_command. The zero value offers read tools only.
+	// Writes enables execute_resource_command. Run sets it after verifying an agent token with deploy or admin scope.
+	// The zero value offers read tools only.
 	Writes bool
 	// ConfigPath is the explicit --config argument, for operation recovery commands.
 	ConfigPath string

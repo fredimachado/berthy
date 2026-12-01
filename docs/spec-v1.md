@@ -1046,7 +1046,9 @@ When an action ends, the apps, the lock, the pending count, the approvals and th
 
 `berthy mcp -e <env> [--config <cli config>] [--manifest-dir <dir>]` runs a local MCP server over stdio that calls the agent API with the token it was given. The token comes only from the environment variable that the CLI configuration names for `<env>`, never from the credential store; use an agent token so its changes can be held for approval. It is never printed and never part of a tool result. Only protocol messages go to stdout; diagnostics go to stderr. `--manifest-dir` (otherwise discovered from the working directory) is where `deploy` reads the manifest, and a Compose app's file, from, exactly as `berthy deploy` does. The server shares the CLI's HTTP client and request code, so an AI agent sees what a person sees, with the same errors.
 
-Tool names follow those of the Aspire MCP server, so an AI agent can ask a deployed environment the same questions it asks a local run. Each tool returns the agent's JSON as structured content (a list is wrapped in an object, `{"resources": [...]}`) and a short text: a summary line followed by the same JSON, or for `list_console_logs` the log lines. Every tool is read-only except `execute_resource_command`, and the tools say so in their MCP annotations.
+At startup, the server lists `execute_resource_command` only when `GET whoami` describes an agent token with the `deploy` or `admin` scope. Otherwise it offers ten read-only tools and prints one line to stderr explaining why. All three prompts are available in either mode.
+
+Tool names follow those of the Aspire MCP server, so an AI agent can ask a deployed environment the same questions it asks a local run. Each tool returns the agent's JSON as structured content (a list is wrapped in an object, `{"resources": [...]}`) and a short text: a summary line followed by the same JSON, or for `list_console_logs` the log lines. The ten read tools carry read-only MCP annotations. When available, `execute_resource_command` carries a destructive annotation.
 
 | Tool | Maps to | Inputs |
 | --- | --- | --- |
@@ -1085,7 +1087,7 @@ The server offers three prompts over `prompts/list` and `prompts/get`, and adver
 - `troubleshoot_resource` (`resource_name`): `describe_resource` (with its drift lines), recent `list_console_logs`, `doctor` and `get_stats`.
 - `health_report` (no argument): `list_resources`, `doctor`, `list_backups` and `list_approvals`, one summary of the environment.
 
-Each recipe says what to do when a tool answers 403: the token's scope is too low for it, and the person decides whether to give the token that scope. A fix a recipe suggests is a separate `execute_resource_command` call, with its usual holds. A prompt name that is not offered, or a missing required argument, is a JSON-RPC `invalid params` error. The recipes are one table in `internal/mcp`, and a test checks that every tool a recipe names is registered.
+Each recipe says what to do when a tool answers 403: the token's scope is too low for it, and the person decides whether to give the token that scope. A recipe that suggests a fix names a separate `execute_resource_command` call when the tool is available, with its usual holds. In read-only mode it names the `berthy` command a person can run. A prompt name that is not offered, or a missing required argument, is a JSON-RPC `invalid params` error. The recipes are one table in `internal/mcp`, and a test checks that every tool a recipe names is registered.
 
 A client such as Claude Code starts the server itself. With the token in the environment the client runs it in, the entry of a `.mcp.json` is:
 
