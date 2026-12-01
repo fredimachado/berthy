@@ -240,6 +240,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 		t.Run("tui execute/"+kind, func(t *testing.T) {
 			row := rows[kind]
 			f := row.fixture(t)
+			f.observeTerminal()
 			row.setup(f)
 			body := map[string]any{"app": "api", "request_id": "r", "dry_run": false}
 			if kind == "restart" {
@@ -258,7 +259,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
 				t.Fatalf("execute: %d %s", w.Code, w.Body.String())
 			}
-			if stream := f.waitTerminal(result.ID); !strings.Contains(stream, "event: terminal") {
+			if stream := f.waitTerminal(result.ID).Body.String(); !strings.Contains(stream, "event: terminal") {
 				t.Fatalf("terminal: %s", stream)
 			}
 		})
@@ -280,6 +281,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 	}
 	t.Run("cancel request", func(t *testing.T) {
 		f := newApprovalFixture(t, false, nil)
+		f.observeTerminal()
 		id, _ := runningRun(t, f)
 		body, err := json.Marshal(api.DryRunRequest{})
 		if err != nil {

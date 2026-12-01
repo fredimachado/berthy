@@ -252,6 +252,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 		}
 		t.Run(kind, func(t *testing.T) {
 			f := row.fixture(t)
+			f.observeTerminal()
 			row.setup(f)
 			path := row.path
 			if strings.Contains(path, "{id}") {
@@ -292,7 +293,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 				t.Fatalf("approve: %d %s", w.Code, w.Body.String())
 			}
 			if kind == "cancel" {
-				if stream := f.waitTerminal(strings.Split(path, "/")[2]); !strings.Contains(stream, "event: terminal") {
+				if stream := f.waitTerminal(strings.Split(path, "/")[2]).Body.String(); !strings.Contains(stream, "event: terminal") {
 					t.Fatalf("missing terminal: %s", stream)
 				}
 			} else if strings.HasPrefix(row.watched(f), "admitted") {
@@ -305,7 +306,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 				if e, ok := f.ctrl.Engine.(*runEngine); ok {
 					e.once.Do(func() { close(e.release) })
 				}
-				if stream := f.waitTerminal(answer.ID); !strings.Contains(stream, "event: terminal") {
+				if stream := f.waitTerminal(answer.ID).Body.String(); !strings.Contains(stream, "event: terminal") {
 					t.Fatalf("missing terminal: %s", stream)
 				}
 			}

@@ -736,22 +736,24 @@ func TestRoleThatStartsOnItsLastAttemptSucceeds(t *testing.T) {
 		state    string
 	}{{3, "succeeded"}, {2, "failed"}} {
 		t.Run(fmt.Sprint(tc.attempts), func(t *testing.T) {
-			f := newDiagFake()
-			var polls atomic.Int32
-			f.tasksFor = func(generation, image string) []engine.ServiceTask {
-				// The role fails twice, then runs: Swarm replaced the failed task, and the third one is healthy.
-				if polls.Add(1) <= 2 {
-					return failedTasks(generation, int(polls.Load()))
+			synctest.Test(t, func(t *testing.T) {
+				f := newDiagFake()
+				var polls atomic.Int32
+				f.tasksFor = func(generation, image string) []engine.ServiceTask {
+					// The role fails twice, then runs: Swarm replaced the failed task, and the third one is healthy.
+					if polls.Add(1) <= 2 {
+						return failedTasks(generation, int(polls.Load()))
+					}
+					tasks := failedTasks(generation, 2)
+					return append(tasks, engine.ServiceTask{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image})
 				}
-				tasks := failedTasks(generation, 2)
-				return append(tasks, engine.ServiceTask{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image})
-			}
-			f.diagnose = exitedContainers(2, "starting")
-			c, s := diagController(t, f)
-			op := deployWeb(t, c, s, "first", "a", webManifest("1m", withStartAttempts(tc.attempts)))
-			if op.State != tc.state {
-				t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
-			}
+				f.diagnose = exitedContainers(2, "starting")
+				c, s := diagController(t, f)
+				op := deployWeb(t, c, s, "first", "a", webManifest("1m", withStartAttempts(tc.attempts)))
+				if op.State != tc.state {
+					t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
+				}
+			})
 		})
 	}
 }

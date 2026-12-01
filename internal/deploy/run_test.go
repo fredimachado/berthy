@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -248,28 +249,34 @@ func TestRunRemovesTheContainerAndFailsOnANonzeroExit(t *testing.T) {
 }
 
 func TestRunTimeoutStopsAndRemovesTheContainerAndReleasesTheLock(t *testing.T) {
-	c, f, s := runFixture(t, runManifest("main"))
-	f.block, f.logs = true, []byte("partial\n")
-	req := runRequest("r1", "sleep", "30")
-	req.Timeout = "1s"
-	op, _, err := admit(t, c, context.Background(), runAdmin, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := waitOperation(t, c, op.ID)
-	if got.State != "failed" || got.Err != "run timed out after 1s" || !PublicMessage(got.Err) {
-		t.Fatalf("outcome %s %q", got.State, got.Err)
-	}
-	calls := f.callList()
-	if !strings.Contains(calls, "stop") || !strings.HasSuffix(calls, "logs,remove") {
-		t.Errorf("calls %s", calls)
-	}
-	if output, _ := runOutput(t, s, op.ID); output != "partial\n" {
-		t.Errorf("output %q", output)
-	}
-	if _, err = s.Active(context.Background()); err == nil {
-		t.Error("the deploy lock is still held")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, f, s := runFixture(t, runManifest("main"))
+		f.block, f.logs = true, []byte("partial\n")
+		req := runRequest("r1", "sleep", "30")
+		req.Timeout = "1s"
+		start := time.Now()
+		op, _, err := admit(t, c, context.Background(), runAdmin, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := waitOperation(t, c, op.ID)
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Errorf("run ended after %v, want 1s", elapsed)
+		}
+		if got.State != "failed" || got.Err != "run timed out after 1s" || !PublicMessage(got.Err) {
+			t.Fatalf("outcome %s %q", got.State, got.Err)
+		}
+		calls := f.callList()
+		if !strings.Contains(calls, "stop") || !strings.HasSuffix(calls, "logs,remove") {
+			t.Errorf("calls %s", calls)
+		}
+		if output, _ := runOutput(t, s, op.ID); output != "partial\n" {
+			t.Errorf("output %q", output)
+		}
+		if _, err = s.Active(context.Background()); err == nil {
+			t.Error("the deploy lock is still held")
+		}
+	})
 }
 
 func TestRunIsRefusedBeforeItIsJournaled(t *testing.T) {

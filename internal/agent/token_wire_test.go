@@ -68,6 +68,7 @@ func TestControlWire(t *testing.T) {
 	})
 	t.Run("cancel", func(t *testing.T) {
 		f := newApprovalFixture(t, false, nil)
+		f.observeTerminal()
 		id, engine := runningRun(t, f)
 		w := f.call("POST", "/operations/"+id+"/cancel", apAdminToken, fixture("control-dry-run.json"))
 		want := fmt.Sprintf("{\"operation_id\":%q,\"kind\":\"run\",\"app\":\"api\",\"accepted\":true}\n", id)

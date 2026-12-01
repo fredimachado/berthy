@@ -48,6 +48,7 @@ type approvalFixture struct {
 	cfg       Config
 	ctrl      *deploy.Controller
 	approvals func() []state.Approval
+	ended     approvalTerminalEvents
 }
 
 func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *approvalFixture {
@@ -90,12 +91,53 @@ func newApprovalFixtureWithOpener(t *testing.T, protected bool, mutate func(*Con
 
 func (f *approvalFixture) call(method, path, token, body string) *httptest.ResponseRecorder {
 	f.t.Helper()
-	r := httptest.NewRequest(method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
+	return f.callWithContext(context.Background(), method, path, token, body)
+}
+
+func (f *approvalFixture) callWithContext(ctx context.Context, method, path, token, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	r := httptest.NewRequestWithContext(ctx, method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
+	return w
+}
+
+type approvalTerminalEvents chan string
+
+func (approvalTerminalEvents) OperationStarted(context.Context, deploy.OperationEvent) {}
+
+func (ends approvalTerminalEvents) OperationEnded(_ context.Context, event deploy.OperationEvent) {
+	// Each fixture expects one end. The worker must be able to exit even if the test has already failed.
+	select {
+	case ends <- event.OperationID:
+	default:
+	}
+}
+
+func (f *approvalFixture) observeTerminal() {
+	f.ended = make(approvalTerminalEvents, 1)
+	f.ctrl.Observer = f.ended
+}
+
+func (f *approvalFixture) waitTerminal(id string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	watchdog, stop := context.WithTimeout(f.t.Context(), 30*time.Second)
+	defer stop()
+	select {
+	case ended := <-f.ended:
+		if ended != id {
+			f.t.Fatalf("terminal event for operation %s, want %s", ended, id)
+		}
+	case <-watchdog.Done():
+		f.t.Fatalf("no terminal event for operation %s: %v", id, watchdog.Err())
+	}
+	w := f.callWithContext(watchdog, "GET", "/operations/"+id+"/events", apReadToken, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "event: terminal\n") {
+		f.t.Fatalf("terminal stream for operation %s: %d %s", id, w.Code, w.Body.String())
+	}
 	return w
 }
 
