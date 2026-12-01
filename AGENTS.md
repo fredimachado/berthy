@@ -46,7 +46,9 @@
 - Write the failing test first, and check that it fails without the change.
 - A test never races the real clock or a tight deadline: no schedule that
   fires every minute, no deadline of a few seconds for work a loaded CI runner
-  does, no sleep. Wait for the event itself.
+  does, no sleep. Wait for the event itself. A sleep rewritten as an event wait
+  keeps the old test's bounds: record the virtual time when the gate is released,
+  then assert the event and its elapsed virtual time.
 - Code that gives up after a timeout is tested inside `testing/synctest`: the
   timer is fake, and `synctest.Wait()` replaces waiting long enough. A 1 ms
   timer is still the real clock. A test that sets `deploy_timeout` and asserts
@@ -54,7 +56,10 @@
   explicit timeout if possible, or control its clock and wait for the intended
   event. A real 200 ms timeout can beat a task-exit reason on a loaded runner.
 - Clear a fake before the action, then wait for the event that action sends.
-  A pseudo-terminal test writes a marker from the peer and reads through it:
+  Tie each notification to the asserted event: signal a phase from the fake that
+  observes it, count deliveries only after a send finishes, and assert final
+  counts after joining the worker. A pseudo-terminal test writes a marker from
+  the peer and reads through it:
   echo can arrive in pieces, and a missing byte can block a fixed-size read.
   Wait for every child process before removing its temp directory, especially
   on Windows.
@@ -64,7 +69,8 @@
 - A fixture's cleanup never waits for an event the code under test might skip.
   Release it unconditionally and assert the event in the test body; otherwise
   a regression hangs the package until the 10-minute `go test` timeout instead
-  of failing.
+  of failing. A fake signals only the events the test reads, for example with a
+  non-blocking one-shot, so it cannot stall the worker or hang cleanup on a send.
 - A goroutine a test starts never calls `t.Fatal` or a helper that does, such
   as `send(t, ...)`. It sends its result on a channel; teardown releases what
   it holds, closes, then joins it. Otherwise a failed request leaves the test
@@ -75,6 +81,9 @@
 - A flaky test is a bug until shown otherwise. Find the cause instead of
   rerunning it or adding a sleep; several flakes here were real bugs. Run the
   tests with `-race` in WSL, because some races only show there.
+- Register SQLite test hooks once per process and remove each fixture's
+  subscriptions in cleanup. The pinned driver installs every registered
+  function on each new connection; repeated registrations slow store opens.
 - CI blocks test `time.Sleep` calls with forbidigo.
 - CI blocks errcheck findings. Explain intentional error discards at the call.
   CI also blocks staticcheck findings.
@@ -88,7 +97,10 @@
 ## End-to-end harness (`test/e2e/`)
 
 - `test/e2e/run.sh [--no-build] [--keep] [scenario...]` runs the scenarios
-  against a real Swarm. A new user-facing feature gets a scenario.
+  against a real Swarm. A new user-facing feature gets a scenario. After editing
+  a scenario and before pushing, run `python3 test/e2e/tests/scenarios.py`:
+  `scenario-sleeps.tsv` pins reviewed sleeps by line number, so added lines shift
+  its entries.
 - Scenarios build names from `$PROJECT` and `$ENVN`, never a literal `e2e`, so
   two runs with their own names, registry and ports can share one daemon.
 - Refuse existing Docker fixture names and clean up only resources the current
@@ -119,6 +131,9 @@
 
 ## Design rules
 
+- UI text gives fixed guidance, not a generated, copyable shell command. Shells
+  quote differently, trailing text breaks a copy, and a generated command can
+  replace a working entry.
 - Blocking funlen limits functions to 580 counted lines.
 - A rebase changes only what its conflicts require. Preserve both sides'
   behavior when resolving a conflict. Put a behavior change discovered during
