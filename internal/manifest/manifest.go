@@ -119,6 +119,14 @@ type Role struct {
 	Resources  *Resources `json:"resources,omitempty" yaml:"resources,omitempty"`
 	Hostnames  []string   `json:"hostnames,omitempty" yaml:"hostnames,omitempty"`
 	Logging    *Logging   `json:"logging,omitempty" yaml:"logging,omitempty"`
+	Readiness  *Readiness `json:"readiness,omitempty" yaml:"readiness,omitempty"`
+}
+
+// Readiness is a role's opt-in HTTP readiness on the shared network, checked before a deploy records its release.
+type Readiness struct {
+	Path    string `json:"path" yaml:"path"`
+	Status  *int   `json:"status,omitempty" yaml:"status,omitempty"`
+	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 }
 type Resources struct {
 	CPU    string `json:"cpu,omitempty" yaml:"cpu,omitempty"`

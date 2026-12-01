@@ -259,6 +259,16 @@ func (d *differ) role(name string, p, n manifest.Role) {
 	}
 	before, after := uptimeDiffValue(p.Health), uptimeDiffValue(n.Health)
 	setting("health.uptime", before, after)
+	var pready, nready manifest.Readiness
+	if p.Readiness != nil {
+		pready = *p.Readiness
+	}
+	if n.Readiness != nil {
+		nready = *n.Readiness
+	}
+	setting("readiness.path", pready.Path, nready.Path)
+	setting("readiness.status", intOf(pready.Status), intOf(nready.Status))
+	setting("readiness.timeout", pready.Timeout, nready.Timeout)
 	for _, v := range added(p.Volumes, n.Volumes) {
 		d.add(name, "+ volume %s", v)
 		d.row([]string{"roles", name, "volumes"}, nil, &v)

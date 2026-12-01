@@ -114,6 +114,13 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 		if threshold > 0 {
 			p.Notes = append(p.Notes, fmt.Sprintf("role %s: uptime %s", role, threshold))
 		}
+		readiness, err := app.ReadinessPolicy(role)
+		if err != nil {
+			return Plan{}, err
+		}
+		if readiness != nil {
+			p.Notes = append(p.Notes, fmt.Sprintf("role %s: readiness GET %s wants %d within %s", role, readiness.Path, readiness.Status, readiness.Timeout))
+		}
 	}
 
 	check = "deployment overlay network"

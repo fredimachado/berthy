@@ -14,11 +14,20 @@ import (
 	"berthy/internal/state"
 )
 
-// Reacher opens a TCP connection to host:port from inside the shared network. A nil error means the port answers. An error
-// that wraps ErrReachUnavailable means the check could not run; any other error means the port did not answer.
+// Reacher makes checks of a role from inside the shared network. An error that wraps ErrReachUnavailable means the check could
+// not run, including when ctx ended while the helper was starting.
 type Reacher interface {
+	// Reach opens a TCP connection to host:port. nil: the port answers. Any other error: the port did not answer.
 	Reach(ctx context.Context, network, host string, port int) error
+	// Get asks GET path of host:port and wants status. nil: it answered status. A *WrongStatus: it answered another status.
+	// Any other error: nothing answered.
+	Get(ctx context.Context, network, host string, port int, path string, status int) error
 }
+
+// WrongStatus is a Get whose role answered with another status than the one it wants.
+type WrongStatus struct{ Got int }
+
+func (e *WrongStatus) Error() string { return fmt.Sprintf("HTTP %d", e.Got) }
 
 // ErrReachUnavailable marks the error of a Reacher that could not make the check, as opposed to one whose check failed.
 var ErrReachUnavailable = errors.New("check unavailable")

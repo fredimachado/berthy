@@ -320,6 +320,9 @@ func (m *Manifest) checkRole(p *Problems, name string, a App, rn string, r Role,
 			p.add(f.path, "%s: invalid settings", where)
 		}
 	}
+	if r.Readiness != nil && known {
+		a.checkReadiness(p, path, where, rn, r.Port)
+	}
 	if h := r.Health; h != nil {
 		if h.Uptime != nil {
 			h.checkUptime(p, path+".health", where, a)

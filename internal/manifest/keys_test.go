@@ -179,6 +179,10 @@ apps:
           cpu: "0.5"
           memory: 512M
         hostnames: [web.example.com]
+        readiness:
+          path: /healthz
+          status: 200
+          timeout: 30s
         logging:
           driver: json-file
           options:
@@ -451,7 +455,7 @@ var exclusive = map[string]string{
 var companions = map[string][]string{
 	"jobs":                          {"backups.<name>.before"},
 	"ingress":                       {"apps.<name>.roles.<role>.hostnames"},
-	"apps.<name>.roles.<role>.port": {"apps.<name>.roles.<role>.hostnames"},
+	"apps.<name>.roles.<role>.port": {"apps.<name>.roles.<role>.hostnames", "apps.<name>.roles.<role>.readiness"},
 	"apps.<name>.env":               {"secrets"},
 	"apps.<name>.env.secret":        {"secrets"},
 }
