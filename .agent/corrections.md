@@ -186,6 +186,7 @@
 - Enforced by: `TestUpdateServiceClassifiesSwarmVersionConflict`, `TestDeployRetriesOnlyConfirmedStaleWrite`, and `TestDeployWaitsForHandUpdate`.
 - Proven: Retrying ambiguous errors, dropping the retry, broadly matching Docker's error message, and subscribing by service name each failed a test.
 - Existing violations: Two fixed, none baselined.
+
 ## 2026-12-01: Capture raw expectation output
 
 - Rule: In e2e expectations, capture diagnostics from raw command output before formatting the failure, because added quotes can corrupt a command argument and consume its one capture attempt.
@@ -198,9 +199,9 @@
 ## 2026-12-01: Bound adoption failure evidence
 
 - Rule: In scenario 58, bound each Docker evidence call because a stalled capture must not prevent the original failure from being reported.
-- Level: 2. The behavior depends on a stalled external process, so the harness test exercises all three calls.
+- Level: 2. The harness test checks saved evidence and confirms each stalled external call was entered.
 - Enforced by: test/e2e/tests/diagnostics.sh, run in CI.
-- Proven: Removing the timeout from the container listing made the failure-reporting watchdog expire.
+- Proven: Removing a capture lost its saved evidence; skipping a call under a stall failed its entry assertion. Removing the timeout from the container listing made the failure-reporting watchdog expire.
 - Existing violations: Three fixed; none baselined.
 - Follow-up: none.
 

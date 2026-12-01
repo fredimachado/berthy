@@ -42,8 +42,13 @@ case "$1" in
   inspect) call=inspect ;;
   *) exit 1 ;;
 esac
+printf '%s\n' "$call" >>"$E2E_ROOT/docker-calls"
 if [ "$call" = "$STALL" ]; then read -r unused <"$FIFO"; fi
-case "$call" in ps) echo container ;; inspect) echo '{}' ;; esac
+case "$call" in
+  service) echo 'fixture task list' ;;
+  ps) echo container ;;
+  inspect) echo '{"Running":true,"Health":{"Status":"healthy"}}' ;;
+esac
 STUB
 chmod +x "$tmp/bin/docker"
 mkfifo "$tmp/stall"
@@ -59,9 +64,30 @@ STUB
 sed -n '/^if ! out=$(adm deploy "\$adopted_app"/,/^expect_contains .adoption succeeds/{ /^expect_contains /d; p; }' \
   "$root/test/e2e/scenarios/58-uptime-health.sh" >>"$tmp/run-adoption-failure.sh"
 export REPO=$root
+status=0
+result=$(STALL=none timeout 20s bash "$tmp/run-adoption-failure.sh" 2>&1) || status=$?
+if [ "$status" -ne 42 ] || [[ $result != *'reported: original adoption failure'* ]]; then
+  printf 'successful capture prevented failure reporting (exit %s): %s\n' "$status" "$result" >&2
+  exit 1
+fi
+if [ ! -f "$LOG/uptime-adoption-service-ps.txt" ] ||
+   [ "$(cat "$LOG/uptime-adoption-service-ps.txt")" != 'fixture task list' ]; then
+  echo 'successful capture did not save the fixture task list' >&2
+  exit 1
+fi
+if [ ! -f "$LOG/uptime-adoption-container-state.jsonl" ] ||
+   [ "$(cat "$LOG/uptime-adoption-container-state.jsonl")" != '{"Running":true,"Health":{"Status":"healthy"}}' ]; then
+  echo 'successful capture did not save the fixture container state' >&2
+  exit 1
+fi
 for call in service ps inspect; do
+  rm -f "$tmp/docker-calls"
   status=0
   result=$(STALL=$call timeout 20s bash "$tmp/run-adoption-failure.sh" 2>&1) || status=$?
+  if ! grep -Fxq "$call" "$tmp/docker-calls"; then
+    printf 'stalled %s capture was not entered\n' "$call" >&2
+    exit 1
+  fi
   if [ "$status" -ne 42 ] || [[ $result != *'reported: original adoption failure'* ]]; then
     printf 'stalled %s capture prevented failure reporting (exit %s): %s\n' "$call" "$status" "$result" >&2
     exit 1
