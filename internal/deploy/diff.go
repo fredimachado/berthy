@@ -553,6 +553,7 @@ func (d *differ) backups(p, n map[string]manifest.Backup) {
 			d.fieldOf("backups", name, "destination", a.Destination, b.Destination, quote)
 			d.fieldOf("backups", name, "prefix", a.Prefix, b.Prefix, quote)
 			d.fieldOf("backups", name, "before", a.Before, b.Before, quote)
+			d.fieldOf("backups", name, "encrypt", strconv.FormatBool(a.Encrypt), strconv.FormatBool(b.Encrypt), func(s string) string { return s })
 			prev, next := jsonText(a.Retention), jsonText(b.Retention)
 			if prev != next {
 				d.add("backups", "~ %s retention %s -> %s", name, prev, next)

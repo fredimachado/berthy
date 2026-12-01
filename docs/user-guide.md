@@ -3332,6 +3332,7 @@ Hooks and migrations belong to image apps. A step is either `backup` or `run`, n
 | `schedule` | string | on demand | A five-field cron expression, read in the manifest's `timezone`, UTC by default. Without it the backup runs only on demand or from a deploy hook. |
 | `destination` | name | required | A key of `destinations`. |
 | `prefix` | string | `<app>/<volume>` | Where the backup's objects sit in the bucket, under `<project>/<environment>/`. A command backup has `<app>/command` in place of `<app>/<volume>`. |
+| `encrypt` | boolean | `false` | Encrypt the backup, the volume archive or the command's output, on the server before it is uploaded, with a key derived from the environment's state key. Restoring the stored object needs that key. Needs the release that ships it; set `min_version` to that release. |
 | `before` | name | none | For a volume backup: a job to run first, such as one that dumps a database. If it fails, the backup fails and nothing is uploaded. A command backup needs no such job. |
 | `retention` | map | none | How many backups to keep. |
 | `retention.keep` | integer or all | `all` | `all`, or a whole number of at least 1: keep that many of the newest successful backups. |

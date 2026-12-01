@@ -3,6 +3,7 @@ package deploy
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -490,5 +491,29 @@ func assertDiffJSON(t *testing.T, value any, want string) {
 	}
 	if string(raw) != want {
 		t.Fatalf("JSON\n got %s\nwant %s", raw, want)
+	}
+}
+
+func TestReleaseDiffNamesABackupsEncryptChange(t *testing.T) {
+	prev := apiManifest(func(m *manifest.Manifest, _ *manifest.App) {
+		m.Backups = map[string]manifest.Backup{"data": {App: "api", Volume: "data", Destination: "s3"}}
+	})
+	next := apiManifest(func(m *manifest.Manifest, _ *manifest.App) {
+		m.Backups = map[string]manifest.Backup{"data": {App: "api", Volume: "data", Destination: "s3", Encrypt: true}}
+	})
+	for _, tc := range []struct {
+		from, to manifest.Manifest
+		want     string
+	}{
+		{prev, next, "backups: ~ data encrypt false -> true"},
+		{next, prev, "backups: ~ data encrypt true -> false"},
+	} {
+		d := ReleaseDiff("api", side(tc.from, oldDigest, "v1"), side(tc.to, oldDigest, "v1"))
+		if got := changesOf(d); !reflect.DeepEqual(got, []string{tc.want}) {
+			t.Fatalf("changes\n got %q\nwant %q", got, []string{tc.want})
+		}
+		if !slices.ContainsFunc(d.Fields, func(f DiffField) bool { return slices.Equal(f.Path, []string{"backups", "data", "encrypt"}) }) {
+			t.Fatalf("no [backups data encrypt] field in %+v", d.Fields)
+		}
 	}
 }
