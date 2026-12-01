@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"maps"
@@ -235,9 +236,30 @@ func archiveKey(dir string, started time.Time, runID int64, suffix string) strin
 	return fmt.Sprintf("%s/%s-%d%s", dir, started.UTC().Format(stampLayout), runID, suffix)
 }
 
-// suffixOf is the suffix of the archive of a backup of this format.
-func suffixOf(format string) string {
-	if format == CommandSidecarFormat {
+// objectFormat is what a backup's object is: a volume archive, or a command's output. A sidecar's format is parsed into it once,
+// and the format's name and the object's suffix are derived from it.
+type objectFormat struct{ command bool }
+
+// parseFormat reads a sidecar's format. A format this agent does not know is not ok.
+func parseFormat(s string) (objectFormat, bool) {
+	switch s {
+	case SidecarFormat:
+		return objectFormat{}, true
+	case CommandSidecarFormat:
+		return objectFormat{command: true}, true
+	}
+	return objectFormat{}, false
+}
+
+func (f objectFormat) name() string {
+	if f.command {
+		return CommandSidecarFormat
+	}
+	return SidecarFormat
+}
+
+func (f objectFormat) suffix() string {
+	if f.command {
 		return commandSuffix
 	}
 	return archiveSuffix
@@ -251,8 +273,8 @@ func sidecarKeyOf(archive string) string {
 	}
 	return strings.TrimSuffix(archive, commandSuffix) + sidecarSuffix
 }
-func archiveKeyOf(sidecar, format string) string {
-	return strings.TrimSuffix(sidecar, sidecarSuffix) + suffixOf(format)
+func archiveKeyOf(sidecar string, f objectFormat) string {
+	return strings.TrimSuffix(sidecar, sidecarSuffix) + f.suffix()
 }
 
 // store builds the client of the backup's destination. Whatever goes wrong without being a refusal is reported as storage
@@ -348,14 +370,13 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 		return nil, err
 	}
 	var dockerVolume, claim string
-	suffix := commandSuffix
-	if len(b.Command) > 0 {
+	format := objectFormat{command: len(b.Command) > 0}
+	if format.command {
 		if r.Commands == nil {
 			return nil, ErrCommands
 		}
 		claim = "command:" + name
 	} else {
-		suffix = archiveSuffix
 		dockerVolume, err = r.Resolve(ctx, m, b)
 		switch {
 		case errors.Is(err, ErrNotMounted):
@@ -387,7 +408,7 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 		r.unclaim(claim)
 		return nil, err
 	}
-	key := archiveKey(dir, started, id, suffix)
+	key := archiveKey(dir, started, id, format.suffix())
 	if err = r.Store.SetBackupObjectKey(ctx, id, key); err != nil {
 		r.finish(ctx, id, "failed", 0, "", "state unavailable")
 		r.unclaim(claim)
@@ -456,9 +477,9 @@ func (p *Pending) Execute(ctx context.Context) Result {
 		}
 		release = rel
 	}
-	format, transfer := SidecarFormat, p.transfer
-	if len(p.backup.Command) > 0 {
-		format, transfer = CommandSidecarFormat, p.transferCommand
+	format, transfer := objectFormat{command: len(p.backup.Command) > 0}, p.transfer
+	if format.command {
+		transfer = p.transferCommand
 	}
 	size, sum, stage, err := transfer(ctx)
 	release()
@@ -466,7 +487,7 @@ func (p *Pending) Execute(ctx context.Context) Result {
 		return fail(stage, err)
 	}
 	finished := p.r.now()
-	sidecar := Sidecar{Format: format, Project: p.r.Project, Environment: p.r.Env, Backup: run.Backup, App: run.App, Volume: run.Volume, DockerVolume: p.dockerVolume,
+	sidecar := Sidecar{Format: format.name(), Project: p.r.Project, Environment: p.r.Env, Backup: run.Backup, App: run.App, Volume: run.Volume, DockerVolume: p.dockerVolume,
 		Size: size, SHA256: sum, Started: run.Started, Finished: finished, RunID: run.ID}
 	if err = p.writeSidecar(ctx, sidecar); err != nil {
 		p.discardArchive(ctx)
@@ -683,6 +704,7 @@ func keepCount(b manifest.Backup) int {
 type stored struct {
 	sidecarKey string
 	archiveKey string
+	format     objectFormat
 	Sidecar
 }
 
@@ -699,7 +721,7 @@ func (r *Runner) sidecars(ctx context.Context, store objectstore.Store, name, di
 		if strings.Contains(rest, "/") || !strings.HasSuffix(rest, sidecarSuffix) || o.Size > maxSidecar {
 			continue
 		}
-		sc, err := r.readSidecar(ctx, store, o.Key)
+		sc, format, err := r.readSidecar(ctx, store, o.Key)
 		switch {
 		case errors.Is(err, objectstore.ErrNotFound), errors.Is(err, ErrInvalidSidecar):
 			continue
@@ -708,7 +730,7 @@ func (r *Runner) sidecars(ctx context.Context, store objectstore.Store, name, di
 		case sc.Backup != name:
 			continue
 		}
-		out = append(out, stored{sidecarKey: o.Key, archiveKey: archiveKeyOf(o.Key, sc.Format), Sidecar: sc})
+		out = append(out, stored{sidecarKey: o.Key, archiveKey: archiveKeyOf(o.Key, format), format: format, Sidecar: sc})
 	}
 	slices.SortFunc(out, func(a, b stored) int {
 		if c := b.Finished.Compare(a.Finished); c != 0 {
@@ -719,23 +741,27 @@ func (r *Runner) sidecars(ctx context.Context, store objectstore.Store, name, di
 	return out, nil
 }
 
-// readSidecar reads and checks one sidecar. A document that is not of this format and environment is ErrInvalidSidecar.
-func (r *Runner) readSidecar(ctx context.Context, store objectstore.Store, key string) (Sidecar, error) {
+// readSidecar reads and checks one sidecar, and parses its format. A document that is not of a known format and this environment
+// is ErrInvalidSidecar.
+func (r *Runner) readSidecar(ctx context.Context, store objectstore.Store, key string) (Sidecar, objectFormat, error) {
 	rc, _, err := store.Get(ctx, key)
 	if err != nil {
-		return Sidecar{}, err
+		return Sidecar{}, objectFormat{}, err
 	}
 	defer rc.Close()
 	data, err := io.ReadAll(io.LimitReader(rc, maxSidecar+1))
 	if err != nil {
-		return Sidecar{}, err
+		return Sidecar{}, objectFormat{}, err
 	}
 	var sc Sidecar
-	if len(data) > maxSidecar || json.Unmarshal(data, &sc) != nil || (sc.Format != SidecarFormat && sc.Format != CommandSidecarFormat) || r.Project == "" || sc.Project != r.Project || sc.Environment != r.Env ||
-		sc.Backup == "" || sc.Size < 0 || !sha256Hex.MatchString(sc.SHA256) {
-		return Sidecar{}, ErrInvalidSidecar
+	if len(data) > maxSidecar || json.Unmarshal(data, &sc) != nil {
+		return Sidecar{}, objectFormat{}, ErrInvalidSidecar
 	}
-	return sc, nil
+	format, ok := parseFormat(sc.Format)
+	if !ok || r.Project == "" || sc.Project != r.Project || sc.Environment != r.Env || sc.Backup == "" || sc.Size < 0 || !sha256Hex.MatchString(sc.SHA256) {
+		return Sidecar{}, objectFormat{}, ErrInvalidSidecar
+	}
+	return sc, format, nil
 }
 
 // retain deletes the backups of storage beyond the number the backup keeps: the oldest successful ones, archive first and
@@ -806,6 +832,7 @@ func (r *Runner) List(ctx context.Context, m manifest.Manifest, name string) ([]
 type located struct {
 	store   objectstore.Store
 	sidecar Sidecar
+	format  objectFormat
 }
 
 // Check validates a restore into a volume without changing anything: the key names an archive in storage whose sidecar exists and parses,
@@ -815,7 +842,7 @@ func (r *Runner) Check(ctx context.Context, m manifest.Manifest, key, into strin
 	if err != nil {
 		return Sidecar{}, err
 	}
-	if loc.sidecar.Format != SidecarFormat {
+	if loc.format.command {
 		return Sidecar{}, ErrCommandBackup
 	}
 	if err = r.checkTarget(ctx, into); err != nil {
@@ -831,7 +858,7 @@ func (r *Runner) CheckCommand(ctx context.Context, m manifest.Manifest, key stri
 	if err != nil {
 		return Sidecar{}, err
 	}
-	if loc.sidecar.Format != CommandSidecarFormat {
+	if !loc.format.command {
 		return Sidecar{}, ErrVolumeBackup
 	}
 	return loc.sidecar, nil
@@ -872,7 +899,7 @@ func (r *Runner) locate(ctx context.Context, m manifest.Manifest, key string) (l
 		if err != nil {
 			return located{}, err
 		}
-		sc, err := r.readSidecar(ctx, store, sidecar)
+		sc, format, err := r.readSidecar(ctx, store, sidecar)
 		switch {
 		case errors.Is(err, objectstore.ErrNotFound):
 			continue
@@ -883,11 +910,11 @@ func (r *Runner) locate(ctx context.Context, m manifest.Manifest, key string) (l
 			return located{}, ErrStorage
 		case sc.Backup != name:
 			return located{}, ErrInvalidSidecar
-		case archiveKeyOf(sidecar, sc.Format) != key:
+		case archiveKeyOf(sidecar, format) != key:
 			// The archive is not the kind of object its sidecar describes.
 			return located{}, ErrNotFound
 		}
-		return located{store: store, sidecar: sc}, nil
+		return located{store: store, sidecar: sc, format: format}, nil
 	}
 	return located{}, ErrNotFound
 }
@@ -903,6 +930,11 @@ func (c *countingHash) Write(p []byte) (int, error) {
 	return c.h.Write(p)
 }
 
+// matchesSidecar reports whether the bytes counted by c, and hashed by h, are the object the sidecar describes.
+func matchesSidecar(c *countingHash, h hash.Hash, sc Sidecar) bool {
+	return c.n == sc.Size && hex.EncodeToString(h.Sum(nil)) == sc.SHA256
+}
+
 // RestoreOperationLabel names the operation that created a restored volume. A recovery removes a volume that carries the ID of
 // the interrupted operation, and no other volume.
 const RestoreOperationLabel = "berthy.restore-operation"
@@ -915,7 +947,7 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 	if err != nil {
 		return err
 	}
-	if loc.sidecar.Format != SidecarFormat {
+	if loc.format.command {
 		return ErrCommandBackup
 	}
 	if err = r.checkTarget(ctx, intoVolume); err != nil {
@@ -933,7 +965,7 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 	hash := sha256.New()
 	counted := &countingHash{h: hash}
 	verify := func() error {
-		if counted.n != loc.sidecar.Size || hex.EncodeToString(hash.Sum(nil)) != loc.sidecar.SHA256 {
+		if !matchesSidecar(counted, hash, loc.sidecar) {
 			return ErrChecksumMismatch
 		}
 		return nil
@@ -953,7 +985,7 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	if err != nil {
 		return jobs.Outcome{}, err
 	}
-	if loc.sidecar.Format != CommandSidecarFormat {
+	if !loc.format.command {
 		return jobs.Outcome{}, ErrVolumeBackup
 	}
 	if r.Commands == nil {
@@ -998,7 +1030,7 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	if _, err = io.Copy(io.Discard, raw); err != nil {
 		return out, ErrStorage
 	}
-	if counted.n != loc.sidecar.Size || hex.EncodeToString(hash.Sum(nil)) != loc.sidecar.SHA256 {
+	if !matchesSidecar(counted, hash, loc.sidecar) {
 		return out, ErrChecksumMismatch
 	}
 	return out, nil
@@ -1024,7 +1056,7 @@ func (r *Runner) verify(ctx context.Context, loc located, key string) error {
 		r.logf(ctx, "restore: reading the backup failed")
 		return ErrStorage
 	}
-	if counted.n != loc.sidecar.Size || hex.EncodeToString(hash.Sum(nil)) != loc.sidecar.SHA256 {
+	if !matchesSidecar(counted, hash, loc.sidecar) {
 		return ErrChecksumMismatch
 	}
 	return nil

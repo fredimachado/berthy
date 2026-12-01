@@ -833,7 +833,7 @@ func TestReadSidecarRejectsAMissingProjectEvenWhenTheRunnerHasNone(t *testing.T)
 	key := sidecarKeyOf(res.Key)
 	g.objs.put(key, body)
 	g.runner.Project = ""
-	if _, err := g.runner.readSidecar(context.Background(), g.objs, key); !errors.Is(err, ErrInvalidSidecar) {
+	if _, _, err := g.runner.readSidecar(context.Background(), g.objs, key); !errors.Is(err, ErrInvalidSidecar) {
 		t.Fatalf("empty project sidecar: %v", err)
 	}
 }

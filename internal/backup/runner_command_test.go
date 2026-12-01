@@ -348,3 +348,21 @@ func TestEachKindOfRestoreRefusesTheOtherKindOfBackup(t *testing.T) {
 		t.Fatal("the refusals of the wrong kind are not public")
 	}
 }
+
+// A key is found only with the suffix its sidecar's format gives: the other kind's suffix shares the sidecar but names no backup.
+func TestAKeyWithTheOtherKindsSuffixIsNotFound(t *testing.T) {
+	g, _, command := restoreRig(t)
+	g.archive("the-archive-bytes")
+	volume := g.run("uploads")
+	asVolume := strings.TrimSuffix(command.Key, ".gz") + ".tar.gz"
+	asCommand := strings.TrimSuffix(volume.Key, ".tar.gz") + ".gz"
+	if sidecarKeyOf(asVolume) != sidecarKeyOf(command.Key) || sidecarKeyOf(asCommand) != sidecarKeyOf(volume.Key) {
+		t.Fatal("the other suffix does not share the sidecar")
+	}
+	if _, err := g.runner.Check(context.Background(), g.m, asVolume, "restored"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("restore --into of %s: %v", asVolume, err)
+	}
+	if _, err := g.runner.CheckCommand(context.Background(), g.m, asCommand); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("restore --exec of %s: %v", asCommand, err)
+	}
+}
