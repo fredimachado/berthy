@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -184,8 +185,8 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 }
 
 // settleCancelled stops the container of a command a cancel interrupted and journals that it is over, so nothing is left running
-// under the lock the operation is about to release. It returns the *Cancelled, or ErrOneOffUncertain when the container could
-// not be stopped, which leaves the operation to recovery as a command that timed out does.
+// under the lock the operation is about to release. It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain
+// when cleanup or its journal write cannot be confirmed.
 func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error) error {
 	steps, err := c.Store.Intents(ctx, opID)
 	if err != nil {
@@ -217,8 +218,16 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	}
 	stopCtx, done := captureContext(ctx)
 	defer done()
-	var status *engine.StatusError
-	if err = e.StopContainer(stopCtx, container, runStopGrace); err != nil && (!errors.As(err, &status) || status.Code != 404) {
+	err = e.StopContainer(stopCtx, container, runStopGrace)
+	if step.Phase == "start_pending" && statusIs(err, http.StatusNotModified) {
+		// Docker can report the container stopped before handling the interrupted start. Remove it so it cannot start later.
+		remover, ok := e.(runEngine)
+		if !ok {
+			return ErrOneOffUncertain
+		}
+		err = remover.RemoveContainer(stopCtx, container)
+	}
+	if err != nil && !statusIs(err, http.StatusNotFound) {
 		return ErrOneOffUncertain
 	}
 	if step.Phase != "finished" {

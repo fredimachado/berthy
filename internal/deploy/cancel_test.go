@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -161,6 +162,11 @@ type preHookStartingFake struct {
 	*cancelFake
 	starting     chan string
 	releaseStart chan struct{}
+	removeErr    error
+}
+
+func (f *preHookStartingFake) CreateContainer(context.Context, string, json.RawMessage) (string, error) {
+	return "hook-container-id", nil
 }
 
 func (f *preHookStartingFake) StartContainer(ctx context.Context, id string) error {
@@ -178,33 +184,69 @@ func (f *preHookStartingFake) StopContainer(context.Context, string, int) error 
 	return &engine.StatusError{Code: http.StatusNotModified}
 }
 
-func TestCancelWhileStartingAPreDeployCommandReleasesTheLock(t *testing.T) {
-	t.Skip("#203: Docker's already-stopped reply leaves the deploy in recovery_required")
-	synctest.Test(t, func(t *testing.T) {
-		f := &preHookStartingFake{
-			cancelFake:   newCancelFake(),
-			starting:     make(chan string, 1),
-			releaseStart: make(chan struct{}),
-		}
-		c, s := cancelController(t, f.cancelFake)
-		c.Engine = f
-		op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
-			a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
-		}))
-		t.Cleanup(func() {
-			close(f.releaseStart)
-			f.releaseCommands()
-		})
+func (f *preHookStartingFake) RemoveContainer(_ context.Context, id string) error {
+	f.record("RemoveContainer:" + id)
+	return f.removeErr
+}
 
-		receive(t, f.starting)
-		plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
-		if err != nil || !plan.Accepted {
-			t.Fatalf("cancel: %+v, %v", plan, err)
-		}
-		got := waitOperation(t, c, op.ID)
-		requireNothingDeployed(t, f.cancelFake, s)
+func TestCancelWhileStartingAPreDeployCommandReleasesTheLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got, s, f := cancelStartingPreDeployCommand(t, nil, "finished")
+		requireNothingDeployed(t, f, s)
 		requireCancelled(t, got, "failed")
 	})
+}
+
+func TestCancelWhileStartingAPreDeployCommandKeepsTheLockIfRemovalFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got, s, _ := cancelStartingPreDeployCommand(t, errors.New("private Docker diagnostic"), "start_pending")
+		if got.State != "recovery_required" || got.Err != "one-off outcome uncertain" || got.Reason != "cancelled by tok" {
+			t.Errorf("operation %s %q %q, want recovery_required with one-off outcome uncertain and cancelled by tok", got.State, got.Err, got.Reason)
+		}
+		if active, err := s.Active(context.Background()); err != nil || active.ID != got.ID {
+			t.Errorf("active operation %q, %v, want %q", active.ID, err, got.ID)
+		}
+	})
+}
+
+func cancelStartingPreDeployCommand(t *testing.T, removeErr error, wantPhase string) (state.Operation, *state.Store, *cancelFake) {
+	t.Helper()
+	f := &preHookStartingFake{
+		cancelFake:   newCancelFake(),
+		starting:     make(chan string, 1),
+		releaseStart: make(chan struct{}),
+		removeErr:    removeErr,
+	}
+	c, s := cancelController(t, f.cancelFake)
+	c.Engine = f
+	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
+		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
+	}))
+	t.Cleanup(func() {
+		close(f.releaseStart)
+		f.releaseCommands()
+	})
+
+	id := receive(t, f.starting)
+	plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+	if err != nil || !plan.Accepted {
+		t.Fatalf("cancel: %+v, %v", plan, err)
+	}
+	got := waitOperation(t, c, op.ID)
+	if f.callIndex("RemoveContainer:"+id) < 0 {
+		t.Errorf("force-remove was not called for container %q", id)
+	}
+	intents, err := s.Intents(context.Background(), op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(intents) != 1 {
+		t.Fatalf("got %d intents, want one hook intent", len(intents))
+	}
+	if gotPhase := intents[0].Phase; gotPhase != wantPhase {
+		t.Errorf("hook intent phase %q, want %q", gotPhase, wantPhase)
+	}
+	return got, s, f.cancelFake
 }
 
 func TestCancelDuringAMigrationIsRefusedAndTheDeployGoesOn(t *testing.T) {
