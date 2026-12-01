@@ -15,6 +15,7 @@ import (
 )
 
 var tokenEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var hostLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 // ErrUnreadable is a CLI configuration path that exists but cannot be read.
 var ErrUnreadable = errors.New("cannot read config")
@@ -59,6 +60,9 @@ func (c *Config) Put(project, env string, e Environment) (changed bool, err erro
 	if !ValidTokenEnv(e.TokenEnv) {
 		return false, errors.New("invalid token environment variable")
 	}
+	if e.Host != "" && !ValidHostLabel(e.Host) {
+		return false, errors.New("invalid host label")
+	}
 	for otherProject, p := range c.Projects {
 		for otherEnv, other := range p.Environments {
 			if (otherProject != project || otherEnv != env) && strings.EqualFold(other.TokenEnv, e.TokenEnv) {
@@ -101,6 +105,9 @@ func (c *Config) Remove(project, env string) bool {
 
 // ValidTokenEnv reports whether s can name an environment variable: ^[A-Za-z_][A-Za-z0-9_]*$.
 func ValidTokenEnv(s string) bool { return tokenEnvName.MatchString(s) }
+
+// ValidHostLabel reports whether s can be a host label.
+func ValidHostLabel(s string) bool { return hostLabel.MatchString(s) }
 
 // writeFileAtomic replaces path with data: a temporary file in the same directory, then a rename. A new file is private, 0600;
 // an existing one keeps its mode.

@@ -51,6 +51,8 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 
 	// Each occurrence belongs to the named declaration's local format.
 	allowed := map[string]int{
+		// CLI configuration. The host label is local display metadata.
+		"agentclient/agentclient.go:Environment:tag:host": 1,
 		// CLI arguments, query parameters and command output.
 		"agentclient/agentclient.go:ChoiceValue:tag:value":         1,
 		"agentclient/agentclient.go:ChoiceValue:tag:from":          1,

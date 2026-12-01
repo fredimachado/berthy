@@ -1709,6 +1709,22 @@ func TestCLIConfigStepKeepsOtherProjects(t *testing.T) {
 	}
 }
 
+func TestCLIConfigStepKeepsTheHostLabel(t *testing.T) {
+	exe := elfFile(t, emX86)
+	path := filepath.Join(t.TempDir(), "cli.json")
+	writeCLIConfig(t, path, `{"projects":{"shop":{"environments":{"p5":{"url":"http://10.2.2.2:7710","token_env":"SHOP_P5","host":"rack-1"}}}}}`)
+	s := agentSession(t, setUpAgent(t, exe), exe, false, func(o *Options) { o.CLIConfig = path })
+	var got []StepResult
+	Run(t.Context(), s, []Step{{"connect", connectStep}, {"check", checkStep}, {"cli_config", cliConfigStep}}, func(r StepResult) { got = append(got, r) })
+	if r := stepOf(t, got, "cli_config"); r.Status != StatusChanged {
+		t.Fatalf("cli_config = %+v", r)
+	}
+	want := `{"projects":{"shop":{"environments":{"p5":{"url":"http://` + listenIP + `:7710","token_env":"SHOP_P5","host":"rack-1"}}}}}`
+	if got := compactJSON(t, mustRead(t, path)); got != compactJSON(t, []byte(want)) {
+		t.Fatalf("the file is %s, want %s", got, want)
+	}
+}
+
 func TestCLIConfigStepRefusesTheLayoutOfAnEarlierRelease(t *testing.T) {
 	exe := elfFile(t, emX86)
 	path := filepath.Join(t.TempDir(), "cli.json")

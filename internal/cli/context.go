@@ -32,7 +32,7 @@ func (s contextTokenLookup) Get(key credstore.Key) (string, error) {
 	return s.Store.Get(key)
 }
 
-const contextUsage = "usage: berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--save-token] [--config FILE]\n" +
+const contextUsage = "usage: berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--host LABEL] [--save-token] [--config FILE]\n" +
 	"       berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]\n" +
 	"       berthy context list [--config FILE] [--check] [--json]\n" +
 	"       berthy context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
@@ -128,6 +128,7 @@ func runContextAdd(args []string, out, errout io.Writer) int {
 	env := fset.String("e", "", "environment")
 	rawURL := fset.String("url", "", "agent URL")
 	tokenEnv := fset.String("token-env", "", "environment variable that holds the token")
+	host := fset.String("host", "", "label that groups this entry in berthy ui")
 	saveToken := fset.Bool("save-token", false, "save the token in the credential store")
 	cliConfig := fset.String("config", "", "CLI configuration file")
 	if err := fset.Parse(args); err != nil {
@@ -151,8 +152,13 @@ func runContextAdd(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	entry := agentclient.Environment{URL: *rawURL, TokenEnv: *tokenEnv}
-	_, existed := c.Projects[*project].Environments[*env]
+	have, existed := c.Projects[*project].Environments[*env]
+	entry := agentclient.Environment{URL: *rawURL, TokenEnv: *tokenEnv, Host: have.Host}
+	fset.Visit(func(f *flag.Flag) {
+		if f.Name == "host" {
+			entry.Host = *host
+		}
+	})
 	changed, err := c.Put(*project, *env, entry)
 	if err != nil {
 		return usage("%v", err)
