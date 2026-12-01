@@ -3225,7 +3225,7 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `deploy.drain_timeout` | image | duration | `30s` | Time the old version gets to finish its requests. Once Berthy confirms the new replicas are healthy, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. |
 | `deploy.start_attempts` | image | integer | `3` | Failed task starts that a rollout tolerates before it gives up, from 1 to 10. |
 | `deploy.order` | image | string | none | How an update replaces each role's old version. `start-first` starts the new one beside the old one. `stop-first` stops the old one before the new one starts, so two versions never write a volume at once. Empty: `stop-first` for a role that mounts a read-write volume, and `start-first` for any other role. `config validate` warns about `start-first` on a role with a read-write volume, and about more than one replica of one. One of `start-first`, `stop-first`. |
-| `deploy.verify` | image | boolean | `true` | Whether a deploy checks, once the new version serves, that each role with a `port` answers on the shared network and that each of its `hostnames` answers from outside. A check that fails only warns: the deploy still succeeds. `false` turns both off. |
+| `deploy.verify` | image | boolean | `true` | Whether a deploy checks, once the new version serves, that each role with a `port` answers on the shared network and that each of its `hostnames` answers from outside. A check that fails only warns: the deploy still succeeds. `false` turns both off. It does not turn off a role's `readiness`. |
 | `deploy.retain` | both | integer | `5` | The number of recent releases and, separately, terminal operation journals kept per app, at least 1. The applied release is kept as well. A value of 1 leaves no previous release for an ordinary rollback. |
 | `hooks` | image | map | none | Steps that run around a deploy. An overlay's list replaces the base manifest's. |
 | `hooks.pre_deploy` | image | list | none | Steps that run in order before the new version starts. A failed step stops the deploy. |
@@ -3252,6 +3252,10 @@ Roles belong to image apps.
 | `health.start_period` | duration | 0s for test | Grace time after the container starts. Docker ignores command check failures during this time. |
 | `health.start_interval` | duration | Docker's for test | Time between command checks during the start period. Confirm Swarm support in your Docker version. |
 | `health.retries` | integer | 3 for test | Failed command checks in a row before Docker marks the container unhealthy, at least 1. |
+| `readiness` | map | none | Opt-in readiness for a Swarm image role on the shared network. Before a deploy records the new release, the overlay helper sends `GET path` to the role's `port` until it answers `status`. A role that is not ready within `timeout`, or before the deploy deadline, fails the deploy, and the previous version is restored. Needs `port`. `deploy.verify: false` does not turn it off. `readiness` needs the release that ships it: set `min_version` to that release. |
+| `readiness.path` | string | required | The path to request. It starts with `/`, uses URL characters, and must not hold a secret: plans and events show it. |
+| `readiness.status` | integer | `200` | The status that counts as ready, from 100 to 599. Redirects are not followed. |
+| `readiness.timeout` | duration | `30s` | How long the deploy waits for the role to be ready, from `1s` to `deploy.deploy_timeout`. The deploy deadline also bounds it. Left out, it is 30s, or `deploy.deploy_timeout` when that is shorter. |
 | `volumes` | list | none | Named volumes to mount, each `name:/absolute/path`, with `:ro` or `:rw` at the end. A named volume, never a host path. |
 | `resources` | map | none | Resource limits of each container. |
 | `resources.cpu` | string | no limit | Cores, as a string such as `"0.5"`. |

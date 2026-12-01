@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"berthy/internal/manifest"
 	"berthy/internal/monitor"
 )
 
@@ -30,7 +31,6 @@ const (
 var (
 	namePattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	portPattern  = regexp.MustCompile(`^[0-9]{1,5}$`)
-	pathPattern  = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,1000}$`)
 	tokenPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -175,7 +175,7 @@ func validate(req monitor.HelperProbe) error {
 	}
 	switch req.Kind {
 	case monitor.KindHTTP:
-		if req.Path != "" && !pathPattern.MatchString(req.Path) {
+		if req.Path != "" && !manifest.ValidProbePath(req.Path) {
 			return invalid("path must start with / and use URL characters")
 		}
 		if len(req.Expect) > maxExpect {
