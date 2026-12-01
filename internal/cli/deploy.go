@@ -280,6 +280,9 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 			case "--timeout":
 				f.timeout = v
 			case "--lock-wait":
+				if duration, err := time.ParseDuration(v); err != nil || duration <= 0 {
+					return f, fmt.Errorf("--lock-wait requires a positive duration")
+				}
 				f.lockWait = v
 			case "--registry":
 				f.registry = v
@@ -500,10 +503,6 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	}
 	if flag, key := refusedFlag(cmd, f); flag != "" {
 		printRefusal(errout, fmt.Sprintf("%s is not a flag of %s", flag, key), !f.json)
-		return 2
-	}
-	if !validLockWait(f.lockWait) {
-		fmt.Fprintln(errout, "--lock-wait requires a positive duration")
 		return 2
 	}
 	if msg := deployDiffFlagError(f); msg != "" {

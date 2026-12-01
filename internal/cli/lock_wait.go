@@ -14,14 +14,6 @@ import (
 	"berthy/internal/api"
 )
 
-func validLockWait(value string) bool {
-	if value == "" {
-		return true
-	}
-	duration, err := time.ParseDuration(value)
-	return err == nil && duration > 0
-}
-
 var errLockWaitTerminal = errors.New("terminal event")
 
 func waitForDeployLock(ctx context.Context, client *http.Client, target *agentclient.Target, u *url.URL, method string, payload []byte, f commandFlags, result agentclient.Result, errout io.Writer) (agentclient.Result, error) {
@@ -33,6 +25,15 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 	defer cancel()
 	deadline, _ := waitCtx.Deadline()
 	holder := ""
+	retry := func() (agentclient.Result, error) {
+		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			return result, fmt.Errorf("deploy lock still held by %s after %s", holder, f.lockWait)
+		}
+		if err := waitCtx.Err(); err != nil {
+			return result, err
+		}
+		return askAgent(ctx, client, u, target.Token, method, payload)
+	}
 	for result.Status == http.StatusConflict {
 		status, err := askAgent(waitCtx, client, agentURL(target.Base, target.Prefix, "lock"), target.Token, http.MethodGet, nil)
 		if err != nil {
@@ -46,7 +47,7 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 			return result, errors.New("invalid lock status response")
 		}
 		if !lock.Locked {
-			return result, nil
+			return retry()
 		}
 		if lock.OperationID == nil || *lock.OperationID == "" {
 			return result, nil
@@ -81,10 +82,7 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 				return result, errors.New(agentclient.Message(stream.Status, stream.Data))
 			}
 		}
-		result, err = askAgent(waitCtx, client, u, target.Token, method, payload)
-		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-			return result, fmt.Errorf("deploy lock still held by %s after %s", holder, f.lockWait)
-		}
+		result, err = retry()
 		if err != nil {
 			return result, err
 		}

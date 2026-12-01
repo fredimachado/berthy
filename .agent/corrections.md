@@ -261,3 +261,12 @@
 - Resolve fixture calls through to the opener for lock, recovery, retry and journal assertions. The issue #286 inventory includes shared fixture callers and reports the store each test opened.
 - Give a blocking fake a test-owned release when the worker's context is under test. Register the release after admission so cleanup runs it before joining the worker.
 - Passing the parent context into the run wait produced an ordinary watchdog failure in the run-timeout test. The package exited immediately after cleanup.
+
+## 2026-12-01: Preserve admission across lock waits
+
+- Rule: In CLI deploy lock waits, retry once when status is free and receive an admitted request on the command context after checking the wait budget, because the lock and the response can change across the deadline. Validate explicitly supplied durations before contacting the agent.
+- Level: 2. Behavior depends on response timing and flag presence, so targeted regression tests enforce it.
+- Enforced by: `TestLockWaitAlreadyFree`, `TestLockWaitAdmissionResponseAfterDeadline`, and `TestLockWaitRejectsExplicitInvalidDuration`.
+- Proven: Each test failed when its corresponding stale-conflict, deadline-context, or empty-duration behavior was restored.
+- Existing violations: 3 fixed, 0 baselined; the shared CLI wait path is the only caller.
+- Follow-up: none.
