@@ -148,10 +148,10 @@
 - Follow-up: none.
 
 ## 2026-11-30: Preserve picker filtering
-- Rule: In the startup picker, pass filter text and Escape to Huh while filtering, because they otherwise dismiss the picker.
+- Rule: The startup picker owns the filter query and handles its edit keys and Escape. It gives Huh only the matching rows, rebuilds Huh's cached view after changing options, and blocks submission when nothing matches.
 - Level: 2; the active filter is runtime state.
-- Enforced by: `TestStartupPickerFilterDoesNotDismiss`.
-- Proven: Restoring unconditional dismissal made the test fail on `q`.
+- Enforced by: `TestStartupPickerFilterDoesNotDismiss` and `TestStartupPickerShowsNoMatchAndRecovers`.
+- Proven: Passing all rows through refresh exposed a nonmatching row. Forwarding Enter on an empty match submitted a hidden row.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
 

@@ -14,6 +14,7 @@ import (
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -24,6 +25,34 @@ func reviewPicker(t *testing.T, choices []targetChoice, notices []string) (*star
 	m.Init()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, selected
+}
+
+func drivePicker(m *startupPicker, key tea.KeyPressMsg) {
+	_, cmd := m.Update(key)
+	cmds := []tea.Cmd{cmd}
+	for range 8 {
+		var next []tea.Cmd
+		for _, cmd := range cmds {
+			if cmd == nil {
+				continue
+			}
+			switch msg := cmd().(type) {
+			case nil:
+			case tea.BatchMsg:
+				next = append(next, msg...)
+			default:
+				_, followup := m.Update(msg)
+				if m.form.State != huh.StateNormal {
+					return
+				}
+				next = append(next, followup)
+			}
+		}
+		if len(next) == 0 {
+			return
+		}
+		cmds = next
+	}
 }
 
 func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
@@ -64,22 +93,109 @@ func TestStartupPickerFilterDoesNotDismiss(t *testing.T) {
 		{id: scope.ID{Project: "qa", Environment: "prod"}, url: "http://agent", configured: true},
 	}
 	m, selected := reviewPicker(t, choices, nil)
-	for _, key := range []tea.KeyPressMsg{{Code: '/', Text: "/"}, {Code: 'q', Text: "q"}, {Code: 'a', Text: "a"}, {Code: tea.KeyEscape}} {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "/ filter") {
+		t.Errorf("missing filter hint: %q", view)
+	}
+	for _, key := range []tea.KeyPressMsg{{Code: '/', Text: "/"}, {Code: 'q', Text: "q"}, {Code: 'a', Text: "a"}} {
 		m.Update(key)
 		if m.dismissed || m.interrupted {
 			t.Fatalf("filter key %v dismissed the picker", key)
 		}
 	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "esc apply") || !strings.Contains(view, "qa/prod") || strings.Contains(view, "demo/prod") {
+		t.Errorf("view while editing the filter = %q", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.dismissed || m.interrupted {
+		t.Fatal("applying the filter dismissed the picker")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.refresh()
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "qa/prod") || strings.Contains(view, "demo/prod") {
 		t.Errorf("filter view = %q", view)
 	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if *selected != choices[1].id {
-		t.Errorf("filter selected %v, want %v", *selected, choices[1].id)
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("filter submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
 	}
 	m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if !m.dismissed {
 		t.Error("q outside filtering did not dismiss")
+	}
+}
+
+func TestStartupPickerShowsNoMatchAndRecovers(t *testing.T) {
+	config := agentclient.Config{Projects: map[string]agentclient.Project{
+		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://agent/a", Host: "rack-a"}}},
+		"qa":   {Environments: map[string]agentclient.Environment{"prod": {URL: "http://agent/b", Host: "rack-b"}}},
+	}}
+	choices := startupChoices(config, "", "")
+	m, selected := reviewPicker(t, choices, nil)
+	before := *selected
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	for range 2 {
+		m.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Choose a context\nno match") || strings.Contains(view, "demo/prod") || strings.Contains(view, "qa/prod") {
+		t.Errorf("no-match view = %q", view)
+	}
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateNormal || *selected != before || m.dismissed {
+		t.Fatalf("Enter on no match selected %v in state %v, dismissed = %t", *selected, m.form.State, m.dismissed)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if after := ansi.Strip(m.View().Content); after != view || *selected != before {
+		t.Errorf("Down on no match selected %v, view = %q", *selected, after)
+	}
+	for range 2 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m.Update(tea.PasteMsg{Content: "rack-b"})
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "qa/prod") || strings.Contains(view, "demo/prod") {
+		t.Errorf("view after entering the host label = %q", view)
+	}
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("filter submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
+	}
+}
+
+func TestStartupPickerKeepsTheHoveredRowAcrossRefreshes(t *testing.T) {
+	choices := []targetChoice{
+		{id: scope.ID{Project: "demo", Environment: "prod"}, url: "http://agent", configured: true},
+		{id: scope.ID{Project: "shop", Environment: "prod"}, url: "http://agent", configured: true},
+	}
+	m, selected := reviewPicker(t, choices, nil)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if got, ok := m.field.Hovered(); !ok || got != choices[1].id || *selected != choices[0].id {
+		t.Fatalf("End hovered %v, bound value %v", got, *selected)
+	}
+	m.refresh()
+	if *selected != choices[1].id {
+		t.Errorf("refresh kept bound value %v, want hovered row %v", *selected, choices[1].id)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 24})
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("refresh submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
+	}
+}
+
+func TestStartupChoicesUseHostLabelsForPickerGroups(t *testing.T) {
+	const url = "http://agent/a"
+	for _, tc := range []struct{ host, want string }{
+		{"rack-1", "rack-1"},
+		{"", url},
+		{"bad label", url},
+	} {
+		config := agentclient.Config{Projects: map[string]agentclient.Project{
+			"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: url, Host: tc.host}}},
+		}}
+		choices := startupChoices(config, "", "")
+		if len(choices) != 1 || choices[0].group != tc.want || choices[0].url != url {
+			t.Errorf("host %q: choices = %+v, want group %q and URL %q", tc.host, choices, tc.want, url)
+		}
 	}
 }
 
