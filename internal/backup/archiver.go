@@ -1,5 +1,9 @@
 // Package backup backs up named Docker volumes to object storage and restores them. The Archiver in this file is the part
 // that touches Docker: it reads a volume into an archive stream and fills a new volume from one.
+//
+// Glossary: a sealed backup is an object encrypted on the server before upload (internal/backupcrypt). Its backup key is the
+// 32-byte key derived from a state key and named by that state key's ID. A retired backup key is the backup key of a state key
+// that a rotation replaced, kept sealed in the state's backup_keys table so older sealed backups still restore.
 package backup
 
 import (
