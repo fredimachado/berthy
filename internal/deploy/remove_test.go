@@ -189,7 +189,7 @@ func TestRemoveDeletesServicesRoutesAndStateAndKeepsVolumesAndHistory(t *testing
 }
 
 func TestRemoveJournalsEachServiceBeforeDeletingIt(t *testing.T) {
-	f := newRemoveFixture(t)
+	f := newRemoveFixtureWithStore(t, openDurableStore(t))
 	ctx := context.Background()
 	var journaled [][]string
 	f.docker.onDelete = func(id string) {

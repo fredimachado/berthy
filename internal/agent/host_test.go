@@ -109,7 +109,7 @@ func environmentOfAgentInfo(t *testing.T, w *httptest.ResponseRecorder) scope.ID
 func TestEventsURLIsUnderTheProjectPath(t *testing.T) {
 	f := newApprovalFixture(t, false, func(c *Config) { c.Project = "demo" })
 	f.observeTerminal()
-	t.Cleanup(func() { _ = f.ctrl.Drain(context.Background()) })
+	t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
 	// api was deployed and then removed, so removing it again is a plan that needs no Docker.
 	recordAppRelease(t, f.s, "api", "api", apManifestSource)
 	forgetApp(t, f.s, "api")

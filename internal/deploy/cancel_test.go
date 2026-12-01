@@ -217,8 +217,8 @@ func cancelStartingPreDeployCommand(t *testing.T, removeErr error, wantPhase str
 		releaseStart: make(chan struct{}),
 		removeErr:    removeErr,
 	}
-	c, s := cancelController(t, f.cancelFake)
-	c.Engine = f
+	s := openDurableStore(t)
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
 		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
 	}))
@@ -738,7 +738,7 @@ func TestCancelRunBeforeStartReplyPreservesContainerOutput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const output = "finished\n"
 		ctx := context.Background()
-		c, base, s := runFixture(t, runManifest("main"))
+		c, base, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 		base.logs = []byte(output)
 		f := &runExitedBeforeStartReply{runFake: base, exited: make(chan string, 1), releaseStart: make(chan struct{})}
 		c.Engine = f

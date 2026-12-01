@@ -248,3 +248,10 @@
 - Proven: Force-removing every `start_pending` one-off made the test observe container removal and a 404 when reading its output.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-01: Cover test-only stores and bound fixture waits
+
+- Production store calls go through blocking forbidigo even in generated files. A generated `state.OpenForTest` call is the regression probe.
+- Approval fixture cleanup releases held work before `drainApprovalController` gives the join its own deadline. A stalled worker must produce both the terminal watchdog and drain errors.
+- The session timeout test bounds its wait on virtual time. Skipping the timeout stop must surface an elapsed-time or refusal assertion.
+- Lock and recovery fixtures explicitly use the durable opener. The issue #286 inventory records their callers.

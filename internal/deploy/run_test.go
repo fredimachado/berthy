@@ -250,7 +250,7 @@ func TestRunRemovesTheContainerAndFailsOnANonzeroExit(t *testing.T) {
 
 func TestRunTimeoutStopsAndRemovesTheContainerAndReleasesTheLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, f, s := runFixture(t, runManifest("main"))
+		c, f, s := runFixtureWithStore(t, runManifest("main"), openDurableStore(t))
 		f.block, f.logs = true, []byte("partial\n")
 		req := runRequest("r1", "sleep", "30")
 		req.Timeout = "1s"

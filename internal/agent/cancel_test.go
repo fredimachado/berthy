@@ -65,7 +65,7 @@ func runningRun(t *testing.T, f *approvalFixture) (string, *runEngine) {
 	f.ctrl.Engine = e
 	t.Cleanup(func() {
 		e.once.Do(func() { close(e.release) })
-		_ = f.ctrl.Drain(context.Background())
+		drainApprovalController(t, f.ctrl)
 	})
 	w := f.call("POST", "/run", apAdminToken, `{"app":"api","command":["sleep","60"],"request_id":"r1"}`)
 	var accepted struct {

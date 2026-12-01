@@ -349,7 +349,7 @@ func TestADryRunChangesNothing(t *testing.T) {
 }
 
 func TestAnApprovalHeldByATokenThatIsRevokedCannotBeApproved(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	bot := f.makeToken(`{"name":"bot","scope":"deploy","agent":true}`)
 	h := f.hold("POST", "/lock/acquire", bot.Token, `{"message":"x"}`)
 	if w := f.call("DELETE", "/tokens/bot", apAdminToken, `{}`); w.Code != http.StatusOK {
@@ -365,7 +365,7 @@ func TestAnApprovalHeldByATokenThatIsRevokedCannotBeApproved(t *testing.T) {
 }
 
 func TestAnApprovalHeldByAnAPITokenIsCarriedOutAsThatToken(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	bot := f.makeToken(`{"name":"bot","scope":"deploy","agent":true}`)
 	h := f.hold("POST", "/lock/acquire", bot.Token, `{"message":"x"}`)
 	if w := f.call("POST", "/approvals/"+h.ID+"/approve", apAdminToken, ""); w.Code != http.StatusOK {

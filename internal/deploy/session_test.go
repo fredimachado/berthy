@@ -386,7 +386,9 @@ func TestRunSessionPastItsTimeoutIsStoppedAndReported(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close(ctx)
-		_, err = s.Wait(ctx)
+		watchdog, cancel := context.WithTimeout(ctx, testWait)
+		defer cancel()
+		_, err = s.Wait(watchdog)
 		if elapsed := time.Since(start); elapsed != time.Second {
 			t.Errorf("run session ended after %v, want 1s", elapsed)
 		}

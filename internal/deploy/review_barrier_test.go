@@ -16,7 +16,7 @@ import (
 )
 
 func TestBarrierDeadlinePersistsRecoveryRequired(t *testing.T) {
-	s := openStore(t)
+	s := openDurableStore(t)
 	base := &budgetEngine{boundFake: &boundFake{}}
 	seedBudgetUpdate(t, s, base)
 	ctx := context.Background()

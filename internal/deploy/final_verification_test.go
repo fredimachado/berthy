@@ -126,7 +126,7 @@ func (f *finalCheckEngine) StopContainer(ctx context.Context, id string, seconds
 
 func finalFixture(t *testing.T, fault string, roles int) (*Controller, *state.Store, *finalCheckEngine) {
 	t.Helper()
-	s := openStore(t)
+	s := openDurableStore(t)
 	f := &finalCheckEngine{budgetEngine: &budgetEngine{boundFake: &boundFake{}}, store: s, fault: fault, roles: roles, oneOff: newDiagFake()}
 	c := &Controller{Store: s, Engine: f, Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	t.Cleanup(func() {

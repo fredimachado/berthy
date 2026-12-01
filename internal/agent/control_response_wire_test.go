@@ -31,7 +31,7 @@ func TestKeyRotationExecuteWire(t *testing.T) {
 }
 
 func TestRecoveryStepWire(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	ctx := t.Context()
 	op, _, err := f.s.Admit(ctx, state.Admission{RequestID: "stuck", ActorID: "a", Kind: "deploy", App: "api", PublicRequest: []byte(`{}`)})
 	if err != nil {

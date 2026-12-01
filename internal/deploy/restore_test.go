@@ -123,7 +123,7 @@ func stepsOf(t *testing.T, s *state.Store, id string) []string {
 func TestRestoreRunsUnderTheDeployLockAndReportsItsSteps(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{})}
 	var release sync.Once
-	c := restoreController(t, r)
+	c := restoreControllerWithStore(r, openDurableStore(t))
 	op, created, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	t.Cleanup(func() { release.Do(func() { close(r.block) }) })
 	if err != nil || !created || op.Kind != "restore" {

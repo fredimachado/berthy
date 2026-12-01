@@ -48,6 +48,7 @@ linters:
       statements: -1
       ignore-comments: false
   exclusions:
+    generated: disable
     paths:
       - '^third_party/'
     rules:

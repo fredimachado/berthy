@@ -851,7 +851,7 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
 	}
 	f.diagnose = exitedContainers(2, "starting")
-	c, s := diagController(t, f)
+	c, s := diagControllerWithStore(f, openDurableStore(t))
 	first := Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}}
 	if op := admitAndDrain(t, c, first); op.State != "succeeded" {
 		t.Fatalf("first: %+v", op)

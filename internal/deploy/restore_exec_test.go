@@ -54,7 +54,7 @@ func execRestoreRequest(id string) Request {
 func TestRestoreIntoACommandRunsUnderTheLockAndAuditedAndFeedsTheCommand(t *testing.T) {
 	r := &fakeRestorer{block: make(chan struct{})}
 	var release sync.Once
-	c, _ := execRestoreController(t, r)
+	c, _ := execRestoreControllerWithStore(t, r, openDurableStore(t))
 	op, created, err := admit(t, c, context.Background(), restoreAdmin, execRestoreRequest("x1"))
 	t.Cleanup(func() { release.Do(func() { close(r.block) }) })
 	if err != nil || !created || op.Kind != "restore" {
@@ -107,7 +107,7 @@ func TestRestoreIntoACommandOfAnImageAppNamesItsRole(t *testing.T) {
 
 func TestRestoreIntoACommandRefusesWhatCannotWorkBeforeAnythingIsLocked(t *testing.T) {
 	r := &fakeRestorer{}
-	c, jf := execRestoreController(t, r)
+	c, jf := execRestoreControllerWithStore(t, r, openDurableStore(t))
 	for name, tc := range map[string]struct {
 		mutate func(*Request)
 		actor  Actor

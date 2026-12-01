@@ -92,12 +92,14 @@ type gateRow struct {
 }
 
 func gateRows(t *testing.T, protected bool) map[string]gateRow {
-	fixture := func(t *testing.T) *approvalFixture {
-		f := newApprovalFixture(t, protected, nil)
+	fixtureWithOpener := func(t *testing.T, open func(string, string, string) (*state.Store, error)) *approvalFixture {
+		f := newApprovalFixtureWithOpener(t, protected, nil, open)
 		ctrl := f.ctrl
-		t.Cleanup(func() { _ = ctrl.Drain(context.Background()) })
+		t.Cleanup(func() { drainApprovalController(t, ctrl) })
 		return f
 	}
+	fixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, state.OpenForTest) }
+	durableFixture := func(t *testing.T) *approvalFixture { return fixtureWithOpener(t, state.Open) }
 	nothing := func(*approvalFixture) {}
 	lock := func(f *approvalFixture) string {
 		v, err := f.s.Lock(context.Background())
@@ -189,7 +191,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 			f.s, f.ctrl = g.store, g.ctrl
 			f.ctrl.Protected = protected
 			f.h = NewDeploymentHandlerWithBackups(f.cfg, nil, nil, f.ctrl, nil, nil, g.backups)
-			t.Cleanup(func() { _ = g.ctrl.Drain(context.Background()) })
+			t.Cleanup(func() { drainApprovalController(t, g.ctrl) })
 			return f
 		}, nothing, operation("r")},
 		"ingress apply": {"POST", "/ingress/apply", strings.Replace(string(ingressTestRequest(t, false)), `"dry_run":true`, `"dry_run":false`, 1), fixture, func(f *approvalFixture) {
@@ -202,10 +204,10 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 			f.t.Cleanup(srv.Close)
 			f.ctrl.CloudflareURL = srv.URL + "/client/v4"
 			f.ctrl.Engine = gateEngine{}
-			f.t.Cleanup(func() { _ = f.ctrl.Drain(context.Background()) })
+			f.t.Cleanup(func() { drainApprovalController(f.t, f.ctrl) })
 		}, operation("ingress-test")},
-		"lock acquire": {"POST", "/lock/acquire", `{"message":"m"}`, fixture, nothing, lock},
-		"lock release": {"POST", "/lock/release", `{}`, fixture, func(f *approvalFixture) {
+		"lock acquire": {"POST", "/lock/acquire", `{"message":"m"}`, durableFixture, nothing, lock},
+		"lock release": {"POST", "/lock/release", `{}`, durableFixture, func(f *approvalFixture) {
 			if err := f.s.AcquireManual(context.Background(), state.Actor{ID: "human", Name: "human"}, "human", "held"); err != nil {
 				f.t.Fatal(err)
 			}
@@ -221,7 +223,7 @@ func gateRows(t *testing.T, protected bool) map[string]gateRow {
 			}
 		}, secrets},
 		"cancel": {"POST", "/operations/{id}/cancel", `{}`, fixture, func(f *approvalFixture) { runningRun(f.t, f) }, cancelState},
-		"recovery resolve": {"POST", "/operations/{id}/resolve", `{"reason":"gone"}`, fixture, func(f *approvalFixture) {
+		"recovery resolve": {"POST", "/operations/{id}/resolve", `{"reason":"gone"}`, durableFixture, func(f *approvalFixture) {
 			op, _, err := f.s.Admit(context.Background(), state.Admission{RequestID: "stuck", ActorID: "a", Kind: "deploy", App: "api", PublicRequest: []byte(`{}`)})
 			if err != nil {
 				f.t.Fatal(err)

@@ -182,7 +182,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 }
 
 func TestApprovalReplaysFrozenRequest(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	original := f.hold("POST", "/lock/acquire", apAgentDeploy, `{"dry_run":false,"message":"freeze"}`)
 	saved, err := f.s.Approval(t.Context(), original.ID)
 	if err != nil {
