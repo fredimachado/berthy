@@ -270,3 +270,11 @@
 - Proven: Each test failed when its corresponding stale-conflict, deadline-context, or empty-duration behavior was restored.
 - Existing violations: 3 fixed, 0 baselined; the shared CLI wait path is the only caller.
 - Follow-up: none.
+
+## 2026-12-01: Make lock-wait fixtures observable and owned
+
+- Rule: In e2e scenarios, finish shell assertions, record all names when deploy flags take values, and release held operations through a signal owned by the run; otherwise CI can pass failures or leave fixtures behind.
+- Level: 2. The scenario checker requires `finish` for shell assertions, and `lock-wait-names.sh` checks the real fixture-name recorder. The lock-wait scenario checks the waiting event before releasing its request-owned FIFO.
+- Proven: Removing `finish` fails the scenario checker; removing the flag from the recorder produces a missing-names diff. A scratch run with the second deploy forced to fail exits 1.
+- Existing violations: 3 fixed, 0 baselined.
+- Follow-up: none.

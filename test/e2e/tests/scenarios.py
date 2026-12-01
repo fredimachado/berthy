@@ -17,6 +17,9 @@ for path in scenarios:
         errors.append(f"invalid scenario ID: {path.relative_to(root)}")
         continue
     ids[(int(match.group(1)), match.group(2))].append(str(path.relative_to(root)))
+    source = path.read_text()
+    if re.search(r"(?m)^[ \t]*(?:expect_code|expect_eq|expect_contains|expect_not_contains|fail|pass)[ \t]+", source) and not re.search(r"(?m)^finish[ \t]*\s*\Z", source):
+        errors.append(f"scenario with shell assertions must end with finish: {path.relative_to(root)}")
 for paths in ids.values():
     if len(paths) > 1:
         errors.append(f"duplicate scenario ID: {', '.join(paths)}")
