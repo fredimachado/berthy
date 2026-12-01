@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -153,6 +155,56 @@ func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 		t.Errorf("the command's container %s was not stopped: %v", name, f.calls)
 	}
 	requireNothingDeployed(t, f, s)
+}
+
+type preHookStartingFake struct {
+	*cancelFake
+	starting     chan string
+	releaseStart chan struct{}
+}
+
+func (f *preHookStartingFake) StartContainer(ctx context.Context, id string) error {
+	f.starting <- id
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.releaseStart:
+		return errors.New("test released the container start")
+	}
+}
+
+func (f *preHookStartingFake) StopContainer(context.Context, string, int) error {
+	// Docker returns 304 when the container exists but has never started.
+	return &engine.StatusError{Code: http.StatusNotModified}
+}
+
+func TestCancelWhileStartingAPreDeployCommandReleasesTheLock(t *testing.T) {
+	t.Skip("#203: Docker's already-stopped reply leaves the deploy in recovery_required")
+	synctest.Test(t, func(t *testing.T) {
+		f := &preHookStartingFake{
+			cancelFake:   newCancelFake(),
+			starting:     make(chan string, 1),
+			releaseStart: make(chan struct{}),
+		}
+		c, s := cancelController(t, f.cancelFake)
+		c.Engine = f
+		op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
+			a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
+		}))
+		t.Cleanup(func() {
+			close(f.releaseStart)
+			f.releaseCommands()
+		})
+
+		receive(t, f.starting)
+		plan, err := c.Cancel(context.Background(), cancelAdmin, op.ID, false)
+		if err != nil || !plan.Accepted {
+			t.Fatalf("cancel: %+v, %v", plan, err)
+		}
+		got := waitOperation(t, c, op.ID)
+		requireNothingDeployed(t, f.cancelFake, s)
+		requireCancelled(t, got, "failed")
+	})
 }
 
 func TestCancelDuringAMigrationIsRefusedAndTheDeployGoesOn(t *testing.T) {
