@@ -238,6 +238,95 @@ func TestUpdateRoleUsesCurrentVersion(t *testing.T) {
 	}
 }
 
+type handUpdateFake struct {
+	mutationFake
+	events chan engine.Event
+}
+
+func (f *handUpdateFake) Watch(func(engine.Event) bool) (<-chan engine.Event, func()) {
+	return f.events, func() {}
+}
+
+func (f *handUpdateFake) EventsLive() bool { return true }
+
+func (f *handUpdateFake) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
+	if f.live.UpdateStatus.State == "updating" {
+		// Swarm commits completion between the deploy's inspect and write.
+		f.live.UpdateStatus.State = "completed"
+		f.live.Version++
+	}
+	if version != f.live.Version {
+		return &engine.StatusError{Code: 500}
+	}
+	return f.mutationFake.UpdateService(ctx, id, version, spec, auth)
+}
+
+func handUpdateFixture() (*handUpdateFake, state.Intent) {
+	before := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":2}}}`)
+	desired := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":1}}}`)
+	return &handUpdateFake{
+		mutationFake: mutationFake{
+			live:  engine.ServiceSnapshot{ID: "id", Version: 9, Spec: before, UpdateStatus: engine.UpdateStatus{State: "updating"}},
+			tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "c", State: "running", DesiredState: "running", Slot: 2, Labels: map[string]string{"berthy.operation": "op"}}},
+		},
+		events: make(chan engine.Event, 1),
+	}, state.Intent{Kind: "update", Name: "svc", ServiceID: "id", Generation: "op", Before: before, Desired: desired}
+}
+
+func TestDeployWaitsForHandUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, intent := handUpdateFixture()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- updateRole(ctx, &journalFake{}, f, "op", intent, nil, 1, startBudget{}, rolloutTiming{})
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("deploy returned before Swarm completed the hand update: %v", err)
+		default:
+		}
+		f.live.UpdateStatus.State = "completed"
+		f.live.Version++
+		f.events <- engine.Event{Type: "service", ID: "id"}
+		select {
+		case err := <-done:
+			if err != nil || f.updateVersion != 10 || !sameSpec(f.live.Spec, intent.Desired) {
+				t.Fatalf("deploy after hand update: version=%d spec=%s err=%v", f.updateVersion, f.live.Spec, err)
+			}
+		case <-ctx.Done():
+			t.Fatal("deploy did not finish after Swarm completed the hand update")
+		}
+	})
+}
+
+func TestDeployNamesUnsettledHandUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, intent := handUpdateFixture()
+		cutoff := time.Now().Add(time.Minute)
+		err := updateRole(t.Context(), &journalFake{}, f, "op", intent, nil, 1, startBudget{}, rolloutTiming{cutoff: cutoff})
+		var before beforeServiceMutation
+		const want = "deploy deadline exceeded before the previous service update settled"
+		if got := rolloutFallback(err); got != want || !errors.As(err, &before) || f.updateVersion != 0 {
+			t.Fatalf("reason=%q err=%v update version=%d, want %q before mutation", got, err, f.updateVersion, want)
+		}
+	})
+}
+
+func TestDeployNamesUnconfirmedServiceUpdate(t *testing.T) {
+	f, intent := handUpdateFixture()
+	f.live.UpdateStatus.State = "completed"
+	f.live.Version++
+	failing := &uncertainUpdateFake{f.mutationFake}
+	err := updateRole(t.Context(), &journalFake{}, failing, "op", intent, nil, 1, startBudget{}, rolloutTiming{})
+	const want = "service update outcome is uncertain"
+	if got := rolloutFallback(err); got != want {
+		t.Fatalf("reason=%q err=%v, want %q", got, err, want)
+	}
+}
+
 func TestDrainWaitsForRetiringTask(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
