@@ -449,7 +449,7 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 		}
 		report.KeyID = ""
 		if obj, ok := raw.(map[string]any); ok {
-			if v, ok := obj["key_id"]; ok {
+			if v, ok := obj[api.JSONField[api.DoctorReport]("KeyID")]; ok {
 				s, ok := v.(string)
 				if !ok {
 					fmt.Fprintln(errout, "invalid agent response")

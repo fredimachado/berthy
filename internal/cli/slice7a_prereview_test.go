@@ -79,7 +79,7 @@ func TestHeldDiagnosticSpansPreserveProtocol(t *testing.T) {
 	}
 }
 
-func TestSecretRegistryFallbackRetainsTrailingDataBehavior(t *testing.T) {
+func TestSecretRegistryFallbackRejectsTrailingData(t *testing.T) {
 	for _, asJSON := range []bool{false, true} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"registry":"registry.example","services_error":"test-token","services":false} garbage`)
@@ -88,7 +88,7 @@ func TestSecretRegistryFallbackRetainsTrailingDataBehavior(t *testing.T) {
 		var out, errs bytes.Buffer
 		code := sendCommand(context.Background(), server.Client(), base, "/", "test-token", "POST", "secrets", nil, commandFlags{pos: []string{"set", "PASS"}, json: asJSON}, "secret", &out, &errs, "entered-value")
 		server.Close()
-		if code != 0 || strings.Contains(out.String()+errs.String(), "test-token") || !strings.Contains(out.String(), "[redacted]") {
+		if code != 1 || errs.String() != "invalid agent response\n" || out.Len() != 0 || strings.Contains(out.String()+errs.String(), "test-token") {
 			t.Error("fallback changed exit or exposed token")
 		}
 	}
