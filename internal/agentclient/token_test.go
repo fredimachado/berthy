@@ -36,6 +36,7 @@ func TestFindTokenWithANilStoreReadsTheVariableOnly(t *testing.T) {
 	}
 }
 func TestFindTokenWithNeitherSaysWhy(t *testing.T) {
+	e := Environment{URL: "http://host", TokenEnv: "TOK"}
 	for _, tc := range []struct {
 		s    credstore.Store
 		want string
@@ -44,7 +45,7 @@ func TestFindTokenWithNeitherSaysWhy(t *testing.T) {
 		{credtest.NewMemory(), "no token for todo/dev: its token variable is empty and the test store has none saved for it; run berthy setup --new-token, or set the variable (berthy context list names it)"},
 		{credstore.None(), "no token for todo/dev: its token variable is empty and this machine has no credential store; set the variable (berthy context list names it)"},
 	} {
-		_, _, err := FindToken(func(string) string { return "" }, tc.s, "todo", "dev", Environment{})
+		_, _, err := FindToken(func(string) string { return "" }, tc.s, "todo", "dev", e)
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("got %v want %q", err, tc.want)
 		}
@@ -136,6 +137,40 @@ func TestResolveContextCancelsBlockedStore(t *testing.T) {
 func TestTheDefaultTokenStoreIsNone(t *testing.T) {
 	if TokenStore != credstore.None() {
 		t.Fatalf("default token store is %T, want the disabled store", TokenStore)
+	}
+}
+
+func TestResolveRefusesURLFragmentDelimiter(t *testing.T) {
+	t.Setenv("BERTHY_TEST_TOKEN", "secret")
+	s := credtest.NewMemory()
+	old := TokenStore
+	TokenStore = s
+	t.Cleanup(func() { TokenStore = old })
+	for _, raw := range []string{"http://h:7710/#", "http://h:7710/#x"} {
+		t.Run(raw, func(t *testing.T) {
+			calls := s.Calls()
+			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
+			if err == nil || err.Error() != "invalid agent URL" || s.Calls() != calls {
+				t.Fatalf("error %v, store calls %d", err, s.Calls()-calls)
+			}
+		})
+	}
+}
+
+func TestResolveRefusesURLFragmentBeforeMissingToken(t *testing.T) {
+	t.Setenv("BERTHY_TEST_TOKEN", "")
+	s := credtest.NewMemory()
+	old := TokenStore
+	TokenStore = s
+	t.Cleanup(func() { TokenStore = old })
+	for _, raw := range []string{"http://h:7710/#", "http://h:7710/#x"} {
+		t.Run(raw, func(t *testing.T) {
+			calls := s.Calls()
+			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
+			if err == nil || err.Error() != "invalid agent URL" || s.Calls() != calls {
+				t.Fatalf("error %v, store calls %d", err, s.Calls()-calls)
+			}
+		})
 	}
 }
 

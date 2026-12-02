@@ -35,7 +35,11 @@ func StoreKey(project, env string, e Environment) credstore.Key {
 
 // StoreUsable reports whether an entry can address an unambiguous store key.
 func StoreUsable(project, env string, e Environment) bool {
-	return scope.ValidProject(project) && scope.ValidEnvironment(env) && ValidTokenEnv(e.TokenEnv)
+	if !scope.ValidProject(project) || !scope.ValidEnvironment(env) || !ValidTokenEnv(e.TokenEnv) {
+		return false
+	}
+	_, err := ParseAgentURL(e.URL)
+	return err == nil
 }
 
 // MissingTokenError indicates that an entry has no available credential.
@@ -66,7 +70,7 @@ func FindToken(getenv func(string) string, store credstore.Store, project, env s
 		return token, TokenFromEnv, nil
 	}
 	prefix := fmt.Sprintf("no token for %s/%s: its token variable is empty", project, env)
-	if store == nil {
+	if store == nil || !StoreUsable(project, env, e) {
 		return "", "", &MissingTokenError{prefix + " (berthy context list names it)"}
 	}
 	token, err := store.Get(StoreKey(project, env, e))

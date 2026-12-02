@@ -501,6 +501,84 @@ func TestBlockedTokenFixtureCanCleanUpWithoutAStoreCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) { blockTokenStore(t, s) })
 }
 
+func TestContextListSkipsFragmentURLsBeforeStore(t *testing.T) {
+	s, cfg, url, _ := tokenFixture(t)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"CTX_STORE_TOKEN"}}},"frag":{"environments":{"empty":{"url":"http://h:7710/#","token_env":"CTX_STORE_TOKEN"},"pop":{"url":"http://h:7710/#x","token_env":"CTX_STORE_TOKEN"}}}}}`, url)
+	if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := s.Calls()
+	code, out, err := runCLI("context", "list", "--config", cfg)
+	if code != 0 || err != "" || !strings.Contains(out, "demo") || !strings.Contains(out, "frag") || !strings.Contains(out, "http://h:7710/#") || !strings.Contains(out, "http://h:7710/#x") || s.Calls() != calls+1 {
+		t.Fatalf("exit %d out %q err %q calls %d", code, out, err, s.Calls()-calls)
+	}
+	calls = s.Calls()
+	code, out, err = runCLI("context", "list", "--config", cfg, "--json")
+	var rows []struct {
+		Project     string `json:"project"`
+		Environment string `json:"environment"`
+		Stored      bool   `json:"token_stored"`
+	}
+	if code != 0 || err != "" || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 3 || s.Calls() != calls+1 {
+		t.Fatalf("exit %d out %q err %q calls %d", code, out, err, s.Calls()-calls)
+	}
+	for _, r := range rows {
+		if r.Project == "frag" && r.Stored {
+			t.Fatalf("fragment entry marked stored: %q", out)
+		}
+		if r.Project == "demo" && r.Environment == "dev" && !r.Stored {
+			t.Fatalf("good entry not marked stored: %q", out)
+		}
+	}
+}
+
+func TestContextRemoveDeleteTokenRefusesFragmentURL(t *testing.T) {
+	s, cfg, _, _ := tokenFixture(t)
+	body := `{"projects":{"demo":{"environments":{"dev":{"url":"http://h:7710/#","token_env":"CTX_STORE_TOKEN"}}}}}`
+	if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := s.Calls()
+	code, out, err := runCLI("context", "remove", "--project", "demo", "-e", "dev", "--delete-token", "--config", cfg)
+	after, _ := os.ReadFile(cfg)
+	if code != 1 || out != "" || err != "unknown environment or missing token_env\n" || s.Calls() != calls || string(after) != body {
+		t.Fatalf("delete-token: exit %d out %q err %q calls %d file %q", code, out, err, s.Calls()-calls, after)
+	}
+	code, out, err = runCLI("context", "remove", "--project", "demo", "-e", "dev", "--config", cfg)
+	after, _ = os.ReadFile(cfg)
+	if code != 0 || err != "" || s.Calls() != calls || strings.Contains(string(after), "demo") {
+		t.Fatalf("remove: exit %d out %q err %q calls %d file %q", code, out, err, s.Calls()-calls, after)
+	}
+}
+
+func TestContextListUsesTheSameStoreKeyWithAndWithoutATrailingSlash(t *testing.T) {
+	isolatedUserConfig(t)
+	s := credtest.NewMemory()
+	old := agentclient.TokenStore
+	agentclient.TokenStore = s
+	t.Cleanup(func() { agentclient.TokenStore = old })
+	t.Setenv("CTX_SLASH_TOKEN", "")
+	base := "http://10.0.0.5:7710"
+	if err := s.Set(agentclient.StoreKey("demo", "dev", agentclient.Environment{URL: base, TokenEnv: "CTX_SLASH_TOKEN"}), "stored"); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{base, base + "/"} {
+		cfg := filepath.Join(t.TempDir(), "config.json")
+		body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"CTX_SLASH_TOKEN"}}}}}`, raw)
+		if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		calls := s.Calls()
+		code, out, err := runCLI("context", "list", "--config", cfg, "--json")
+		var rows []struct {
+			Stored bool `json:"token_stored"`
+		}
+		if code != 0 || err != "" || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 1 || !rows[0].Stored || s.Calls() != calls+1 {
+			t.Fatalf("url %s: exit %d out %q err %q calls %d", raw, code, out, err, s.Calls()-calls)
+		}
+	}
+}
+
 func TestContextListSkipsUnsafeStoreKeys(t *testing.T) {
 	for _, badProject := range []string{"bad@name", "bad/name", "invalid-var"} {
 		t.Run(badProject, func(t *testing.T) {

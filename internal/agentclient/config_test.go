@@ -232,6 +232,7 @@ func TestResolveAndPutShareTheURLRule(t *testing.T) {
 		"http://user:pw@127.0.0.1:9000",
 		"http://127.0.0.1:9000?x=1",
 		"http://127.0.0.1:9000#frag",
+		"http://127.0.0.1:9000/#",
 		"http://",
 		"ftp://127.0.0.1:9000",
 	}

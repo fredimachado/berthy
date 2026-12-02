@@ -251,6 +251,10 @@ func saveContextToken(project, env string, entry agentclient.Environment, out, e
 		fmt.Fprintln(errout, err)
 		return 1
 	}
+	if !agentclient.StoreUsable(project, env, entry) {
+		fmt.Fprintln(errout, "unknown environment or missing token_env")
+		return 1
+	}
 	store := agentclient.Tokens(ctx)
 	progress := startWait(errout, true, "saving credential")
 	err = store.Set(agentclient.StoreKey(project, env, entry), token)
