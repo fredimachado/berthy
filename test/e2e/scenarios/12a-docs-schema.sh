@@ -55,9 +55,9 @@ expect_contains "the schema is draft-07" "$(cat schema.json)" '"$schema": "http:
 cat > "$WORK/check.py" <<'PY'
 import json, sys
 import jsonschema, yaml
-schema = json.load(open(sys.argv[2]))
+schema = json.load(open(sys.argv[2], encoding="utf-8"))
 jsonschema.Draft7Validator.check_schema(schema)
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 errors = sorted(jsonschema.Draft7Validator(schema).iter_errors(doc), key=lambda e: list(e.path))
 for e in errors[:5]:
     print("/".join(str(p) for p in e.path) + ": " + e.message[:200])
