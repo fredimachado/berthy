@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -231,6 +232,9 @@ func TestAFailedRestoreIsReportedWithAPublicReason(t *testing.T) {
 		"checksum": {fmt.Errorf("volume restore verification failed: %w", backup.ErrChecksumMismatch), "backup checksum mismatch"},
 		"refusal":  {backup.ErrNotFound, "backup not found"},
 		"other":    {errors.New("helper exited 1: /source/secret.txt"), "restore failed"},
+		"decrypt":  {fmt.Errorf("volume restore stream failed: %w", backup.ErrDecrypt), "backup could not be decrypted"},
+		"key":      {backup.ErrBackupKey, "backup key unavailable"},
+		"cut":      {fmt.Errorf("volume restore stream failed: %w", io.ErrUnexpectedEOF), "restore failed"},
 	} {
 		r := &fakeRestorer{err: tc.err}
 		c := restoreController(t, r)

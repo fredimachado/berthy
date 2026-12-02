@@ -87,10 +87,15 @@ var (
 	ErrCommands = Refusal("commands unavailable")
 	// ErrChecksumMismatch means what a restore read from storage is not what the backup recorded. The new volume is removed.
 	ErrChecksumMismatch = errors.New("checksum mismatch")
+	// ErrDecrypt means a sealed backup did not open: altered, cut, or sealed for another object or key. It is backupcrypt.ErrInvalid
+	// itself, so errors.Is finds it through any wrapping, such as the archiver's.
+	ErrDecrypt = backupcrypt.ErrInvalid
+	// ErrBackupKey means the state holds no backup key with the ID the sidecar of a sealed backup names.
+	ErrBackupKey = Refusal("backup key unavailable")
 )
 
 // refusals are the fixed texts that may be shown for any request, such as the text of a failed restore operation.
-var refusals = []Refusal{ErrBackupRunning, ErrUnknownBackup, ErrCredentials, ErrStorage, ErrNotFound, ErrInvalidSidecar, ErrVolumeName, ErrVolumeExists, ErrCommandBackup, ErrVolumeBackup, ErrCommands}
+var refusals = []Refusal{ErrBackupRunning, ErrUnknownBackup, ErrCredentials, ErrStorage, ErrNotFound, ErrInvalidSidecar, ErrVolumeName, ErrVolumeExists, ErrCommandBackup, ErrVolumeBackup, ErrCommands, ErrBackupKey}
 
 // PublicRefusal reports whether s is one of the fixed refusal texts, which hold no names and so may be shown.
 func PublicRefusal(s string) bool { return slices.Contains(refusals, Refusal(s)) }
@@ -898,6 +903,7 @@ type located struct {
 	store   objectstore.Store
 	sidecar Sidecar
 	format  objectFormat
+	key     *backupcrypt.Key // the key a sealed backup opens with, resolved by locate; nil for a plaintext backup
 }
 
 // Check validates a restore into a volume without changing anything: the key names an archive in storage whose sidecar exists and parses,
@@ -979,9 +985,60 @@ func (r *Runner) locate(ctx context.Context, m manifest.Manifest, key string) (l
 			// The archive is not the kind of object its sidecar describes.
 			return located{}, ErrNotFound
 		}
-		return located{store: store, sidecar: sc, format: format}, nil
+		loc := located{store: store, sidecar: sc, format: format}
+		if format.sealed {
+			// The key is resolved here, so a check refuses a backup whose key the state does not hold without reading it.
+			secret, err := r.Store.BackupKey(ctx, sc.KeyID)
+			if errors.Is(err, state.ErrNoBackupKey) {
+				return located{}, ErrBackupKey
+			}
+			if err != nil {
+				return located{}, err
+			}
+			loc.key = &backupcrypt.Key{ID: sc.KeyID, Secret: secret}
+		}
+		return loc, nil
 	}
 	return located{}, ErrNotFound
+}
+
+// plaintext is what a restore reads of the object: raw itself, or for a sealed backup its authenticated plaintext, bound to
+// the object's key.
+func (r *Runner) plaintext(raw io.Reader, loc located, key string) io.Reader {
+	if loc.key == nil {
+		return raw
+	}
+	return backupcrypt.NewReader(raw, *loc.key, r.binding(loc.sidecar.Backup, key))
+}
+
+// readFailure is what a restore reports when reading a backup failed: a sealed backup that does not open is ErrDecrypt, a
+// context that ended is its error, and anything else, such as a cut connection, is ErrStorage. A sealed reader passes storage
+// errors through unwrapped, so a cut is never taken for bad ciphertext.
+func (r *Runner) readFailure(ctx context.Context, err error) error {
+	switch {
+	case errors.Is(err, backupcrypt.ErrInvalid):
+		return ErrDecrypt
+	case ctx.Err() != nil:
+		return ctx.Err()
+	}
+	r.logf(ctx, "restore: reading the backup failed")
+	return ErrStorage
+}
+
+// stickyReader records the first error other than io.EOF that its source returned. A sealed reader passes storage errors
+// through unwrapped and reports ErrInvalid for bad ciphertext, so this keeps whichever one ended the stream, whatever gzip or the
+// command's input copy does with it afterwards.
+type stickyReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *stickyReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && err != io.EOF && s.err == nil {
+		s.err = err
+	}
+	return n, err
 }
 
 // countingHash counts and hashes the bytes written to it.
@@ -1037,7 +1094,9 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 	}
 	labels := (scope.ID{Project: r.Project, Environment: r.Env}).Labels()
 	labels["berthy.restored-from"], labels[RestoreOperationLabel] = key, operationID
-	return r.Archiver.Restore(ctx, intoVolume, io.TeeReader(body, counted), labels, verify)
+	// A sealed archive reaches the helper only chunk by authenticated chunk; one that does not open fails the copy, and the new
+	// volume is removed.
+	return r.Archiver.Restore(ctx, intoVolume, r.plaintext(io.TeeReader(body, counted), loc, key), labels, verify)
 }
 
 // RestoreCommand streams the command backup with this key, decompressed, into the input of a command, which job names. It
@@ -1070,9 +1129,12 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	defer body.Close()
 	hash := sha256.New()
 	counted := &countingHash{h: hash}
-	raw := io.TeeReader(body, counted)
-	input, err := gzip.NewReader(raw)
+	src := &stickyReader{r: r.plaintext(io.TeeReader(body, counted), loc, key)}
+	input, err := gzip.NewReader(src)
 	if err != nil {
+		if src.err != nil {
+			return jobs.Outcome{}, r.readFailure(ctx, src.err)
+		}
 		return jobs.Outcome{}, ErrChecksumMismatch
 	}
 	limit := job.TimeoutDuration()
@@ -1081,6 +1143,10 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	out, err := r.Commands.RunCommand(cctx, m, "restore", loc.sidecar.Backup, id, job, jobs.Streams{Stdin: input})
 	if err != nil && ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
 		out.TimedOut, err = true, nil
+	}
+	// A failed read of the backup is the cause, whatever the command made of its cut input.
+	if src.err != nil {
+		return out, r.readFailure(ctx, src.err)
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -1092,8 +1158,8 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 		return out, &CommandError{Outcome: out, Timeout: limit}
 	}
 	// What the command left unread, which a gzip stream can have after its end, belongs to the digest too.
-	if _, err = io.Copy(io.Discard, raw); err != nil {
-		return out, ErrStorage
+	if _, err = io.Copy(io.Discard, src); err != nil {
+		return out, r.readFailure(ctx, err)
 	}
 	if !matchesSidecar(counted, hash, loc.sidecar) {
 		return out, ErrChecksumMismatch
@@ -1101,7 +1167,8 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	return out, nil
 }
 
-// verify reads the object to its end and compares its size and SHA-256 with the sidecar's, keeping nothing of it.
+// verify reads the object to its end and compares its size and SHA-256 with the sidecar's, keeping nothing of it. A sealed
+// backup is decrypted on the way, so every chunk and the last one's flag are authenticated before any command starts.
 func (r *Runner) verify(ctx context.Context, loc located, key string) error {
 	body, _, err := loc.store.Get(ctx, key)
 	if errors.Is(err, objectstore.ErrNotFound) {
@@ -1114,12 +1181,8 @@ func (r *Runner) verify(ctx context.Context, loc located, key string) error {
 	defer body.Close()
 	hash := sha256.New()
 	counted := &countingHash{h: hash}
-	if _, err = io.Copy(io.Discard, io.TeeReader(body, counted)); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		r.logf(ctx, "restore: reading the backup failed")
-		return ErrStorage
+	if _, err = io.Copy(io.Discard, r.plaintext(io.TeeReader(body, counted), loc, key)); err != nil {
+		return r.readFailure(ctx, err)
 	}
 	if !matchesSidecar(counted, hash, loc.sidecar) {
 		return ErrChecksumMismatch

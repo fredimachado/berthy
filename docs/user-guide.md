@@ -2593,7 +2593,7 @@ berthy restore postgres/command/main-db/20261116T010000Z-7.gz -e prod \
 
 - **The checksum is checked first.** Before the command starts, the agent reads the whole backup once to check its size and SHA-256 against the description file. A backup that is not what was stored is refused with `backup checksum mismatch`, and the command never runs. Then it reads the backup a second time and streams it. The backup is read twice on purpose: a restore can change data, so it must not start from a backup that turns out to be damaged. The price is the bandwidth of one more read.
 - **A failure shows its cause.** A command that exits non-zero fails the restore with `restore command failed`, the exit code, and the last lines of its output, with secret values replaced.
-- **An interrupted restore.** If the agent stops during a restore, the operation ends `interrupted` and says the command may have loaded part of the backup. Look at the target before you run it again.
+- **An interrupted restore.** If the agent stops during a restore, the operation ends `interrupted` and says the command may have loaded part of the backup, as it may also have when reading the backup from storage failed partway (`backup storage unavailable`). Look at the target before you run it again.
 
 The command should load into a scratch database first. To load the real one, stop its writers as in the recipe below.
 

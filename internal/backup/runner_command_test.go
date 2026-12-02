@@ -28,6 +28,10 @@ type fakeCommands struct {
 	err error
 	// in is what the command read of its input.
 	in []byte
+	// inErr is the error that reading its input ended with.
+	inErr error
+	// failOnInput makes a run whose input could not be read return that error, as a runner that reports the failed copy does.
+	failOnInput bool
 	// started is closed once a run has begun.
 	hold chan struct{}
 }
@@ -57,10 +61,14 @@ func (f *fakeCommands) RunCommand(ctx context.Context, _ manifest.Manifest, kind
 		}
 	}
 	if st.Stdin != nil {
-		in, _ := io.ReadAll(st.Stdin)
+		in, inErr := io.ReadAll(st.Stdin)
 		f.mu.Lock()
-		f.in = in
+		f.in, f.inErr = in, inErr
+		failOnInput := f.failOnInput
 		f.mu.Unlock()
+		if failOnInput && inErr != nil {
+			return jobs.Outcome{}, inErr
+		}
 	}
 	if st.Stdout != nil {
 		for _, chunk := range out {
