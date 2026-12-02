@@ -116,7 +116,8 @@ type CommandRunner interface {
 }
 
 // CommandError is a command that did not do its work: it exited non-zero, ran past its time limit or could not run. Its text is
-// worded for a run's detail, with the end of the command's standard error, which holds the reason.
+// worded for a run's detail, with the end of the command's standard error, which holds the reason. A command of an encrypted
+// backup, or one fed an encrypted backup, keeps none of its output: what it printed can be the backup's data.
 type CommandError struct {
 	Outcome jobs.Outcome
 	// Timeout is the time limit the command had.
@@ -689,6 +690,10 @@ func (p *Pending) transferCommand(ctx context.Context) (size int64, sum, stage s
 		if cerr != nil && tctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
 			out.TimedOut, cerr = true, nil
 		}
+		if p.format.sealed {
+			// What the command printed can be the data it was dumping, which this backup keeps only sealed.
+			out.Output = ""
+		}
 		var failure error
 		stage := "command failed"
 		switch {
@@ -1143,6 +1148,10 @@ func (r *Runner) RestoreCommand(ctx context.Context, m manifest.Manifest, key st
 	out, err := r.Commands.RunCommand(cctx, m, "restore", loc.sidecar.Backup, id, job, jobs.Streams{Stdin: input})
 	if err != nil && ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
 		out.TimedOut, err = true, nil
+	}
+	if loc.format.sealed {
+		// What the command printed can be the decrypted input it read, which must not reach a run's steps or its reason.
+		out.Output = ""
 	}
 	// A failed read of the backup is the cause, whatever the command made of its cut input.
 	if src.err != nil {

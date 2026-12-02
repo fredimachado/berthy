@@ -246,7 +246,8 @@ const restoreStderrSteps = 20
 
 // runRestoreCommand feeds the backup to the command. The restorer checks the backup's digest before the command starts, so a
 // backup that is not what was stored never reaches it. A command that fails is reported with its exit code and the last lines of
-// its output, with the secrets in them replaced.
+// its output, with the secrets in them replaced. A command fed an encrypted backup reports only how it ended: the restorer keeps
+// none of its output, which can be the decrypted backup.
 func (c *Controller) runRestoreCommand(ctx context.Context, op state.Operation, req Request, step func(string)) state.Outcome {
 	job, target, err := c.restoreJob(ctx, req)
 	if err != nil {
