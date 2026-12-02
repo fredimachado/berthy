@@ -27,6 +27,7 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/dialtest"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -130,6 +131,7 @@ func testConfig(u *url.URL, dir string) Config {
 		Target:       &agentclient.Target{Project: "demo", Env: "dev", Base: u, Prefix: base, Token: testToken},
 		ManifestDir:  dir,
 		Version:      "test",
+		Writes:       true,
 		PollInterval: 2 * time.Millisecond,
 	}
 }
@@ -241,6 +243,38 @@ func TestToolsListIsExactlyTheToolSet(t *testing.T) {
 				t.Error("execute_resource_command is not marked destructive")
 			}
 		}
+	}
+}
+
+func TestTheZeroConfigOffersOnlyReadTools(t *testing.T) {
+	agent, u := newFakeAgent(t)
+	agent.on(http.MethodPost, "restart", http.StatusForbidden, `{"code":"forbidden","message":"forbidden"}`)
+	cfg := testConfig(u, t.TempDir())
+	cfg.Writes = false
+	cs := connect(t, cfg)
+	list, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	want := []string{"describe_resource", "doctor", "get_deploy_diagnostics", "get_stats", "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "wait_for_resources"}
+	if !slices.Equal(names, want) {
+		t.Errorf("tools %v, want %v", names, want)
+	}
+	_, err = cs.CallTool(t.Context(), &sdk.CallToolParams{
+		Name:      "execute_resource_command",
+		Arguments: map[string]any{"command": "restart", "resource_name": "web"},
+	})
+	var rpc *jsonrpc.Error
+	if !errors.As(err, &rpc) || rpc.Code != jsonrpc.CodeInvalidParams || !strings.Contains(rpc.Message, "unknown tool") {
+		t.Errorf("calling execute_resource_command returned %v, want invalid params with unknown tool", err)
+	}
+	if got := agent.requests(); len(got) != 0 {
+		t.Errorf("the read-only server sent %d agent requests, want zero", len(got))
 	}
 }
 
@@ -952,26 +986,15 @@ func TestDoctorSummaryNamesFailingChecks(t *testing.T) {
 func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 	t.Setenv("BERTHY_MCP_CT", testToken)
 	t.Setenv("BERTHY_MCP_SU", testToken)
-	cardioN, sliceN := new(atomic.Int32), new(atomic.Int32)
-	serve := func(project string, n *atomic.Int32) *url.URL {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n.Add(1)
-			if r.URL.Path != "/v1/projects/"+project+"/environments/prod/apps" {
-				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `[{"ref":{"kind":"image","name":"api"}}]`)
-		}))
-		t.Cleanup(srv.Close)
-		u, err := url.Parse(srv.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return u
+	cardioAgent, cardio := newFakeAgent(t)
+	sliceAgent, slice := newFakeAgent(t)
+	const sliceBase = "/v1/projects/sliceup/environments/prod/"
+	sliceAgent.routes["GET "+sliceBase+"whoami"] = func(request) reply {
+		return reply{Status: 200, Body: deployAgentIdentity}
 	}
-	cardio, slice := serve("cardiotennis", cardioN), serve("sliceup", sliceN)
+	sliceAgent.routes["GET "+sliceBase+"apps"] = func(request) reply {
+		return reply{Status: 200, Body: `[{"ref":{"kind":"image","name":"api"}}]`}
+	}
 	cfg := filepath.Join(t.TempDir(), "config.json")
 	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_MCP_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_MCP_SU"}}}}}`, cardio.String(), slice.String())
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
@@ -982,31 +1005,14 @@ func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	var stderr lockedBuffer
-	done := make(chan int, 1)
-	go func() {
-		code := Run(t.Context(), []string{"-e", "prod", "--project", "sliceup", "--config", cfg, "--manifest-dir", dir}, inR, outW, &stderr)
-		outW.Close()
-		done <- code
-	}()
-	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "v1"}, nil)
-	cs, err := client.Connect(context.Background(), &sdk.IOTransport{Reader: io.NopCloser(outR), Writer: inW}, nil)
-	if err != nil {
-		t.Fatalf("connect: %v\nstderr: %s", err, stderr.String())
+	_, stderr := runMCPSession(t, []string{"-e", "prod", "--project", "sliceup", "--config", cfg, "--manifest-dir", dir}, func(ctx context.Context, cs *sdk.ClientSession) {
+		requireRunResources(t, ctx, cs)
+	})
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
 	}
-	res := call(t, cs, "list_resources", nil)
-	if res.IsError || !strings.Contains(text(t, res), "api") {
-		t.Fatalf("list_resources: %v %q", res.IsError, text(t, res))
-	}
-	cs.Close()
-	if code := <-done; code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr.String())
-	}
-	if cardioN.Load() != 0 || sliceN.Load() != 1 {
-		t.Fatalf("requests: cardio %d slice %d", cardioN.Load(), sliceN.Load())
-	}
+	requireRunRequests(t, cardioAgent)
+	requireRunRequests(t, sliceAgent, sliceBase+"whoami", sliceBase+"apps")
 
 	var out, errs bytes.Buffer
 	if code := Run(t.Context(), []string{"-e", "prod", "--project", "Bad_Name", "--config", cfg}, strings.NewReader(""), &out, &errs); code != 2 || !strings.Contains(errs.String(), "valid --project required") || out.Len() != 0 {

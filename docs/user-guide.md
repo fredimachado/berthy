@@ -2836,6 +2836,14 @@ Put this in the client's `.mcp.json` (adjust the paths):
 
 The CLI configuration file is the same one as everywhere (`token_env` names the variable). The token comes only from the environment the client runs in; MCP never reads the credential store. Use an agent token made with `berthy token create --agent` so changes can be held for approval. It is never printed and never in a tool result. `--manifest-dir` (otherwise discovered from the working directory) is where `deploy` reads the manifest and a Compose app's file. The AI agent's `version` for `api` on prod must be a digest.
 
+At startup, the server lists `execute_resource_command` only when `GET whoami` describes an agent token with the `deploy` or `admin` scope. Otherwise the server offers ten read-only tools and prints one line to stderr explaining why. For example, an older agent may produce this line.
+
+```text
+berthy mcp offers read tools only: the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)
+```
+
+For example, the v0.8.0 agent still answers `list_resources` in this mode. Restart the MCP server after upgrading the agent or changing the token so it checks write access again.
+
 The tools:
 
 | Tool | Same as | Inputs |
@@ -2852,7 +2860,7 @@ The tools:
 | `list_approvals` | `approvals --all` | none |
 | `execute_resource_command` | `deploy`, `rollback`, `restart`, `backup run`, `restore` | see below |
 
-`execute_resource_command` takes `command` (one of `deploy`, `rollback`, `restart`, `backup_run`, `restore`) and the fields that command needs: `resource_name`, `version`, `to` (a release id), `role`, `backup_name`, `backup_key`, `into_volume`, `dry_run`. A field that does not belong to the command, or a missing one, is a tool error before anything reaches the agent. All tools are read-only except this one, and the tools say so in their MCP annotations.
+`execute_resource_command` takes `command` (one of `deploy`, `rollback`, `restart`, `backup_run`, `restore`) and the fields that command needs: `resource_name`, `version`, `to` (a release id), `role`, `backup_name`, `backup_key`, `into_volume`, `dry_run`. A field that does not belong to the command, or a missing one, is a tool error before anything reaches the agent. The ten read tools carry read-only MCP annotations. When offered, this tool carries a destructive annotation.
 
 Its result is one of:
 
@@ -2863,7 +2871,7 @@ Its result is one of:
 - **Plan.** With `dry_run`: `{"dry_run": true, "plan": ...}`. Never held.
 - **Refused.** The wrong scope, a held deploy lock, an unknown app: a tool error with the agent's message.
 
-Some commands have no MCP tool on purpose: `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `lock`, `ingress apply`, `job run`, `cancel`, `job cancel`, `alerts test`, `state-backup`, `key rotate`, `secret`, `recovery resolve`, `approve` and `reject`. An AI agent can deploy, roll back, restart, back up and restore; the rest stays with people and the CLI.
+Some commands have no MCP tool on purpose: `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `lock`, `ingress apply`, `job run`, `cancel`, `job cancel`, `alerts test`, `state-backup`, `key rotate`, `secret`, `recovery resolve`, `approve` and `reject`. When the write tool is available, an AI agent can deploy, roll back, restart, back up and restore within its token's scope.
 
 The server also offers three prompts. A client lists them and a person or an agent picks one. Each is a fixed walk through the tools above, filled in with its argument. A prompt only reads.
 
@@ -2873,7 +2881,7 @@ The server also offers three prompts. A client lists them and a person or an age
 | `troubleshoot_resource` | `resource_name` | `describe_resource`, recent `list_console_logs`, `doctor`, `get_stats` |
 | `health_report` | none | `list_resources`, `doctor`, `list_backups` and the pending approvals: one summary of the environment |
 
-A fix a prompt suggests is a separate `execute_resource_command` call, with its usual holds. Each prompt says what to do when a tool answers 403: the token's scope is too low, and the person decides whether the token gets the scope. For example, `get_deploy_diagnostics` needs a `deploy` token, so a `read` token gets a 403 there. A prompt with an unknown name or a missing argument is refused with an `invalid params` error.
+A prompt that suggests a fix names a separate `execute_resource_command` call when the tool is available, with its usual holds. In read-only mode it names the `berthy` command a person can run. Each prompt says what to do when a tool answers 403: the token's scope is too low, and the person decides whether the token gets the scope. For example, `get_deploy_diagnostics` needs a `deploy` token, so a `read` token gets a 403 there. A prompt with an unknown name or a missing argument is refused with an `invalid params` error.
 
 ---
 
@@ -3526,7 +3534,7 @@ A token marked `agent` has the scope it says. The mark only decides whether its 
 
 ### MCP tools
 
-See [step 11](#connect-an-ai-agent-through-mcp). Eleven tools: `list_resources`, `describe_resource`, `list_console_logs`, `get_stats`, `list_deploys`, `get_deploy_diagnostics`, `list_backups`, `wait_for_resources`, `doctor`, `list_approvals` (all read-only) and `execute_resource_command` (`deploy`, `rollback`, `restart`, `backup_run`, `restore`). Three prompts: `explain_failed_deploy`, `troubleshoot_resource` and `health_report`, described in step 11.
+See [step 11](#connect-an-ai-agent-through-mcp). The ten read-only tools are `list_resources`, `describe_resource`, `list_console_logs`, `get_stats`, `list_deploys`, `get_deploy_diagnostics`, `list_backups`, `wait_for_resources`, `doctor` and `list_approvals`. The write tool, `execute_resource_command` (`deploy`, `rollback`, `restart`, `backup_run`, `restore`), requires `GET whoami`, so the agent needs the release that ships it. It also requires an agent token with the `deploy` or `admin` scope. Step 11 also describes the three prompts, `explain_failed_deploy`, `troubleshoot_resource` and `health_report`.
 
 ### Terminal UI keys
 

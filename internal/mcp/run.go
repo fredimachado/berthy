@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"berthy/internal/agentclient"
@@ -21,6 +22,35 @@ const Version = "dev"
 type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
+
+// readOnly is how every stderr reason starts: berthy mcp offers read tools only.
+const readOnly = "berthy mcp offers read tools only: "
+
+// writeAccess decides from the agent's description of the token whether the server offers execute_resource_command. reason is
+// the one stderr line when it does not, and "" when it does; it never holds the token.
+func writeAccess(id agentclient.Identity, err error, t *agentclient.Target) (writes bool, reason string) {
+	if err != nil {
+		var statusErr *agentclient.HTTPStatusError
+		switch {
+		case errors.As(err, &statusErr):
+			if statusErr.Status == http.StatusNotFound {
+				return false, readOnly + "the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)"
+			}
+			return false, readOnly + fmt.Sprintf("cannot verify the token: agent returned HTTP %d", statusErr.Status)
+		case errors.Is(err, agentclient.ErrInvalidResponse):
+			return false, readOnly + "cannot verify the token: invalid agent response"
+		default:
+			return false, readOnly + "cannot verify the token: " + agentclient.ConnectionMessage(t.Base, err, t.Redact)
+		}
+	}
+	if !id.Agent {
+		return false, readOnly + "the token is not an agent token, so the agent would not hold its changes for approval; give berthy mcp a token made with berthy token create --agent"
+	}
+	if id.Scope == "deploy" || id.Scope == "admin" {
+		return true, ""
+	}
+	return false, readOnly + "the agent token has the read scope; execute_resource_command needs deploy or admin"
+}
 
 // Run is "berthy mcp -e ENV [--project NAME] [--config CONFIG] [--manifest-dir DIR]": it serves MCP over stdin and stdout until
 // stdin ends or the process is stopped. Nothing but protocol messages goes to stdout; every other line goes to stderr, and none
@@ -74,7 +104,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return 1
 	}
-	server := NewServer(Config{Target: target, ConfigPath: config, ManifestDir: dir, Version: Version})
+	client := agentclient.NewHTTPClient()
+	id, err := agentclient.TokenIdentity(ctx, client, target)
+	writes, reason := writeAccess(id, err, target)
+	if !writes {
+		fmt.Fprintln(stderr, reason)
+	}
+	server := NewServer(Config{Target: target, ConfigPath: config, ManifestDir: dir, Version: Version, HTTP: client, Writes: writes})
 	err = server.Run(ctx, &sdk.IOTransport{Reader: io.NopCloser(stdin), Writer: nopCloser{stdout}})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(stderr, "mcp server stopped:", target.Redact(err.Error()))

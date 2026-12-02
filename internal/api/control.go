@@ -28,6 +28,14 @@ type TokenInfo struct {
 	Expires  *time.Time `json:"expires,omitempty"`
 	LastUsed *time.Time `json:"last_used,omitempty"`
 }
+
+// CallerInfo answers GET whoami: the scope and agent mark of the token the request carries. It names nothing that identifies
+// the token.
+type CallerInfo struct {
+	Scope string `json:"scope"`
+	Agent bool   `json:"agent"`
+}
+
 type TokenCreateResult struct {
 	Action  string     `json:"action,omitempty"`
 	Agent   bool       `json:"agent"`

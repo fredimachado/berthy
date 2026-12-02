@@ -187,6 +187,12 @@ func (rt *routeRuntime) tokenEntries(call routeCall) ([]tokenEntry, time.Time, b
 	return entries, rt.c.now(), true
 }
 
+// handleWhoami answers GET whoami with the scope and agent mark of the calling token. MCP decides from it whether to offer
+// a write tool; the approval gate still decides every change.
+func (rt *routeRuntime) handleWhoami(call routeCall) {
+	_ = json.NewEncoder(call.w).Encode(api.CallerInfo{Scope: call.scope, Agent: call.actor.Agent}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
 func (rt *routeRuntime) handleTokens(call routeCall) {
 	entries, _, ok := rt.tokenEntries(call)
 	if !ok {

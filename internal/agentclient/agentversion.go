@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"berthy/internal/api"
 	"berthy/internal/manifest"
+	"berthy/internal/strictjson"
 	"berthy/internal/version"
 )
 
@@ -129,6 +131,51 @@ func AgentProtection(ctx context.Context, c *http.Client, t *Target) (Protection
 type HTTPStatusError struct{ Status int }
 
 func (e *HTTPStatusError) Error() string { return fmt.Sprintf("agent returned HTTP %d", e.Status) }
+
+// Identity is what the agent says about the token a request carries.
+type Identity struct {
+	Scope string // "read", "deploy" or "admin"
+	Agent bool
+}
+
+// TokenIdentity asks the agent of t to describe t's token (GET whoami). A transport failure is returned as Do returns it; a
+// non-200 answer is *HTTPStatusError; a body that is not valid UTF-8, or not one object with "scope" (one of read, deploy,
+// admin) and "agent" (a JSON boolean), each exactly once and spelled exactly, is ErrInvalidResponse. Case variants of either
+// key are refused, even alongside the exact key. Other keys are ignored so a later agent can add members.
+func TokenIdentity(ctx context.Context, c *http.Client, t *Target) (Identity, error) {
+	data, status, err := Do(ctx, c, t.Base, t.Prefix, t.Token, http.MethodGet, "whoami", "", nil)
+	if err != nil {
+		return Identity{}, err
+	}
+	if status != http.StatusOK {
+		return Identity{}, &HTTPStatusError{status}
+	}
+	if !utf8.Valid(data) {
+		return Identity{}, ErrInvalidResponse
+	}
+	var members map[string]json.RawMessage
+	if strictjson.Unmarshal(data, &members) != nil {
+		return Identity{}, ErrInvalidResponse
+	}
+	scopeKey, agentKey := api.JSONField[api.CallerInfo]("Scope"), api.JSONField[api.CallerInfo]("Agent")
+	for key := range members {
+		if (key != scopeKey && strings.EqualFold(key, scopeKey)) || (key != agentKey && strings.EqualFold(key, agentKey)) {
+			return Identity{}, ErrInvalidResponse
+		}
+	}
+	var id Identity
+	if json.Unmarshal(members[scopeKey], &id.Scope) != nil || !slices.Contains([]string{"read", "deploy", "admin"}, id.Scope) {
+		return Identity{}, ErrInvalidResponse
+	}
+	switch string(members[agentKey]) {
+	case "true":
+		id.Agent = true
+	case "false":
+	default:
+		return Identity{}, ErrInvalidResponse
+	}
+	return id, nil
+}
 
 func readAgentInfo(ctx context.Context, c *http.Client, t *Target) (api.AgentInfo, error) {
 	data, status, err := Do(ctx, c, t.Base, t.Prefix, t.Token, "GET", "agent", "", nil)
