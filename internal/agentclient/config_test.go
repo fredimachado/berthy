@@ -28,6 +28,8 @@ func TestPutAddsAnEntryAndKeepsTheOthers(t *testing.T) {
 
 func TestPutRefuses(t *testing.T) {
 	good := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
+	longHost := strings.Repeat("a", 64)
+	const spacedHost, escapeHost = "bad label", "rack\x1b"
 	for _, tc := range []struct {
 		name, project, env string
 		e                  Environment
@@ -41,6 +43,9 @@ func TestPutRefuses(t *testing.T) {
 		{"URL without a host", "demo", "dev", Environment{URL: "http://", TokenEnv: "BERTHY_TEST_TOKEN"}},
 		{"variable with a dash", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY-TEST"}},
 		{"variable with a leading digit", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "1TOKEN"}},
+		{"host with a space", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: spacedHost}},
+		{"host too long", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: longHost}},
+		{"host with an escape", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: escapeHost}},
 	} {
 		c := Config{}
 		changed, err := c.Put(tc.project, tc.env, tc.e)
@@ -48,7 +53,7 @@ func TestPutRefuses(t *testing.T) {
 			t.Errorf("%s: changed=%v err=%v", tc.name, changed, err)
 			continue
 		}
-		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project"} {
+		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b"} {
 			if strings.Contains(err.Error(), leaked) {
 				t.Errorf("%s: the refusal repeats %q: %v", tc.name, leaked, err)
 			}
@@ -56,6 +61,44 @@ func TestPutRefuses(t *testing.T) {
 		if len(c.Projects) != 0 {
 			t.Errorf("%s: wrote an entry: %+v", tc.name, c)
 		}
+	}
+}
+
+func TestWriteConfigOmitsAnUnsetHost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	var c Config
+	entry := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
+	if _, err := c.Put("demo", "dev", entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"host"`) {
+		t.Fatalf("config contains an unset host: %s", b)
+	}
+
+	entry.Host = "rack-1"
+	if _, err := c.Put("demo", "dev", entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseConfig(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := got.Projects["demo"].Environments["dev"]; e != entry {
+		t.Fatalf("entry after round trip = %+v, want %+v", e, entry)
 	}
 }
 

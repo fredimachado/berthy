@@ -41,6 +41,45 @@ func TestContextAddWritesAnEntryThatTheOtherCommandsUse(t *testing.T) {
 	}
 }
 
+func TestContextAddKeepsTheHostLabelUnlessGiven(t *testing.T) {
+	isolatedUserConfig(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("CTX_HOST_TOKEN", "test-token")
+	for _, tc := range []struct {
+		name, url, wantHost string
+		hostArgs            []string
+	}{
+		{"set", "http://127.0.0.1:9000", "nas", []string{"--host", "nas"}},
+		{"keep", "http://127.0.0.1:9001", "nas", nil},
+		{"clear", "http://127.0.0.1:9001", "", []string{"--host", ""}},
+	} {
+		args := []string{"context", "add", "--project", "demo", "-e", "dev", "--url", tc.url, "--token-env", "CTX_HOST_TOKEN", "--config", cfg}
+		code, _, errs := runCLI(append(args, tc.hostArgs...)...)
+		if code != 0 {
+			t.Fatalf("%s: exit %d stderr %q", tc.name, code, errs)
+		}
+		b, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := agentclient.ParseConfig(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := got.Projects["demo"].Environments["dev"]
+		if entry.URL != tc.url || entry.Host != tc.wantHost {
+			t.Fatalf("%s: entry = %+v, want URL %q and host %q", tc.name, entry, tc.url, tc.wantHost)
+		}
+		if tc.wantHost == "" && strings.Contains(string(b), `"host"`) {
+			t.Fatalf("%s: config still has a host key: %s", tc.name, b)
+		}
+	}
+	code, _, errs := runCLI("context", "add", "--project", "demo", "-e", "dev", "--url", "http://127.0.0.1:9001", "--token-env", "CTX_HOST_TOKEN", "--config", cfg, "--host", "bad label")
+	if code != 2 || !strings.Contains(errs, "invalid host label") || strings.Contains(errs, "bad label") {
+		t.Fatalf("invalid host: exit %d stderr %q", code, errs)
+	}
+}
+
 func TestContextAddCreatesTheFileAndItsDirectory(t *testing.T) {
 	isolatedUserConfig(t)
 	dir := filepath.Join(t.TempDir(), "fresh")

@@ -49,7 +49,7 @@ func cliConfigStep(ctx context.Context, s *Session) (string, string, error) {
 		tokenEnv = have.TokenEnv
 	}
 	s.TokenEnv = tokenEnv
-	want := agentclient.Environment{URL: url, TokenEnv: tokenEnv}
+	want := agentclient.Environment{URL: url, TokenEnv: tokenEnv, Host: have.Host}
 	s.cliEntry = want
 	s.cliConfigKnown = true
 	changed, err := c.Put(project, env, want)

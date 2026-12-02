@@ -36,6 +36,8 @@ var ErrInvalidResponse = errors.New("invalid agent response")
 type Environment struct {
 	URL      string `json:"url"`
 	TokenEnv string `json:"token_env"`
+	// Host is an optional display label for grouping entries in the ui picker. It never selects a URL or a credential.
+	Host string `json:"host,omitempty"`
 }
 
 // Project is one project's entry of the CLI configuration: its environments.

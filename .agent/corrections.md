@@ -148,10 +148,10 @@
 - Follow-up: none.
 
 ## 2026-11-30: Preserve picker filtering
-- Rule: In the startup picker, pass filter text and Escape to Huh while filtering, because they otherwise dismiss the picker.
+- Rule: The startup picker owns the filter query and handles its edit keys and Escape. It gives Huh only the matching rows, rebuilds Huh's cached view after changing options, and blocks submission when nothing matches.
 - Level: 2; the active filter is runtime state.
-- Enforced by: `TestStartupPickerFilterDoesNotDismiss`.
-- Proven: Restoring unconditional dismissal made the test fail on `q`.
+- Enforced by: `TestStartupPickerFilterDoesNotDismiss` and `TestStartupPickerShowsNoMatchAndRecovers`.
+- Proven: Passing all rows through refresh exposed a nonmatching row. Forwarding Enter on an empty match submitted a hidden row.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
 
@@ -310,3 +310,35 @@
 - Validate the whole stdout line before decoding with the JSON-RPC SDK. Require exactly one payload key on a response and count a null result as present. Tests cover trailing text, a diagnostic with an ID, both payload keys, and a null result.
 - Level: 2. The regression tests exercise wire data and real process pipes. Removing each check or close reproduces the corresponding test failure.
 - Existing violations: Three fixed. No baselines or follow-up required.
+
+## 2026-12-02: Drain picker reads before exit
+- Rule: In the startup picker, cancel and join the row readers. A reader gives up its saved-token lookup on cancellation or timeout, because the native keyring call may never return.
+- Level: 2. The tests hold reader cleanup and the native lookup behind separate events.
+- Enforced by: `TestStartupPickerDrainsReadsBeforeClosing` and `TestStartupPickerAbandonsBlockedSavedTokenLookup`.
+- Proven: Removing the picker join let a reader outlive the picker. Restoring the keyring drain made both the close and timeout tests hit their watchdogs.
+- Existing violations: 1 fixed in the second review round, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Redact fleet operation labels
+- Rule: In fleet reads, redact the row's bearer from both operation labels before building the row, because even a successful response can echo the credential.
+- Level: 2.
+- Enforced by: `TestFleetRowHandlesOperationReplies/echoes_the_bearer`.
+- Proven: Skipping redaction on either field exposed the test bearer.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Match the operation to the audit entry
+- Rule: In the fleet status client, accept an operation only when its ID matches the audit entry, because a successful request can return another operation's outcome.
+- Level: 2.
+- Enforced by: `TestFleetRowHandlesOperationReplies/mismatched_operation_ID`.
+- Proven: Dropping the ID check displayed the wrong outcome on a healthy row.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Fit the picker filter to the terminal
+- Rule: In the startup picker, render a cell-limited query window around the cursor, because pasted input can be wider than the terminal.
+- Level: 2.
+- Enforced by: `TestStartupPickerScrollsLongFilterWithinWidth`.
+- Proven: Rendering the full query overflowed, and pinning the window to the start hid the cursor end.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.

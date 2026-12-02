@@ -5,20 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/scope"
 
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type targetChoice struct {
 	id         scope.ID
 	url        string
+	group      string // Display and filter only.
 	configured bool
 }
 
@@ -37,7 +42,11 @@ func startupChoices(c agentclient.Config, project, env string) []targetChoice {
 		if err == nil {
 			url = u.String()
 		}
-		choices = append(choices, targetChoice{id: id, url: url, configured: true})
+		group := url
+		if agentclient.ValidHostLabel(entry.Host) {
+			group = entry.Host
+		}
+		choices = append(choices, targetChoice{id: id, url: url, group: group, configured: true})
 	}
 	return choices
 }
@@ -74,8 +83,11 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 	if err != nil {
 		return scope.ID{}, false, err
 	}
+	client := agentclient.NewHTTPClient()
+	defer client.CloseIdleConnections()
 	var selected scope.ID
-	model := newStartupPicker(choices, notices, &selected)
+	model := newStartupPicker(ctx, choices, notices, &selected, readFleetRow(path, client))
+	defer model.stopReads()
 	if model.field == nil {
 		return scope.ID{}, false, nil
 	}
@@ -92,39 +104,48 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 	return selected, true, nil
 }
 
-func newStartupPicker(choices []targetChoice, notices []string, selected *scope.ID) *startupPicker {
+func newStartupPicker(ctx context.Context, choices []targetChoice, notices []string, selected *scope.ID, read fleetReader) *startupPicker {
+	m := &startupPicker{
+		selected: selected, query: textinput.New(), notices: viewport.New(),
+		statuses: make(map[scope.ID]fleetStatus), width: 80,
+	}
 	configured := make(map[scope.ID]string)
 	for _, choice := range choices {
 		if choice.configured {
 			configured[choice.id] = choice.url
+			m.rows = append(m.rows, choice)
 		}
 	}
-	var options []huh.Option[scope.ID]
 	for _, choice := range choices {
 		if choice.configured {
-			options = append(options, huh.NewOption(choice.id.String()+" at "+choice.url, choice.id))
+			continue
+		}
+		if url, found := configured[choice.id]; found {
+			notices = append(notices, fmt.Sprintf("%s at %s: not configured here; this config uses %s for it", choice.id, choice.url, url))
 		} else {
-			if url, found := configured[choice.id]; found {
-				notices = append(notices, fmt.Sprintf("%s at %s: not configured here; this config uses %s for it", choice.id, choice.url, url))
-			} else {
-				notices = append(notices, fmt.Sprintf("%s at %s: not configured; add it with berthy context add", choice.id, choice.url))
-			}
+			notices = append(notices, fmt.Sprintf("%s at %s: not configured; add it with berthy context add", choice.id, choice.url))
 		}
 	}
-	if len(options) == 0 {
+	if len(m.rows) == 0 {
 		return &startupPicker{}
 	}
-	field := huh.NewSelect[scope.ID]().Title("Choose a context").Options(options...).Value(selected)
-	form := huh.NewForm(huh.NewGroup(field)).WithShowHelp(true)
-	form.SubmitCmd = tea.Quit
-	form.CancelCmd = tea.Quit
-	view := viewport.New()
-	view.SoftWrap = true
+	m.ctx, m.cancel = context.WithCancel(ctx)
+	m.read = read
+	slices.SortStableFunc(m.rows, func(a, b targetChoice) int { return strings.Compare(a.group, b.group) })
+	m.query.SetVirtualCursor(false)
+	m.field = huh.NewSelect[scope.ID]().Title("Choose a context").Options(m.options()...).Value(selected)
+	keymap := huh.NewDefaultKeyMap()
+	keymap.Select.Filter.SetEnabled(false)
+	m.form = huh.NewForm(huh.NewGroup(m.field)).WithKeyMap(keymap).WithShowHelp(true)
+	m.form.SubmitCmd = tea.Quit
+	m.form.CancelCmd = tea.Quit
+	m.notices.SoftWrap = true
 	for i := range notices {
 		notices[i] = agentclient.TerminalSafe(notices[i])
 	}
-	view.SetContent(strings.Join(notices, "\n"))
-	return &startupPicker{form: form, field: field, notices: view, noticeText: notices}
+	m.noticeText = notices
+	m.notices.SetContent(strings.Join(notices, "\n"))
+	return m
 }
 
 func discoverChoices(ctx context.Context, path string, choices []targetChoice, project, env string) ([]targetChoice, []string, error) {
@@ -166,48 +187,245 @@ func discoverChoices(ctx context.Context, path string, choices []targetChoice, p
 }
 
 type startupPicker struct {
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	read                   fleetReader
+	readMu                 sync.Mutex
+	reads                  sync.WaitGroup
 	form                   *huh.Form
 	field                  *huh.Select[scope.ID]
+	rows                   []targetChoice
+	statuses               map[scope.ID]fleetStatus
+	query                  textinput.Model
+	filtering              bool
+	selected               *scope.ID
 	notices                viewport.Model
 	noticeText             []string
+	width, height          int
 	dismissed, interrupted bool
 }
 
-func (m *startupPicker) Init() tea.Cmd { return m.form.Init() }
-func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if key, ok := msg.(tea.KeyPressMsg); ok {
-		switch key.String() {
-		case "ctrl+c":
-			m.interrupted = true
-			return m, tea.Quit
-		case "esc", "q":
-			if m.field == nil || !m.field.GetFiltering() {
-				m.dismissed = true
-				return m, tea.Quit
+func (m *startupPicker) visibleRows() []targetChoice {
+	query := strings.ToLower(m.query.Value())
+	if query == "" {
+		return m.rows
+	}
+	var rows []targetChoice
+	for _, row := range m.rows {
+		if strings.Contains(strings.ToLower(row.group), query) || strings.Contains(strings.ToLower(row.id.String()), query) {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func (m *startupPicker) options() []huh.Option[scope.ID] {
+	rows := m.visibleRows()
+	budget := max(m.width-4, 0)
+	hostWidth, idWidth, outcomeWidth := fleetWidths(rows, budget)
+	options := make([]huh.Option[scope.ID], 0, len(rows))
+	for i, row := range rows {
+		var host string
+		if i == 0 || row.group != rows[i-1].group {
+			host = sanitize(row.group)
+		}
+		health, outcome := "checking…", ""
+		if status, ok := m.statuses[row.id]; ok {
+			health, outcome = status.cells(outcomeWidth)
+		}
+		label := fit(host, hostWidth) + fleetGap + fit(row.id.String(), idWidth) + fleetGap + fit(health, fleetHealthWidth) + fleetGap + outcome
+		options = append(options, huh.NewOption(clip(label, budget), row.id))
+	}
+	return options
+}
+
+// pickerRebuildMsg makes huh rebuild the group's cached view without interpreting a key.
+type pickerRebuildMsg struct{}
+
+func (m *startupPicker) refresh() {
+	rows := m.visibleRows()
+	if len(rows) == 0 {
+		return // huh ignores empty options. The picker renders the empty result.
+	}
+	in := func(id scope.ID) bool {
+		return slices.ContainsFunc(rows, func(row targetChoice) bool { return row.id == id })
+	}
+	keep := rows[0].id
+	if id, ok := m.field.Hovered(); ok && in(id) {
+		keep = id
+	} else if in(*m.selected) {
+		keep = *m.selected
+	}
+	*m.selected = keep
+	m.field.Options(m.options()...)
+	m.form.Update(pickerRebuildMsg{})
+}
+
+func (m *startupPicker) editFilter(msg tea.Msg) tea.Cmd {
+	before := m.query.Value()
+	var cmd tea.Cmd
+	m.query, cmd = m.query.Update(msg)
+	if m.query.Value() != before {
+		m.refresh()
+	}
+	return cmd
+}
+
+func (m *startupPicker) Init() tea.Cmd {
+	return tea.Batch(append([]tea.Cmd{m.form.Init()}, m.readCmds()...)...)
+}
+
+func (m *startupPicker) readCmds() []tea.Cmd {
+	if m.read == nil {
+		return nil
+	}
+	ids := make([]scope.ID, 0, len(m.rows))
+	for _, row := range m.rows {
+		ids = append(ids, row.id)
+	}
+	cmds := fleetCmds(m.ctx, ids, fleetReadLimit, m.read)
+	for i, cmd := range cmds {
+		cmds[i] = func() tea.Msg {
+			m.readMu.Lock()
+			if m.ctx.Err() != nil {
+				m.readMu.Unlock()
+				return nil
 			}
-		case "pgdown", "pgup":
-			if m.field != nil && !m.field.GetFiltering() && len(m.noticeText) > 0 {
-				if key.String() == "pgdown" {
-					m.notices.PageDown()
-				} else {
-					m.notices.PageUp()
+			m.reads.Add(1)
+			m.readMu.Unlock()
+			defer m.reads.Done()
+			return cmd()
+		}
+	}
+	return cmds
+}
+
+func (m *startupPicker) stopReads() {
+	if m.cancel != nil {
+		// Cancel under the registration lock so commands starting later cannot join the group.
+		m.readMu.Lock()
+		m.cancel()
+		m.readMu.Unlock()
+		m.reads.Wait()
+	}
+}
+
+func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if len(m.noticeText) > 0 {
+		defer func() {
+			if m.height > 0 {
+				m.notices.SetHeight(max(m.height-lipgloss.Height(m.pickerView())-2, 1))
+			}
+		}()
+	}
+	var filterCmd tea.Cmd
+	if key, ok := msg.(tea.KeyPressMsg); ok {
+		name := key.String()
+		if name == "ctrl+c" {
+			m.interrupted = true
+			m.stopReads()
+			return m, tea.Quit
+		}
+		if m.filtering {
+			switch name {
+			case "esc":
+				m.filtering = false
+				m.query.Blur()
+				if len(m.visibleRows()) == 0 {
+					m.query.Reset()
+					m.refresh()
 				}
+				return m, nil
+			case "up", "down", "enter":
+				if len(m.visibleRows()) == 0 {
+					return m, nil
+				}
+			default:
+				return m, m.editFilter(key)
+			}
+		} else {
+			switch name {
+			case "esc", "q":
+				m.dismissed = true
+				m.stopReads()
+				return m, tea.Quit
+			case "/":
+				m.filtering = true
+				m.query.Focus()
+				return m, nil
+			case "pgdown":
+				m.notices.PageDown()
+				return m, nil
+			case "pgup":
+				m.notices.PageUp()
 				return m, nil
 			}
 		}
+	} else if m.filtering {
+		filterCmd = m.editFilter(msg)
+		if _, paste := msg.(tea.PasteMsg); paste {
+			return m, filterCmd
+		}
 	}
-	if size, ok := msg.(tea.WindowSizeMsg); ok {
-		m.form.WithWidth(size.Width).WithHeight(min(max(size.Height-5, 4), 12))
+	if m.form == nil {
+		return m, nil
+	}
+	switch event := msg.(type) {
+	case fleetMsg:
+		m.statuses[event.id] = event.status
+		m.refresh()
+		return m, filterCmd
+	case tea.WindowSizeMsg:
+		m.width, m.height = event.Width, event.Height
+		m.notices.SetWidth(event.Width)
+		m.form.WithWidth(event.Width).WithHeight(min(max(event.Height-5, 4), 12))
+		m.refresh()
 	}
 	_, cmd := m.form.Update(msg)
-	if size, ok := msg.(tea.WindowSizeMsg); ok {
-		m.notices.SetWidth(size.Width)
-		m.notices.SetHeight(max(size.Height-lipgloss.Height(m.form.View())-2, 1))
+	if m.form.State != huh.StateNormal {
+		m.stopReads()
 	}
-	return m, cmd
+	return m, tea.Batch(filterCmd, cmd)
 }
+
+func (m *startupPicker) pickerView() string {
+	var view string
+	if m.filtering && len(m.visibleRows()) == 0 {
+		view = "Choose a context\nno match"
+	} else {
+		view = m.form.View()
+	}
+	if query := m.query.Value(); m.filtering || query != "" {
+		view += "\n" + m.filterLine(query)
+	}
+	if m.filtering {
+		return view + "\nesc apply"
+	}
+	return view + "\n/ filter"
+}
+
+func (m *startupPicker) filterLine(query string) string {
+	width := max(m.width-1, 0)
+	total := lipgloss.Width(query)
+	if total <= width {
+		return "/" + query
+	}
+	cursor := lipgloss.Width(string([]rune(query)[:m.query.Position()]))
+	start := min(max(cursor-width+1, 0), total-width)
+	visible := ansi.Cut(query, start, start+width)
+	if lipgloss.Width(visible) > width {
+		// Cut may keep the whole grapheme that straddles the left edge.
+		first, _ := ansi.FirstGraphemeCluster(visible, ansi.GraphemeWidth)
+		visible = strings.TrimPrefix(visible, first)
+	}
+	return "/" + visible
+}
+
 func (m *startupPicker) View() tea.View {
-	view := m.form.View()
+	if m.form == nil {
+		return tea.NewView("")
+	}
+	view := m.pickerView()
 	if len(m.noticeText) > 0 {
 		view += "\nNotices (PgUp/PgDn):\n" + m.notices.View()
 	}

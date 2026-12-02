@@ -8,22 +8,280 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"berthy/internal/agentclient"
+	"berthy/internal/api"
+	"berthy/internal/credstore/credtest"
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
 func reviewPicker(t *testing.T, choices []targetChoice, notices []string) (*startupPicker, *scope.ID) {
 	t.Helper()
 	selected := new(scope.ID)
-	m := newStartupPicker(choices, notices, selected)
+	m := newStartupPicker(t.Context(), choices, notices, selected, nil)
+	t.Cleanup(m.stopReads)
 	m.Init()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, selected
+}
+
+func TestStartupPickerCancelsReadsWhenItCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  tea.KeyPressMsg
+	}{
+		{"q", tea.KeyPressMsg{Code: 'q', Text: "q"}},
+		{"Esc", tea.KeyPressMsg{Code: tea.KeyEscape}},
+		{"Ctrl-C", tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}},
+		{"Enter", tea.KeyPressMsg{Code: tea.KeyEnter}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				id := scope.ID{Project: "demo", Environment: "prod"}
+				release := make(chan struct{})
+				var started, cancelled bool
+				read := func(ctx context.Context, _ scope.ID) fleetStatus {
+					started = true
+					select {
+					case <-ctx.Done():
+						cancelled = true
+					case <-release:
+					}
+					return fleetStatus{}
+				}
+				m := newStartupPicker(t.Context(), []targetChoice{{id: id, configured: true}}, nil, new(scope.ID), read)
+				var reads sync.WaitGroup
+				defer func() {
+					close(release)
+					m.stopReads()
+					reads.Wait()
+				}()
+				init := m.Init()
+				if init == nil {
+					t.Fatal("picker returned no initial command")
+				}
+				batch, ok := init().(tea.BatchMsg)
+				if !ok || len(batch) != 2 {
+					t.Fatalf("picker init must batch the form and the row read, got %d commands", len(batch))
+				}
+				done := make(chan tea.Msg, 1)
+				reads.Go(func() { done <- batch[1]() })
+				synctest.Wait()
+				if !started || cancelled {
+					t.Fatalf("before closing: started = %t, cancelled = %t", started, cancelled)
+				}
+				if tc.name == "Enter" {
+					drivePicker(m, tc.key)
+					if m.form.State != huh.StateCompleted || *m.selected != id {
+						t.Fatalf("Enter submitted %v in state %v", *m.selected, m.form.State)
+					}
+				} else {
+					_, quit := m.Update(tc.key)
+					if quit == nil {
+						t.Fatal("closing key returned no quit command")
+					}
+					if _, quits := quit().(tea.QuitMsg); !quits {
+						t.Fatal("closing key did not quit")
+					}
+				}
+				synctest.Wait()
+				if !cancelled {
+					t.Fatal("closing the picker did not cancel the read")
+				}
+				waitFleetMessage(t, done)
+			})
+		})
+	}
+}
+
+func TestStartupPickerDrainsReadsBeforeClosing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cleaned := make(chan struct{})
+		release := sync.OnceFunc(func() { close(cleaned) })
+		cancelled := make(chan struct{})
+		read := func(ctx context.Context, _ scope.ID) fleetStatus {
+			select {
+			case <-ctx.Done():
+				close(cancelled)
+				<-cleaned
+			case <-cleaned:
+			}
+			return fleetStatus{}
+		}
+		checkPickerDrain(t, read, cancelled, release)
+	})
+}
+
+func TestStartupPickerAbandonsBlockedSavedTokenLookup(t *testing.T) {
+	t.Setenv("PICKER_BLOCKED_TOKEN", "")
+	path := filepath.Join(t.TempDir(), "config.json")
+	config := agentclient.Config{Projects: map[string]agentclient.Project{
+		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://localhost", TokenEnv: "PICKER_BLOCKED_TOKEN"}}},
+	}}
+	if err := agentclient.WriteConfig(path, config); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		close bool
+	}{{"close", true}, {"timeout", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const storeWait = 5 * time.Second
+				entered, release := make(chan struct{}), make(chan struct{})
+				store := credtest.NewMemory()
+				store.OnCall, store.Block = func() { close(entered) }, release
+				oldStore, oldWait := agentclient.TokenStore, agentclient.StoreWait
+				agentclient.TokenStore, agentclient.StoreWait = store, storeWait
+				m := newStartupPicker(t.Context(), startupChoices(config, "", ""), nil, new(scope.ID), readFleetRow(path, nil))
+				var workers sync.WaitGroup
+				defer func() {
+					close(release)
+					m.stopReads()
+					workers.Wait()
+					store.Wait()
+					agentclient.TokenStore, agentclient.StoreWait = oldStore, oldWait
+				}()
+				m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+				if !strings.Contains(m.View().Content, "checking…") {
+					t.Fatal("row must start in checking state")
+				}
+				cmd := m.readCmds()[0]
+				result := make(chan tea.Msg, 1)
+				start := time.Now()
+				workers.Go(func() { result <- cmd() })
+				select {
+				case <-entered:
+				case <-time.After(fleetTestWatchdog):
+					t.Fatal("reader did not enter the saved-token lookup")
+				}
+				if tc.close {
+					closed := make(chan tea.Msg, 1)
+					workers.Go(func() {
+						_, quit := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+						if quit == nil {
+							closed <- nil
+							return
+						}
+						closed <- quit()
+					})
+					if _, ok := waitFleetMessage(t, closed).(tea.QuitMsg); !ok {
+						t.Fatal("q did not quit")
+					}
+					waitFleetMessage(t, result)
+					if elapsed := time.Since(start); elapsed != 0 {
+						t.Errorf("q took %s of virtual time, want immediate cancellation", elapsed)
+					}
+					return
+				}
+				m.Update(waitFleetMessage(t, result))
+				if elapsed := time.Since(start); elapsed != storeWait {
+					t.Errorf("row finished after %s, want the store timeout %s", elapsed, storeWait)
+				}
+				if view := ansi.Strip(m.View().Content); strings.Contains(view, "checking…") || !strings.Contains(view, "no token") {
+					t.Errorf("timed-out row must show no token: %q", view)
+				}
+			})
+		})
+	}
+}
+
+func checkPickerDrain(t *testing.T, read fleetReader, observed <-chan struct{}, release func()) {
+	t.Helper()
+	id := scope.ID{Project: "demo", Environment: "prod"}
+	m := newStartupPicker(t.Context(), []targetChoice{{id: id, configured: true}}, nil, new(scope.ID), read)
+	finished := make(chan tea.Msg, 1)
+	var workers sync.WaitGroup
+	defer func() {
+		release()
+		m.stopReads()
+		workers.Wait()
+	}()
+	cmd := m.readCmds()[0]
+	workers.Go(func() { cmd() })
+	synctest.Wait()
+	workers.Go(func() {
+		drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		finished <- m.form.State
+	})
+	synctest.Wait()
+	select {
+	case <-observed:
+	default:
+		t.Fatal("reader did not signal the expected event")
+	}
+	select {
+	case <-finished:
+		t.Fatal("picker finished while a read still owned cleanup")
+	default:
+	}
+	release()
+	if state := waitFleetMessage(t, finished); state != huh.StateCompleted {
+		t.Errorf("picker finished in state %v", state)
+	}
+}
+
+func TestStartupPickerScrollsLongFilterWithinWidth(t *testing.T) {
+	m, _ := reviewPicker(t, []targetChoice{{id: scope.ID{Project: "demo", Environment: "prod"}, configured: true}}, nil)
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	query := "start-" + strings.Repeat("界", 50) + "-end"
+	m.Update(tea.PasteMsg{Content: query})
+	check := func(want, hidden string) {
+		t.Helper()
+		for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if !strings.HasPrefix(line, "/") {
+				continue
+			}
+			if lipgloss.Width(line) > 80 || !strings.Contains(line, want) || strings.Contains(line, hidden) {
+				t.Errorf("query line = %q, want %q within 80 cells", line, want)
+			}
+			return
+		}
+		t.Error("query line missing")
+	}
+	check("-end", "start-")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	check("start-", "-end")
+	if m.query.Value() != query {
+		t.Error("the query was truncated before matching")
+	}
+}
+
+func drivePicker(m *startupPicker, key tea.KeyPressMsg) {
+	_, cmd := m.Update(key)
+	cmds := []tea.Cmd{cmd}
+	for range 8 {
+		var next []tea.Cmd
+		for _, cmd := range cmds {
+			if cmd == nil {
+				continue
+			}
+			switch msg := cmd().(type) {
+			case nil:
+			case tea.BatchMsg:
+				next = append(next, msg...)
+			default:
+				_, followup := m.Update(msg)
+				if m.form.State != huh.StateNormal {
+					return
+				}
+				next = append(next, followup)
+			}
+		}
+		if len(next) == 0 {
+			return
+		}
+		cmds = next
+	}
 }
 
 func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
@@ -35,6 +293,7 @@ func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
 		choices = append(choices, targetChoice{id: scope.ID{Project: fmt.Sprintf("remote%02d", i), Environment: "dev"}, url: "http://agent"})
 	}
 	m, selected := reviewPicker(t, choices, nil)
+	m.Update(fleetMsg{id: choices[1].id, status: fleetStatus{failure: "no token"}})
 	for _, want := range []scope.ID{choices[0].id, choices[1].id} {
 		view := ansi.Strip(m.View().Content)
 		if len(strings.Split(view, "\n")) > 24 || !strings.Contains(view, want.String()) || *selected != want {
@@ -58,28 +317,169 @@ func TestStartupPickerKeepsSelectionVisibleWithManyNotices(t *testing.T) {
 	}
 }
 
+func TestStartupPickerShowsStatusOnItsRowAt80Columns(t *testing.T) {
+	choices := []targetChoice{
+		{id: scope.ID{Project: "demo", Environment: "prod"}, group: "rack-a", configured: true},
+		{id: scope.ID{Project: "shop-" + strings.Repeat("x", 18), Environment: "prod"}, group: "rack-b" + strings.Repeat("b", 18), configured: true},
+	}
+	m, selected := reviewPicker(t, choices, nil)
+	if view := ansi.Strip(m.View().Content); strings.Count(view, "checking…") != 2 {
+		t.Errorf("unread rows: %q", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(fleetMsg{id: choices[0].id, status: fleetStatus{failure: "no token"}})
+	setOperation := func(state string) {
+		m.Update(fleetMsg{id: choices[1].id, status: newFleetStatus(agentclient.ContextStatus{
+			Apps:      []api.App{fleetTestApp("healthy", nil)},
+			Operation: &api.Operation{Kind: "deploy", App: "payments-worker", State: state},
+		}, nil)})
+	}
+	setOperation("rolled_back")
+	var demo, shop string
+	for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if lipgloss.Width(line) > 80 {
+			t.Errorf("line exceeds 80 cells: %q", line)
+		}
+		if strings.Contains(line, "demo/prod") {
+			demo = line
+		}
+		if strings.Contains(line, "shop-") {
+			shop = line
+		}
+	}
+	if !strings.Contains(demo, "no token") || !strings.Contains(shop, "● healthy") || !strings.Contains(shop, "rolled back") {
+		t.Errorf("rendered rows: demo = %q, shop = %q", demo, shop)
+	}
+	if *selected != choices[1].id {
+		t.Errorf("selected %v after refresh, want %v", *selected, choices[1].id)
+	}
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m.Update(tea.PasteMsg{Content: choices[1].group})
+	setOperation("failed")
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "demo/prod") || !strings.Contains(view, "failed") || !strings.Contains(view, "esc apply") {
+		t.Errorf("view after a status message while filtering: %q", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	setOperation("interrupted")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "demo/prod") || !strings.Contains(view, "interrupted") {
+		t.Errorf("view after refreshing the applied filter: %q", view)
+	}
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
+	}
+}
+
 func TestStartupPickerFilterDoesNotDismiss(t *testing.T) {
 	choices := []targetChoice{
 		{id: scope.ID{Project: "demo", Environment: "prod"}, url: "http://agent", configured: true},
 		{id: scope.ID{Project: "qa", Environment: "prod"}, url: "http://agent", configured: true},
 	}
 	m, selected := reviewPicker(t, choices, nil)
-	for _, key := range []tea.KeyPressMsg{{Code: '/', Text: "/"}, {Code: 'q', Text: "q"}, {Code: 'a', Text: "a"}, {Code: tea.KeyEscape}} {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "/ filter") {
+		t.Errorf("missing filter hint: %q", view)
+	}
+	for _, key := range []tea.KeyPressMsg{{Code: '/', Text: "/"}, {Code: 'q', Text: "q"}, {Code: 'a', Text: "a"}} {
 		m.Update(key)
 		if m.dismissed || m.interrupted {
 			t.Fatalf("filter key %v dismissed the picker", key)
 		}
 	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "esc apply") || !strings.Contains(view, "qa/prod") || strings.Contains(view, "demo/prod") {
+		t.Errorf("view while editing the filter = %q", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.dismissed || m.interrupted {
+		t.Fatal("applying the filter dismissed the picker")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.refresh()
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "qa/prod") || strings.Contains(view, "demo/prod") {
 		t.Errorf("filter view = %q", view)
 	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if *selected != choices[1].id {
-		t.Errorf("filter selected %v, want %v", *selected, choices[1].id)
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("filter submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
 	}
 	m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if !m.dismissed {
 		t.Error("q outside filtering did not dismiss")
+	}
+}
+
+func TestStartupPickerShowsNoMatchAndRecovers(t *testing.T) {
+	config := agentclient.Config{Projects: map[string]agentclient.Project{
+		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://agent/a", Host: "rack-a"}}},
+		"qa":   {Environments: map[string]agentclient.Environment{"prod": {URL: "http://agent/b", Host: "rack-b"}}},
+	}}
+	choices := startupChoices(config, "", "")
+	m, selected := reviewPicker(t, choices, nil)
+	before := *selected
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	for range 2 {
+		m.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Choose a context\nno match") || strings.Contains(view, "demo/prod") || strings.Contains(view, "qa/prod") {
+		t.Errorf("no-match view = %q", view)
+	}
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateNormal || *selected != before || m.dismissed {
+		t.Fatalf("Enter on no match selected %v in state %v, dismissed = %t", *selected, m.form.State, m.dismissed)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if after := ansi.Strip(m.View().Content); after != view || *selected != before {
+		t.Errorf("Down on no match selected %v, view = %q", *selected, after)
+	}
+	for range 2 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m.Update(tea.PasteMsg{Content: "rack-b"})
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "qa/prod") || strings.Contains(view, "demo/prod") {
+		t.Errorf("view after entering the host label = %q", view)
+	}
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("filter submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
+	}
+}
+
+func TestStartupPickerKeepsTheHoveredRowAcrossRefreshes(t *testing.T) {
+	choices := []targetChoice{
+		{id: scope.ID{Project: "demo", Environment: "prod"}, url: "http://agent", configured: true},
+		{id: scope.ID{Project: "shop", Environment: "prod"}, url: "http://agent", configured: true},
+	}
+	m, selected := reviewPicker(t, choices, nil)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if got, ok := m.field.Hovered(); !ok || got != choices[1].id || *selected != choices[0].id {
+		t.Fatalf("End hovered %v, bound value %v", got, *selected)
+	}
+	m.refresh()
+	if *selected != choices[1].id {
+		t.Errorf("refresh kept bound value %v, want hovered row %v", *selected, choices[1].id)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 24})
+	drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.form.State != huh.StateCompleted || *selected != choices[1].id {
+		t.Errorf("refresh submitted %v in state %v, want %v", *selected, m.form.State, choices[1].id)
+	}
+}
+
+func TestStartupChoicesUseHostLabelsForPickerGroups(t *testing.T) {
+	const url = "http://agent/a"
+	for _, tc := range []struct{ host, want string }{
+		{"rack-1", "rack-1"},
+		{"", url},
+		{"bad label", url},
+	} {
+		config := agentclient.Config{Projects: map[string]agentclient.Project{
+			"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: url, Host: tc.host}}},
+		}}
+		choices := startupChoices(config, "", "")
+		if len(choices) != 1 || choices[0].group != tc.want || choices[0].url != url {
+			t.Errorf("host %q: choices = %+v, want group %q and URL %q", tc.host, choices, tc.want, url)
+		}
 	}
 }
 
