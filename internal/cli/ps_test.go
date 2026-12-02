@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"berthy/internal/api"
@@ -179,5 +180,25 @@ func TestPSRejectsInventoryWithoutReference(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPSRefusesATokenWithALineBreak(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	cfg := ingressCLIConfig(t, srv.URL)
+	t.Setenv("BERTHY_TEST_TOKEN", "")
+	var missingOut, missingErr bytes.Buffer
+	missingCode := Run([]string{"ps", "-e", "dev", "--config", cfg}, &missingOut, &missingErr)
+	if missingCode == 0 || calls.Load() != 0 {
+		t.Fatalf("missing token: exit %d calls %d", missingCode, calls.Load())
+	}
+	t.Setenv("BERTHY_TEST_TOKEN", "tok\r")
+	var out, errs bytes.Buffer
+	code := Run([]string{"ps", "-e", "dev", "--config", cfg}, &out, &errs)
+	want := "BERTHY_TEST_TOKEN holds a line break: remove it\n"
+	if code != missingCode || out.Len() != 0 || errs.String() != want || calls.Load() != 0 {
+		t.Fatalf("exit %d (want %d) calls %d stdout %q stderr %q", code, missingCode, calls.Load(), out.String(), errs.String())
 	}
 }
