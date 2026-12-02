@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -212,4 +214,67 @@ func TestSendChangeStopsWhenCancelledDuringBackoff(t *testing.T) {
 			t.Fatalf("error %#v, want the raw transport error", err)
 		}
 	})
+}
+
+func dialFailure(cause error) error {
+	return &url.Error{Op: "Post", URL: "x", Err: &net.OpError{Op: "dial", Net: "tcp", Err: cause}}
+}
+
+// A send that could not connect never reached the agent, so nothing was admitted: there is nothing to resend or to follow.
+func TestSendChangeDoesNotResendWhenNothingWasSent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"refused", dialFailure(syscall.ECONNREFUSED)},
+		{"name not found", dialFailure(&net.DNSError{Err: "no such host", Name: "agent.invalid", IsNotFound: true})},
+		{"dial timeout", dialFailure(os.ErrDeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				_, err := SendChange(t.Context(), "r1", func() (Result, error) {
+					calls++
+					return Result{}, tc.err
+				})
+				if calls != 1 || err != tc.err {
+					t.Fatalf("%d calls, error %#v; want 1 call and the raw dial error", calls, err)
+				}
+			})
+		})
+	}
+}
+
+// Once a send may have reached the agent, a later send that cannot connect does not undo that: the change may have been
+// admitted, so the resends go on and a final loss is still a LostAnswerError.
+func TestSendChangeKeepsResendingAfterALostAnswerEvenIfALaterDialFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first error
+	}{
+		{"closed after the request", &url.Error{Op: "Post", URL: "x", Err: io.EOF}},
+		{"reset after the request", &url.Error{Op: "Post", URL: "x", Err: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				refused := dialFailure(syscall.ECONNREFUSED)
+				var calls []time.Duration
+				_, err := SendChange(t.Context(), "r1", func() (Result, error) {
+					calls = append(calls, time.Since(start))
+					if len(calls) == 1 {
+						return Result{}, tc.first
+					}
+					return Result{}, refused
+				})
+				if want := []time.Duration{0, time.Second, 3 * time.Second}; !slices.Equal(calls, want) {
+					t.Fatalf("sends at %v, want %v", calls, want)
+				}
+				var lost *LostAnswerError
+				if !errors.As(err, &lost) || lost.RequestID != "r1" || lost.Err != refused {
+					t.Fatalf("error %#v, want a LostAnswerError for r1 wrapping the last dial error", err)
+				}
+			})
+		})
+	}
 }

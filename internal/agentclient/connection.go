@@ -38,6 +38,14 @@ func ConnectionMessage(base *url.URL, err error, redact func(string) string) str
 	return TerminalSafe(redact(fmt.Sprintf("agent connection failed at %s: %s", net.JoinHostPort(base.Hostname(), port), reason)))
 }
 
+// neverSent reports whether a request failed before it reached the agent: the connection was never made (refused, name not
+// found, unreachable, dial timeout). ConnectionMessage cannot decide this, because it classifies by cause, and a dial timeout and
+// a response header timeout are both timeouts.
+func neverSent(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
 // TerminalSafe makes control characters visible without allowing terminal rewriting.
 func TerminalSafe(s string) string {
 	var b strings.Builder

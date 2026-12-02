@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/agentclient"
 	"berthy/internal/api"
 )
 
@@ -299,4 +301,25 @@ func TestRequestIDFlagRefusesWhatFollowCannotTake(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An agent that refuses the connection never saw the change: it is tried once, and nothing says it may have been admitted.
+func TestRefusedChangeIsNotResent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := agentclient.NewHTTPClient()
+		transport := client.Transport.(*http.Transport)
+		dial := transport.DialContext
+		dials := 0
+		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			dials++
+			return dial(ctx, network, address)
+		}
+		base, _ := url.Parse("http://127.0.0.1:1")
+		start := time.Now()
+		var out, errs bytes.Buffer
+		code := sendCommand(t.Context(), client, base, "/v1/", "token", "POST", "prune", api.DeployRequest{RequestID: resendID}, commandFlags{}, "prune", &out, &errs)
+		if want := "agent connection failed at 127.0.0.1:1: connection refused\n"; code != 1 || dials != 1 || time.Since(start) != 0 || errs.String() != want || out.Len() != 0 {
+			t.Fatalf("exit=%d dials=%d elapsed=%v stdout=%q stderr=%q, want one attempt and %q", code, dials, time.Since(start), out.String(), errs.String(), want)
+		}
+	})
 }
