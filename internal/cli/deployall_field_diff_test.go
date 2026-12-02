@@ -62,6 +62,8 @@ func assertFieldProjectCalls(t *testing.T, agent *fakeDeployAgent, want ...strin
 	t.Helper()
 	var calls []string
 	bases := map[string]float64{"api": 17, "redis": 4, "zstack": 9}
+	// The first admission starts the run of three apps. The fake agent names no lease, so the later ones carry no query.
+	query := "run=3"
 	for i, req := range agent.deploys {
 		app := req["app"].(string)
 		if req["dry_run"] == true {
@@ -69,7 +71,9 @@ func assertFieldProjectCalls(t *testing.T, agent *fakeDeployAgent, want ...strin
 			continue
 		}
 		calls = append(calls, "admit "+app)
-		if req["expected_applied"] != bases[app] || agent.deployQueries[i] != "" {
+		wantQuery := query
+		query = ""
+		if req["expected_applied"] != bases[app] || agent.deployQueries[i] != wantQuery {
 			t.Errorf("admission base/query for %s: %v / %q", app, req["expected_applied"], agent.deployQueries[i])
 		}
 		switch app {
@@ -226,7 +230,8 @@ func TestProjectDeployDiffKeepsJSONContract(t *testing.T) {
 					t.Fatalf("expected one batch JSON document: %q, %v", &out, err)
 				}
 				for _, query := range agent.deployQueries {
-					if query != "" {
+					// The first admission starts the run; any other query would be a field preview.
+					if query != "" && query != "run=3" {
 						t.Errorf("JSON used a field preview: %q", query)
 					}
 				}

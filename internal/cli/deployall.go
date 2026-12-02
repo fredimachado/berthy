@@ -212,6 +212,12 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		}
 	}
 
+	// A run of more than one app holds one deploy lock from its first app to its end. A dry run takes no lock.
+	var run *deployRun
+	if !f.dry && len(steps) > 1 {
+		run = &deployRun{apps: len(steps)}
+		f.deployRun = run
+	}
 	results := make([]deployAllEntry, len(steps))
 	failed, stoppedAt := false, -1
 	changed := false
@@ -267,6 +273,11 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		}
 		exit, stoppedAt = code, i
 		break
+	}
+	// The warning promises no time: the lease's idle timeout starts only once the run's last operation ends, and an operation
+	// that needs recovery keeps the lock until recovery resolve.
+	if run != nil && run.release(context.WithoutCancel(ctx), client, target) != nil && !f.json {
+		fmt.Fprintln(errout, "the deploy lock of this run could not be released; check it with berthy lock status")
 	}
 	if f.dry && failed {
 		exit = 1

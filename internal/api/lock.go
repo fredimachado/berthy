@@ -34,3 +34,16 @@ type LockRun struct {
 	Apps int `json:"apps"`
 	Done int `json:"done"`
 }
+
+// ValidLease reports whether s can name a deploy run lease: the id of the run's first operation, 32 lowercase hex characters.
+func ValidLease(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if (s[i] < '0' || s[i] > '9') && (s[i] < 'a' || s[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}

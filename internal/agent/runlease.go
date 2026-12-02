@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"berthy/internal/api"
 	"berthy/internal/state"
 )
 
@@ -27,7 +28,7 @@ func parseRunLease(q url.Values, row *envRoute) (state.RunLease, error) {
 		return state.RunLease{}, errInvalidRunLease
 	}
 	if len(leases) == 1 {
-		if !validLease(leases[0]) {
+		if !api.ValidLease(leases[0]) {
 			return state.RunLease{}, errInvalidRunLease
 		}
 		return state.RunLease{ID: leases[0]}, nil
@@ -51,17 +52,4 @@ func runApps(s string) (int, bool) {
 	}
 	n, err := strconv.Atoi(s)
 	return n, err == nil && n <= maxRunApps
-}
-
-// validLease reports whether s can name a run lease: an operation id, which is 32 lowercase hex characters.
-func validLease(s string) bool {
-	if len(s) != 32 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if (s[i] < '0' || s[i] > '9') && (s[i] < 'a' || s[i] > 'f') {
-			return false
-		}
-	}
-	return true
 }

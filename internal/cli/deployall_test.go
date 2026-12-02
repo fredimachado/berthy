@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -64,6 +65,14 @@ type fakeDeployAgent struct {
 	calls         int
 	policyReply   string
 	policyReads   int
+	// leases makes the agent hold run leases: it answers an admission with run=3 or lease=fakeLease with fakeLease.
+	leases        bool
+	leaseLost     string   // the app whose admission the agent refuses with 410 lease_lost
+	recovery      string   // the app whose operation ends recovery_required
+	releases      []string // the body of each lock release, in the order received
+	releasedAfter []int    // how many deploy requests the agent had received when each release arrived
+	releaseStatus int      // the status of a lock release; 0 is 200
+	leaseAnswer   string   // the lease the agent names instead of fakeLease
 }
 
 // deployAllFixture starts a fake agent and writes the manifest and a config that point at it.
@@ -149,9 +158,37 @@ func (f *fakeDeployAgent) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Berthy-Approval", "pending")
 			w.WriteHeader(202)
 			fmt.Fprint(w, `{"approval_id":"ap1","expires":"2030-01-01T00:00:00Z","plan":{}}`)
+		case f.leaseLost == app:
+			w.WriteHeader(http.StatusGone)
+			fmt.Fprint(w, `{"code":"lease_lost","message":"the deploy run no longer holds the deploy lock"}`)
+		case f.leases && (r.URL.RawQuery == "run=3" || r.URL.RawQuery == "lease="+fakeLease):
+			w.WriteHeader(202)
+			lease := fakeLease
+			if f.leaseAnswer != "" {
+				lease = f.leaseAnswer
+			}
+			fmt.Fprintf(w, `{"operation_id":"op-%s","events_url":"%soperations/op-%s/events","lease":%q}`, app, base, app, lease)
 		default:
 			w.WriteHeader(202)
 			fmt.Fprintf(w, `{"operation_id":"op-%s","events_url":"%soperations/op-%s/events"}`, app, base, app)
+		}
+	case r.Method == "POST" && rest == "lock/release":
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "bad body", 400)
+			return
+		}
+		f.releases = append(f.releases, string(body))
+		f.releasedAfter = append(f.releasedAfter, len(f.deploys))
+		switch f.releaseStatus {
+		case 0:
+			fmt.Fprint(w, `{"ok":true}`)
+		case http.StatusConflict:
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"code":"conflict","message":"environment or request conflict"}`)
+		default:
+			w.WriteHeader(f.releaseStatus)
+			fmt.Fprint(w, `{"code":"state_unavailable","message":"state unavailable"}`)
 		}
 	case r.Method == "GET" && strings.HasPrefix(rest, "applied/"):
 		f.reads = append(f.reads, r.URL.Path)
@@ -174,6 +211,8 @@ func (f *fakeDeployAgent) serve(w http.ResponseWriter, r *http.Request) {
 			state = "failed"
 		} else if app == f.rollBack {
 			state = "rolled_back"
+		} else if app == f.recovery {
+			state = "recovery_required"
 		}
 		fmt.Fprintf(w, "id: 1\nevent: accepted\ndata: {}\n\nid: 2\nevent: %s\ndata: {}\n\n", state)
 	case r.Method == "GET" && strings.HasPrefix(rest, "operations/op-"):
@@ -184,6 +223,10 @@ func (f *fakeDeployAgent) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.failOp[app] {
 			fmt.Fprintf(w, `{"id":"op-%s","state":"failed","app":%q,"error":"rollout failed"}`, app, app)
+			return
+		}
+		if app == f.recovery {
+			fmt.Fprintf(w, `{"id":"op-%s","state":"recovery_required","app":%q,"error":"rollout recovery required"}`, app, app)
 			return
 		}
 		fmt.Fprintf(w, `{"id":"op-%s","state":"succeeded","app":%q}`, app, app)
@@ -1049,5 +1092,176 @@ func TestProtectedBatchKeptPreviewPinsAppliedRelease(t *testing.T) {
 	req := agent.deploys[1]
 	if req["version"] != digest || req["version_tag"] != "stable" || req["expected_applied"] != float64(4) || req["keep_version"] != nil || req["keep_digest"] != nil {
 		t.Fatalf("kept preview is not pinned: %v", req)
+	}
+}
+
+// fakeLease is the run lease the fake agent hands out.
+var fakeLease = strings.Repeat("ab", 16)
+
+// releaseWarning is the line a deploy of every app prints when the agent did not release the run's lock.
+const releaseWarning = "the deploy lock of this run could not be released; check it with berthy lock status"
+
+// admissionQueries is the query of each deploy request that was not a dry run, in the order received.
+func (f *fakeDeployAgent) admissionQueries() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	queries := []string{}
+	for i, d := range f.deploys {
+		if d["dry_run"] != true {
+			queries = append(queries, f.deployQueries[i])
+		}
+	}
+	return queries
+}
+
+func (f *fakeDeployAgent) releaseLog() (bodies []string, after []int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.releases...), append([]int(nil), f.releasedAfter...)
+}
+
+func TestDeployAllHoldsOneLeaseAcrossApps(t *testing.T) {
+	agent := &fakeDeployAgent{leases: true}
+	dir, cfg := deployAllFixture(t, allAppsManifest, agent)
+	code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errs, out)
+	}
+	if got, want := strings.Join(agent.admissionQueries(), " "), "run=3 lease="+fakeLease+" lease="+fakeLease; got != want {
+		t.Fatalf("admission queries %q, want %q", got, want)
+	}
+	bodies, after := agent.releaseLog()
+	if len(bodies) != 1 || bodies[0] != `{"dry_run":false,"message":"","lease":"`+fakeLease+`"}` {
+		t.Fatalf("releases %q, want one release of the lease", bodies)
+	}
+	if deploys := len(agent.deploys); after[0] != deploys {
+		t.Fatalf("release after %d of %d deploy requests, want after the last", after[0], deploys)
+	}
+	if strings.Contains(errs, releaseWarning) {
+		t.Fatalf("release warning after a release that succeeded:\n%s", errs)
+	}
+}
+
+func TestDeployAllReleasesTheLeaseWhenItStops(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent func() *fakeDeployAgent
+	}{
+		{"failed", func() *fakeDeployAgent { return &fakeDeployAgent{failOp: map[string]bool{"redis": true}} }},
+		{"held", func() *fakeDeployAgent { return &fakeDeployAgent{held: "redis"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := tc.agent()
+			dir, cfg := deployAllFixture(t, allAppsManifest, plain)
+			wantCode, _, _ := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+			leasing := tc.agent()
+			leasing.leases = true
+			dir, cfg = deployAllFixture(t, allAppsManifest, leasing)
+			code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+			if code != wantCode || code == 0 {
+				t.Fatalf("exit %d, want %d as without a lease: %s\n%s", code, wantCode, errs, out)
+			}
+			if bodies, _ := leasing.releaseLog(); len(bodies) != 1 || !strings.Contains(bodies[0], fakeLease) {
+				t.Fatalf("releases %q, want one release of the lease", bodies)
+			}
+		})
+	}
+}
+
+func TestDeployAllWithAnAgentWithoutLeases(t *testing.T) {
+	agent := &fakeDeployAgent{}
+	dir, cfg := deployAllFixture(t, allAppsManifest, agent)
+	code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errs, out)
+	}
+	if got := agent.admissionQueries(); strings.Join(got, ",") != "run=3,," {
+		t.Fatalf("admission queries %q, want run=3 and then none", got)
+	}
+	if bodies, _ := agent.releaseLog(); len(bodies) != 0 {
+		t.Fatalf("released %q without a lease", bodies)
+	}
+}
+
+func TestDeployAllDryRunTakesNoLease(t *testing.T) {
+	agent := &fakeDeployAgent{leases: true}
+	dir, cfg := deployAllFixture(t, allAppsManifest, agent)
+	code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errs, out)
+	}
+	agent.mu.Lock()
+	queries := append([]string(nil), agent.deployQueries...)
+	agent.mu.Unlock()
+	for _, q := range queries {
+		if strings.Contains(q, "run=") || strings.Contains(q, "lease=") {
+			t.Fatalf("a dry run sent the run query %q", q)
+		}
+	}
+	if bodies, _ := agent.releaseLog(); len(bodies) != 0 {
+		t.Fatalf("a dry run released %q", bodies)
+	}
+}
+
+func TestDeployAllStopsWhenTheLeaseIsLost(t *testing.T) {
+	agent := &fakeDeployAgent{leases: true, leaseLost: "redis"}
+	dir, cfg := deployAllFixture(t, allAppsManifest, agent)
+	code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+	if code != 1 || !strings.Contains(errs, "the deploy run no longer holds the deploy lock") || !strings.Contains(errs, "deploy stopped at redis; not run: api") {
+		t.Fatalf("exit %d, want 1 with the refusal and the stop line: %s\n%s", code, errs, out)
+	}
+	if got := strings.Join(agent.apps(), ","); got != "postgres,redis" {
+		t.Fatalf("deploy requests %s, want none after the lost lease", got)
+	}
+}
+
+func TestDeployAllPointsToLockStatusWhenReleaseFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent func() *fakeDeployAgent
+		stop  string
+	}{
+		{"failed-release", func() *fakeDeployAgent {
+			return &fakeDeployAgent{leases: true, releaseStatus: http.StatusServiceUnavailable}
+		}, ""},
+		{"recovery", func() *fakeDeployAgent {
+			return &fakeDeployAgent{leases: true, recovery: "redis", releaseStatus: http.StatusConflict}
+		}, "deploy stopped at redis; not run: api"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := tc.agent()
+			dir, cfg := deployAllFixture(t, allAppsManifest, agent)
+			code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+			if strings.Count(errs, releaseWarning+"\n") != 1 || strings.Contains(errs, "within a minute") {
+				t.Fatalf("exit %d, want the release warning once and no time promise:\n%s", code, errs)
+			}
+			if tc.stop != "" && (code == 0 || !strings.Contains(errs, tc.stop)) {
+				t.Fatalf("exit %d, want the stop line %q: %s\n%s", code, tc.stop, errs, out)
+			}
+			if bodies, _ := agent.releaseLog(); len(bodies) != 1 {
+				t.Fatalf("releases %q, want one", bodies)
+			}
+			jsonAgent := tc.agent()
+			dir, cfg = deployAllFixture(t, allAppsManifest, jsonAgent)
+			_, _, errs = deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2", "--json")
+			if strings.Contains(errs, releaseWarning) {
+				t.Fatalf("release warning with --json:\n%s", errs)
+			}
+			if bodies, _ := jsonAgent.releaseLog(); len(bodies) != 1 {
+				t.Fatalf("releases with --json %q, want one", bodies)
+			}
+		})
+	}
+}
+
+func TestDeployAllRefusesAMalformedLease(t *testing.T) {
+	agent := &fakeDeployAgent{leases: true, leaseAnswer: strings.ToUpper(fakeLease)}
+	dir, cfg := deployAllFixture(t, allAppsManifest, agent)
+	code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
+	if code != 1 || !strings.Contains(errs, "invalid operation response") || !strings.Contains(errs, "deploy stopped at postgres; not run: redis, api") {
+		t.Fatalf("exit %d, want 1 with an invalid response at the first app: %s\n%s", code, errs, out)
+	}
+	if bodies, _ := agent.releaseLog(); len(bodies) != 0 {
+		t.Fatalf("released %q, a lease the agent named malformed", bodies)
 	}
 }

@@ -189,7 +189,7 @@ func (rt *routeRuntime) handleLockRelease(call routeCall, read readRouteBody[api
 func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[api.LockRequest], takesLease bool, change func(api.LockRequest) error) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	req, err := read()
-	if err != nil || (req.Lease != "" && (!takesLease || !validLease(req.Lease))) {
+	if err != nil || (req.Lease != "" && (!takesLease || !api.ValidLease(req.Lease))) {
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}

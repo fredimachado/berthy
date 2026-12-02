@@ -173,7 +173,9 @@ type commandFlags struct {
 	deployDiff       bool
 	detailedExitCode bool
 	shownDeployDiff  *deploy.Diff
-	envFromVariable  bool
+	// deployRun is the lease a deploy of every app holds across its apps; nil for any other command.
+	deployRun       *deployRun
+	envFromVariable bool
 	// dirSet is true only when --manifest-dir's value was assigned. An incomplete --manifest-dir leaves it false even if the
 	// flag name was seen, including when parsing stops with a later missing-value error.
 	dirSet                        bool
@@ -1136,6 +1138,9 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 		enteredValues = append(enteredValues, wireSecret(value))
 	}
 	u := agentURL(base, prefix, endpoint)
+	if f.deployRun != nil && method == "POST" && endpoint == "deploys" {
+		u.RawQuery = f.deployRun.query()
+	}
 	if cmd == "wait" {
 		q := u.Query()
 		if f.role != "" {
@@ -1215,6 +1220,10 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 		}
 		var accepted api.OperationAccepted
 		if json.Unmarshal(data, &accepted) != nil || accepted.OperationID == "" {
+			fmt.Fprintln(errout, "invalid operation response")
+			return 1
+		}
+		if f.deployRun != nil && f.deployRun.accepted(accepted.Lease) != nil {
 			fmt.Fprintln(errout, "invalid operation response")
 			return 1
 		}
