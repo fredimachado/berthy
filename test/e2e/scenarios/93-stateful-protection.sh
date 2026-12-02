@@ -25,15 +25,17 @@ out=$(d tag "$REG/e2e/web@$WEB_V1_DIGEST" "$tag" 2>&1); code=$?
 expect_code "tag v1 for the scenario" 0 "$code" "$out"
 [ "$code" -eq 0 ] || finish
 
-# manifest STATEFUL_LINE: writes the manifest; db's stateful line is STATEFUL_LINE, or nothing when it is empty.
+# manifest STATEFUL_LINE [DB_DEFINITION]: writes the manifest; db's stateful line is STATEFUL_LINE, or nothing when it
+# is empty. DB_DEFINITION replaces db's kind and file lines when given.
 manifest() {
+  local definition=${2:-"    kind: compose
+    file: db.yml"}
   write_manifest <<YML
 project: $PROJECT
 network: $NETWORK
 apps:
   db:
-    kind: compose
-    file: db.yml
+$definition
 $1
   cache:
     kind: compose
@@ -181,6 +183,23 @@ commit_manifest 'stateful false'
 refused "dry run with stateful: false" "$drop" adm deploy db --manifest-dir "$MAN" --dry-run
 refused "deploy with stateful: false" "$drop" adm deploy db --manifest-dir "$MAN"
 same_db "db keeps its container with stateful: false"
+
+# 5. Changing db's kind to an image app, as 46 defines web, is refused the same way.
+manifest '' "    kind: image
+    image: $REG/e2e/web
+    roles:
+      main:
+        health:
+          test: [\"CMD\", \"true\"]
+          interval: 2s
+          timeout: 2s
+          start_period: 1s
+          retries: 3"
+commit_manifest 'db as an image app'
+refused "dry run as an image app" "$drop" adm deploy db --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" --dry-run
+refused "deploy as an image app" "$drop" adm deploy db --version "$WEB_V1_DIGEST" --manifest-dir "$MAN"
+same_db "db keeps its container as an image app"
+markers_kept "db keeps both markers as an image app"
 
 # 6. Removing a service from a stateful app is refused, and the service's container stays.
 manifest '    stateful: true'
