@@ -271,6 +271,9 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 			case "--commit":
 				f.commit = v
 			case "--request-id":
+				if !api.ValidRequestID(v) {
+					return f, errors.New("invalid --request-id: use 1 to 128 letters, digits, '.', '_' or '-', starting with a letter or digit")
+				}
 				f.id = v
 			case "--role":
 				f.role = v
@@ -1145,23 +1148,28 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 			return 1
 		}
 	}
+	send := func() (agentclient.Result, error) { return askAgent(ctx, client, u, token, method, payload) }
+	if id, ok := changeRequestID(body); ok {
+		once := send
+		send = func() (agentclient.Result, error) { return agentclient.SendChange(ctx, id, once) }
+	}
 	progress := startWait(errout, !f.json, requestWaitLabel(cmd, f, method))
-	result, err := askAgent(ctx, client, u, token, method, payload)
+	result, err := send()
 	progress.Close()
 	if err != nil {
 		extra := append([]string{f.redactToken}, enteredValues...)
-		printAgentRequestError(out, errout, *target, err, f.json, extra...)
+		printChangeSendError(out, errout, *target, err, f.json, extra...)
 		return 1
 	}
 	if f.lockWait != "" && result.Status == http.StatusConflict {
-		result, err = waitForDeployLock(ctx, client, target, u, method, payload, f, result, errout)
+		result, err = waitForDeployLock(ctx, client, target, send, f, result, errout)
 		if err != nil {
 			var message lockWaitMessage
 			if errors.As(err, &message) {
 				fmt.Fprintln(errout, safeSecretText(message.Error(), token))
 			} else {
 				extra := append([]string{f.redactToken}, enteredValues...)
-				printAgentRequestError(out, errout, *target, err, f.json, extra...)
+				printChangeSendError(out, errout, *target, err, f.json, extra...)
 			}
 			return 1
 		}
@@ -1283,6 +1291,19 @@ func agentURL(base *url.URL, prefix, endpoint string) *url.URL {
 	copied := *base
 	copied.Path = prefix + endpoint
 	return &copied
+}
+
+// changeRequestID returns the request id of a change the agent admits: a DeployRequest or RestoreRequest that is not a dry run.
+// Only such a change is sent again when its answer is lost, because the agent answers a repeat of its request id with the
+// operation it already admitted.
+func changeRequestID(body any) (string, bool) {
+	switch b := body.(type) {
+	case api.DeployRequest:
+		return b.RequestID, b.RequestID != "" && !b.DryRun
+	case api.RestoreRequest:
+		return b.RequestID, b.RequestID != "" && !b.DryRun
+	}
+	return "", false
 }
 
 // askAgent sends one request and reads its bounded response.

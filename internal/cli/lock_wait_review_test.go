@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -244,48 +245,85 @@ func TestLockWaitRejectsExplicitInvalidDuration(t *testing.T) {
 	}
 }
 
-func TestLockWaitBatchJSONPreservesConnectionFailure(t *testing.T) {
-	var calls atomic.Int32
+// lockWaitBatchClient answers deploy-all through the fake agent: the first deploy is refused because another operation holds the
+// lock, which has ended when the CLI looks; every later deploy loses its answer.
+func lockWaitBatchClient(t *testing.T, calls *int, bodies *[]string) {
+	t.Helper()
+	old := newDeploymentHTTPClient
+	t.Cleanup(func() { newDeploymentHTTPClient = old })
 	agent := &fakeDeployAgent{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/deploys"):
-			if calls.Add(1) == 1 {
+	newDeploymentHTTPClient = func() *http.Client {
+		return &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/deploys"):
+				b, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				*bodies = append(*bodies, string(b))
+				if *calls++; *calls > 1 {
+					return nil, io.ErrUnexpectedEOF
+				}
 				w.WriteHeader(http.StatusConflict)
 				fmt.Fprint(w, `{"code":"conflict","message":"environment or request conflict"}`)
-				return
+			case strings.HasSuffix(r.URL.Path, "/lock"):
+				fmt.Fprint(w, `{"locked":true,"holder":"alice","operation_id":"holder-op"}`)
+			case strings.HasSuffix(r.URL.Path, "/operations/holder-op/events"):
+				fmt.Fprint(w, "event: terminal\ndata: {}\n\n")
+			default:
+				agent.serve(w, r)
 			}
-			conn, _, err := http.NewResponseController(w).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			_ = conn.Close()
-		case strings.HasSuffix(r.URL.Path, "/lock"):
-			fmt.Fprint(w, `{"locked":true,"holder":"alice","operation_id":"holder-op"}`)
-		case strings.HasSuffix(r.URL.Path, "/operations/holder-op/events"):
-			fmt.Fprint(w, "event: terminal\ndata: {}\n\n")
-		default:
-			agent.serve(w, r)
-		}
-	}))
-	defer server.Close()
-	config := ingressCLIConfig(t, server.URL)
-	var out, errs bytes.Buffer
-	code := Run([]string{"deploy", "--version", "api=" + fieldDiffImage, "--manifest-dir", apiManifestDir(t), "-e", "dev", "--config", config, "--lock-wait", "2m", "--json"}, &out, &errs)
-	var doc struct {
-		Apps []deployAllEntry `json:"apps"`
+			return w.Result(), nil
+		})}
 	}
-	var result struct {
-		Code   string `json:"code"`
-		Reason string `json:"reason"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Apps) != 1 {
-		t.Fatalf("exit=%d out=%q err=%q decode=%v", code, out.String(), errs.String(), err)
-	}
-	entry := doc.Apps[0]
-	u, _ := url.Parse(server.URL)
-	if code != 1 || calls.Load() != 2 || entry.App != "api" || entry.Exit == nil || *entry.Exit != 1 || json.Unmarshal(entry.Result, &result) != nil || result.Code != "agent_connection_failed" || result.Reason != "agent connection failed at "+u.Host+": connection failed" {
-		t.Fatalf("exit=%d calls=%d entry=%+v result=%+v stderr=%q", code, calls.Load(), entry, result, errs.String())
+}
+
+// Deploy-all with --lock-wait: the retry after the lock frees loses every answer, and the app's result names the request id the
+// agent may have admitted.
+func TestLockWaitBatchJSONPreservesConnectionFailure(t *testing.T) {
+	for _, asJSON := range []bool{true, false} {
+		t.Run(map[bool]string{true: "json", false: "human"}[asJSON], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls int
+				var bodies []string
+				lockWaitBatchClient(t, &calls, &bodies)
+				config := ingressCLIConfig(t, "http://agent.invalid")
+				args := []string{"deploy", "--version", "api=" + fieldDiffImage, "--manifest-dir", apiManifestDir(t), "-e", "dev", "--config", config, "--lock-wait", "2m"}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errs bytes.Buffer
+				code := Run(args, &out, &errs)
+				var sent struct {
+					RequestID string `json:"request_id"`
+				}
+				if code != 1 || calls != 4 || json.Unmarshal([]byte(bodies[0]), &sent) != nil || len(sent.RequestID) != 32 || slices.ContainsFunc(bodies, func(b string) bool { return b != bodies[0] }) {
+					t.Fatalf("exit=%d calls=%d bodies=%q stdout=%q stderr=%q", code, calls, bodies, out.String(), errs.String())
+				}
+				if !asJSON {
+					want := resendDiagnostic + "\nrequest id: " + sent.RequestID + "\n" + followGuidance + "\n"
+					if !strings.Contains(errs.String(), want) {
+						t.Fatalf("stderr %q, want it to contain %q", errs.String(), want)
+					}
+					return
+				}
+				var doc struct {
+					Apps []deployAllEntry `json:"apps"`
+				}
+				var result struct {
+					Code      string `json:"code"`
+					Reason    string `json:"reason"`
+					RequestID string `json:"request_id"`
+				}
+				if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Apps) != 1 {
+					t.Fatalf("exit=%d out=%q err=%q decode=%v", code, out.String(), errs.String(), err)
+				}
+				entry := doc.Apps[0]
+				if entry.App != "api" || entry.Exit == nil || *entry.Exit != 1 || json.Unmarshal(entry.Result, &result) != nil || result.Code != "agent_connection_failed" || result.Reason != "agent connection failed at agent.invalid:80: connection failed" || result.RequestID != sent.RequestID {
+					t.Fatalf("entry=%+v result=%+v stderr=%q", entry, result, errs.String())
+				}
+			})
+		})
 	}
 }

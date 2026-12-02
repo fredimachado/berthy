@@ -177,7 +177,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		fmt.Fprintf(errout, "apps %s: %v (nothing was deployed)\n", strings.Join(composeApps, ", "), err)
 		return 1
 	}
-	client := agentclient.NewHTTPClient()
+	client := newDeploymentHTTPClient()
 	warnCheckout(errout, f.commit, co)
 	if len(tags) == 0 || m.Protected {
 		if e := refuseLocalChanges(ctx, client, target, m.Protected, co); e != nil {

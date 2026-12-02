@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"berthy/internal/agentclient"
 )
@@ -286,20 +287,23 @@ func TestBuiltinCommandsAllDispatch(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(agentclient.EnvironmentEnv, "")
 	t.Setenv("BERTHY_CONFIG", ingressCLIConfig(t, "http://127.0.0.1:1"))
-	for _, name := range builtinCommands {
-		if slices.Contains(helperCommands, name) {
-			continue
+	// prune -e dev is a change, which the CLI resends after a connection failure: the bubble's clock runs its backoff.
+	synctest.Test(t, func(t *testing.T) {
+		for _, name := range builtinCommands {
+			if slices.Contains(helperCommands, name) {
+				continue
+			}
+			args := []string{name, "--nonsense"}
+			if slices.Contains(agentCommands, name) {
+				args = []string{name, "-e", "dev"}
+			}
+			var out, errs bytes.Buffer
+			Run(args, &out, &errs)
+			if strings.Contains(errs.String(), "unknown command") {
+				t.Errorf("%v: %q", args, errs.String())
+			}
 		}
-		args := []string{name, "--nonsense"}
-		if slices.Contains(agentCommands, name) {
-			args = []string{name, "-e", "dev"}
-		}
-		var out, errs bytes.Buffer
-		Run(args, &out, &errs)
-		if strings.Contains(errs.String(), "unknown command") {
-			t.Errorf("%v: %q", args, errs.String())
-		}
-	}
+	})
 	var out, errs bytes.Buffer
 	if code := Run([]string{"nosuchcommand"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "unknown command nosuchcommand") {
 		t.Errorf("made-up name: exit %d, stderr %q", code, errs.String())

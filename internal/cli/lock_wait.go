@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -20,7 +19,9 @@ type lockWaitMessage string
 
 func (e lockWaitMessage) Error() string { return string(e) }
 
-func waitForDeployLock(ctx context.Context, client *http.Client, target *agentclient.Target, u *url.URL, method string, payload []byte, f commandFlags, result agentclient.Result, errout io.Writer) (agentclient.Result, error) {
+// waitForDeployLock follows the operation that holds the lock and then sends the change again. send is the send that
+// sendCommand made, so a retry whose answer is lost is resent with the same bytes.
+func waitForDeployLock(ctx context.Context, client *http.Client, target *agentclient.Target, send func() (agentclient.Result, error), f commandFlags, result agentclient.Result, errout io.Writer) (agentclient.Result, error) {
 	duration, err := time.ParseDuration(f.lockWait)
 	if err != nil || duration <= 0 {
 		return result, lockWaitMessage("--lock-wait requires a positive duration")
@@ -36,7 +37,7 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 		if err := waitCtx.Err(); err != nil {
 			return result, err
 		}
-		return askAgent(ctx, client, u, target.Token, method, payload)
+		return send()
 	}
 	for result.Status == http.StatusConflict {
 		status, err := askAgent(waitCtx, client, agentURL(target.Base, target.Prefix, "lock"), target.Token, http.MethodGet, nil)
