@@ -668,8 +668,8 @@ func TestCloseSessionsWhileASessionIsBeingOpenedLeavesNothingHalfClosed(t *testi
 	case <-time.After(testWait):
 		t.Fatal("the opening session did not finish")
 	}
-	if got := f.callList(); !strings.HasSuffix(got, "remove") || c.sessions.used != 0 {
-		t.Errorf("calls %s, %d sessions", got, c.sessions.used)
+	if got := f.callList(); !strings.HasSuffix(got, ",start,remove") || c.sessions.used != 0 {
+		t.Errorf("calls %s, %d sessions, want start followed by remove and no sessions", got, c.sessions.used)
 	}
 }
 

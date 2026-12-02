@@ -111,6 +111,7 @@ func (set *sessionSet) publish(s *Session) error {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	if set.stopped {
+		s.shutdown.Store(true)
 		return errSessionsStopped
 	}
 	if set.open == nil {
