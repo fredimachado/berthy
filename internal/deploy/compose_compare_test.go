@@ -311,7 +311,10 @@ func TestComposeGuardHolds(t *testing.T) {
 		{"a stale hash", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ConfigHash = "hash-old"; return c }, false},
 		{"a stale hash on a service with a service reference", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[1].ConfigHash = "resolved"; return c }, true},
 		{"another image label", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ImageLabel = "sha256:old"; return c }, false},
-		{"another image-volume label", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ImageVolumeLabel = "/seed=sha256:old"; return c }, false},
+		{"another image-volume label", func(c []engine.ComposeContainer) []engine.ComposeContainer {
+			c[0].ImageVolumeLabel = "/seed=sha256:old"
+			return c
+		}, false},
 		{"a running container without its network", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].Networks = nil; return c }, false},
 		{"an exited container without its network", func(c []engine.ComposeContainer) []engine.ComposeContainer {
 			c[0].Networks, c[0].State = nil, "exited"
