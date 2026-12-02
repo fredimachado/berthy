@@ -74,3 +74,27 @@ func TestDoctorIgnoresBooleanKEYID(t *testing.T) {
 		t.Fatalf("KEY_ID triggered key-copy warning: stdout %q stderr %q", out.String(), errs.String())
 	}
 }
+
+func TestDoctorRejectsNullKeyID(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		name := "human"
+		if asJSON {
+			name = "json"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"checks":[],"key_id":null}`)
+			}))
+			defer server.Close()
+			args := []string{"doctor", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			var out, errs bytes.Buffer
+			code := Run(args, &out, &errs)
+			if code != 1 || errs.String() != "invalid agent response\n" || out.Len() != 0 {
+				t.Fatalf("code %d stdout %q stderr %q", code, out.String(), errs.String())
+			}
+		})
+	}
+}

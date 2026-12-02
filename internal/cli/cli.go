@@ -454,10 +454,12 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 			}
 		}
 		if raw, ok := members[api.JSONField[api.DoctorReport]("KeyID")]; ok {
-			if json.Unmarshal(raw, &report.KeyID) != nil || !validDoctorKeyID(report.KeyID) {
+			var keyID *string
+			if json.Unmarshal(raw, &keyID) != nil || keyID == nil || !validDoctorKeyID(*keyID) {
 				fmt.Fprintln(errout, "invalid agent response")
 				return 1
 			}
+			report.KeyID = *keyID
 		}
 	}
 	if jsonOutput {
