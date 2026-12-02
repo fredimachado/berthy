@@ -442,3 +442,61 @@ func TestErrComposeGuardIsPublic(t *testing.T) {
 		t.Fatal("the guard refusal is not public")
 	}
 }
+
+// indexContent is a multi-platform image on the containerd store: its inspect ID is the index, and the image manifest
+// Compose v5 selects has another digest. Compose v5 labels a container with the manifest digest; an older plugin, such
+// as v2.39.4, labels it with the inspect ID.
+var indexContent = engine.ImageContent{ID: "sha256:index", Manifests: []engine.ImageManifest{{ID: "sha256:manifest", Kind: "image", Available: true}}}
+
+func TestAnImageLabelMatchesTheInspectIDOrTheManifestDigest(t *testing.T) {
+	cfg := parseConfig(t, compareConfig)
+	contents := map[string]engine.ImageContent{"alpine:3.20": indexContent, "seed:1": compareContents["seed:1"]}
+	want := expectedFrom(t, cfg, contents, compareNetworks)
+	for _, tc := range []struct {
+		label  string
+		action string
+	}{
+		{"sha256:manifest", "keep"},
+		{"sha256:index", "keep"},
+		{"sha256:other", "recreate"},
+		{"", "recreate"},
+	} {
+		ctr := compareMatching()
+		ctr.ImageLabel = tc.label
+		plan := buildComposePlan(composeInputs{Project: "shop-test-db", App: "db", Stateful: true, Admin: true, Config: cfg,
+			Hashes: map[string]string{"database": ctr.ConfigHash}, Containers: []engine.ComposeContainer{ctr}, Expected: want})
+		if len(plan.Services) != 1 || plan.Services[0].Action != tc.action {
+			t.Errorf("label %q: services %+v, want %s", tc.label, plan.Services, tc.action)
+		}
+		hashes := map[string]string{"database": ctr.ConfigHash}
+		if holds := composeGuardHolds(nil, []engine.ComposeContainer{ctr}, hashes, want); holds != (tc.action == "keep") {
+			t.Errorf("label %q: guard holds %v", tc.label, holds)
+		}
+	}
+}
+
+func TestAStatefulAppLabelledWithTheInspectIDDeploysAndStaysUnchanged(t *testing.T) {
+	docker := newComposeDocker()
+	docker.imageContent = func(string) (engine.ImageContent, error) { return indexContent, nil }
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	applied := engine.ComposeContainer{ID: "c1", Service: "database", ConfigHash: "hash-0000000000000001", State: "running", ImageLabel: "sha256:index", Volumes: []string{"shop-test-db_data"}}
+	runner.onUp = func(context.Context) { docker.containers = []engine.ComposeContainer{applied} }
+	c, s := composeControllerWithStore(t, runner, docker, openDurableStore(t))
+	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("first", composeFileOne, composeApp(true))); got.State != "succeeded" {
+		t.Fatalf("first deploy %s: %s", got.State, got.Err)
+	}
+	first, err := s.Applied(context.Background(), "db")
+	if err != nil {
+		t.Fatalf("first deploy recorded no release: %v", err)
+	}
+	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("again", composeFileOne, composeApp(true))); got.State != "succeeded" {
+		t.Fatalf("unchanged redeploy %s: %s", got.State, got.Err)
+	}
+	again, err := s.Applied(context.Background(), "db")
+	if err != nil || again.ID == first.ID {
+		t.Fatalf("unchanged redeploy recorded no release: %+v, %v", again, err)
+	}
+	if runner.upRuns() != 2 || len(docker.containers) != 1 || docker.containers[0].ID != "c1" {
+		t.Fatalf("redeploy changed the project: %d up runs, containers %+v", runner.upRuns(), docker.containers)
+	}
+}
