@@ -868,7 +868,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	case "restore":
 		// A restore fills a new volume, or feeds a command in a running container: exactly one of the two.
 		if len(f.pos) != 1 || f.pos[0] == "" || (f.into == "") == (f.exec == "") || f.exec != "" && len(f.command) == 0 {
-			printRefusal(errout, "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND...", !f.json)
+			printRefusal(errout, restoreUsage, !f.json)
 			return 2
 		}
 		if f.into != "" && (f.role != "" || f.service != "" || f.timeout != "" || len(f.command) > 0) {
@@ -1354,8 +1354,11 @@ func takesTrailingCommand(cmd string, f commandFlags) bool {
 	return cmd == "exec" || cmd == "run" || cmd == "restore" && f.exec != ""
 }
 
+const restoreUsage = "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
+
 // argumentsAfterDashDashRefusal is the message when a command that takes no command is given arguments after --.
-// cancel, recovery and stateful keep the usage lines their own argument checks print.
+// It reuses the usage line that command prints for wrong arguments. cancel, recovery and stateful keep the targetRequest
+// lines; nameless secret generate|set keep "this command accepts no arguments after --".
 func argumentsAfterDashDashRefusal(cmd string) string {
 	switch cmd {
 	case "cancel":
@@ -1364,8 +1367,32 @@ func argumentsAfterDashDashRefusal(cmd string) string {
 		return "usage: recovery resolve OPERATION_ID -m REASON"
 	case "stateful":
 		return "usage: stateful clear APP -e ENV [--dry-run] [--json]"
+	case "restore":
+		return restoreUsage
+	case "apply":
+		return "usage: apply -e ENV [--manifest-dir DIR] [--dry-run] [--json]"
+	case "follow":
+		return "usage: follow REQUEST_ID -e ENV [--json]"
+	case "diagnostics":
+		return "usage: diagnostics OPERATION_ID -e ENV [--json]"
+	case "ingress":
+		return "usage: ingress apply|status"
+	case "alerts":
+		return "usage: alerts test"
+	case "key":
+		return "usage: key rotate -e ENV [--dry-run] [--json]"
+	case "token":
+		return tokenUsage
+	case "job":
+		return "usage: job run NAME | job logs NAME [--run ID] | job cancel NAME"
+	case "backup":
+		return "usage: backup list [--backup NAME] | backup run NAME"
+	case "approvals", "approve", "reject":
+		return "usage: approvals [--all] | approve ID | reject ID [-m REASON]"
 	case "versions", "promote", "authorization":
 		return cmd + " accepts no arguments after --"
+	case "secret":
+		return "this command accepts no arguments after --"
 	default:
 		return "this command accepts no arguments after --"
 	}

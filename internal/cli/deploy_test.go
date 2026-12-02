@@ -571,6 +571,12 @@ func TestChangeCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 		if n := calls.Load(); n != 0 {
 			t.Errorf("%s: the agent was called %d times", cc.name, n)
 		}
+		if cc.name == "restore" {
+			want := "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
+			if strings.TrimSpace(errout.String()) != want {
+				t.Errorf("restore: stderr %q, want %q", errout.String(), want)
+			}
+		}
 	}
 	for _, args := range [][]string{
 		{"run", "api", "-e", "dev", "--config", cfg, "--", "echo", "hi"},
