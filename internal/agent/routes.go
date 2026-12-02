@@ -36,6 +36,7 @@ const (
 	legacyReadRoute
 	approvalRoute
 	sessionRoute
+	queryRoute // answers about a change and changes nothing: never held, never planned, and records no token use
 )
 
 type routeCall struct {
@@ -130,6 +131,7 @@ func declaredRoutes() []envRoute {
 		{pattern: "applied/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleApplied},
 		{pattern: "audit", method: "GET", scope: "read", handle: (*routeRuntime).handleAudit},
 		{pattern: "whoami", method: "GET", scope: "read", handle: (*routeRuntime).handleWhoami},
+		jsonRoute[api.AuthorizationQuery](envRoute{pattern: "authorization", method: "POST", scope: "read", lane: queryRoute}, (*routeRuntime).handleAuthorization),
 		{pattern: "lock", method: "GET", scope: "read", handle: (*routeRuntime).handleLockStatus},
 		jsonRoute[api.LockRequest](envRoute{pattern: "lock/acquire", method: "POST", scope: "deploy", kind: "lock acquire", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockAcquire),
 		jsonRoute[api.LockRequest](envRoute{pattern: "lock/release", method: "POST", scope: "deploy", kind: "lock release", gateDryRun: true, summary: summarizeKind}, (*routeRuntime).handleLockRelease),
