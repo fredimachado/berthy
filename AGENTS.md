@@ -122,6 +122,9 @@
   them. Host checks such as `public_ports` can send unrelated messages in CI.
   A failing scenario that stopped the agent leaves it stopped, so a new process
   cannot overwrite `agent.pid` before teardown.
+- In a scenario, prove absence from a successful listing (captured, exit
+  checked, exact match), prove a refusal by its diagnostic text, and record the
+  "before" value as exactly one ID before comparing it with "after".
 - When one environment cannot open its state, assert HTTP 503 with
   `environment_failed` for that environment while the agent keeps serving.
   Setup fixtures use Docker supplied by the fakeserver image or installed
@@ -162,6 +165,11 @@
 - PowerShell ends a string it pipes to a native program with CRLF. Input read
   from standard input, such as a token or a secret, accepts one trailing LF or
   CRLF and refuses any other line break.
+- A CLI command that does not run a command refuses arguments after `--` with
+  its usage line and exit 2, before any request. A flag the operator typed is
+  never silently dropped.
+- Validate positional arguments and usage before resolving the target, config
+  or credentials, so a usage mistake always gets the usage line and exit 2.
 - Classify SSH exit 255 as a transport failure in one place. Decode exit codes
   as `*int` to distinguish absence from success. Merge redaction spans on the
   original bytes before truncation or UTF-8 repair.
@@ -224,9 +232,10 @@
 - Run history maintenance at the terminal write. Report maintenance failure
   independently so it cannot block admission or fail the operation.
 - A new state column needs a numbered schema step that alters an existing
-  database, not only the schema for a new one; otherwise an agent upgraded in
-  place cannot open its state. Two branches that both bump the schema version
-  renumber when one rebases onto the other.
+  database, not only the schema for a new one; the bootstrap schema declares
+  the column too, so a fresh database does not replay the ALTER. Otherwise an
+  agent upgraded in place cannot open its state. Two branches that both bump
+  the schema version renumber when one rebases onto the other.
 - Swarm replica slots are not always 1..N: after a service is scaled by hand, a
   single replica can keep slot 2. Count healthy replicas, not slot numbers.
 - A container counts as healthy only when one inspect shows
