@@ -776,6 +776,9 @@ func (s *Store) Finish(ctx context.Context, id string, o Outcome) error {
 		if _, e = tx.ExecContext(ctx, `INSERT INTO applied VALUES(?,?,?) ON CONFLICT(environment,app) DO UPDATE SET release_id=excluded.release_id`, s.env, r.App, rid); e != nil {
 			return e
 		}
+		if e = designateTx(ctx, tx, s.env, r.App, r.Manifest); e != nil {
+			return e
+		}
 		if _, e = tx.ExecContext(ctx, `DELETE FROM bindings WHERE environment=? AND app=?`, s.env, r.App); e != nil {
 			return e
 		}

@@ -55,6 +55,7 @@ var schemaSteps = [...]schemaStep{
 	21: {apply: schema21, existingOnly: true},
 	22: {apply: schema22},
 	23: {apply: schema23},
+	24: {apply: schema24},
 }
 
 const schemaVersion = len(schemaSteps) - 1
