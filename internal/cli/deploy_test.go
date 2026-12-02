@@ -516,3 +516,36 @@ func TestStatefulClearCommandSendsItsRequest(t *testing.T) {
 		}
 	}
 }
+
+// TestTargetCommandsRefuseArgumentsAfterDashes: a flag after -- is not read as a flag, so a command that takes none there
+// refuses it before sending anything, rather than running for real.
+func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	for _, tc := range []struct {
+		args  []string
+		usage string
+	}{
+		{[]string{"stateful", "clear", "db"}, "usage: stateful clear APP -e ENV [--dry-run] [--json]"},
+		{[]string{"cancel", "op1"}, "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"},
+		{[]string{"recovery", "resolve", "op1", "-m", "checked"}, "usage: recovery resolve OPERATION_ID -m REASON"},
+	} {
+		var out, errs bytes.Buffer
+		args := append(append(tc.args, "-e", "dev", "--config", cfg), "--", "--dry-run")
+		if code := Run(args, &out, &errs); code != 2 || errs.String() != tc.usage+"\n" {
+			t.Errorf("%v: exit %d: %q, want 2 and %q", args, code, errs.String(), tc.usage)
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("%d requests reached the agent", n)
+	}
+}

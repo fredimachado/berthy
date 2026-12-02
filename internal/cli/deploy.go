@@ -1316,16 +1316,18 @@ func agentURL(base *url.URL, prefix, endpoint string) *url.URL {
 
 // targetRequest is the endpoint and body of a command that acts on one operation or app named in its arguments: cancel,
 // recovery resolve and stateful clear, all sent with POST. refusal is the usage line to print, with exit 2, when the
-// arguments are wrong; the body is then nil.
+// arguments are wrong; the body is then nil. None of them takes arguments after --: a flag there is not read, so
+// --dry-run after -- would otherwise run the change for real.
 func targetRequest(cmd string, f commandFlags) (endpoint string, body any, refusal string) {
+	trailing := len(f.command) > 0
 	switch cmd {
 	case "cancel":
-		if len(f.pos) != 1 || f.pos[0] == "" {
+		if len(f.pos) != 1 || f.pos[0] == "" || trailing {
 			return "", nil, "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
 		}
 		return "operations/" + url.PathEscape(f.pos[0]) + "/cancel", api.DryRunRequest{DryRun: f.dry}, ""
 	case "recovery":
-		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" {
+		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" || trailing {
 			return "", nil, "usage: recovery resolve OPERATION_ID -m REASON"
 		}
 		if f.message == "" {
@@ -1333,7 +1335,7 @@ func targetRequest(cmd string, f commandFlags) (endpoint string, body any, refus
 		}
 		return "operations/" + url.PathEscape(f.pos[1]) + "/resolve", api.ResolveRequest{Reason: f.message, DryRun: f.dry}, ""
 	default: // stateful
-		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) {
+		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) || trailing {
 			return "", nil, "usage: stateful clear APP -e ENV [--dry-run] [--json]"
 		}
 		return "stateful/" + url.PathEscape(f.pos[1]) + "/clear", api.DryRunRequest{DryRun: f.dry}, ""
