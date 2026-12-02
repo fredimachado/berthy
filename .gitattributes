@@ -1,2 +1,5 @@
 *.sh text eol=lf
 *.golden text eol=lf
+# union merge is right only for pure appends; a line that one branch edits comes back twice, and `test/e2e/tests/scenarios.py` refuses a duplicate durations entry.
+test/e2e/durations.txt merge=union
+.agent/corrections.md merge=union
