@@ -13,7 +13,7 @@ import (
 // readOnlyCommands are the keys of changeFlags that change nothing. Every other key gets the banner, so a command added
 // later gets it unless it is listed here.
 var readOnlyCommands = []string{"versions", "wait", "history", "diagnostics", "audit", "lock status", "ingress status", "secret list",
-	"job logs", "backup list", "approvals", "token list", "config show", "config validate"}
+	"job logs", "backup list", "approvals", "token list", "config show", "config validate", "authorization deploy"}
 
 // stderrTerminal reports whether w is a terminal. Tests replace it.
 var stderrTerminal = func(w io.Writer) bool {

@@ -160,6 +160,7 @@ var changeFlags = map[string][]string{
 	"token create":             withRemoteFlags("--dry-run", "--scope", "--agent", "--expires"),
 	"token list":               withRemoteFlags(),
 	"token revoke":             withRemoteFlags("--dry-run"),
+	"authorization deploy":     withRemoteFlags("--manifest-dir", "--adopt", "--replace-existing", "--allow-recreate"),
 	"config show":              {"-e", "--manifest-dir", "--json", "--origin"},
 	"config validate":          {"-e", "--manifest-dir", "--json"},
 }
@@ -369,6 +370,10 @@ func changeKey(cmd string, pos []string) (key string, ok bool) {
 		if len(pos) == 1 && sub == "test" {
 			return "alerts test", true
 		}
+	case "authorization":
+		if len(pos) == 1 && sub == "deploy" {
+			return "authorization deploy", true
+		}
 	case "key":
 		if len(pos) == 1 && sub == "rotate" {
 			return "key rotate", true
@@ -451,10 +456,28 @@ func deployDiffFlagError(f commandFlags) string {
 
 var newDeploymentHTTPClient = agentclient.NewHTTPClient
 
+// subcommandUsage is the usage that a command taking exactly one subcommand and nothing else prints when pos is not that
+// subcommand. It is "" for any other command, or when pos is right.
+func subcommandUsage(cmd string, pos []string) string {
+	var want, usage string
+	switch cmd {
+	case "key":
+		want, usage = "rotate", "usage: key rotate -e ENV [--dry-run] [--json]"
+	case "authorization":
+		want, usage = "deploy", authorizationUsage
+	default:
+		return ""
+	}
+	if len(pos) == 1 && pos[0] == want {
+		return ""
+	}
+	return usage
+}
+
 // runDeployment runs a command of deploymentCommands. dir is where the project is looked for when the line has no --manifest-dir.
 // intent is non-nil for an expanded alias: after ordinary validation, the parsed selectors must match it.
 func runDeployment(cmd string, args []string, out, errout io.Writer, dir string, intent *aliasIntent) (code int) {
-	if (cmd == "versions" || cmd == "promote") && slices.Contains(args, "--") {
+	if (cmd == "versions" || cmd == "promote" || cmd == "authorization") && slices.Contains(args, "--") {
 		fmt.Fprintf(errout, "%s accepts no arguments after --\n", cmd)
 		return 2
 	}
@@ -493,8 +516,8 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		printRefusal(errout, "destroy takes no app, and --confirm must name the project and the environment, as project/environment", !f.json)
 		return 2
 	}
-	if cmd == "key" && (len(f.pos) != 1 || f.pos[0] != "rotate") {
-		printRefusal(errout, "usage: key rotate -e ENV [--dry-run] [--json]", !f.json)
+	if usage := subcommandUsage(cmd, f.pos); usage != "" {
+		printRefusal(errout, usage, !f.json)
 		return 2
 	}
 	if (f.backup != "" && cmd != "backup") || ((f.into != "" || f.exec != "") && cmd != "restore") {
@@ -623,6 +646,9 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	}
 	if cmd == "token" {
 		return runTokenCommand(ctx, f, u, prefix, token, out, errout)
+	}
+	if cmd == "authorization" {
+		return runAuthorization(ctx, agentclient.NewHTTPClient(), f, target, out, errout)
 	}
 	if cmd == "job" {
 		return runJobCommand(ctx, f, u, prefix, token, out, errout)

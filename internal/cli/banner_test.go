@@ -20,7 +20,7 @@ import (
 // readOnlyCommands so a mistaken edit there cannot hide a gap.
 var expectedReadOnlyCommands = []string{
 	"versions", "wait", "history", "diagnostics", "audit", "lock status", "ingress status", "secret list",
-	"job logs", "backup list", "approvals", "token list", "config show", "config validate",
+	"job logs", "backup list", "approvals", "token list", "config show", "config validate", "authorization deploy",
 }
 
 // bannerTokenCommands are the token subcommands, which changeCommands does not list. token list is read-only; create and

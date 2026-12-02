@@ -1640,6 +1640,7 @@ berthy audit -e prod
 | `berthy backup list` | The backups in object storage. |
 | `berthy ingress status` | The tunnel, its connectors, hostnames and DNS records. |
 | `berthy approvals` | Changes waiting for a person. |
+| `berthy authorization deploy` | What the agent would decide for a deploy by this token (see "Ask before you deploy"). |
 | `berthy agent-info` | Environment, host, protected flag and version. |
 | `berthy checks --cluster` | Stored host checks for the server that hosts the selected environment. |
 | `berthy doctor` | Live diagnosis of the agent, server and selected environment. |
@@ -2792,6 +2793,34 @@ plan:
 A held deploy or rollback carries what it changes, so the person who approves it sees the difference and not only the target: a changed command, a removed health check or a new hostname looks different from a version bump.
 
 The exit code is **`3`**: not done, not failed. With `--json` it prints the answer as JSON.
+
+#### Ask before you deploy
+
+A pipeline or an AI agent can ask what the agent would do with a deploy before it sends one. This needs the release that ships it, on the CLI and on the agent:
+
+```bash
+berthy authorization deploy -e prod --json
+```
+
+```json
+{
+  "decision": "requires_approval",
+  "reason": "protected",
+  "caller": {
+    "scope": "deploy",
+    "agent": true
+  }
+}
+```
+
+It sends the token's request with `--adopt`, `--replace-existing` and `--allow-recreate` as given, and `protected` from the manifest merged for the environment (`--manifest-dir`, as for a deploy). The decision is one of:
+
+- `allowed` (reason `""`): the deploy would be admitted. Without `--json` the line is `allowed`.
+- `requires_approval` (reason `protected`): an agent token on a protected environment, or a manifest that declares `protected`. The deploy would be held for a person. The line is `requires approval: the environment is protected, so a person approves this agent token's deploy`.
+- `denied` (reason `token`): the token's scope cannot deploy. The line is `denied: this token cannot deploy here`.
+- `denied` (reason `admin_option`): `--adopt`, `--replace-existing` or `--allow-recreate` without an `admin` token. The line is `denied: --adopt, --replace-existing and --allow-recreate need an admin token`.
+
+The exit code is `0` for every decision, `1` when there is none (the agent cannot be reached, refuses the question, answers something the CLI does not understand, or runs an older release without this question), and `2` for a usage error. The question grants nothing and reserves nothing: a lock, a changed plan or a failed rollout can still stop a deploy that was `allowed`, and the agent checks the deploy itself again when it is sent. Asking changes nothing: no operation, approval or audit row, and it is never held.
 
 #### Review and decide
 
