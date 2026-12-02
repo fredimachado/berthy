@@ -1236,6 +1236,9 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 	if status != http.StatusOK {
 		values := append([]string{token, f.redactToken}, enteredValues...)
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), values...), !f.json, older)
+		if status == http.StatusConflict && cmd == "deploy" {
+			printLockHolder(ctx, client, target, errout, !f.json)
+		}
 		if payload != nil && agentclient.InvalidRequest(status, data) {
 			if hint := agentclient.OlderAgentHint(ctx, client, target); hint != "" {
 				fmt.Fprintln(errout, styleFor(errout, !f.json).paint(toneInfo, terminalSafe(hint)))

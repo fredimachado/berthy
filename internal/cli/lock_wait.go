@@ -15,6 +15,9 @@ import (
 
 var errLockWaitTerminal = errors.New("terminal event")
 
+// leasePoll is how often a lock wait reads the lock again while a deploy run holds it between two apps.
+const leasePoll = time.Second
+
 type lockWaitMessage string
 
 func (e lockWaitMessage) Error() string { return string(e) }
@@ -30,6 +33,7 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 	defer cancel()
 	deadline, _ := waitCtx.Deadline()
 	holder := ""
+	waitingOn := "" // the holder and run progress of the last waiting line printed for an idle run lease
 	retry := func() (agentclient.Result, error) {
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			return result, lockWaitMessage(fmt.Sprintf("deploy lock still held by %s after %s", holder, f.lockWait))
@@ -55,12 +59,33 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 		if string(fields[api.JSONField[api.LockStatus]("Locked")]) == "false" {
 			return retry()
 		}
-		if lock.OperationID == nil || *lock.OperationID == "" {
-			return result, nil
-		}
 		if lock.Holder != nil {
 			holder = *lock.Holder
 		}
+		if lock.OperationID == nil || *lock.OperationID == "" {
+			if lock.Run == nil {
+				return result, nil // a manual lock refuses at once
+			}
+			// The key leaves out the remaining time, so an unchanged lease prints one line, not one per poll.
+			if key := holder + "\x00" + runProgress(*lock.Run); key != waitingOn {
+				waitingOn = key
+				if !f.json {
+					fmt.Fprintf(errout, "waiting for deploy lock held by %s (%s, %s left)\n", safeSecretText(holder, target.Token), runProgress(*lock.Run), time.Until(deadline))
+				}
+			}
+			timer := time.NewTimer(leasePoll)
+			select {
+			case <-timer.C:
+			case <-waitCtx.Done():
+				timer.Stop()
+				if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+					return result, lockWaitMessage(fmt.Sprintf("deploy lock still held by %s after %s", holder, f.lockWait))
+				}
+				return result, waitCtx.Err()
+			}
+			continue
+		}
+		waitingOn = ""
 		if !f.json {
 			fmt.Fprintf(errout, "waiting for deploy lock held by %s (operation %s, %s left)\n", safeSecretText(holder, target.Token), safeSecretText(*lock.OperationID, target.Token), time.Until(deadline))
 		}

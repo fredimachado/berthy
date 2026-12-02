@@ -606,6 +606,12 @@ func printStyledText(w io.Writer, v any, indent string, s cliStyle, shape textSh
 			case shape == shapeRole && k == api.JSONField[api.Role]("Replicas"):
 				child = shapeReplicas
 			}
+			if shape == shapeLock && k == api.JSONField[api.LockStatus]("Run") {
+				if run, ok := lockRun(v); ok {
+					fmt.Fprintln(w, runProgress(run))
+					continue
+				}
+			}
 			switch v.(type) {
 			case map[string]any, []any:
 				fmt.Fprintln(w)
