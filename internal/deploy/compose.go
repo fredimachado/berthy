@@ -78,7 +78,7 @@ const (
 
 // composeMessage matches the refusals a Compose plan, an adoption or an exec can name a service, port or app in. Only these
 // dynamic texts are public besides the fixed Refusal values.
-var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
+var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
 
 // composeHash matches one config hash printed by `compose config --hash`.
 var composeHash = regexp.MustCompile(`^[A-Za-z0-9:._-]{8,256}$`)
@@ -243,11 +243,20 @@ type composeConfigPort struct {
 type composeConfigMount struct {
 	Type   string `json:"type,omitempty"`
 	Source string `json:"source,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
-// composeConfigService is the part of a service the plan reads. Each field is one setting that a deploy must not use
-// unless it comes from an administrator, or is a fixed rule of its own.
+// composeConfigService is the part of a service the plan reads. Most fields are one setting that a deploy must not use
+// unless it comes from an administrator, or is a fixed rule of its own. Image, Platform, Networks, Scale and Deploy are
+// what Compose compares a container with, and the number of containers it keeps.
 type composeConfigService struct {
+	Image             string                     `json:"image,omitempty"`
+	Platform          string                     `json:"platform,omitempty"`
+	Networks          map[string]json.RawMessage `json:"networks,omitempty"`
+	Scale             *int                       `json:"scale,omitempty"`
+	Deploy            *struct {
+		Replicas *int `json:"replicas,omitempty"`
+	} `json:"deploy,omitempty"`
 	Build             json.RawMessage      `json:"build,omitempty"`
 	Ports             []composeConfigPort  `json:"ports,omitempty"`
 	Volumes           []composeConfigMount `json:"volumes,omitempty"`
@@ -384,6 +393,13 @@ type composeInputs struct {
 	Containers    []engine.ComposeContainer
 	VolumeExists  map[string]bool // by resolved volume name, for every non-external volume
 	HostVolumes   map[string]bool // by Compose volume key
+	Expected      map[string]composeExpected // by service; nil unless the app is stateful (then only the hash is compared)
+}
+
+// guarded reports whether the app's containers must not be recreated, removed or scaled down: a stateful app without an
+// administrator's --allow-recreate. The plan's blockers and the guarded up share it.
+func (in composeInputs) guarded() bool {
+	return in.Stateful && !in.AllowRecreate
 }
 
 func portBlocker(service, port string) string {
@@ -446,7 +462,8 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		if containers := byService[name]; len(containers) > 0 {
 			action = "keep"
 			for _, ctr := range containers {
-				if ctr.ConfigHash != in.Hashes[name] {
+				// The plain hash comparison stays for every service, also one with service references (R5).
+				if ctr.ConfigHash != in.Hashes[name] || in.Expected != nil && composeDiverged(ctr, in.Hashes[name], in.Expected[name]) {
 					action = "recreate"
 					break
 				}
@@ -481,10 +498,16 @@ func buildComposePlan(in composeInputs) ComposePlan {
 			blockers = append(blockers, hostAccessBlockers(name, in.Config.Services[name], in.Config)...)
 		}
 	}
-	if in.Stateful && !in.Adopt && !in.AllowRecreate {
+	if in.guarded() && !in.Adopt {
 		for _, s := range plan.Services {
 			if s.Action == "recreate" || s.Action == "remove" {
 				blockers = append(blockers, statefulBlocker(in.App, s.Name, s.Action))
+			}
+		}
+		// Compose removes the excess containers of a scaled-down service whatever the recreate policy.
+		for _, name := range sortedKeys(in.Config.Services) {
+			if have, want := len(byService[name]), in.Config.Services[name].scale(); have > want {
+				blockers = append(blockers, statefulScaleBlocker(in.App, name, have, want))
 			}
 		}
 	}
@@ -681,6 +704,12 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if err != nil {
 		return ComposePlan{}, errComposePlan
 	}
+	var expected map[string]composeExpected
+	if app.Stateful {
+		if expected, err = c.composeExpectations(ctx, cfg); err != nil {
+			return ComposePlan{}, err
+		}
+	}
 	check = "compose volumes"
 	inspector, _ := c.Engine.(interface {
 		InspectVolume(context.Context, string) (string, map[string]string, error)
@@ -732,6 +761,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		Containers:    containers,
 		VolumeExists:  exists,
 		HostVolumes:   hostVolumes,
+		Expected:      expected,
 	}), nil
 }
 

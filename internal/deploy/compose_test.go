@@ -204,10 +204,19 @@ type composeDocker struct {
 	volumes    map[string]bool
 	// projectVolumes are the volumes Compose created for the project, found by label.
 	projectVolumes []string
+	// imageContent answers InspectImageContent; nil holds every image with the ID "image".
+	imageContent func(ref string) (engine.ImageContent, error)
 }
 
 func (d *composeDocker) ProjectVolumes(context.Context, string) ([]string, error) {
 	return d.projectVolumes, nil
+}
+
+func (d *composeDocker) InspectImageContent(_ context.Context, ref string) (engine.ImageContent, error) {
+	if d.imageContent != nil {
+		return d.imageContent(ref)
+	}
+	return engine.ImageContent{ID: "image"}, nil
 }
 
 func (d *composeDocker) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
@@ -505,7 +514,7 @@ func TestComposeRefusesFileWithoutContentOrForImageApps(t *testing.T) {
 }
 
 func TestComposeAdoptionRecordsReleaseWithoutUp(t *testing.T) {
-	matching := newComposeDocker(engine.ComposeContainer{ID: "c1", Service: "database", ConfigHash: "hash-0000000000000001"})
+	matching := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"))
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	c, s := composeController(t, runner, matching)
 	req := composeReq("adopt", composeFileOne, composeApp(true))

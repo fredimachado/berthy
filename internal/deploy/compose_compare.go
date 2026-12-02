@@ -1,0 +1,248 @@
+package deploy
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"berthy/internal/engine"
+
+	"github.com/containerd/platforms"
+)
+
+// composeExpected is what Compose compares a container with besides its config hash (Compose v5.5.1 mustRecreate).
+type composeExpected struct {
+	HasImage     bool     // the service names an image; a build-only service has none and is not compared (the build blocker decides)
+	ImageDigest  string   // the com.docker.compose.image value Compose writes; "" when Docker holds no such image
+	ImageVolumes string   // the com.docker.compose.image-volume-digest value Compose writes
+	Volumes      []string // resolved names of the named volumes the service mounts; anonymous volumes are not listed
+	Networks     []string // IDs of the existing networks the service attaches to; none for a network_mode service
+	ServiceRefs  bool     // the service has service references, so Compose hashes it with resolved container IDs
+}
+
+// scale returns the number of containers Compose keeps for the service: scale, else deploy.replicas, else 1, as
+// compose-go's ServiceConfig.GetScale does.
+func (s composeConfigService) scale() int {
+	switch {
+	case s.Scale != nil:
+		return *s.Scale
+	case s.Deploy != nil && s.Deploy.Replicas != nil:
+		return *s.Deploy.Replicas
+	}
+	return 1
+}
+
+// composeContentDigest is Compose v5.5.1's localContentDigest (images.go:299-336). platform "" means the host default,
+// platforms.Default(); otherwise it is parsed, and a malformed pin is an error, as in Compose. With manifest data it
+// selects by contentDigestFor. Without manifest data it returns img.ID, satisfied always for the host default and, for a
+// pin, only when the flat platform matches it.
+func composeContentDigest(img engine.ImageContent, platform string) (digest string, satisfied bool, err error) {
+	if platform == "" {
+		d, ok := contentDigestFor(img, platforms.Default(), false)
+		return d, ok, nil
+	}
+	p, err := platforms.Parse(platform)
+	if err != nil {
+		return "", false, err
+	}
+	d, ok := contentDigestFor(img, platforms.NewMatcher(p), true)
+	return d, ok, nil
+}
+
+// contentDigestFor is composeContentDigest with the matcher given, so a test can stand in for the host default. pinned
+// says whether the caller named a platform; it decides satisfaction on the manifest-less path, as in Compose. With
+// manifest data (matchLocalManifest, images.go:338-365): the first available image manifest whose platform match
+// accepts; else a lone available image manifest (satisfied only when its platform, or the flat platform when it has no
+// image data, matches); else img.ID, unsatisfied.
+func contentDigestFor(img engine.ImageContent, match platforms.Matcher, pinned bool) (string, bool) {
+	flat := platforms.Platform{OS: img.OS, Architecture: img.Architecture, Variant: img.Variant}
+	if len(img.Manifests) == 0 {
+		return img.ID, !pinned || match.Match(flat)
+	}
+	var available []engine.ImageManifest
+	for _, m := range img.Manifests {
+		if m.Kind == "image" && m.Available {
+			available = append(available, m)
+		}
+	}
+	for _, m := range available {
+		if m.Platform != nil && match.Match(platforms.Platform{OS: m.Platform.OS, Architecture: m.Platform.Architecture, Variant: m.Platform.Variant}) {
+			return m.ID, true
+		}
+	}
+	if len(available) == 1 {
+		if available[0].Platform == nil {
+			return available[0].ID, match.Match(flat)
+		}
+		return available[0].ID, false
+	}
+	return img.ID, false
+}
+
+// composeServiceImageDigest is the com.docker.compose.image value Compose writes for a service whose image Docker holds
+// (serviceImageDigest, images.go:241-261): for a service pinned to a platform, the digest for that platform when the
+// local content satisfies it, else the host default. A pin that platforms.Parse rejects is an error: Compose fails up
+// with it for a local image (build.go:247-272), so the plan must not pass it.
+func composeServiceImageDigest(img engine.ImageContent, platform string) (string, error) {
+	if platform != "" {
+		d, ok, err := composeContentDigest(img, platform)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return d, nil
+		}
+	}
+	d, _, _ := composeContentDigest(img, "") //nolint:errcheck // The host default is never parsed, so it cannot fail.
+	return d, nil
+}
+
+// composeExpectedFor works out one service's expectations from what Docker reported: contents by image reference
+// (missing when Docker holds no such image) and network IDs by network key (missing when the network does not exist).
+// It makes no calls. Its error is composeServiceImageDigest's.
+func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, contents map[string]engine.ImageContent, networkIDs map[string]string) (composeExpected, error) {
+	w := composeExpected{HasImage: svc.Image != "", ServiceRefs: serviceRefs(svc)}
+	if img, ok := contents[svc.Image]; w.HasImage && ok {
+		d, err := composeServiceImageDigest(img, svc.Platform)
+		if err != nil {
+			return composeExpected{}, err
+		}
+		w.ImageDigest = d
+	}
+	var digests []string
+	for _, m := range svc.Volumes {
+		switch m.Type {
+		case "volume":
+			// An anonymous volume has no source and Docker names it; Compose does not compare it (reconcile.go:856, :863),
+			// and composePlanIn's host-volume loop skips it the same way.
+			if v, ok := cfg.Volumes[m.Source]; m.Source != "" && ok {
+				w.Volumes = append(w.Volumes, v.Name)
+			}
+		case "image":
+			// Compose skips a source it does not hold (build.go:178-187).
+			if img, ok := contents[m.Source]; ok {
+				d, _, _ := composeContentDigest(img, "") //nolint:errcheck // The host default is never parsed, so it cannot fail.
+				digests = append(digests, m.Target+"="+d)
+			}
+		}
+	}
+	sort.Strings(digests)
+	w.ImageVolumes = strings.Join(digests, ",")
+	if svc.NetworkMode == "" {
+		for _, key := range sortedKeys(svc.Networks) {
+			if id := networkIDs[key]; id != "" {
+				w.Networks = append(w.Networks, id)
+			}
+		}
+	}
+	sort.Strings(w.Volumes)
+	sort.Strings(w.Networks)
+	return w, nil
+}
+
+// serviceRefs reports whether svc names another service of the project in volumes_from (no container: prefix), or with
+// service: in network_mode, ipc or pid.
+func serviceRefs(svc composeConfigService) bool {
+	for _, ref := range svc.VolumesFrom {
+		if !strings.HasPrefix(ref, "container:") {
+			return true
+		}
+	}
+	for _, mode := range []string{svc.NetworkMode, svc.Ipc, svc.Pid} {
+		if strings.HasPrefix(mode, "service:") {
+			return true
+		}
+	}
+	return false
+}
+
+// composeExpectations reads, for the configured services, the image contents and network IDs that composeExpectedFor
+// needs, and returns its result by service. A 404 leaves the image or network out, as Compose leaves it out. A malformed
+// platform pin returns errComposeConfig; any other failure returns errComposePlan.
+func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigFile) (map[string]composeExpected, error) {
+	inspector, ok := c.Engine.(interface {
+		InspectImageContent(context.Context, string) (engine.ImageContent, error)
+	})
+	if !ok {
+		return nil, errComposeUnavailable
+	}
+	contents := map[string]engine.ImageContent{}
+	networkIDs := map[string]string{}
+	for _, name := range sortedKeys(cfg.Services) {
+		svc := cfg.Services[name]
+		refs := []string{svc.Image}
+		for _, m := range svc.Volumes {
+			if m.Type == "image" {
+				refs = append(refs, m.Source)
+			}
+		}
+		for _, ref := range refs {
+			if _, seen := contents[ref]; ref == "" || seen {
+				continue
+			}
+			img, err := inspector.InspectImageContent(ctx, ref)
+			switch {
+			case statusIs(err, 404):
+				continue
+			case err != nil:
+				return nil, errComposePlan
+			}
+			contents[ref] = img
+		}
+		for _, key := range sortedKeys(svc.Networks) {
+			n, ok := cfg.Networks[key]
+			if _, seen := networkIDs[key]; !ok || seen || svc.NetworkMode != "" {
+				continue
+			}
+			network, err := c.Engine.InspectNetwork(ctx, n.Name)
+			switch {
+			case statusIs(err, 404):
+				networkIDs[key] = ""
+			case err != nil:
+				return nil, errComposePlan
+			default:
+				networkIDs[key] = network.ID
+			}
+		}
+	}
+	out := map[string]composeExpected{}
+	for name, svc := range cfg.Services {
+		w, err := composeExpectedFor(svc, cfg, contents, networkIDs)
+		if err != nil {
+			return nil, errComposeConfig
+		}
+		out[name] = w
+	}
+	return out, nil
+}
+
+// composeDiverged reports whether Compose, under its default recreate policy, would recreate ctr. That is the case for a
+// stale config hash (not compared for a service with service references), another image label, another image-volume
+// label, a missing network (running containers only) or a missing named volume.
+func composeDiverged(ctr engine.ComposeContainer, hash string, want composeExpected) bool {
+	switch {
+	case !want.ServiceRefs && ctr.ConfigHash != hash,
+		want.HasImage && (want.ImageDigest == "" || ctr.ImageLabel != want.ImageDigest),
+		ctr.ImageVolumeLabel != want.ImageVolumes:
+		return true
+	case ctr.State == "running" && !containsAll(ctr.Networks, want.Networks):
+		return true
+	}
+	return !containsAll(ctr.Volumes, want.Volumes)
+}
+
+// containsAll reports whether have holds every value of want.
+func containsAll(have, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
+}
+
+func statefulScaleBlocker(app, service string, from, to int) string {
+	return fmt.Sprintf("stateful app %s would scale %s down from %d to %d containers; deploy with --allow-recreate and an admin token", app, service, from, to)
+}

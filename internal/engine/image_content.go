@@ -49,7 +49,7 @@ func (e *Engine) InspectImageContent(ctx context.Context, ref string) (ImageCont
 			ID, Kind  string
 			Available bool
 			ImageData *struct {
-				Platform *struct{ OS, Architecture, Variant string }
+				Platform struct{ OS, Architecture, Variant string }
 			}
 		}
 	}
@@ -66,7 +66,7 @@ func (e *Engine) InspectImageContent(ctx context.Context, ref string) (ImageCont
 	}
 	for _, m := range x.Manifests {
 		im := ImageManifest{ID: m.ID, Kind: m.Kind, Available: m.Available}
-		if m.ImageData != nil && m.ImageData.Platform != nil {
+		if m.ImageData != nil {
 			im.Platform = &Platform{OS: m.ImageData.Platform.OS, Architecture: m.ImageData.Platform.Architecture, Variant: m.ImageData.Platform.Variant}
 		}
 		out.Manifests = append(out.Manifests, im)
