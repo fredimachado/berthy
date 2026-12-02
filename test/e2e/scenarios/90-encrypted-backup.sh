@@ -77,7 +77,9 @@ expect_cmd_restored() {
 # into_name NAME: the volume a restore of this run makes for one case, under $PROJECT-$ENVN. Each case has its own fixed name.
 into_name() { printf '%s-%s-enc-%s' "$PROJECT" "$ENVN" "$1"; }
 into_pattern="^$PROJECT-$ENVN-enc-[a-z0-9-]+$"
-taken=$(d volume ls -q | grep -E "$into_pattern")
+# A listing that fails proves nothing, so it fails the scenario rather than reading as an empty inventory.
+volumes=$(d volume ls -q 2>&1) || { fail "list the Docker volumes" "$volumes"; finish; }
+taken=$(grep -E "$into_pattern" <<<"$volumes")
 [ -z "$taken" ] || { fail "the restore volume names are free" "$(tr '\n' ' ' <<<"$taken")"; finish; }
 
 created_keys=()
@@ -87,9 +89,14 @@ cleaned=
 cleanup() {
   [ -z "$cleaned" ] || return 0
   cleaned=1
-  local v from k
-  for v in $(d volume ls -q 2>/dev/null | grep -E "$into_pattern"); do
-    from=$(d volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$v" 2>/dev/null) || continue
+  local v from k listed
+  if ! listed=$(d volume ls -q 2>&1); then
+    fail "list the Docker volumes for cleanup" "$listed"
+    rm -rf "$work"
+    return 0
+  fi
+  for v in $(grep -E "$into_pattern" <<<"$listed"); do
+    from=$(d volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$v" 2>&1) || { fail "inspect $v for cleanup" "$from"; continue; }
     for k in "${created_keys[@]}"; do
       if [ "$from" = "$k" ]; then d volume rm "$v" >/dev/null 2>&1 || fail "clean up $v" "it could not be removed"; break; fi
     done
