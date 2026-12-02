@@ -78,7 +78,13 @@ type fakeDeployAgent struct {
 // deployAllFixture starts a fake agent and writes the manifest and a config that point at it.
 func deployAllFixture(t *testing.T, manifestYAML string, agent *fakeDeployAgent) (dir, cfg string) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(agent.serve))
+	return deployAllFixtureServing(t, manifestYAML, agent.serve)
+}
+
+// deployAllFixtureServing is deployAllFixture with the agent's handler given, so a test can intercept some requests.
+func deployAllFixtureServing(t *testing.T, manifestYAML string, handler http.HandlerFunc) (dir, cfg string) {
+	t.Helper()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	dir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestYAML), 0600); err != nil {
