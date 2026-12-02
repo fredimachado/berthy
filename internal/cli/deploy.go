@@ -661,14 +661,10 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	if cmd == "state-backup" {
 		return runStateBackupCommand(ctx, f, u, prefix, token, out, errout)
 	}
-	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "list" && slices.Contains(f.given, "--manifest-dir") {
-		return runSecretList(ctx, f, u, prefix, token, out, errout)
-	}
-	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "set" {
-		return runSecretSetMissing(ctx, f, target, f.dir, out, errout)
-	}
-	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "generate" {
-		return runSecretGenerateDeclared(ctx, f, target, f.dir, out, errout)
+	if cmd == "secret" {
+		if exit, ok := runSecretSubcommand(ctx, f, u, prefix, token, target, out, errout); ok {
+			return exit
+		}
 	}
 	client := newDeploymentHTTPClient()
 	if cmd == "follow" {
@@ -1061,6 +1057,23 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		client = agentclient.WithTimeout(client, 11*time.Minute)
 	}
 	return sendCommand(ctx, client, u, prefix, token, method, endpoint, body, f, cmd, out, errout, enteredValues...)
+}
+
+// runSecretSubcommand serves the secret subcommands runDeployment hands off whole: list with --manifest-dir, and set and
+// generate without names. ok is false for every other secret command, which runDeployment sends itself.
+func runSecretSubcommand(ctx context.Context, f commandFlags, u *url.URL, prefix, token string, target *agentclient.Target, out, errout io.Writer) (exit int, ok bool) {
+	if len(f.pos) != 1 {
+		return 0, false
+	}
+	switch {
+	case f.pos[0] == "list" && slices.Contains(f.given, "--manifest-dir"):
+		return runSecretList(ctx, f, u, prefix, token, out, errout), true
+	case f.pos[0] == "set":
+		return runSecretSetMissing(ctx, f, target, f.dir, out, errout), true
+	case f.pos[0] == "generate":
+		return runSecretGenerateDeclared(ctx, f, target, f.dir, out, errout), true
+	}
+	return 0, false
 }
 
 func requestWaitLabel(cmd string, f commandFlags, method string) string {
