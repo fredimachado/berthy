@@ -15,6 +15,9 @@
 - CI runs the e2e harness in shards for relevant changes on ready (non-draft)
   pull requests and on every push to `main`.
 
+- Before committing, run `go test ./...` for the whole module, not only the
+  packages you touched; guard tests in one package check code in others (for
+  example `TestAgentJSONMemberOwnership` in `internal/api`).
 - CI runs the tests on Linux, macOS and Windows. Run `go test ./...` on Windows
   as well as Linux before pushing.
 - `gofmt` covers `third_party/` too, because CI checks it.
