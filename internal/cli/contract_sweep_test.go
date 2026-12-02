@@ -220,6 +220,7 @@ func TestSharedStyledReplies(t *testing.T) {
 		{"history", shapeHistory, []api.HistoryEntry{{App: "api", Kind: "deploy", OperationID: "op", State: "failed", Reason: "history-reason"}}, []string{style.paint(toneError, "failed"), style.paint(toneError, "history-reason")}},
 		{"secrets", shapeSecrets, []api.SecretInfo{{Name: "SECRET", Registry: "registry.example"}}, []string{style.paint(toneAccent, "SECRET")}},
 		{"lock", shapeLock, api.LockStatus{Locked: true}, []string{style.paint(toneWarning, "true")}},
+		{"run", shapeLock, api.LockStatus{Locked: true, Run: &api.LockRun{Apps: 2, Done: 1}}, []string{style.paint(toneMuted, "run") + ": deploy of 2 apps, 1 done\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reply any

@@ -32,11 +32,21 @@ func (c *Controller) id() scope.ID {
 type Request struct {
 	api.DeployRequest
 
+	// run ties the admission to a deploy run's lease. It is unexported, so it is not public, not in the request hash and not
+	// persisted with the operation: a retry of the same request is the same request whatever run sends it.
+	run state.RunLease
+
 	// recordTag is the tag to record when the version is a digest taken from an earlier release: the tag of the release a
 	// rollback returns to, or of the applied release a keep_version deploy keeps. It is unexported, so a client cannot send
 	// it, and it is not in the request hash.
 	recordTag string
 	rollback  bool
+}
+
+// InRun returns req as an admission of the deploy run r. Only the agent route that read the run from its client sets it.
+func (req Request) InRun(r state.RunLease) Request {
+	req.run = r
+	return req
 }
 
 func (req Request) publicRequest() (json.RawMessage, error) {
@@ -616,7 +626,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if kind == "" {
 		kind = "deploy"
 	}
-	op, created, err := c.Store.Admit(ctx, state.Admission{RequestID: req.RequestID, ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: kind, App: req.App, Commit: req.Commit, Modified: req.Modified, RequestHash: sum, PublicRequest: public, ExpectedApplied: req.ExpectedApplied})
+	op, created, err := c.Store.Admit(ctx, state.Admission{RequestID: req.RequestID, ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: kind, App: req.App, Commit: req.Commit, Modified: req.Modified, RequestHash: sum, PublicRequest: public, ExpectedApplied: req.ExpectedApplied, Run: req.run})
 	if err != nil || !created {
 		return op, created, err
 	}

@@ -67,6 +67,7 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/deploy.go:changeFlags:map key:exec":                   1,
 		"cli/deploy.go:changeFlags:map key:remove":                 1,
 		"cli/deploy.go:changeFlags:map key:restore":                1,
+		"cli/deploy.go:changeFlags:map key:run":                    1,
 		"cli/deploy.go:withChecks:index:checks":                    1,
 		"cli/deployall.go:runDeployAll:map key:apps":               1,
 		"cli/deployall.go:deployAllEntry:tag:app":                  1,

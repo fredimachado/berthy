@@ -45,11 +45,12 @@ func TestLockWaitAlreadyFree(t *testing.T) {
 			})}
 			var out, errs bytes.Buffer
 			code := sendCommand(t.Context(), client, base, "/v1/", "token", "POST", "deploys", map[string]string{"request_id": "same"}, commandFlags{lockWait: "2m"}, "deploy", &out, &errs)
-			want := 0
+			want, wantLocks := 0, 1
 			if retryStatus == http.StatusConflict {
 				want = 1
+				wantLocks = 2 // the refusal reads the lock again to name its holder
 			}
-			if code != want || len(requests) != 2 || requests[0] != requests[1] || locks != 1 {
+			if code != want || len(requests) != 2 || requests[0] != requests[1] || locks != wantLocks {
 				t.Fatalf("exit=%d requests=%v locks=%d out=%q err=%q", code, requests, locks, out.String(), errs.String())
 			}
 		})

@@ -173,7 +173,9 @@ type commandFlags struct {
 	deployDiff       bool
 	detailedExitCode bool
 	shownDeployDiff  *deploy.Diff
-	envFromVariable  bool
+	// deployRun is the lease a deploy of every app holds across its apps; nil for any other command.
+	deployRun       *deployRun
+	envFromVariable bool
 	// dirSet is true only when --manifest-dir's value was assigned. An incomplete --manifest-dir leaves it false even if the
 	// flag name was seen, including when parsing stops with a later missing-value error.
 	dirSet                        bool
@@ -1136,6 +1138,9 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 		enteredValues = append(enteredValues, wireSecret(value))
 	}
 	u := agentURL(base, prefix, endpoint)
+	if f.deployRun != nil && method == "POST" && endpoint == "deploys" {
+		u.RawQuery = f.deployRun.query()
+	}
 	if cmd == "wait" {
 		q := u.Query()
 		if f.role != "" {
@@ -1218,6 +1223,10 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 			fmt.Fprintln(errout, "invalid operation response")
 			return 1
 		}
+		if f.deployRun != nil && f.deployRun.accepted(accepted.Lease) != nil {
+			fmt.Fprintln(errout, "invalid operation response")
+			return 1
+		}
 		if !agentclient.ValidOperationEventsURL(target, accepted) {
 			fmt.Fprintln(errout, "invalid operation events URL")
 			return 1
@@ -1227,6 +1236,9 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 	if status != http.StatusOK {
 		values := append([]string{token, f.redactToken}, enteredValues...)
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), values...), !f.json, older)
+		if status == http.StatusConflict && cmd == "deploy" {
+			printLockHolder(ctx, client, target, errout, !f.json, values...)
+		}
 		if payload != nil && agentclient.InvalidRequest(status, data) {
 			if hint := agentclient.OlderAgentHint(ctx, client, target); hint != "" {
 				fmt.Fprintln(errout, styleFor(errout, !f.json).paint(toneInfo, terminalSafe(hint)))
