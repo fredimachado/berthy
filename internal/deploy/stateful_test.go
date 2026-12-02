@@ -343,3 +343,60 @@ func TestIngressApplyRecordsTheRefusalOfADesignatedConnectorApp(t *testing.T) {
 		t.Fatalf("apply %s %q, want failed %q", op.State, op.Err, want)
 	}
 }
+
+// A designated app cannot move to another Compose project: the old project would keep running unowned, and another app
+// could later claim it and remove its containers as orphans.
+func TestDesignatedAppCannotMoveItsComposeProject(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, s := composeController(t, runner, newComposeDocker())
+	ctx := context.Background()
+	ci, admin := Actor{ID: "ci"}, Actor{ID: "admin", Admin: true}
+	if got := deployCompose(t, c, ci, composeReq("first", composeFileOne, composeApp(true))); got.State != "succeeded" {
+		t.Fatalf("first deploy %s: %s", got.State, got.Err)
+	}
+	first, ups := appliedID(t, s), runner.upRuns()
+	base := composeApp(true)
+	original := base.ComposeProject("test", "db")
+
+	moved := composeApp(true)
+	db := moved.Apps["db"]
+	db.ProjectName = "shop-moved"
+	moved.Apps["db"] = db
+	want := statefulProjectBlocker("db")
+	req := composeReq("move", composeFileOne, moved)
+	if _, err := c.Plan(ctx, ci, req); err == nil || err.Error() != want {
+		t.Fatalf("plan: %v, want %q", err, want)
+	}
+	if out, _ := c.runDeploy(ctx, state.Operation{}, ci, req, false); out.State != "failed" || out.Err != want {
+		t.Fatalf("runDeploy: %s %q, want failed %q", out.State, out.Err, want)
+	}
+	if op := deployCompose(t, c, ci, req); op.State != "failed" || op.Err != want {
+		t.Fatalf("deploy: %s %q, want failed %q", op.State, op.Err, want)
+	}
+	req = composeReq("move-admin", composeFileOne, moved)
+	req.AllowRecreate = true
+	if op := deployCompose(t, c, admin, req); op.State != "failed" || op.Err != want {
+		t.Fatalf("admin deploy with --allow-recreate: %s %q, want failed %q", op.State, op.Err, want)
+	}
+	if runner.upRuns() != ups || appliedID(t, s) != first {
+		t.Fatalf("a refused move changed the project: %d up runs (want %d), release %d (want %d)", runner.upRuns(), ups, appliedID(t, s), first)
+	}
+
+	// The original project stays db's, so another app cannot claim it.
+	cache := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: original, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
+	other := Request{DeployRequest: api.DeployRequest{RequestID: "cache", Kind: "deploy", App: "cache", ComposeFile: composeFileOne, DryRun: true,
+		Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"cache": cache}}}}
+	shared := "Compose project " + original + " is shared by apps cache and db"
+	if _, err := c.Plan(ctx, admin, other); err == nil || err.Error() != shared {
+		t.Fatalf("another app on the original project: %v, want %q", err, shared)
+	}
+}
+
+func TestStatefulProjectBlockerIsPublic(t *testing.T) {
+	if !PublicMessage(statefulProjectBlocker("db")) {
+		t.Fatalf("%q is not public", statefulProjectBlocker("db"))
+	}
+	if PublicMessage(statefulProjectBlocker("DB x")) {
+		t.Fatalf("%q is public", statefulProjectBlocker("DB x"))
+	}
+}
