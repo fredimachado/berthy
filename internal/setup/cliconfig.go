@@ -104,7 +104,10 @@ func tokenStoreStep(ctx context.Context, s *Session) (string, string, error) {
 		}
 		return StatusSkipped, fmt.Sprintf("no credential store on this machine: the token is shown below; set it in $%s", s.TokenEnv), nil
 	}
-	_, source := s.existingCredential()
+	_, source, err := s.existingCredential()
+	if err != nil {
+		return "", "", err
+	}
 	if source == agentclient.TokenFromEnv {
 		return StatusOK, fmt.Sprintf("the admin token is in $%s", s.TokenEnv), nil
 	}

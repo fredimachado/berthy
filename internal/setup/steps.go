@@ -138,6 +138,7 @@ type Session struct {
 	credentialRead   bool
 	credential       string
 	credentialSource agentclient.TokenSource
+	credentialErr    error
 
 	// Log records what the run sends, for --verbose. Nil when the run is not verbose.
 	Log *CommandLog

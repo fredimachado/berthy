@@ -50,16 +50,21 @@ func parseChecks(body []byte) ([]api.Check, error) {
 
 // AdminToken is the live token this run made, or the token found for the CLI entry.
 func (s *Session) AdminToken() string {
-	if s.Token != "" && s.TokenLive {
-		return s.Token
-	}
-	token, _ := s.existingCredential()
+	token, _ := s.adminToken() //nolint:errcheck // A refused credential fails in adminToken callers; here absence is an empty string.
 	return token
 }
 
-func (s *Session) existingCredential() (string, agentclient.TokenSource) {
+func (s *Session) adminToken() (string, error) {
+	if s.Token != "" && s.TokenLive {
+		return s.Token, nil
+	}
+	token, _, err := s.existingCredential()
+	return token, err
+}
+
+func (s *Session) existingCredential() (string, agentclient.TokenSource, error) {
 	if s.credentialRead {
-		return s.credential, s.credentialSource
+		return s.credential, s.credentialSource, s.credentialErr
 	}
 	store := s.Opts.Tokens
 	if !s.cliConfigKnown || !agentclient.StoreUsable(s.Opts.Project, s.Opts.Env, s.cliEntry) {
@@ -69,9 +74,19 @@ func (s *Session) existingCredential() (string, agentclient.TokenSource) {
 	if e.TokenEnv == "" {
 		e.TokenEnv = s.TokenEnv
 	}
-	s.credential, s.credentialSource, _ = agentclient.FindToken(s.Opts.getenv, store, s.Opts.Project, s.Opts.Env, e) //nolint:errcheck // Without a token setup reports its absence and verifies health only.
+	token, source, err := agentclient.FindToken(s.Opts.getenv, store, s.Opts.Project, s.Opts.Env, e)
 	s.credentialRead = true
-	return s.credential, s.credentialSource
+	var missing *agentclient.MissingTokenError
+	if errors.As(err, &missing) {
+		s.credential, s.credentialSource, s.credentialErr = "", "", nil
+		return "", "", nil
+	}
+	if err != nil {
+		s.credential, s.credentialSource, s.credentialErr = "", "", err
+		return "", "", err
+	}
+	s.credential, s.credentialSource, s.credentialErr = token, source, nil
+	return token, source, nil
 }
 
 // summarize turns the checks into the step's result: every critical check must be ok.
@@ -126,7 +141,10 @@ func verifyStep(ctx context.Context, s *Session) (string, string, error) {
 	}
 	listen := s.Opts.listen()
 	base := agentURL(listen)
-	token := s.AdminToken()
+	token, err := s.adminToken()
+	if err != nil {
+		return "", "", err
+	}
 	if token == "" {
 		healthy, err := s.healthy(ctx)
 		if err != nil {
