@@ -86,12 +86,18 @@ func deployAllFixtureServing(t *testing.T, manifestYAML string, handler http.Han
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
+	return deployAllFiles(t, manifestYAML, server.URL)
+}
+
+// deployAllFiles writes the manifest and a config whose environment is served at url.
+func deployAllFiles(t *testing.T, manifestYAML, url string) (dir, cfg string) {
+	t.Helper()
 	dir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestYAML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg = filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
