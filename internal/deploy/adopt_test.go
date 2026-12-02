@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"berthy/internal/engine"
 	"berthy/internal/manifest"
 )
 
@@ -36,6 +37,29 @@ func planChanges(t *testing.T, live json.RawMessage, role manifest.Role) ([]stri
 	c := Controller{Engine: loggingPositive{&positiveEngine{spec: live}, "json-file", nil}, Environment: "test"}
 	p, _, err := c.planAdoption(context.Background(), adoptionRequest(role))
 	return p.Changes, err
+}
+
+func TestAdoptionRequiresHealthyContainerAndRunningTask(t *testing.T) {
+	role := adoptionRole()
+	task := runningTask("worker", "prior")
+	task.ServiceID = "id"
+	task.State = "starting"
+	e := &diagFake{
+		positiveEngine: &positiveEngine{spec: adoptedService(t, role, "json-file")},
+		tasksFor: func(_, _ string) []engine.ServiceTask {
+			return []engine.ServiceTask{task}
+		},
+	}
+	c := Controller{Engine: e, Environment: "test"}
+	req := adoptionRequest(role)
+	const want = "adoption service is not healthy"
+	if _, _, err := c.planAdoption(context.Background(), req); err == nil || err.Error() != want {
+		t.Fatalf("adoption with a healthy container and starting task: got %v, want %q", err, want)
+	}
+	task.State = "running"
+	if _, _, err := c.planAdoption(context.Background(), req); err != nil {
+		t.Fatalf("adoption with a healthy container and running task: %v", err)
+	}
 }
 
 func TestAdoptionPlanNamesInheritedFields(t *testing.T) {

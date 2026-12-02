@@ -427,12 +427,25 @@ out=$(d service create --detach --no-resolve-image --name "$adopted_service" --n
   --label "berthy.e2e.uptime=$owner" "$repo@$adopted_digest" 2>&1) ||
   die 'create command-checked worker to adopt' "$out"
 adoptable_worker_healthy() {
-  local ids
-  ids=$(d ps -q --filter "label=com.docker.swarm.service.name=$adopted_service" --filter health=healthy) &&
-    [ -n "$ids" ]
+  local replicas task_ids container_ids
+  local -a tasks containers
+  adoption_wait_reason='all worker tasks have desired and current state running'
+  replicas=$(d service inspect -f '{{.Spec.Mode.Replicated.Replicas}}' "$adopted_service") || return 1
+  task_ids=$(d service ps -q --no-trunc --filter desired-state=running "$adopted_service") || return 1
+  [ -n "$task_ids" ] || return 1
+  mapfile -t tasks <<<"$task_ids"
+  container_ids=$(d inspect --type=task "${tasks[@]}" | jq -er --argjson replicas "$replicas" '
+    select(length == $replicas and (map(.Slot) | unique | length) == $replicas)
+    | select(all(.[]; .DesiredState == "running" and .Status.State == "running"
+      and .Slot > 0 and (.Status.ContainerStatus.ContainerID // "") != ""))
+    | .[].Status.ContainerStatus.ContainerID') || return 1
+  mapfile -t containers <<<"$container_ids"
+  adoption_wait_reason='all running worker tasks have healthy containers'
+  d inspect --type=container "${containers[@]}" | jq -e --argjson replicas "$replicas" '
+    length == $replicas and all(.[]; .State.Running and .State.Health.Status == "healthy")'
 }
-wait_for 'worker for adoption becomes Docker healthy' adoptable_worker_healthy ||
-  die 'worker for adoption becomes Docker healthy'
+wait_for 'worker for adoption has running tasks with healthy containers' adoptable_worker_healthy ||
+  die "worker adoption readiness requires that $adoption_wait_reason"
 before_spec=$(d service inspect -f '{{json .Spec}}' "$adopted_service")
 
 if ! out=$(adm deploy "$adopted_app" --adopt --version "$adopted_digest" --manifest-dir "$MAN" 2>&1); then
