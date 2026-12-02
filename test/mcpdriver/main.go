@@ -226,9 +226,30 @@ type frameCounter struct {
 }
 
 func (fc *frameCounter) countLine(line []byte) {
-	if _, err := jsonrpc.DecodeMessage(line); err != nil {
+	if !isRPCFrame(line) {
 		fc.nonFrames++
 	}
+}
+
+func isRPCFrame(line []byte) bool {
+	if !json.Valid(line) {
+		return false
+	}
+	message, err := jsonrpc.DecodeMessage(line)
+	if err != nil {
+		return false
+	}
+	if _, response := message.(*jsonrpc.Response); !response {
+		return true
+	}
+	// The SDK accepts responses with neither or both payload fields. Inspect the wire keys so null is still present.
+	var fields map[string]json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(line)).Decode(&fields); err != nil {
+		return false
+	}
+	_, hasResult := fields["result"]
+	_, hasError := fields["error"]
+	return hasResult != hasError
 }
 
 // pumpStdout keeps consuming the child's stdout after the SDK closes its end of the pipe.

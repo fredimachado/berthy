@@ -87,6 +87,14 @@ func serveFake() {
 		fmt.Fprint(os.Stdout, "tail ", os.Getenv("BERTHY_FAKE_TOKEN"))
 	case "diagnostic":
 		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","diagnostic":"finished"}`)
+	case "diagnostic-with-id":
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"diagnostic":"finished"}`)
+	case "both-payloads":
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32603,"message":"extra payload"}}`)
+	case "null-result":
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":null}`)
+	case "frame-with-suffix":
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":null} stray suffix`)
 	}
 }
 
@@ -163,6 +171,24 @@ func TestDriverCountsAnUnterminatedTrailingFragment(t *testing.T) {
 
 func TestDriverCountsAnObjectWithoutAnRPCMessage(t *testing.T) {
 	requirePrivateStrayOutput(t, "diagnostic", "finished")
+}
+
+func TestDriverCountsAResponseWithoutResultOrError(t *testing.T) {
+	requirePrivateStrayOutput(t, "diagnostic-with-id", "finished")
+}
+
+func TestDriverCountsAResponseWithBothResultAndError(t *testing.T) {
+	requirePrivateStrayOutput(t, "both-payloads", "extra payload")
+}
+
+func TestDriverAcceptsANullResult(t *testing.T) {
+	t.Setenv("MCPDRIVER_FAKE_STRAY", "null-result")
+	raw, _, _ := runFakeScript(t, `[{"tool":"echo","args":{"text":"last"}}]`)
+	requireStdoutNonFrames(t, raw, 0)
+}
+
+func TestDriverCountsAFrameWithTrailingText(t *testing.T) {
+	requirePrivateStrayOutput(t, "frame-with-suffix", "stray suffix")
 }
 
 func TestDriverTimeoutInterruptsInheritedPipes(t *testing.T) {

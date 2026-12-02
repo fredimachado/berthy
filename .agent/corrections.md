@@ -307,6 +307,6 @@
 
 - Reject case aliases of the caller identity fields. An exact field alongside an alias is ambiguous and can enable writes. The client and MCP startup tests reject those replies.
 - Interrupt both driver output pipes on timeout. A wrapper's subprocess can keep either write end open after the wrapper exits. The inherited-pipe test checks each close through the same shutdown path.
-- Decode complete driver stdout lines with the JSON-RPC SDK. A version field alone cannot establish that a JSON object is a frame. The trailing diagnostic test checks the count and keeps the line's text out of output.
+- Validate the whole stdout line before decoding with the JSON-RPC SDK. Require exactly one payload key on a response and count a null result as present. Tests cover trailing text, a diagnostic with an ID, both payload keys, and a null result.
 - Level: 2. The regression tests exercise wire data and real process pipes. Removing each check or close reproduces the corresponding test failure.
 - Existing violations: Three fixed. No baselines or follow-up required.
