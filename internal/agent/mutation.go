@@ -103,6 +103,13 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			writeError(w, 405, "method_not_allowed", "method not allowed")
 			return
 		}
+		// The run query is checked on the request the client sent, before the approval gate can hold it: a held request is
+		// planned and replayed without its query.
+		run, err := parseRunLease(r.URL.Query(), row)
+		if err != nil {
+			writeError(w, 400, "bad_request", "invalid request")
+			return
+		}
 		if rest[0] == "images" && actor.Agent {
 			writeError(w, 403, "forbidden", "forbidden")
 			return
@@ -111,7 +118,7 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			writeError(w, 503, "state_unavailable", "state unavailable")
 			return
 		}
-		call := routeCall{w: w, r: r, actor: actor, scope: scope, rest: rest, row: row}
+		call := routeCall{w: w, r: r, actor: actor, scope: scope, rest: rest, row: row, run: run}
 		if row.lane == approvalRoute || row.lane == sessionRoute || row.lane == queryRoute {
 			row.handle(rt, call)
 			return
@@ -150,25 +157,39 @@ func (rt *routeRuntime) handleLockStatus(call routeCall) {
 		operationError(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(api.LockStatus{Acquired: &l.Acquired, Holder: &l.Holder, Locked: true, OperationID: &l.OperationID, Reason: &l.Reason}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	status := api.LockStatus{Acquired: &l.Acquired, Holder: &l.Holder, Locked: true, OperationID: &l.OperationID, Reason: &l.Reason}
+	if l.Run != nil {
+		status.Run = &api.LockRun{Apps: l.Run.Apps, Done: l.Run.Done}
+	}
+	json.NewEncoder(w).Encode(status) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleLockAcquire(call routeCall, read readRouteBody[api.LockRequest]) {
-	rt.changeLock(call, read, func(req api.LockRequest) error {
+	rt.changeLock(call, read, false, func(req api.LockRequest) error {
 		return rt.d.Store.AcquireManual(call.r.Context(), call.stateActor(), call.actor.Name, req.Message)
 	})
 }
 
 func (rt *routeRuntime) handleLockRelease(call routeCall, read readRouteBody[api.LockRequest]) {
-	rt.changeLock(call, read, func(api.LockRequest) error {
-		return rt.d.Store.ReleaseManual(call.r.Context(), call.stateActor())
+	rt.changeLock(call, read, true, func(req api.LockRequest) error {
+		ctx, actor := call.r.Context(), call.stateActor()
+		switch {
+		case req.Lease != "":
+			return rt.d.Store.ReleaseLease(ctx, actor, req.Lease)
+		case call.actor.Admin:
+			// An admin's release is the override: it also ends another actor's idle run lease.
+			return rt.d.Store.ReleaseIdle(ctx, actor)
+		default:
+			return rt.d.Store.ReleaseManual(ctx, actor)
+		}
 	})
 }
 
-func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[api.LockRequest], change func(api.LockRequest) error) {
+// changeLock serves lock acquire and lock release. Only a release may name a run lease.
+func (rt *routeRuntime) changeLock(call routeCall, read readRouteBody[api.LockRequest], takesLease bool, change func(api.LockRequest) error) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	req, err := read()
-	if err != nil {
+	if err != nil || (req.Lease != "" && (!takesLease || !validLease(req.Lease))) {
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
@@ -453,7 +474,7 @@ func (rt *routeRuntime) handleIngressStatus(call routeCall) {
 }
 
 func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
-	req := deploy.Request{DeployRequest: body}
+	req := deploy.Request{DeployRequest: body}.InRun(call.run)
 	w, r, actor := call.w, call.r, call.actor
 	ctx := r.Context()
 	if req.DryRun {
@@ -469,15 +490,19 @@ func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
 		json.NewEncoder(w).Encode(plan) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
-	op, _, err := rt.d.Admit(ctx, actor, req)
+	op, created, err := rt.d.Admit(ctx, actor, req)
 	if err != nil {
 		operationError(w, err)
 		return
 	}
 	path := apiPrefix(rt.c) + "operations/" + op.ID + "/events"
+	accepted := api.OperationAccepted{OperationID: op.ID, EventsURL: path}
+	if created {
+		accepted.Lease = call.run.LeaseOf(op.ID)
+	}
 	w.Header().Set("Location", path)
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(api.OperationAccepted{OperationID: op.ID, EventsURL: path}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+	json.NewEncoder(w).Encode(accepted) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
 func (rt *routeRuntime) handleOperation(call routeCall) {
@@ -849,6 +874,11 @@ func operationError(w http.ResponseWriter, err error) {
 	var public *api.Error
 	if errors.As(err, &public) {
 		writeAPIError(w, public)
+		return
+	}
+	// 410, not 409: a lost lease does not come back, so a client that waits for the lock on a 409 must not wait for it.
+	if errors.Is(err, state.ErrLeaseLost) {
+		writeError(w, 410, "lease_lost", "the deploy run no longer holds the deploy lock")
 		return
 	}
 	if errors.Is(err, state.ErrConflict) {

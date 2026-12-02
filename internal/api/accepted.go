@@ -8,6 +8,8 @@ import (
 type OperationAccepted struct {
 	EventsURL   string `json:"events_url"`
 	OperationID string `json:"operation_id"`
+	// Lease is the deploy run lease this admission holds; absent outside a run.
+	Lease string `json:"lease,omitempty"`
 }
 type ApprovalHeld struct {
 	ID      string          `json:"approval_id"`

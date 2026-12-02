@@ -47,6 +47,9 @@ type routeCall struct {
 	rest    []string
 	row     *envRoute
 	readCtx context.Context
+	// run is the deploy run the original request names in its query. Only the request the client sent carries one: a replay or
+	// a planning call builds its routeCall in serveOrdinary and has none.
+	run state.RunLease
 }
 
 func (call routeCall) stateActor() state.Actor {

@@ -5,6 +5,8 @@ import "time"
 type LockRequest struct {
 	DryRun  bool   `json:"dry_run"`
 	Message string `json:"message"`
+	// Lease names the deploy run whose lease a lock release ends, instead of a manual lock. Lock acquire refuses it.
+	Lease string `json:"lease,omitempty"`
 }
 
 type LockPlan struct {
@@ -23,4 +25,12 @@ type LockStatus struct {
 	Locked      bool       `json:"locked"`
 	OperationID *string    `json:"operation_id,omitempty"`
 	Reason      *string    `json:"reason,omitempty"`
+	// Run is the progress of the deploy of every app whose lease is the lock; absent for any other lock.
+	Run *LockRun `json:"run,omitempty"`
+}
+
+// LockRun is the progress of a deploy of every app: how many apps it deploys and how many operations of it ended.
+type LockRun struct {
+	Apps int `json:"apps"`
+	Done int `json:"done"`
 }
