@@ -61,7 +61,7 @@ import sys
 src, build = map(Path, sys.argv[1:3])
 phase, schema = sys.argv[3:]
 cli = src / "internal/cli/cli.go"
-text = cli.read_text()
+text = cli.read_text(encoding="utf-8")
 anchor = "\t\tgo collector.Run(ctx)\n"
 assert text.count(anchor) == 1
 injection = '''
@@ -86,17 +86,17 @@ injection = '''
 injection = '\t\tif f.Listen != "" {\n' + injection + '\t\t}\n'
 patched = build / f"cli-{phase}.go"
 patched.write_text(text.replace('import (\n', 'import (\n\t"database/sql"\n', 1)
-                   .replace(anchor, injection + anchor) + (build / "query.inc").read_text())
+                   .replace(anchor, injection + anchor) + (build / "query.inc").read_text(encoding="utf-8"), encoding="utf-8")
 replace = {str(cli): str(patched)}
 if phase == "current":
     schema_file = src / "internal/state/schema.go"
-    text = schema_file.read_text()
+    text = schema_file.read_text(encoding="utf-8")
     anchor = "\n}\n\nconst schemaVersion"
     assert text.count(anchor) == 1
     patched = build / "schema-current.go"
-    patched.write_text(text.replace(anchor, "\n\t" + schema + ": {}," + anchor))
+    patched.write_text(text.replace(anchor, "\n\t" + schema + ": {}," + anchor), encoding="utf-8")
     replace[str(schema_file)] = str(patched)
-(build / f"overlay-{phase}.json").write_text(json.dumps({"Replace": replace}))
+(build / f"overlay-{phase}.json").write_text(json.dumps({"Replace": replace}), encoding="utf-8")
 PY
   (cd "$SRC" && CGO_ENABLED=0 "$GO" build -buildvcs=false -overlay "$build_dir/overlay-$phase.json" \
     -ldflags "-X berthy/internal/version.Version=v0.9.0" -o "$build_dir/candidate-$phase" ./cmd/berthy)

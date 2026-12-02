@@ -17,7 +17,7 @@ for path in scenarios:
         errors.append(f"invalid scenario ID: {path.relative_to(root)}")
         continue
     ids[(int(match.group(1)), match.group(2))].append(str(path.relative_to(root)))
-    source = path.read_text()
+    source = path.read_text(encoding="utf-8")
     if re.search(r"(?m)^[ \t]*(?:expect_code|expect_eq|expect_contains|expect_not_contains|fail|pass)[ \t]+", source) and not re.search(r"(?m)^finish[ \t]*\s*\Z", source):
         errors.append(f"scenario with shell assertions must end with finish: {path.relative_to(root)}")
 for paths in ids.values():
@@ -25,7 +25,7 @@ for paths in ids.values():
         errors.append(f"duplicate scenario ID: {', '.join(paths)}")
 
 durations = {}
-for number, line in enumerate((directory / "durations.txt").read_text().splitlines(), 1):
+for number, line in enumerate((directory / "durations.txt").read_text(encoding="utf-8").splitlines(), 1):
     fields = line.split()
     if len(fields) != 2 or not re.fullmatch(r"[0-9]+", fields[1]) or int(fields[1]) <= 0:
         errors.append(f"invalid duration at test/e2e/durations.txt:{number}: {line}")
@@ -43,12 +43,12 @@ for name in sorted(durations.keys() - stems):
 observed = {}
 for path in scenarios:
     name = str(path.relative_to(root)).replace("\\", "/")
-    for number, line in enumerate(path.read_text().splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if line.strip() and not line.lstrip().startswith("#") and re.search(r"\bsleep\b", line):
             observed[(name, number)] = line
 
 exceptions = {}
-for number, row in enumerate((directory / "tests/scenario-sleeps.tsv").read_text().splitlines(), 1):
+for number, row in enumerate((directory / "tests/scenario-sleeps.tsv").read_text(encoding="utf-8").splitlines(), 1):
     fields = row.split("\t", 2)
     if len(fields) == 3:
         fields = fields[:2] + fields[2].rsplit("\t", 1)

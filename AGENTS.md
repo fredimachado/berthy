@@ -15,8 +15,15 @@
 - CI runs the e2e harness in shards for relevant changes on ready (non-draft)
   pull requests and on every push to `main`.
 
+- Before committing, run `go test ./...` for the whole module, not only the
+  packages you touched; guard tests in one package check code in others (for
+  example `TestAgentJSONMemberOwnership` in `internal/api`).
 - CI runs the tests on Linux, macOS and Windows. Run `go test ./...` on Windows
   as well as Linux before pushing.
+- Before pushing, run the blocking lint the way CI's "Check blocking lint rules"
+  step does (`golangci-lint run --config .golangci.yml ./...` with GOOS/GOARCH
+  set for linux/amd64, linux/arm64, windows/amd64 and darwin/arm64); `go test`
+  catches neither ST1008 nor the funlen limit.
 - `gofmt` covers `third_party/` too, because CI checks it.
 - `gofmt -l` on a Windows checkout lists nearly every file, because of CRLF
   line endings. Check formatting in WSL or trust CI's check.

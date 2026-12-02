@@ -14,7 +14,7 @@ import sys
 directory = Path(sys.argv[1])
 shard, count = map(int, sys.argv[2:])
 durations = {}
-for line in (directory / "durations.txt").read_text().splitlines():
+for line in (directory / "durations.txt").read_text(encoding="utf-8").splitlines():
     name, seconds = line.split()
     if name in durations or int(seconds) <= 0:
         raise ValueError(f"invalid duration for {name}")
