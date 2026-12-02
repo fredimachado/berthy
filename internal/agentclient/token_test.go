@@ -128,6 +128,23 @@ func TestResolveRefusesURLFragmentDelimiter(t *testing.T) {
 	}
 }
 
+func TestResolveRefusesURLFragmentBeforeMissingToken(t *testing.T) {
+	t.Setenv("BERTHY_TEST_TOKEN", "")
+	s := credtest.NewMemory()
+	old := TokenStore
+	TokenStore = s
+	t.Cleanup(func() { TokenStore = old })
+	for _, raw := range []string{"http://h:7710/#", "http://h:7710/#x"} {
+		t.Run(raw, func(t *testing.T) {
+			calls := s.Calls()
+			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
+			if err == nil || err.Error() != "invalid agent URL" || s.Calls() != calls {
+				t.Fatalf("error %v, store calls %d", err, s.Calls()-calls)
+			}
+		})
+	}
+}
+
 func TestResolveRefusesAmbiguousTokenVariableBeforeStore(t *testing.T) {
 	s := credtest.NewMemory()
 	good := Environment{URL: "http://host#X", TokenEnv: "Y"}

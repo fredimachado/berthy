@@ -273,14 +273,14 @@ func resolve(path string, sel Selector, store credstore.Store) (*Target, error) 
 		return nil, err
 	}
 	project, env, entry := selected.id.Project, selected.id.Environment, selected.entry
+	u, err := ParseAgentURL(entry.URL)
+	if err != nil {
+		return nil, err
+	}
 	if !StoreUsable(project, env, entry) {
 		store = nil
 	}
 	token, _, err := FindToken(os.Getenv, store, project, env, entry)
-	if err != nil {
-		return nil, err
-	}
-	u, err := ParseAgentURL(entry.URL)
 	if err != nil {
 		return nil, err
 	}
