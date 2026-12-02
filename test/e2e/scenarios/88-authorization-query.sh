@@ -158,6 +158,8 @@ out=$(as "$PEOPLE" deploy web --version "$WEB_V2_DIGEST" --manifest-dir "$MAN" -
 before=$(pending_ids) || before='<unavailable>'
 out=$(as "$CI" deploy web --version "$WEB_V2_DIGEST" --manifest-dir "$MAN" --allow-recreate 2>&1); admitted_forbidden "q5d ci deploy --allow-recreate" "$out" $?
 if after=$(pending_ids); then expect_eq "q5d is refused, not held" "$before" "$after"; else fail "q5d is refused, not held" "cannot read pending approvals"; fi
+out=$(as "$ADMIN" deploy web --version "$WEB_V2_DIGEST" --manifest-dir "$MAN" --allow-recreate 2>&1); code=$?
+expect_code "q6b admin deploy --allow-recreate is admitted" 0 "$code" "$out"
 
 # Without an agent there is no decision: the query exits 1 and says why, where q1 exited 0 with a denial.
 stop_agent
