@@ -288,9 +288,10 @@ func resolve(path string, sel Selector, store credstore.Store) (*Target, error) 
 }
 
 // ParseAgentURL is the URL rule Resolve and Put share: http, a host, no user, query or fragment.
+// A bare "#" is refused too: url.Parse leaves Fragment empty for it.
 func ParseAgentURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "#") {
 		return nil, errors.New("invalid agent URL")
 	}
 	return u, nil
