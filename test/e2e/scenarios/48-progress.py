@@ -288,20 +288,23 @@ def retry_wrapper(args):
         except subprocess.TimeoutExpired as exc:
             status, stderr = 'timed out', exc.stderr or b''
         # The hook can exit and Docker can kill the writer after consuming the code.
-        ack = f'fixture-code-accepted:{value}\n'.encode('ascii')
-        line = bytearray()
-        while len(line) < len(ack):
-            if not ready.select(max(0, deadline - time.monotonic())):
+        ack = f'fixture-code-accepted:{value}'.encode('ascii')
+        fragment = b''
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not ready.select(remaining):
                 break
-            chunk = os.read(logs.fileno(), len(ack) - len(line))
+            chunk = os.read(logs.fileno(), 4096)
             if not chunk:
                 break
-            line.extend(chunk)
-            if b'\n' in chunk:
-                break
-        if line == ack:
-            released.add(container)
-            return
+            lines = chunk.split(b'\n')
+            for line in lines[:-1]:
+                if fragment + line == ack:
+                    released.add(container)
+                    return
+                fragment = b''
+            # Keep one extra byte so a longer line cannot match the acknowledgement.
+            fragment = (fragment + lines[-1])[:len(ack) + 1]
         detail = error_tail(stderr, limit=400)
         message = (f'fixture hook did not acknowledge code {value} (FIFO writer {status})'
                    + (f': {detail}' if detail else ''))
