@@ -14,14 +14,18 @@ import (
 
 // composeExpected is what Compose compares a container with besides its config hash (Compose v5.5.1 mustRecreate).
 type composeExpected struct {
-	HasImage     bool     // the service names an image; a build-only service has none and is not compared (the build blocker decides)
-	ImageDigest  string   // the com.docker.compose.image value Compose v5 writes; "" when Docker holds no such image
-	ImageID      string   // the image's inspect ID, which older Compose plugins (v2.39.4) write in that label instead
-	ImageVolumes string   // the com.docker.compose.image-volume-digest value Compose writes
-	Volumes      []string // resolved names of the named volumes the service mounts; anonymous volumes are not listed
-	Networks     []string // IDs of the existing networks the service attaches to; none for a network_mode service
-	ServiceRefs  bool     // the service has service references, so Compose hashes it with resolved container IDs
+	HasImage     bool                            // the service names an image; a build-only service has none and is not compared (the build blocker decides)
+	ImageDigest  string                          // the com.docker.compose.image value Compose v5 writes; "" when Docker holds no such image
+	ImageID      string                          // the image's inspect ID, which older Compose plugins (v2.39.4) write in that label instead
+	ImageVolumes map[string]composeImageIdentity // by mount target, the held images com.docker.compose.image-volume-digest names
+	Volumes      []string                        // resolved names of the named volumes the service mounts; anonymous volumes are not listed
+	Networks     []string                        // IDs of the existing networks the service attaches to; none for a network_mode service
+	ServiceRefs  bool                            // the service has service references, so Compose hashes it with resolved container IDs
 }
+
+// composeImageIdentity is the two digests a Compose label may name an image by: Digest, the one Compose v5 writes, and
+// ID, the inspect ID older plugins (v2.39.4) write.
+type composeImageIdentity struct{ Digest, ID string }
 
 // scale returns the number of containers Compose keeps for the service: scale, else deploy.replicas, else 1, as
 // compose-go's ServiceConfig.GetScale does.
@@ -112,7 +116,6 @@ func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, content
 		}
 		w.ImageDigest, w.ImageID = d, img.ID
 	}
-	var digests []string
 	for _, m := range svc.Volumes {
 		switch m.Type {
 		case "volume":
@@ -125,12 +128,13 @@ func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, content
 			// Compose skips a source it does not hold (build.go:178-187).
 			if img, ok := contents[m.Source]; ok {
 				d, _, _ := composeContentDigest(img, "") //nolint:errcheck // The host default is never parsed, so it cannot fail.
-				digests = append(digests, m.Target+"="+d)
+				if w.ImageVolumes == nil {
+					w.ImageVolumes = map[string]composeImageIdentity{}
+				}
+				w.ImageVolumes[m.Target] = composeImageIdentity{Digest: d, ID: img.ID}
 			}
 		}
 	}
-	sort.Strings(digests)
-	w.ImageVolumes = strings.Join(digests, ",")
 	if svc.NetworkMode == "" {
 		for _, key := range sortedKeys(svc.Networks) {
 			if id := networkIDs[key]; id != "" {
@@ -222,13 +226,13 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 }
 
 // composeDiverged reports whether Compose, under its default recreate policy, would recreate ctr. That is the case for a
-// stale config hash (not compared for a service with service references), an image label that is not current, another
-// image-volume label, a missing network (running containers only) or a missing named volume.
+// stale config hash (not compared for a service with service references), an image label or image-volume label that is
+// not current, a missing network (running containers only) or a missing named volume.
 func composeDiverged(ctr engine.ComposeContainer, hash string, want composeExpected) bool {
 	switch {
 	case !want.ServiceRefs && ctr.ConfigHash != hash,
 		want.HasImage && !imageLabelCurrent(ctr.ImageLabel, want),
-		ctr.ImageVolumeLabel != want.ImageVolumes:
+		!imageVolumesCurrent(ctr.ImageVolumeLabel, want.ImageVolumes):
 		return true
 	case ctr.State == "running" && !containsAll(ctr.Networks, want.Networks):
 		return true
@@ -242,6 +246,33 @@ func composeDiverged(ctr engine.ComposeContainer, hash string, want composeExpec
 // plugin versions is needed. With no such image held, no label is current.
 func imageLabelCurrent(label string, want composeExpected) bool {
 	return want.ImageDigest != "" && (label == want.ImageDigest || label == want.ImageID)
+}
+
+// imageVolumesCurrent reports whether a container's com.docker.compose.image-volume-digest label, TARGET=DIGEST entries
+// joined by ",", names exactly the mount targets of want, each by the current image's Compose v5 digest or inspect ID,
+// as imageLabelCurrent accepts either. A missing label where an image mount exists is not current.
+func imageVolumesCurrent(label string, want map[string]composeImageIdentity) bool {
+	if label == "" {
+		return len(want) == 0
+	}
+	entries := strings.Split(label, ",")
+	if len(entries) != len(want) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		i := strings.LastIndex(e, "=")
+		if i < 0 {
+			return false
+		}
+		target, value := e[:i], e[i+1:]
+		w, ok := want[target]
+		if !ok || seen[target] || value != w.Digest && value != w.ID {
+			return false
+		}
+		seen[target] = true
+	}
+	return true
 }
 
 // containsAll reports whether have holds every value of want.

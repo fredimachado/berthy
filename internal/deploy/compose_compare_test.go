@@ -522,7 +522,60 @@ func TestAnAbsentImageSharedByServicesIsInspectedOnce(t *testing.T) {
 	if calls["gone:1"] != 1 || calls["alpine:3.20"] != 1 {
 		t.Fatalf("inspections by reference %v, want one each", calls)
 	}
-	if want["one"].ImageDigest != "" || want["two"].ImageVolumes != "" || want["three"].ImageDigest != "image" {
+	if want["one"].ImageDigest != "" || len(want["two"].ImageVolumes) != 0 || want["three"].ImageDigest != "image" {
 		t.Fatalf("expectations %+v", want)
+	}
+}
+
+func TestAnImageVolumeLabelMatchesTheInspectIDOrTheManifestDigest(t *testing.T) {
+	cfg := parseConfig(t, compareConfig)
+	seed := engine.ImageContent{ID: "sha256:seedindex", Manifests: []engine.ImageManifest{{ID: "sha256:seedmanifest", Kind: "image", Available: true}}}
+	contents := map[string]engine.ImageContent{"alpine:3.20": compareContents["alpine:3.20"], "seed:1": seed}
+	want := expectedFrom(t, cfg, contents, compareNetworks)
+	for _, tc := range []struct {
+		label  string
+		action string
+	}{
+		{"/seed=sha256:seedmanifest", "keep"},
+		{"/seed=sha256:seedindex", "keep"},
+		{"/seed=sha256:other", "recreate"},
+		{"", "recreate"},
+		{"/other=sha256:seedindex", "recreate"},
+		{"/seed=sha256:seedindex,/extra=sha256:seedindex", "recreate"},
+		{"/seed", "recreate"},
+	} {
+		ctr := compareMatching()
+		ctr.ImageVolumeLabel = tc.label
+		plan := buildComposePlan(composeInputs{Project: "shop-test-db", App: "db", Stateful: true, Admin: true, Config: cfg,
+			Hashes: map[string]string{"database": ctr.ConfigHash}, Containers: []engine.ComposeContainer{ctr}, Expected: want})
+		if len(plan.Services) != 1 || plan.Services[0].Action != tc.action {
+			t.Errorf("label %q: services %+v, want %s", tc.label, plan.Services, tc.action)
+		}
+		if holds := composeGuardHolds(nil, []engine.ComposeContainer{ctr}, map[string]string{"database": ctr.ConfigHash}, want); holds != (tc.action == "keep") {
+			t.Errorf("label %q: guard holds %v", tc.label, holds)
+		}
+	}
+	// A service without image mounts expects no label, and has none.
+	ctr := compareMatching()
+	ctr.ImageVolumeLabel = ""
+	noMounts := parseConfig(t, strings.Replace(compareConfig, `,{"type":"image","source":"seed:1","target":"/seed"}`, "", 1))
+	if composeDiverged(ctr, ctr.ConfigHash, expectedFrom(t, noMounts, contents, compareNetworks)["database"]) {
+		t.Error("a service without image mounts diverged without a label")
+	}
+}
+
+func TestAnImageVolumeLabelNamesEachTargetOnce(t *testing.T) {
+	want := map[string]composeImageIdentity{"/a": {Digest: "sha256:a", ID: "sha256:ai"}, "/b": {Digest: "sha256:b", ID: "sha256:bi"}}
+	for label, current := range map[string]bool{
+		"/a=sha256:a,/b=sha256:bi":  true,
+		"/b=sha256:b,/a=sha256:ai":  true,
+		"/a=sha256:a,/a=sha256:ai":  false,
+		"/a=sha256:b,/b=sha256:a":   false,
+		"/a=sha256:a":               false,
+		"/a=sha256:a,/b=sha256:b,x": false,
+	} {
+		if got := imageVolumesCurrent(label, want); got != current {
+			t.Errorf("%q: %v, want %v", label, got, current)
+		}
 	}
 }
