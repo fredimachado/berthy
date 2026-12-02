@@ -11,7 +11,24 @@ images=(
 for entry in "${images[@]}"; do
   read -r -a fields <<< "$entry"
   source="mirror.gcr.io/library/${fields[0]}@${fields[1]}"
-  if ! "${DOCKER_BIN:-docker}" pull "$source" >/dev/null 2>&1; then
+  err=
+  pulled=
+  attempt=1
+  while [ "$attempt" -le 3 ]; do
+    if err=$("${DOCKER_BIN:-docker}" pull "$source" 2>&1 >/dev/null); then
+      err=
+      pulled=1
+      break
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      sleep "${E2E_PULL_RETRY_DELAY:-5}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  if [ -z "$pulled" ]; then
+    if [ -n "$err" ]; then
+      printf '%s\n' "$err" >&2
+    fi
     echo "e2e images unavailable from mirror.gcr.io: ${fields[2]}" >&2
     exit 1
   fi
