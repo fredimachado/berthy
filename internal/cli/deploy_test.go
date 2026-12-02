@@ -550,6 +550,42 @@ func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 	}
 }
 
+// TestChangeCommandsRefuseArgumentsAfterDashes: every change command that takes no command after -- refuses a trailing
+// flag before any request, so --dry-run there cannot run the change for real. exec, run and restore --exec still send.
+func TestChangeCommandsRefuseArgumentsAfterDashes(t *testing.T) {
+	var calls atomic.Int32
+	server := countingAgent(&calls)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	withStdin(t, "postgres://db\n")
+	for _, cc := range changeCommands {
+		if cc.name == "exec" || cc.name == "run" {
+			continue
+		}
+		calls.Store(0)
+		var out, errout bytes.Buffer
+		code := Run(append(cc.argv(cfg), "--", "--dry-run"), &out, &errout)
+		if code != 2 {
+			t.Errorf("%s: exit %d stderr %q, want 2", cc.name, code, errout.String())
+		}
+		if n := calls.Load(); n != 0 {
+			t.Errorf("%s: the agent was called %d times", cc.name, n)
+		}
+	}
+	for _, args := range [][]string{
+		{"run", "api", "-e", "dev", "--config", cfg, "--", "echo", "hi"},
+		{"restore", "key", "--exec", "db", "-e", "dev", "--config", cfg, "--", "true"},
+		{"exec", "api", "-e", "dev", "--config", cfg, "--", "true"},
+	} {
+		calls.Store(0)
+		var out, errout bytes.Buffer
+		code := Run(args, &out, &errout)
+		if calls.Load() == 0 {
+			t.Errorf("%v: no request reached the agent (exit %d, err %q)", args, code, errout.String())
+		}
+	}
+}
+
 // TestStatefulClearChecksItsArgumentsFirst: wrong arguments get the usage line even when the configuration cannot be read.
 func TestStatefulClearChecksItsArgumentsFirst(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
