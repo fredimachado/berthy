@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +37,12 @@ const (
 
 // Diagnostic is evidence about one failed piece of an operation.
 type Diagnostic = api.Diagnostic
+
+// rolloutDiagnostic keeps capture notes out of the task error used to explain a rollout failure.
+type rolloutDiagnostic struct {
+	Diagnostic
+	notes []string
+}
 
 // diagnosticEngine is what capture needs from Docker beyond the rollout. An engine without it records the Swarm view only.
 type diagnosticEngine interface {
@@ -88,6 +93,9 @@ func (c *Controller) redactor(ctx context.Context) (func(string) string, bool) {
 }
 
 func addNote(d *Diagnostic, note string) {
+	if note == "" {
+		return
+	}
 	if d.Error == "" {
 		d.Error = note
 	} else if !strings.Contains(d.Error, note) {
@@ -95,20 +103,31 @@ func addNote(d *Diagnostic, note string) {
 	}
 }
 
+func diagnosticReadNote(ctx context.Context, err error, timedOut, unavailable string) string {
+	var status *engine.StatusError
+	switch {
+	case errors.As(err, &status) && status.Code == 404:
+		return "container not found"
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return timedOut
+	default:
+		return unavailable
+	}
+}
+
 // inspectInto adds the container evidence and reports whether the same inspect showed a running, healthy container.
-func inspectInto(ctx context.Context, de diagnosticEngine, d *Diagnostic, redact func(string) string) bool {
+func inspectInto(ctx context.Context, de diagnosticEngine, d *Diagnostic, redact func(string) string) (healthy bool, note string) {
 	callCtx, cancel := context.WithTimeout(ctx, diagnosticCallTimeout)
+	defer cancel()
 	diag, err := de.DiagnoseContainer(callCtx, d.Container)
-	cancel()
 	if err != nil {
-		addNote(d, "container unavailable")
-		return false
+		return false, diagnosticReadNote(callCtx, err, "container inspect timed out", "container unavailable")
 	}
 	if diag.OOMKilled {
 		d.OOMKilled = true
 	}
 	if diag.Error != "" {
-		addNote(d, redact(diag.Error))
+		note = redact(diag.Error)
 	}
 	if d.State == "" {
 		d.State = diag.State
@@ -126,38 +145,36 @@ func inspectInto(ctx context.Context, de diagnosticEngine, d *Diagnostic, redact
 		probe.Output = redact(probe.Output)
 		d.HealthLog = append(d.HealthLog, probe)
 	}
-	return diag.Running && diag.Health == "healthy"
+	return diag.Running && diag.Health == "healthy", note
 }
 
-// logsInto adds the container's last lines to d, redacted.
-func logsInto(ctx context.Context, de diagnosticEngine, d *Diagnostic, redact func(string) string, redactable bool) {
+// logsInto adds the container's redacted last lines or returns a note when it cannot keep them.
+func logsInto(ctx context.Context, de diagnosticEngine, d *Diagnostic, redact func(string) string, redactable bool) string {
 	if !redactable {
-		addNote(d, errLogsUnavailable)
-		return
+		return errLogsUnavailable
 	}
 	callCtx, cancel := context.WithTimeout(ctx, diagnosticCallTimeout)
+	defer cancel()
 	text, truncated, err := de.LogTail(callCtx, d.Container, diagnosticLogLines, diagnosticLogBytes)
-	cancel()
 	if err != nil {
-		addNote(d, errLogsUnavailable)
-		return
+		return diagnosticReadNote(callCtx, err, "logs timed out", errLogsUnavailable)
 	}
 	d.Logs = redact(text)
 	d.Truncated = truncated
+	return ""
 }
 
 // captureRollout collects evidence for every task of the operation's generation of every role in the rollout, before
 // compensation removes anything: newest tasks first, at most five per role, including failed, shut down and rejected ones.
-// A task that runs healthy needs none. Each Docker call has a short timeout, and a piece that cannot be read is noted in
-// that diagnostic's Error instead of failing the capture. The total is kept within 1 MiB by dropping the logs of the oldest
-// tasks first. The role set records uptime roles with full replica coverage at capture time.
-func (c *Controller) captureRollout(ctx context.Context, opID string, work []roleWork) ([]Diagnostic, map[string]bool) {
+// A task that runs healthy needs none. Each Docker call has a short timeout, and a piece that cannot be read is recorded
+// as a capture note. The role set records uptime roles with full replica coverage at capture time.
+func (c *Controller) captureRollout(ctx context.Context, opID string, work []roleWork) ([]rolloutDiagnostic, map[string]bool) {
 	redact, redactable := c.redactor(ctx)
 	if !redactable {
 		redact = func(string) string { return "" }
 	}
 	de, _ := c.Engine.(diagnosticEngine)
-	var out []Diagnostic
+	var out []rolloutDiagnostic
 	ready := make(map[string]bool)
 	for _, w := range work {
 		evidence, covered := c.captureRole(ctx, opID, w.intent, de, redact, redactable)
@@ -166,13 +183,14 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 			ready[w.intent.Role] = true
 		}
 	}
-	return capDiagnostics(out), ready
+	return out, ready
 }
 
-func (c *Controller) captureRole(ctx context.Context, opID string, intent state.Intent, de diagnosticEngine, redact func(string) string, redactable bool) ([]Diagnostic, bool) {
+func (c *Controller) captureRole(ctx context.Context, opID string, intent state.Intent, de diagnosticEngine, redact func(string) string, redactable bool) ([]rolloutDiagnostic, bool) {
 	role, name, serviceID, uptime := intent.Role, intent.Name, intent.ServiceID, intent.Uptime
-	unavailable := func(note string) []Diagnostic {
-		return []Diagnostic{{Kind: "task", Name: name, Role: role, Error: note, Captured: time.Now().UTC()}}
+	unavailable := func(note string) []rolloutDiagnostic {
+		d := Diagnostic{Kind: "task", Name: name, Role: role, Captured: time.Now().UTC()}
+		return []rolloutDiagnostic{{Diagnostic: d, notes: []string{note}}}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, diagnosticCallTimeout)
 	defer cancel()
@@ -215,7 +233,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		}
 		return mine[i].Version > mine[j].Version
 	})
-	var out []Diagnostic
+	var out []rolloutDiagnostic
 	for _, t := range mine {
 		if len(out) == diagnosticTasksPerRole {
 			break
@@ -230,14 +248,15 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 			code := *t.ExitCode
 			d.ExitCode = &code
 		}
+		var notes []string
 		if t.ContainerID != "" && de != nil {
-			healthy := inspectInto(ctx, de, &d, redact)
+			healthy, inspectNote := inspectInto(ctx, de, &d, redact)
 			if uptime == 0 && t.State == "running" && healthy {
 				continue
 			}
-			logsInto(ctx, de, &d, redact, redactable)
+			notes = []string{inspectNote, logsInto(ctx, de, &d, redact, redactable)}
 		}
-		out = append(out, d)
+		out = append(out, rolloutDiagnostic{Diagnostic: d, notes: notes})
 	}
 	return out, covered
 }
@@ -254,8 +273,9 @@ func (c *Controller) captureOneOff(ctx context.Context, containerID, role string
 	if !redactable {
 		redact = func(string) string { return "" }
 	}
-	inspectInto(ctx, de, &d, redact)
-	logsInto(ctx, de, &d, redact, redactable)
+	_, note := inspectInto(ctx, de, &d, redact)
+	addNote(&d, note)
+	addNote(&d, logsInto(ctx, de, &d, redact, redactable))
 	return d
 }
 
@@ -298,19 +318,28 @@ func (c *Controller) storeDiagnostics(ctx context.Context, opID string, d []Diag
 func (c *Controller) recordRolloutFailure(ctx context.Context, opID string, work []roleWork, fallback string, gaveUp *errStartAttempts) string {
 	capCtx, cancel := captureContext(ctx)
 	defer cancel()
-	d, ready := c.captureRollout(capCtx, opID, work)
+	captured, ready := c.captureRollout(capCtx, opID, work)
 	if gaveUp != nil {
 		// Attempt exhaustion takes precedence over ready coverage in waitHealthy.
 		delete(ready, gaveUp.Role)
-		for i := range d {
-			if d[i].Kind == "task" && d[i].Role == gaveUp.Role {
-				d[i].GaveUpAfter = gaveUp.Limit
-			}
-		}
 	}
-	c.storeDiagnostics(capCtx, opID, d)
-	d = slices.DeleteFunc(d, func(item Diagnostic) bool { return ready[item.Role] })
-	return failureReason(d, fallback)
+	evidence := make([]Diagnostic, 0, len(captured))
+	var failed []Diagnostic
+	for _, item := range captured {
+		d := item.Diagnostic
+		if gaveUp != nil && d.Role == gaveUp.Role {
+			d.GaveUpAfter = gaveUp.Limit
+		}
+		if !ready[d.Role] {
+			failed = append(failed, d)
+		}
+		for _, note := range item.notes {
+			addNote(&d, note)
+		}
+		evidence = append(evidence, d)
+	}
+	c.storeDiagnostics(capCtx, opID, capDiagnostics(evidence))
+	return failureReason(failed, fallback)
 }
 
 func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, req Request, stderr []byte) {
@@ -632,7 +661,9 @@ func taskCause(tasks []Diagnostic) string {
 		cause = fmt.Sprintf("task exited with code %d", *t.ExitCode)
 	} else if t := anyTask(tasks, func(t Diagnostic) bool { return t.Error != "" && t.State != "running" }); t != nil {
 		cause = "task failed: " + printable(t.Error, maxSwarmErrorBytes)
-	} else if len(tasks) > 0 {
+	} else if failed > 0 {
+		cause = "task failed"
+	} else if anyTask(tasks, func(t Diagnostic) bool { return t.State != "" || t.TaskID != "" }) != nil {
 		cause = "deploy deadline exceeded before the task was healthy"
 	}
 	if cause != "" {
