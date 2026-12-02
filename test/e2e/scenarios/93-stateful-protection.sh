@@ -45,7 +45,8 @@ $1
 YML
 }
 
-# db_file MODE [nosidecar]: writes db.yml with MODE in db's environment, and without sidecar when asked.
+# db_file MODE [SIDECAR [VOLUME]]: writes db.yml with MODE in db's environment. SIDECAR is nosidecar to leave sidecar
+# out, a number to give it that scale, or empty for neither. VOLUME, when given, names the top-level volume data.
 db_file() {
   {
     cat <<YML
@@ -57,17 +58,16 @@ services:
     environment:
       MODE: $1
 YML
-    if [ "${2:-}" != nosidecar ]; then
-      cat <<YML
-  sidecar:
-    image: $tag
-    entrypoint: $keep
-YML
+    case "${2:-}" in
+      nosidecar) ;;
+      '') printf '  sidecar:\n    image: %s\n    entrypoint: %s\n' "$tag" "$keep" ;;
+      *) printf '  sidecar:\n    image: %s\n    entrypoint: %s\n    scale: %s\n' "$tag" "$keep" "$2" ;;
+    esac
+    if [ -n "${3:-}" ]; then
+      printf 'volumes:\n  data:\n    name: %s\n' "$3"
+    else
+      printf 'volumes:\n  data: {}\n'
     fi
-    cat <<YML
-volumes:
-  data: {}
-YML
   } > "$MAN/db.yml"
 }
 
@@ -101,6 +101,22 @@ refused() {
 
 # same_db NAME: db's container is still the one step 1 recorded.
 same_db() { expect_eq "$1" "$id0" "$(cid db db)"; }
+
+# blocked NAME NEEDLE [ARGS]: a dry run of db, an ordinary preview, exits 0 and lists the blocker NEEDLE; the deploy
+# exits non-zero and names it.
+blocked() {
+  local name=$1 needle=$2 out code
+  shift 2
+  out=$(adm deploy db --manifest-dir "$MAN" --dry-run "$@" 2>&1); code=$?
+  expect_code "dry run $name exits 0" 0 "$code" "$out"
+  expect_contains "dry run $name names the blocker" "$out" "$needle"
+  refused "deploy $name" "$needle" adm deploy db --manifest-dir "$MAN" "$@"
+}
+
+# json_true NAME JSON FILTER: FILTER, a jq expression, is true of JSON.
+json_true() {
+  if jq -e "$3" >/dev/null 2>&1 <<<"$2"; then pass "$1"; else fail "$1" "jq '$3' is not true"; detail_block "$2"; fi
+}
 
 drop='must stay a stateful Compose app'
 
@@ -176,4 +192,89 @@ expect_code "dry run removing sidecar exits 0" 0 "$code" "$out"
 expect_contains "dry run removing sidecar names the blocker" "$out" "would remove sidecar"
 refused "deploy removing sidecar" "would remove sidecar" adm deploy db --manifest-dir "$MAN"
 if [ -n "$(cid db sidecar)" ]; then pass "the sidecar container still exists"; else fail "the sidecar container still exists" "no container"; fi
+
+# 7. The unchanged file deploys under the guard and keeps db's container.
+db_file one
+commit_manifest 'restore sidecar'
+out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "unchanged guarded deploy" 0 "$code" "$out"
+same_db "the unchanged deploy keeps db's container"
+
+# 8. Scaling a service down is refused, and both of its containers stay.
+db_file one 2
+commit_manifest 'scale sidecar to 2'
+out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "scale sidecar up to 2" 0 "$code" "$out"
+sidecars=$(cid db sidecar | sort)
+expect_eq "sidecar runs two containers" 2 "$(grep -c . <<<"$sidecars")"
+for id in $sidecars; do
+  out=$(d exec "$id" sh -c 'echo kept > /tmp/marker' 2>&1); code=$?
+  expect_code "write a marker in sidecar $id" 0 "$code" "$out"
+done
+db_file one 1
+commit_manifest 'scale sidecar to 1'
+blocked "scaling sidecar down" "would scale sidecar down from 2 to 1 containers"
+expect_eq "both sidecar containers stay" "$sidecars" "$(cid db sidecar | sort)"
+for id in $sidecars; do expect_eq "sidecar $id keeps its marker" kept "$(d exec "$id" cat /tmp/marker 2>&1)"; done
+db_file one 2
+commit_manifest 'scale sidecar back to 2'
+
+# 9. Renaming the volume db mounts is refused, and the renamed volume is never created.
+renamed=$PROJECT-$ENVN-db-data-renamed
+db_file one 2 "$renamed"
+commit_manifest 'rename the data volume'
+blocked "renaming the volume" "would recreate db"
+same_db "db keeps its container when the volume is renamed"
+markers_kept "db keeps both markers when the volume is renamed"
+if out=$(d volume inspect "$renamed" 2>&1); then fail "the renamed volume is never created" "$renamed exists"; else pass "the renamed volume is never created"; fi
+db_file one 2
+commit_manifest 'restore the volume name'
+
+# 10. A new image under the same tag recreates the control app, and is refused for db.
+out=$(d pull "$REG/e2e/web@$WEB_V2_DIGEST" 2>&1); code=$?
+expect_code "pull v2 by digest" 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
+out=$(d tag "$REG/e2e/web@$WEB_V2_DIGEST" "$tag" 2>&1); code=$?
+expect_code "tag v2 for the scenario" 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
+cache0=$(cid cache cache)
+out=$(adm deploy cache --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "deploy cache on the new image" 0 "$code" "$out"
+cache1=$(cid cache cache)
+if [ -n "$cache1" ] && [ "$cache1" != "$cache0" ]; then pass "Compose recreates cache for the new image"; else fail "Compose recreates cache for the new image" "before '$cache0', after '$cache1'"; fi
+blocked "on the new image" "would recreate db"
+same_db "db keeps its container on the new image"
+markers_kept "db keeps both markers on the new image"
+
+# 11. Only an admin clears the designation, and a dry run clears nothing.
+out=$(ci stateful clear db 2>&1); code=$?
+if [ "$code" -ne 0 ]; then pass "a deploy token cannot clear the designation"; else fail "a deploy token cannot clear the designation" "exit 0"; detail_block "$out"; fi
+out=$(adm stateful clear db --dry-run --json 2>&1); code=$?
+expect_code "admin dry run of stateful clear" 0 "$code" "$out"
+json_true "the dry run reports the designation and clears nothing" "$out" '.designated == true and .cleared == false'
+
+# 12. --allow-recreate replaces db's container for one deploy and keeps the volume; the next change is refused again.
+db_file two 2
+commit_manifest 'mode two'
+out=$(adm deploy db --manifest-dir "$MAN" --allow-recreate 2>&1); code=$?
+expect_code "admin deploy with --allow-recreate" 0 "$code" "$out"
+id1=$(cid db db)
+if [ -n "$id1" ] && [ "$id1" != "$id0" ]; then pass "--allow-recreate replaces db's container"; else fail "--allow-recreate replaces db's container" "before '$id0', after '$id1'"; fi
+expect_eq "the volume marker survives the recreate" kept "$(d exec "$id1" cat /data/marker 2>&1)"
+db_file three 2
+commit_manifest 'mode three'
+refused "deploy without --allow-recreate after one with it" "would recreate db" adm deploy db --manifest-dir "$MAN"
+expect_eq "db keeps its new container" "$id1" "$(cid db db)"
+
+# 13. After the clear, which is audited, a deploy may drop stateful.
+out=$(adm stateful clear db --json 2>&1); code=$?
+expect_code "admin stateful clear" 0 "$code" "$out"
+json_true "the clear removes the designation" "$out" '.cleared == true'
+out=$(adm audit --json 2>&1); code=$?
+expect_code "read the audit log" 0 "$code" "$out"
+json_true "the audit log records the clear" "$out" 'any(.[]; .action == "stateful_clear:db" and .outcome == "succeeded")'
+manifest ''
+commit_manifest 'drop stateful after the clear'
+out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "deploy without stateful after the clear" 0 "$code" "$out"
 finish
