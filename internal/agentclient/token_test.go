@@ -50,6 +50,35 @@ func TestFindTokenWithNeitherSaysWhy(t *testing.T) {
 		}
 	}
 }
+
+func TestFindTokenRefusesAControlCharacter(t *testing.T) {
+	e := Environment{URL: "http://host", TokenEnv: "TOK"}
+	for _, tc := range []struct {
+		token string
+		want  string
+	}{
+		{"abc\r", "TOK holds a line break: remove it"},
+		{"abc\n", "TOK holds a line break: remove it"},
+		{"a\r\nb", "TOK holds a line break: remove it"},
+		{"a\x01b", "TOK holds a control character: remove it"},
+	} {
+		v, src, err := FindToken(func(string) string { return tc.token }, nil, "todo", "dev", e)
+		if v != "" || src != "" || err == nil || err.Error() != tc.want {
+			t.Errorf("%q: got %q %q %v, want %q", tc.token, v, src, err, tc.want)
+		}
+	}
+	s := credtest.NewMemory()
+	_ = s.Set(StoreKey("todo", "dev", e), "abc\n")
+	v, src, err := FindToken(func(string) string { return "" }, s, "todo", "dev", e)
+	want := "the token saved for todo/dev holds a line break: save it again with berthy setup --new-token"
+	if v != "" || src != "" || err == nil || err.Error() != want {
+		t.Fatalf("store: got %q %q %v, want %q", v, src, err, want)
+	}
+	v, src, err = FindToken(func(string) string { return "good" }, nil, "todo", "dev", e)
+	if v != "good" || src != TokenFromEnv || err != nil {
+		t.Fatalf("good token: %q %q %v", v, src, err)
+	}
+}
 func TestResolveUsesTheStoredToken(t *testing.T) {
 	t.Setenv("BERTHY_TEST_TOKEN", "")
 	s := credtest.NewMemory()
