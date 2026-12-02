@@ -2895,7 +2895,7 @@ The tools:
 | `list_approvals` | `approvals --all` | none |
 | `execute_resource_command` | `deploy`, `rollback`, `restart`, `backup run`, `restore` | see below |
 
-`execute_resource_command` takes `command` (one of `deploy`, `rollback`, `restart`, `backup_run`, `restore`) and the fields that command needs: `resource_name`, `version`, `to` (a release id), `role`, `backup_name`, `backup_key`, `into_volume`, `dry_run`. A field that does not belong to the command, or a missing one, is a tool error before anything reaches the agent. The ten read tools carry read-only MCP annotations. When offered, this tool carries a destructive annotation.
+`execute_resource_command` takes `command` (one of `deploy`, `rollback`, `restart`, `backup_run`, `restore`) and the fields that command needs: `resource_name`, `version`, `to` (a release id), `role`, `backup_name`, `backup_key`, `into_volume`, `dry_run`, `request_id`. A field that does not belong to the command, or a missing one, is a tool error before anything reaches the agent. The ten read tools carry read-only MCP annotations. When offered, this tool carries a destructive annotation.
 
 Its result is one of:
 
@@ -2904,6 +2904,7 @@ Its result is one of:
 - **Outcome unknown.** The tool retries status transport failures for up to two minutes from the start of the first status GET, within the overall 10-minute limit. If the wait ends during an unresolved read, or the agent refuses a watch request or sends an invalid status response, the tool returns an error with the admitted `operation_id`, `state: "unknown"`, and scoped `diagnostics` and `cancel` commands. The operation may continue.
 - **Held.** On a protected environment: `{"status": "held for approval", "approval_id", "expires", "plan"}`. It is not an error. The AI agent must tell the person to run `berthy approve <id>`, and must not retry. The plan of a deploy or rollback has a `diff`, and the text of the answer lists its lines (`changes of <app>:` and one line each), as the text of a `dry_run` of a deploy or rollback does. `list_approvals` shows later whether it was approved, rejected or expired.
 - **Plan.** With `dry_run`: `{"dry_run": true, "plan": ...}`. Never held.
+- **Answer lost.** When the connection drops after a deploy, rollback, restart or restore was sent, the tool sends the same request again, at most twice, and the agent answers with the operation it already admitted. If every answer is lost, the result is an error with `state: "unknown"` and a `request_id`. The AI agent calls the tool again with the same arguments and that `request_id`, which follows the same operation instead of starting another. A `request_id` the AI agent gave that contains the token is not returned; it calls again with the one it gave.
 - **Refused.** The wrong scope, a held deploy lock, an unknown app: a tool error with the agent's message.
 
 Some commands have no MCP tool on purpose: `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `lock`, `ingress apply`, `job run`, `cancel`, `job cancel`, `alerts test`, `state-backup`, `key rotate`, `secret`, `recovery resolve`, `approve` and `reject`. When the write tool is available, an AI agent can deploy, roll back, restart, back up and restore within its token's scope.

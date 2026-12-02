@@ -152,9 +152,10 @@ start_proxy() {
 }
 # drops NAME N: clears the proxy's POST log and makes it lose the answers to the next N admissions.
 drops() { : > "$RUN/92-$1.posts" && printf '%s\n' "$2" > "$RUN/92-$1.drops"; }
-# proxy_config NAME ENV PORT: admin.json with ENV's agent behind the proxy at PORT, written to $RUN/92-NAME.json.
+# proxy_config NAME ENV PORT [CONFIG]: CONFIG (default admin.json) with ENV's agent behind the proxy at PORT, written to
+# $RUN/92-NAME.json.
 proxy_config() {
-  jq --arg project "$PROJECT" --arg env "$2" --arg url "http://127.0.0.1:$3" '.projects[$project].environments[$env].url = $url' "$RUN/admin.json" > "$RUN/92-$1.json"
+  jq --arg project "$PROJECT" --arg env "$2" --arg url "http://127.0.0.1:$3" '.projects[$project].environments[$env].url = $url' "${4:-$RUN/admin.json}" > "$RUN/92-$1.json"
 }
 # admissions NAME PATH: the body of each non-dry POST to PATH that proxy NAME saw, one JSON string per line.
 admissions() { jq -c --arg path "$2" 'select((.path | split("?")[0]) == $path and (.dry_run | not)) | .body' "$RUN/92-$1.posts"; }
@@ -263,6 +264,25 @@ expect_code 'dial: refused connection exits 1' 1 "$code" "$out"
 expect_contains 'dial: connection refused' "$out" "agent connection failed at 127.0.0.1:$closed: connection refused"
 expect_not_contains 'dial: no request id' "$out" 'request id:'
 expect_eq 'dial: nothing admitted' "$before" "$(ops "$STATE" "$ENVN")"
+
+# MCP: execute_resource_command resends a restart whose answer is lost and follows the operation. The ci token is an agent
+# token with the deploy scope, so berthy mcp offers writes, and the environment is unprotected, so the restart runs.
+proxy_config ci "$ENVN" "$port" "$RUN/ci.json" || { fail 'mcp: write config' 'jq failed'; finish; }
+drops a 1
+printf '%s\n' '[{"tool":"execute_resource_command","args":{"command":"restart","resource_name":"web"}}]' > "$RUN/92-mcp-calls.json" ||
+  { fail 'mcp: write calls' 'cannot write the script'; finish; }
+"$MCP_BIN" --command "\"$BIN\" mcp -e $ENVN --project $PROJECT --config \"$RUN/92-ci.json\" --manifest-dir \"$MAN\"" \
+  --script "$RUN/92-mcp-calls.json" --out "$RUN/92-mcp.json" --timeout 120s > "$RUN/92-mcp.out" 2> "$RUN/92-mcp.err"; code=$?
+expect_code 'mcp: driver exits successfully' 0 "$code" "$(cat "$RUN/92-mcp.err")"
+check_admissions mcp a "$PREFIX/$ENVN/restart" 2
+op=$(query "$STATE" 'SELECT id FROM operations WHERE environment=? AND request_id=?' "$ENVN" "$id")
+expect_eq 'mcp: one operation for the request id' 1 "$(query "$STATE" 'SELECT count(*) FROM operations WHERE environment=? AND request_id=?' "$ENVN" "$id")"
+if [ -n "$op" ] && jq -e --arg op "$op" '.calls[0] | .is_error == false and .structured.state == "succeeded" and .structured.operation_id == $op' "$RUN/92-mcp.json" >/dev/null; then
+  pass 'mcp: a resend recovers the lost answer and follows the operation to success'
+else
+  fail 'mcp: a resend recovers the lost answer and follows the operation to success' "operation '$op'"
+  detail_block "$(cat "$RUN/92-mcp.json")"
+fi
 
 # Case E: a promotion is confirmed at its prompt, then every answer to its admission is lost. It is followed, not rerun.
 start_agent2 || { fail 'start second agent' 'fixture failed'; finish; }
