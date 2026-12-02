@@ -245,7 +245,14 @@ commit_manifest 'rename the data volume'
 blocked "renaming the volume" "would recreate db"
 same_db "db keeps its container when the volume is renamed"
 markers_kept "db keeps both markers when the volume is renamed"
-if out=$(d volume inspect "$renamed" 2>&1); then fail "the renamed volume is never created" "$renamed exists"; else pass "the renamed volume is never created"; fi
+# A failed inspect proves nothing; a successful listing without the exact name proves absence.
+if ! volumes=$(d volume ls --format '{{.Name}}' 2>&1); then
+  fail "list volumes after the rename" "$volumes"
+elif grep -Fxq -- "$renamed" <<<"$volumes"; then
+  fail "the renamed volume is never created" "$renamed exists"
+else
+  pass "the renamed volume is never created"
+fi
 db_file one 2
 commit_manifest 'restore the volume name'
 
@@ -256,18 +263,21 @@ expect_code "pull v2 by digest" 0 "$code" "$out"
 out=$(d tag "$REG/e2e/web@$WEB_V2_DIGEST" "$tag" 2>&1); code=$?
 expect_code "tag v2 for the scenario" 0 "$code" "$out"
 [ "$code" -eq 0 ] || finish
+one_id='^[0-9a-f]{12}$'
 cache0=$(cid cache cache)
+if [[ $cache0 =~ $one_id ]]; then pass "cache runs one container before the new image"; else fail "cache runs one container before the new image" "running: '$cache0'"; fi
 out=$(adm deploy cache --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy cache on the new image" 0 "$code" "$out"
 cache1=$(cid cache cache)
-if [ -n "$cache1" ] && [ "$cache1" != "$cache0" ]; then pass "Compose recreates cache for the new image"; else fail "Compose recreates cache for the new image" "before '$cache0', after '$cache1'"; fi
+if [[ $cache1 =~ $one_id ]] && [ "$cache1" != "$cache0" ]; then pass "Compose recreates cache for the new image"; else fail "Compose recreates cache for the new image" "before '$cache0', after '$cache1'"; fi
 blocked "on the new image" "would recreate db"
 same_db "db keeps its container on the new image"
 markers_kept "db keeps both markers on the new image"
 
 # 11. Only an admin clears the designation, and a dry run clears nothing.
 out=$(ci stateful clear db 2>&1); code=$?
-if [ "$code" -ne 0 ]; then pass "a deploy token cannot clear the designation"; else fail "a deploy token cannot clear the designation" "exit 0"; detail_block "$out"; fi
+expect_code "a deploy token cannot clear the designation" 1 "$code" "$out"
+expect_contains "the agent refuses the deploy token's scope" "$out" "agent returned HTTP 403: forbidden"
 out=$(adm stateful clear db --dry-run --json 2>&1); code=$?
 expect_code "admin dry run of stateful clear" 0 "$code" "$out"
 json_true "the dry run reports the designation and clears nothing" "$out" '.designated == true and .cleared == false'
