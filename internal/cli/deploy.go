@@ -923,34 +923,13 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			printRefusal(errout, "invalid lock command", !f.json)
 			return 2
 		}
-	case "cancel":
-		if len(f.pos) != 1 || f.pos[0] == "" {
-			printRefusal(errout, "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]", !f.json)
+	case "cancel", "recovery", "stateful":
+		var refusal string
+		if endpoint, body, refusal = targetRequest(cmd, f); refusal != "" {
+			printRefusal(errout, refusal, !f.json)
 			return 2
 		}
-		endpoint = "operations/" + url.PathEscape(f.pos[0]) + "/cancel"
 		method = "POST"
-		body = api.DryRunRequest{DryRun: f.dry}
-	case "recovery":
-		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" {
-			printRefusal(errout, "usage: recovery resolve OPERATION_ID -m REASON", !f.json)
-			return 2
-		}
-		if f.message == "" {
-			printRefusal(errout, "recovery resolve requires -m", !f.json)
-			return 2
-		}
-		endpoint = "operations/" + url.PathEscape(f.pos[1]) + "/resolve"
-		method = "POST"
-		body = api.ResolveRequest{Reason: f.message, DryRun: f.dry}
-	case "stateful":
-		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) {
-			printRefusal(errout, "usage: stateful clear APP -e ENV [--dry-run] [--json]", !f.json)
-			return 2
-		}
-		endpoint = "stateful/" + url.PathEscape(f.pos[1]) + "/clear"
-		method = "POST"
-		body = api.DryRunRequest{DryRun: f.dry}
 	case "ingress":
 		if len(f.pos) != 1 || (f.pos[0] != "apply" && f.pos[0] != "status") {
 			printRefusal(errout, "usage: ingress apply|status", !f.json)
@@ -1333,6 +1312,32 @@ func agentURL(base *url.URL, prefix, endpoint string) *url.URL {
 	copied := *base
 	copied.Path = prefix + endpoint
 	return &copied
+}
+
+// targetRequest is the endpoint and body of a command that acts on one operation or app named in its arguments: cancel,
+// recovery resolve and stateful clear, all sent with POST. refusal is the usage line to print, with exit 2, when the
+// arguments are wrong; the body is then nil.
+func targetRequest(cmd string, f commandFlags) (endpoint string, body any, refusal string) {
+	switch cmd {
+	case "cancel":
+		if len(f.pos) != 1 || f.pos[0] == "" {
+			return "", nil, "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
+		}
+		return "operations/" + url.PathEscape(f.pos[0]) + "/cancel", api.DryRunRequest{DryRun: f.dry}, ""
+	case "recovery":
+		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" {
+			return "", nil, "usage: recovery resolve OPERATION_ID -m REASON"
+		}
+		if f.message == "" {
+			return "", nil, "recovery resolve requires -m"
+		}
+		return "operations/" + url.PathEscape(f.pos[1]) + "/resolve", api.ResolveRequest{Reason: f.message, DryRun: f.dry}, ""
+	default: // stateful
+		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) {
+			return "", nil, "usage: stateful clear APP -e ENV [--dry-run] [--json]"
+		}
+		return "stateful/" + url.PathEscape(f.pos[1]) + "/clear", api.DryRunRequest{DryRun: f.dry}, ""
+	}
 }
 
 // changeRequestID returns the request id of a change the agent admits: a DeployRequest or RestoreRequest that is not a dry run.
