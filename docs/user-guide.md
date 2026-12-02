@@ -2899,6 +2899,10 @@ A full-screen live view, built for reading first. It needs a real terminal (it r
 
 Without `-e`, `berthy ui` opens the only eligible configured context or offers a picker when there are several. `--project` and `BERTHY_ENV` filter the choices; when `BERTHY_ENV` is set, a project in the current manifest selects that project. The picker lists names not in the config with a suggestion to use `berthy context add`. If a name is configured at another URL, the notice names that URL instead. Use Page Up and Page Down to scroll the notices. Configure a name before selecting it. An older agent without hosted listing leaves the configured choices available. An explicit `-e` opens its resolved context directly.
 
+The picker groups configured contexts by their `host` label, or by their agent URL including its path prefix. Each row shows managed app health and the latest operation named in its audit history, including the outcome. An empty audit history shows `no operations`. A failed apps read shows `health unknown`, and an unavailable operation shows `last operation unavailable`. A context that cannot be checked shows `no token`, `invalid context`, `unreachable`, `HTTP <status>`, or `invalid agent response`.
+
+The picker checks up to four configured contexts at once, using each context's own URL and token. Names shown only in notices get no status reads. Outstanding reads are cancelled when the picker closes. Press `/` to filter by host or context name, and Esc to apply the filter. The filter stays applied as status updates arrive and the terminal resizes.
+
 The header shows the environment, a badge when it is protected, and the host. Four tabs:
 
 | Tab | What it shows |

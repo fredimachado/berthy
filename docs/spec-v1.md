@@ -1006,6 +1006,10 @@ The scoped doctor response has `checks` and, when a store is available, an addit
 
 Without `-e`, `ui` opens a single eligible configured context or offers a picker for multiple contexts. `--project` and `BERTHY_ENV` filter the choices. A manifest project selects the project when `BERTHY_ENV` supplies the environment. The picker lists names absent from the config with a suggestion to use `berthy context add`; for a name configured at another URL, it names that URL instead. Page Up and Page Down scroll the notices; only configured entries can be selected. A missing hosted listing route leaves configured choices available. An explicit `-e` resolves directly without discovery.
 
+Configured rows are grouped by the `host` label or the validated agent URL with its path prefix. A row shows managed app health and the most recent operation named in the bounded audit history. A failed inventory read shows `health unknown`. An empty audit shows `no operations`, and an audit or operation read that cannot identify the latest outcome shows `last operation unavailable`. Context and identity failures appear as `no token`, `invalid context`, `unreachable`, `HTTP <status>`, or `invalid agent response`.
+
+The picker reads up to four configured contexts concurrently, with each context's own scoped URL and token. Remote-only names receive no status reads. Closing the picker cancels outstanding reads. The `/` filter matches the host or context ID without regard to case. Esc applies the filter while editing, and the query survives status updates and resizes.
+
 The header shows the environment, a badge when it is protected, and the host. Four tabs hold the views:
 
 - **Apps.** A table of the apps with kind, roles, replicas (running/desired), health (`●` healthy, `◐` starting, `✖` unhealthy, `○` none), version (image tag or short digest) and the age of the oldest newest backup, red when the last run failed. `/` filters by name. `enter` opens the detail of the app: its roles and replicas (state, health, restarts, out-of-memory kills), the last ten deploys with the reason of a failed one, its jobs and its backups. `l` follows its logs.
