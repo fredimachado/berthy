@@ -79,7 +79,7 @@ record_deploy() (
     case $1 in
       --manifest-dir) shift; [ $# -gt 0 ] || return 0; dir=$1 ;;
       --manifest-dir=*) dir=${1#*=} ;;
-      --version|--commit|--request-id|--project) shift; [ $# -gt 0 ] || return 0 ;;
+      --version|--commit|--request-id|--project|--lock-wait) shift; [ $# -gt 0 ] || return 0 ;;
       --*) ;;
       *) [ -n "$app" ] || app=$1 ;;
     esac

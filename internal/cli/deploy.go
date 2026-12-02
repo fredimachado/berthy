@@ -116,17 +116,17 @@ func withRemoteFlags(extra ...string) []string {
 var changeFlags = map[string][]string{
 	"versions":                 withRemoteFlags("--manifest-dir"),
 	"promote":                  withRemoteFlags("--manifest-dir", "--from", "--dry-run", "--request-id", "--commit"),
-	"deploy":                   withRemoteFlags("--dry-run", "--diff", "--detailed-exitcode", "--request-id", "--manifest-dir", "--version", "--commit", "--adopt", "--replace-existing", "--allow-recreate"),
+	"deploy":                   withRemoteFlags("--lock-wait", "--dry-run", "--diff", "--detailed-exitcode", "--request-id", "--manifest-dir", "--version", "--commit", "--adopt", "--replace-existing", "--allow-recreate"),
 	"apply":                    withRemoteFlags("--dry-run", "--manifest-dir", "--commit"),
-	"rollback":                 withRemoteFlags("--dry-run", "--request-id", "--to", "--revert-schema", "--adopt", "--replace-existing", "--allow-recreate"),
-	"restart":                  withRemoteFlags("--dry-run", "--request-id", "--role"),
-	"scale":                    withRemoteFlags("--dry-run", "--request-id", "--role", "--replicas", "--manifest-dir"),
+	"rollback":                 withRemoteFlags("--lock-wait", "--dry-run", "--request-id", "--to", "--revert-schema", "--adopt", "--replace-existing", "--allow-recreate"),
+	"restart":                  withRemoteFlags("--lock-wait", "--dry-run", "--request-id", "--role"),
+	"scale":                    withRemoteFlags("--lock-wait", "--dry-run", "--request-id", "--role", "--replicas", "--manifest-dir"),
 	"exec":                     withRemoteFlags("--dry-run", "--request-id", "--role", "--service", "--interactive"),
 	"run":                      withRemoteFlags("--dry-run", "--request-id", "--role", "--timeout", "--interactive"),
 	"prune":                    withRemoteFlags("--dry-run", "--request-id"),
-	"remove":                   withRemoteFlags("--dry-run", "--request-id", "--volumes", "--allow-recreate"),
+	"remove":                   withRemoteFlags("--lock-wait", "--dry-run", "--request-id", "--volumes", "--allow-recreate"),
 	"destroy":                  withRemoteFlags("--dry-run", "--request-id", "--volumes", "--allow-recreate", "--confirm", "--tunnel"),
-	"restore":                  withRemoteFlags("--dry-run", "--request-id", "--into", "--exec", "--role", "--service", "--timeout"),
+	"restore":                  withRemoteFlags("--lock-wait", "--dry-run", "--request-id", "--into", "--exec", "--role", "--service", "--timeout"),
 	"wait":                     withRemoteFlags("--role", "--timeout", "--healthy"),
 	"history":                  withRemoteFlags("--diff"),
 	"diagnostics":              withRemoteFlags(),
@@ -137,7 +137,7 @@ var changeFlags = map[string][]string{
 	"recovery resolve":         withRemoteFlags("--dry-run", "--message"),
 	"cancel":                   withRemoteFlags("--dry-run"),
 	"job cancel":               withRemoteFlags(),
-	"ingress apply":            withRemoteFlags("--dry-run", "--manifest-dir", "--request-id", "--replace-existing", "--commit"),
+	"ingress apply":            withRemoteFlags("--lock-wait", "--dry-run", "--manifest-dir", "--request-id", "--replace-existing", "--commit"),
 	"ingress status":           withRemoteFlags(),
 	"alerts test":              withRemoteFlags(),
 	"secret list":              withRemoteFlags("--manifest-dir"),
@@ -166,7 +166,7 @@ var changeFlags = map[string][]string{
 
 type commandFlags struct {
 	env, project, config, dir, commit, id, role, service, timeout, registry, message, to, replicas, confirm, backup, into, exec, scope, expires, run string
-	bytes, format, diff, from, redactToken                                                                                                           string
+	bytes, format, diff, from, redactToken, lockWait                                                                                                 string
 	json, dry, adopt, healthy, revert, replace, allowRecreate, volumes, tunnel, all, interactive, agent, origin                                      bool
 	// replaceGenerated is --replace of secret generate: it replaces a stored secret. It is not replace, which is --replace-existing.
 	replaceGenerated bool
@@ -279,6 +279,11 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 				f.service = v
 			case "--timeout":
 				f.timeout = v
+			case "--lock-wait":
+				if duration, err := time.ParseDuration(v); err != nil || duration <= 0 {
+					return f, fmt.Errorf("--lock-wait requires a positive duration")
+				}
+				f.lockWait = v
 			case "--registry":
 				f.registry = v
 			case "-m", "--message":
@@ -306,7 +311,7 @@ func deploymentFlagTakesValue(cmd, flag string) bool {
 	switch flag {
 	case "--diff":
 		return cmd != "deploy"
-	case "--from", "-e", "--project", "--config", "--confirm", "--backup", "--into", "--exec", "--manifest-dir", "--version", "--commit", "--request-id", "--role", "--service", "--timeout", "--registry", "-m", "--message", "--to", "--replicas", "--bytes", "--format", "--scope", "--expires", "--run":
+	case "--from", "-e", "--project", "--config", "--confirm", "--backup", "--into", "--exec", "--manifest-dir", "--version", "--commit", "--request-id", "--role", "--service", "--timeout", "--lock-wait", "--registry", "-m", "--message", "--to", "--replicas", "--bytes", "--format", "--scope", "--expires", "--run":
 		return true
 	}
 	return false
@@ -1123,6 +1128,19 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 		extra := append([]string{f.redactToken}, enteredValues...)
 		printAgentRequestError(out, errout, *target, err, f.json, extra...)
 		return 1
+	}
+	if f.lockWait != "" && result.Status == http.StatusConflict {
+		result, err = waitForDeployLock(ctx, client, target, u, method, payload, f, result, errout)
+		if err != nil {
+			var message lockWaitMessage
+			if errors.As(err, &message) {
+				fmt.Fprintln(errout, safeSecretText(message.Error(), token))
+			} else {
+				extra := append([]string{f.redactToken}, enteredValues...)
+				printAgentRequestError(out, errout, *target, err, f.json, extra...)
+			}
+			return 1
+		}
 	}
 	status, data, older := result.Status, result.Data, result.Older
 	var promotionMarkers []cliTone

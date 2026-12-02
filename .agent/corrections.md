@@ -261,3 +261,44 @@
 - Resolve fixture calls through to the opener for lock, recovery, retry and journal assertions. The issue #286 inventory includes shared fixture callers and reports the store each test opened.
 - Give a blocking fake a test-owned release when the worker's context is under test. Register the release after admission so cleanup runs it before joining the worker.
 - Passing the parent context into the run wait produced an ordinary watchdog failure in the run-timeout test. The package exited immediately after cleanup.
+
+## 2026-12-01: Preserve admission across lock waits
+
+- Rule: In CLI deploy lock waits, retry once when status is free and receive an admitted request on the command context after checking the wait budget, because the lock and the response can change across the deadline. Validate explicitly supplied durations before contacting the agent.
+- Level: 2. Behavior depends on response timing and flag presence, so targeted regression tests enforce it.
+- Enforced by: `TestLockWaitAlreadyFree`, `TestLockWaitAdmissionResponseAfterDeadline`, and `TestLockWaitRejectsExplicitInvalidDuration`.
+- Proven: Each test failed when its corresponding stale-conflict, deadline-context, or empty-duration behavior was restored.
+- Existing violations: 3 fixed, 0 baselined; the shared CLI wait path is the only caller.
+- Follow-up: none.
+
+## 2026-12-01: Make lock-wait fixtures observable and owned
+
+- Rule: In e2e scenarios, finish shell assertions, record all names when deploy flags take values, and release held operations through a signal owned by the run; otherwise CI can pass failures or leave fixtures behind.
+- Level: 2. The scenario checker requires `finish` for shell assertions, and `lock-wait-names.sh` checks the real fixture-name recorder. The lock-wait scenario checks the waiting event before releasing its request-owned FIFO.
+- Proven: Removing `finish` fails the scenario checker; removing the flag from the recorder produces a missing-names diff. A scratch run with the second deploy forced to fail exits 1.
+- Existing violations: 3 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Validate lock status and preserve JSON errors
+
+- Rule: In CLI lock waits, retry a free lock only when the status explicitly says `locked: false`, and use the shared connection diagnostic for transport errors, because incomplete responses cannot prove the lock is free and batch JSON needs the error result.
+- Level: 2. `TestLockWaitAlreadyFree/incomplete`, `TestLockWaitJSONConnectionFailure`, and `TestLockWaitBatchJSONPreservesConnectionFailure` exercise the response boundary; a general structural rule cannot determine response completeness or output behavior.
+- Proven: Restoring zero-value lock decoding made incomplete-status tests resend; restoring raw stderr made the transport and batch JSON tests fail.
+- Existing violations: 2 fixed, 0 baselined. The shared wait path is the only affected caller.
+- Follow-up: none.
+
+## 2026-12-02: Classify invalid operation events
+
+- Rule: In operation event streams, classify malformed and oversized frames as invalid responses, because callers must distinguish unusable agent data from a retryable connection failure. Preserve transport and interrupted-stream errors.
+- Level: 2. `TestLockWaitJSONMalformedEvent` checks the CLI result and `TestReadOperationEventsRejectsInvalidFrames` checks the error classification across malformed and oversized frames.
+- Proven: Removing the validation error's `Unwrap` makes the malformed HTTP 200 event produce `agent_connection_failed` and fail the CLI test.
+- Existing violations: 1 parser fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Use shared lock status member names
+
+- Rule: In CLI readers, obtain agent JSON member names from the shared API declaration, because literal names drift from the wire contract.
+- Level: 2. `TestAgentJSONMemberOwnership` enforces the existing shared-member rule, and the lock-wait tests preserve incomplete-status behavior.
+- Proven: The ownership test failed on all three literal lookups before the fix.
+- Existing violations: 3 fixed, 0 baselined.
+- Follow-up: none.

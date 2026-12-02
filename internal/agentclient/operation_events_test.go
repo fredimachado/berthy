@@ -43,7 +43,7 @@ func TestReadOperationEventsRejectsInvalidFrames(t *testing.T) {
 		t.Run(frameName(frame), func(t *testing.T) {
 			count := 0
 			last, err := readOperationEvents(strings.NewReader(frame), 7, func(OperationEvent) error { count++; return nil })
-			if err == nil || last != 7 || count != 0 {
+			if !errors.Is(err, ErrInvalidResponse) || last != 7 || count != 0 {
 				t.Fatalf("last=%d count=%d err=%v", last, count, err)
 			}
 			if err.Error() != "invalid operation event frame" && err.Error() != "operation event line too large" {
