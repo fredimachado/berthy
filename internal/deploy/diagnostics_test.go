@@ -346,15 +346,17 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 	const probeOutput = "cannot connect to "
 	const secret = "hunter2-secret"
 	probe := engine.HealthProbe{Start: time.Unix(1, 0).UTC(), ExitCode: 1, Output: probeOutput + secret}
+	startingTasks := func(g string) []engine.ServiceTask {
+		return []engine.ServiceTask{{ID: "s1", ContainerID: "cs", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": g}}}
+	}
 	for _, tc := range []struct {
 		name, timeout, reason string
 		tasks                 func(string) []engine.ServiceTask
 		diagnose              map[string]engine.ContainerDiagnosis
 	}{
 		{"oom", "1m", "role web: task was killed: out of memory (gave up after 1 failed starts)", func(g string) []engine.ServiceTask { return failedTasks(g, 1)[:1] }, map[string]engine.ContainerDiagnosis{"c1": {State: "exited", ExitCode: 137, OOMKilled: true}}},
-		{"starting", "200ms", "role web: container never became healthy (last check: exit 1)", func(g string) []engine.ServiceTask {
-			return []engine.ServiceTask{{ID: "s1", ContainerID: "cs", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": g}}}
-		}, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting", HealthLog: []engine.HealthProbe{probe}}}},
+		{"starting", "200ms", "role web: deploy deadline exceeded before the task was healthy", startingTasks, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting"}}},
+		{"starting-with-probe", "200ms", "role web: container never became healthy (last check: exit 1)", startingTasks, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting", HealthLog: []engine.HealthProbe{probe}}}},
 		{"rejected", "1m", "role web: task failed: No such image: example/web (gave up after 1 failed starts)", func(g string) []engine.ServiceTask {
 			return []engine.ServiceTask{{ID: "r1", State: "rejected", DesiredState: "shutdown", Slot: 1, Err: "No such image: example/web", Labels: map[string]string{"berthy.operation": g}}}
 		}, nil},
@@ -373,21 +375,21 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 				f.diagnose = tc.diagnose
 				f.tails = map[string]string{"c1": "Killed\n", "cs": "booting\n"}
 				c, s := diagController(t, f)
-				if tc.name == "starting" {
+				if tc.name == "starting-with-probe" {
 					if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte(secret)); err != nil {
 						t.Fatal(err)
 					}
 				}
 				start := time.Now()
 				op := deployWebAfterTasks(t, c, "first", "a", webManifest(tc.timeout, withStartAttempts(1)), observed)
-				if tc.name == "starting" && time.Since(start) != 200*time.Millisecond {
+				if (tc.name == "starting" || tc.name == "starting-with-probe") && time.Since(start) != 200*time.Millisecond {
 					t.Fatalf("starting deploy ended after %v", time.Since(start))
 				}
 				got := storedDiagnostics(t, s, op.ID)
 				if len(got) != 1 {
 					t.Fatal("evidence not stored")
 				}
-				if tc.name == "starting" {
+				if tc.name == "starting-with-probe" {
 					if got[0].Health != "starting" {
 						t.Fatalf("diagnostic health %q, want starting", got[0].Health)
 					}
