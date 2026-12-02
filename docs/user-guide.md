@@ -2813,10 +2813,10 @@ berthy authorization deploy -e prod --json
 }
 ```
 
-It sends the token's request with `--adopt`, `--replace-existing` and `--allow-recreate` as given, and `protected` from the manifest merged for the environment (`--manifest-dir`, as for a deploy). The decision is one of:
+It sends the token's request with `--adopt`, `--replace-existing` and `--allow-recreate` as given, and `protected` from the manifest merged for the environment (`--manifest-dir`, as for a deploy). It covers a deploy with those three options; it does not cover `--revert-schema`, which is a rollback option. The decision is one of:
 
 - `allowed` (reason `""`): the deploy would be admitted. Without `--json` the line is `allowed`.
-- `requires_approval` (reason `protected`): an agent token on a protected environment, or a manifest that declares `protected`. The deploy would be held for a person. The line is `requires approval: the environment is protected, so a person approves this agent token's deploy`.
+- `requires_approval` (reason `protected`): an agent token, on a protected environment or with a manifest that declares `protected`. The deploy would be held for a person. The line is `requires approval: the environment is protected, so a person approves this agent token's deploy`.
 - `denied` (reason `token`): the token's scope cannot deploy. The line is `denied: this token cannot deploy here`.
 - `denied` (reason `admin_option`): `--adopt`, `--replace-existing` or `--allow-recreate` without an `admin` token. The line is `denied: --adopt, --replace-existing and --allow-recreate need an admin token`.
 
