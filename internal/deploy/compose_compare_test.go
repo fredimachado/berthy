@@ -522,7 +522,7 @@ func TestAnAbsentImageSharedByServicesIsInspectedOnce(t *testing.T) {
 	if calls["gone:1"] != 1 || calls["alpine:3.20"] != 1 {
 		t.Fatalf("inspections by reference %v, want one each", calls)
 	}
-	if want["one"].ImageDigest != "" || len(want["two"].ImageVolumes) != 0 || want["three"].ImageDigest != "image" {
+	if want["one"].ImageDigest != "" || want["two"].ImageVolumes["/seed"] != (composeImageIdentity{}) || want["three"].ImageDigest != "image" {
 		t.Fatalf("expectations %+v", want)
 	}
 }
@@ -576,6 +576,26 @@ func TestAnImageVolumeLabelNamesEachTargetOnce(t *testing.T) {
 	} {
 		if got := imageVolumesCurrent(label, want); got != current {
 			t.Errorf("%q: %v, want %v", label, got, current)
+		}
+	}
+}
+
+// An image mount whose source Docker does not hold has no known identity, so no label can show it current: the planner
+// recreates and the guard fails, rather than keeping a container that may mount another image.
+func TestAnImageMountWithAnAbsentSourceDiverges(t *testing.T) {
+	cfg := parseConfig(t, compareConfig)
+	contents := map[string]engine.ImageContent{"alpine:3.20": compareContents["alpine:3.20"]}
+	want := expectedFrom(t, cfg, contents, compareNetworks)
+	for _, label := range []string{"", "/seed=", "/seed=sha256:seed"} {
+		ctr := compareMatching()
+		ctr.ImageVolumeLabel = label
+		plan := buildComposePlan(composeInputs{Project: "shop-test-db", App: "db", Stateful: true, Admin: true, Config: cfg,
+			Hashes: map[string]string{"database": ctr.ConfigHash}, Containers: []engine.ComposeContainer{ctr}, Expected: want})
+		if len(plan.Services) != 1 || plan.Services[0].Action != "recreate" {
+			t.Errorf("label %q: services %+v, want recreate", label, plan.Services)
+		}
+		if composeGuardHolds(nil, []engine.ComposeContainer{ctr}, map[string]string{"database": ctr.ConfigHash}, want) {
+			t.Errorf("label %q: the guard holds", label)
 		}
 	}
 }

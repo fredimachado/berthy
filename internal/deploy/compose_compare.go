@@ -125,14 +125,17 @@ func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, content
 				w.Volumes = append(w.Volumes, v.Name)
 			}
 		case "image":
-			// Compose skips a source it does not hold (build.go:178-187).
+			// Compose leaves out a source it does not hold (build.go:178-187), but the target is kept here with no known
+			// identity, which no label matches: an absent source makes the service diverge rather than look current.
+			var id composeImageIdentity
 			if img, ok := contents[m.Source]; ok {
-				d, _, _ := composeContentDigest(img, "") //nolint:errcheck // The host default is never parsed, so it cannot fail.
-				if w.ImageVolumes == nil {
-					w.ImageVolumes = map[string]composeImageIdentity{}
-				}
-				w.ImageVolumes[m.Target] = composeImageIdentity{Digest: d, ID: img.ID}
+				id.Digest, _, _ = composeContentDigest(img, "") //nolint:errcheck // The host default is never parsed, so it cannot fail.
+				id.ID = img.ID
 			}
+			if w.ImageVolumes == nil {
+				w.ImageVolumes = map[string]composeImageIdentity{}
+			}
+			w.ImageVolumes[m.Target] = id
 		}
 	}
 	if svc.NetworkMode == "" {
@@ -250,7 +253,8 @@ func imageLabelCurrent(label string, want composeExpected) bool {
 
 // imageVolumesCurrent reports whether a container's com.docker.compose.image-volume-digest label, TARGET=DIGEST entries
 // joined by ",", names exactly the mount targets of want, each by the current image's Compose v5 digest or inspect ID,
-// as imageLabelCurrent accepts either. A missing label where an image mount exists is not current.
+// as imageLabelCurrent accepts either. A missing label where an image mount exists is not current, and neither is a
+// target whose source Docker does not hold.
 func imageVolumesCurrent(label string, want map[string]composeImageIdentity) bool {
 	if label == "" {
 		return len(want) == 0
@@ -267,7 +271,7 @@ func imageVolumesCurrent(label string, want map[string]composeImageIdentity) boo
 		}
 		target, value := e[:i], e[i+1:]
 		w, ok := want[target]
-		if !ok || seen[target] || value != w.Digest && value != w.ID {
+		if !ok || seen[target] || w.Digest == "" || value != w.Digest && value != w.ID {
 			return false
 		}
 		seen[target] = true
