@@ -25,6 +25,7 @@ import termios
 import threading
 import time
 import urllib.parse
+from contextlib import contextmanager
 
 
 # Replayed through the pre-S3 CLI, with only the operation ID and start time variable.
@@ -170,12 +171,22 @@ if len(sys.argv) > 1 and sys.argv[1] == '--interrupt-wrapper':
                 child.wait()
 
 
-def driver_error(result):
-    message = result.stderr.decode('utf-8', 'replace')
+def stderr_text(data):
+    message = data.decode('utf-8', 'replace')
     for name, value in os.environ.items():
         if name.startswith('BERTHY_') and 'TOKEN' in name and name != 'BERTHY_TOKEN_STORE' and value:
             message = message.replace(value, '[redacted]')
     return message.strip()
+
+
+def driver_error(result):
+    return stderr_text(result.stderr)
+
+
+def error_tail(data, limit=800):
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', stderr_text(data))
+    text = ''.join(c for c in text if c == '\n' or c.isprintable())
+    return ' | '.join(text.splitlines()[-3:])[-limit:]
 
 
 def retry_wrapper(args):
@@ -218,6 +229,7 @@ def retry_wrapper(args):
     released = set()
     old_handlers = {sig: signal.signal(sig, stop_on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
 
+    @contextmanager
     def attempt():
         nonlocal operation
         deadline = time.monotonic() + 120
@@ -252,35 +264,46 @@ def retry_wrapper(args):
             containers.append(container)
             logs = subprocess.Popen(docker_cmd + ['logs', '--follow', container], stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, env=docker_env)
-            ready = selectors.DefaultSelector()
-            ready.register(logs.stdout, selectors.EVENT_READ)
-            try:
-                assert ready.select(90), 'fixture hook readiness timed out'
-                assert logs.stdout.readline().strip() == b'fixture-fifo-ready', 'fixture FIFO not ready'
-            finally:
-                if logs.poll() is None:
-                    logs.terminate()
-                logs.wait(timeout=10)
-                ready.close()
-            return container
+            with logs.stdout, selectors.DefaultSelector() as ready:
+                ready.register(logs.stdout, selectors.EVENT_READ)
+                try:
+                    assert ready.select(90), 'fixture hook readiness timed out'
+                    assert logs.stdout.readline().strip() == b'fixture-fifo-ready', 'fixture FIFO not ready'
+                    yield container, logs.stdout, ready
+                finally:
+                    if logs.poll() is None:
+                        logs.terminate()
+                    logs.wait(timeout=10)
+            return
         raise RuntimeError('fixture hook start timed out')
 
-    def release(container, value):
-        result = subprocess.run(docker_cmd + ['exec', container, 'sh', '-c',
-                                'printf "%s\\n" "$1" > /tmp/berthy-progress', 'sh', value],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                env=docker_env, timeout=30)
-        assert result.returncode == 0, 'fixture FIFO release failed'
-        released.add(container)
+    def release(container, value, logs, ready):
+        deadline = time.monotonic() + 30
+        try:
+            result = subprocess.run(docker_cmd + ['exec', container, 'sh', '-c',
+                                    'printf "%s\\n" "$1" > /tmp/berthy-progress', 'sh', value],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    env=docker_env, timeout=30)
+            status, stderr = f'exit {result.returncode}', result.stderr
+        except subprocess.TimeoutExpired as exc:
+            status, stderr = 'timed out', exc.stderr or b''
+        # The hook can exit and Docker can kill the writer after consuming the code.
+        if ready.select(max(0, deadline - time.monotonic())):
+            if logs.readline().strip() == f'fixture-code-accepted:{value}'.encode('ascii'):
+                released.add(container)
+                return
+        detail = error_tail(stderr, limit=400)
+        raise RuntimeError(f'fixture hook did not acknowledge code {value} (FIFO writer {status})'
+                           + (f': {detail}' if detail else ''))
 
     try:
-        first = attempt()
-        assert sys.stdin.readline(), 'first release not requested'
-        release(first, '1')
-        second = attempt()
-        assert first != second, 'retry reused hook container'
-        assert sys.stdin.readline(), 'second release not requested'
-        release(second, '0')
+        with attempt() as (first, logs, ready):
+            assert sys.stdin.readline(), 'first release not requested'
+            release(first, '1', logs, ready)
+        with attempt() as (second, logs, ready):
+            assert first != second, 'retry reused hook container'
+            assert sys.stdin.readline(), 'second release not requested'
+            release(second, '0', logs, ready)
         code = child.wait(timeout=180)
         assert code == 0, 'fixture deploy failed'
         return 0
@@ -440,15 +463,18 @@ if len(sys.argv) > 1 and sys.argv[1] == '--retry-captures':
                         selector.unregister(key.fd)
                         if (stdout_tty, stderr_tty)[key.data]:
                             os.close(key.fd)
-                if child.poll() is not None and child.returncode != 0:
-                    raise RuntimeError('retry wrapper exited before capture completed')
+                if child.poll() is not None:
+                    continue
                 if not first and (b'following deploy (' in captured[1] if stderr_tty else b'accepted\n' in captured[0]):
                     os.write(control, b'\n')
                     first = True
                 if first and not second and (retry in captured[0] if stdout_tty else b'\nstep\n' in captured[0]):
                     os.write(control, b'\n')
                     second = True
-            assert child.wait(timeout=10) == 0 and first and second, 'retry capture did not finish'
+            code = child.wait(timeout=10)
+            if code:
+                raise RuntimeError(f'retry wrapper exited with {code}\n{error_tail(captured[1])}')
+            assert first and second, 'retry capture did not finish'
             check_operation_id(bytes(captured[0]), id_path)
             success = True
             return tuple(bytes(item) for item in captured)

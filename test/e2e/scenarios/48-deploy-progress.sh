@@ -69,7 +69,7 @@ apps:
     image: $REG/e2e/web
     hooks:
       pre_deploy:
-        - run: ["sh", "-c", "mkfifo /tmp/berthy-progress; echo fixture-fifo-ready; read code < /tmp/berthy-progress; exit \$code"]
+        - run: ["sh", "-c", "mkfifo /tmp/berthy-progress; echo fixture-fifo-ready; read code < /tmp/berthy-progress || exit 1; echo fixture-code-accepted:\$code; exit \$code"]
           retries: 1
           timeout: 5m
     roles:
