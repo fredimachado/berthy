@@ -125,6 +125,7 @@ func TestSetupASaveThatCompletesLateStillShowsTheToken(t *testing.T) {
 		}
 	})
 	store.Block, store.OnCall = nil, nil
+	agentclient.StoreWait = oldWait
 	code, _, _ := runCLI("ps", "-e", "p5", "--project", "shop", "--config", cfg)
 	if code != 0 {
 		t.Fatal("later command failed")
