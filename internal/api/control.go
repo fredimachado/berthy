@@ -13,6 +13,14 @@ type ResolveRequest struct {
 	DryRun bool   `json:"dry_run"`
 	Reason string `json:"reason"`
 }
+
+// StatefulClear answers POST stateful/{app}/clear. Designated says whether the environment held the app's stateful
+// designation when the request was answered; Cleared says whether this request removed it. A dry run clears nothing.
+type StatefulClear struct {
+	App        string `json:"app"`
+	Designated bool   `json:"designated"`
+	Cleared    bool   `json:"cleared"`
+}
 type RejectRequest struct {
 	Reason string `json:"reason"`
 }

@@ -34,7 +34,7 @@ func (commandPlanRestorer) CheckRestoreCommand(_ context.Context, key string) (d
 
 func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 	rows := gateRowsWithOpener(t, false, state.Open)
-	fields := map[string]string{"deploy": "image", "rollback": "image", "restart": "roles", "scale": "roles", "exec": "exec", "run": "command", "prune": "roles", "remove": "remove", "destroy": "destroy", "restore": "restore", "apply": "changes", "ingress apply": "ingress", "secret set": "action", "secret delete": "action", "secret import": "action", "secret generate": "action", "secret generate declared": "action", "lock acquire": "action", "lock release": "action", "recovery resolve": "resolved", "cancel": "accepted"}
+	fields := map[string]string{"deploy": "image", "rollback": "image", "restart": "roles", "scale": "roles", "exec": "exec", "run": "command", "prune": "roles", "remove": "remove", "destroy": "destroy", "restore": "restore", "apply": "changes", "ingress apply": "ingress", "secret set": "action", "secret delete": "action", "secret import": "action", "secret generate": "action", "secret generate declared": "action", "lock acquire": "action", "lock release": "action", "recovery resolve": "resolved", "cancel": "accepted", "stateful clear": "designated"}
 	for kind, row := range rows {
 		t.Run(kind, func(t *testing.T) {
 			f := row.fixture(t)
@@ -58,7 +58,7 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 				payload = &api.DeployRequest{}
 			case "lock acquire", "lock release":
 				payload = &api.LockRequest{}
-			case "cancel":
+			case "cancel", "stateful clear":
 				payload = &api.DryRunRequest{}
 			case "recovery resolve":
 				payload = &api.ResolveRequest{}

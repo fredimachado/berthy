@@ -478,3 +478,41 @@ func TestDeployRefusesALongServiceNameBeforeSendingAnything(t *testing.T) {
 		t.Fatalf("exit %d, requests %d, stdout %q, stderr %q", code, calls.Load(), out.String(), errs.String())
 	}
 }
+
+func TestStatefulClearCommandSendsItsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		extra      []string
+	}{
+		{"clear", `{"dry_run":false}`, nil},
+		{"dry run", `{"dry_run":true}`, []string{"--dry-run"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if r.Method != "POST" || r.URL.Path != "/v1/projects/demo/environments/dev/stateful/db/clear" || r.Header.Get("Authorization") != "Bearer test-token" || string(body) != tc.body {
+					t.Errorf("bad request %s %s %s", r.Method, r.URL.Path, body)
+				}
+				fmt.Fprint(w, `{"app":"db","designated":true,"cleared":false}`)
+			}))
+			defer server.Close()
+			cfg := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+			args := append([]string{"stateful", "clear", "db", "-e", "dev", "--config", cfg}, tc.extra...)
+			var out, errs bytes.Buffer
+			if code := Run(args, &out, &errs); code != 0 {
+				t.Fatalf("exit %d: %s", code, errs.String())
+			}
+		})
+	}
+	cfg := refusingAgent(t, `{"code":"operation_failed","message":"unexpected"}`)
+	for _, args := range [][]string{{"stateful", "clear"}, {"stateful", "clear", "DB!"}} {
+		var out, errs bytes.Buffer
+		if code := Run(append(args, "-e", "dev", "--config", cfg), &out, &errs); code != 2 || errs.String() != "usage: stateful clear APP -e ENV [--dry-run] [--json]\n" {
+			t.Fatalf("%v: exit %d: %q", args, code, errs.String())
+		}
+	}
+}

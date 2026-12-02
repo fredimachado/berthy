@@ -128,6 +128,7 @@ func declaredRoutes() []envRoute {
 		// Failure evidence can contain the app's own output.
 		{pattern: "operations/{id}/diagnostics", method: "GET", scope: "deploy", handle: (*routeRuntime).handleDiagnostics},
 		jsonRoute[api.ResolveRequest](envRoute{pattern: "operations/{id}/resolve", method: "POST", scope: "admin", kind: "recovery resolve", gateDryRun: true, summary: summarizeTarget}, (*routeRuntime).handleResolve),
+		jsonRoute[api.DryRunRequest](envRoute{pattern: "stateful/{app}/clear", method: "POST", scope: "admin", kind: "stateful clear", gateDryRun: true, summary: summarizeTarget}, (*routeRuntime).handleStatefulClear),
 		// A cancel needs only the operation in the path.
 		jsonRoute[api.DryRunRequest](envRoute{pattern: "operations/{id}/cancel", method: "POST", scope: "deploy", kind: "cancel", gateDryRun: true, summary: summarizeTarget, optionalBody: true}, (*routeRuntime).handleCancel),
 		{pattern: "history/{app}", method: "GET", scope: "read", handle: (*routeRuntime).handleHistory},

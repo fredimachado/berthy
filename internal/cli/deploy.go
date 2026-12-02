@@ -134,6 +134,7 @@ var changeFlags = map[string][]string{
 	"lock acquire":             withRemoteFlags("--dry-run", "--message"),
 	"lock release":             withRemoteFlags("--dry-run"),
 	"recovery resolve":         withRemoteFlags("--dry-run", "--message"),
+	"stateful clear":           withRemoteFlags("--dry-run"),
 	"cancel":                   withRemoteFlags("--dry-run"),
 	"job cancel":               withRemoteFlags(),
 	"ingress apply":            withRemoteFlags("--lock-wait", "--dry-run", "--manifest-dir", "--request-id", "--replace-existing", "--commit"),
@@ -365,6 +366,10 @@ func changeKey(cmd string, pos []string) (key string, ok bool) {
 	case "recovery":
 		if len(pos) == 2 && sub == "resolve" {
 			return "recovery resolve", true
+		}
+	case "stateful":
+		if len(pos) == 2 && sub == "clear" {
+			return "stateful clear", true
 		}
 	case "ingress":
 		if len(pos) == 1 && (sub == "apply" || sub == "status") {
@@ -938,6 +943,14 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		endpoint = "operations/" + url.PathEscape(f.pos[1]) + "/resolve"
 		method = "POST"
 		body = api.ResolveRequest{Reason: f.message, DryRun: f.dry}
+	case "stateful":
+		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) {
+			printRefusal(errout, "usage: stateful clear APP -e ENV [--dry-run] [--json]", !f.json)
+			return 2
+		}
+		endpoint = "stateful/" + url.PathEscape(f.pos[1]) + "/clear"
+		method = "POST"
+		body = api.DryRunRequest{DryRun: f.dry}
 	case "ingress":
 		if len(f.pos) != 1 || (f.pos[0] != "apply" && f.pos[0] != "status") {
 			printRefusal(errout, "usage: ingress apply|status", !f.json)
