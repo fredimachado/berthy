@@ -500,3 +500,29 @@ func TestAStatefulAppLabelledWithTheInspectIDDeploysAndStaysUnchanged(t *testing
 		t.Fatalf("redeploy changed the project: %d up runs, containers %+v", runner.upRuns(), docker.containers)
 	}
 }
+
+// Each InspectImageContent call is one /version and one image inspect (TestInspectImageContentAsksForManifestsFromAPI148),
+// so a reference Docker does not hold is asked about once, however many services name it.
+func TestAnAbsentImageSharedByServicesIsInspectedOnce(t *testing.T) {
+	docker := newComposeDocker()
+	calls := map[string]int{}
+	docker.imageContent = func(ref string) (engine.ImageContent, error) {
+		calls[ref]++
+		if ref == "gone:1" {
+			return engine.ImageContent{}, &engine.StatusError{Code: 404}
+		}
+		return engine.ImageContent{ID: "image"}, nil
+	}
+	c, _ := composeController(t, &fakeCompose{}, docker)
+	cfg := parseConfig(t, `{"services":{"one":{"image":"gone:1"},"two":{"image":"gone:1","volumes":[{"type":"image","source":"gone:1","target":"/seed"}]},"three":{"image":"alpine:3.20"}}}`)
+	want, err := c.composeExpectations(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls["gone:1"] != 1 || calls["alpine:3.20"] != 1 {
+		t.Fatalf("inspections by reference %v, want one each", calls)
+	}
+	if want["one"].ImageDigest != "" || want["two"].ImageVolumes != "" || want["three"].ImageDigest != "image" {
+		t.Fatalf("expectations %+v", want)
+	}
+}

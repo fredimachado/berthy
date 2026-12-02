@@ -170,6 +170,7 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 		return nil, errComposeUnavailable
 	}
 	contents := map[string]engine.ImageContent{}
+	inspected := map[string]bool{} // also the references Docker does not hold, which contents leaves out
 	networkIDs := map[string]string{}
 	for _, name := range sortedKeys(cfg.Services) {
 		svc := cfg.Services[name]
@@ -180,9 +181,10 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 			}
 		}
 		for _, ref := range refs {
-			if _, seen := contents[ref]; ref == "" || seen {
+			if ref == "" || inspected[ref] {
 				continue
 			}
+			inspected[ref] = true
 			img, err := inspector.InspectImageContent(ctx, ref)
 			switch {
 			case statusIs(err, 404):
