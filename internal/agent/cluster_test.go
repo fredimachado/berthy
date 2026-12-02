@@ -53,7 +53,7 @@ func TestFileRequiresIndependentClusterState(t *testing.T) {
 		{"nested state", map[string]string{"state_dir": h.StateDir + "/sub", "key_file": "/cluster/key"}, "paths overlap"},
 		{"hosted key inside cluster state", map[string]string{"state_dir": "/etc/./berthy", "key_file": "/cluster/key"}, "paths overlap"},
 		{"rotation sibling", map[string]string{"state_dir": "/cluster/state", "key_file": h.KeyFile + state.KeyNextSuffix}, "paths overlap"},
-		{"manifest-only field", json.RawMessage(`{"state_dir":"/cluster/state","key_file":"/cluster/key","alerts":{"deploys":"all"}}`), `unknown field "deploys"`},
+		{"manifest-only field", json.RawMessage(`{"state_dir":"/cluster/state","key_file":"/cluster/key","alerts":{"deploys":"all"}}`), `$["cluster"]["alerts"]["deploys"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ParseFile(clusterFileJSON(t, f, tc.cluster))

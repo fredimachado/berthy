@@ -246,6 +246,39 @@ func TestParseFileRefusesUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestParseFileRefusesNonCanonicalKeysAndDuplicates(t *testing.T) {
+	d := Digest("admin")
+	hosted := `{"project":"shop","environment":"prod","state_dir":"/s","key_file":"/k","tokens":[{"digest":"` + d + `","scope":"admin"}]}`
+	base := `{"listen":"127.0.0.1:9999","docker_socket":"/var/run/docker.sock","cluster":{"state_dir":"/c/state","key_file":"/c/key"},`
+	for _, tc := range []struct {
+		name, body, path string
+	}{
+		{"capitalized environments", base + `"Environments":[` + hosted + `]}`, `$["Environments"]`},
+		{"both environment spellings", base + `"environments":[` + hosted + `],"Environments":[` + hosted + `]}`, `$["Environments"]`},
+		{"repeated environments", base + `"environments":[` + hosted + `],"environments":[` + hosted + `]}`, `$["environments"]`},
+		{"repeated token key", base + `"environments":[{"project":"shop","environment":"prod","state_dir":"/s","key_file":"/k","tokens":[{"digest":"` + d + `","scope":"admin","scope":"read"}]}]}`, `$["environments"]["tokens"]["scope"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseFile([]byte(tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("got %v, want path %s", err, tc.path)
+			}
+		})
+	}
+	got, err := ParseFile([]byte(base + `"environments":[` + hosted + `]}`))
+	if err != nil || got.Listen != "127.0.0.1:9999" || len(got.Environments) != 1 || got.Environments[0].Project != "shop" {
+		t.Fatalf("canonical: %+v, %v", got, err)
+	}
+	_, hasCluster, err := ParseFileWithClusterPresence([]byte(`{"listen":"127.0.0.1:9999","docker_socket":"/var/run/docker.sock","cluster":null,"environments":[` + hosted + `]}`))
+	if err != nil || !hasCluster {
+		t.Fatalf("cluster null: has=%v err=%v", hasCluster, err)
+	}
+	_, err = ParseFile([]byte(`{"environment":"lab","listen":"127.0.0.1:9999","docker_socket":"/var/run/docker.sock","tokens":[{"digest":"` + d + `","scope":"read"}]}`))
+	if !errors.Is(err, ErrOldLayout) {
+		t.Fatalf("old layout: %v", err)
+	}
+}
+
 func testHosted(project, env, suffix string) Hosted {
 	return Hosted{
 		Project:     project,

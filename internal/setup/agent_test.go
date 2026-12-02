@@ -1050,7 +1050,7 @@ func TestInvalidExistingConfigStopsWithoutPrintingIt(t *testing.T) {
 		{"unknown field", `{"environments":[],"wat":"SECRETVALUE"}`, configPath},
 		{"invalid", `{"listen":"` + listenIP + `:7710","environments":[]}`, configPath},
 		{"null cluster", withCluster("cluster", "null"), missingClusterError},
-		{"capitalized null cluster", withCluster("Cluster", "null"), missingClusterError},
+		{"capitalized null cluster", withCluster("Cluster", "null"), "cannot be read as an agent configuration"},
 		{"empty cluster", withCluster("cluster", "{}"), missingClusterError},
 		{"partial cluster", withCluster("cluster", `{"state_dir":"/var/lib/berthy/cluster/state"}`), missingClusterError},
 		{"missing cluster and hosted key", badHosted, "a hosted environment needs state_dir and key_file"},
@@ -1069,6 +1069,25 @@ func TestInvalidExistingConfigStopsWithoutPrintingIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSetupRefusesCapitalizedEnvironmentsWithoutWriting(t *testing.T) {
+	exe := elfFile(t, emX86)
+	f := setUpAgent(t, exe)
+	f.config = strings.Replace(f.config, `"environments"`, `"Environments"`, 1)
+	got, ok := runSteps(agentSession(t, f, exe, false, nil))
+	r := lastResult(got)
+	if ok || r.Step != "check" || r.Status != StatusFailed || !strings.Contains(r.Detail, configPath) {
+		t.Fatalf("got %+v", r)
+	}
+	if f.ran(configPath+".new") || f.ran(configWriteScript()) {
+		t.Fatal("a configuration write was sent")
+	}
+	for _, sc := range f.scripts() {
+		if agentChange(sc) {
+			t.Errorf("a change was sent: %q", sc)
+		}
 	}
 }
 

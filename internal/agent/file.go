@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"berthy/internal/manifest"
 	"berthy/internal/state"
+	"berthy/internal/strictjson"
 )
 
 // File is agent.json: what the agent process needs, and the environments it hosts.
@@ -73,29 +73,17 @@ func ParseFile(b []byte) (File, error) {
 // ParseFileWithClusterPresence also reports whether the input contained a cluster member, including a null value.
 func ParseFileWithClusterPresence(b []byte) (File, bool, error) {
 	var keys map[string]json.RawMessage
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if err := dec.Decode(&keys); err != nil {
+	if err := json.Unmarshal(b, &keys); err != nil {
 		return File{}, false, err
 	}
 	if _, ok := keys["environment"]; ok {
 		return File{}, false, ErrOldLayout
 	}
-	hasCluster := false
-	for key := range keys {
-		if strings.EqualFold(key, "cluster") {
-			hasCluster = true
-			break
-		}
-	}
 	var f File
-	dec = json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
-		return File{}, false, err
+	if err := strictjson.Unmarshal(b, &f); err != nil {
+		return File{}, false, fmt.Errorf("agent.json: %w", err)
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return File{}, false, fmt.Errorf("invalid trailing JSON")
-	}
+	_, hasCluster := keys["cluster"]
 	return f, hasCluster, nil
 }
 
