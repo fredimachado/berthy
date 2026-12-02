@@ -1,11 +1,12 @@
 #!/bin/bash
-# A deploy of every app holds one lock across its apps. Kill its CLI between two apps: the idle run lease keeps the lock,
-# a refused deploy names the run, a --lock-wait deploy gets in once the lease ends by itself, and a whole run frees the lock.
+# A deploy of every app holds one lock across its apps. While its first app runs, a deploy is refused naming the run, and a
+# --lock-wait deploy follows the app's operation. The run's CLI dies between its two apps: the waiter meets the idle run lease,
+# waits until the lease ends by itself, and deploys. A whole run frees the lock at its end.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
 
-hook='' run='' event_pid='' log_pid='' operation='' released=''
+hook='' run='' waiter='' event_pid='' log_pid='' tail_pid='' operation='' released=''
 release_hook() {
   [ -n "$hook" ] && [ -z "$released" ] || return 0
   if D_TIMEOUT=10 d exec "$hook" sh -c 'printf release > /tmp/berthy-run-lease'; then
@@ -15,19 +16,32 @@ release_hook() {
   return 1
 }
 lock_json() { adm lock status --json 2>&1; }
+# operation_ended ID: returns once the operation's event stream sent its terminal event.
+operation_ended() {
+  printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+    curl_local --max-time 180 --header @- "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/operations/$1/events" 2>/dev/null |
+    grep -q '^event: terminal'
+}
 cleanup() {
-  local pid
-  for pid in "$event_pid" "$log_pid" "$run"; do
+  local pid lock id
+  for pid in "$event_pid" "$log_pid" "$tail_pid" "$run" "$waiter"; do
     [ -z "$pid" ] || { kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
   done
   release_hook || true
   if [ -n "$operation" ]; then
-    timeout 30 "$BIN" cancel "$operation" -e "$ENVN" --config "$RUN/admin.json" >/dev/null 2>&1 || true
+    timeout 120 "$BIN" cancel "$operation" -e "$ENVN" --config "$RUN/admin.json" >/dev/null 2>&1 || true
   fi
-  # Only this scenario's run takes a run lease in this environment; end it so the next scenario finds the lock free.
-  if timeout 30 "$BIN" lock status -e "$ENVN" --config "$RUN/admin.json" --json 2>/dev/null | jq -e '.run != null' >/dev/null 2>&1; then
-    timeout 30 "$BIN" lock release -e "$ENVN" --config "$RUN/admin.json" >/dev/null 2>&1 || true
+  # A lock with a run is this scenario's: only its run takes a run lease in this environment. An operation of the run that
+  # still holds it is cancelled and waited for (also when the hook's start event was missed), then the idle lease is ended,
+  # so the next scenario finds the lock free.
+  lock=$(timeout 30 "$BIN" lock status -e "$ENVN" --config "$RUN/admin.json" --json 2>/dev/null) || return 0
+  jq -e '.run != null' >/dev/null 2>&1 <<<"$lock" || return 0
+  id=$(jq -r '.operation_id // empty' <<<"$lock" 2>/dev/null)
+  if [[ $id =~ ^[0-9a-f]{32}$ ]]; then
+    timeout 120 "$BIN" cancel "$id" -e "$ENVN" --config "$RUN/admin.json" >/dev/null 2>&1 || true
+    operation_ended "$id" || true
   fi
+  timeout 30 "$BIN" lock release -e "$ENVN" --config "$RUN/admin.json" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -113,36 +127,55 @@ else
   fail "the run's first app holds the lock" "$lock"
 fi
 
+# alpha's hook holds the gate, so the run holds the lock for as long as these steps take.
+out=$(adm deploy beta --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "a deploy is refused while the run holds the lock" 1 "$code" "$out"
+expect_contains "the refusal names the holder" "$out" "deploy lock held by"
+expect_contains "the refusal names the run's progress" "$out" "deploy of 2 apps, 0 done"
+
+record_deploy "$PROJECT" "$ENVN" beta --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" || exit 1
+: > "$LOG/run-lease-waiter.out"
+"$BIN" deploy beta -e "$ENVN" --config "$RUN/admin.json" --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" --lock-wait 3m \
+  >"$LOG/run-lease-waiter.out" 2>&1 &
+waiter=$!
+coproc WAITLOG { exec timeout 300 tail -n +1 -F "$LOG/run-lease-waiter.out"; }
+tail_pid=$WAITLOG_PID
+# wait_line PATTERN: reads the waiter's output up to a line matching PATTERN.
+wait_line() {
+  local line
+  while IFS= read -r -t 180 line <&"${WAITLOG[0]}"; do
+    # shellcheck disable=SC2053 # the pattern is a glob
+    [[ $line == $1 ]] && return 0
+  done
+  return 1
+}
+if wait_line "*waiting for deploy lock held by * (operation $operation, *"; then
+  pass "the waiter follows the run's operation"
+else
+  fail "the waiter follows the run's operation" "$(cat "$LOG/run-lease-waiter.out")"
+  finish
+fi
+
 # The CLI dies between the run's two apps: it never releases its lease.
 kill -KILL "$run" 2>/dev/null
 wait "$run" 2>/dev/null
-run=
+run=''
 if ! release_hook; then
   fail "release alpha's hook" 'could not signal the FIFO'
   finish
 fi
-# The event stream returns after the operation's terminal event, which is the write that leaves the lease idle.
-events=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
-  curl_local --max-time 180 --header @- "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/operations/$operation/events" 2>&1)
-expect_contains "alpha's operation ended" "$events" "event: terminal"
-operation=
-
-lock=$(lock_json)
-if jq -e '.locked == true and (.operation_id // "") == "" and .run == {"apps": 2, "done": 1}' >/dev/null 2>&1 <<<"$lock"; then
-  pass "idle run lease holds the lock"
+# After alpha's terminal event the waiter meets the idle run lease, and waits until it ends by itself: no lock release.
+if wait_line "*waiting for deploy lock held by * (deploy of 2 apps, 1 done, *"; then
+  pass "the waiter meets the idle run lease"
 else
-  fail "idle run lease holds the lock" "$lock"
+  fail "the waiter meets the idle run lease" "$(cat "$LOG/run-lease-waiter.out")"
+  finish
 fi
-
-out=$(adm deploy beta --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" 2>&1); code=$?
-expect_code "a deploy is refused while the run's lease holds the lock" 1 "$code" "$out"
-expect_contains "the refusal names the holder" "$out" "deploy lock held by"
-expect_contains "the refusal names the run's progress" "$out" "deploy of 2 apps, 1 done"
-
-# The lease ends a minute after alpha's operation ended, with no lock release.
-out=$(adm deploy beta --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" --lock-wait 3m 2>&1); code=$?
-expect_code "a --lock-wait deploy waits out the idle lease" 0 "$code" "$out"
-expect_contains "the waiting deploy says what it waits for" "$out" "waiting for deploy lock held by"
+kill "$tail_pid" 2>/dev/null || true
+wait "$tail_pid" 2>/dev/null || true
+tail_pid=''
+wait "$waiter"; code=$?; waiter=''
+expect_code "the waiter deploys once the idle lease ended" 0 "$code" "$(cat "$LOG/run-lease-waiter.out")"
 lock=$(lock_json)
 if jq -e '.locked == false' >/dev/null 2>&1 <<<"$lock"; then
   pass "the expired lease left the lock free"
