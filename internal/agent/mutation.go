@@ -491,6 +491,26 @@ func (rt *routeRuntime) handleOperation(call routeCall) {
 	json.NewEncoder(w).Encode(publicOperation(op)) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
+// handleRequestOperation answers the operation the caller's own token admitted under a request id. Another actor's operation
+// answers as unknown, as AdmissionForRequest refuses it, so a guessed id reveals nothing.
+func (rt *routeRuntime) handleRequestOperation(call routeCall) {
+	w, ctx, id := call.w, call.r.Context(), call.rest[1]
+	if !api.ValidRequestID(id) {
+		writeError(w, 400, "bad_request", "invalid request id")
+		return
+	}
+	op, err := rt.d.Store.OperationForRequest(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && op.ActorID != call.actor.ID {
+		writeError(w, 404, "not_found", "operation not found")
+		return
+	}
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(publicOperation(op)) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
 func (rt *routeRuntime) handleOutput(call routeCall) {
 	w, ctx, id := call.w, call.r.Context(), call.rest[1]
 	d := rt.d

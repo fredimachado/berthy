@@ -118,6 +118,8 @@ func declaredRoutes() []envRoute {
 		jsonRoute[api.DeployRequest](envRoute{pattern: "remove", method: "POST", scope: "admin", kind: "remove", gateDryRun: true, summary: summarizeRemove}, (*routeRuntime).handleAdmission),
 		jsonRoute[api.DeployRequest](envRoute{pattern: "destroy", method: "POST", scope: "admin", kind: "destroy", gateDryRun: true, summary: fixedSummary("destroy the environment")}, (*routeRuntime).handleAdmission),
 		{pattern: "operations/{id}", method: "GET", scope: "read", handle: (*routeRuntime).handleOperation},
+		// A command whose answer was lost finds the operation it admitted by its request id.
+		{pattern: "requests/{id}", method: "GET", scope: "deploy", handle: (*routeRuntime).handleRequestOperation},
 		{pattern: "operations/{id}/output", method: "GET", scope: "admin", handle: (*routeRuntime).handleOutput},
 		{pattern: "operations/{id}/events", method: "GET", scope: "read", handle: (*routeRuntime).handleEvents},
 		// Failure evidence can contain the app's own output.

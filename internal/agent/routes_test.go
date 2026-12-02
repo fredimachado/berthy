@@ -133,6 +133,8 @@ func TestRouteLookupCompatibility(t *testing.T) {
 		{path: "operations//cancel", method: "POST", scope: "deploy", wantMethod: "POST", kind: "cancel", summary: "cancel ", dryRun: true},
 		{path: "jobs/line\nbreak/run", method: "POST", scope: "deploy", wantMethod: "POST", kind: "job run", summary: "job run line?break", target: "line\nbreak"},
 		{path: "authorization", method: "POST", scope: "read", wantMethod: "POST"},
+		{path: "requests/example", method: "GET", scope: "deploy", wantMethod: "GET"},
+		{path: "requests/example", method: "POST", scope: "deploy", wantMethod: "GET"},
 		{path: "operations/id/unknown", method: "GET"},
 		{path: "secrets/generate/unknown", method: "POST"},
 		{path: "apps/example/logs", method: "GET"},
