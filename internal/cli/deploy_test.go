@@ -549,3 +549,15 @@ func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 		t.Fatalf("%d requests reached the agent", n)
 	}
 }
+
+// TestStatefulClearChecksItsArgumentsFirst: wrong arguments get the usage line even when the configuration cannot be read.
+func TestStatefulClearChecksItsArgumentsFirst(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	for _, tc := range []struct{ pos, trailing []string }{{[]string{"clear"}, nil}, {[]string{"clear", "DB!"}, nil}, {[]string{"clear", "db"}, []string{"--", "x"}}} {
+		var out, errs bytes.Buffer
+		args := append(append(append([]string{"stateful"}, tc.pos...), "-e", "dev", "--config", missing), tc.trailing...)
+		if code := Run(args, &out, &errs); code != 2 || errs.String() != "usage: stateful clear APP -e ENV [--dry-run] [--json]\n" {
+			t.Errorf("%v: exit %d: %q", args, code, errs.String())
+		}
+	}
+}

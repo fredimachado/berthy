@@ -529,6 +529,13 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		printRefusal(errout, usage, !f.json)
 		return 2
 	}
+	// stateful clear's arguments are checked before the target is resolved, so wrong ones get the usage line.
+	if cmd == "stateful" {
+		if _, _, usage := targetRequest(cmd, f); usage != "" {
+			printRefusal(errout, usage, !f.json)
+			return 2
+		}
+	}
 	if (f.backup != "" && cmd != "backup") || ((f.into != "" || f.exec != "") && cmd != "restore") {
 		printRefusal(errout, "--backup applies to backup list, and --into and --exec to restore", !f.json)
 		return 2
