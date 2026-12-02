@@ -2,7 +2,6 @@ package credstore
 
 import (
 	"context"
-	"sync"
 	"time"
 )
 
@@ -13,17 +12,10 @@ func Bounded(ctx context.Context, s Store, wait time.Duration) Store {
 	return &bounded{ctx: ctx, s: s, wait: wait}
 }
 
-// BoundedWithDrain lets a caller join the underlying calls after it is done using the store.
-func BoundedWithDrain(ctx context.Context, s Store, wait time.Duration) (Store, func()) {
-	b := &bounded{ctx: ctx, s: s, wait: wait}
-	return b, b.calls.Wait
-}
-
 type bounded struct {
-	ctx   context.Context
-	s     Store
-	wait  time.Duration
-	calls sync.WaitGroup
+	ctx  context.Context
+	s    Store
+	wait time.Duration
 }
 
 func (b *bounded) Name() string { return b.s.Name() }
@@ -37,10 +29,10 @@ func (b *bounded) Get(k Key) (string, error) {
 		err error
 	}
 	ch := make(chan result, 1)
-	b.calls.Go(func() {
+	go func() {
 		v, err := b.s.Get(k)
 		ch <- result{v, err}
-	})
+	}()
 	timer := time.NewTimer(b.wait)
 	defer timer.Stop()
 	select {
@@ -58,7 +50,7 @@ func (b *bounded) Set(k Key, secret string) error {
 		return ErrGivenUp
 	}
 	ch := make(chan error, 1)
-	b.calls.Go(func() { ch <- b.s.Set(k, secret) })
+	go func() { ch <- b.s.Set(k, secret) }()
 	timer := time.NewTimer(b.wait)
 	defer timer.Stop()
 	select {
@@ -80,10 +72,10 @@ func (b *bounded) Delete(k Key) (bool, error) {
 		err     error
 	}
 	ch := make(chan result, 1)
-	b.calls.Go(func() {
+	go func() {
 		removed, err := b.s.Delete(k)
 		ch <- result{removed, err}
-	})
+	}()
 	timer := time.NewTimer(b.wait)
 	defer timer.Stop()
 	select {

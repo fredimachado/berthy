@@ -312,11 +312,11 @@
 - Existing violations: Three fixed. No baselines or follow-up required.
 
 ## 2026-12-02: Drain picker reads before exit
-- Rule: In the startup picker, join cancelled row reads and their credential lookups before returning to the CLI, because the form can exit while Bubble Tea commands and OS store calls are still running.
-- Level: 2. The tests hold cleanup behind a separate event.
-- Enforced by: `TestStartupPickerDrainsReadsBeforeClosing` and `TestStartupPickerDrainsSavedTokenLookup`.
-- Proven: Removing the picker join or using a store without a drain let the picker finish early.
-- Existing violations: 2 fixed, 0 baselined.
+- Rule: In the startup picker, cancel and join the row readers. A reader gives up its saved-token lookup on cancellation or timeout, because the native keyring call may never return.
+- Level: 2. The tests hold reader cleanup and the native lookup behind separate events.
+- Enforced by: `TestStartupPickerDrainsReadsBeforeClosing` and `TestStartupPickerAbandonsBlockedSavedTokenLookup`.
+- Proven: Removing the picker join let a reader outlive the picker. Restoring the keyring drain made both the close and timeout tests hit their watchdogs.
+- Existing violations: 1 fixed in the second review round, 0 baselined.
 - Follow-up: none.
 
 ## 2026-12-02: Redact fleet operation labels

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
@@ -120,29 +121,78 @@ func TestStartupPickerDrainsReadsBeforeClosing(t *testing.T) {
 	})
 }
 
-func TestStartupPickerDrainsSavedTokenLookup(t *testing.T) {
-	t.Setenv("PICKER_DRAIN_TOKEN", "")
+func TestStartupPickerAbandonsBlockedSavedTokenLookup(t *testing.T) {
+	t.Setenv("PICKER_BLOCKED_TOKEN", "")
 	path := filepath.Join(t.TempDir(), "config.json")
 	config := agentclient.Config{Projects: map[string]agentclient.Project{
-		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://localhost", TokenEnv: "PICKER_DRAIN_TOKEN"}}},
+		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://localhost", TokenEnv: "PICKER_BLOCKED_TOKEN"}}},
 	}}
 	if err := agentclient.WriteConfig(path, config); err != nil {
 		t.Fatal(err)
 	}
-	synctest.Test(t, func(t *testing.T) {
-		entered, cleaned := make(chan struct{}), make(chan struct{})
-		release := sync.OnceFunc(func() { close(cleaned) })
-		store := credtest.NewMemory()
-		store.OnCall, store.Block = func() { close(entered) }, cleaned
-		old := agentclient.TokenStore
-		agentclient.TokenStore = store
-		defer func() {
-			release()
-			store.Wait()
-			agentclient.TokenStore = old
-		}()
-		checkPickerDrain(t, readFleetRow(path, nil), entered, release)
-	})
+	for _, tc := range []struct {
+		name  string
+		close bool
+	}{{"close", true}, {"timeout", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const storeWait = 5 * time.Second
+				entered, release := make(chan struct{}), make(chan struct{})
+				store := credtest.NewMemory()
+				store.OnCall, store.Block = func() { close(entered) }, release
+				oldStore, oldWait := agentclient.TokenStore, agentclient.StoreWait
+				agentclient.TokenStore, agentclient.StoreWait = store, storeWait
+				m := newStartupPicker(t.Context(), startupChoices(config, "", ""), nil, new(scope.ID), readFleetRow(path, nil))
+				var workers sync.WaitGroup
+				defer func() {
+					close(release)
+					m.stopReads()
+					workers.Wait()
+					store.Wait()
+					agentclient.TokenStore, agentclient.StoreWait = oldStore, oldWait
+				}()
+				m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+				if !strings.Contains(m.View().Content, "checking…") {
+					t.Fatal("row must start in checking state")
+				}
+				cmd := m.readCmds()[0]
+				result := make(chan tea.Msg, 1)
+				start := time.Now()
+				workers.Go(func() { result <- cmd() })
+				select {
+				case <-entered:
+				case <-time.After(fleetTestWatchdog):
+					t.Fatal("reader did not enter the saved-token lookup")
+				}
+				if tc.close {
+					closed := make(chan tea.Msg, 1)
+					workers.Go(func() {
+						_, quit := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+						if quit == nil {
+							closed <- nil
+							return
+						}
+						closed <- quit()
+					})
+					if _, ok := waitFleetMessage(t, closed).(tea.QuitMsg); !ok {
+						t.Fatal("q did not quit")
+					}
+					waitFleetMessage(t, result)
+					if elapsed := time.Since(start); elapsed != 0 {
+						t.Errorf("q took %s of virtual time, want immediate cancellation", elapsed)
+					}
+					return
+				}
+				m.Update(waitFleetMessage(t, result))
+				if elapsed := time.Since(start); elapsed != storeWait {
+					t.Errorf("row finished after %s, want the store timeout %s", elapsed, storeWait)
+				}
+				if view := ansi.Strip(m.View().Content); strings.Contains(view, "checking…") || !strings.Contains(view, "no token") {
+					t.Errorf("timed-out row must show no token: %q", view)
+				}
+			})
+		})
+	}
 }
 
 func checkPickerDrain(t *testing.T, read fleetReader, observed <-chan struct{}, release func()) {
