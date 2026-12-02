@@ -79,6 +79,7 @@ var changeCommands = []changeCommand{
 	{name: "approvals", pos: []string{"approvals"}},
 	{name: "approve", pos: []string{"approve", "ap1"}},
 	{name: "reject", pos: []string{"reject", "ap1"}},
+	{name: "authorization deploy", pos: []string{"authorization", "deploy"}},
 	{name: "config show", pos: []string{"config", "show"}, local: true},
 	{name: "config validate", pos: []string{"config", "validate"}, local: true},
 }

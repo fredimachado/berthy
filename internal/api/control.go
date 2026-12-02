@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
 
 type DryRunRequest struct {
 	DryRun bool `json:"dry_run"`
@@ -34,6 +38,59 @@ type TokenInfo struct {
 type CallerInfo struct {
 	Scope string `json:"scope"`
 	Agent bool   `json:"agent"`
+}
+
+// AuthorizationQuery is the body of POST authorization: a change the calling token proposes, by the inputs admission decides
+// it on. Answering it changes nothing.
+type AuthorizationQuery struct {
+	Action            string `json:"action"`
+	Adopt             Flag   `json:"adopt,omitempty"`
+	ReplaceExisting   Flag   `json:"replace_existing,omitempty"`
+	AllowRecreate     Flag   `json:"allow_recreate,omitempty"`
+	ManifestProtected Flag   `json:"manifest_protected,omitempty"`
+}
+
+// Flag is a boolean member that is true or false when present: an explicit null is refused, not read as false, so a query
+// cannot be answered for options its sender did not state. A member left out is false.
+type Flag bool
+
+// ErrNullFlag is the error for a Flag member whose value is null.
+var ErrNullFlag = errors.New("a boolean member is null")
+
+func (f *Flag) UnmarshalJSON(data []byte) error {
+	var b *bool
+	if err := json.Unmarshal(data, &b); err != nil {
+		return err
+	}
+	if b == nil {
+		return ErrNullFlag
+	}
+	*f = Flag(*b)
+	return nil
+}
+
+// AuthorizationAnswer is what admission would decide for an AuthorizationQuery now. It grants nothing: the change itself is
+// checked again when it is sent.
+type AuthorizationAnswer struct {
+	Decision string     `json:"decision"`
+	Reason   string     `json:"reason"`
+	Caller   CallerInfo `json:"caller"`
+}
+
+// The supported actions, decisions and reasons. AuthorizationReasons lists the reasons each decision can carry; the agent
+// produces only these pairs and the CLI accepts only these.
+const (
+	ActionDeploy             = "deploy"
+	DecisionAllowed          = "allowed"
+	DecisionRequiresApproval = "requires_approval"
+	DecisionDenied           = "denied"
+	ReasonProtected          = "protected"    // an agent token's change on a protected environment, or one whose manifest protects it
+	ReasonToken              = "token"        // the token may not make this change
+	ReasonAdminOption        = "admin_option" // --adopt, --replace-existing or --allow-recreate without an admin token
+)
+
+var AuthorizationReasons = map[string][]string{
+	DecisionAllowed: {""}, DecisionRequiresApproval: {ReasonProtected}, DecisionDenied: {ReasonToken, ReasonAdminOption},
 }
 
 type TokenCreateResult struct {

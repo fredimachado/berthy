@@ -85,7 +85,14 @@ func failedEnvironmentHandler(c Config, store *state.Store, reason string) http.
 	tokens := newTokenSource(c, store)
 	message := c.ID().String() + ": " + reason
 	return serveAPI(c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, status := tokens.identify(r); status != http.StatusOK {
+		// The handler sees the path after the environment, as dispatch does. A query records no token use here either.
+		var status int
+		if recordsUse(findEnvRoute(restOf(r.URL.Path), r.Method, false)) {
+			_, status = tokens.identify(r)
+		} else {
+			_, _, status = tokens.verify(r)
+		}
+		if status != http.StatusOK {
 			refuseToken(w, http.StatusUnauthorized)
 			return
 		}
@@ -121,18 +128,27 @@ func (t *tokenSource) entries(ctx context.Context) ([]tokenEntry, error) {
 	return out, nil
 }
 
-// identify finds the token a request carries. status is 200 when it is one that works now, 401 when the request carries no
-// valid token for this environment, and 503 when the state could not be read and the token is not one of the file's. A token
-// that works is recorded as used.
+// identify is verify, then records a token that works as used. Every route but a query uses it.
 func (t *tokenSource) identify(r *http.Request) (tokenEntry, int) {
+	e, now, status := t.verify(r)
+	if status == http.StatusOK {
+		t.touch(r.Context(), e.Digest, now)
+	}
+	return e, status
+}
+
+// verify finds the token a request carries, without recording its use. status is 200 when it is one that works now, 401 when
+// the request carries no valid token for this environment, and 503 when the state could not be read and the token is not one
+// of the file's. now is the time the token was checked against its expiry.
+func (t *tokenSource) verify(r *http.Request) (entry tokenEntry, now time.Time, status int) {
 	header := r.Header.Get("Authorization")
 	raw := strings.TrimPrefix(header, "Bearer ")
 	if !strings.HasPrefix(header, "Bearer ") || !tokenPattern(scope.ID{Project: t.cfg.Project, Environment: t.cfg.Environment}).MatchString(raw) {
-		return tokenEntry{}, http.StatusUnauthorized
+		return tokenEntry{}, time.Time{}, http.StatusUnauthorized
 	}
 	sum := sha256.Sum256([]byte(raw))
 	entries, err := t.entries(r.Context())
-	now := t.cfg.now()
+	now = t.cfg.now()
 	var found *tokenEntry
 	for i := range entries {
 		want, ok := entries[i].sum()
@@ -142,12 +158,11 @@ func (t *tokenSource) identify(r *http.Request) (tokenEntry, int) {
 	}
 	switch {
 	case found != nil:
-		t.touch(r.Context(), found.Digest, now)
-		return *found, http.StatusOK
+		return *found, now, http.StatusOK
 	case err != nil:
-		return tokenEntry{}, http.StatusServiceUnavailable
+		return tokenEntry{}, now, http.StatusServiceUnavailable
 	}
-	return tokenEntry{}, http.StatusUnauthorized
+	return tokenEntry{}, now, http.StatusUnauthorized
 }
 
 // touch records that the token with digest was used at now, at most once a minute. The record is best effort: a request is

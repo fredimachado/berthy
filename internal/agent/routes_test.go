@@ -89,6 +89,7 @@ func TestRouteRefusalOrder(t *testing.T) {
 				{"agent token management", "PUT", labPrefix + "tokens", apAgentAdmin, 403, `{"code":"forbidden","message":"an agent token cannot manage tokens"}`, true},
 				{"agent image lookup", "POST", labPrefix + "images/resolve", apAgentAdmin, 403, forbidden, true},
 				{"human image lookup without state", "POST", labPrefix + "images/resolve", apAdminToken, 503, `{"code":"state_unavailable","message":"state unavailable"}`, true},
+				{"authorization query without state", "POST", labPrefix + "authorization", apReadToken, 503, `{"code":"state_unavailable","message":"state unavailable"}`, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					status, body := tc.status, tc.body
@@ -131,6 +132,7 @@ func TestRouteLookupCompatibility(t *testing.T) {
 		{path: "secrets/OLD", method: "POST", scope: "admin", wantMethod: "DELETE", kind: "secret delete", summary: "secret delete OLD", dryRun: true},
 		{path: "operations//cancel", method: "POST", scope: "deploy", wantMethod: "POST", kind: "cancel", summary: "cancel ", dryRun: true},
 		{path: "jobs/line\nbreak/run", method: "POST", scope: "deploy", wantMethod: "POST", kind: "job run", summary: "job run line?break", target: "line\nbreak"},
+		{path: "authorization", method: "POST", scope: "read", wantMethod: "POST"},
 		{path: "operations/id/unknown", method: "GET"},
 		{path: "secrets/generate/unknown", method: "POST"},
 		{path: "apps/example/logs", method: "GET"},
@@ -173,6 +175,10 @@ func TestRouteDefinitions(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			if row.handle == nil {
 				t.Errorf("%s has no handler", key)
+			}
+			// Every route needs a known scope, so scopeAllows refuses exactly the tokens a lower scope holds.
+			if row.scope != "read" && row.scope != "deploy" && row.scope != "admin" {
+				t.Errorf("%s needs scope %q, want read, deploy or admin", key, row.scope)
 			}
 			rest := strings.Split(row.pattern, "/")
 			for i, segment := range rest {

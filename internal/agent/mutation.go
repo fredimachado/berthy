@@ -83,7 +83,7 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 		}
 		required, method := row.scope, row.method
 		w.Header().Set("Content-Type", "application/json")
-		actor, scope, status := authenticate(tokens, r)
+		actor, scope, status := callerOf(tokens, r, recordsUse(row))
 		if status != http.StatusOK {
 			refuseToken(w, status)
 			return
@@ -95,8 +95,7 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			writeError(w, 403, "forbidden", "an agent token cannot manage tokens")
 			return
 		}
-		levels := map[string]int{"read": 1, "deploy": 2, "admin": 3}
-		if levels[scope] < levels[required] {
+		if !scopeAllows(scope, required) {
 			writeError(w, 403, "forbidden", "forbidden")
 			return
 		}
@@ -113,7 +112,7 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			return
 		}
 		call := routeCall{w: w, r: r, actor: actor, scope: scope, rest: rest, row: row}
-		if row.lane == approvalRoute || row.lane == sessionRoute {
+		if row.lane == approvalRoute || row.lane == sessionRoute || row.lane == queryRoute {
 			row.handle(rt, call)
 			return
 		}
@@ -377,7 +376,7 @@ func (rt *routeRuntime) handleAdmission(call routeCall, read readRouteBody[api.D
 		return
 	}
 	req.Kind = call.row.kind
-	if (req.Adopt || req.RevertSchema || req.ReplaceExisting || req.AllowRecreate) && !call.actor.Admin {
+	if adminOptions(req) && !call.actor.Admin {
 		writeError(w, 403, "forbidden", "forbidden")
 		return
 	}
@@ -702,7 +701,7 @@ func historyDiffIDs(q url.Values) (id, base int64, ok bool) {
 
 // routeScope is the route table of the deployment API. rest is the path after the environment. It returns the scope the
 // route needs and the one HTTP method it takes. ok is false for a path that is not one of these routes. Every route whose
-// method is not GET changes something.
+// method is not GET changes something, except a queryRoute row, which only answers about a change.
 func routeScope(rest []string, httpMethod string) (required, method string, ok bool) {
 	row := findEnvRoute(rest, httpMethod, false)
 	if row == nil || row.lane == legacyReadRoute {
@@ -711,16 +710,31 @@ func routeScope(rest []string, httpMethod string) (required, method string, ok b
 	return row.scope, row.method, true
 }
 
-// authenticate finds the token a request carries and the actor it stands for. status is as tokenSource.identify gives it: 200
-// when the request is authenticated.
+// authenticate finds the token a request carries and the actor it stands for, and records the token's use. status is as
+// tokenSource.identify gives it: 200 when the request is authenticated.
 func authenticate(tokens *tokenSource, r *http.Request) (actor deploy.Actor, scope string, status int) {
-	token, status := tokens.identify(r)
+	return callerOf(tokens, r, true)
+}
+
+// callerOf finds the token a request carries and the actor it stands for. record is false for a route that must change
+// nothing, which verifies the token without recording its use.
+func callerOf(tokens *tokenSource, r *http.Request, record bool) (actor deploy.Actor, scope string, status int) {
+	var token tokenEntry
+	if record {
+		token, status = tokens.identify(r)
+	} else {
+		token, _, status = tokens.verify(r)
+	}
 	if status != http.StatusOK {
 		return deploy.Actor{}, "", status
 	}
 	sum, _ := token.sum()
 	return tokenActor(token.Token, sum, r.RemoteAddr), token.Scope, http.StatusOK
 }
+
+// recordsUse reports whether a request to row records its token's use. Only a query route does not: it changes nothing,
+// token_use included.
+func recordsUse(row *envRoute) bool { return row == nil || row.lane != queryRoute }
 
 // tokenActor is the actor a token stands for. sum is the SHA-256 of the token's value, which is also its digest. The actor's
 // ID is a fingerprint of the digest, so the ID never reveals what verifies the token.

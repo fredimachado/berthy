@@ -150,18 +150,36 @@ func TokenIdentity(ctx context.Context, c *http.Client, t *Target) (Identity, er
 	if status != http.StatusOK {
 		return Identity{}, &HTTPStatusError{status}
 	}
+	return parseIdentity(data)
+}
+
+// objectMembers reads data as one JSON object in valid UTF-8 with no key twice. A key that differs from one of exact only by case
+// is refused, even alongside the exact key. Other keys are kept, so a later agent can add members.
+func objectMembers(data []byte, exact ...string) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(data) {
-		return Identity{}, ErrInvalidResponse
+		return nil, ErrInvalidResponse
 	}
-	var members map[string]json.RawMessage
-	if strictjson.Unmarshal(data, &members) != nil {
-		return Identity{}, ErrInvalidResponse
+	var out map[string]json.RawMessage
+	if strictjson.Unmarshal(data, &out) != nil || out == nil {
+		return nil, ErrInvalidResponse
 	}
-	scopeKey, agentKey := api.JSONField[api.CallerInfo]("Scope"), api.JSONField[api.CallerInfo]("Agent")
-	for key := range members {
-		if (key != scopeKey && strings.EqualFold(key, scopeKey)) || (key != agentKey && strings.EqualFold(key, agentKey)) {
-			return Identity{}, ErrInvalidResponse
+	for key := range out {
+		for _, name := range exact {
+			if key != name && strings.EqualFold(key, name) {
+				return nil, ErrInvalidResponse
+			}
 		}
+	}
+	return out, nil
+}
+
+// parseIdentity reads an api.CallerInfo document as TokenIdentity accepts it: valid UTF-8, one object, "scope" one of read,
+// deploy, admin, and "agent" a JSON boolean, each once and spelled exactly. Other keys are ignored.
+func parseIdentity(data []byte) (Identity, error) {
+	scopeKey, agentKey := api.JSONField[api.CallerInfo]("Scope"), api.JSONField[api.CallerInfo]("Agent")
+	members, err := objectMembers(data, scopeKey, agentKey)
+	if err != nil {
+		return Identity{}, err
 	}
 	var id Identity
 	if json.Unmarshal(members[scopeKey], &id.Scope) != nil || !slices.Contains([]string{"read", "deploy", "admin"}, id.Scope) {
@@ -175,6 +193,44 @@ func TokenIdentity(ctx context.Context, c *http.Client, t *Target) (Identity, er
 		return Identity{}, ErrInvalidResponse
 	}
 	return id, nil
+}
+
+// Authorization is what the agent says admission would decide for a change the calling token proposes.
+type Authorization struct {
+	Decision, Reason string
+	Caller           Identity
+}
+
+// ParseAuthorization reads the 200 answer of POST authorization. It is ErrInvalidResponse unless the body is valid UTF-8, one
+// object with no repeated key, whose "decision" and "reason" are JSON strings forming a pair in api.AuthorizationReasons and
+// whose "caller" passes parseIdentity. Those three keys are spelled exactly; other top-level keys are ignored.
+func ParseAuthorization(data []byte) (Authorization, error) {
+	decisionKey := api.JSONField[api.AuthorizationAnswer]("Decision")
+	reasonKey := api.JSONField[api.AuthorizationAnswer]("Reason")
+	callerKey := api.JSONField[api.AuthorizationAnswer]("Caller")
+	members, err := objectMembers(data, decisionKey, reasonKey, callerKey)
+	if err != nil {
+		return Authorization{}, err
+	}
+	decision, okDecision := jsonString(members[decisionKey])
+	reason, okReason := jsonString(members[reasonKey])
+	if !okDecision || !okReason || !slices.Contains(api.AuthorizationReasons[decision], reason) {
+		return Authorization{}, ErrInvalidResponse
+	}
+	caller, err := parseIdentity(members[callerKey])
+	if err != nil {
+		return Authorization{}, err
+	}
+	return Authorization{Decision: decision, Reason: reason, Caller: caller}, nil
+}
+
+// jsonString reads raw as a JSON string. A missing member, null, or any other JSON type is not one.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var s string
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	return s, true
 }
 
 func readAgentInfo(ctx context.Context, c *http.Client, t *Target) (api.AgentInfo, error) {
