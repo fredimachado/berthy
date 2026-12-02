@@ -319,3 +319,27 @@ func TestSchemaRevertToAnImageReleaseOfADesignatedAppPullsNothing(t *testing.T) 
 		t.Fatalf("the refused revert recorded acquired images %+v: %v", acquired, err)
 	}
 }
+
+func TestIngressApplyRecordsTheRefusalOfADesignatedConnectorApp(t *testing.T) {
+	f := newIngressFixture(t)
+	ctx := context.Background()
+	// Before managed ingress, the environment ran a stateful Compose app named like the connector, which designates it.
+	compose, _ := json.Marshal(manifest.Manifest{Project: "demo", Network: "overlay", Apps: map[string]manifest.App{manifest.ConnectorAppName: {Kind: "compose", File: "compose.yaml", Stateful: true}}}) //nolint:errcheck // A literal manifest always marshals.
+	seed, _, err := f.store.Admit(ctx, state.Admission{RequestID: "seed", ActorID: "admin", Kind: "deploy", App: manifest.ConnectorAppName, PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.Finish(ctx, seed.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: manifest.ConnectorAppName, Digest: digestOf("compose"), Manifest: compose}}); err != nil {
+		t.Fatal(err)
+	}
+	want := statefulDropBlocker(manifest.ConnectorAppName)
+	m := withIngress(t, `"apps":{"web":{"kind":"image","image":"ghcr.io/acme/web","roles":{"web":`+webRole()+`}}}`)
+	var refusal Refusal
+	if _, err = f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: m, DryRun: true}}); !errors.As(err, &refusal) || string(refusal) != want {
+		t.Fatalf("dry run: %v, want %q", err, want)
+	}
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply", Kind: "ingress", Manifest: m}})
+	if op.State != "failed" || op.Err != want {
+		t.Fatalf("apply %s %q, want failed %q", op.State, op.Err, want)
+	}
+}
