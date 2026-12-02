@@ -14,11 +14,16 @@ const maxRunApps = 1000
 
 var errInvalidRunLease = errors.New("invalid run lease query")
 
-// parseRunLease reads run=N or lease=ID from the query of a change request. A read route keeps its own query keys
+// parseRunLease reads run=N or lease=ID from the raw query of a change request. A read route keeps its own query keys
 // (jobs/{name}/logs uses run=), so a route without a kind is not parsed. Only a deploy takes either key, once, and never both.
-func parseRunLease(q url.Values, row *envRoute) (state.RunLease, error) {
+// A query that does not decode is refused: URL.Query drops a pair it cannot decode, which would turn a run deploy into a plain one.
+func parseRunLease(rawQuery string, row *envRoute) (state.RunLease, error) {
 	if row.kind == "" {
 		return state.RunLease{}, nil
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return state.RunLease{}, errInvalidRunLease
 	}
 	runs, leases := q["run"], q["lease"]
 	if len(runs) == 0 && len(leases) == 0 {

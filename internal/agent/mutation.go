@@ -105,7 +105,7 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 		}
 		// The run query is checked on the request the client sent, before the approval gate can hold it: a held request is
 		// planned and replayed without its query.
-		run, err := parseRunLease(r.URL.Query(), row)
+		run, err := parseRunLease(r.URL.RawQuery, row)
 		if err != nil {
 			writeError(w, 400, "bad_request", "invalid request")
 			return

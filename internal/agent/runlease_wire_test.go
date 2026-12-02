@@ -137,6 +137,8 @@ func TestRunQueryRefused(t *testing.T) {
 		"/rollback?run=2", "/deploys?run=0", "/deploys?run=x", "/deploys?run=1001", "/deploys?run=+2", "/deploys?run=02",
 		"/deploys?run=2&run=3", "/deploys?run=2&lease=" + hex, "/deploys?lease=ABC", "/deploys?lease=" + strings.ToUpper(hex),
 		"/deploys?lease=" + hex + "&lease=" + hex,
+		// A pair that does not decode is refused, not dropped: dropped, it would leave a plain deploy.
+		"/deploys?lease=%ZZ", "/deploys?run=%ZZ", "/deploys?lease=" + hex + "&x=%ZZ", "/deploys?run=2;x=1",
 	} {
 		t.Run(path, func(t *testing.T) {
 			wantAnswer(t, f.call("POST", path, apDeployToken, runDeployBody(t, "refused")), http.StatusBadRequest, badRequest)
@@ -155,6 +157,7 @@ func TestRunQueryRefused(t *testing.T) {
 func TestRunQueryIsCheckedBeforeTheApprovalGate(t *testing.T) {
 	f := runFixture(t, true, nil)
 	wantAnswer(t, f.call("POST", "/deploys?run=0", apAgentDeploy, runDeployBody(t, "held-0")), http.StatusBadRequest, badRequest)
+	wantAnswer(t, f.call("POST", "/deploys?lease=%ZZ", apAgentDeploy, runDeployBody(t, "held-1")), http.StatusBadRequest, badRequest)
 	w := f.call("GET", "/approvals?status=pending", apAdminToken, "")
 	var pending []json.RawMessage
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &pending) != nil || len(pending) != 0 {
