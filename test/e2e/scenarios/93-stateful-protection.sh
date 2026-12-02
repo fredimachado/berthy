@@ -163,7 +163,9 @@ same_db "db keeps its container with stateful: false"
 manifest '    stateful: true'
 db_file one nosidecar
 commit_manifest 'remove sidecar'
-refused "dry run removing sidecar" "would remove sidecar" adm deploy db --manifest-dir "$MAN" --dry-run
+# An ordinary preview with blockers exits 0; it lists them.
+out=$(adm deploy db --manifest-dir "$MAN" --dry-run 2>&1)
+expect_contains "dry run removing sidecar names the blocker" "$out" "would remove sidecar"
 refused "deploy removing sidecar" "would remove sidecar" adm deploy db --manifest-dir "$MAN"
 if [ -n "$(cid db sidecar)" ]; then pass "the sidecar container still exists"; else fail "the sidecar container still exists" "no container"; fi
 finish
