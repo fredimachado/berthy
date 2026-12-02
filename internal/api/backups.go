@@ -15,6 +15,7 @@ type BackupEntry struct {
 	Size     int64     `json:"size"`
 	SHA256   string    `json:"sha256"`
 	Finished time.Time `json:"finished"`
+	KeyID    string    `json:"key_id,omitempty"` // the key a sealed backup needs: the ID of the state key it derives from
 }
 
 // BackupRun is one run of a backup as the API shows it, whatever its outcome.

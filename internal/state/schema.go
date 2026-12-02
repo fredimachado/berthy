@@ -53,6 +53,7 @@ var schemaSteps = [...]schemaStep{
 	19: {}, // Claims are created by the unconditional bootstrap DDL.
 	20: {apply: schema20},
 	21: {apply: schema21, existingOnly: true},
+	22: {apply: schema22},
 }
 
 const schemaVersion = len(schemaSteps) - 1

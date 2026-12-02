@@ -2510,7 +2510,7 @@ There is no dump volume and no `before` job. The agent runs the command, compres
 
 - **Where it runs.** `service` names the Compose service whose running container runs the command, as for a job (it may be left out when the app has one service). For an image app, `role` names the role whose environment, limits and volumes the command takes, and the command runs in a new container of the app's applied release, which needs no running replica and is removed when the command ends. Docker keeps no log of that container's output. `service` and `role` cannot be combined, and neither belongs to a volume backup.
 - **Time limit.** `timeout` limits the command, from `1s` to `24h`, `1h` unless you set it. A command past it is stopped, and for an image app its container goes with it.
-- **Failure.** A command that exits non-zero, writes nothing, runs out of time, or whose upload fails ends the backup: the upload is aborted, no description file is written, and nothing of it is listed. The run keeps the last lines of the command's standard error, with every secret value in them replaced, so `backup run` and the `backup:<name>` check say why, for example `command failed: exited with code 3: pg_dump: error: ...`.
+- **Failure.** A command that exits non-zero, writes nothing, runs out of time, or whose upload fails ends the backup: the upload is aborted, no description file is written, and nothing of it is listed. The run keeps the last lines of the command's standard error, with every secret value in them replaced, so `backup run` and the `backup:<name>` check say why, for example `command failed: exited with code 3: pg_dump: error: ...`. An encrypted backup keeps none of that output, only how the command ended.
 - **The rest is the same.** Schedules, `retention`, the `backup:<name>` check with its overdue and size rules, `backup run` and the pre-deploy `backup:` hook work as for a volume. Backups of one command backup run one at a time. A command backup has no `before` job.
 - **Where the objects sit.** The key is `<project>/<environment>/<prefix>/<backup>/<time>-<run id>.gz`, with `<prefix>` the backup's `prefix` or `<app>/command`. `backup list` shows `command` where a volume backup shows its volume.
 
@@ -2592,18 +2592,41 @@ berthy restore postgres/command/main-db/20261116T010000Z-7.gz -e prod \
 `restore --exec` needs an **`admin`** token, is an operation under the deploy lock and is audited, like `restore --into`. `--dry-run` shows the backup, where the command would run and the command, and runs nothing.
 
 - **The checksum is checked first.** Before the command starts, the agent reads the whole backup once to check its size and SHA-256 against the description file. A backup that is not what was stored is refused with `backup checksum mismatch`, and the command never runs. Then it reads the backup a second time and streams it. The backup is read twice on purpose: a restore can change data, so it must not start from a backup that turns out to be damaged. The price is the bandwidth of one more read.
-- **A failure shows its cause.** A command that exits non-zero fails the restore with `restore command failed`, the exit code, and the last lines of its output, with secret values replaced.
-- **An interrupted restore.** If the agent stops during a restore, the operation ends `interrupted` and says the command may have loaded part of the backup. Look at the target before you run it again.
+- **A failure shows its cause.** A command that exits non-zero fails the restore with `restore command failed`, the exit code, and the last lines of its output, with secret values replaced. For an encrypted backup it gives only how the command ended, because the output could echo the decrypted backup.
+- **An interrupted restore.** If the agent stops during a restore, the operation ends `interrupted` and says the command may have loaded part of the backup, as it may also have when reading the backup from storage failed partway (`backup storage unavailable`). Look at the target before you run it again.
 
 The command should load into a scratch database first. To load the real one, stop its writers as in the recipe below.
 
 Because the command's output is the backup, `restore --exec` also takes the place of the download and extraction steps of the recipe below when the backup is a command backup.
 
+#### Encrypted backups
+
+Set `encrypt: true` on a backup, and the agent encrypts the volume's archive or the command's output on the server, before any of it leaves for the bucket. Whoever can read the bucket sees only ciphertext. The setting needs the release that ships it; set `min_version` to that release.
+
+```yaml
+backups:
+  main-db:
+    app: postgres
+    service: postgres
+    command: ["sh", "-c", "pg_dump -Fc --no-owner -U todo todo"]
+    destination: offsite
+    encrypt: true
+```
+
+- **The key.** The agent encrypts with a key derived from the environment's state key. The object's key ends in `.enc` (`.tar.gz.enc` or `.gz.enc`), and its description file names the state key in `key_id`: the ID that `berthy key rotate` prints and that the file name of your saved key copy carries. `backup list --json` shows it too.
+- **Restore.** `restore --into` and `restore --exec` work as for any backup: the agent decrypts on the way, and the new volume or the command gets only data that passed the check. You cannot open a downloaded encrypted backup with `tar` or `gzip`; it restores only through the agent.
+- **Keeping it restorable.** Your saved copy of the current state key and the latest state snapshot restore every encrypted backup. After `key rotate` the state keeps the backup key of the old state key, sealed with the new one, and state snapshots carry it, so run `berthy state-backup` right after `key rotate`. A state lost with no snapshot can restore only the backups of the key you still hold.
+- **Errors.** A backup whose description file names a key the state does not hold is refused before anything is read, `--dry-run` included, with `backup key unavailable`. A backup that was altered, cut short, or encrypted for another object fails with `backup could not be decrypted`: no partial volume is left, and the command never starts. A command that fails while it makes or restores an encrypted backup is reported only by how it ended, such as `exited with code N` or `timed out after ...`, and never with its output, which could hold the backup's data.
+
+Backups taken before you set `encrypt` stay as they are and still restore.
+
 #### The PostgreSQL recovery recipe
+
+An encrypted backup (`encrypt: true`, a key ending in `.enc`) cannot be opened with `tar` or `gzip` after you download it: it restores only through the agent, with `restore --into` or `restore --exec`. For a database, back it up with a command and load it with `restore --exec` ([Restore into a command](#restore-into-a-command)), which needs no download.
 
 The restored volume holds `latest.dump`. Load it into a **scratch** database first, and look at it, before you touch the real one. Everything below runs from your laptop, through the agent, with an `admin` token; none of it needs a shell on the server.
 
-`restore` has checked the archive against its description file and made the volume, but the dump has to reach the machine you run `berthy` on. Download the same archive from your bucket with your own tool, and take the dump out of it:
+`restore` has checked the archive against its description file and made the volume, but the dump has to reach the machine you run `berthy` on. Download the same archive from your bucket with your own tool, and take the dump out of it (this works only for an archive that is not encrypted):
 
 ```bash
 aws s3 cp s3://acme-backups/todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz .
@@ -2697,7 +2720,7 @@ warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d21
 
 The warning clears when a regular file exists at that filename. Doctor cannot detect a manually named copy. Leave out `--key-file`: it supplies a key to setup, and the old copy will not match the rotated server's key.
 
-The old key stays on the server as `/var/lib/berthy/environments/todo/prod/key.prev` until the next state snapshot succeeds with the new key. Then the agent deletes it. Until then `berthy doctor` shows a `state_key` check. Without a `state_backup` block no snapshot runs, so the previous key stays; delete it yourself when you no longer need it.
+The old key stays on the server as `/var/lib/berthy/environments/todo/prod/key.prev` until the next state snapshot succeeds with the new key. Then the agent deletes it. Until then `berthy doctor` shows a `state_key` check. Without a `state_backup` block no snapshot runs, so the previous key stays; delete it yourself when you no longer need it. Deleting it does not cost the [encrypted backups](#encrypted-backups) made with it: the state keeps their backup key, sealed with the new key.
 
 If the rotation ends with `key_rotation_incomplete`, the agent uses the new key but its key files are not in place yet. Setup then saves no copy. On the server, find and fix what kept the agent from putting its key files in place (for example a leftover `<key>.prev.tmp` it cannot remove, a full disk, or wrong ownership). Do not restart the agent before that: it finishes the rotation when it starts, and it cannot start while the cause remains. Then restart it and run the same `berthy setup` command again, from this same directory and with the same environment; leave out `--new-token` if that run used it, because this run already added that admin token. If that earlier command used `--key-file`, leave `--key-file` out of this retry only: after the agent settles the rotation the saved file can still hold the old key.
 
@@ -3332,6 +3355,7 @@ Hooks and migrations belong to image apps. A step is either `backup` or `run`, n
 | `schedule` | string | on demand | A five-field cron expression, read in the manifest's `timezone`, UTC by default. Without it the backup runs only on demand or from a deploy hook. |
 | `destination` | name | required | A key of `destinations`. |
 | `prefix` | string | `<app>/<volume>` | Where the backup's objects sit in the bucket, under `<project>/<environment>/`. A command backup has `<app>/command` in place of `<app>/<volume>`. |
+| `encrypt` | boolean | `false` | Encrypt the backup, the volume archive or the command's output, on the server before it is uploaded, with a key derived from the environment's state key. Restoring the stored object needs that key. Needs the release that ships it; set `min_version` to that release. |
 | `before` | name | none | For a volume backup: a job to run first, such as one that dumps a database. If it fails, the backup fails and nothing is uploaded. A command backup needs no such job. |
 | `retention` | map | none | How many backups to keep. |
 | `retention.keep` | integer or all | `all` | `all`, or a whole number of at least 1: keep that many of the newest successful backups. |

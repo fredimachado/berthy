@@ -254,6 +254,7 @@ backups:
     schedule: "0 1 * * *"
     destination: offsite
     prefix: db/data
+    encrypt: true
     before: dump
     retention:
       keep: 14

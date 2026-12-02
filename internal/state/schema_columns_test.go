@@ -2,8 +2,10 @@ package state
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -33,7 +35,7 @@ func stateColumns(t *testing.T, db *sql.DB) []string {
 
 func TestFreshAndUpgradedStateHaveTheSameColumns(t *testing.T) {
 	fresh, _, _ := testStore(t)
-	dir, keyFile := frozenState(t, "testdata/schema-v20.sql")
+	dir, keyFile := frozenState(t, "testdata/schema-v21.sql")
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -66,5 +68,65 @@ func TestFreshAndUpgradedStateHaveTheSameColumns(t *testing.T) {
 		if !slices.Contains(freshColumns, column) {
 			t.Errorf("upgraded state has extra column %s", column)
 		}
+	}
+}
+
+func TestTheV21FixtureLoadsAsVersion21(t *testing.T) {
+	dir, _ := frozenState(t, "testdata/schema-v21.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	var version, backupKeys, tables int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 21 {
+		t.Fatalf("fixture schema = %d, error %v, want 21", version, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='backup_keys'`).Scan(&backupKeys); err != nil || backupKeys != 0 {
+		t.Fatalf("fixture has %d backup_keys tables, error %v, want 0", backupKeys, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('events','releases','backups','secrets')`).Scan(&tables); err != nil || tables != 4 {
+		t.Fatalf("fixture has %d of events, releases, backups and secrets, error %v, want 4", tables, err)
+	}
+}
+
+func TestSchema22AddsBackupKeysToAV21State(t *testing.T) {
+	dir, keyFile := frozenState(t, "testdata/schema-v21.sql")
+	s, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	rows, err := s.db.QueryContext(ctx, `SELECT name,type,"notnull",pk FROM pragma_table_info('backup_keys') ORDER BY cid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var name, typ string
+		var notNull, pk int
+		if err := rows.Scan(&name, &typ, &notNull, &pk); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, fmt.Sprintf("%s,%s,%d,%d", name, typ, notNull, pk))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"environment,TEXT,1,1", "key_id,TEXT,1,2", "sealed,BLOB,1,0"}; !slices.Equal(columns, want) {
+		t.Fatalf("backup_keys columns %q, want %q", columns, want)
+	}
+	const insert = `INSERT INTO backup_keys VALUES('test','0011223344556677',x'00')`
+	if _, err := s.db.ExecContext(ctx, insert); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, insert); err == nil || !strings.Contains(err.Error(), "constraint") {
+		t.Fatalf("a duplicate backup key: error %v, want a constraint error", err)
+	}
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 22 {
+		t.Fatalf("schema = %d, error %v, want 22", version, err)
 	}
 }

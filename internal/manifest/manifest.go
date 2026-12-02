@@ -386,6 +386,7 @@ type Backup struct {
 	Prefix      string     `json:"prefix,omitempty" yaml:"prefix,omitempty"`
 	Before      string     `json:"before,omitempty" yaml:"before,omitempty"`
 	Retention   *Retention `json:"retention,omitempty" yaml:"retention,omitempty"`
+	Encrypt     bool       `json:"encrypt,omitempty" yaml:"encrypt,omitempty"`
 }
 
 // TimeoutDuration is the time limit of a command backup.
