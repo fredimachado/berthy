@@ -564,6 +564,8 @@ func dashDashRefuseWant(name string) string {
 		return "usage: stateful clear APP -e ENV [--dry-run] [--json]"
 	case "restore":
 		return "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
+	case "history --diff":
+		return "usage: history APP --diff RELEASE [BASE]"
 	case "apply":
 		return "usage: apply -e ENV [--manifest-dir DIR] [--dry-run] [--json]"
 	case "follow":
@@ -613,6 +615,7 @@ func dashDashRefuseCommands() []changeCommand {
 		}
 		rows = append(rows, cc)
 	}
+	rows = append(rows, changeCommand{name: "history --diff", pos: []string{"history", "api"}, fixed: []string{"--diff", "2"}})
 	return rows
 }
 

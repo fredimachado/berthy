@@ -532,7 +532,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	// Arguments after -- are a command for exec, run and restore --exec only. Anywhere else a flag there is not
 	// read, so --dry-run after -- would run the change for real.
 	if len(f.command) > 0 && !takesTrailingCommand(cmd, f) {
-		printRefusal(errout, argumentsAfterDashDashRefusal(cmd), !f.json)
+		printRefusal(errout, argumentsAfterDashDashRefusal(cmd, f), !f.json)
 		return 2
 	}
 	// stateful clear's arguments are checked before the target is resolved, so wrong ones get the usage line.
@@ -895,7 +895,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	case "history", "wait":
 		if cmd == "history" && f.diff != "" {
 			if len(f.pos) < 1 || len(f.pos) > 2 || !releaseNumber(f.diff) || len(f.pos) == 2 && !releaseNumber(f.pos[1]) {
-				printRefusal(errout, "usage: history APP --diff RELEASE [BASE]", !f.json)
+				printRefusal(errout, historyDiffUsage, !f.json)
 				return 2
 			}
 			endpoint = "history/" + url.PathEscape(f.pos[0]) + "/diff"
@@ -1356,10 +1356,16 @@ func takesTrailingCommand(cmd string, f commandFlags) bool {
 
 const restoreUsage = "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
 
+const historyDiffUsage = "usage: history APP --diff RELEASE [BASE]"
+
 // argumentsAfterDashDashRefusal is the message when a command that takes no command is given arguments after --.
 // It reuses the usage line that command prints for wrong arguments. cancel, recovery and stateful keep the targetRequest
-// lines; nameless secret generate|set keep "this command accepts no arguments after --".
-func argumentsAfterDashDashRefusal(cmd string) string {
+// lines; nameless secret generate|set keep "this command accepts no arguments after --". History with --diff uses its
+// diff usage line.
+func argumentsAfterDashDashRefusal(cmd string, f commandFlags) string {
+	if cmd == "history" && f.diff != "" {
+		return historyDiffUsage
+	}
 	switch cmd {
 	case "cancel":
 		return "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
