@@ -3534,7 +3534,7 @@ A token marked `agent` has the scope it says. The mark only decides whether its 
 
 ### MCP tools
 
-See [step 11](#connect-an-ai-agent-through-mcp). The ten read-only tools are `list_resources`, `describe_resource`, `list_console_logs`, `get_stats`, `list_deploys`, `get_deploy_diagnostics`, `list_backups`, `wait_for_resources`, `doctor` and `list_approvals`. An agent token with the `deploy` or `admin` scope also gets `execute_resource_command` (`deploy`, `rollback`, `restart`, `backup_run`, `restore`). Step 11 also describes the three prompts, `explain_failed_deploy`, `troubleshoot_resource` and `health_report`.
+See [step 11](#connect-an-ai-agent-through-mcp). The ten read-only tools are `list_resources`, `describe_resource`, `list_console_logs`, `get_stats`, `list_deploys`, `get_deploy_diagnostics`, `list_backups`, `wait_for_resources`, `doctor` and `list_approvals`. The write tool, `execute_resource_command` (`deploy`, `rollback`, `restart`, `backup_run`, `restore`), requires `GET whoami`, so the agent needs the release that ships it. It also requires an agent token with the `deploy` or `admin` scope. Step 11 also describes the three prompts, `explain_failed_deploy`, `troubleshoot_resource` and `health_report`.
 
 ### Terminal UI keys
 

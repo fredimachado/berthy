@@ -76,6 +76,8 @@ func TestTokenIdentityRefusesAnAnswerThatDoesNotSayAgent(t *testing.T) {
 		{"null agent", `{"scope":"deploy","agent":null}`},
 		{"string agent", `{"scope":"deploy","agent":"true"}`},
 		{"wrong case", `{"scope":"deploy","Agent":true}`},
+		{"agent case alias", `{"scope":"deploy","agent":true,"Agent":false}`},
+		{"scope case alias", `{"scope":"deploy","Scope":"read","agent":true}`},
 		{"duplicate agent", `{"scope":"deploy","agent":false,"agent":true}`},
 		{"unknown scope", `{"scope":"owner","agent":true}`},
 		{"array", `[]`},

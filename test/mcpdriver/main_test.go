@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,8 +22,26 @@ const fakeServerEnv = "MCPDRIVER_FAKE_SERVER"
 
 // TestMain makes the test binary a small MCP server when it is started as one, so the driver has a real server process to run.
 func TestMain(m *testing.M) {
-	if os.Getenv(fakeServerEnv) == "1" {
+	switch os.Getenv(fakeServerEnv) {
+	case "1":
 		serveFake()
+		return
+	case "wrapper":
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), fakeServerEnv+"=hold-pipes")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			os.Exit(1)
+		}
+		return
+	case "hold-pipes":
+		serveFake()
+		conn, err := net.Dial("tcp", os.Getenv("MCPDRIVER_FAKE_RELEASE"))
+		if err != nil {
+			os.Exit(1)
+		}
+		defer conn.Close()
+		_, _ = io.Copy(io.Discard, conn)
 		return
 	}
 	os.Exit(m.Run())
@@ -63,6 +85,8 @@ func serveFake() {
 		fmt.Fprintln(os.Stdout, "stray", os.Getenv("BERTHY_FAKE_TOKEN"))
 	case "fragment":
 		fmt.Fprint(os.Stdout, "tail ", os.Getenv("BERTHY_FAKE_TOKEN"))
+	case "diagnostic":
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","diagnostic":"finished"}`)
 	}
 }
 
@@ -135,6 +159,54 @@ func TestDriverCountsAStrayStdoutLineAfterTheLastReply(t *testing.T) {
 
 func TestDriverCountsAnUnterminatedTrailingFragment(t *testing.T) {
 	requirePrivateStrayOutput(t, "fragment", "tail ")
+}
+
+func TestDriverCountsAnObjectWithoutAnRPCMessage(t *testing.T) {
+	requirePrivateStrayOutput(t, "diagnostic", "finished")
+}
+
+func TestDriverTimeoutInterruptsInheritedPipes(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeServerEnv, "wrapper")
+	t.Setenv("MCPDRIVER_FAKE_RELEASE", listener.Addr().String())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	var driveErr error
+	var res results
+	var stderr bytes.Buffer
+	go func() {
+		defer close(done)
+		driveErr = drive(ctx, []string{os.Args[0]}, nil, &res, &stderr)
+	}()
+	defer func() {
+		_ = listener.Close()
+		cancel()
+		<-done
+	}()
+	holder, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("subprocess did not reach shutdown: %v", err)
+	}
+	defer holder.Close()
+
+	// The subprocess reached stdin EOF and still holds both output pipes open.
+	cancel()
+	select {
+	case <-done:
+		if driveErr == nil || driveErr.Error() != "stdout did not end" || res.Server.Name != "fake" {
+			t.Errorf("drive returned %v with server %q, want a shutdown timeout after initialization", driveErr, res.Server.Name)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("driver did not return while the subprocess held stdout and stderr open")
+	}
 }
 
 func TestDriverKeepsMalformedFrameTextOutOfProtocolErrors(t *testing.T) {

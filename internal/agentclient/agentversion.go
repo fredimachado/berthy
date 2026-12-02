@@ -140,8 +140,8 @@ type Identity struct {
 
 // TokenIdentity asks the agent of t to describe t's token (GET whoami). A transport failure is returned as Do returns it; a
 // non-200 answer is *HTTPStatusError; a body that is not valid UTF-8, or not one object with "scope" (one of read, deploy,
-// admin) and "agent" (a JSON boolean), each exactly once and spelled exactly, is ErrInvalidResponse. Other keys are ignored,
-// so a later agent can add members.
+// admin) and "agent" (a JSON boolean), each exactly once and spelled exactly, is ErrInvalidResponse. Case variants of either
+// key are refused, even alongside the exact key. Other keys are ignored so a later agent can add members.
 func TokenIdentity(ctx context.Context, c *http.Client, t *Target) (Identity, error) {
 	data, status, err := Do(ctx, c, t.Base, t.Prefix, t.Token, http.MethodGet, "whoami", "", nil)
 	if err != nil {
@@ -158,6 +158,11 @@ func TokenIdentity(ctx context.Context, c *http.Client, t *Target) (Identity, er
 		return Identity{}, ErrInvalidResponse
 	}
 	scopeKey, agentKey := api.JSONField[api.CallerInfo]("Scope"), api.JSONField[api.CallerInfo]("Agent")
+	for key := range members {
+		if (key != scopeKey && strings.EqualFold(key, scopeKey)) || (key != agentKey && strings.EqualFold(key, agentKey)) {
+			return Identity{}, ErrInvalidResponse
+		}
+	}
 	var id Identity
 	if json.Unmarshal(members[scopeKey], &id.Scope) != nil || !slices.Contains([]string{"read", "deploy", "admin"}, id.Scope) {
 		return Identity{}, ErrInvalidResponse

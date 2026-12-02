@@ -302,3 +302,11 @@
 - Proven: The ownership test failed on all three literal lookups before the fix.
 - Existing violations: 3 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-02: Check MCP identity and child output at their boundaries
+
+- Reject case aliases of the caller identity fields. An exact field alongside an alias is ambiguous and can enable writes. The client and MCP startup tests reject those replies.
+- Interrupt both driver output pipes on timeout. A wrapper's subprocess can keep either write end open after the wrapper exits. The inherited-pipe test checks each close through the same shutdown path.
+- Decode complete driver stdout lines with the JSON-RPC SDK. A version field alone cannot establish that a JSON object is a frame. The trailing diagnostic test checks the count and keeps the line's text out of output.
+- Level: 2. The regression tests exercise wire data and real process pipes. Removing each check or close reproduces the corresponding test failure.
+- Existing violations: Three fixed. No baselines or follow-up required.

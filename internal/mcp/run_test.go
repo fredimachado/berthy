@@ -242,6 +242,7 @@ func TestRunOffersTheWriteToolOnlyToAnAgentTokenThatMayChange(t *testing.T) {
 		{"old agent", `{"code":"not_found","message":"not found"}`, 404, false, "the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)"},
 		{"server failure", `{"message":"` + testToken + `"}`, 500, false, "cannot verify the token: agent returned HTTP 500"},
 		{"malformed identity", `{"scope":"deploy","agent":"yes"}`, 200, false, "cannot verify the token: invalid agent response"},
+		{"mixed-case identity", `{"scope":"deploy","agent":true,"Agent":false}`, 200, false, "cannot verify the token: invalid agent response"},
 		{"invalid UTF-8", `{"scope":"deploy","agent":true,"x":"` + "\xff" + `"}`, 200, false, "cannot verify the token: invalid agent response"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

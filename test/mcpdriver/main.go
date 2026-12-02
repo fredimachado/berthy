@@ -219,16 +219,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // frameCounter reads the child's stdout to EOF on its own goroutine. It forwards bytes to the SDK and counts lines
-// that are not one JSON object with "jsonrpc":"2.0", including a non-empty fragment at EOF. It keeps only the count.
+// that do not decode as JSON-RPC messages, including a non-empty fragment at EOF. It keeps only the count.
 type frameCounter struct {
 	nonFrames int
 	done      chan struct{}
 }
 
 func (fc *frameCounter) countLine(line []byte) {
-	var frame map[string]json.RawMessage
-	var version string
-	if json.Unmarshal(line, &frame) != nil || json.Unmarshal(frame["jsonrpc"], &version) != nil || version != "2.0" {
+	if _, err := jsonrpc.DecodeMessage(line); err != nil {
 		fc.nonFrames++
 	}
 }
@@ -274,11 +272,12 @@ type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
 
-func waitForChild(ctx context.Context, cmd *exec.Cmd, fc *frameCounter) error {
+func waitForChild(ctx context.Context, cmd *exec.Cmd, stdoutDone, stderrDone <-chan struct{}, interruptOutput func()) error {
 	waited := make(chan struct{})
 	go func() {
 		defer close(waited)
-		<-fc.done
+		<-stdoutDone
+		<-stderrDone
 		_ = cmd.Wait() // Once the child has answered, its exit status does not decide the protocol result.
 	}()
 	select {
@@ -288,6 +287,7 @@ func waitForChild(ctx context.Context, cmd *exec.Cmd, fc *frameCounter) error {
 		}
 	case <-ctx.Done():
 		_ = cmd.Process.Kill() // The context may already have killed the child.
+		interruptOutput()
 		<-waited
 	}
 	return errors.New("stdout did not end")
@@ -296,7 +296,6 @@ func waitForChild(ctx context.Context, cmd *exec.Cmd, fc *frameCounter) error {
 // drive connects, lists the tools and makes the calls. It fills res as it goes, so a failure keeps what came before it.
 func drive(ctx context.Context, words []string, steps []step, res *results, serverErr *bytes.Buffer) (failure error) {
 	cmd := exec.CommandContext(ctx, words[0], words[1:]...)
-	cmd.Stderr = serverErr
 	childOut, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("child stdout: %w", err)
@@ -307,14 +306,28 @@ func drive(ctx context.Context, words []string, steps []step, res *results, serv
 		return fmt.Errorf("child stdin: %w", err)
 	}
 	defer childIn.Close()
+	childErr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("child stderr: %w", err)
+	}
+	defer childErr.Close()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start child: %w", err)
 	}
 	sdkOut, frames := pumpStdout(childOut)
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		_, _ = io.Copy(serverErr, childErr) // Keep stderr already read if shutdown interrupts the pipe.
+	}()
 	defer func() {
 		_ = sdkOut.Close()  // A failed connect can leave the pump waiting for an SDK reader.
 		_ = childIn.Close() // Closing stdin after the session lets the child finish.
-		err := waitForChild(ctx, cmd, frames)
+		err := waitForChild(ctx, cmd, frames.done, stderrDone, func() {
+			// Descendants may still hold both write ends after the command is killed.
+			_ = childOut.Close()
+			_ = childErr.Close()
+		})
 		res.StdoutNonFrames = frames.nonFrames
 		if err != nil {
 			failure = err
