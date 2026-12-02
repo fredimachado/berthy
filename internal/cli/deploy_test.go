@@ -551,6 +551,50 @@ func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 	}
 }
 
+// dashDashRefuseWant is the stderr the trailing-- refusal must print for a changeFlags key. Literals are independent of
+// argumentsAfterDashDashRefusal so a wrong helper case cannot hide a lost usage line.
+func dashDashRefuseWant(name string) string {
+	const generic = "this command accepts no arguments after --"
+	switch name {
+	case "cancel":
+		return "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
+	case "recovery resolve":
+		return "usage: recovery resolve OPERATION_ID -m REASON"
+	case "stateful clear":
+		return "usage: stateful clear APP -e ENV [--dry-run] [--json]"
+	case "restore":
+		return "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
+	case "apply":
+		return "usage: apply -e ENV [--manifest-dir DIR] [--dry-run] [--json]"
+	case "follow":
+		return "usage: follow REQUEST_ID -e ENV [--json]"
+	case "diagnostics":
+		return "usage: diagnostics OPERATION_ID -e ENV [--json]"
+	case "ingress apply", "ingress status":
+		return "usage: ingress apply|status"
+	case "alerts test":
+		return "usage: alerts test"
+	case "key rotate":
+		return "usage: key rotate -e ENV [--dry-run] [--json]"
+	case "token create", "token list", "token revoke":
+		return "usage: token create NAME [--scope read|deploy|admin] [--agent] [--expires 90d|36h|2027-02-16] [--dry-run] | token list | token revoke NAME [--dry-run]"
+	case "job cancel", "job run", "job logs":
+		return "usage: job run NAME | job logs NAME [--run ID] | job cancel NAME"
+	case "backup list", "backup run":
+		return "usage: backup list [--backup NAME] | backup run NAME"
+	case "approvals", "approve", "reject":
+		return "usage: approvals [--all] | approve ID | reject ID [-m REASON]"
+	case "versions":
+		return "versions accepts no arguments after --"
+	case "promote":
+		return "promote accepts no arguments after --"
+	case "authorization deploy":
+		return "authorization accepts no arguments after --"
+	default:
+		return generic
+	}
+}
+
 // dashDashRefuseCommands is every changeFlags command that takes no command after --, with the flags each needs so a
 // missing trailing refusal would reach the agent (or its own handler) instead of failing for an unrelated reason.
 func dashDashRefuseCommands() []changeCommand {
@@ -586,7 +630,7 @@ func TestChangeCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 		calls.Store(0)
 		var out, errout bytes.Buffer
 		code := Run(append(cc.argv(cfg), "--", "--dry-run"), &out, &errout)
-		want := argumentsAfterDashDashRefusal(cc.pos[0])
+		want := dashDashRefuseWant(cc.name)
 		if code != 2 || strings.TrimSpace(errout.String()) != want {
 			t.Errorf("%s: exit %d stderr %q, want 2 and %q", cc.name, code, errout.String(), want)
 		}
