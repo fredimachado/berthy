@@ -117,9 +117,10 @@ func TestSchema24SeedsOnlyFromTheAppliedRelease(t *testing.T) {
 		(3,'test','cache','','',?,3),
 		(4,'test','old','','',?,4),
 		(5,'test','web','','',?,5),
-		(6,'prod','pg','','',?,6);
-		INSERT INTO applied VALUES('test','db',1),('test','cache',3),('test','web',5),('prod','pg',6)`,
-		statefulDB, statefulCache, plainCache, statefulOld, statefulImage, statefulPG)
+		(6,'prod','pg','','',?,6),
+		(7,'prod','db','','',?,7);
+		INSERT INTO applied VALUES('test','db',1),('test','cache',3),('test','web',5),('prod','pg',6),('prod','db',7)`,
+		statefulDB, statefulCache, plainCache, statefulOld, statefulImage, statefulPG, statefulDB)
 	if closeErr := db.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
@@ -145,7 +146,21 @@ func TestSchema24SeedsOnlyFromTheAppliedRelease(t *testing.T) {
 	}
 	t.Cleanup(func() { prod.Close() })
 	wantStateful(t, prod, "pg", true)
+	wantStateful(t, prod, "db", true)
+	// The designation is per environment: clearing prod's db leaves test's.
+	if cleared, err := prod.ClearStateful(t.Context(), Actor{ID: "alice"}, "db"); err != nil || !cleared {
+		t.Fatalf("ClearStateful(prod db) = %t, error %v, want true", cleared, err)
+	}
 	wantStateful(t, prod, "db", false)
+	if err := prod.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	wantStateful(t, s, "db", true)
 }
 
 func TestSchema24OnAFreshStore(t *testing.T) {

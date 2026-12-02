@@ -7,16 +7,23 @@ set -uo pipefail
 tag=$REG/e2e/web:stateful-$PROJECT-$ENVN
 keep='["sleep", "3600"]'
 
-if d image inspect "$tag" >/dev/null 2>&1; then
+# The tag must be absent before this run makes it: a complete image listing without it proves that, and only a tag this run
+# made is removed on exit.
+if ! images=$(d image ls --format '{{.Repository}}:{{.Tag}}' 2>&1); then
+  fail "list images before tagging" "$images"
+  finish
+fi
+if printf '%s\n' "$images" | grep -Fxq -- "$tag"; then
   fail "the fixture starts without the scenario's image tag" "$tag exists"
   finish
 fi
-trap 'd rmi "$tag" >/dev/null 2>&1' EXIT
 out=$(d pull "$REG/e2e/web@$WEB_V1_DIGEST" 2>&1); code=$?
 expect_code "pull v1 by digest" 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
 out=$(d tag "$REG/e2e/web@$WEB_V1_DIGEST" "$tag" 2>&1); code=$?
+[ "$code" -ne 0 ] || trap 'd rmi "$tag" >/dev/null 2>&1' EXIT
 expect_code "tag v1 for the scenario" 0 "$code" "$out"
-[ "$E2E_FAILS" -eq 0 ] || finish
+[ "$code" -eq 0 ] || finish
 
 # manifest STATEFUL_LINE: writes the manifest; db's stateful line is STATEFUL_LINE, or nothing when it is empty.
 manifest() {
@@ -164,7 +171,8 @@ manifest '    stateful: true'
 db_file one nosidecar
 commit_manifest 'remove sidecar'
 # An ordinary preview with blockers exits 0; it lists them.
-out=$(adm deploy db --manifest-dir "$MAN" --dry-run 2>&1)
+out=$(adm deploy db --manifest-dir "$MAN" --dry-run 2>&1); code=$?
+expect_code "dry run removing sidecar exits 0" 0 "$code" "$out"
 expect_contains "dry run removing sidecar names the blocker" "$out" "would remove sidecar"
 refused "deploy removing sidecar" "would remove sidecar" adm deploy db --manifest-dir "$MAN"
 if [ -n "$(cid db sidecar)" ]; then pass "the sidecar container still exists"; else fail "the sidecar container still exists" "no container"; fi
