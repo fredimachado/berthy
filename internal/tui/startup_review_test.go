@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
@@ -23,10 +25,80 @@ import (
 func reviewPicker(t *testing.T, choices []targetChoice, notices []string) (*startupPicker, *scope.ID) {
 	t.Helper()
 	selected := new(scope.ID)
-	m := newStartupPicker(choices, notices, selected)
+	m := newStartupPicker(t.Context(), choices, notices, selected, nil)
+	t.Cleanup(m.stopReads)
 	m.Init()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, selected
+}
+
+func TestStartupPickerCancelsReadsWhenItCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  tea.KeyPressMsg
+	}{
+		{"q", tea.KeyPressMsg{Code: 'q', Text: "q"}},
+		{"Esc", tea.KeyPressMsg{Code: tea.KeyEscape}},
+		{"Ctrl-C", tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}},
+		{"Enter", tea.KeyPressMsg{Code: tea.KeyEnter}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				id := scope.ID{Project: "demo", Environment: "prod"}
+				release := make(chan struct{})
+				var started, cancelled bool
+				read := func(ctx context.Context, _ scope.ID) fleetStatus {
+					started = true
+					select {
+					case <-ctx.Done():
+						cancelled = true
+					case <-release:
+					}
+					return fleetStatus{}
+				}
+				m := newStartupPicker(t.Context(), []targetChoice{{id: id, configured: true}}, nil, new(scope.ID), read)
+				var reads sync.WaitGroup
+				defer func() {
+					close(release)
+					m.stopReads()
+					reads.Wait()
+				}()
+				init := m.Init()
+				if init == nil {
+					t.Fatal("picker returned no initial command")
+				}
+				batch, ok := init().(tea.BatchMsg)
+				if !ok || len(batch) != 2 {
+					t.Fatalf("picker init must batch the form and the row read, got %d commands", len(batch))
+				}
+				done := make(chan tea.Msg, 1)
+				reads.Go(func() { done <- batch[1]() })
+				synctest.Wait()
+				if !started || cancelled {
+					t.Fatalf("before closing: started = %t, cancelled = %t", started, cancelled)
+				}
+				if tc.name == "Enter" {
+					drivePicker(m, tc.key)
+					if m.form.State != huh.StateCompleted || *m.selected != id {
+						t.Fatalf("Enter submitted %v in state %v", *m.selected, m.form.State)
+					}
+				} else {
+					_, quit := m.Update(tc.key)
+					if quit == nil {
+						t.Fatal("closing key returned no quit command")
+					}
+					if _, quits := quit().(tea.QuitMsg); !quits {
+						t.Fatal("closing key did not quit")
+					}
+				}
+				synctest.Wait()
+				if !cancelled {
+					t.Fatal("closing the picker did not cancel the read")
+				}
+				waitFleetMessage(t, done)
+			})
+		})
+	}
 }
 
 func drivePicker(m *startupPicker, key tea.KeyPressMsg) {

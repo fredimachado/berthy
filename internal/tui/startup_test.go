@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -180,6 +181,88 @@ func TestStartupPickerOrdersRowsBySortedIDsWithinGroups(t *testing.T) {
 			t.Fatalf("filtered group = %q", view)
 		}
 	})
+}
+
+func TestUIPickerReadsStatusOnlyForConfiguredRowsWithTheirOwnToken(t *testing.T) {
+	t.Setenv("UI_FLEET_DEMO_TOKEN", "demo-token")
+	t.Setenv("UI_FLEET_NOCRED_TOKEN", "")
+	t.Setenv("UI_FLEET_SHOP_TOKEN", "shop-token")
+	const demo = "/p/v1/projects/demo/environments/prod/"
+	const shop = "/p/v1/projects/shop/environments/prod/"
+	var mu sync.Mutex
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		switch r.URL.Path {
+		case demo + "cluster/environments":
+			io.WriteString(w, `["demo/prod","nocred/prod","shop/prod","remote/dev"]`)
+		case demo + "agent":
+			io.WriteString(w, `{"project":"demo","environment":"prod"}`)
+		case demo + "apps":
+			io.WriteString(w, `[{"ref":{"kind":"image","name":"web"},"roles":[{"replicas":[{"health":"healthy","state":"running"}]}]}]`)
+		case demo + "audit":
+			io.WriteString(w, `[]`)
+		case shop + "agent":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	url := server.URL + "/p"
+	config := agentclient.Config{Projects: map[string]agentclient.Project{
+		"demo":   {Environments: map[string]agentclient.Environment{"prod": {URL: url, Host: "rack", TokenEnv: "UI_FLEET_DEMO_TOKEN"}}},
+		"nocred": {Environments: map[string]agentclient.Environment{"prod": {URL: url, Host: "rack", TokenEnv: "UI_FLEET_NOCRED_TOKEN"}}},
+		"shop":   {Environments: map[string]agentclient.Environment{"prod": {URL: url, Host: "rack", TokenEnv: "UI_FLEET_SHOP_TOKEN"}}},
+	}}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := agentclient.WriteConfig(path, config); err != nil {
+		t.Fatal(err)
+	}
+	choices, notices, err := discoverChoices(ctx, path, startupChoices(config, "", ""), "", "")
+	if err != nil || len(choices) != 4 {
+		t.Fatalf("discovered choices = %+v, error = %v", choices, err)
+	}
+	m := newStartupPicker(ctx, choices, notices, new(scope.ID), readFleetRow(path, server.Client()))
+	defer m.stopReads()
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	cmds := m.readCmds()
+	if len(cmds) != 3 {
+		t.Fatalf("got %d reads for 3 configured rows and one remote-only row", len(cmds))
+	}
+	for _, cmd := range cmds {
+		m.Update(cmd())
+	}
+	want := []string{
+		demo + "cluster/environments Bearer demo-token",
+		demo + "agent Bearer demo-token",
+		demo + "apps Bearer demo-token",
+		demo + "audit Bearer demo-token",
+		shop + "agent Bearer shop-token",
+	}
+	mu.Lock()
+	got := slices.Clone(calls)
+	mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("requests = %v, want %v", got, want)
+	}
+	view := ansi.Strip(m.View().Content)
+	for id, status := range map[string]string{"demo/prod": "● healthy", "nocred/prod": "no token", "shop/prod": "HTTP 500", "remote/dev": "not configured"} {
+		var found bool
+		for _, line := range strings.Split(view, "\n") {
+			if strings.Contains(line, id) && strings.Contains(line, status) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected %s with %q in %q", id, status, view)
+		}
+	}
 }
 
 func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {

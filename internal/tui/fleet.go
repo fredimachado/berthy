@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -10,8 +12,48 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/scope"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
+
+type fleetReader func(context.Context, scope.ID) fleetStatus
+
+const fleetReadLimit = 4
+
+func fleetCmds(ctx context.Context, ids []scope.ID, limit int, read fleetReader) []tea.Cmd {
+	slots := make(chan struct{}, limit)
+	cmds := make([]tea.Cmd, 0, len(ids))
+	for _, id := range ids {
+		cmds = append(cmds, func() tea.Msg {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return nil
+			}
+			defer func() { <-slots }()
+			// The slot and cancellation can both be ready.
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fleetMsg{id: id, status: read(ctx, id)}
+		})
+	}
+	return cmds
+}
+
+func readFleetRow(path string, client *http.Client) fleetReader {
+	return func(ctx context.Context, id scope.ID) fleetStatus {
+		target, err := agentclient.ResolveContext(ctx, path, agentclient.Selector{Project: id.Project, Environment: id.Environment})
+		var missing *agentclient.MissingTokenError
+		switch {
+		case errors.As(err, &missing):
+			return fleetStatus{failure: "no token"}
+		case err != nil:
+			return fleetStatus{failure: "invalid context"}
+		}
+		return newFleetStatus(agentclient.ReadContextStatus(ctx, client, target))
+	}
+}
 
 // fleetStatus is one configured row's facts.
 type fleetStatus struct {

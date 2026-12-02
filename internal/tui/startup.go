@@ -81,8 +81,11 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 	if err != nil {
 		return scope.ID{}, false, err
 	}
+	client := agentclient.NewHTTPClient()
+	defer client.CloseIdleConnections()
 	var selected scope.ID
-	model := newStartupPicker(choices, notices, &selected)
+	model := newStartupPicker(ctx, choices, notices, &selected, readFleetRow(path, client))
+	defer model.stopReads()
 	if model.field == nil {
 		return scope.ID{}, false, nil
 	}
@@ -99,7 +102,7 @@ func chooseFilteredContext(ctx context.Context, path string, choices []targetCho
 	return selected, true, nil
 }
 
-func newStartupPicker(choices []targetChoice, notices []string, selected *scope.ID) *startupPicker {
+func newStartupPicker(ctx context.Context, choices []targetChoice, notices []string, selected *scope.ID, read fleetReader) *startupPicker {
 	m := &startupPicker{
 		selected: selected, query: textinput.New(), notices: viewport.New(),
 		statuses: make(map[scope.ID]fleetStatus), width: 80,
@@ -124,6 +127,8 @@ func newStartupPicker(choices []targetChoice, notices []string, selected *scope.
 	if len(m.rows) == 0 {
 		return &startupPicker{}
 	}
+	m.ctx, m.cancel = context.WithCancel(ctx)
+	m.read = read
 	slices.SortStableFunc(m.rows, func(a, b targetChoice) int { return strings.Compare(a.group, b.group) })
 	m.query.SetVirtualCursor(false)
 	m.field = huh.NewSelect[scope.ID]().Title("Choose a context").Options(m.options()...).Value(selected)
@@ -180,6 +185,9 @@ func discoverChoices(ctx context.Context, path string, choices []targetChoice, p
 }
 
 type startupPicker struct {
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	read                   fleetReader
 	form                   *huh.Form
 	field                  *huh.Select[scope.ID]
 	rows                   []targetChoice
@@ -259,7 +267,27 @@ func (m *startupPicker) editFilter(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-func (m *startupPicker) Init() tea.Cmd { return m.form.Init() }
+func (m *startupPicker) Init() tea.Cmd {
+	return tea.Batch(append([]tea.Cmd{m.form.Init()}, m.readCmds()...)...)
+}
+
+func (m *startupPicker) readCmds() []tea.Cmd {
+	if m.read == nil {
+		return nil
+	}
+	ids := make([]scope.ID, 0, len(m.rows))
+	for _, row := range m.rows {
+		ids = append(ids, row.id)
+	}
+	return fleetCmds(m.ctx, ids, fleetReadLimit, m.read)
+}
+
+func (m *startupPicker) stopReads() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+}
+
 func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if len(m.noticeText) > 0 {
 		defer func() {
@@ -273,6 +301,7 @@ func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		name := key.String()
 		if name == "ctrl+c" {
 			m.interrupted = true
+			m.stopReads()
 			return m, tea.Quit
 		}
 		if m.filtering {
@@ -296,6 +325,7 @@ func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch name {
 			case "esc", "q":
 				m.dismissed = true
+				m.stopReads()
 				return m, tea.Quit
 			case "/":
 				m.filtering = true
@@ -330,6 +360,9 @@ func (m *startupPicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 	}
 	_, cmd := m.form.Update(msg)
+	if m.form.State != huh.StateNormal {
+		m.stopReads()
+	}
 	return m, tea.Batch(filterCmd, cmd)
 }
 
