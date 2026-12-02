@@ -211,6 +211,7 @@ func deployWebAfterTasks(t *testing.T, c *Controller, request, digest string, m 
 	}
 	select {
 	case <-observed:
+		synctest.Wait()
 	case <-time.After(testWait):
 		t.Fatal("target tasks were not observed")
 	}
@@ -308,14 +309,14 @@ func TestUpdatedRoleThatNeverBecameHealthyRecordsItsHealthLog(t *testing.T) {
 				case observed <- struct{}{}:
 				default:
 				}
-				return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
+				return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "failed", DesiredState: "shutdown", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
 			}
 			return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image}}
 		}
 		probe := func(sec int) engine.HealthProbe {
 			return engine.HealthProbe{Start: time.Date(2026, 11, 16, 10, 0, sec, 0, time.UTC), ExitCode: 1, Output: "cannot connect to hunter2-secret@db"}
 		}
-		f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "running", Health: "starting", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
+		f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "exited", Health: "unhealthy", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
 		f.tails = map[string]string{"c-bad": "2026-11-16T10:00:01Z stdout waiting for the database\n"}
 		c, s := diagController(t, f)
 		if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte("hunter2-secret")); err != nil {
@@ -324,12 +325,12 @@ func TestUpdatedRoleThatNeverBecameHealthyRecordsItsHealthLog(t *testing.T) {
 		if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, nil)); op.State != "succeeded" {
 			t.Fatalf("first deploy %s %s", op.State, op.Err)
 		}
-		op := deployWebAfterTasks(t, c, "second", "b", webManifest("300ms", nil), observed)
-		if op.State != "rolled_back" || op.Reason != "role web: container never became healthy (last check: exit 1)" {
+		op := deployWebAfterTasks(t, c, "second", "b", webManifest("1m", withStartAttempts(1)), observed)
+		if op.State != "rolled_back" || op.Reason != "role web: container never became healthy (last check: exit 1) (gave up after 1 failed starts)" {
 			t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
 		}
 		got := storedDiagnostics(t, s, op.ID)
-		if len(got) != 1 || got[0].TaskID != "bad" || got[0].Health != "starting" || len(got[0].HealthLog) != 3 {
+		if len(got) != 1 || got[0].TaskID != "bad" || got[0].Health != "unhealthy" || len(got[0].HealthLog) != 3 {
 			t.Fatalf("diagnostics %+v", got)
 		}
 		if strings.Contains(got[0].HealthLog[0].Output, "hunter2-secret") || !strings.Contains(got[0].HealthLog[0].Output, "[redacted]") {
@@ -342,16 +343,21 @@ func TestUpdatedRoleThatNeverBecameHealthyRecordsItsHealthLog(t *testing.T) {
 }
 
 func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
+	const probeOutput = "cannot connect to "
+	const secret = "hunter2-secret"
+	probe := engine.HealthProbe{Start: time.Unix(1, 0).UTC(), ExitCode: 1, Output: probeOutput + secret}
+	startingTasks := func(g string) []engine.ServiceTask {
+		return []engine.ServiceTask{{ID: "s1", ContainerID: "cs", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": g}}}
+	}
 	for _, tc := range []struct {
-		name, reason string
-		tasks        func(string) []engine.ServiceTask
-		diagnose     map[string]engine.ContainerDiagnosis
+		name, timeout, reason string
+		tasks                 func(string) []engine.ServiceTask
+		diagnose              map[string]engine.ContainerDiagnosis
 	}{
-		{"oom", "role web: task was killed: out of memory", func(g string) []engine.ServiceTask { return failedTasks(g, 1)[:1] }, map[string]engine.ContainerDiagnosis{"c1": {State: "exited", ExitCode: 137, OOMKilled: true}}},
-		{"starting", "role web: deploy deadline exceeded before the task was healthy", func(g string) []engine.ServiceTask {
-			return []engine.ServiceTask{{ID: "s1", ContainerID: "cs", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": g}}}
-		}, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Health: "starting"}}},
-		{"rejected", "role web: task failed: No such image: example/web", func(g string) []engine.ServiceTask {
+		{"oom", "1m", "role web: task was killed: out of memory (gave up after 1 failed starts)", func(g string) []engine.ServiceTask { return failedTasks(g, 1)[:1] }, map[string]engine.ContainerDiagnosis{"c1": {State: "exited", ExitCode: 137, OOMKilled: true}}},
+		{"starting", "200ms", "role web: deploy deadline exceeded before the task was healthy", startingTasks, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting"}}},
+		{"starting-with-probe", "200ms", "role web: container never became healthy (last check: exit 1)", startingTasks, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting", HealthLog: []engine.HealthProbe{probe}}}},
+		{"rejected", "1m", "role web: task failed: No such image: example/web (gave up after 1 failed starts)", func(g string) []engine.ServiceTask {
 			return []engine.ServiceTask{{ID: "r1", State: "rejected", DesiredState: "shutdown", Slot: 1, Err: "No such image: example/web", Labels: map[string]string{"berthy.operation": g}}}
 		}, nil},
 	} {
@@ -369,16 +375,32 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 				f.diagnose = tc.diagnose
 				f.tails = map[string]string{"c1": "Killed\n", "cs": "booting\n"}
 				c, s := diagController(t, f)
+				if tc.name == "starting-with-probe" {
+					if err := s.PutSecret(context.Background(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte(secret)); err != nil {
+						t.Fatal(err)
+					}
+				}
 				start := time.Now()
-				op := deployWebAfterTasks(t, c, "first", "a", webManifest("200ms", nil), observed)
-				if tc.name == "starting" && time.Since(start) != 200*time.Millisecond {
+				op := deployWebAfterTasks(t, c, "first", "a", webManifest(tc.timeout, withStartAttempts(1)), observed)
+				if (tc.name == "starting" || tc.name == "starting-with-probe") && time.Since(start) != 200*time.Millisecond {
 					t.Fatalf("starting deploy ended after %v", time.Since(start))
+				}
+				got := storedDiagnostics(t, s, op.ID)
+				if len(got) != 1 {
+					t.Fatal("evidence not stored")
+				}
+				if tc.name == "starting-with-probe" {
+					if got[0].Health != "starting" {
+						t.Fatalf("diagnostic health %q, want starting", got[0].Health)
+					}
+					want := probe
+					want.Output = probeOutput + "[redacted]"
+					if len(got[0].HealthLog) != 1 || got[0].HealthLog[0] != want {
+						t.Fatalf("starting health log %+v, want [%+v]", got[0].HealthLog, want)
+					}
 				}
 				if op.State != "failed" || op.Reason != tc.reason {
 					t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
-				}
-				if len(storedDiagnostics(t, s, op.ID)) != 1 {
-					t.Fatal("evidence not stored")
 				}
 			})
 		})
@@ -398,12 +420,12 @@ func TestUnreadableEvidenceIsNotedNotFatal(t *testing.T) {
 		}
 		f.diagnose = exitedContainers(1, "starting") // no log tail for c1
 		c, s := diagController(t, f)
-		op := deployWebAfterTasks(t, c, "first", "a", webManifest("200ms", nil), observed)
+		op := deployWebAfterTasks(t, c, "first", "a", webManifest("1m", withStartAttempts(1)), observed)
 		got := storedDiagnostics(t, s, op.ID)
 		if len(got) != 1 || got[0].Logs != "" || !strings.Contains(got[0].Error, "logs unavailable") || got[0].ExitCode == nil {
 			t.Fatalf("diagnostics %+v", got)
 		}
-		if op.Reason != "role web: task exited with code 1" {
+		if op.Reason != "role web: task exited with code 1 (gave up after 1 failed starts)" {
 			t.Fatalf("reason %q", op.Reason)
 		}
 	})

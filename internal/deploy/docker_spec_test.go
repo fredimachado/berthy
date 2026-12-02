@@ -224,7 +224,7 @@ func TestServiceSpecOmitsEmptyEnv(t *testing.T) {
 // TestRoleHealthWithoutStartPeriodDeploys: a role whose health check omits start_period gets the manifest default "0s".
 // Docker does not store a zero start period, so the created service must still verify and the deploy must succeed.
 func TestRoleHealthWithoutStartPeriodDeploys(t *testing.T) {
-	m, err := manifest.DecodeJSON([]byte(`{"project":"proj","network":"overlay","apps":{"web":{"kind":"image","image":"example/web","deploy":{"deploy_timeout":"2s","drain_timeout":"1s"},"roles":{"web":{"health":{"test":["CMD","true"],"interval":"5s","timeout":"2s","retries":3}}}}}}`))
+	m, err := manifest.DecodeJSON([]byte(`{"project":"proj","network":"overlay","apps":{"web":{"kind":"image","image":"example/web","deploy":{"drain_timeout":"1s"},"roles":{"web":{"health":{"test":["CMD","true"],"interval":"5s","timeout":"2s","retries":3}}}}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

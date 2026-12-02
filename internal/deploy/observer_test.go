@@ -15,7 +15,6 @@ import (
 	"berthy/internal/api"
 	"berthy/internal/engine"
 	"berthy/internal/logctx"
-	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
 
@@ -198,9 +197,10 @@ func TestObserverHearsAFailedDeployWithItsPublicReason(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := openStore(t)
 		obs := &recordingObserver{}
-		one := 1
-		m := manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
-		c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{unhealthy: true}, Store: s, Environment: "prod", Observer: obs}
+		m := webManifest("1m", withStartAttempts(1))
+		f := newDiagFake()
+		f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 1)[:1] }
+		c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "prod", Observer: obs}
 		op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 		if err != nil {
 			t.Fatal(err)
@@ -210,7 +210,7 @@ func TestObserverHearsAFailedDeployWithItsPublicReason(t *testing.T) {
 		if end.State != got.State || (end.State != "failed" && end.State != "rolled_back") {
 			t.Fatalf("event state %s, operation %s", end.State, got.State)
 		}
-		if end.Reason != got.Reason || end.Err != got.Err || end.Err == "" {
+		if end.Reason != got.Reason || end.Reason != "role web: task exited with code 1 (gave up after 1 failed starts)" || end.Err != got.Err || end.Err == "" {
 			t.Fatalf("event reason %q err %q, operation reason %q err %q", end.Reason, end.Err, got.Reason, got.Err)
 		}
 		if end.Digest != "sha256:"+strings.Repeat("a", 64) {

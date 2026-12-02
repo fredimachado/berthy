@@ -252,6 +252,7 @@ func TestFinalFailureCompensatesEveryVerifiedRole(t *testing.T) {
 	c, s, f := finalFixture(t, "inspect", 2)
 	m := budgetManifest()
 	a := m.Apps["web"]
+	a.Deploy.DeployTimeout = ""
 	delete(a.Roles, "b")
 	m.Apps["web"] = a
 	if prior := finalDeploy(t, c, s, "prior", "a", m); prior.State != "succeeded" {
@@ -263,6 +264,7 @@ func TestFinalFailureCompensatesEveryVerifiedRole(t *testing.T) {
 	}
 	m = budgetManifest()
 	a = m.Apps["web"]
+	a.Deploy.DeployTimeout = ""
 	a.Migrations = &manifest.Migrations{Version: []string{"version"}, Apply: []string{"apply"}}
 	m.Apps["web"] = a
 	f.oneOff.exits = []int{0, 0, 0}

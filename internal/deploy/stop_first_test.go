@@ -82,21 +82,24 @@ func TestFailedStopFirstRolloutSaysTheRoleWasDown(t *testing.T) {
 				case observed <- struct{}{}:
 				default:
 				}
-				return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
+				return []engine.ServiceTask{{ID: "bad", ContainerID: "c-bad", State: "failed", DesiredState: "shutdown", Slot: 1, Labels: labels, Image: image, Timestamp: time.Now()}}
 			}
 			return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: labels, Image: image}}
 		}
 		probe := func(sec int) engine.HealthProbe {
 			return engine.HealthProbe{Start: time.Date(2026, 11, 16, 10, 0, sec, 0, time.UTC), ExitCode: 1, Output: "not ready"}
 		}
-		f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "running", Health: "starting", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
+		f.diagnose = map[string]engine.ContainerDiagnosis{"c-good": {State: "running", Running: true, Health: "healthy"}, "c-bad": {State: "exited", Health: "unhealthy", HealthLog: []engine.HealthProbe{probe(1), probe(2), probe(3)}}}
 		f.tails = map[string]string{"c-bad": "2026-11-16T10:00:01Z stdout waiting\n"}
 		c, s := diagController(t, f)
 		if op := deployWeb(t, c, s, "first", "a", webManifest(testDeployTimeout, writableWeb)); op.State != "succeeded" {
 			t.Fatalf("first deploy %s %s", op.State, op.Err)
 		}
-		op := deployWebAfterTasks(t, c, "second", "b", webManifest("300ms", writableWeb), observed)
-		want := "role web: container never became healthy (last check: exit 1); role web was stopped first, so it was down until the previous version came back"
+		op := deployWebAfterTasks(t, c, "second", "b", webManifest("1m", func(a *manifest.App) {
+			writableWeb(a)
+			withStartAttempts(1)(a)
+		}), observed)
+		want := "role web: container never became healthy (last check: exit 1) (gave up after 1 failed starts); role web was stopped first, so it was down until the previous version came back"
 		if op.State != "rolled_back" || op.Err != "rollout failed and was cleaned up" || op.Reason != want {
 			t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
 		}
