@@ -3051,7 +3051,7 @@ berthy remove redis -e prod
 3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes. A volume another container still uses is kept and reported.
 4. **State.** The app's bindings and release are forgotten.
 
-It **keeps** volumes (unless `--volumes`), the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
+It **keeps** volumes (unless `--volumes`), the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
 
 An app that you delete from the manifest keeps running. `doctor` lists it as `orphan_apps`, and `remove` is how you take it down.
 

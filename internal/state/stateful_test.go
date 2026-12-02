@@ -186,3 +186,22 @@ func TestSchema24OnAFreshStore(t *testing.T) {
 	}
 	wantStateful(t, s, "db", false)
 }
+
+// TestForgetAppKeepsTheDesignation: remove and destroy forget an app's applied release, but its designation stays until
+// ClearStateful, so a later deploy of the same app keeps its protection.
+func TestForgetAppKeepsTheDesignation(t *testing.T) {
+	s, _, _ := testStore(t)
+	ctx := t.Context()
+	applyRelease(t, s, "db-1", "db", statefulDB)
+	for _, kind := range []string{"remove", "destroy"} {
+		op := retentionAdmit(t, s, Admission{RequestID: kind, ActorID: "alice", ActorName: "alice", Kind: kind, App: "db", PublicRequest: json.RawMessage(`{}`)})
+		if err := s.ForgetApp(ctx, op.ID, "db"); err != nil {
+			t.Fatal(err)
+		}
+		retentionFinish(t, s, op, Outcome{State: "succeeded"})
+		if _, err := s.Applied(ctx, "db"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("after %s: applied release error %v, want none applied", kind, err)
+		}
+		wantStateful(t, s, "db", true)
+	}
+}
