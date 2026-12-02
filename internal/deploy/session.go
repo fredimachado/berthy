@@ -157,6 +157,7 @@ type Session struct {
 
 	closeOnce sync.Once
 	closeErr  error
+	shutdown  atomic.Bool
 }
 
 // OpenSession checks the request and starts the command, so a refusal is known before the connection is taken over. The
@@ -292,7 +293,7 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 	}
 	var exited atomic.Bool
 	remove := func(ctx context.Context) error {
-		if !exited.Load() {
+		if !exited.Load() && !s.shutdown.Load() {
 			// The person left while the command ran. It may ignore SIGTERM, so Docker kills it after the grace; a failure to
 			// stop is not final, because the removal below kills it as well.
 			_ = e.StopContainer(ctx, container, sessionStopGrace) //nolint:errcheck // Container removal below also stops the process and determines cleanup success.
@@ -379,7 +380,7 @@ func (s *Session) Resize(ctx context.Context, size session.Size) error {
 // refusal that says so.
 func (s *Session) Wait(ctx context.Context) (int, error) { return s.wait(ctx) }
 
-// Close ends the session: it drops the stream, and for a run it stops and removes the container. An exec's command may keep
+// Close ends the session: it drops the stream, and for a run it removes the container. An exec's command may keep
 // running in its container, as with docker exec. It is idempotent.
 func (s *Session) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
@@ -399,14 +400,15 @@ func (s *Session) Close(ctx context.Context) error {
 // that the agent's stopping closed is recorded before the agent exits.
 func (c *Controller) TrackSession() (done func()) { return c.sessions.hold() }
 
-// CloseSessions closes every open session, for the agent's shutdown, and admits no more: the containers of run sessions are stopped and removed
-// before it returns, or when ctx ends.
+// CloseSessions closes every open session for the agent's shutdown and admits no more. It force-removes run session containers
+// without waiting for the stop grace, within the deadline set by ctx.
 func (c *Controller) CloseSessions(ctx context.Context) {
 	c.sessions.mu.Lock()
 	c.sessions.stopped = true
 	c.sessions.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, s := range c.sessions.all() {
+		s.shutdown.Store(true)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

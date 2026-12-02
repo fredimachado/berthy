@@ -360,8 +360,34 @@ func TestRunSessionWithoutATerminalHasNoTty(t *testing.T) {
 	}
 }
 
+type sessionCloseEngine struct {
+	*runSessionFake
+	blockStop bool
+	stopGrace int
+}
+
+func (f *sessionCloseEngine) StopContainer(ctx context.Context, id string, grace int) error {
+	f.stopGrace = grace
+	if f.blockStop {
+		f.log("stop")
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return f.runSessionFake.StopContainer(ctx, id, grace)
+}
+
+func (f *sessionCloseEngine) RemoveContainer(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		f.log("remove: " + err.Error())
+		return err
+	}
+	return f.runSessionFake.RemoveContainer(ctx, id)
+}
+
 func TestRunSessionClosedBeforeItEndsStopsAndRemovesTheContainer(t *testing.T) {
-	c, f := runSessionFixture(t)
+	c, sf := runSessionFixture(t)
+	f := &sessionCloseEngine{runSessionFake: sf}
+	c.Engine = f
 	ctx := context.Background()
 	s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}})
 	if err != nil {
@@ -373,6 +399,32 @@ func TestRunSessionClosedBeforeItEndsStopsAndRemovesTheContainer(t *testing.T) {
 	if got := f.callList(); !strings.HasSuffix(got, "stop,remove") {
 		t.Fatalf("calls %s", got)
 	}
+	if f.stopGrace != sessionStopGrace {
+		t.Errorf("stop grace = %d, want %d", f.stopGrace, sessionStopGrace)
+	}
+}
+
+func TestAgentStopRemovesARunSessionWithoutWaitingForItsStop(t *testing.T) {
+	c, sf := runSessionFixture(t)
+	f := &sessionCloseEngine{runSessionFake: sf, blockStop: true}
+	c.Engine = f
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		_, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := nameOf(sf)
+		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		c.CloseSessions(shutdownCtx)
+		if got, want := f.callList(), "create,attach ctr-"+name+",start,remove"; got != want {
+			t.Errorf("shutdown should only remove the container: got %s, want %s", got, want)
+		}
+		if nameOf(sf) != "" {
+			t.Error("container remains after shutdown")
+		}
+	})
 }
 
 func TestRunSessionPastItsTimeoutIsStoppedAndReported(t *testing.T) {
