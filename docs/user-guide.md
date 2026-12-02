@@ -108,7 +108,7 @@ A few decisions shape everything else:
 | **Token** | The secret a client sends to the agent. Each token has one hosted environment and one scope: `read`, `deploy` or `admin`. Setup makes the first `admin` token; every other token is made with `berthy token create`, kept as a digest in that environment's state, and can expire. |
 | **Agent token** | A token marked as belonging to an AI agent. On a protected environment its changes are held. It can never approve anything, and it can never make or revoke a token. |
 | **Approval** | A change that an agent token asked for on a protected environment. It waits for a person to approve or reject it, and expires after 15 minutes. |
-| **Lock** | The environment's deploy lock. A deploy takes it for its length. You can also take it by hand to freeze deploys. |
+| **Lock** | The environment's deploy lock. A deploy takes it for its length, and a deploy of every app holds it for the whole run. You can also take it by hand to freeze deploys. |
 | **Manifest** | The YAML that says what you want: `berthy.yml` plus one overlay per environment. |
 | **Overlay** | `berthy.<environment>.yml`. It changes the base manifest for one environment. |
 | **Secret** | A value the agent stores encrypted on the server, set with `berthy secret set`. The manifest names it. It never holds the value. |
@@ -1638,7 +1638,7 @@ berthy audit -e prod
 | --- | --- |
 | `berthy checks` | The stored state of the selected environment's probes and conditions, and since when. |
 | `berthy jobs` | Every scheduled or on-demand job and its last run. |
-| `berthy lock status` | Whether the deploy lock is held, by whom and why. |
+| `berthy lock status` | Whether the deploy lock is held, by whom and why, and, for a deploy of every app, its progress. |
 | `berthy backup list` | The backups in object storage. |
 | `berthy ingress status` | The tunnel, its connectors, hostnames and DNS records. |
 | `berthy approvals` | Changes waiting for a person. |
@@ -1792,7 +1792,14 @@ berthy lock release -e prod
 
 `acquire` needs `-m` (a message). While the lock is held, every deploy, from CI or an AI agent, is refused with the holder and the message. `lock status` is a read; `acquire` and `release` need a `deploy` token.
 
-Use `--lock-wait 2m` on `deploy`, `rollback`, `restart`, `scale`, `ingress apply`, `remove`, or `restore` to wait for an operation holding the lock. The CLI follows that operation and retries until admitted or the duration expires. A manual lock still refuses immediately. With `deploy` and no app, each app gets its own wait. `--json` suppresses the waiting line.
+`deploy` with no app holds one lock for the whole run, from its first app to its end, so no other deploy starts between two of its apps. `lock status` shows the run's progress, such as `run: deploy of 3 apps, 1 done`, and a deploy refused by the run says `deploy lock held by ci: deploy (deploy of 3 apps, 1 done)`. A dry run takes no lock. An older agent, which has no run leases, locks each app on its own.
+
+- Between two apps, a run's lock is an idle run lease. It ends one minute after the run's last operation ended, when no new app starts. So if the CLI dies in the middle of a run, the lock frees itself a minute after the last app's operation ends.
+- An operation that needs recovery keeps the lock until `berthy recovery resolve`.
+- If a run ends with `the deploy lock of this run could not be released; check it with berthy lock status`, the run's lock may still be held. `berthy lock status` shows whether it is and why.
+- `lock release` ends a manual lock. Only an `admin` token's `lock release` also ends another run's idle lock; with a `deploy` token it is refused.
+
+Use `--lock-wait 2m` on `deploy`, `rollback`, `restart`, `scale`, `ingress apply`, `remove`, or `restore` to wait for an operation or a deploy run holding the lock. The CLI follows that operation, or reads the lock again every second while a run is between two apps, and retries until admitted or the duration expires. A manual lock still refuses immediately. With `deploy` and no app, the wait is for the run's lock before its first app; a wait also covers the gap between two apps of another run. `--json` suppresses the waiting line.
 
 If the agent crashes in the middle of an operation, the lock stays and the operation goes to `recovery_required`. The agent tries to finish it by itself at start. If it cannot, look first, then resolve it:
 
@@ -3156,7 +3163,7 @@ Scope is the least token that may run the command. `read` < `deploy` < `admin`.
 | `jobs` | read | | Every job, its schedule, next occurrence and last run. |
 | `audit` | read | | The last 100 changes: who, what, when, outcome. |
 | `agent-info` | read | | Environment, host, protected flag, agent version. |
-| `lock status` | read | | Whether the deploy lock is held, by whom and why. |
+| `lock status` | read | | Whether the deploy lock is held, by whom and why, and, for a deploy of every app, its progress. |
 | `backup list` | read | `--backup <name>` | Backups in object storage, with their keys. |
 | `ingress status` | read | | Tunnel health, connectors, hostnames and DNS records. |
 | `approvals` | read | `--all` | Held changes (the plan column needs `deploy`). |
@@ -3169,7 +3176,7 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | Command | Scope | Flags it reads | What it does |
 | --- | --- | --- | --- |
 | `deploy <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--diff`, `--detailed-exitcode`, `--request-id`, `--manifest-dir`, `--version`, `--commit`, `--adopt`, `--replace-existing`, `--allow-recreate` | Deploy an image app or a Compose app. `--diff` shows a field comparison in a dry run or before rollout. On a protected environment a human admin may give a tag. After checkout is frozen the CLI resolves that tag, shows the pinned digest and plan, and asks before admission. CI and agent tokens still give a digest. |
-| `deploy` (no app) | deploy | `--dry-run`, `--lock-wait <duration>`, `--diff`, `--detailed-exitcode`, `--manifest-dir`, `--version` (repeatable, `<app>=<ref>`), `--commit` | Deploy every app of the manifest in `depends_on` order and stop at the first failure or hold. An image app given no version keeps the one it runs. `--diff` shows the field comparison for each app as it is reached. An interactive protected selection checks every plan before one confirmation. Refuses `--adopt`, `--replace-existing`, `--allow-recreate` and `--request-id`. |
+| `deploy` (no app) | deploy | `--dry-run`, `--lock-wait <duration>`, `--diff`, `--detailed-exitcode`, `--manifest-dir`, `--version` (repeatable, `<app>=<ref>`), `--commit` | Deploy every app of the manifest in `depends_on` order and stop at the first failure or hold. Holds one deploy lock for the whole run. An image app given no version keeps the one it runs. `--diff` shows the field comparison for each app as it is reached. An interactive protected selection checks every plan before one confirmation. Refuses `--adopt`, `--replace-existing`, `--allow-recreate` and `--request-id`. |
 | `promote <app>` | deploy | `--from` (required), `--dry-run`, `--request-id`, `--manifest-dir`, `--commit` | Deploy the applied release of the same app in `--from` to this environment after a pinned preview and confirmation. |
 | `apply` | deploy | `--dry-run`, `--manifest-dir`, `--commit` | Apply the environment settings of the manifest (probes, peers, alerts, destinations, telemetry and the rest) without deploying an app. Prints the changes, or `no changes`. Refused while the lock is held. |
 | `rollback <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--to`, `--revert-schema`, `--adopt`, `--replace-existing`, `--allow-recreate` | Return to the previous release, or the one named by `--to`. The environment's settings stay as they are. |
@@ -3178,7 +3185,7 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | `diagnostics <operation id>` | deploy | none | Evidence of a failed operation. |
 | `follow <request id>` | deploy | none | Find the operation this token admitted under a request id and follow it to its end, as the command that sent it would have. It admits nothing again. |
 | `lock acquire` | deploy | `--dry-run`, `-m`/`--message` (required) | Freeze deploys. |
-| `lock release` | deploy | `--dry-run` | Let deploys run again. It refuses `-m`. |
+| `lock release` | deploy | `--dry-run` | Let deploys run again. It refuses `-m`. It ends a manual lock; with an `admin` token it also ends an idle run lock. |
 | `ingress apply` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--manifest-dir`, `--commit`, `--replace-existing` | Create or repair the tunnel and connector, and sync routes and DNS. |
 | `job run <name>` | deploy | none | Run a job now and wait. Exit 0 only on success. |
 | `job logs <name>` | deploy | `--run` | Print the output kept of a failed or timed-out run of a job. `--run` names a run; without it, the newest run that kept output. |
