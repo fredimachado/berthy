@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -550,32 +551,52 @@ func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 	}
 }
 
-// TestChangeCommandsRefuseArgumentsAfterDashes: every change command that takes no command after -- refuses a trailing
-// flag before any request, so --dry-run there cannot run the change for real. exec, run and restore --exec still send.
+// dashDashRefuseCommands is every changeFlags command that takes no command after --, with the flags each needs so a
+// missing trailing refusal would reach the agent (or its own handler) instead of failing for an unrelated reason.
+func dashDashRefuseCommands() []changeCommand {
+	var rows []changeCommand
+	for _, cc := range append(slices.Clone(changeCommands), bannerTokenCommands...) {
+		if cc.name == "exec" || cc.name == "run" {
+			continue
+		}
+		switch cc.name {
+		case "scale":
+			cc.fixed = append(slices.Clone(cc.fixed), "--replicas", "2")
+		case "lock acquire", "recovery resolve":
+			cc.fixed = append(slices.Clone(cc.fixed), "-m", "reason")
+		case "restore":
+			cc.fixed = append(slices.Clone(cc.fixed), "--into", "vol")
+		}
+		rows = append(rows, cc)
+	}
+	return rows
+}
+
+// TestChangeCommandsRefuseArgumentsAfterDashes: every changeFlags command that takes no command after -- refuses a
+// trailing flag before any request, with that command's usage text. exec, run and restore --exec still send.
 func TestChangeCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 	var calls atomic.Int32
 	server := countingAgent(&calls)
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	withStdin(t, "postgres://db\n")
-	for _, cc := range changeCommands {
-		if cc.name == "exec" || cc.name == "run" {
-			continue
-		}
+	covered := map[string]bool{"exec": true, "run": true}
+	for _, cc := range dashDashRefuseCommands() {
+		covered[cc.name] = true
 		calls.Store(0)
 		var out, errout bytes.Buffer
 		code := Run(append(cc.argv(cfg), "--", "--dry-run"), &out, &errout)
-		if code != 2 {
-			t.Errorf("%s: exit %d stderr %q, want 2", cc.name, code, errout.String())
+		want := argumentsAfterDashDashRefusal(cc.pos[0])
+		if code != 2 || strings.TrimSpace(errout.String()) != want {
+			t.Errorf("%s: exit %d stderr %q, want 2 and %q", cc.name, code, errout.String(), want)
 		}
 		if n := calls.Load(); n != 0 {
 			t.Errorf("%s: the agent was called %d times", cc.name, n)
 		}
-		if cc.name == "restore" {
-			want := "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
-			if strings.TrimSpace(errout.String()) != want {
-				t.Errorf("restore: stderr %q, want %q", errout.String(), want)
-			}
+	}
+	for key := range changeFlags {
+		if !covered[key] {
+			t.Errorf("changeFlags key %q has no refusal or positive row", key)
 		}
 	}
 	for _, args := range [][]string{
