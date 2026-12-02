@@ -246,3 +246,38 @@ func containsAll(have, want []string) bool {
 func statefulScaleBlocker(app, service string, from, to int) string {
 	return fmt.Sprintf("stateful app %s would scale %s down from %d to %d containers; deploy with --allow-recreate and an admin token", app, service, from, to)
 }
+
+// errComposeGuard fails a guarded up whose result differs from what Compose was told to keep.
+const errComposeGuard Refusal = "Compose could not apply the change without replacing or removing a container of a stateful app; deploy with --allow-recreate and an admin token"
+
+// composeChecked is what composePlanIn read and decided: the public plan, and what a guarded up is checked against.
+type composeChecked struct {
+	Plan       ComposePlan
+	Guarded    bool                      // composeInputs.guarded() && !Adopt: up must not replace or remove a container
+	Config     composeConfigFile         // the staged file's configuration, to read the expectations again after up
+	Hashes     map[string]string         // service -> config hash the staged file asks for
+	Containers []engine.ComposeContainer // the project's containers when it was planned
+}
+
+// composeGuardHolds reports whether a guarded up left the project as Compose was told to: every container the plan saw
+// is still there under the same ID, no container of a configured service diverges from the file by composeDiverged,
+// and no container of an unconfigured service remains. One-off containers are ignored.
+func composeGuardHolds(before, after []engine.ComposeContainer, hashes map[string]string, want map[string]composeExpected) bool {
+	present := map[string]bool{}
+	for _, ctr := range after {
+		if ctr.OneOff {
+			continue
+		}
+		present[ctr.ID] = true
+		w, configured := want[ctr.Service]
+		if !configured || composeDiverged(ctr, hashes[ctr.Service], w) {
+			return false
+		}
+	}
+	for _, ctr := range before {
+		if !ctr.OneOff && !present[ctr.ID] {
+			return false
+		}
+	}
+	return true
+}

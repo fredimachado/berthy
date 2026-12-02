@@ -315,7 +315,7 @@ func TestComposeDeploySucceedsAndRecordsRelease(t *testing.T) {
 	if runner.upFile != composeFileOne || !runner.upEnvFound {
 		t.Fatalf("up saw %q (env %v)", runner.upFile, runner.upEnvFound)
 	}
-	want := []string{"up", "-d", "--remove-orphans"}
+	want := strings.Fields(guardedUp)
 	if strings.Join(runner.upArgs, " ") != strings.Join(want, " ") {
 		t.Fatalf("up args %v", runner.upArgs)
 	}
@@ -1302,12 +1302,12 @@ func TestAComposeAppOfTwoEnvironmentsRunsUnderTwoProjects(t *testing.T) {
 		runner := &fakeCompose{config: configOne, hashes: hashOne}
 		c, _ := composeController(t, runner, newComposeDocker())
 		c.Environment = env
-		plan, err := c.composePlanIn(context.Background(), t.TempDir(), Actor{Admin: true}, composeReq("compose", composeFileOne, composeApp(false)), false)
+		checked, err := c.composePlanIn(context.Background(), t.TempDir(), Actor{Admin: true}, composeReq("compose", composeFileOne, composeApp(false)), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "shop-" + env + "-db"; plan.Project != want {
-			t.Errorf("project %q, want %q", plan.Project, want)
+		if want := "shop-" + env + "-db"; checked.Plan.Project != want {
+			t.Errorf("project %q, want %q", checked.Plan.Project, want)
 		}
 		for _, run := range runner.runs {
 			if run.Project != "shop-"+env+"-db" {

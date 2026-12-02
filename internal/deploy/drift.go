@@ -247,10 +247,11 @@ func (c *Controller) composeDrift(ctx context.Context, release state.Release, m 
 	if auth != "" {
 		defer c.cleanupCompose(ctx, auth)
 	}
-	plan, err := c.composePlanIn(ctx, dir, Actor{Admin: true}, req, false)
+	checked, err := c.composePlanIn(ctx, dir, Actor{Admin: true}, req, false)
 	if err != nil {
 		return nil, err
 	}
+	plan := checked.Plan
 	var lines []string
 	for _, s := range plan.Services {
 		switch s.Action {

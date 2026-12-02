@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"berthy/internal/engine"
+	"berthy/internal/state"
 
 	"github.com/containerd/platforms"
 )
@@ -242,5 +244,198 @@ func TestStatefulScaleBlockerIsPublic(t *testing.T) {
 	}
 	if PublicMessage(statefulScaleBlocker("db", "sidecar", 1234567, 1)) {
 		t.Fatal("a seven-digit count is public")
+	}
+}
+
+const guardedUp = "up -d --no-recreate --remove-orphans=false"
+
+func TestGuardedComposeUpNeverReplacesOrRemoves(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stateful bool
+		actor    Actor
+		allow    bool
+		want     string
+	}{
+		{"stateful", true, Actor{ID: "ci"}, false, guardedUp},
+		{"stateful with an admin's --allow-recreate", true, Actor{ID: "admin", Admin: true}, true, "up -d --remove-orphans"},
+		{"not stateful", false, Actor{ID: "ci"}, false, "up -d --remove-orphans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: configOne, hashes: hashOne}
+			c, _ := composeController(t, runner, newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001")))
+			req := composeReq("up", composeFileOne, composeApp(tc.stateful))
+			req.AllowRecreate = tc.allow
+			if got := deployCompose(t, c, tc.actor, req); got.State != "succeeded" {
+				t.Fatalf("deploy %s: %s", got.State, got.Err)
+			}
+			if got := strings.Join(runner.upArgs, " "); got != tc.want {
+				t.Fatalf("up args %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// guardConfig has a full service, a service with a service reference, a service with an anonymous volume and a
+// build-only service.
+const guardConfig = `{"services":{` +
+	`"database":{"image":"alpine:3.20","networks":{"default":null},"volumes":[{"type":"volume","source":"data","target":"/data"},{"type":"image","source":"seed:1","target":"/seed"}]},` +
+	`"reader":{"image":"alpine:3.20","volumes_from":["database"]},` +
+	`"anon":{"image":"alpine:3.20","volumes":[{"type":"volume","target":"/anon"}]},` +
+	`"builder":{"build":{"context":"."}}},` +
+	`"volumes":{"data":{"name":"shop-test-db_data"}},"networks":{"default":{"name":"shop-test-db_default"}}}`
+
+func TestComposeGuardHolds(t *testing.T) {
+	cfg := parseConfig(t, guardConfig)
+	want := expectedFrom(t, cfg, compareContents, compareNetworks)
+	hashes := map[string]string{"database": "hash-database", "reader": "hash-reader", "anon": "hash-anon", "builder": "hash-builder"}
+	base := func() []engine.ComposeContainer {
+		db := compareMatching()
+		db.ConfigHash = hashes["database"]
+		return []engine.ComposeContainer{
+			db,
+			{ID: "r1", Service: "reader", ConfigHash: hashes["reader"], State: "running", ImageLabel: "sha256:alpine"},
+			{ID: "a1", Service: "anon", ConfigHash: hashes["anon"], State: "running", ImageLabel: "sha256:alpine", Volumes: []string{"3f2a9c0d1e"}},
+			{ID: "b1", Service: "builder", ConfigHash: hashes["builder"], State: "running"},
+			{ID: "o1", Service: "database", ConfigHash: "one-off", State: "exited", OneOff: true},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func([]engine.ComposeContainer) []engine.ComposeContainer
+		want bool
+	}{
+		{"the same containers", func(c []engine.ComposeContainer) []engine.ComposeContainer { return c }, true},
+		{"an ID replaced", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ID = "c9"; return c }, false},
+		{"a container gone", func(c []engine.ComposeContainer) []engine.ComposeContainer { return c[1:] }, false},
+		{"a stale hash", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ConfigHash = "hash-old"; return c }, false},
+		{"a stale hash on a service with a service reference", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[1].ConfigHash = "resolved"; return c }, true},
+		{"another image label", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ImageLabel = "sha256:old"; return c }, false},
+		{"another image-volume label", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].ImageVolumeLabel = "/seed=sha256:old"; return c }, false},
+		{"a running container without its network", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].Networks = nil; return c }, false},
+		{"an exited container without its network", func(c []engine.ComposeContainer) []engine.ComposeContainer {
+			c[0].Networks, c[0].State = nil, "exited"
+			return c
+		}, true},
+		{"an expected volume missing", func(c []engine.ComposeContainer) []engine.ComposeContainer { c[0].Volumes = nil; return c }, false},
+		{"an orphan left", func(c []engine.ComposeContainer) []engine.ComposeContainer {
+			return append(c, engine.ComposeContainer{ID: "x1", Service: "retired", ConfigHash: "hash-retired", State: "running"})
+		}, false},
+		{"a new matching container", func(c []engine.ComposeContainer) []engine.ComposeContainer {
+			extra := c[1]
+			extra.ID = "r2"
+			return append(c, extra)
+		}, true},
+		{"one-offs come and go", func(c []engine.ComposeContainer) []engine.ComposeContainer {
+			return append(c[:4], engine.ComposeContainer{ID: "o2", Service: "gone", ConfigHash: "x", State: "running", OneOff: true})
+		}, true},
+	} {
+		if got := composeGuardHolds(base(), tc.edit(base()), hashes, want); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// statefulDeployed deploys composeApp(true) once with a matching container and returns the fixture.
+func statefulDeployed(t *testing.T) (*Controller, *state.Store, *fakeCompose, *composeDocker, int64) {
+	t.Helper()
+	docker := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"))
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, s := composeControllerWithStore(t, runner, docker, openDurableStore(t))
+	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("first", composeFileOne, composeApp(true))); got.State != "succeeded" {
+		t.Fatalf("first deploy %s: %s", got.State, got.Err)
+	}
+	first, err := s.Applied(context.Background(), "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, s, runner, docker, first.ID
+}
+
+// wantGuardFailure asserts that op failed with errComposeGuard, kept the previous release and finished its run step
+// with ok false.
+func wantGuardFailure(t *testing.T, s *state.Store, op state.Operation, applied int64) {
+	t.Helper()
+	if op.State != "failed" || op.Err != string(errComposeGuard) {
+		t.Fatalf("operation %s %q, want failed with %q", op.State, op.Err, errComposeGuard)
+	}
+	rel, err := s.Applied(context.Background(), "db")
+	if err != nil || rel.ID != applied {
+		t.Fatalf("applied %+v: %v, want release %d", rel, err, applied)
+	}
+	intents, err := s.Intents(context.Background(), op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range intents {
+		if i.Ordinal == composeRunOrdinal {
+			if i.Phase != "finished" || string(i.Receipt) != `{"ok":false}` {
+				t.Fatalf("Compose up step %s %s", i.Phase, i.Receipt)
+			}
+			return
+		}
+	}
+	t.Fatal("no Compose up step")
+}
+
+func TestGuardedUpThatSkipsAChangeRecordsNoRelease(t *testing.T) {
+	c, s, runner, docker, first := statefulDeployed(t)
+	runner.onUp = func(context.Context) {
+		docker.containers = []engine.ComposeContainer{keptComposeContainer("c1", "database", "hash-old-000000000000")}
+	}
+	wantGuardFailure(t, s, deployCompose(t, c, Actor{ID: "ci"}, composeReq("skipped", composeFileOne, composeApp(true))), first)
+}
+
+func TestGuardedUpThatReplacesAContainerFails(t *testing.T) {
+	c, s, runner, docker, first := statefulDeployed(t)
+	runner.onUp = func(context.Context) {
+		docker.containers = []engine.ComposeContainer{keptComposeContainer("c2", "database", "hash-0000000000000001")}
+	}
+	wantGuardFailure(t, s, deployCompose(t, c, Actor{ID: "ci"}, composeReq("replaced", composeFileOne, composeApp(true))), first)
+}
+
+func TestGuardedUpThatLeavesAnOldImageFails(t *testing.T) {
+	c, s, runner, docker, first := statefulDeployed(t)
+	var pulled atomic.Bool
+	docker.imageContent = func(string) (engine.ImageContent, error) {
+		if pulled.Load() {
+			return engine.ImageContent{ID: "image-new"}, nil
+		}
+		return engine.ImageContent{ID: "image"}, nil
+	}
+	// up pulls a newer image for the same reference and, told not to recreate, keeps the container on the old one.
+	runner.onUp = func(context.Context) { pulled.Store(true) }
+	wantGuardFailure(t, s, deployCompose(t, c, Actor{ID: "ci"}, composeReq("pulled", composeFileOne, composeApp(true))), first)
+}
+
+func TestGuardAcceptsAFirstApplyWithVolumesFrom(t *testing.T) {
+	config := `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]},"sidecar":{"image":"alpine:3.20","volumes_from":["database"]}},"volumes":{"data":{"name":"shop-test-db_data"}}}`
+	docker := newComposeDocker()
+	runner := &fakeCompose{config: config, hashes: hashScale}
+	// Compose writes sidecar's hash from the service with its reference resolved to a container ID, so it never equals
+	// compose config --hash.
+	applied := []engine.ComposeContainer{keptComposeContainer("c1", "database", "hash-0000000000000001"), keptComposeContainer("s1", "sidecar", "resolved-hash-000000")}
+	runner.onUp = func(context.Context) { docker.containers = applied }
+	c, s := composeControllerWithStore(t, runner, docker, openDurableStore(t))
+	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("first", composeFileOne, composeApp(true))); got.State != "succeeded" {
+		t.Fatalf("first apply %s: %s", got.State, got.Err)
+	}
+	if _, err := s.Applied(context.Background(), "db"); err != nil {
+		t.Fatalf("first apply recorded no release: %v", err)
+	}
+	// The planner still compares sidecar's plain hash, so an unchanged redeploy is refused before up (R5, #322). When
+	// #322 gives such services a real change check, this leg becomes a success.
+	got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("again", composeFileOne, composeApp(true)))
+	if want := statefulBlocker("db", "sidecar", "recreate"); got.State != "failed" || got.Err != want {
+		t.Fatalf("redeploy %s %q, want %q", got.State, got.Err, want)
+	}
+	if runner.upRuns() != 1 || docker.containers[0].ID != "c1" || docker.containers[1].ID != "s1" {
+		t.Fatalf("redeploy changed the project: %d up runs, containers %+v", runner.upRuns(), docker.containers)
+	}
+}
+
+func TestErrComposeGuardIsPublic(t *testing.T) {
+	if !PublicMessage(string(errComposeGuard)) {
+		t.Fatal("the guard refusal is not public")
 	}
 }

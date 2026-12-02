@@ -1263,8 +1263,8 @@ state: succeeded
 
 1. Takes the environment's deploy lock and checks the manifest.
 2. Works out which services would be recreated and which volumes created, and prints that plan.
-3. **Stops if a `stateful` service would be recreated**, unless the command carries `--allow-recreate` (and an `admin` token). A first deploy creates things, so it needs neither.
-4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`.
+3. **Stops if a `stateful` app's service would be recreated** (because its configuration, image, networks or named volumes changed), **removed or scaled down**, unless the command carries `--allow-recreate` (and an `admin` token), which lifts this for that one deploy. A first deploy creates things, so it needs neither. Once a release with `stateful: true` is applied, a deploy that drops `stateful: true` or changes the app's kind is refused until an admin runs `berthy stateful clear APP`.
+4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`. For a `stateful` app without `--allow-recreate`, it runs `docker compose up -d --no-recreate --remove-orphans=false` instead, then checks that every container is still there and matches the file. If not, the deploy fails and records no release.
 5. Waits for five seconds of ready observations, then confirms readiness with a fresh poll before recording the release and releasing the lock.
 
 A container is ready when it runs and is healthy if it has a health check, or when Berthy observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Berthy reports `Compose project did not stay ready long enough`.

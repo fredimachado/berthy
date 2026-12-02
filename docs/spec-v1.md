@@ -790,8 +790,8 @@ An image app that sets nothing else runs with these Swarm settings.
 
 1. Take the lock and validate, as above.
 2. Work out which services would be recreated and which volumes would be created, and print that plan.
-3. If a `stateful` service would be recreated, stop unless the command carries `--allow-recreate`.
-4. Write the Compose file and environment, then run `docker compose up -d --remove-orphans`.
+3. If a `stateful` app's service would be recreated (because its configuration, image, networks or named volumes changed), removed or scaled down, stop unless the command carries `--allow-recreate` with an `admin` token, which lifts this for that one deploy. A first deploy needs neither. Once a release with `stateful: true` is applied, dropping `stateful: true` or changing the app's kind is refused until an admin runs `berthy stateful clear APP`.
+4. Write the Compose file and environment, then run `docker compose up -d --remove-orphans`. For a `stateful` app without `--allow-recreate`, run `docker compose up -d --no-recreate --remove-orphans=false` instead, then check that every container is still there and matches the file. If not, the deploy fails and records no release.
 5. Observe the project ready for five seconds and confirm it with a fresh poll before recording the deploy and releasing the lock.
 
 Berthy runs `docker compose ps --all --no-trunc --format json` and inspects containers by ID before deciding readiness. A container is ready when it runs and is healthy if it has a health check, or when it has exited with an observed code 0. This lets a finished one-shot deploy successfully. A standalone one-shot can still be running when the project passes the hold. To make the deploy wait for it to finish, make a service depend on it with `condition: service_completed_successfully`, which Compose waits for during `up`.

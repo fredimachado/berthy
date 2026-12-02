@@ -635,7 +635,7 @@ func firstDifference(p ComposePlan) string {
 }
 
 // composePlanIn plans req inside dir, which holds the staged files. It makes no changes.
-func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (plan ComposePlan, resultErr error) {
+func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (checked composeChecked, resultErr error) {
 	check := "compose overlay network"
 	defer func() {
 		if resultErr != nil {
@@ -646,68 +646,68 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	app := req.Manifest.Apps[req.App]
 	if !req.rollback {
 		if c.Engine == nil {
-			return ComposePlan{}, errComposeOverlay
+			return composeChecked{}, errComposeOverlay
 		}
 		networkName := req.Manifest.NetworkName(c.Environment)
 		network, err := c.Engine.InspectNetwork(ctx, networkName)
 		if err != nil || network.Name != networkName || network.Driver != "overlay" || network.Scope != "swarm" || !network.Attachable {
-			return ComposePlan{}, errComposeOverlay
+			return composeChecked{}, errComposeOverlay
 		}
 	}
 	check = "compose configuration"
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
 	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
 	if err != nil {
-		return ComposePlan{}, errComposeConfig
+		return composeChecked{}, errComposeConfig
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
-		return ComposePlan{}, errComposeConfig
+		return composeChecked{}, errComposeConfig
 	}
 	check = "compose networks"
 	if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
-		return ComposePlan{}, err
+		return composeChecked{}, err
 	}
 	check = "compose name reservation"
 	names, err := composeConfigNames(project, cfg, false)
 	if err != nil {
-		return ComposePlan{}, err
+		return composeChecked{}, err
 	}
 	if len(reserve) > 0 && reserve[0] != nil {
 		if !req.rollback {
 			names = append(names, state.Claim{Kind: state.ClaimNetwork, Name: req.Manifest.NetworkName(c.Environment)})
 		}
 		if err := reserve[0](names); err != nil {
-			return ComposePlan{}, sanitizeComposeConflict(err, composeClaimLabels(project, cfg))
+			return composeChecked{}, sanitizeComposeConflict(err, composeClaimLabels(project, cfg))
 		}
 	}
 	check = "compose configuration hashes"
 	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--hash", "*"}})
 	if err != nil {
-		return ComposePlan{}, errComposeConfig
+		return composeChecked{}, errComposeConfig
 	}
 	hashes, err := composeHashes(hashOut)
 	if err != nil {
-		return ComposePlan{}, err
+		return composeChecked{}, err
 	}
 	for name := range cfg.Services {
 		if hashes[name] == "" {
-			return ComposePlan{}, errComposeConfig
+			return composeChecked{}, errComposeConfig
 		}
 	}
 	check = "compose containers"
 	ce, ok := c.Engine.(composeEngine)
 	if !ok {
-		return ComposePlan{}, errComposeUnavailable
+		return composeChecked{}, errComposeUnavailable
 	}
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return ComposePlan{}, errComposePlan
+		return composeChecked{}, errComposePlan
 	}
 	var expected map[string]composeExpected
 	if app.Stateful {
 		if expected, err = c.composeExpectations(ctx, cfg); err != nil {
-			return ComposePlan{}, err
+			return composeChecked{}, err
 		}
 	}
 	check = "compose volumes"
@@ -722,11 +722,11 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 				continue
 			}
 			if inspector == nil {
-				return ComposePlan{}, errComposeUnavailable
+				return composeChecked{}, errComposeUnavailable
 			}
 			driver, options, err := inspector.InspectVolume(ctx, volume.Name)
 			if err != nil && !statusIs(err, 404) {
-				return ComposePlan{}, errComposePlan
+				return composeChecked{}, errComposePlan
 			}
 			if err == nil && ((driver != "" && driver != "local") || len(options) > 0) {
 				hostVolumes[mount.Source] = true
@@ -740,15 +740,15 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			continue
 		}
 		if v.Name == "" {
-			return ComposePlan{}, errComposeConfig
+			return composeChecked{}, errComposeConfig
 		}
 		found, err := ce.VolumeExists(ctx, v.Name)
 		if err != nil {
-			return ComposePlan{}, errComposePlan
+			return composeChecked{}, errComposePlan
 		}
 		exists[v.Name] = found
 	}
-	return buildComposePlan(composeInputs{
+	in := composeInputs{
 		Project:       project,
 		App:           req.App,
 		Root:          c.composeRoot(),
@@ -762,7 +762,8 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		VolumeExists:  exists,
 		HostVolumes:   hostVolumes,
 		Expected:      expected,
-	}), nil
+	}
+	return composeChecked{Plan: buildComposePlan(in), Guarded: in.guarded() && !in.Adopt, Config: cfg, Hashes: hashes, Containers: containers}, nil
 }
 
 // planCompose plans a Compose deploy or adoption without changing anything. Blockers are part of the plan.
@@ -788,11 +789,11 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 	if auth != "" {
 		defer c.cleanupCompose(ctx, auth)
 	}
-	plan, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt)
+	checked, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt)
 	if err != nil {
 		return Plan{}, err
 	}
-	return Plan{App: req.App, Roles: []string{}, Compose: &plan}, nil
+	return Plan{App: req.App, Roles: []string{}, Compose: &checked.Plan}, nil
 }
 
 // planComposeOperation plans a restart or scale of a Compose app. Only restart is supported. An exec is planned by execTarget.
@@ -916,10 +917,11 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 			return err
 		}
 	}
-	plan, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
+	checked, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
 	if err != nil {
 		return failPreflight(err)
 	}
+	plan := checked.Plan
 	for _, b := range plan.Blockers {
 		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(b)}) //nolint:errcheck // The first blocker determines the refusal.
 	}
@@ -975,16 +977,28 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	deadline := upStarted.Add(budget)
 	upCtx, cancel := context.WithDeadline(ctx, deadline.Add(composeUpWindow))
 	defer cancel()
-	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{
-		Project:      project,
-		Dir:          dir,
-		Args:         []string{"up", "-d", "--remove-orphans"},
-		DockerConfig: auth,
-	})
+	args := []string{"up", "-d", "--remove-orphans"}
+	if checked.Guarded {
+		// --no-recreate keeps every existing container whatever changed; =false also overrides COMPOSE_REMOVE_ORPHANS.
+		// A change that needed either shows in composeGuardHolds.
+		args = []string{"up", "-d", "--no-recreate", "--remove-orphans=false"}
+	}
+	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Args: args, DockerConfig: auth})
 	if err != nil {
 		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
 		err = errComposeUp
-	} else {
+	} else if checked.Guarded {
+		// Read the expectations again: up may have pulled a newer image for the same reference.
+		after, e1 := c.Engine.(composeEngine).ComposeContainers(upCtx, project)
+		want, e2 := c.composeExpectations(upCtx, checked.Config)
+		switch {
+		case e1 != nil || e2 != nil:
+			err = errComposeFailed
+		case !composeGuardHolds(checked.Containers, after, checked.Hashes, want):
+			err = errComposeGuard
+		}
+	}
+	if err == nil {
 		err = c.waitCompose(upCtx, project, dir, upStarted, deadline, budget)
 	}
 	if err != nil {
