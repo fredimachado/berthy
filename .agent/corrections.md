@@ -294,3 +294,11 @@
 - Proven: Removing the validation error's `Unwrap` makes the malformed HTTP 200 event produce `agent_connection_failed` and fail the CLI test.
 - Existing violations: 1 parser fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-02: Use shared lock status member names
+
+- Rule: In CLI readers, obtain agent JSON member names from the shared API declaration, because literal names drift from the wire contract.
+- Level: 2. `TestAgentJSONMemberOwnership` enforces the existing shared-member rule, and the lock-wait tests preserve incomplete-status behavior.
+- Proven: The ownership test failed on all three literal lookups before the fix.
+- Existing violations: 3 fixed, 0 baselined.
+- Follow-up: none.

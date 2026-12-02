@@ -48,10 +48,10 @@ func waitForDeployLock(ctx context.Context, client *http.Client, target *agentcl
 		}
 		var lock api.LockStatus
 		var fields map[string]json.RawMessage
-		if status.Status != http.StatusOK || json.Unmarshal(status.Data, &lock) != nil || json.Unmarshal(status.Data, &fields) != nil || (string(fields["locked"]) != "true" && string(fields["locked"]) != "false") {
+		if status.Status != http.StatusOK || json.Unmarshal(status.Data, &lock) != nil || json.Unmarshal(status.Data, &fields) != nil || (string(fields[api.JSONField[api.LockStatus]("Locked")]) != "true" && string(fields[api.JSONField[api.LockStatus]("Locked")]) != "false") {
 			return result, agentclient.ErrInvalidResponse
 		}
-		if string(fields["locked"]) == "false" {
+		if string(fields[api.JSONField[api.LockStatus]("Locked")]) == "false" {
 			return retry()
 		}
 		if lock.OperationID == nil || *lock.OperationID == "" {
