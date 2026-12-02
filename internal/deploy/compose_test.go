@@ -204,10 +204,19 @@ type composeDocker struct {
 	volumes    map[string]bool
 	// projectVolumes are the volumes Compose created for the project, found by label.
 	projectVolumes []string
+	// imageContent answers InspectImageContent; nil holds every image with the ID "image".
+	imageContent func(ref string) (engine.ImageContent, error)
 }
 
 func (d *composeDocker) ProjectVolumes(context.Context, string) ([]string, error) {
 	return d.projectVolumes, nil
+}
+
+func (d *composeDocker) InspectImageContent(_ context.Context, ref string) (engine.ImageContent, error) {
+	if d.imageContent != nil {
+		return d.imageContent(ref)
+	}
+	return engine.ImageContent{ID: "image"}, nil
 }
 
 func (d *composeDocker) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
@@ -306,7 +315,7 @@ func TestComposeDeploySucceedsAndRecordsRelease(t *testing.T) {
 	if runner.upFile != composeFileOne || !runner.upEnvFound {
 		t.Fatalf("up saw %q (env %v)", runner.upFile, runner.upEnvFound)
 	}
-	want := []string{"up", "-d", "--remove-orphans"}
+	want := strings.Fields(guardedUp)
 	if strings.Join(runner.upArgs, " ") != strings.Join(want, " ") {
 		t.Fatalf("up args %v", runner.upArgs)
 	}
@@ -505,7 +514,7 @@ func TestComposeRefusesFileWithoutContentOrForImageApps(t *testing.T) {
 }
 
 func TestComposeAdoptionRecordsReleaseWithoutUp(t *testing.T) {
-	matching := newComposeDocker(engine.ComposeContainer{ID: "c1", Service: "database", ConfigHash: "hash-0000000000000001"})
+	matching := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"))
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	c, s := composeController(t, runner, matching)
 	req := composeReq("adopt", composeFileOne, composeApp(true))
@@ -1293,12 +1302,12 @@ func TestAComposeAppOfTwoEnvironmentsRunsUnderTwoProjects(t *testing.T) {
 		runner := &fakeCompose{config: configOne, hashes: hashOne}
 		c, _ := composeController(t, runner, newComposeDocker())
 		c.Environment = env
-		plan, err := c.composePlanIn(context.Background(), t.TempDir(), Actor{Admin: true}, composeReq("compose", composeFileOne, composeApp(false)), false)
+		checked, err := c.composePlanIn(context.Background(), t.TempDir(), Actor{Admin: true}, composeReq("compose", composeFileOne, composeApp(false)), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "shop-" + env + "-db"; plan.Project != want {
-			t.Errorf("project %q, want %q", plan.Project, want)
+		if want := "shop-" + env + "-db"; checked.Plan.Project != want {
+			t.Errorf("project %q, want %q", checked.Plan.Project, want)
 		}
 		for _, run := range runner.runs {
 			if run.Project != "shop-"+env+"-db" {

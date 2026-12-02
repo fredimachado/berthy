@@ -78,7 +78,7 @@ const (
 
 // composeMessage matches the refusals a Compose plan, an adoption or an exec can name a service, port or app in. Only these
 // dynamic texts are public besides the fixed Refusal values.
-var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
+var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
 
 // composeHash matches one config hash printed by `compose config --hash`.
 var composeHash = regexp.MustCompile(`^[A-Za-z0-9:._-]{8,256}$`)
@@ -243,11 +243,20 @@ type composeConfigPort struct {
 type composeConfigMount struct {
 	Type   string `json:"type,omitempty"`
 	Source string `json:"source,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
-// composeConfigService is the part of a service the plan reads. Each field is one setting that a deploy must not use
-// unless it comes from an administrator, or is a fixed rule of its own.
+// composeConfigService is the part of a service the plan reads. Most fields are one setting that a deploy must not use
+// unless it comes from an administrator, or is a fixed rule of its own. Image, Platform, Networks, Scale and Deploy are
+// what Compose compares a container with, and the number of containers it keeps.
 type composeConfigService struct {
+	Image    string                     `json:"image,omitempty"`
+	Platform string                     `json:"platform,omitempty"`
+	Networks map[string]json.RawMessage `json:"networks,omitempty"`
+	Scale    *int                       `json:"scale,omitempty"`
+	Deploy   *struct {
+		Replicas *int `json:"replicas,omitempty"`
+	} `json:"deploy,omitempty"`
 	Build             json.RawMessage      `json:"build,omitempty"`
 	Ports             []composeConfigPort  `json:"ports,omitempty"`
 	Volumes           []composeConfigMount `json:"volumes,omitempty"`
@@ -382,8 +391,15 @@ type composeInputs struct {
 	Config        composeConfigFile
 	Hashes        map[string]string
 	Containers    []engine.ComposeContainer
-	VolumeExists  map[string]bool // by resolved volume name, for every non-external volume
-	HostVolumes   map[string]bool // by Compose volume key
+	VolumeExists  map[string]bool            // by resolved volume name, for every non-external volume
+	HostVolumes   map[string]bool            // by Compose volume key
+	Expected      map[string]composeExpected // by service; nil unless the app is stateful (then only the hash is compared)
+}
+
+// guarded reports whether the app's containers must not be recreated, removed or scaled down: a stateful app without an
+// administrator's --allow-recreate. The plan's blockers and the guarded up share it.
+func (in composeInputs) guarded() bool {
+	return in.Stateful && !in.AllowRecreate
 }
 
 func portBlocker(service, port string) string {
@@ -446,7 +462,8 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		if containers := byService[name]; len(containers) > 0 {
 			action = "keep"
 			for _, ctr := range containers {
-				if ctr.ConfigHash != in.Hashes[name] {
+				// The plain hash comparison stays for every service, also one with service references (R5).
+				if ctr.ConfigHash != in.Hashes[name] || in.Expected != nil && composeDiverged(ctr, in.Hashes[name], in.Expected[name]) {
 					action = "recreate"
 					break
 				}
@@ -481,10 +498,16 @@ func buildComposePlan(in composeInputs) ComposePlan {
 			blockers = append(blockers, hostAccessBlockers(name, in.Config.Services[name], in.Config)...)
 		}
 	}
-	if in.Stateful && !in.Adopt && !in.AllowRecreate {
+	if in.guarded() && !in.Adopt {
 		for _, s := range plan.Services {
 			if s.Action == "recreate" || s.Action == "remove" {
 				blockers = append(blockers, statefulBlocker(in.App, s.Name, s.Action))
+			}
+		}
+		// Compose removes the excess containers of a scaled-down service whatever the recreate policy.
+		for _, name := range sortedKeys(in.Config.Services) {
+			if have, want := len(byService[name]), in.Config.Services[name].scale(); have > want {
+				blockers = append(blockers, statefulScaleBlocker(in.App, name, have, want))
 			}
 		}
 	}
@@ -612,7 +635,7 @@ func firstDifference(p ComposePlan) string {
 }
 
 // composePlanIn plans req inside dir, which holds the staged files. It makes no changes.
-func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (plan ComposePlan, resultErr error) {
+func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (checked composeChecked, resultErr error) {
 	check := "compose overlay network"
 	defer func() {
 		if resultErr != nil {
@@ -623,63 +646,69 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	app := req.Manifest.Apps[req.App]
 	if !req.rollback {
 		if c.Engine == nil {
-			return ComposePlan{}, errComposeOverlay
+			return composeChecked{}, errComposeOverlay
 		}
 		networkName := req.Manifest.NetworkName(c.Environment)
 		network, err := c.Engine.InspectNetwork(ctx, networkName)
 		if err != nil || network.Name != networkName || network.Driver != "overlay" || network.Scope != "swarm" || !network.Attachable {
-			return ComposePlan{}, errComposeOverlay
+			return composeChecked{}, errComposeOverlay
 		}
 	}
 	check = "compose configuration"
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
 	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
 	if err != nil {
-		return ComposePlan{}, errComposeConfig
+		return composeChecked{}, errComposeConfig
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
-		return ComposePlan{}, errComposeConfig
+		return composeChecked{}, errComposeConfig
 	}
 	check = "compose networks"
 	if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
-		return ComposePlan{}, err
+		return composeChecked{}, err
 	}
 	check = "compose name reservation"
 	names, err := composeConfigNames(project, cfg, false)
 	if err != nil {
-		return ComposePlan{}, err
+		return composeChecked{}, err
 	}
 	if len(reserve) > 0 && reserve[0] != nil {
 		if !req.rollback {
 			names = append(names, state.Claim{Kind: state.ClaimNetwork, Name: req.Manifest.NetworkName(c.Environment)})
 		}
 		if err := reserve[0](names); err != nil {
-			return ComposePlan{}, sanitizeComposeConflict(err, composeClaimLabels(project, cfg))
+			return composeChecked{}, sanitizeComposeConflict(err, composeClaimLabels(project, cfg))
 		}
 	}
 	check = "compose configuration hashes"
 	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--hash", "*"}})
 	if err != nil {
-		return ComposePlan{}, errComposeConfig
+		return composeChecked{}, errComposeConfig
 	}
 	hashes, err := composeHashes(hashOut)
 	if err != nil {
-		return ComposePlan{}, err
+		return composeChecked{}, err
 	}
 	for name := range cfg.Services {
 		if hashes[name] == "" {
-			return ComposePlan{}, errComposeConfig
+			return composeChecked{}, errComposeConfig
 		}
 	}
 	check = "compose containers"
 	ce, ok := c.Engine.(composeEngine)
 	if !ok {
-		return ComposePlan{}, errComposeUnavailable
+		return composeChecked{}, errComposeUnavailable
 	}
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return ComposePlan{}, errComposePlan
+		return composeChecked{}, errComposePlan
+	}
+	var expected map[string]composeExpected
+	if app.Stateful {
+		if expected, err = c.composeExpectations(ctx, cfg); err != nil {
+			return composeChecked{}, err
+		}
 	}
 	check = "compose volumes"
 	inspector, _ := c.Engine.(interface {
@@ -693,11 +722,11 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 				continue
 			}
 			if inspector == nil {
-				return ComposePlan{}, errComposeUnavailable
+				return composeChecked{}, errComposeUnavailable
 			}
 			driver, options, err := inspector.InspectVolume(ctx, volume.Name)
 			if err != nil && !statusIs(err, 404) {
-				return ComposePlan{}, errComposePlan
+				return composeChecked{}, errComposePlan
 			}
 			if err == nil && ((driver != "" && driver != "local") || len(options) > 0) {
 				hostVolumes[mount.Source] = true
@@ -711,15 +740,15 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			continue
 		}
 		if v.Name == "" {
-			return ComposePlan{}, errComposeConfig
+			return composeChecked{}, errComposeConfig
 		}
 		found, err := ce.VolumeExists(ctx, v.Name)
 		if err != nil {
-			return ComposePlan{}, errComposePlan
+			return composeChecked{}, errComposePlan
 		}
 		exists[v.Name] = found
 	}
-	return buildComposePlan(composeInputs{
+	in := composeInputs{
 		Project:       project,
 		App:           req.App,
 		Root:          c.composeRoot(),
@@ -732,7 +761,9 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		Containers:    containers,
 		VolumeExists:  exists,
 		HostVolumes:   hostVolumes,
-	}), nil
+		Expected:      expected,
+	}
+	return composeChecked{Plan: buildComposePlan(in), Guarded: in.guarded() && !in.Adopt, Config: cfg, Hashes: hashes, Containers: containers}, nil
 }
 
 // planCompose plans a Compose deploy or adoption without changing anything. Blockers are part of the plan.
@@ -758,11 +789,11 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 	if auth != "" {
 		defer c.cleanupCompose(ctx, auth)
 	}
-	plan, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt)
+	checked, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt)
 	if err != nil {
 		return Plan{}, err
 	}
-	return Plan{App: req.App, Roles: []string{}, Compose: &plan}, nil
+	return Plan{App: req.App, Roles: []string{}, Compose: &checked.Plan}, nil
 }
 
 // planComposeOperation plans a restart or scale of a Compose app. Only restart is supported. An exec is planned by execTarget.
@@ -886,10 +917,11 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 			return err
 		}
 	}
-	plan, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
+	checked, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
 	if err != nil {
 		return failPreflight(err)
 	}
+	plan := checked.Plan
 	for _, b := range plan.Blockers {
 		_ = c.Store.AppendEvent(ctx, op.ID, state.Event{Kind: "blocked", Data: reasonEvent(b)}) //nolint:errcheck // The first blocker determines the refusal.
 	}
@@ -945,16 +977,28 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	deadline := upStarted.Add(budget)
 	upCtx, cancel := context.WithDeadline(ctx, deadline.Add(composeUpWindow))
 	defer cancel()
-	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{
-		Project:      project,
-		Dir:          dir,
-		Args:         []string{"up", "-d", "--remove-orphans"},
-		DockerConfig: auth,
-	})
+	args := []string{"up", "-d", "--remove-orphans"}
+	if checked.Guarded {
+		// --no-recreate keeps every existing container whatever changed; =false also overrides COMPOSE_REMOVE_ORPHANS.
+		// A change that needed either shows in composeGuardHolds.
+		args = []string{"up", "-d", "--no-recreate", "--remove-orphans=false"}
+	}
+	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Args: args, DockerConfig: auth})
 	if err != nil {
 		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
 		err = errComposeUp
-	} else {
+	} else if checked.Guarded {
+		// Read the expectations again: up may have pulled a newer image for the same reference.
+		after, e1 := c.Engine.(composeEngine).ComposeContainers(upCtx, project)
+		want, e2 := c.composeExpectations(upCtx, checked.Config)
+		switch {
+		case e1 != nil || e2 != nil:
+			err = errComposeFailed
+		case !composeGuardHolds(checked.Containers, after, checked.Hashes, want):
+			err = errComposeGuard
+		}
+	}
+	if err == nil {
 		err = c.waitCompose(upCtx, project, dir, upStarted, deadline, budget)
 	}
 	if err != nil {

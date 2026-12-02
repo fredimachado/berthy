@@ -103,7 +103,7 @@ A few decisions shape everything else:
 | **Release** | One recorded deploy of an app: the image digest (or Compose file), the commit, and the manifest at that time. Rollback goes back to a release. |
 | **Operation** | One change run by the agent: a deploy, a rollback, a restart, a restore. It has an id, a state (`running`, `succeeded`, `failed`, `rolled_back`, `interrupted`, `recovery_required`), and events you can follow. |
 | **Digest** | A `sha256:` hash that names one exact image. A tag such as `1.4.2` can move. A digest cannot. Berthy pins every deploy to a digest. |
-| **Stateful** | A Compose app marked `stateful: true`. It holds data, so Berthy never recreates or removes it unless the command says so with `--allow-recreate`. |
+| **Stateful** | A Compose app marked `stateful: true`. It holds data, so Berthy never recreates or removes it unless the command says so with `--allow-recreate`. Once a release with it is applied, the environment keeps the mark until an admin runs `berthy stateful clear`. |
 | **Protected** | An environment marked `protected: true`. The agent admits only an image digest, never a mutable tag. A human admin can still pick a tag in the CLI. The CLI resolves it and submits the digest. Changes that AI agents ask for are held until a person approves them. |
 | **Token** | The secret a client sends to the agent. Each token has one hosted environment and one scope: `read`, `deploy` or `admin`. Setup makes the first `admin` token; every other token is made with `berthy token create`, kept as a digest in that environment's state, and can expire. |
 | **Agent token** | A token marked as belonging to an AI agent. On a protected environment its changes are held. It can never approve anything, and it can never make or revoke a token. |
@@ -120,7 +120,7 @@ A few decisions shape everything else:
 | --- | --- |
 | `read` | Look: `ps`, `describe`, `logs`, `stats`, `df`, `history`, `doctor`, `audit`, `checks`, `jobs`, `backup list`, `ingress status`, `approvals`. |
 | `deploy` | Everything in `read`, plus deploy, promote, roll back, restart, scale, run jobs and backups, take the lock, apply ingress, read diagnostics. |
-| `admin` | Everything in `deploy`, plus secrets, `versions`, `exec`, `run`, `prune`, `restore`, `remove`, `destroy`, recreating stateful apps, `approve`, `reject` and `token`. A human admin token may list and resolve registry tags. An agent token cannot. |
+| `admin` | Everything in `deploy`, plus secrets, `versions`, `exec`, `run`, `prune`, `restore`, `remove`, `destroy`, recreating stateful apps, `stateful clear`, `approve`, `reject` and `token`. A human admin token may list and resolve registry tags. An agent token cannot. |
 
 ## 3. The todo app
 
@@ -831,7 +831,7 @@ These run during a deploy. [Step 6](#step-6-ship-a-new-version-of-the-api) expla
 | Key | Meaning |
 | --- | --- |
 | `file` | The Compose file, relative to the manifest directory. It must be a regular file inside it, not larger than 512 KiB. The CLI reads it and sends it with the deploy. |
-| `stateful` | `true` means a command that would recreate or remove this app is refused unless it carries `--allow-recreate` and an admin token. |
+| `stateful` | `true` means a command that would recreate or remove this app is refused unless it carries `--allow-recreate` and an admin token. Once a release with `stateful: true` is applied, a deploy that drops it or changes the app's kind is refused until an admin runs `berthy stateful clear <app>`. |
 | `project_name` | The Compose project name. Default `<project>-<environment>-<app>`, so `todo-prod-postgres`. Compose names volumes after it, so **never change it** once the app holds data. Set it to the existing name when you adopt a running project. |
 
 Compose rules to remember:
@@ -1263,8 +1263,8 @@ state: succeeded
 
 1. Takes the environment's deploy lock and checks the manifest.
 2. Works out which services would be recreated and which volumes created, and prints that plan.
-3. **Stops if a `stateful` service would be recreated**, unless the command carries `--allow-recreate` (and an `admin` token). A first deploy creates things, so it needs neither.
-4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`.
+3. **Stops if a `stateful` app's service would be recreated** (because its configuration, image, networks or named volumes changed), **removed or scaled down**, unless the command carries `--allow-recreate` (and an `admin` token), which lifts this for that one deploy. A first deploy creates things, so it needs neither. Once a release with `stateful: true` is applied, a deploy that drops `stateful: true` or changes the app's kind is refused until an admin runs `berthy stateful clear APP`, even after `remove` or `destroy`. While the app has an applied release, a deploy that moves it to another Compose project (`project_name`) is refused the same way. After `remove` or `destroy` the app has none, so it can return under another project name, with new, empty volumes beside the old ones.
+4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`. For a `stateful` app without `--allow-recreate`, it runs `docker compose up -d --no-recreate --remove-orphans=false` instead, then checks that every container is still there and matches the file. If not, the deploy fails and records no release.
 5. Waits for five seconds of ready observations, then confirms readiness with a fresh poll before recording the release and releasing the lock.
 
 A container is ready when it runs and is healthy if it has a health check, or when Berthy observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Berthy reports `Compose project did not stay ready long enough`.
@@ -2775,7 +2775,7 @@ The `--agent` flag marks it as an agent token. It works at once, as for any toke
 
 The agent checks the token and its scope as usual, then **stores the request instead of carrying it out**. Nothing changes: no operation starts and the lock is not taken. The answer is `202` with an approval id.
 
-Held: `deploy`, `apply`, `rollback`, `restart`, `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `restore`, `ingress apply`, `secret set`, both forms of `secret generate`, `secret import`, `secret rm`, `lock acquire` and `release`, `backup run`, `job run`, `job cancel`, `cancel`, `state-backup`, `recovery resolve` and `alerts test`.
+Held: `deploy`, `apply`, `rollback`, `restart`, `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `restore`, `ingress apply`, `secret set`, both forms of `secret generate`, `secret import`, `secret rm`, `lock acquire` and `release`, `backup run`, `job run`, `job cancel`, `cancel`, `state-backup`, `recovery resolve`, `stateful clear` and `alerts test`.
 
 `key rotate` is not held: an agent token is refused with `an agent token cannot rotate the state key`, whatever its scope, on every environment.
 
@@ -2914,7 +2914,7 @@ Its result is one of:
 - **Answer lost.** When the connection drops after a deploy, rollback, restart or restore was sent, the tool sends the same request again, at most twice, and the agent answers with the operation it already admitted. If every answer is lost, the result is an error with `state: "unknown"` and a `request_id`. The AI agent calls the tool again with the same arguments and that `request_id`, which follows the same operation instead of starting another. A `request_id` the AI agent gave that contains the token is not returned; it calls again with the one it gave.
 - **Refused.** The wrong scope, a held deploy lock, an unknown app: a tool error with the agent's message.
 
-Some commands have no MCP tool on purpose: `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `lock`, `ingress apply`, `job run`, `cancel`, `job cancel`, `alerts test`, `state-backup`, `key rotate`, `secret`, `recovery resolve`, `approve` and `reject`. When the write tool is available, an AI agent can deploy, roll back, restart, back up and restore within its token's scope.
+Some commands have no MCP tool on purpose: `scale`, `exec`, `run`, `prune`, `remove`, `destroy`, `lock`, `ingress apply`, `job run`, `cancel`, `job cancel`, `alerts test`, `state-backup`, `key rotate`, `secret`, `recovery resolve`, `stateful clear`, `approve` and `reject`. When the write tool is available, an AI agent can deploy, roll back, restart, back up and restore within its token's scope.
 
 The server also offers three prompts. A client lists them and a person or an agent picks one. Each is a fixed walk through the tools above, filled in with its argument. A prompt only reads.
 
@@ -3018,6 +3018,13 @@ The container is replaced and starts on the same `pgdata` volume, so the data st
 
 Only an `admin` token can pass `--allow-recreate`. On a protected environment an AI agent cannot even ask for it unreviewed: its deploy is held, and the plan carries the blocker.
 
+Dropping `stateful: true` from `postgres`, or changing its kind, is refused too, and `--allow-recreate` does not lift that. The environment keeps the designation until an admin clears it:
+
+```bash
+berthy stateful clear postgres -e prod --dry-run
+berthy stateful clear postgres -e prod     # needs an admin token
+```
+
 ---
 
 ### Step 14. Clean up
@@ -3044,7 +3051,7 @@ berthy remove redis -e prod
 3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes. A volume another container still uses is kept and reported.
 4. **State.** The app's bindings and release are forgotten.
 
-It **keeps** volumes (unless `--volumes`), the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
+It **keeps** volumes (unless `--volumes`), the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
 
 An app that you delete from the manifest keeps running. `doctor` lists it as `orphan_apps`, and `remove` is how you take it down.
 
@@ -3197,6 +3204,7 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | `run <app> -- <command>` | admin | `--dry-run`, `--request-id`, `--role`, `--timeout` | Run a command in a new container of the app's applied release, with its environment and the role's limits and named volumes, and remove the container afterwards. Image apps only. `--timeout` defaults to `1h` and runs from `1s` to `24h`. |
 | `prune` | admin | `--dry-run`, `--request-id` | Remove old images and stopped containers now. |
 | `remove <app>` | admin | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--volumes`, `--allow-recreate` | Take an app down and remove what Berthy created for it. |
+| `stateful clear <app>` | admin | `--dry-run` | Remove the app's stateful designation, so a deploy may drop `stateful: true` or change its kind. Audited as `stateful_clear:<app>`; `--dry-run` shows whether the app is designated. |
 | `destroy` | admin | `--dry-run`, `--request-id`, `--confirm` (required), `--volumes`, `--allow-recreate`, `--tunnel` | Remove everything Berthy created in the environment. |
 | `secret set <NAME>` | admin | `--dry-run`, `--registry`, `--manifest-dir`; the value is typed at a hidden prompt or piped on standard input | Store a secret. Setting a registry password again keeps its registry and updates the running services. |
 | `secret set` (no name) | admin | `--manifest-dir`; terminal input required, no `--json` or `--dry-run` | Generate declared secrets and ask for each unmet value. |
@@ -3313,7 +3321,7 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `roles` | image | map | required | The app's roles, by name, at least one. A role is a set of containers that run the image with a command, replicas and health check of its own. |
 | `file` | compose | string | required | The Compose file's path, relative to the manifest directory. No `..`. |
 | `project_name` | compose | name | `<project>-<environment>-<app>` | The Compose project name. Never change it once the app holds data. |
-| `stateful` | compose | boolean | `false` | Recreating or removing the app needs `--allow-recreate` and an `admin` token. |
+| `stateful` | compose | boolean | `false` | Recreating, removing or scaling down the app's containers needs `--allow-recreate` and an `admin` token. Once a release with `stateful: true` is applied, a deploy, rollback or adoption that drops it or changes the app's kind is refused until an admin runs `berthy stateful clear APP`. |
 | `depends_on` | both | list | none | The apps that `berthy deploy` without an app deploys before this one. Each must be another app of the manifest, listed once, with no cycle. It orders nothing else. |
 | `env` | both | map | none | The environment of the app's containers. |
 | `env.plain` | both | map | none | Variables with a value written in the manifest, which is reviewed like code. Names that start with `BERTHY_` are reserved. |
@@ -3576,7 +3584,7 @@ The agent API is HTTP and JSON. Streams (logs, metrics, operation events) use se
 | --- | --- |
 | `read` | `ps`, `describe`, `logs`, `stats`, `df`, `history`, `wait`, `doctor`, `audit`, `agent-info`, `checks`, `jobs`, `lock status`, `backup list`, `ingress status`, `approvals` (without plans), following an operation's events. |
 | `deploy` | Everything in `read`, plus `diagnostics`, `job logs`, `deploy`, `rollback`, `restart`, `scale`, `backup run`, `ingress apply`, `lock acquire`, `lock release`, `job run`, `job cancel`, `cancel`, `alerts test`, and the plans in `approvals`. |
-| `admin` | Everything in `deploy`, plus `secret`, `exec`, `run`, `prune`, `restore`, `state-backup`, `key rotate` (not for an agent token), `remove`, `destroy`, `recovery resolve`, `approve`, `reject`, `token list`, `token create`, `token revoke` (the last two never for an agent token), and the flags `--allow-recreate`, `--adopt`, `--replace-existing`, `--revert-schema`. Compose settings that reach into the host. |
+| `admin` | Everything in `deploy`, plus `secret`, `exec`, `run`, `prune`, `restore`, `state-backup`, `key rotate` (not for an agent token), `remove`, `destroy`, `recovery resolve`, `stateful clear`, `approve`, `reject`, `token list`, `token create`, `token revoke` (the last two never for an agent token), and the flags `--allow-recreate`, `--adopt`, `--replace-existing`, `--revert-schema`. Compose settings that reach into the host. |
 
 A token marked `agent` has the scope it says. The mark only decides whether its changes are held on a protected environment, and that it can never approve or reject.
 

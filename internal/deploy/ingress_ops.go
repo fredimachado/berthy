@@ -518,6 +518,11 @@ func (c *Controller) runIngress(ctx context.Context, op state.Operation, actor A
 	}
 	cp, err := c.Plan(ctx, actor, preflight)
 	if err != nil {
+		// A public refusal, such as a stateful designation of the connector's app name, names its cause, as the dry run does.
+		var r Refusal
+		if errors.As(err, &r) && PublicMessage(string(r)) {
+			return state.Outcome{State: "failed", Err: string(r)}
+		}
 		return state.Outcome{State: "failed", Err: "deployment preflight failed"}
 	}
 	tunnel := t.tunnel

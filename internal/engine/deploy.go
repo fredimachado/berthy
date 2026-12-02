@@ -108,8 +108,16 @@ func authHeader(auth *RegistryAuth) (string, error) {
 	}
 	return base64.URLEncoding.EncodeToString(b), nil
 }
+
+// dockerAPI is the API version of every request but the image content inspect, which needs 1.48 for manifest data.
+const dockerAPI = "v1.44"
+
 func (e *Engine) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
-	resp, err := e.sendRequest(ctx, method, path, body, auth, stream)
+	return e.requestAt(ctx, dockerAPI, method, path, body, auth, stream)
+}
+
+func (e *Engine) requestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
+	resp, err := e.sendRequest(ctx, version, method, path, body, auth, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +128,8 @@ func (e *Engine) request(ctx context.Context, method, path string, body []byte, 
 	return resp, nil
 }
 
-func (e *Engine) sendRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://docker/v1.44"+path, bytes.NewReader(body))
+func (e *Engine) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker/"+version+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("invalid Docker request")
 	}
@@ -152,7 +160,11 @@ func (e *Engine) sendRequest(ctx context.Context, method, path string, body []by
 	return resp, nil
 }
 func (e *Engine) jsonRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, out any) error {
-	resp, err := e.request(ctx, method, path, body, auth, false)
+	return e.jsonRequestAt(ctx, dockerAPI, method, path, body, auth, out)
+}
+
+func (e *Engine) jsonRequestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, out any) error {
+	resp, err := e.requestAt(ctx, version, method, path, body, auth, false)
 	if err != nil {
 		return err
 	}
@@ -206,7 +218,7 @@ func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, s
 	if !validSpec(spec) {
 		return fmt.Errorf("invalid service spec")
 	}
-	resp, err := e.sendRequest(ctx, "POST", "/services/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, auth, false)
+	resp, err := e.sendRequest(ctx, dockerAPI, "POST", "/services/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, auth, false)
 	if err != nil {
 		return err
 	}

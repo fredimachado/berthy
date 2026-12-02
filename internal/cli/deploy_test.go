@@ -478,3 +478,86 @@ func TestDeployRefusesALongServiceNameBeforeSendingAnything(t *testing.T) {
 		t.Fatalf("exit %d, requests %d, stdout %q, stderr %q", code, calls.Load(), out.String(), errs.String())
 	}
 }
+
+func TestStatefulClearCommandSendsItsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		extra      []string
+	}{
+		{"clear", `{"dry_run":false}`, nil},
+		{"dry run", `{"dry_run":true}`, []string{"--dry-run"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if r.Method != "POST" || r.URL.Path != "/v1/projects/demo/environments/dev/stateful/db/clear" || r.Header.Get("Authorization") != "Bearer test-token" || string(body) != tc.body {
+					t.Errorf("bad request %s %s %s", r.Method, r.URL.Path, body)
+				}
+				fmt.Fprint(w, `{"app":"db","designated":true,"cleared":false}`)
+			}))
+			defer server.Close()
+			cfg := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+			args := append([]string{"stateful", "clear", "db", "-e", "dev", "--config", cfg}, tc.extra...)
+			var out, errs bytes.Buffer
+			if code := Run(args, &out, &errs); code != 0 {
+				t.Fatalf("exit %d: %s", code, errs.String())
+			}
+		})
+	}
+	cfg := refusingAgent(t, `{"code":"operation_failed","message":"unexpected"}`)
+	for _, args := range [][]string{{"stateful", "clear"}, {"stateful", "clear", "DB!"}} {
+		var out, errs bytes.Buffer
+		if code := Run(append(args, "-e", "dev", "--config", cfg), &out, &errs); code != 2 || errs.String() != "usage: stateful clear APP -e ENV [--dry-run] [--json]\n" {
+			t.Fatalf("%v: exit %d: %q", args, code, errs.String())
+		}
+	}
+}
+
+// TestTargetCommandsRefuseArgumentsAfterDashes: a flag after -- is not read as a flag, so a command that takes none there
+// refuses it before sending anything, rather than running for real.
+func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	for _, tc := range []struct {
+		args  []string
+		usage string
+	}{
+		{[]string{"stateful", "clear", "db"}, "usage: stateful clear APP -e ENV [--dry-run] [--json]"},
+		{[]string{"cancel", "op1"}, "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"},
+		{[]string{"recovery", "resolve", "op1", "-m", "checked"}, "usage: recovery resolve OPERATION_ID -m REASON"},
+	} {
+		var out, errs bytes.Buffer
+		args := append(append(tc.args, "-e", "dev", "--config", cfg), "--", "--dry-run")
+		if code := Run(args, &out, &errs); code != 2 || errs.String() != tc.usage+"\n" {
+			t.Errorf("%v: exit %d: %q, want 2 and %q", args, code, errs.String(), tc.usage)
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("%d requests reached the agent", n)
+	}
+}
+
+// TestStatefulClearChecksItsArgumentsFirst: wrong arguments get the usage line even when the configuration cannot be read.
+func TestStatefulClearChecksItsArgumentsFirst(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	for _, tc := range []struct{ pos, trailing []string }{{[]string{"clear"}, nil}, {[]string{"clear", "DB!"}, nil}, {[]string{"clear", "db"}, []string{"--", "x"}}} {
+		var out, errs bytes.Buffer
+		args := append(append(append([]string{"stateful"}, tc.pos...), "-e", "dev", "--config", missing), tc.trailing...)
+		if code := Run(args, &out, &errs); code != 2 || errs.String() != "usage: stateful clear APP -e ENV [--dry-run] [--json]\n" {
+			t.Errorf("%v: exit %d: %q", args, code, errs.String())
+		}
+	}
+}

@@ -121,6 +121,10 @@ func (d *destroyDocker) InspectImage(_ context.Context, ref string) (engine.Imag
 	return engine.Image{ID: "image"}, nil
 }
 
+func (d *destroyDocker) InspectImageContent(context.Context, string) (engine.ImageContent, error) {
+	return engine.ImageContent{ID: "image"}, nil
+}
+
 func (d *destroyDocker) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
 	d.imu.Lock()
 	defer d.imu.Unlock()

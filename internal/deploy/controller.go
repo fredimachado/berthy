@@ -334,6 +334,12 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 		}
 		return c.plan(ctx, actor, resolved)
 	}
+	check = "stateful designation"
+	if req.Kind == "" || req.Kind == "deploy" {
+		if err := c.refuseStatefulDrop(ctx, req); err != nil {
+			return Plan{}, err
+		}
+	}
 	check = "network names"
 	if req.Kind == "" || req.Kind == "deploy" || (req.Kind == "ingress" && req.Manifest.Ingress != nil) {
 		if err := c.checkNetworkNames(ctx, req); err != nil {

@@ -605,6 +605,33 @@ func (rt *routeRuntime) handleResolve(call routeCall, read readRouteBody[api.Res
 	json.NewEncoder(w).Encode(report) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
+// handleStatefulClear removes an app's stateful designation, so a later deploy may drop stateful: true or change the
+// app's kind. A dry run reports whether the app is designated and changes nothing.
+func (rt *routeRuntime) handleStatefulClear(call routeCall, read readRouteBody[api.DryRunRequest]) {
+	w, ctx, app := call.w, call.r.Context(), call.rest[1]
+	req, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	answer := api.StatefulClear{App: app}
+	if req.DryRun {
+		answer.Designated, err = rt.d.Store.IsStateful(ctx, app)
+	} else {
+		answer.Cleared, err = rt.d.Store.ClearStateful(ctx, call.stateActor(), app)
+		answer.Designated = answer.Cleared
+	}
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(answer) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
 func (rt *routeRuntime) handleCancel(call routeCall, read readRouteBody[api.DryRunRequest]) {
 	w, ctx, id := call.w, call.r.Context(), call.rest[1]
 	d, actor := rt.d, call.actor

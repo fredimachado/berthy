@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -369,5 +370,90 @@ func TestProjectVolumesRefusesPartialInventoryWarnings(t *testing.T) {
 				t.Fatalf("complete inventory: %v %v", got, err)
 			}
 		})
+	}
+}
+
+func TestComposeContainersReportLabelsMountsAndNetworks(t *testing.T) {
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		return response(200, `[{"Id":"abc123","State":"running","Labels":{"com.docker.compose.service":"db","com.docker.compose.image":"sha256:img","com.docker.compose.image-volume-digest":"/seed=sha256:seed"},`+
+			`"Mounts":[{"Type":"volume","Name":"shop-db_z"},{"Type":"bind","Source":"/srv/conf","Name":""},{"Type":"volume","Name":"shop-db_a"}],`+
+			`"NetworkSettings":{"Networks":{"shop-test":{"NetworkID":"net-2"},"shop-db_default":{"NetworkID":"net-1"}}}}]`), nil
+	})
+	got, err := e.ComposeContainers(context.Background(), "shop-db")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("containers %+v: %v", got, err)
+	}
+	c := got[0]
+	if c.ImageLabel != "sha256:img" || c.ImageVolumeLabel != "/seed=sha256:seed" {
+		t.Fatalf("image labels %q %q", c.ImageLabel, c.ImageVolumeLabel)
+	}
+	if strings.Join(c.Volumes, ",") != "shop-db_a,shop-db_z" {
+		t.Fatalf("named volumes %q, want the volume mounts only, sorted", c.Volumes)
+	}
+	if strings.Join(c.Networks, ",") != "net-1,net-2" {
+		t.Fatalf("networks %q, want the network IDs, sorted", c.Networks)
+	}
+}
+
+func TestInspectImageContentAsksForManifestsFromAPI148(t *testing.T) {
+	const withManifests = `{"Id":"sha256:index","Os":"linux","Architecture":"amd64","Manifests":[` +
+		`{"ID":"sha256:att","Kind":"attestation","Available":true},` +
+		`{"ID":"sha256:arm","Kind":"image","Available":false,"ImageData":{"Platform":{"os":"linux","architecture":"arm64","variant":"v8"}}}]}`
+	const classic = `{"Id":"sha256:plain","Os":"linux","Architecture":"arm64","Variant":"v8"}`
+	for _, tc := range []struct {
+		name, api, body, wantPath, wantQuery string
+		check                                func(t *testing.T, got ImageContent)
+	}{
+		{"containerd store", "1.48", withManifests, "/v1.48/images/registry.local:5000/web:1/json", "manifests=1", func(t *testing.T, got ImageContent) {
+			if got.ID != "sha256:index" || got.OS != "linux" || got.Architecture != "amd64" || len(got.Manifests) != 2 {
+				t.Fatalf("content %+v", got)
+			}
+			att, arm := got.Manifests[0], got.Manifests[1]
+			if att.ID != "sha256:att" || att.Kind != "attestation" || !att.Available || att.Platform != nil {
+				t.Fatalf("attestation %+v", att)
+			}
+			if arm.ID != "sha256:arm" || arm.Kind != "image" || arm.Available || arm.Platform == nil || *arm.Platform != (Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}) {
+				t.Fatalf("image manifest %+v", arm)
+			}
+		}},
+		{"classic store on 1.48", "1.48", classic, "/v1.48/images/registry.local:5000/web:1/json", "manifests=1", func(t *testing.T, got ImageContent) {
+			if got.ID != "sha256:plain" || got.OS != "linux" || got.Architecture != "arm64" || got.Variant != "v8" || got.Manifests != nil {
+				t.Fatalf("content %+v", got)
+			}
+		}},
+		{"before 1.48", "1.47", withManifests, "/v1.44/images/registry.local:5000/web:1/json", "", func(t *testing.T, got ImageContent) {
+			if got.ID != "sha256:index" || got.Manifests != nil {
+				t.Fatalf("content %+v: no manifests are read below 1.48", got)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/version" {
+					return response(200, `{"ApiVersion":"`+tc.api+`","MinAPIVersion":"1.24"}`), nil
+				}
+				asked = append(asked, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+				return response(200, tc.body), nil
+			})
+			got, err := e.InspectImageContent(context.Background(), "registry.local:5000/web:1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "GET " + tc.wantPath + "?" + tc.wantQuery; len(asked) != 1 || asked[0] != want {
+				t.Fatalf("requests %q, want %q", asked, want)
+			}
+			tc.check(t, got)
+		})
+	}
+	missing := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/version" {
+			return response(200, `{"ApiVersion":"1.48"}`), nil
+		}
+		return response(404, `{"message":"no such image"}`), nil
+	})
+	var status *StatusError
+	if _, err := missing.InspectImageContent(context.Background(), "gone:1"); !errors.As(err, &status) || status.Code != 404 {
+		t.Fatalf("missing image: %v, want the 404", err)
 	}
 }

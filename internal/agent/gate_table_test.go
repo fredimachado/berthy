@@ -247,6 +247,9 @@ func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, 
 			}
 			return op.State
 		}},
+		"stateful clear": {"POST", "/stateful/db/clear", `{}`, durableFixture, func(f *approvalFixture) { designateDB(f.t, f.s) }, func(f *approvalFixture) string {
+			return fmt.Sprint(f.s.IsStateful(context.Background(), "db"))
+		}},
 	}
 
 }

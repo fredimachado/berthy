@@ -133,6 +133,14 @@ func (c *Controller) monitorHold() time.Duration {
 // far as a plan. A rollback runs no migration steps.
 func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Actor, req Request, rollback bool) (outcome state.Outcome, planned target) {
 	outcome = state.Outcome{State: "failed", Err: "deployment preflight failed"}
+	if err := c.refuseStatefulDrop(ctx, req); err != nil {
+		c.recordPreflight(ctx, op.ID, "stateful designation", err)
+		var refusal Refusal
+		if errors.As(err, &refusal) {
+			outcome.Err = string(refusal)
+		}
+		return // failed with no Release, which Finish accepts
+	}
 	if composeRequest(req) {
 		outcome = c.runCompose(ctx, op, actor, req, rollback)
 		return
