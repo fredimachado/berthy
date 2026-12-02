@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"berthy/internal/api"
@@ -263,5 +264,58 @@ func TestComposeDryRunIsStableForADesignatedApp(t *testing.T) {
 	}
 	if !strings.Contains(string(plans[0]), "would recreate") {
 		t.Fatalf("plan %s, want a recreate blocker", plans[0])
+	}
+}
+
+// prunedRevertFake is revertFake whose migration image has been pruned, so ensureImage would pull it. It counts pulls.
+type prunedRevertFake struct {
+	*revertFake
+	pulls atomic.Int32
+}
+
+func (f *prunedRevertFake) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
+	if ref == newImage {
+		return engine.Image{}, &engine.StatusError{Code: 404}
+	}
+	return f.revertFake.positiveEngine.InspectImage(ctx, ref)
+}
+
+func (f *prunedRevertFake) PullImage(context.Context, string, *engine.RegistryAuth) error {
+	f.pulls.Add(1)
+	return nil
+}
+
+func TestSchemaRevertToAnImageReleaseOfADesignatedAppPullsNothing(t *testing.T) {
+	dir := t.TempDir()
+	s := openStoreAt(t, dir)
+	ctx := context.Background()
+	seedDeploy(t, s, "first", oldImage, state.Outcome{State: "succeeded", SchemaBefore: "v0", SchemaAfter: "v1", Release: releaseOf(oldImage)})
+	seedDeploy(t, s, "second", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
+	// app then became a stateful Compose app, which designates it.
+	compose, _ := json.Marshal(manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"app": {Kind: "compose", File: "compose.yaml", Stateful: true}}}) //nolint:errcheck // A literal manifest always marshals.
+	seedDeploy(t, s, "compose", "", state.Outcome{State: "succeeded", Release: &state.Release{App: "app", Digest: digestOf("compose"), Manifest: compose}})
+	orderSeedTimes(t, dir, "first", "second", "compose")
+	if designated, err := s.IsStateful(ctx, "app"); err != nil || !designated {
+		t.Fatalf("app designated %v: %v", designated, err)
+	}
+	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)}}
+	op := admitRevert(t, s)
+	f := &prunedRevertFake{revertFake: newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1")}
+	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+	admin := Actor{ID: "admin", Admin: true}
+	var refusal Refusal
+	if _, err := c.Plan(ctx, admin, req); !errors.As(err, &refusal) || string(refusal) != statefulDropBlocker("app") {
+		t.Fatalf("dry run: %v, want %q", err, statefulDropBlocker("app"))
+	}
+	c.execute(ctx, op, admin, req)
+	got, err := s.Operation(ctx, op.ID)
+	if err != nil || got.State != "failed" || got.Err != statefulDropBlocker("app") {
+		t.Fatalf("operation %+v: %v, want failed %q", got, err, statefulDropBlocker("app"))
+	}
+	if n := f.pulls.Load(); n != 0 {
+		t.Fatalf("the refused revert pulled %d images", n)
+	}
+	if acquired, err := s.AcquiredImages(ctx); err != nil || len(acquired) != 0 {
+		t.Fatalf("the refused revert recorded acquired images %+v: %v", acquired, err)
 	}
 }

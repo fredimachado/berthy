@@ -86,6 +86,26 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 		}
 		return state.Outcome{State: "failed", Err: "schema revert unavailable"}
 	}
+	// The image rollback is resolved and checked against the stateful designation before anything is reserved or pulled,
+	// so a refused revert changes neither Docker nor the record of acquired images.
+	var resolved Request
+	if sr.Image != nil {
+		imgReq := req
+		imgReq.RevertSchema = false
+		imgReq.TargetRelease = sr.Image.ID
+		if resolved, err = c.rollbackRequest(ctx, imgReq); err != nil {
+			return state.Outcome{State: "failed", Err: "rollback release unavailable"}
+		}
+		resolved.Kind = "deploy"
+		if err = c.refuseStatefulDrop(ctx, resolved); err != nil {
+			c.recordPreflight(ctx, op.ID, "stateful designation", err)
+			var r Refusal
+			if errors.As(err, &r) {
+				return state.Outcome{State: "failed", Err: string(r)}
+			}
+			return state.Outcome{State: "failed", Err: "deployment preflight failed"}
+		}
+	}
 	if c.Reserve != nil {
 		claims, err := c.reserveNames(ctx, req)
 		if err != nil {
@@ -103,14 +123,6 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 	}
 	out := state.Outcome{State: "succeeded"}
 	if sr.Image != nil {
-		imgReq := req
-		imgReq.RevertSchema = false
-		imgReq.TargetRelease = sr.Image.ID
-		resolved, err := c.rollbackRequest(ctx, imgReq)
-		if err != nil {
-			return state.Outcome{State: "failed", Err: "rollback release unavailable"}
-		}
-		resolved.Kind = "deploy"
 		// The older code must serve on the newer schema before the schema moves back.
 		out, _ = c.runDeploy(ctx, op, actor, resolved, true)
 		if out.State != "succeeded" {
