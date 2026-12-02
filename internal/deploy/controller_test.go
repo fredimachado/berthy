@@ -127,37 +127,18 @@ func (e *positiveEngine) InspectContainerHealth(context.Context, string) (string
 
 func TestUnhealthyFirstReleaseRemovesCreatedService(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
+		f := newDiagFake()
+		f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 1)[:1] }
+		c, s := diagController(t, f)
+		got := deployWeb(t, c, s, "bad", "a", webManifest("1m", withStartAttempts(1)))
+		if got.State != "failed" || got.Reason != "role web: task exited with code 1 (gave up after 1 failed starts)" {
+			t.Fatalf("operation %s %q reason %q", got.State, got.Err, got.Reason)
 		}
-		key := filepath.Join(dir, "key")
-		if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
-			t.Fatal(err)
-		}
-		store, err := state.OpenForTest(dir, key, "test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { store.Close() })
-		e := &positiveEngine{unhealthy: true}
-		c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: store, Environment: "test"}
-		one := 1
-		req := Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: manifest.Manifest{Project: "proj", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Deploy: manifest.Deploy{DeployTimeout: "100ms", DrainTimeout: "1s"}, Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}}}
-		op, _, err := admit(t, &c, context.Background(), Actor{ID: "actor"}, req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := waitOperation(t, &c, op.ID)
-		if got.State != "failed" {
-			t.Fatalf("state %s: %s", got.State, got.Err)
-		}
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if e.spec != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.spec != nil {
 			t.Fatal("created service still exists")
 		}
-
 	})
 }
 
