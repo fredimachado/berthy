@@ -43,12 +43,12 @@ func (rt *routeRuntime) decideDeploy(ctx context.Context, actor deploy.Actor, sc
 	}
 	// The gate reads protection before any handler for an agent token, and answers 503 when it cannot. holds reads nothing
 	// for a person's token.
-	held, err := rt.gate.holds(ctx, actor, q.ManifestProtected)
+	held, err := rt.gate.holds(ctx, actor, bool(q.ManifestProtected))
 	if err != nil {
 		return api.AuthorizationAnswer{}, err
 	}
 	switch {
-	case adminOptions(api.DeployRequest{Adopt: q.Adopt, ReplaceExisting: q.ReplaceExisting, AllowRecreate: q.AllowRecreate}) && !actor.Admin:
+	case adminOptions(api.DeployRequest{Adopt: bool(q.Adopt), ReplaceExisting: bool(q.ReplaceExisting), AllowRecreate: bool(q.AllowRecreate)}) && !actor.Admin:
 		answer.Decision, answer.Reason = api.DecisionDenied, api.ReasonAdminOption
 	case held:
 		answer.Decision, answer.Reason = api.DecisionRequiresApproval, api.ReasonProtected

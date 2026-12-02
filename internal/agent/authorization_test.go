@@ -64,7 +64,7 @@ func realDeployBody(t *testing.T, allowRecreate, manifestProtected bool) string 
 
 func queryBody(t *testing.T, allowRecreate, manifestProtected bool) string {
 	t.Helper()
-	return string(mustJSON(t, api.AuthorizationQuery{Action: api.ActionDeploy, AllowRecreate: allowRecreate, ManifestProtected: manifestProtected}))
+	return string(mustJSON(t, api.AuthorizationQuery{Action: api.ActionDeploy, AllowRecreate: api.Flag(allowRecreate), ManifestProtected: api.Flag(manifestProtected)}))
 }
 
 // stateRows reads the environment's operation ids, approvals (id and status) and token_use rows straight from the fixture's
@@ -269,6 +269,49 @@ func TestAuthorizationQueryRefusesWhatItCannotAnswer(t *testing.T) {
 	if got, err := f.s.Approvals(t.Context(), "", f.now); err != nil || len(got) != 0 {
 		t.Fatalf("approvals = %+v, %v; want none", got, err)
 	}
+}
+
+// A boolean member of the query that is present must be a boolean: an explicit null is refused, not read as false, and
+// leaves nothing behind. A member left out still means false.
+func TestAuthorizationQueryRefusesANullBoolean(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	f.ctrl.Engine = untouchedEngine{}
+	beforeApprovals, beforeAudit, beforeFree := sideEffects(t, f)
+	beforeOps, beforeRows, beforeUse := stateRows(t, f)
+	const invalid = `{"code":"bad_request","message":"invalid request"}` + "\n"
+	for _, member := range []string{"adopt", "replace_existing", "allow_recreate", "manifest_protected"} {
+		for _, token := range []string{apDeployToken, apAgentDeploy} {
+			body := `{"action":"deploy","` + member + `":null}`
+			if w := f.call(http.MethodPost, "/authorization", token, body); w.Code != http.StatusBadRequest || w.Body.String() != invalid {
+				t.Errorf("%s from %s = %d %q, want 400 %q", body, token[:16], w.Code, w.Body.String(), invalid)
+			}
+			body = `{"action":"deploy","` + member + `":false}`
+			if w := f.call(http.MethodPost, "/authorization", token, body); w.Code != http.StatusOK {
+				t.Errorf("%s from %s = %d %s, want 200", body, token[:16], w.Code, w.Body.String())
+			}
+		}
+	}
+	if w := f.call(http.MethodPost, "/authorization", apAgentDeploy, `{"action":"deploy"}`); w.Code != http.StatusOK || w.Body.String() != answerBody(t, api.DecisionAllowed, "", callerOfToken(t, apAgentDeploy)) {
+		t.Errorf("a query without options = %d %s, want allowed", w.Code, w.Body.String())
+	}
+	afterApprovals, afterAudit, afterFree := sideEffects(t, f)
+	afterOps, afterRows, afterUse := stateRows(t, f)
+	if !reflect.DeepEqual(afterApprovals, beforeApprovals) || !reflect.DeepEqual(afterRows, beforeRows) {
+		t.Errorf("approvals changed: before %v, after %v", beforeRows, afterRows)
+	}
+	if !reflect.DeepEqual(afterAudit, beforeAudit) {
+		t.Errorf("audit rows changed: before %#v, after %#v", beforeAudit, afterAudit)
+	}
+	if !reflect.DeepEqual(afterOps, beforeOps) {
+		t.Errorf("operations changed: before %v, after %v", beforeOps, afterOps)
+	}
+	if !reflect.DeepEqual(afterUse, beforeUse) {
+		t.Errorf("token use changed: before %v, after %v", beforeUse, afterUse)
+	}
+	if !beforeFree || !afterFree {
+		t.Errorf("deploy lock free before = %t, after = %t, want both true", beforeFree, afterFree)
+	}
+	f.noOperation()
 }
 
 func TestAuthorizationQueryRecordsNoTokenUse(t *testing.T) {

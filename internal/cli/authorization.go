@@ -55,7 +55,7 @@ func runAuthorization(ctx context.Context, client *http.Client, f commandFlags, 
 	if !manifestMatchesTarget(errout, f.dir, m.Project, target.Project) {
 		return 2
 	}
-	q := api.AuthorizationQuery{Action: api.ActionDeploy, Adopt: f.adopt, ReplaceExisting: f.replace, AllowRecreate: f.allowRecreate, ManifestProtected: m.Protected}
+	q := api.AuthorizationQuery{Action: api.ActionDeploy, Adopt: api.Flag(f.adopt), ReplaceExisting: api.Flag(f.replace), AllowRecreate: api.Flag(f.allowRecreate), ManifestProtected: api.Flag(m.Protected)}
 	payload, _ := json.Marshal(q) //nolint:errcheck // The query holds only a string and booleans.
 	result, err := askAgent(ctx, client, agentURL(target.Base, target.Prefix, "authorization"), target.Token, http.MethodPost, payload)
 	switch {

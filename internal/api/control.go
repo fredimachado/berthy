@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
 
 type DryRunRequest struct {
 	DryRun bool `json:"dry_run"`
@@ -40,10 +44,29 @@ type CallerInfo struct {
 // it on. Answering it changes nothing.
 type AuthorizationQuery struct {
 	Action            string `json:"action"`
-	Adopt             bool   `json:"adopt,omitempty"`
-	ReplaceExisting   bool   `json:"replace_existing,omitempty"`
-	AllowRecreate     bool   `json:"allow_recreate,omitempty"`
-	ManifestProtected bool   `json:"manifest_protected,omitempty"`
+	Adopt             Flag   `json:"adopt,omitempty"`
+	ReplaceExisting   Flag   `json:"replace_existing,omitempty"`
+	AllowRecreate     Flag   `json:"allow_recreate,omitempty"`
+	ManifestProtected Flag   `json:"manifest_protected,omitempty"`
+}
+
+// Flag is a boolean member that is true or false when present: an explicit null is refused, not read as false, so a query
+// cannot be answered for options its sender did not state. A member left out is false.
+type Flag bool
+
+// ErrNullFlag is the error for a Flag member whose value is null.
+var ErrNullFlag = errors.New("a boolean member is null")
+
+func (f *Flag) UnmarshalJSON(data []byte) error {
+	var b *bool
+	if err := json.Unmarshal(data, &b); err != nil {
+		return err
+	}
+	if b == nil {
+		return ErrNullFlag
+	}
+	*f = Flag(*b)
+	return nil
 }
 
 // AuthorizationAnswer is what admission would decide for an AuthorizationQuery now. It grants nothing: the change itself is
