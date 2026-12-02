@@ -7,14 +7,14 @@ set -uo pipefail
 tag=$REG/e2e/web:stateful-$PROJECT-$ENVN
 keep='["sleep", "3600"]'
 
-# The tag must be absent before this run makes it: a complete image listing without it proves that, and only a tag this run
-# made is removed on exit.
-if ! images=$(d image ls --format '{{.Repository}}:{{.Tag}}' 2>&1); then
+# The tag must be absent before this run makes it: a successful listing filtered to exactly that reference, with no output,
+# proves that, and only a tag this run made is removed on exit.
+if ! images=$(d image ls --filter "reference=$tag" --format '{{.Repository}}:{{.Tag}}' 2>&1); then
   fail "list images before tagging" "$images"
   finish
 fi
-if printf '%s\n' "$images" | grep -Fxq -- "$tag"; then
-  fail "the fixture starts without the scenario's image tag" "$tag exists"
+if [ -n "$images" ]; then
+  fail "the fixture starts without the scenario's image tag" "$images"
   finish
 fi
 out=$(d pull "$REG/e2e/web@$WEB_V1_DIGEST" 2>&1); code=$?
