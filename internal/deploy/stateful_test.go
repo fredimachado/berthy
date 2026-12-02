@@ -277,7 +277,7 @@ func (f *prunedRevertFake) InspectImage(ctx context.Context, ref string) (engine
 	if ref == newImage {
 		return engine.Image{}, &engine.StatusError{Code: 404}
 	}
-	return f.revertFake.positiveEngine.InspectImage(ctx, ref)
+	return f.positiveEngine.InspectImage(ctx, ref)
 }
 
 func (f *prunedRevertFake) PullImage(context.Context, string, *engine.RegistryAuth) error {
