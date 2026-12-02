@@ -3,8 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,6 +128,7 @@ var changeFlags = map[string][]string{
 	"wait":                     withRemoteFlags("--role", "--timeout", "--healthy"),
 	"history":                  withRemoteFlags("--diff"),
 	"diagnostics":              withRemoteFlags(),
+	"follow":                   withRemoteFlags(),
 	"audit":                    withRemoteFlags(),
 	"lock status":              withRemoteFlags(),
 	"lock acquire":             withRemoteFlags("--dry-run", "--message"),
@@ -273,6 +272,9 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 			case "--commit":
 				f.commit = v
 			case "--request-id":
+				if !api.ValidRequestID(v) {
+					return f, errors.New("invalid --request-id: use 1 to 128 letters, digits, '.', '_' or '-', starting with a letter or digit")
+				}
 				f.id = v
 			case "--role":
 				f.role = v
@@ -659,16 +661,15 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	if cmd == "state-backup" {
 		return runStateBackupCommand(ctx, f, u, prefix, token, out, errout)
 	}
-	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "list" && slices.Contains(f.given, "--manifest-dir") {
-		return runSecretList(ctx, f, u, prefix, token, out, errout)
-	}
-	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "set" {
-		return runSecretSetMissing(ctx, f, target, f.dir, out, errout)
-	}
-	if cmd == "secret" && len(f.pos) == 1 && f.pos[0] == "generate" {
-		return runSecretGenerateDeclared(ctx, f, target, f.dir, out, errout)
+	if cmd == "secret" {
+		if exit, ok := runSecretSubcommand(ctx, f, u, prefix, token, target, out, errout); ok {
+			return exit
+		}
 	}
 	client := newDeploymentHTTPClient()
+	if cmd == "follow" {
+		return runFollow(ctx, client, target, f, out, errout)
+	}
 	if cmd == "promote" {
 		return runPromote(ctx, client, target, cfgPath, f.from, f, out, errout)
 	}
@@ -718,7 +719,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		req.Command = f.command
 		req.Timeout = f.timeout
 		if f.id == "" {
-			if req.RequestID, err = newRequestID(); err != nil {
+			if req.RequestID, err = agentclient.NewRequestID(); err != nil {
 				return 1
 			}
 		}
@@ -864,7 +865,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		}
 		id := f.id
 		if id == "" {
-			if id, err = newRequestID(); err != nil {
+			if id, err = agentclient.NewRequestID(); err != nil {
 				return 1
 			}
 		}
@@ -967,7 +968,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				return 1
 			}
 			if req.RequestID == "" {
-				if req.RequestID, err = newRequestID(); err != nil {
+				if req.RequestID, err = agentclient.NewRequestID(); err != nil {
 					return 1
 				}
 			}
@@ -1056,6 +1057,23 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		client = agentclient.WithTimeout(client, 11*time.Minute)
 	}
 	return sendCommand(ctx, client, u, prefix, token, method, endpoint, body, f, cmd, out, errout, enteredValues...)
+}
+
+// runSecretSubcommand serves the secret subcommands runDeployment hands off whole: list with --manifest-dir, and set and
+// generate without names. ok is false for every other secret command, which runDeployment sends itself.
+func runSecretSubcommand(ctx context.Context, f commandFlags, u *url.URL, prefix, token string, target *agentclient.Target, out, errout io.Writer) (exit int, ok bool) {
+	if len(f.pos) != 1 {
+		return 0, false
+	}
+	switch {
+	case f.pos[0] == "list" && slices.Contains(f.given, "--manifest-dir"):
+		return runSecretList(ctx, f, u, prefix, token, out, errout), true
+	case f.pos[0] == "set":
+		return runSecretSetMissing(ctx, f, target, f.dir, out, errout), true
+	case f.pos[0] == "generate":
+		return runSecretGenerateDeclared(ctx, f, target, f.dir, out, errout), true
+	}
+	return 0, false
 }
 
 func requestWaitLabel(cmd string, f commandFlags, method string) string {
@@ -1147,23 +1165,28 @@ func sendCommand(ctx context.Context, client *http.Client, base *url.URL, prefix
 			return 1
 		}
 	}
+	send := func() (agentclient.Result, error) { return askAgent(ctx, client, u, token, method, payload) }
+	if id, ok := changeRequestID(body); ok {
+		once := send
+		send = func() (agentclient.Result, error) { return agentclient.SendChange(ctx, id, once) }
+	}
 	progress := startWait(errout, !f.json, requestWaitLabel(cmd, f, method))
-	result, err := askAgent(ctx, client, u, token, method, payload)
+	result, err := send()
 	progress.Close()
 	if err != nil {
 		extra := append([]string{f.redactToken}, enteredValues...)
-		printAgentRequestError(out, errout, *target, err, f.json, extra...)
+		printChangeSendError(out, errout, *target, err, f.json, extra...)
 		return 1
 	}
 	if f.lockWait != "" && result.Status == http.StatusConflict {
-		result, err = waitForDeployLock(ctx, client, target, u, method, payload, f, result, errout)
+		result, err = waitForDeployLock(ctx, client, target, send, f, result, errout)
 		if err != nil {
 			var message lockWaitMessage
 			if errors.As(err, &message) {
 				fmt.Fprintln(errout, safeSecretText(message.Error(), token))
 			} else {
 				extra := append([]string{f.redactToken}, enteredValues...)
-				printAgentRequestError(out, errout, *target, err, f.json, extra...)
+				printChangeSendError(out, errout, *target, err, f.json, extra...)
 			}
 			return 1
 		}
@@ -1287,6 +1310,19 @@ func agentURL(base *url.URL, prefix, endpoint string) *url.URL {
 	return &copied
 }
 
+// changeRequestID returns the request id of a change the agent admits: a DeployRequest or RestoreRequest that is not a dry run.
+// Only such a change is sent again when its answer is lost, because the agent answers a repeat of its request id with the
+// operation it already admitted.
+func changeRequestID(body any) (string, bool) {
+	switch b := body.(type) {
+	case api.DeployRequest:
+		return b.RequestID, b.RequestID != "" && !b.DryRun
+	case api.RestoreRequest:
+		return b.RequestID, b.RequestID != "" && !b.DryRun
+	}
+	return "", false
+}
+
 // askAgent sends one request and reads its bounded response.
 func askAgent(ctx context.Context, client *http.Client, u *url.URL, token, method string, payload []byte) (agentclient.Result, error) {
 	resp, err := agentclient.Send(ctx, client, method, u.String(), token, payload)
@@ -1299,15 +1335,6 @@ func askAgent(ctx context.Context, client *http.Client, u *url.URL, token, metho
 		return agentclient.Result{}, agentclient.ErrInvalidResponse
 	}
 	return agentclient.Result{Status: resp.StatusCode, Data: data, Older: agentclient.IsOlderAgent(resp)}, nil
-}
-
-// newRequestID is a fresh random request ID, which the agent uses to recognize a retry of the same request.
-func newRequestID() (string, error) {
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(random[:]), nil
 }
 
 func printResponse(out, errout io.Writer, b []byte, asJSON bool) int {

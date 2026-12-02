@@ -193,6 +193,37 @@ func TestRetiredRequestCannotStartAnotherOperation(t *testing.T) {
 	}
 }
 
+// A lost answer is recovered by request id alone, whether the operation is still journaled or already retired.
+func TestOperationForRequest(t *testing.T) {
+	s, _, _ := testStore(t)
+	ctx := t.Context()
+	retired := retentionAdmit(t, s, Admission{RequestID: "retired", ActorID: "first-actor", Kind: "deploy", App: "api", RequestHash: [32]byte{1}, PublicRequest: []byte(`{}`)})
+	retentionFinish(t, s, retired, Outcome{State: "failed"})
+	var live Operation
+	for i := range 6 {
+		live = retentionAdmit(t, s, Admission{RequestID: fmt.Sprintf("live-%d", i), ActorID: "second-actor", Kind: "deploy", App: "api", PublicRequest: []byte(`{}`)})
+		retentionFinish(t, s, live, Outcome{State: "failed"})
+	}
+	if n := counted(t, s, `SELECT count(*) FROM operations WHERE id=?`, retired.ID); n != 0 {
+		t.Fatalf("fixture operation not retired: %d full records", n)
+	}
+	if n := counted(t, s, `SELECT count(*) FROM operations WHERE id=?`, live.ID); n != 1 {
+		t.Fatalf("fixture operation retired: %d full records", n)
+	}
+	for _, want := range []Operation{retired, live} {
+		got, err := s.OperationForRequest(ctx, want.RequestID)
+		if err != nil || got.ID != want.ID || got.ActorID != want.ActorID || got.State != "failed" || got.Kind != "deploy" || got.App != "api" {
+			t.Errorf("request %s: operation %+v, error %v; want %s of %s", want.RequestID, got, err, want.ID, want.ActorID)
+		}
+	}
+	if _, err := s.OperationForRequest(ctx, "unknown"); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("unknown request: %v, want sql.ErrNoRows", err)
+	}
+	if _, err := s.AdmissionForRequest(ctx, "retired", "second-actor", [32]byte{1}); !errors.Is(err, ErrConflict) {
+		t.Errorf("another actor's retired request: %v, want ErrConflict", err)
+	}
+}
+
 func TestRetiredOperationKeepsAuditAndDiagnosticEvidence(t *testing.T) {
 	s, _, _ := testStore(t)
 	ctx := t.Context()

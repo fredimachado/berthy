@@ -217,7 +217,7 @@ func runPromote(ctx context.Context, c *http.Client, dst *agentclient.Target, cf
 	}
 	req := api.DeployRequest{App: f.pos[0], Commit: f.commit, RequestID: f.id, DryRun: true}
 	if req.RequestID == "" {
-		req.RequestID, err = newRequestID()
+		req.RequestID, err = agentclient.NewRequestID()
 		if err != nil {
 			return fail(err)
 		}

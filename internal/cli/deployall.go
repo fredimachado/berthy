@@ -156,7 +156,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		} else if m.Apps[app].Kind == "image" {
 			req.KeepVersion = true
 		}
-		if req.RequestID, err = newRequestID(); err != nil {
+		if req.RequestID, err = agentclient.NewRequestID(); err != nil {
 			return 1
 		}
 		step.req = req
@@ -177,7 +177,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		fmt.Fprintf(errout, "apps %s: %v (nothing was deployed)\n", strings.Join(composeApps, ", "), err)
 		return 1
 	}
-	client := agentclient.NewHTTPClient()
+	client := newDeploymentHTTPClient()
 	warnCheckout(errout, f.commit, co)
 	if len(tags) == 0 || m.Protected {
 		if e := refuseLocalChanges(ctx, client, target, m.Protected, co); e != nil {

@@ -401,12 +401,18 @@ func operationQuery(row interface{ Scan(...any) error }) (Operation, error) {
 	return o, err
 }
 
-// AdmissionForRequest finds an existing admission and enforces request idempotency.
-func (s *Store) AdmissionForRequest(ctx context.Context, requestID, actorID string, hash [32]byte) (Operation, error) {
+// OperationForRequest returns the live or retired operation admitted under requestID, or sql.ErrNoRows.
+func (s *Store) OperationForRequest(ctx context.Context, requestID string) (Operation, error) {
 	op, err := operationQuery(s.queryRow(ctx, `SELECT id,request_id,actor_id,actor_name,remote,kind,app,commit_sha,request_hash,public_request,state,started,error,schema_before,schema_after,reason,modified,no_return FROM operations WHERE environment=? AND request_id=?`, s.env, requestID))
 	if errors.Is(err, sql.ErrNoRows) {
-		op, err = retiredOperation(s.queryRow(ctx, retiredOperationSelection+`a.retired_request_id=?`, s.env, requestID))
+		return retiredOperation(s.queryRow(ctx, retiredOperationSelection+`a.retired_request_id=?`, s.env, requestID))
 	}
+	return op, err
+}
+
+// AdmissionForRequest finds an existing admission and enforces request idempotency.
+func (s *Store) AdmissionForRequest(ctx context.Context, requestID, actorID string, hash [32]byte) (Operation, error) {
+	op, err := s.OperationForRequest(ctx, requestID)
 	if err != nil {
 		return Operation{}, err
 	}

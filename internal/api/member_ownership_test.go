@@ -81,8 +81,9 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/setup.go:setupReport:tag:target":                      1,
 		"cli/setup.go:setupReport:tag:token":                       1,
 		"cli/version.go:runVersion:tag:version":                    1,
-		"cli/agent_error.go:printAgentRequestError:tag:code":       1,
-		"cli/agent_error.go:printAgentRequestError:tag:reason":     1,
+		"cli/agent_error.go:connectionFailure:tag:code":            1,
+		"cli/agent_error.go:connectionFailure:tag:reason":          1,
+		"cli/agent_error.go:connectionFailure:tag:request_id":      1,
 		"cli/secretset.go:cloudflarePermission:tag:key":            1,
 		"cli/secretset.go:cloudflarePermission:tag:type":           1,
 		"cli/secretimport.go:runSecretList:tag:secrets":            1,
@@ -98,9 +99,12 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"agentclient/operation_events.go:readOperationEvents:switch:id": 1,
 		// MCP tool inputs, replies and backup query.
 		"mcp/server.go:NewServer:index:command":           1,
+		"mcp/server.go:NewServer:index:request_id":        1, // the schema allows a string only
 		"mcp/server.go:check:list:role":                   1,
+		"mcp/server.go:check:list:request_id":             1, // the fields check() knows
 		"mcp/server.go:check:list:version":                1,
 		"mcp/server.go:check:map key:role":                1,
+		"mcp/server.go:check:map key:request_id":          1, // which fields an input has
 		"mcp/server.go:check:map key:version":             1,
 		"mcp/server.go:execute:map key:approval_id":       1,
 		"mcp/server.go:execute:map key:dry_run":           1,
@@ -114,10 +118,12 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"mcp/server.go:commandResult:tag:key":             1,
 		"mcp/server.go:commandResult:tag:operation_id":    1,
 		"mcp/server.go:commandResult:tag:reason":          1,
+		"mcp/server.go:commandResult:tag:request_id":      1, // the id of a change whose every answer was lost
 		"mcp/server.go:commandResult:tag:state":           1,
 		"mcp/server.go:diagnosticsInput:tag:operation_id": 1,
 		"mcp/server.go:executeInput:tag:command":          1,
 		"mcp/server.go:executeInput:tag:dry_run":          1,
+		"mcp/server.go:executeInput:tag:request_id":       1, // the id to continue a lost change with
 		"mcp/server.go:executeInput:tag:role":             1,
 		"mcp/server.go:executeInput:tag:version":          1,
 		"mcp/server.go:logsInput:tag:role":                1,

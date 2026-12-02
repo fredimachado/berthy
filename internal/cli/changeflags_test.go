@@ -52,6 +52,7 @@ var changeCommands = []changeCommand{
 	{name: "wait", pos: []string{"wait", "api"}},
 	{name: "history", pos: []string{"history", "api"}},
 	{name: "diagnostics", pos: []string{"diagnostics", "op1"}},
+	{name: "follow", pos: []string{"follow", "r1"}},
 	{name: "audit", pos: []string{"audit"}},
 	{name: "lock status", pos: []string{"lock", "status"}},
 	{name: "lock acquire", pos: []string{"lock", "acquire"}},

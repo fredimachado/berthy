@@ -569,6 +569,7 @@ A new version can fail to start for reasons only its own output explains: a miss
 - When `docker compose up` fails, its diagnostic keeps the newest 200 lines of stderr, up to 64 KiB, with managed secrets, filled sensitive templates and bearer tokens for the environment redacted.
 - **Reading it.** `berthy diagnostics <operation id> -e <env>` prints it for a person, and `--json` prints it for an agent; the id is in the output of the failed command and in `berthy history`. The API serves it at `GET /v1/projects/<project>/environments/<env>/operations/<id>/diagnostics`. It needs the `deploy` scope, not `read`: application output can hold personal data that a read-only token should not see. An operation without evidence answers 404.
 - **After journal expiry.** The operation ID still returns a compact terminal status and matches idempotent retries. Audit attribution and decisions survive. Detailed events, service specs and command output can expire. Diagnostics keep their own window, and an approved `exec` or `run` keeps its output receipt while the approval result is available.
+- **By request id.** `GET /v1/projects/<project>/environments/<env>/requests/<request id>` (`deploy`) answers the operation that the calling token admitted under that request id, in the same form as `operations/<id>`, before and after journal expiry. A request id is 1 to 128 letters, digits, `.`, `_` or `-`, and starts with a letter or digit; any other answers 400 `invalid request id`. An unknown id, or one that another token admitted, answers 404 `operation not found`. The read changes nothing, so an agent token's request is answered at once on a protected environment, not held for approval.
 
 ### Deploy lock
 
@@ -1073,17 +1074,18 @@ Tool names follow those of the Aspire MCP server, so an AI agent can ask a deplo
 
 | `command` | Fields | Scope the token needs |
 | --- | --- | --- |
-| `deploy` | `resource_name`, `version` (an image app; a Compose app takes none), `dry_run` | `deploy` |
-| `rollback` | `resource_name`, `to` (a release id; default the previous one), `dry_run` | `deploy` |
-| `restart` | `resource_name`, `role`, `dry_run` | `deploy` |
+| `deploy` | `resource_name`, `version` (an image app; a Compose app takes none), `dry_run`, `request_id` | `deploy` |
+| `rollback` | `resource_name`, `to` (a release id; default the previous one), `dry_run`, `request_id` | `deploy` |
+| `restart` | `resource_name`, `role`, `dry_run`, `request_id` | `deploy` |
 | `backup_run` | `backup_name` (no `dry_run`) | `deploy` |
-| `restore` | `backup_key` (from `list_backups`), `into_volume`, `dry_run` | `admin` |
+| `restore` | `backup_key` (from `list_backups`), `into_volume`, `dry_run`, `request_id` | `admin` |
 
 The result of `execute_resource_command` is one of:
 
 - **Done or failed.** A started operation is followed until it ends, for at most 10 minutes: `{"operation_id", "state", "reason"}` (a backup run has `backup_run_id` and `key` instead). `state` is the agent's: `succeeded`, `failed`, `rolled_back`, `interrupted`, `recovery_required`, or `running` when the bound passed first. Any state but `succeeded` and `running` is marked as a tool error, and the text points to `get_deploy_diagnostics`.
 - **Held.** On a protected environment an agent token's change is not carried out (see "Approval for AI agents on protected environments"). The result is `{"status": "held for approval", "approval_id", "expires", "plan"}`, it is not an error, and the text says `held for approval <id>: a person must run berthy approve <id>`. The AI agent has to tell the person and not retry; `list_approvals` shows later whether it was approved, rejected or expired.
 - **Plan.** With `dry_run`, `{"dry_run": true, "plan": ...}`: the plan that `--dry-run` prints. It is never held.
+- **Answer lost.** A deploy, rollback, restart or restore carries a request id: a random one, or the `request_id` the call gives (1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit; an empty string, `null` and any use with a dry run or `backup_run` are refused before a request is sent). When the connection drops after the change was sent, the tool sends the same request again, after 1 s and then 2 s, and the agent answers with the operation it already admitted. If every answer is lost, the result is a tool error `{"state": "unknown", "request_id"}` whose text is the connection diagnostic followed by `request id <id>: the agent may have admitted this change; call execute_resource_command again with the same arguments and this request_id to follow it instead of starting another`. A given `request_id` that contains the token is not returned; the text then says to call again with the `request_id` the call gave. Only a failure that may have come after the request reached the agent is resent: the connection closed or reset, or the answer timed out. A request that could not connect, or that failed before it was written, reached nothing; it is sent once and its error names no request id, as are a dry run and a backup run.
 - **Refused.** A 400, 403, 409 or other refusal of the agent (the wrong scope, a held deploy lock, an unknown app or a manifest that does not allow the image) is a tool error carrying the agent's message, never a protocol error.
 
 The server offers three prompts over `prompts/list` and `prompts/get`, and advertises the `prompts` capability. The initialize result lists them in its instructions. Each prompt is a fixed recipe over the tools above, filled in with its argument. It only reads: it never calls `execute_resource_command`, and it never calls the agent itself.
