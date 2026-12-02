@@ -57,6 +57,36 @@ func TestDeployRefusalNamesTheLockHolder(t *testing.T) {
 	}
 }
 
+// A refused promote carries the source environment's token besides the active one, and a command may carry entered values:
+// the holder line hides each of them, like the refusal line above it.
+func TestLockHolderRedactsTheRefusalValues(t *testing.T) {
+	const token, source, entered = "s3cret-agent-token", "s3cret-source-token", "s3cret-entered-value"
+	f, err := parseDeploymentArgs("deploy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.redactToken = source
+	client := &http.Client{Transport: progressRoundTrip(func(r *http.Request) (*http.Response, error) {
+		reply := func(status int, body string) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}
+		switch {
+		case r.Method == http.MethodPost:
+			return reply(409, `{"code":"conflict","message":"environment or request conflict"}`)
+		case r.URL.Path == "/v1/lock":
+			return reply(200, `{"locked":true,"holder":"ci `+entered+`","reason":"deploy `+source+`","operation_id":"op-`+entered+`"}`)
+		}
+		return nil, fmt.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+	})}
+	base, _ := url.Parse("http://agent.invalid")
+	var out, errs bytes.Buffer
+	code := sendCommand(context.Background(), client, base, "/v1/", token, "POST", "deploys", map[string]string{"request_id": "same"}, f, "deploy", &out, &errs, entered)
+	want := "deploy lock held by ci [redacted]: deploy [redacted] (operation op-[redacted])\n"
+	if code != 1 || !strings.HasSuffix(errs.String(), want) || strings.Contains(errs.String(), "s3cret") {
+		t.Fatalf("exit=%d stderr=%q, want it to end with %q and hold no secret", code, errs.String(), want)
+	}
+}
+
 func TestLockStatusShowsRunProgress(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"run", `{"locked":true,"holder":"ci","run":{"apps":3,"done":2}}`, "run: deploy of 3 apps, 2 done\n"},

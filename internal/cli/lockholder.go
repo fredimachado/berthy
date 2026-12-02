@@ -34,21 +34,23 @@ func lockRun(v any) (api.LockRun, bool) {
 
 // printLockHolder reads the deploy lock after a 409 and prints who holds it and why, with the progress of a run or the
 // holding operation. A read that fails or finds no lock prints nothing: the line only adds to the refusal already printed.
-func printLockHolder(ctx context.Context, client *http.Client, target *agentclient.Target, errout io.Writer, human bool) {
+// values are the secrets the refusal line hides (the active token, a promotion's source token, entered values); the line
+// hides them too.
+func printLockHolder(ctx context.Context, client *http.Client, target *agentclient.Target, errout io.Writer, human bool, values ...string) {
 	result, err := askAgent(ctx, client, agentURL(target.Base, target.Prefix, "lock"), target.Token, http.MethodGet, nil)
 	var lock api.LockStatus
 	if err != nil || result.Status != http.StatusOK || json.Unmarshal(result.Data, &lock) != nil || !lock.Locked || lock.Holder == nil {
 		return
 	}
-	line := "deploy lock held by " + safeSecretText(*lock.Holder, target.Token)
+	line := "deploy lock held by " + safeSecretText(*lock.Holder, values...)
 	if lock.Reason != nil && *lock.Reason != "" {
-		line += ": " + safeSecretText(*lock.Reason, target.Token)
+		line += ": " + safeSecretText(*lock.Reason, values...)
 	}
 	switch {
 	case lock.Run != nil:
 		line += " (" + runProgress(*lock.Run) + ")"
 	case lock.OperationID != nil && *lock.OperationID != "":
-		line += " (operation " + safeSecretText(*lock.OperationID, target.Token) + ")"
+		line += " (operation " + safeSecretText(*lock.OperationID, values...) + ")"
 	}
 	fmt.Fprintln(errout, styleFor(errout, human).paint(toneInfo, line))
 }
