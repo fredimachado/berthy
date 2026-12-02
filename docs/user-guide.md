@@ -2842,6 +2842,8 @@ At startup, the server lists `execute_resource_command` only when `GET whoami` d
 berthy mcp offers read tools only: the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)
 ```
 
+For example, the v0.8.0 agent still answers `list_resources` in this mode. Restart the MCP server after upgrading the agent or changing the token so it checks write access again.
+
 The tools:
 
 | Tool | Same as | Inputs |

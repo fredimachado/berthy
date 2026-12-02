@@ -32,7 +32,7 @@ Berthy makes choices so that you do not have to. If you disagree with several of
 - Volume backups to S3-compatible storage with restore, and snapshots of the agent's own state.
 - `berthy setup` installs Docker, Swarm and the agent on a bare Linux server over SSH.
 - A terminal UI (`berthy ui`) for apps, logs, server metrics and approvals, with restart, rollback and approve from the keyboard.
-- An MCP server (`berthy mcp`) that offers changes only to an agent token, whose changes on a protected environment wait for a person's approval.
+- An MCP server (`berthy mcp`) that offers changes only to an agent token with the deploy or admin scope. Changes on a protected environment wait for a person's approval.
 
 ## Quick start
 
