@@ -24,14 +24,16 @@ import (
 // service spec that is live, like Swarm's, so evidence read after the service was deleted is gone.
 type diagFake struct {
 	*positiveEngine
-	fmu      sync.Mutex
-	calls    []string
-	tasksFor func(generation, image string) []engine.ServiceTask
-	diagnose map[string]engine.ContainerDiagnosis
-	tails    map[string]string
-	exits    []int
-	versions []string
-	waitErr  error
+	fmu           sync.Mutex
+	calls         []string
+	tasksFor      func(generation, image string) []engine.ServiceTask
+	diagnose      map[string]engine.ContainerDiagnosis
+	tails         map[string]string
+	exits         []int
+	versions      []string
+	waitErr       error
+	diagnoseError func(context.Context) error
+	tailError     func(context.Context) error
 }
 
 func (f *diagFake) record(call string) {
@@ -99,18 +101,24 @@ func (f *diagFake) DeleteService(ctx context.Context, id string) error {
 	f.record("DeleteService")
 	return f.positiveEngine.DeleteService(ctx, id)
 }
-func (f *diagFake) DiagnoseContainer(_ context.Context, id string) (engine.ContainerDiagnosis, error) {
+func (f *diagFake) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
 	f.record("Diagnose:" + id)
+	if f.diagnoseError != nil {
+		return engine.ContainerDiagnosis{}, f.diagnoseError(ctx)
+	}
 	d, ok := f.diagnose[id]
 	if !ok {
 		return engine.ContainerDiagnosis{}, errors.New("no such container")
 	}
 	return d, nil
 }
-func (f *diagFake) LogTail(_ context.Context, id string, lines, maxBytes int) (string, bool, error) {
+func (f *diagFake) LogTail(ctx context.Context, id string, lines, maxBytes int) (string, bool, error) {
 	f.record("LogTail:" + id)
 	if lines != 200 || maxBytes != 64<<10 {
 		return "", false, errors.New("unexpected tail bounds")
+	}
+	if f.tailError != nil {
+		return "", false, f.tailError(ctx)
 	}
 	text, ok := f.tails[id]
 	if !ok {
@@ -401,6 +409,63 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 				}
 				if op.State != "failed" || op.Reason != tc.reason {
 					t.Fatalf("operation %s %q reason %q", op.State, op.Err, op.Reason)
+				}
+			})
+		})
+	}
+}
+
+func TestDeployReasonAndNotesWhenContainerEvidenceIsUnreadable(t *testing.T) {
+	waitForDeadline := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	notFound := func(context.Context) error { return &engine.StatusError{Code: 404} }
+	unavailable := func(context.Context) error { return errors.New("private Docker error") }
+	const deadline = "role second: deploy deadline exceeded before the task was healthy"
+	for _, tc := range []struct {
+		name, state, swarmError, reason string
+		inspectErr, logsErr             func(context.Context) error
+		publicError                     string
+	}{
+		{"deadline", "starting", "", deadline, waitForDeadline, waitForDeadline, "container inspect timed out; logs timed out"},
+		{"not found", "starting", "", deadline, notFound, notFound, "container not found"},
+		{"logs not found", "starting", "", deadline, nil, notFound, "container not found"},
+		{"unavailable", "starting", "", deadline, unavailable, unavailable, "container unavailable; logs unavailable"},
+		{"rejected", "rejected", "no suitable node", "role second: task failed: no suitable node", unavailable, unavailable, "no suitable node; container unavailable; logs unavailable"},
+		{"failed without a Swarm error", "failed", "", "role second: task failed", unavailable, unavailable, "container unavailable; logs unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				observed := make(chan struct{}, 1)
+				f := newDiagFake()
+				f.diagnoseError, f.tailError = tc.inspectErr, tc.logsErr
+				f.diagnose = map[string]engine.ContainerDiagnosis{"c2": {State: "starting"}}
+				f.tasksFor = func(generation, _ string) []engine.ServiceTask {
+					select {
+					case observed <- struct{}{}:
+					default:
+					}
+					return []engine.ServiceTask{{
+						ID: "t2", State: tc.state, DesiredState: "running", Slot: 1, ContainerID: "c2", Err: tc.swarmError,
+						Labels: map[string]string{"berthy.operation": generation},
+					}}
+				}
+				c, s := diagController(t, f)
+				m := webManifest("200ms", nil)
+				roles := m.Apps["web"].Roles
+				roles["second"] = roles["web"]
+				delete(roles, "web")
+				op := deployWebAfterTasks(t, c, "first", "a", m, observed)
+				if op.State != "failed" || op.Reason != tc.reason {
+					t.Errorf("operation %s reason %q, want failed with reason %q", op.State, op.Reason, tc.reason)
+				}
+				got := storedDiagnostics(t, s, op.ID)
+				if len(got) != 1 {
+					t.Fatalf("diagnostics %+v, want one task", got)
+				}
+				if got[0].Error != tc.publicError {
+					t.Errorf("stored diagnostic error %q, want %q", got[0].Error, tc.publicError)
 				}
 			})
 		})

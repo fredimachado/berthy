@@ -1867,6 +1867,8 @@ A new version can fail for reasons only its own output explains: a missing setti
 
    Berthy skips tasks that are ready when it captures diagnostics and keeps evidence of exited tasks. For each role of the new version, diagnostics show the newest tasks with evidence (at most 5 per role), including Swarm state and error, exit code, whether the container was killed for lack of memory, the health state and the last five health-check results, and the last 200 lines of its output. A failed hook or migration leaves the same for its container. Secret values are replaced by `[redacted]`. The evidence of the newest 50 operations is kept, at most 1 MiB each. It needs a `deploy` token, not `read`, because application output can hold personal data.
 
+   If a container or its logs cannot be read, the diagnostic's error text includes a capture note. Docker 404 responses show as `container not found`. Read deadlines show as `container inspect timed out` or `logs timed out`. Other read errors show as `container unavailable` or `logs unavailable`.
+
    After an operation journal expires, its ID still answers status with a compact terminal record. Audit entries and request replay protection survive. Detailed steps and command output can expire with the journal. Diagnostics have their own limit, and an approved `exec` or `run` keeps its output while the approval result is available.
 
 #### Roll back
