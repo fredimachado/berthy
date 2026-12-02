@@ -36,6 +36,40 @@ type CallerInfo struct {
 	Agent bool   `json:"agent"`
 }
 
+// AuthorizationQuery is the body of POST authorization: a change the calling token proposes, by the inputs admission decides
+// it on. Answering it changes nothing.
+type AuthorizationQuery struct {
+	Action            string `json:"action"`
+	Adopt             bool   `json:"adopt,omitempty"`
+	ReplaceExisting   bool   `json:"replace_existing,omitempty"`
+	AllowRecreate     bool   `json:"allow_recreate,omitempty"`
+	ManifestProtected bool   `json:"manifest_protected,omitempty"`
+}
+
+// AuthorizationAnswer is what admission would decide for an AuthorizationQuery now. It grants nothing: the change itself is
+// checked again when it is sent.
+type AuthorizationAnswer struct {
+	Decision string     `json:"decision"`
+	Reason   string     `json:"reason"`
+	Caller   CallerInfo `json:"caller"`
+}
+
+// The supported actions, decisions and reasons. AuthorizationReasons lists the reasons each decision can carry; the agent
+// produces only these pairs and the CLI accepts only these.
+const (
+	ActionDeploy             = "deploy"
+	DecisionAllowed          = "allowed"
+	DecisionRequiresApproval = "requires_approval"
+	DecisionDenied           = "denied"
+	ReasonProtected          = "protected"    // an agent token's change on a protected environment, or one whose manifest protects it
+	ReasonToken              = "token"        // the token may not make this change
+	ReasonAdminOption        = "admin_option" // --adopt, --replace-existing or --allow-recreate without an admin token
+)
+
+var AuthorizationReasons = map[string][]string{
+	DecisionAllowed: {""}, DecisionRequiresApproval: {ReasonProtected}, DecisionDenied: {ReasonToken, ReasonAdminOption},
+}
+
 type TokenCreateResult struct {
 	Action  string     `json:"action,omitempty"`
 	Agent   bool       `json:"agent"`
