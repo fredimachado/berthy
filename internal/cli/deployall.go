@@ -156,7 +156,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		} else if m.Apps[app].Kind == "image" {
 			req.KeepVersion = true
 		}
-		if req.RequestID, err = newRequestID(); err != nil {
+		if req.RequestID, err = agentclient.NewRequestID(); err != nil {
 			return 1
 		}
 		step.req = req

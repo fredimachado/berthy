@@ -3,8 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -718,7 +716,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		req.Command = f.command
 		req.Timeout = f.timeout
 		if f.id == "" {
-			if req.RequestID, err = newRequestID(); err != nil {
+			if req.RequestID, err = agentclient.NewRequestID(); err != nil {
 				return 1
 			}
 		}
@@ -864,7 +862,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		}
 		id := f.id
 		if id == "" {
-			if id, err = newRequestID(); err != nil {
+			if id, err = agentclient.NewRequestID(); err != nil {
 				return 1
 			}
 		}
@@ -967,7 +965,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 				return 1
 			}
 			if req.RequestID == "" {
-				if req.RequestID, err = newRequestID(); err != nil {
+				if req.RequestID, err = agentclient.NewRequestID(); err != nil {
 					return 1
 				}
 			}
@@ -1299,15 +1297,6 @@ func askAgent(ctx context.Context, client *http.Client, u *url.URL, token, metho
 		return agentclient.Result{}, agentclient.ErrInvalidResponse
 	}
 	return agentclient.Result{Status: resp.StatusCode, Data: data, Older: agentclient.IsOlderAgent(resp)}, nil
-}
-
-// newRequestID is a fresh random request ID, which the agent uses to recognize a retry of the same request.
-func newRequestID() (string, error) {
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(random[:]), nil
 }
 
 func printResponse(out, errout io.Writer, b []byte, asJSON bool) int {
