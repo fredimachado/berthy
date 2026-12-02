@@ -135,6 +135,12 @@ type ComposeContainer struct {
 	// container, or 0 when it gave none.
 	State  string
 	Number int
+	// ImageLabel and ImageVolumeLabel are Compose's com.docker.compose.image and com.docker.compose.image-volume-digest
+	// labels, "" when absent.
+	ImageLabel, ImageVolumeLabel string
+	// Volumes are the names of the named volumes mounted in the container, and Networks the IDs of the networks it is
+	// attached to, each sorted.
+	Volumes, Networks []string
 }
 
 // ComposeContainers lists every container of a Compose project, stopped ones included.
@@ -148,9 +154,13 @@ func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]Compo
 	}
 	q := url.Values{"all": {"1"}, "filters": {string(f)}}
 	var raw []struct {
-		Id     string
-		State  string
-		Labels map[string]string
+		Id              string
+		State           string
+		Labels          map[string]string
+		Mounts          []struct{ Type, Name string }
+		NetworkSettings *struct {
+			Networks map[string]struct{ NetworkID string }
+		}
 	}
 	if err = e.jsonRequest(ctx, "GET", "/containers/json?"+q.Encode(), nil, nil, &raw); err != nil {
 		return nil, err
@@ -161,13 +171,30 @@ func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]Compo
 			return nil, err
 		}
 		number, _ := strconv.Atoi(c.Labels["com.docker.compose.container-number"]) //nolint:errcheck // The parsed number is used for ordering even when the label is malformed.
+		var volumes, networks []string
+		for _, m := range c.Mounts {
+			if m.Type == "volume" {
+				volumes = append(volumes, m.Name)
+			}
+		}
+		if c.NetworkSettings != nil {
+			for _, n := range c.NetworkSettings.Networks {
+				networks = append(networks, n.NetworkID)
+			}
+		}
+		sort.Strings(volumes)
+		sort.Strings(networks)
 		out = append(out, ComposeContainer{
-			State:      c.State,
-			Number:     number,
-			ID:         c.Id,
-			Service:    c.Labels["com.docker.compose.service"],
-			ConfigHash: c.Labels["com.docker.compose.config-hash"],
-			OneOff:     strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true"),
+			State:            c.State,
+			Number:           number,
+			ID:               c.Id,
+			Service:          c.Labels["com.docker.compose.service"],
+			ConfigHash:       c.Labels["com.docker.compose.config-hash"],
+			OneOff:           strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true"),
+			ImageLabel:       c.Labels["com.docker.compose.image"],
+			ImageVolumeLabel: c.Labels["com.docker.compose.image-volume-digest"],
+			Volumes:          volumes,
+			Networks:         networks,
 		})
 	}
 	return out, nil

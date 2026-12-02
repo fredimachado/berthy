@@ -448,8 +448,8 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		checks = append(checks, api.Check{Name: "docker", Critical: true, Detail: "unavailable"})
 	} else {
 		checks = append(checks, api.Check{Name: "docker", OK: true, Critical: true, Detail: "available"})
-		minVersion, minOK := compareVersion(dockerVersion.MinAPIVersion, "1.44")
-		maxVersion, maxOK := compareVersion(dockerVersion.APIVersion, "1.44")
+		minVersion, minOK := engine.CompareAPIVersion(dockerVersion.MinAPIVersion, "1.44")
+		maxVersion, maxOK := engine.CompareAPIVersion(dockerVersion.APIVersion, "1.44")
 		compatible := minOK && maxOK && minVersion <= 0 && maxVersion >= 0
 		checks = append(checks, api.Check{Name: "docker_api", OK: compatible, Critical: true, Detail: dockerVersion.MinAPIVersion + " - " + dockerVersion.APIVersion})
 		if compatible {
@@ -550,30 +550,6 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	}
 	w.WriteHeader(public.Status)
 	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
-}
-
-func compareVersion(a, b string) (int, bool) {
-	parse := func(v string) (int, int, bool) {
-		major, minor, found := strings.Cut(v, ".")
-		if !found || major == "" || minor == "" || strings.Trim(major, "0123456789") != "" || strings.Trim(minor, "0123456789") != "" {
-			return 0, 0, false
-		}
-		m, err := strconv.Atoi(major)
-		if err != nil {
-			return 0, 0, false
-		}
-		n, err := strconv.Atoi(minor)
-		return m, n, err == nil
-	}
-	am, an, aOK := parse(a)
-	bm, bn, bOK := parse(b)
-	if !aOK || !bOK {
-		return 0, false
-	}
-	if am != bm {
-		return am - bm, true
-	}
-	return an - bn, true
 }
 
 func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, lim *limits, keep func() func(map[string]string) bool) {
