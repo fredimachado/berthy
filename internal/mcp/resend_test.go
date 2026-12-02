@@ -166,6 +166,20 @@ func TestExecuteContinuesAGivenRequestID(t *testing.T) {
 	})
 }
 
+// A dry run admits nothing, so a lost answer is not resent and names no request id to continue with.
+func TestExecuteDryRunWithALostAnswerIsSentOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		cfg, posts := resendConfig(t, func(int) (reply, error) { return reply{}, io.ErrUnexpectedEOF })
+		res := executeArgs(t, cfg, map[string]any{"resource_name": "api", "command": "restart", "dry_run": true})
+		raw, _ := json.Marshal(res)
+		if len(*posts) != 1 || time.Since(start) != 0 || !res.IsError || text(t, res) != lostReason+"\n" || res.StructuredContent != nil ||
+			strings.Contains(string(raw), "request_id") || strings.Contains(string(raw), "request id") {
+			t.Fatalf("POSTs %q after %v, is_error=%t result=%s", bodies(*posts), time.Since(start), res.IsError, raw)
+		}
+	})
+}
+
 // A backup run carries no request id, so a lost answer cannot be told from a second run: it is sent once.
 func TestExecuteBackupRunIsSentOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -17,8 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
 	"berthy/internal/api"
+	"berthy/internal/dialtest"
 )
 
 const (
@@ -306,20 +306,37 @@ func TestRequestIDFlagRefusesWhatFollowCannotTake(t *testing.T) {
 // An agent that refuses the connection never saw the change: it is tried once, and nothing says it may have been admitted.
 func TestRefusedChangeIsNotResent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := agentclient.NewHTTPClient()
-		transport := client.Transport.(*http.Transport)
-		dial := transport.DialContext
-		dials := 0
-		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			dials++
-			return dial(ctx, network, address)
-		}
-		base, _ := url.Parse("http://127.0.0.1:1")
+		client, dials := countingDialtestClient()
+		base, _ := url.Parse("http://" + dialtest.Refused)
 		start := time.Now()
 		var out, errs bytes.Buffer
 		code := sendCommand(t.Context(), client, base, "/v1/", "token", "POST", "prune", api.DeployRequest{RequestID: resendID}, commandFlags{}, "prune", &out, &errs)
-		if want := "agent connection failed at 127.0.0.1:1: connection refused\n"; code != 1 || dials != 1 || time.Since(start) != 0 || errs.String() != want || out.Len() != 0 {
-			t.Fatalf("exit=%d dials=%d elapsed=%v stdout=%q stderr=%q, want one attempt and %q", code, dials, time.Since(start), out.String(), errs.String(), want)
+		if want := "agent connection failed at " + dialtest.Refused + ": connection refused\n"; code != 1 || *dials != 1 || time.Since(start) != 0 || errs.String() != want || out.Len() != 0 {
+			t.Fatalf("exit=%d dials=%d elapsed=%v stdout=%q stderr=%q, want one attempt and %q", code, *dials, time.Since(start), out.String(), errs.String(), want)
+		}
+	})
+}
+
+// countingDialtestClient is a dialtest client that counts its dials.
+func countingDialtestClient() (*http.Client, *int) {
+	dials := 0
+	return &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials++
+		return dialtest.Dial(ctx, network, address)
+	}}}, &dials
+}
+
+// A token with a line break is refused by the transport before it dials: nothing reached the agent, so the change is sent once
+// and nothing says it may have been admitted.
+func TestChangeTheTransportRefusesIsNotResent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, dials := countingDialtestClient()
+		base, _ := url.Parse("http://agent.invalid")
+		start := time.Now()
+		var out, errs bytes.Buffer
+		code := sendCommand(t.Context(), client, base, "/v1/", "token\n", "POST", "restart", api.DeployRequest{App: "web", RequestID: resendID}, commandFlags{}, "restart", &out, &errs)
+		if code != 1 || *dials != 0 || time.Since(start) != 0 || errs.String() != resendDiagnostic+"\n" || out.Len() != 0 {
+			t.Fatalf("exit=%d dials=%d elapsed=%v stdout=%q stderr=%q, want no dial, no wait and only %q", code, *dials, time.Since(start), out.String(), errs.String(), resendDiagnostic)
 		}
 	})
 }

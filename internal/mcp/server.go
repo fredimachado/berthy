@@ -108,6 +108,9 @@ func NewServer(c Config) *sdk.Server {
 		}
 		if schema, err := jsonschema.For[executeInput](nil); err == nil {
 			schema.Properties["command"].Enum = []any{"deploy", "rollback", "restart", "backup_run", "restore"}
+			// request_id is a *string only to tell an absent id from an empty one; null is not an id.
+			requestID := schema.Properties["request_id"]
+			requestID.Types, requestID.Type = nil, "string"
 			execute.InputSchema = schema
 		}
 		sdk.AddTool(s, execute, t.execute)
@@ -147,16 +150,16 @@ type waitInput struct {
 }
 
 type executeInput struct {
-	Command      string `json:"command" jsonschema:"what to do: deploy, rollback, restart, backup_run or restore"`
-	ResourceName string `json:"resource_name,omitempty" jsonschema:"the app, for deploy, rollback and restart"`
-	Version      string `json:"version,omitempty" jsonschema:"deploy only: the image tag or digest to deploy (an image app; a Compose app takes none)"`
-	To           int64  `json:"to,omitempty" jsonschema:"rollback only: the release id to return to; default the previous one"`
-	Role         string `json:"role,omitempty" jsonschema:"restart only: restart this role only"`
-	BackupName   string `json:"backup_name,omitempty" jsonschema:"backup_run only: the backup to run, as the manifest names it"`
-	BackupKey    string `json:"backup_key,omitempty" jsonschema:"restore only: the key of the backup, from list_backups"`
-	IntoVolume   string `json:"into_volume,omitempty" jsonschema:"restore only: the name of the new Docker volume to restore into"`
-	DryRun       bool   `json:"dry_run,omitempty" jsonschema:"show the plan and change nothing (not for backup_run)"`
-	RequestID    string `json:"request_id,omitempty" jsonschema:"to continue a change whose answer was lost: the request_id that result returned; deploy, rollback, restart and restore only"`
+	Command      string  `json:"command" jsonschema:"what to do: deploy, rollback, restart, backup_run or restore"`
+	ResourceName string  `json:"resource_name,omitempty" jsonschema:"the app, for deploy, rollback and restart"`
+	Version      string  `json:"version,omitempty" jsonschema:"deploy only: the image tag or digest to deploy (an image app; a Compose app takes none)"`
+	To           int64   `json:"to,omitempty" jsonschema:"rollback only: the release id to return to; default the previous one"`
+	Role         string  `json:"role,omitempty" jsonschema:"restart only: restart this role only"`
+	BackupName   string  `json:"backup_name,omitempty" jsonschema:"backup_run only: the backup to run, as the manifest names it"`
+	BackupKey    string  `json:"backup_key,omitempty" jsonschema:"restore only: the key of the backup, from list_backups"`
+	IntoVolume   string  `json:"into_volume,omitempty" jsonschema:"restore only: the name of the new Docker volume to restore into"`
+	DryRun       bool    `json:"dry_run,omitempty" jsonschema:"show the plan and change nothing (not for backup_run)"`
+	RequestID    *string `json:"request_id,omitempty" jsonschema:"to continue a change whose answer was lost: the request_id that result returned; deploy, rollback, restart and restore only"`
 }
 
 // failure is the error of a tool: the message goes to the caller as a tool error, never as a protocol error.
@@ -513,7 +516,7 @@ func (in executeInput) check() error {
 	present := map[string]bool{
 		"resource_name": in.ResourceName != "", "version": in.Version != "", "to": in.To != 0, "role": in.Role != "",
 		"backup_name": in.BackupName != "", "backup_key": in.BackupKey != "", "into_volume": in.IntoVolume != "",
-		"request_id": in.RequestID != "",
+		"request_id": in.RequestID != nil,
 	}
 	var required, allowed []string
 	switch in.Command {
@@ -548,10 +551,10 @@ func (in executeInput) check() error {
 	if in.To < 0 {
 		return errors.New("to must be a release id of 1 or more")
 	}
-	if in.RequestID != "" && in.DryRun {
+	if in.RequestID != nil && in.DryRun {
 		return errors.New("request_id does not apply to a dry run")
 	}
-	if in.RequestID != "" && !api.ValidRequestID(in.RequestID) {
+	if in.RequestID != nil && !api.ValidRequestID(*in.RequestID) {
 		return errors.New("request_id must be 1 to 128 letters, digits, '.', '_' or '-', starting with a letter or digit")
 	}
 	return nil
@@ -570,8 +573,11 @@ func (t *tools) execute(ctx context.Context, _ *sdk.CallToolRequest, in executeI
 	if err := in.check(); err != nil {
 		return nil, nil, t.fail("%s", err)
 	}
-	id := in.RequestID
-	if id == "" {
+	// An absent request_id gets a new one; a supplied one, even empty, has passed check.
+	var id string
+	if in.RequestID != nil {
+		id = *in.RequestID
+	} else {
 		var err error
 		if id, err = agentclient.NewRequestID(); err != nil {
 			return nil, nil, t.fail("cannot make a request id")

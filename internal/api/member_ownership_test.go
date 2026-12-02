@@ -99,6 +99,7 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"agentclient/operation_events.go:readOperationEvents:switch:id": 1,
 		// MCP tool inputs, replies and backup query.
 		"mcp/server.go:NewServer:index:command":           1,
+		"mcp/server.go:NewServer:index:request_id":        1, // the schema allows a string only
 		"mcp/server.go:check:list:role":                   1,
 		"mcp/server.go:check:list:request_id":             1, // the fields check() knows
 		"mcp/server.go:check:list:version":                1,

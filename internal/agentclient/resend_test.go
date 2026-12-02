@@ -245,6 +245,66 @@ func TestSendChangeDoesNotResendWhenNothingWasSent(t *testing.T) {
 	}
 }
 
+// Only a failure that may have come after the request reached the agent is resent: the connection closed or reset while the
+// request was written or its answer awaited, or the answer timed out. Anything else failed before the request left.
+func TestSendChangeResendsOnlyAfterAFailureThatMayHaveReachedTheAgent(t *testing.T) {
+	post := func(err error) error { return &url.Error{Op: "Post", URL: "x", Err: err} }
+	for _, tc := range []struct {
+		name    string
+		err     error
+		resends bool
+	}{
+		{"closed", post(io.EOF), true},
+		{"closed inside the answer", post(io.ErrUnexpectedEOF), true},
+		{"reset", post(&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), true},
+		{"broken pipe", post(&net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", syscall.EPIPE)}), true},
+		{"reset on Windows", post(&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))}), true},
+		{"aborted on Windows", post(&net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("wsasend", syscall.Errno(10053))}), true},
+		{"read timeout", post(&net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}), true},
+		{"refused", dialFailure(syscall.ECONNREFUSED), false},
+		{"dial timeout", dialFailure(os.ErrDeadlineExceeded), false},
+		{"invalid header", post(errors.New(`net/http: invalid header field value for "Authorization"`)), false},
+		{"unsupported scheme", post(errors.New(`unsupported protocol scheme "ftp"`)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				_, err := SendChange(t.Context(), "r1", func() (Result, error) {
+					calls++
+					return Result{}, tc.err
+				})
+				lost := errors.As(err, new(*LostAnswerError))
+				if tc.resends && (calls != ChangeSends || !lost) || !tc.resends && (calls != 1 || err != tc.err) {
+					t.Fatalf("%d calls, error %#v; want resends=%t", calls, err, tc.resends)
+				}
+			})
+		})
+	}
+}
+
+// A header value the transport refuses fails before any connection is made: the agent saw nothing, so the request is not
+// resent and is not a lost answer.
+func TestSendChangeDoesNotResendARequestTheTransportRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		client := NewHTTPClient()
+		dials := 0
+		client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) {
+			dials++
+			return nil, errors.New("unexpected dial")
+		}
+		base := &url.URL{Scheme: "http", Host: "agent.invalid"}
+		calls := 0
+		_, err := SendChange(t.Context(), "r1", func() (Result, error) {
+			calls++
+			return DoResult(t.Context(), client, base, "/v1/", "tok\n", "POST", "restart", "", []byte(`{"request_id":"r1"}`))
+		})
+		if err == nil || calls != 1 || dials != 0 || time.Since(start) != 0 || errors.As(err, new(*LostAnswerError)) {
+			t.Fatalf("%d sends, %d dials, %v elapsed, error %#v; want one send, no dial, no wait and the transport's error", calls, dials, time.Since(start), err)
+		}
+	})
+}
+
 // Once a send may have reached the agent, a later send that cannot connect does not undo that: the change may have been
 // admitted, so the resends go on and a final loss is still a LostAnswerError.
 func TestSendChangeKeepsResendingAfterALostAnswerEvenIfALaterDialFails(t *testing.T) {

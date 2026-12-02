@@ -249,17 +249,26 @@ expect_eq 'D: one successful preview' 1 "$(previews a "$PREFIX/$ENVN/deploys")"
 check_admissions D a "$PREFIX/$ENVN/deploys" 3
 expect_contains 'D: request id' "$out" "request id: $id"
 expect_contains 'D: follow guidance' "$out" "$GUIDANCE"
-posts=$(grep -c . "$RUN/92-a.posts")
-out=$(adm follow "$id" --json 2>"$RUN/92-stderr"); code=$?
+# follow goes through the recording proxy, with no drops, so a POST it sent would show in the log.
+drops a 0
+out=$("$BIN" follow -e "$ENVN" --config "$RUN/92-a.json" "$id" --json 2>"$RUN/92-stderr"); code=$?
 expect_code 'D: follow the request id' 0 "$code" "$out$(cat "$RUN/92-stderr")"
 followed D "$STATE" "$ENVN" "$out"
-expect_eq 'D: follow sends nothing to admit' "$posts" "$(grep -c . "$RUN/92-a.posts")"
+expect_eq 'D: follow sends no POST' 0 "$(grep -c . "$RUN/92-a.posts")"
 
-# A send that cannot connect: a send that cannot connect reached nothing, so it is sent once and names no request id.
+# A send that cannot connect reached nothing, so it is sent once and names no request id. A loopback socket bound without
+# listening refuses the connection and holds the port, so no other listener can take it before the restart has run.
 before=$(ops "$STATE" "$ENVN")
-closed=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()') || { fail 'dial: pick a closed port' 'python failed'; finish; }
+coproc HOLD { exec python3 -c 'import socket, sys
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1], flush=True)
+sys.stdin.read()'; }
+proxy_pids+=("$HOLD_PID")
+IFS= read -r closed <&"${HOLD[0]}" && [[ $closed =~ ^[0-9]+$ ]] || { fail 'dial: hold a refusing port' 'no port'; finish; }
 proxy_config closed "$ENVN" "$closed" || { fail 'dial: write config' 'jq failed'; finish; }
 out=$("$BIN" restart -e "$ENVN" --config "$RUN/92-closed.json" web 2>&1); code=$?
+kill "$HOLD_PID" 2>/dev/null || :
 expect_code 'dial: refused connection exits 1' 1 "$code" "$out"
 expect_contains 'dial: connection refused' "$out" "agent connection failed at 127.0.0.1:$closed: connection refused"
 expect_not_contains 'dial: no request id' "$out" 'request id:'

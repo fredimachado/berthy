@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
@@ -38,12 +39,21 @@ func ConnectionMessage(base *url.URL, err error, redact func(string) string) str
 	return TerminalSafe(redact(fmt.Sprintf("agent connection failed at %s: %s", net.JoinHostPort(base.Hostname(), port), reason)))
 }
 
-// neverSent reports whether a request failed before it reached the agent: the connection was never made (refused, name not
-// found, unreachable, dial timeout). ConnectionMessage cannot decide this, because it classifies by cause, and a dial timeout and
-// a response header timeout are both timeouts.
-func neverSent(err error) bool {
+// mayHaveReached reports whether a request may have reached the agent before it failed: the connection closed (EOF) or was reset
+// or aborted while the request was written or its answer awaited, or the answer timed out. It is an allowlist: every other
+// failure, a dial error (refused, name not found, unreachable, dial timeout) or one the transport raised before writing the
+// request, such as a header value it refuses, reached nothing. ConnectionMessage cannot decide this, because it classifies by
+// cause, and a dial timeout and a response header timeout are both timeouts.
+func mayHaveReached(err error) bool {
 	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial"
+	if errors.As(err, &op) && op.Op == "dial" {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.Errno(10053)) || errors.Is(err, syscall.Errno(10054)) || // WSAECONNABORTED, WSAECONNRESET
+		errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // TerminalSafe makes control characters visible without allowing terminal rewriting.
