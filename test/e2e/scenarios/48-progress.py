@@ -263,7 +263,7 @@ def retry_wrapper(args):
                 continue
             containers.append(container)
             logs = subprocess.Popen(docker_cmd + ['logs', '--follow', container], stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, env=docker_env)
+                                    stderr=subprocess.DEVNULL, env=docker_env, bufsize=0)
             with logs.stdout, selectors.DefaultSelector() as ready:
                 ready.register(logs.stdout, selectors.EVENT_READ)
                 try:
@@ -288,13 +288,26 @@ def retry_wrapper(args):
         except subprocess.TimeoutExpired as exc:
             status, stderr = 'timed out', exc.stderr or b''
         # The hook can exit and Docker can kill the writer after consuming the code.
-        if ready.select(max(0, deadline - time.monotonic())):
-            if logs.readline().strip() == f'fixture-code-accepted:{value}'.encode('ascii'):
-                released.add(container)
-                return
+        ack = f'fixture-code-accepted:{value}\n'.encode('ascii')
+        line = bytearray()
+        while len(line) < len(ack):
+            if not ready.select(max(0, deadline - time.monotonic())):
+                break
+            chunk = os.read(logs.fileno(), len(ack) - len(line))
+            if not chunk:
+                break
+            line.extend(chunk)
+            if b'\n' in chunk:
+                break
+        if line == ack:
+            released.add(container)
+            return
         detail = error_tail(stderr, limit=400)
-        raise RuntimeError(f'fixture hook did not acknowledge code {value} (FIFO writer {status})'
-                           + (f': {detail}' if detail else ''))
+        message = (f'fixture hook did not acknowledge code {value} (FIFO writer {status})'
+                   + (f': {detail}' if detail else ''))
+        with open(id_path + '.error', 'w', encoding='utf-8') as target:
+            target.write(message)
+        raise RuntimeError(message)
 
     try:
         with attempt() as (first, logs, ready):
@@ -366,7 +379,14 @@ if len(sys.argv) > 1 and sys.argv[1] == '--retry-screen':
                                  '--timeout', '360s', '--env', 'TERM=xterm', '--env', 'NO_COLOR=',
                                  '--redact-env', 'BERTHY_ADMIN_TOKEN'],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=380)
-        assert driven.returncode == 0, 'retry screen driver failed: ' + driver_error(driven)
+        if driven.returncode != 0:
+            detail = driver_error(driven)
+            try:
+                with open(id_path + '.error', encoding='utf-8') as source:
+                    detail += '\n' + source.read()
+            except FileNotFoundError:
+                pass
+            raise RuntimeError('retry screen driver failed: ' + detail)
         with open(os.path.join(screen_dir, 'pending.txt')) as source:
             pending = source.read()
         with open(os.path.join(screen_dir, 'retry.txt')) as source:
