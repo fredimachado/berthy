@@ -48,7 +48,9 @@ YML
 }
 
 # db_file MODE [SIDECAR [VOLUME]]: writes db.yml with MODE in db's environment. SIDECAR is nosidecar to leave sidecar
-# out, a number to give it that scale, or empty for neither. VOLUME, when given, names the top-level volume data.
+# out, a number to give it that scale, or empty for neither. VOLUME, when given, names the top-level volume data. When
+# db_pull is set, db's service has that pull_policy.
+db_pull=
 db_file() {
   {
     cat <<YML
@@ -60,6 +62,7 @@ services:
     environment:
       MODE: $1
 YML
+    [ -z "$db_pull" ] || printf '    pull_policy: %s\n' "$db_pull"
     case "${2:-}" in
       nosidecar) ;;
       '') printf '  sidecar:\n    image: %s\n    entrypoint: %s\n' "$tag" "$keep" ;;
@@ -255,6 +258,43 @@ else
 fi
 db_file one 2
 commit_manifest 'restore the volume name'
+
+# 9b. A change the planner cannot see: with pull_policy: always, up pulls a newer image the registry holds under the
+# same tag while the local tag still matches the container. The guarded up must not replace db's container, and the
+# check after up fails the deploy with no release. The registry tag is this run's own, in this run's registry.
+guard_refusal='Compose could not apply the change without replacing or removing a container of a stateful app'
+out=$(d pull "$REG/e2e/web@$WEB_V2_DIGEST" 2>&1); code=$?
+expect_code "pull v2 by digest for the registry leg" 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
+out=$(d push "$tag" 2>&1); code=$?
+expect_code "push v1 under the scenario tag" 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
+db_pull=always
+db_file one 2
+commit_manifest 'pull db always'
+out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "guarded deploy with pull_policy: always on v1" 0 "$code" "$out"
+same_db "db keeps its container when it pulls the same image"
+# The registry gets v2 under the tag; the local tag goes back to v1, so the planner still sees db as current.
+out=$(d tag "$REG/e2e/web@$WEB_V2_DIGEST" "$tag" 2>&1 && d push "$tag" 2>&1 && d tag "$REG/e2e/web@$WEB_V1_DIGEST" "$tag" 2>&1); code=$?
+expect_code "push v2 under the scenario tag and keep v1 locally" 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
+out=$(adm deploy db --manifest-dir "$MAN" --dry-run 2>&1); code=$?
+expect_code "dry run before the pull exits 0" 0 "$code" "$out"
+expect_not_contains "the planner does not see the registry's new image" "$out" "would recreate db"
+# history lists failed operations too; the newest entry with a release id is the applied release.
+latest_release() { adm history db --json 2>&1 | jq -r '[.[] | select(.id != null)][0].id'; }
+release0=$(latest_release)
+if [[ $release0 =~ ^[0-9]+$ ]]; then pass "read the applied release before the pull"; else fail "read the applied release before the pull" "got '$release0'"; fi
+refused "deploy that pulls a newer image" "$guard_refusal" adm deploy db --manifest-dir "$MAN"
+v2_id=$(d image inspect --format '{{.Id}}' "$REG/e2e/web@$WEB_V2_DIGEST" 2>&1)
+expect_eq "up pulled v2 under the scenario tag" "$v2_id" "$(d image inspect --format '{{.Id}}' "$tag" 2>&1)"
+same_db "db keeps its container after the pull"
+markers_kept "db keeps both markers after the pull"
+expect_eq "the failed deploy records no release" "$release0" "$(latest_release)"
+db_pull=
+db_file one 2
+commit_manifest 'restore the pull policy'
 
 # 10. A new image under the same tag recreates the control app, and is refused for db.
 out=$(d pull "$REG/e2e/web@$WEB_V2_DIGEST" 2>&1); code=$?
