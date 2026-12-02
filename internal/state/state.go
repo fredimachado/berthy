@@ -49,7 +49,38 @@ type Admission struct {
 	RequestHash     [32]byte
 	PublicRequest   json.RawMessage
 	ExpectedApplied *int64
+	// Run ties the admission to a deploy of every app. It is not stored with the operation.
+	Run RunLease
 }
+
+// ErrLeaseLost refuses a deploy that continues a run whose lease no longer holds the lock: released, expired, or another
+// actor's.
+var ErrLeaseLost = errors.New("run lease lost")
+
+// RunLease ties an admission to a deploy of every app. A run lease is the lock that run holds between its operations.
+// At most one of Apps and ID is set; both zero means an ordinary admission.
+type RunLease struct {
+	Apps int    // > 0: start a run of this many deploys; the lock row becomes the run's lease, named after this operation
+	ID   string // continue the run with this lease; only its actor may, and only while no operation holds the lock
+}
+
+// LeaseOf is the lease an admission under r holds once it created operation opID; "" for no run.
+func (r RunLease) LeaseOf(opID string) string {
+	if r.Apps > 0 {
+		return opID
+	}
+	return r.ID
+}
+
+// LockRun is the progress of the deploy run whose lease is the lock.
+type LockRun struct{ Apps, Done int }
+
+// leaseIdle is how long a run lease that no operation holds keeps the lock. The run's next admission takes it back sooner.
+const leaseIdle = 60 * time.Second
+
+// expiredLease matches an idle run lease whose time ran out. Bind the current time in milliseconds.
+const expiredLease = `run_lease<>'' AND operation_id IS NULL AND run_expires<=?`
+
 type Operation struct {
 	ID string
 	Admission
@@ -116,6 +147,7 @@ type Outcome struct {
 type Lock struct {
 	OperationID, Holder, Reason string
 	Acquired                    time.Time
+	Run                         *LockRun // nil unless the lock is a run lease
 }
 type Audit struct {
 	OperationID, ActorID, ActorName, Remote, Action, Outcome, Tag string
@@ -332,7 +364,7 @@ func publicJSON(b []byte) bool {
 	return true
 }
 func (s *Store) Admit(ctx context.Context, a Admission) (Operation, bool, error) {
-	if a.RequestID == "" || a.ActorID == "" || a.Kind == "" || !publicJSON(a.PublicRequest) {
+	if a.RequestID == "" || a.ActorID == "" || a.Kind == "" || !publicJSON(a.PublicRequest) || a.Run.Apps < 0 || (a.Run.Apps > 0 && a.Run.ID != "") {
 		return Operation{}, false, errors.New("invalid admission")
 	}
 	tx, err := s.begin(ctx)
@@ -372,9 +404,28 @@ func (s *Store) Admit(ctx context.Context, a Admission) (Operation, bool, error)
 	if err != nil {
 		return Operation{}, false, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO locks VALUES(?,?,?,?,?)`, s.env, id, a.ActorName, a.Kind, now())
-	if err != nil {
-		return Operation{}, false, ErrConflict
+	if err = s.dropExpiredLease(ctx, tx); err != nil {
+		return Operation{}, false, err
+	}
+	if a.Run.ID != "" {
+		res, e := tx.ExecContext(ctx, `UPDATE locks SET operation_id=? WHERE environment=? AND run_lease=? AND run_actor=? AND operation_id IS NULL`, id, s.env, a.Run.ID, a.ActorID)
+		if e != nil {
+			return Operation{}, false, e
+		}
+		n, _ := res.RowsAffected() //nolint:errcheck // The SQLite driver returns a stored row count with no error.
+		if n != 1 {
+			return Operation{}, false, ErrLeaseLost
+		}
+	} else {
+		var lease, leaseActor string
+		var expires int64
+		if a.Run.Apps > 0 {
+			lease, leaseActor, expires = id, a.ActorID, now()+leaseIdle.Milliseconds()
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO locks(environment,operation_id,holder,reason,acquired,run_lease,run_actor,run_apps,run_done,run_expires) VALUES(?,?,?,?,?,?,?,?,0,?)`, s.env, id, a.ActorName, a.Kind, now(), lease, leaseActor, a.Run.Apps, expires)
+		if err != nil {
+			return Operation{}, false, ErrConflict
+		}
 	}
 	emptyEvent, err := json.Marshal(api.EmptyEvent{})
 	if err != nil {
@@ -754,6 +805,11 @@ func (s *Store) Finish(ctx context.Context, id string, o Outcome) error {
 	if o.State == "recovery_required" {
 		return tx.Commit()
 	}
+	// A run's lock goes back to the run's idle lease, which ends leaseIdle after this write unless the run's next deploy takes
+	// it. Any other lock of the operation ends here.
+	if _, err = tx.ExecContext(ctx, `UPDATE locks SET operation_id=NULL, run_done=run_done+1, run_expires=? WHERE environment=? AND operation_id=? AND run_lease<>''`, now()+leaseIdle.Milliseconds(), s.env, id); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM locks WHERE environment=? AND operation_id=?`, s.env, id); err != nil {
 		return err
 	}
@@ -899,8 +955,12 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// checkNoLock refuses with ErrConflict while an operation holds the environment's lock.
+// checkNoLock refuses with ErrConflict while the environment is locked: by an operation, a manual lock or a run lease that
+// has not expired.
 func (s *Store) checkNoLock(ctx context.Context, tx *sql.Tx) error {
+	if err := s.dropExpiredLease(ctx, tx); err != nil {
+		return err
+	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM locks WHERE environment=?`, s.env).Scan(&count); err != nil {
 		return err
@@ -1097,12 +1157,8 @@ func (s *Store) DeleteSecret(ctx context.Context, actor Actor, name string) erro
 		return err
 	}
 	defer tx.Rollback()
-	var count int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM locks WHERE environment=?`, s.env).Scan(&count); err != nil {
+	if err = s.checkNoLock(ctx, tx); err != nil {
 		return err
-	}
-	if count != 0 {
-		return ErrConflict
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM secrets WHERE environment=? AND name=?`, s.env, name)
 	if err != nil {
@@ -1131,7 +1187,10 @@ func (s *Store) AcquireManual(ctx context.Context, actor Actor, holder, reason s
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO locks VALUES(?,NULL,?,?,?)`, s.env, holder, reason, now())
+	if err = s.dropExpiredLease(ctx, tx); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO locks(environment,operation_id,holder,reason,acquired) VALUES(?,NULL,?,?,?)`, s.env, holder, reason, now())
 	if err != nil {
 		return ErrConflict
 	}
@@ -1142,7 +1201,21 @@ func (s *Store) AcquireManual(ctx context.Context, actor Actor, holder, reason s
 	}
 	return tx.Commit()
 }
+
+// ReleaseManual ends a manual lock. It leaves an idle run lease in place: only its actor or an admin ends one.
 func (s *Store) ReleaseManual(ctx context.Context, actor Actor) error {
+	return s.releaseUnheld(ctx, actor, `run_lease=''`)
+}
+
+// ReleaseIdle ends whatever lock no operation holds: a manual lock or an idle run lease of any actor. It is the admin
+// override; the agent calls it only for an admin token. It audits "lock_release" like ReleaseManual.
+func (s *Store) ReleaseIdle(ctx context.Context, actor Actor) error {
+	return s.releaseUnheld(ctx, actor, `1`)
+}
+
+// releaseUnheld deletes the lock no operation holds when it also matches which, a fixed SQL condition, and audits the
+// release. No matching lock is ErrConflict.
+func (s *Store) releaseUnheld(ctx context.Context, actor Actor, which string) error {
 	if actor.ID == "" {
 		return errors.New("actor required")
 	}
@@ -1151,7 +1224,10 @@ func (s *Store) ReleaseManual(ctx context.Context, actor Actor) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `DELETE FROM locks WHERE environment=? AND operation_id IS NULL`, s.env)
+	if err = s.dropExpiredLease(ctx, tx); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM locks WHERE environment=? AND operation_id IS NULL AND `+which, s.env)
 	if err != nil {
 		return err
 	}
@@ -1159,18 +1235,62 @@ func (s *Store) ReleaseManual(ctx context.Context, actor Actor) error {
 	if n != 1 {
 		return ErrConflict
 	}
-	if actor.ID != "" {
-		if err = auditTx(ctx, tx, s.env, "", Admission{ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: "lock_release"}, "succeeded"); err != nil {
-			return err
-		}
+	if err = auditTx(ctx, tx, s.env, "", Admission{ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: "lock_release"}, "succeeded"); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
+
+// ReleaseLease ends the run lease of actor. It refuses with ErrConflict while an operation of the run holds the lock or when
+// the lease is another actor's. A lease that is already gone is released, so a repeated release is harmless.
+func (s *Store) ReleaseLease(ctx context.Context, actor Actor, lease string) error {
+	if actor.ID == "" || lease == "" {
+		return errors.New("actor and lease required")
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = s.dropExpiredLease(ctx, tx); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM locks WHERE environment=? AND run_lease=? AND run_actor=? AND operation_id IS NULL`, s.env, lease, actor.ID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected() //nolint:errcheck // The SQLite driver returns a stored row count with no error.
+	if n == 1 {
+		return tx.Commit()
+	}
+	var held int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM locks WHERE environment=? AND run_lease=?`, s.env, lease).Scan(&held); err != nil {
+		return err
+	}
+	if held != 0 {
+		return ErrConflict
+	}
+	return tx.Commit()
+}
+
+// dropExpiredLease deletes the environment's idle run lease once its time ran out, so the caller finds no lock. Every lock
+// taker calls it first.
+func (s *Store) dropExpiredLease(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM locks WHERE environment=? AND `+expiredLease, s.env, now())
+	return err
+}
+
+// Lock reads the environment's lock. An idle run lease whose time ran out counts as no lock.
 func (s *Store) Lock(ctx context.Context) (Lock, error) {
 	var l Lock
 	var ms int64
-	err := s.queryRow(ctx, `SELECT COALESCE(operation_id,''),holder,reason,acquired FROM locks WHERE environment=?`, s.env).Scan(&l.OperationID, &l.Holder, &l.Reason, &ms)
+	var lease string
+	var run LockRun
+	err := s.queryRow(ctx, `SELECT COALESCE(operation_id,''),holder,reason,acquired,run_lease,run_apps,run_done FROM locks WHERE environment=? AND NOT (`+expiredLease+`)`, s.env, now()).Scan(&l.OperationID, &l.Holder, &l.Reason, &ms, &lease, &run.Apps, &run.Done)
 	l.Acquired = time.UnixMilli(ms).UTC()
+	if lease != "" {
+		l.Run = &run
+	}
 	return l, err
 }
 

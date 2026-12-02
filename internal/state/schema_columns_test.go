@@ -35,7 +35,7 @@ func stateColumns(t *testing.T, db *sql.DB) []string {
 
 func TestFreshAndUpgradedStateHaveTheSameColumns(t *testing.T) {
 	fresh, _, _ := testStore(t)
-	dir, keyFile := frozenState(t, "testdata/schema-v21.sql")
+	dir, keyFile := frozenState(t, "testdata/schema-v22.sql")
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +126,34 @@ func TestSchema22AddsBackupKeysToAV21State(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, insert); err == nil || !strings.Contains(err.Error(), "constraint") {
 		t.Fatalf("a duplicate backup key: error %v, want a constraint error", err)
 	}
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 22 {
-		t.Fatalf("schema = %d, error %v, want 22", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != schemaVersion {
+		t.Fatalf("schema = %d, error %v, want %d", version, err, schemaVersion)
+	}
+}
+
+func TestSchema23KeepsAManualLock(t *testing.T) {
+	dir, keyFile := frozenState(t, "testdata/schema-v22.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(t.Context(), `INSERT INTO locks VALUES('test',NULL,'alice','freeze',1)`)
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	l, err := s.Lock(t.Context())
+	if err != nil || l.Holder != "alice" || l.Reason != "freeze" || l.OperationID != "" || l.Run != nil {
+		t.Fatalf("lock after the upgrade %+v, error %v, want alice's manual lock", l, err)
+	}
+	if err := s.ReleaseManual(t.Context(), Actor{ID: "alice"}); err != nil {
+		t.Fatalf("release of the upgraded manual lock: %v", err)
 	}
 }

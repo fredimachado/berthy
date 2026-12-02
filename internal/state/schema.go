@@ -54,6 +54,7 @@ var schemaSteps = [...]schemaStep{
 	20: {apply: schema20},
 	21: {apply: schema21, existingOnly: true},
 	22: {apply: schema22},
+	23: {apply: schema23},
 }
 
 const schemaVersion = len(schemaSteps) - 1
@@ -233,4 +234,25 @@ func schema21(tx *sql.Tx) error {
 		_, err = tx.Exec(`ALTER TABLE intents ADD COLUMN uptime INTEGER NOT NULL DEFAULT 0`)
 	}
 	return err
+}
+
+func schema23(tx *sql.Tx) error {
+	// A lock row becomes a deploy run's lease between its operations. A lock from before schema 23 is no run's lease. The
+	// column checks keep a repeated upgrade harmless.
+	for _, column := range []struct{ name, kind string }{
+		{"run_lease", "TEXT NOT NULL DEFAULT ''"}, {"run_actor", "TEXT NOT NULL DEFAULT ''"},
+		{"run_apps", "INTEGER NOT NULL DEFAULT 0"}, {"run_done", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_expires", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var has int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('locks') WHERE name=?`, column.name).Scan(&has); err != nil {
+			return err
+		}
+		if has == 0 {
+			if _, err := tx.Exec(`ALTER TABLE locks ADD COLUMN ` + column.name + ` ` + column.kind); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
