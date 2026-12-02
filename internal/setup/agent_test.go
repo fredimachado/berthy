@@ -483,6 +483,33 @@ func TestSetUpServerChangesNothingAndMakesNoToken(t *testing.T) {
 	}
 }
 
+func TestSetupRerunRefusesABrokenExistingToken(t *testing.T) {
+	exe := elfFile(t, emX86)
+	f := setUpAgent(t, exe)
+	cli := filepath.Join(t.TempDir(), "cli.json")
+	writeCLIConfig(t, cli, `{"projects":{"shop":{"environments":{"p5":{"url":"http://`+listenIP+`:7710","token_env":"MY_P5_TOKEN"}}}}}`)
+	const broken = "tok\n"
+	s := agentSession(t, f, exe, false, func(o *Options) {
+		o.CLIConfig = cli
+		o.Getenv = func(n string) string {
+			if n == "MY_P5_TOKEN" {
+				return broken
+			}
+			return ""
+		}
+		o.Doctor = func(context.Context, string, string, string, string) ([]api.Check, error) {
+			t.Fatal("doctor must not run with a broken token")
+			return nil, nil
+		}
+	})
+	got, ok := runSteps(s)
+	want := "MY_P5_TOKEN holds a line break: remove it"
+	last := lastResult(got)
+	if ok || last.Status != StatusFailed || last.Detail != want || strings.Contains(last.Detail, broken) || strings.Contains(last.Detail, "tok") {
+		t.Fatalf("ok=%t last=%+v statuses=%s", ok, last, statuses(got))
+	}
+}
+
 func writeCLIConfig(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
