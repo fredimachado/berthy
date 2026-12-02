@@ -490,16 +490,14 @@ func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
 		json.NewEncoder(w).Encode(plan) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 		return
 	}
-	op, created, err := rt.d.Admit(ctx, actor, req)
+	op, _, err := rt.d.Admit(ctx, actor, req)
 	if err != nil {
 		operationError(w, err)
 		return
 	}
 	path := apiPrefix(rt.c) + "operations/" + op.ID + "/events"
-	accepted := api.OperationAccepted{OperationID: op.ID, EventsURL: path}
-	if created {
-		accepted.Lease = call.run.LeaseOf(op.ID)
-	}
+	// A resent admission names its lease too, as Admit answers it with the operation it admitted first.
+	accepted := api.OperationAccepted{OperationID: op.ID, EventsURL: path, Lease: call.run.LeaseOf(op.ID)}
 	w.Header().Set("Location", path)
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(accepted) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.

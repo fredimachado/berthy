@@ -177,3 +177,23 @@ func TestHeldRunDeployIsApprovedAsAPlainDeploy(t *testing.T) {
 	}
 	wantAnswer(t, f.call("GET", "/lock", apReadToken, ""), http.StatusOK, unlocked)
 }
+
+// The CLI resends a change whose answer may have been lost, with the same URL and body (agentclient.SendChange). The agent
+// answers a resend with the operation it admitted first, so a resent admission names the lease its run holds: answered without
+// one, the CLI would take the agent for one without run leases and drop the run.
+func TestResentRunAdmissionNamesItsLease(t *testing.T) {
+	f := runFixture(t, false, nil)
+	first := f.admitted(f.call("POST", "/deploys?run=2", apDeployToken, runDeployBody(t, "run-1")))
+	f.drain()
+	if again := f.admitted(f.call("POST", "/deploys?run=2", apDeployToken, runDeployBody(t, "run-1"))); again.OperationID != first.OperationID || again.Lease != first.Lease {
+		t.Fatalf("resent run start: operation %s lease %q, want %s and lease %s", again.OperationID, again.Lease, first.OperationID, first.Lease)
+	}
+	second := f.admitted(f.call("POST", "/deploys?lease="+first.Lease, apDeployToken, runDeployBody(t, "run-2")))
+	f.drain()
+	if again := f.admitted(f.call("POST", "/deploys?lease="+first.Lease, apDeployToken, runDeployBody(t, "run-2"))); again.OperationID != second.OperationID || again.Lease != first.Lease {
+		t.Fatalf("resent run deploy: operation %s lease %q, want %s and lease %s", again.OperationID, again.Lease, second.OperationID, first.Lease)
+	}
+	if _, _, run := f.lockRun(); run == nil || *run != (api.LockRun{Apps: 2, Done: 2}) {
+		t.Fatalf("run after two resent admissions: %+v, want 2 apps and 2 done", run)
+	}
+}
