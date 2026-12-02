@@ -232,9 +232,9 @@
 - Run history maintenance at the terminal write. Report maintenance failure
   independently so it cannot block admission or fail the operation.
 - A new state column needs a numbered schema step that alters an existing
-  database, not only the schema for a new one; the bootstrap schema declares
-  the column too, so a fresh database does not replay the ALTER. Otherwise an
-  agent upgraded in place cannot open its state. Two branches that both bump
+  database, not only the schema for a new one; otherwise an agent upgraded in
+  place cannot open its state. The bootstrap schema declares the column too,
+  so a fresh database does not replay the ALTER. Two branches that both bump
   the schema version renumber when one rebases onto the other.
 - Swarm replica slots are not always 1..N: after a service is scaled by hand, a
   single replica can keep slot 2. Count healthy replicas, not slot numbers.
