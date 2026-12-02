@@ -1512,6 +1512,8 @@ To turn the network and outside checks off for an app, set `deploy.verify: false
 | `--request-id <id>` | A retry key. The CLI makes a random one; pass the same one to retry the same request safely. |
 | `--json` | Print JSON. |
 
+**When the answer is lost.** A change can reach the agent and still lose its answer, for example when the connection drops. The CLI then sends the same request again, at most twice, and the agent answers with the operation it already admitted instead of starting another. If every answer is lost, the CLI prints the connection error, then `request id: <id>` and how to follow it, and exits `1`; with `--json` the object gets a `request_id` member. Run `berthy follow <id> -e <env>` with the same token to find that operation and follow it to its end. It admits nothing again, so it also recovers a promotion or a `deploy --diff`. A request that could not connect at all reached nothing: the CLI prints only the connection error.
+
 #### Adopting an app that already runs
 
 If a server already runs an app another tool deployed, Berthy can take it over without recreating it. Name the Swarm service in the role (`service: <existing name>`), or for Compose set `project_name` to the name it already runs under. Then run `berthy deploy <app> --adopt --dry-run`. Berthy compares what runs with the manifest and prints the differences or a refusal before it changes anything. Adopt the least critical environment first.
@@ -3173,6 +3175,7 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | `restart <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role` | Restart an app's tasks or containers. |
 | `scale <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role`, `--replicas` (required) | Change the replica count of an image app. (`--manifest-dir` is accepted and not read.) |
 | `diagnostics <operation id>` | deploy | none | Evidence of a failed operation. |
+| `follow <request id>` | deploy | none | Find the operation this token admitted under a request id and follow it to its end, as the command that sent it would have. It admits nothing again. |
 | `lock acquire` | deploy | `--dry-run`, `-m`/`--message` (required) | Freeze deploys. |
 | `lock release` | deploy | `--dry-run` | Let deploys run again. It refuses `-m`. |
 | `ingress apply` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--manifest-dir`, `--commit`, `--replace-existing` | Create or repair the tunnel and connector, and sync routes and DNS. |

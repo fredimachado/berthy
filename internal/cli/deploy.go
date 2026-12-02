@@ -128,6 +128,7 @@ var changeFlags = map[string][]string{
 	"wait":                     withRemoteFlags("--role", "--timeout", "--healthy"),
 	"history":                  withRemoteFlags("--diff"),
 	"diagnostics":              withRemoteFlags(),
+	"follow":                   withRemoteFlags(),
 	"audit":                    withRemoteFlags(),
 	"lock status":              withRemoteFlags(),
 	"lock acquire":             withRemoteFlags("--dry-run", "--message"),
@@ -670,6 +671,9 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		return runSecretGenerateDeclared(ctx, f, target, f.dir, out, errout)
 	}
 	client := newDeploymentHTTPClient()
+	if cmd == "follow" {
+		return runFollow(ctx, client, target, f, out, errout)
+	}
 	if cmd == "promote" {
 		return runPromote(ctx, client, target, cfgPath, f.from, f, out, errout)
 	}
