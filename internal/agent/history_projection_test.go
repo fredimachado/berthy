@@ -26,7 +26,7 @@ func seedArchivedReader(t *testing.T, f *approvalFixture) {
 }
 
 func TestManagedLogsRedactAnEvictedVariable(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithDatabase(t, false, nil, state.OpenForTest, false)
 	recordBoundRelease(t, f.s, "kept", monitoredManifest(""), []state.Binding{{App: "api", Role: "web", Name: "demo-api-web", ServiceID: "service1"}})
 	seedArchivedReader(t, f)
 	putPlainSecret(t, f.s, "PASSWORD", "new-value")
@@ -43,7 +43,7 @@ func TestManagedLogsRedactAnEvictedVariable(t *testing.T) {
 }
 
 func TestGenerateRemembersAnEvictedSecretReader(t *testing.T) {
-	f := newApprovalFixture(t, false, nil)
+	f := newApprovalFixtureWithDatabase(t, false, nil, state.OpenForTest, false)
 	recordRelease(t, f.s, "kept", monitoredManifest(""))
 	seedArchivedReader(t, f)
 	for _, removed := range []bool{false, true} {
