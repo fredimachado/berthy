@@ -174,6 +174,10 @@ func TestRouteDefinitions(t *testing.T) {
 			if row.handle == nil {
 				t.Errorf("%s has no handler", key)
 			}
+			// Every route needs a known scope, so scopeAllows refuses exactly the tokens a lower scope holds.
+			if row.scope != "read" && row.scope != "deploy" && row.scope != "admin" {
+				t.Errorf("%s needs scope %q, want read, deploy or admin", key, row.scope)
+			}
 			rest := strings.Split(row.pattern, "/")
 			for i, segment := range rest {
 				if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {

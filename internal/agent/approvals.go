@@ -31,8 +31,6 @@ type approvalGate struct {
 	serve  func(http.ResponseWriter, *http.Request, deploy.Actor, []string)
 }
 
-var approvalLevels = map[string]int{"read": 1, "deploy": 2, "admin": 3}
-
 // capture is a response writer that keeps what a handler answers, so the gate can read a plan or replay an answer.
 type capture struct {
 	header http.Header
@@ -346,6 +344,20 @@ func (g *approvalGate) protected(ctx context.Context) (bool, error) {
 	return g.d.Store.Protected(ctx)
 }
 
+// holds reports whether a change by actor waits for a person: an agent token's change on an environment that is protected
+// by the agent's configuration, by a protected deploy, or by the manifest the change submits. It reads the store only for
+// an agent token, and never the lock.
+func (g *approvalGate) holds(ctx context.Context, actor deploy.Actor, manifestProtected bool) (bool, error) {
+	if !actor.Agent {
+		return false, nil
+	}
+	protected, err := g.protected(ctx)
+	if err != nil {
+		return false, err
+	}
+	return protected || manifestProtected, nil
+}
+
 // hold answers a change that an agent token asked for, when the environment is protected: it stores the request as a pending
 // approval and tells the agent so, and nothing changes. It serves a dry run as a planning call. It returns false and writes
 // nothing only when the environment is not protected.
@@ -369,12 +381,12 @@ func (g *approvalGate) hold(w http.ResponseWriter, r *http.Request, actor deploy
 		}
 		manifestProtected = req.Manifest.Protected
 	}
-	protected, err := g.protected(ctx)
+	waits, err := g.holds(ctx, actor, manifestProtected)
 	if err != nil {
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return true
 	}
-	if !protected && !manifestProtected {
+	if !waits {
 		return false
 	}
 	body, err := readBody(w, r) //nolint:forbidigo // The gate stores and replays the bounded original request.
@@ -424,7 +436,7 @@ func (rt *routeRuntime) handleApprovals(call routeCall) {
 	w, r, scope := call.w, call.r, call.scope
 	ctx, g := r.Context(), rt.gate
 	// The plan can repeat a command line, so only a token that may deploy sees it.
-	seesPlan := approvalLevels[scope] >= approvalLevels["deploy"]
+	seesPlan := scopeAllows(scope, "deploy")
 	var redact func(string) string
 	if seesPlan {
 		var ok bool
@@ -593,7 +605,7 @@ func (g *approvalGate) approve(w http.ResponseWriter, r *http.Request, decider s
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return
 	}
-	if !found || !known || method != a.Method || approvalLevels[scope] < approvalLevels[required] {
+	if !found || !known || method != a.Method || !scopeAllows(scope, required) {
 		fail("the requesting token no longer exists or no longer has the scope; ask for a new request", "the requesting token is gone or lost its scope")
 		return
 	}

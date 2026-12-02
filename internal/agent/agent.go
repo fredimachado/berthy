@@ -637,7 +637,6 @@ func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, l
 }
 
 func authorize(tokens *tokenSource, required string, next http.Handler) http.Handler {
-	levels := map[string]int{"read": 1, "deploy": 2, "admin": 3}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		token, status := tokens.identify(r)
@@ -645,7 +644,7 @@ func authorize(tokens *tokenSource, required string, next http.Handler) http.Han
 			refuseToken(w, status)
 			return
 		}
-		if levels[required] == 0 || levels[token.Scope] < levels[required] {
+		if !scopeAllows(token.Scope, required) {
 			writeError(w, 403, "forbidden", "forbidden")
 			return
 		}

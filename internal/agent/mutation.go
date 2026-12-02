@@ -95,8 +95,7 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			writeError(w, 403, "forbidden", "an agent token cannot manage tokens")
 			return
 		}
-		levels := map[string]int{"read": 1, "deploy": 2, "admin": 3}
-		if levels[scope] < levels[required] {
+		if !scopeAllows(scope, required) {
 			writeError(w, 403, "forbidden", "forbidden")
 			return
 		}
@@ -377,7 +376,7 @@ func (rt *routeRuntime) handleAdmission(call routeCall, read readRouteBody[api.D
 		return
 	}
 	req.Kind = call.row.kind
-	if (req.Adopt || req.RevertSchema || req.ReplaceExisting || req.AllowRecreate) && !call.actor.Admin {
+	if adminOptions(req) && !call.actor.Admin {
 		writeError(w, 403, "forbidden", "forbidden")
 		return
 	}
