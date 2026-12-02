@@ -47,6 +47,20 @@ set_key_id() {
 # vol_sums VOLUME: the SHA-256 of the seeded files in a volume, read with no network.
 vol_sums() { d run --rm --network none --entrypoint sh -v "$1:/v:ro" "$reader" -c 'cd /v && sha256sum blob known' 2>&1; }
 volume_exists() { d volume ls -q | grep -Fxq -- "$1"; }
+# restored_sums KEY VOLUME: vol_sums of VOLUME, only once its berthy.restored-from label shows a restore of KEY made it, so a
+# failed restore never has Docker create an unlabeled volume of that name.
+restored_sums() {
+  local from
+  from=$(d volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$2" 2>/dev/null) || { echo "no volume $2"; return; }
+  [ "$from" = "$1" ] || { echo "volume $2 is not a restore of $1 (restored-from '$from')"; return; }
+  vol_sums "$2"
+}
+# expect_restored NAME KEY VOLUME CODE: a restore of KEY into VOLUME that exited CODE holds the seeded files. A restore that
+# failed was already reported, and its volume is not read.
+expect_restored() {
+  [ "$4" = 0 ] || return 0
+  expect_eq "$1" "$src_sums" "$(restored_sums "$2" "$3")"
+}
 # cmd_sums FILE: the SHA-256 of what was seeded and of /data/FILE, as two lines src= and got=, read in a run of web.
 cmd_sums() {
   adm run web -- sh -c "echo src=\$(cat /data/known /data/blob | sha256sum | cut -c1-64); echo got=\$(sha256sum < /data/$1 | cut -c1-64)" 2>&1
@@ -60,11 +74,21 @@ expect_cmd_restored() {
   if [ -n "$src" ] && [ "$src" = "$got" ]; then pass "$1"; else fail "$1" "src '$src' got '$got'"; detail_block "$out"; fi
 }
 
+# into_name NAME: the volume a restore of this run makes for one case, under $PROJECT-$ENVN. Each case has its own fixed name.
+into_name() { printf '%s-%s-enc-%s' "$PROJECT" "$ENVN" "$1"; }
+into_pattern="^$PROJECT-$ENVN-enc-[a-z0-9-]+$"
+taken=$(d volume ls -q | grep -E "$into_pattern")
+[ -z "$taken" ] || { fail "the restore volume names are free" "$(tr '\n' ' ' <<<"$taken")"; finish; }
+
 created_keys=()
-# cleanup removes only the restored volumes whose berthy.restored-from label names a key this run created.
+cleaned=
+# cleanup removes only the restored volumes whose berthy.restored-from label names a key this run created. It runs before each
+# finish, so a volume left behind fails the run; the EXIT trap is the fallback for an early exit.
 cleanup() {
+  [ -z "$cleaned" ] || return 0
+  cleaned=1
   local v from k
-  for v in $(d volume ls -q --filter "label=berthy.environment=$ENVN" 2>/dev/null | grep -E "^$PROJECT-$ENVN-enc-r[0-9]+$"); do
+  for v in $(d volume ls -q 2>/dev/null | grep -E "$into_pattern"); do
     from=$(d volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$v" 2>/dev/null) || continue
     for k in "${created_keys[@]}"; do
       if [ "$from" = "$k" ]; then d volume rm "$v" >/dev/null 2>&1 || fail "clean up $v" "it could not be removed"; break; fi
@@ -73,10 +97,6 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-
-restore_n=0
-# next_into: the name of a new volume for the next restore of this run.
-next_into() { restore_n=$((restore_n + 1)); printf '%s-%s-enc-r%d' "$PROJECT" "$ENVN" "$restore_n"; }
 
 manifest() {
   cat <<YML
@@ -182,19 +202,19 @@ done
 cp "$work/$(basename "$enc_vol")" "$work/vol.orig" && cp "$work/$(basename "$enc_cmd")" "$work/cmd.orig"
 
 # e. The sealed backups restore to the seeded bytes.
-into=$(next_into)
+into=$(into_name sealed)
 out=$(adm restore "$enc_vol" --into "$into" 2>&1); code=$?
 expect_code "restore --into of the sealed volume backup" 0 "$code" "$out"
-expect_eq "the restored volume holds the seeded files" "$src_sums" "$(vol_sums "$into")"
+expect_restored "the restored volume holds the seeded files" "$enc_vol" "$into" "$code"
 out=$(adm restore "$enc_cmd" --exec web --role main -- sh -c 'cat > /data/from-enc' 2>&1); code=$?
 expect_code "restore --exec of the sealed command backup" 0 "$code" "$out"
 expect_cmd_restored "the command was fed the seeded bytes" from-enc
 
 # f. The plaintext backups taken before encrypt still restore.
-into=$(next_into)
+into=$(into_name plain)
 out=$(adm restore "$plain_vol" --into "$into" 2>&1); code=$?
 expect_code "restore --into of the plaintext volume backup" 0 "$code" "$out"
-expect_eq "the plaintext restore holds the seeded files" "$src_sums" "$(vol_sums "$into")"
+expect_restored "the plaintext restore holds the seeded files" "$plain_vol" "$into" "$code"
 out=$(adm restore "$plain_cmd" --exec web --role main -- sh -c 'cat > /data/from-plain' 2>&1); code=$?
 expect_code "restore --exec of the plaintext command backup" 0 "$code" "$out"
 expect_cmd_restored "the command was fed the plaintext backup" from-plain
@@ -207,16 +227,21 @@ new_id=$(key_id "$RUN/state.key")
 out=$(adm state-backup 2>&1); code=$?
 expect_code "state-backup after the rotation" 0 "$code" "$out"
 snap=$(key_of "$out")
-[ ! -e "$RUN/state.key.prev" ] && pass "the snapshot removed the previous key file" || fail "the snapshot removed the previous key file" "state.key.prev exists"
+# The agent records the snapshot's run before it forgets the previous key, so the CLI can return before the file is gone.
+if wait_for "the previous key file's removal" test ! -e "$RUN/state.key.prev"; then
+  pass "the snapshot removed the previous key file"
+else
+  fail "the snapshot removed the previous key file" "state.key.prev exists"
+fi
 out=$(adm backup run vol 2>&1); code=$?
 expect_code "sealed volume backup after the rotation" 0 "$code" "$out"
 new_vol=$(key_of "$out")
 created_keys+=("$new_vol")
 expect_eq "the new backup names the new key" "$new_id" "$(obj "$(sidecar_of "$new_vol")" | jq -r '.key_id')"
-into=$(next_into)
+into=$(into_name rotated)
 out=$(adm restore "$enc_vol" --into "$into" 2>&1); code=$?
 expect_code "the pre-rotation sealed backup restores" 0 "$code" "$out"
-expect_eq "it holds the seeded files" "$src_sums" "$(vol_sums "$into")"
+expect_restored "it holds the seeded files" "$enc_vol" "$into" "$code"
 
 # g2. A state rebuilt from that snapshot with only the current key still restores the pre-rotation backup.
 [[ $snap == "$PROJECT/$ENVN/"*.db ]] && grep -qF "\"$snap\"" <<<"$(s3_objects "$PROJECT/$ENVN/")" && pass "the snapshot is stored: $snap" || fail "the snapshot is stored" "key '$snap'"
@@ -229,29 +254,35 @@ else
     "$BIN" state-restore --project "$PROJECT" --endpoint "http://$S3_LISTEN" --bucket "$S3_BUCKET" \
     --object "$snap" --out "$RUN/state" --key-file "$RUN/state.key" 2>&1); code=$?
   expect_code "state-restore from the snapshot with the current key" 0 "$code" "$out"
+  if [ "$code" != 0 ]; then
+    # The live state stays in state.live for teardown, and the agent stays stopped.
+    cleanup
+    finish
+  fi
   if start_agent >/dev/null 2>&1; then
     pass "the agent starts on the restored state"
     rm -rf "$RUN/state.live"
-    into=$(next_into)
+    into=$(into_name rebuilt)
     out=$(adm restore "$enc_vol" --into "$into" 2>&1); code=$?
     expect_code "the pre-rotation backup restores from the rebuilt state" 0 "$code" "$out"
-    expect_eq "it holds the seeded files" "$src_sums" "$(vol_sums "$into")"
+    expect_restored "it holds the seeded files" "$enc_vol" "$into" "$code"
   else
     # The live state stays in state.live for teardown, and the agent stays stopped.
     fail "the agent starts on the restored state" "$(tail -n 5 "$LOG/agent.log" 2>/dev/null)"
+    cleanup
     finish
   fi
 fi
 
 # h. A sidecar that names the other held key does not decrypt; one that names a key the agent does not hold is refused early.
 set_key_id "$new_vol" "$old_id" || fail "rewrite the sidecar's key_id" "PUT failed"
-into=$(next_into)
+into=$(into_name wrong-key)
 out=$(adm restore "$new_vol" --into "$into" 2>&1); code=$?
 expect_code "a backup under the wrong key fails" 1 "$code" "$out"
 expect_contains "it could not be decrypted" "$out" "backup could not be decrypted"
 volume_exists "$into" && fail "no volume is left" "$into exists" || pass "no volume is left"
 set_key_id "$new_vol" 0000000000000000 || fail "rewrite the sidecar's key_id" "PUT failed"
-out=$(adm restore "$new_vol" --into "$(next_into)" --dry-run 2>&1); code=$?
+out=$(adm restore "$new_vol" --into "$(into_name unheld-key)" --dry-run 2>&1); code=$?
 expect_code "a backup of a key the agent does not hold is refused at --dry-run" 1 "$code" "$out"
 expect_contains "the refusal names the key" "$out" "backup key unavailable"
 
@@ -279,7 +310,7 @@ head -c $((head_len + (n_vol - 1) * chunk)) "$work/vol.orig" > "$work/cut"
 head -c $((head_len + chunk + 1000)) "$work/vol.orig" > "$work/mid"
 for f in edit cut mid; do
   replace_object "$enc_vol" "$work/$f" || fail "store the $f volume object" "PUT failed"
-  into=$(next_into)
+  into=$(into_name "$f")
   out=$(adm restore "$enc_vol" --into "$into" 2>&1); code=$?
   expect_code "a $f sealed volume backup fails" 1 "$code" "$out"
   expect_contains "the $f volume backup could not be decrypted" "$out" "backup could not be decrypted"
@@ -302,4 +333,5 @@ curl_local -fsS -o /dev/null -X DELETE "http://$S3_LISTEN/_fake/fail" || fail "c
 expect_eq "the old state key is not in the agent log" "0" "$(grep -c -F -- "$old_key_hex" "$LOG/agent.log")"
 expect_eq "the new state key is not in the agent log" "0" "$(grep -c -F -- "$(key_hex "$RUN/state.key")" "$LOG/agent.log")"
 
+cleanup
 finish
