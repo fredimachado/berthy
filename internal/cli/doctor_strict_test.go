@@ -55,3 +55,22 @@ func TestDoctorDoesNotTreatKEYIDAsKeyID(t *testing.T) {
 		t.Fatalf("refused unknown KEY_ID member: stderr %q", errs.String())
 	}
 }
+
+func TestDoctorIgnoresBooleanKEYID(t *testing.T) {
+	home := t.TempDir()
+	oldHome := KeyHome
+	KeyHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { KeyHome = oldHome })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"checks":[],"KEY_ID":false}`)
+	}))
+	defer server.Close()
+	var out, errs bytes.Buffer
+	code := Run([]string{"doctor", "-e", "dev", "--config", ingressCLIConfig(t, server.URL), "--json"}, &out, &errs)
+	if code != 0 || errs.String() != "" || out.Len() == 0 {
+		t.Fatalf("code %d stdout %q stderr %q", code, out.String(), errs.String())
+	}
+	if strings.Contains(out.String(), "warning:") || strings.Contains(errs.String(), "warning:") {
+		t.Fatalf("KEY_ID triggered key-copy warning: stdout %q stderr %q", out.String(), errs.String())
+	}
+}

@@ -442,25 +442,22 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	}
 	var report api.DoctorReport
 	if cmd == "doctor" {
-		var raw any
-		if strictjson.Unmarshal(body, &raw) != nil || json.Unmarshal(body, &report) != nil {
+		var members map[string]json.RawMessage
+		if strictjson.Unmarshal(body, &members) != nil {
 			fmt.Fprintln(errout, "invalid agent response")
 			return 1
 		}
-		report.KeyID = ""
-		if obj, ok := raw.(map[string]any); ok {
-			if v, ok := obj[api.JSONField[api.DoctorReport]("KeyID")]; ok {
-				s, ok := v.(string)
-				if !ok {
-					fmt.Fprintln(errout, "invalid agent response")
-					return 1
-				}
-				report.KeyID = s
+		if raw, ok := members[api.JSONField[api.DoctorReport]("Checks")]; ok {
+			if json.Unmarshal(raw, &report.Checks) != nil {
+				fmt.Fprintln(errout, "invalid agent response")
+				return 1
 			}
 		}
-		if !validDoctorKeyID(report.KeyID) {
-			fmt.Fprintln(errout, "invalid agent response")
-			return 1
+		if raw, ok := members[api.JSONField[api.DoctorReport]("KeyID")]; ok {
+			if json.Unmarshal(raw, &report.KeyID) != nil || !validDoctorKeyID(report.KeyID) {
+				fmt.Fprintln(errout, "invalid agent response")
+				return 1
+			}
 		}
 	}
 	if jsonOutput {
