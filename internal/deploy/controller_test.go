@@ -746,23 +746,28 @@ func admit(t *testing.T, c *Controller, ctx context.Context, actor Actor, req Re
 
 func openStore(t *testing.T) *state.Store {
 	t.Helper()
-	return openStoreWithOpener(t, t.TempDir(), state.OpenForTest)
+	return openStoreWithOpener(t, t.TempDir(), state.OpenForTest, true)
 }
 
 func openDurableStore(t *testing.T) *state.Store {
 	t.Helper()
-	return openStoreAt(t, t.TempDir())
+	return openStoreWithOpener(t, t.TempDir(), state.Open, true)
 }
 
 func openStoreAt(t testing.TB, dir string) *state.Store {
 	t.Helper()
-	return openStoreWithOpener(t, dir, state.Open)
+	return openStoreWithOpener(t, dir, state.Open, false)
 }
 
-func openStoreWithOpener(t testing.TB, dir string, open func(string, string, string) (*state.Store, error)) *state.Store {
+func openStoreWithOpener(t testing.TB, dir string, open func(string, string, string) (*state.Store, error), copyTemplate bool) *state.Store {
 	t.Helper()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
+	}
+	if copyTemplate {
+		if err := state.CopyTestDatabase(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {

@@ -56,11 +56,30 @@ func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *app
 	return newApprovalFixtureWithOpener(t, protected, mutate, state.OpenForTest)
 }
 
+func TestApprovalFixtureCopiesDatabaseBeforeOpening(t *testing.T) {
+	newApprovalFixtureWithOpener(t, false, nil, func(dir, key, env string) (*state.Store, error) {
+		if _, err := os.Stat(filepath.Join(dir, "state.db")); err != nil {
+			return nil, fmt.Errorf("copied database before open: %w", err)
+		}
+		return state.OpenForTest(dir, key, env)
+	})
+}
+
 func newApprovalFixtureWithOpener(t *testing.T, protected bool, mutate func(*Config), open func(string, string, string) (*state.Store, error)) *approvalFixture {
+	t.Helper()
+	return newApprovalFixtureWithDatabase(t, protected, mutate, open, true)
+}
+
+func newApprovalFixtureWithDatabase(t *testing.T, protected bool, mutate func(*Config), open func(string, string, string) (*state.Store, error), copyTemplate bool) *approvalFixture {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
+	}
+	if copyTemplate {
+		if err := state.CopyTestDatabase(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
@@ -189,7 +208,7 @@ func (f *approvalFixture) noOperation() {
 }
 
 func TestApprovalKeepsRollbackTargetWhileHistoryCleanupIsPending(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+	f := newApprovalFixtureWithDatabase(t, true, nil, state.OpenForTest, false)
 	ctx := t.Context()
 	t.Cleanup(func() {
 		if err := f.ctrl.Drain(context.Background()); err != nil {

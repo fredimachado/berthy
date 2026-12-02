@@ -109,9 +109,11 @@ jobs:
 
       # The agent's concurrency (inspect pool, metrics collector, shared statfs calls) runs on Linux,
       # so the race detector runs there; the other platforms cover the CLI and portable code.
+      # On ubuntu-latest, each package, including internal/agent and internal/deploy, should finish
+      # in under 300 s (half the timeout). At 300 s or more, profile before raising the timeout (#289).
       - name: Run tests with the race detector
         if: runner.os == 'Linux'
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -timeout 600s ./...
 
       - name: Run tests
         if: runner.os != 'Linux'
