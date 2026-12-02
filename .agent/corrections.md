@@ -310,3 +310,35 @@
 - Validate the whole stdout line before decoding with the JSON-RPC SDK. Require exactly one payload key on a response and count a null result as present. Tests cover trailing text, a diagnostic with an ID, both payload keys, and a null result.
 - Level: 2. The regression tests exercise wire data and real process pipes. Removing each check or close reproduces the corresponding test failure.
 - Existing violations: Three fixed. No baselines or follow-up required.
+
+## 2026-12-02: Drain picker reads before exit
+- Rule: In the startup picker, join cancelled row reads and their credential lookups before returning to the CLI, because the form can exit while Bubble Tea commands and OS store calls are still running.
+- Level: 2. The tests hold cleanup behind a separate event.
+- Enforced by: `TestStartupPickerDrainsReadsBeforeClosing` and `TestStartupPickerDrainsSavedTokenLookup`.
+- Proven: Removing the picker join or using a store without a drain let the picker finish early.
+- Existing violations: 2 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Redact fleet operation labels
+- Rule: In fleet reads, redact the row's bearer from both operation labels before building the row, because even a successful response can echo the credential.
+- Level: 2.
+- Enforced by: `TestFleetRowHandlesOperationReplies/echoes_the_bearer`.
+- Proven: Skipping redaction on either field exposed the test bearer.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Match the operation to the audit entry
+- Rule: In the fleet status client, accept an operation only when its ID matches the audit entry, because a successful request can return another operation's outcome.
+- Level: 2.
+- Enforced by: `TestFleetRowHandlesOperationReplies/mismatched_operation_ID`.
+- Proven: Dropping the ID check displayed the wrong outcome on a healthy row.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-02: Fit the picker filter to the terminal
+- Rule: In the startup picker, render a cell-limited query window around the cursor, because pasted input can be wider than the terminal.
+- Level: 2.
+- Enforced by: `TestStartupPickerScrollsLongFilterWithinWidth`.
+- Proven: Rendering the full query overflowed, and pinning the window to the start hid the cursor end.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.

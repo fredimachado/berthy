@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,6 +182,56 @@ func TestStartupPickerOrdersRowsBySortedIDsWithinGroups(t *testing.T) {
 			t.Fatalf("filtered group = %q", view)
 		}
 	})
+}
+
+func TestFleetRowHandlesOperationReplies(t *testing.T) {
+	const token = "fake-echoed-token"
+	t.Setenv("PICKER_REPLY_TOKEN", token)
+	for _, tc := range []struct{ name, id, kind, app, want string }{
+		{"echoes the bearer", "op2", token, token, "[redacted] [redacted]: succeeded"},
+		{"mismatched operation ID", "op1", "deploy", "web", "last operation unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prefix = "/v1/projects/demo/environments/prod/"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case prefix + "agent":
+					io.WriteString(w, `{"project":"demo","environment":"prod"}`)
+				case prefix + "apps":
+					io.WriteString(w, `[{"ref":{"kind":"image","name":"web"},"roles":[{"replicas":[{"health":"healthy"}]}]}]`)
+				case prefix + "audit":
+					io.WriteString(w, `[{"operation_id":"op2"}]`)
+				case prefix + "operations/op2":
+					fmt.Fprintf(w, `{"id":%q,"kind":%q,"app":%q,"state":"succeeded"}`, tc.id, tc.kind, tc.app)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "config.json")
+			config := agentclient.Config{Projects: map[string]agentclient.Project{
+				"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: server.URL, TokenEnv: "PICKER_REPLY_TOKEN"}}},
+			}}
+			if err := agentclient.WriteConfig(path, config); err != nil {
+				t.Fatal(err)
+			}
+			m, _ := reviewPicker(t, startupChoices(config, "", ""), nil)
+			m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+			id := scope.ID{Project: "demo", Environment: "prod"}
+			m.Update(fleetMsg{id: id, status: readFleetRow(path, server.Client())(ctx, id)})
+			for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+				if strings.Contains(line, id.String()) {
+					if strings.Contains(line, token) || !strings.Contains(line, "● healthy") || !strings.Contains(line, tc.want) {
+						t.Errorf("row must keep health, show %q and hide the bearer: %q", tc.want, strings.ReplaceAll(line, token, "<echo>"))
+					}
+					return
+				}
+			}
+			t.Error("configured row missing")
+		})
+	}
 }
 
 func TestUIPickerReadsStatusOnlyForConfiguredRowsWithTheirOwnToken(t *testing.T) {

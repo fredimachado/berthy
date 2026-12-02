@@ -84,6 +84,9 @@ func latestOperation(ctx context.Context, c *http.Client, t *Target) (*api.Opera
 		if result.Status != http.StatusOK {
 			return nil, &HTTPStatusError{Status: result.Status}
 		}
+		if op.ID != entry.OperationID {
+			return nil, ErrInvalidResponse
+		}
 		return &op, nil
 	}
 	return nil, ErrLastOperationUnknown

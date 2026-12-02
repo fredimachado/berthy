@@ -10,6 +10,7 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
+	"berthy/internal/credstore"
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
@@ -43,7 +44,9 @@ func fleetCmds(ctx context.Context, ids []scope.ID, limit int, read fleetReader)
 
 func readFleetRow(path string, client *http.Client) fleetReader {
 	return func(ctx context.Context, id scope.ID) fleetStatus {
-		target, err := agentclient.ResolveContext(ctx, path, agentclient.Selector{Project: id.Project, Environment: id.Environment})
+		store, drain := credstore.BoundedWithDrain(ctx, agentclient.TokenStore, agentclient.StoreWait)
+		defer drain()
+		target, err := agentclient.ResolveWithStore(path, agentclient.Selector{Project: id.Project, Environment: id.Environment}, store)
 		var missing *agentclient.MissingTokenError
 		switch {
 		case errors.As(err, &missing):
@@ -51,7 +54,12 @@ func readFleetRow(path string, client *http.Client) fleetReader {
 		case err != nil:
 			return fleetStatus{failure: "invalid context"}
 		}
-		return newFleetStatus(agentclient.ReadContextStatus(ctx, client, target))
+		status, err := agentclient.ReadContextStatus(ctx, client, target)
+		if status.Operation != nil {
+			status.Operation.Kind = target.Redact(status.Operation.Kind)
+			status.Operation.App = target.Redact(status.Operation.App)
+		}
+		return newFleetStatus(status, err)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"berthy/internal/agentclient"
 	"berthy/internal/api"
+	"berthy/internal/credstore/credtest"
 	"berthy/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
@@ -98,6 +99,110 @@ func TestStartupPickerCancelsReadsWhenItCloses(t *testing.T) {
 				waitFleetMessage(t, done)
 			})
 		})
+	}
+}
+
+func TestStartupPickerDrainsReadsBeforeClosing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cleaned := make(chan struct{})
+		release := sync.OnceFunc(func() { close(cleaned) })
+		cancelled := make(chan struct{})
+		read := func(ctx context.Context, _ scope.ID) fleetStatus {
+			select {
+			case <-ctx.Done():
+				close(cancelled)
+				<-cleaned
+			case <-cleaned:
+			}
+			return fleetStatus{}
+		}
+		checkPickerDrain(t, read, cancelled, release)
+	})
+}
+
+func TestStartupPickerDrainsSavedTokenLookup(t *testing.T) {
+	t.Setenv("PICKER_DRAIN_TOKEN", "")
+	path := filepath.Join(t.TempDir(), "config.json")
+	config := agentclient.Config{Projects: map[string]agentclient.Project{
+		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://localhost", TokenEnv: "PICKER_DRAIN_TOKEN"}}},
+	}}
+	if err := agentclient.WriteConfig(path, config); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		entered, cleaned := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(cleaned) })
+		store := credtest.NewMemory()
+		store.OnCall, store.Block = func() { close(entered) }, cleaned
+		old := agentclient.TokenStore
+		agentclient.TokenStore = store
+		defer func() {
+			release()
+			store.Wait()
+			agentclient.TokenStore = old
+		}()
+		checkPickerDrain(t, readFleetRow(path, nil), entered, release)
+	})
+}
+
+func checkPickerDrain(t *testing.T, read fleetReader, observed <-chan struct{}, release func()) {
+	t.Helper()
+	id := scope.ID{Project: "demo", Environment: "prod"}
+	m := newStartupPicker(t.Context(), []targetChoice{{id: id, configured: true}}, nil, new(scope.ID), read)
+	finished := make(chan tea.Msg, 1)
+	var workers sync.WaitGroup
+	defer func() {
+		release()
+		m.stopReads()
+		workers.Wait()
+	}()
+	cmd := m.readCmds()[0]
+	workers.Go(func() { cmd() })
+	synctest.Wait()
+	workers.Go(func() {
+		drivePicker(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		finished <- m.form.State
+	})
+	synctest.Wait()
+	select {
+	case <-observed:
+	default:
+		t.Fatal("reader did not signal the expected event")
+	}
+	select {
+	case <-finished:
+		t.Fatal("picker finished while a read still owned cleanup")
+	default:
+	}
+	release()
+	if state := waitFleetMessage(t, finished); state != huh.StateCompleted {
+		t.Errorf("picker finished in state %v", state)
+	}
+}
+
+func TestStartupPickerScrollsLongFilterWithinWidth(t *testing.T) {
+	m, _ := reviewPicker(t, []targetChoice{{id: scope.ID{Project: "demo", Environment: "prod"}, configured: true}}, nil)
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	query := "start-" + strings.Repeat("界", 50) + "-end"
+	m.Update(tea.PasteMsg{Content: query})
+	check := func(want, hidden string) {
+		t.Helper()
+		for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if !strings.HasPrefix(line, "/") {
+				continue
+			}
+			if lipgloss.Width(line) > 80 || !strings.Contains(line, want) || strings.Contains(line, hidden) {
+				t.Errorf("query line = %q, want %q within 80 cells", line, want)
+			}
+			return
+		}
+		t.Error("query line missing")
+	}
+	check("-end", "start-")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	check("start-", "-end")
+	if m.query.Value() != query {
+		t.Error("the query was truncated before matching")
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/scope"
@@ -16,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type targetChoice struct {
@@ -188,6 +190,8 @@ type startupPicker struct {
 	ctx                    context.Context
 	cancel                 context.CancelFunc
 	read                   fleetReader
+	readMu                 sync.Mutex
+	reads                  sync.WaitGroup
 	form                   *huh.Form
 	field                  *huh.Select[scope.ID]
 	rows                   []targetChoice
@@ -279,12 +283,30 @@ func (m *startupPicker) readCmds() []tea.Cmd {
 	for _, row := range m.rows {
 		ids = append(ids, row.id)
 	}
-	return fleetCmds(m.ctx, ids, fleetReadLimit, m.read)
+	cmds := fleetCmds(m.ctx, ids, fleetReadLimit, m.read)
+	for i, cmd := range cmds {
+		cmds[i] = func() tea.Msg {
+			m.readMu.Lock()
+			if m.ctx.Err() != nil {
+				m.readMu.Unlock()
+				return nil
+			}
+			m.reads.Add(1)
+			m.readMu.Unlock()
+			defer m.reads.Done()
+			return cmd()
+		}
+	}
+	return cmds
 }
 
 func (m *startupPicker) stopReads() {
 	if m.cancel != nil {
+		// Cancel under the registration lock so commands starting later cannot join the group.
+		m.readMu.Lock()
 		m.cancel()
+		m.readMu.Unlock()
+		m.reads.Wait()
 	}
 }
 
@@ -374,12 +396,29 @@ func (m *startupPicker) pickerView() string {
 		view = m.form.View()
 	}
 	if query := m.query.Value(); m.filtering || query != "" {
-		view += "\n/" + query
+		view += "\n" + m.filterLine(query)
 	}
 	if m.filtering {
 		return view + "\nesc apply"
 	}
 	return view + "\n/ filter"
+}
+
+func (m *startupPicker) filterLine(query string) string {
+	width := max(m.width-1, 0)
+	total := lipgloss.Width(query)
+	if total <= width {
+		return "/" + query
+	}
+	cursor := lipgloss.Width(string([]rune(query)[:m.query.Position()]))
+	start := min(max(cursor-width+1, 0), total-width)
+	visible := ansi.Cut(query, start, start+width)
+	if lipgloss.Width(visible) > width {
+		// Cut may keep the whole grapheme that straddles the left edge.
+		first, _ := ansi.FirstGraphemeCluster(visible, ansi.GraphemeWidth)
+		visible = strings.TrimPrefix(visible, first)
+	}
+	return "/" + visible
 }
 
 func (m *startupPicker) View() tea.View {
