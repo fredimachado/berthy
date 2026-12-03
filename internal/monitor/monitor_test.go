@@ -513,7 +513,7 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 	}
 }
 
-func TestRecoveryFromAnUndeliveredV24Failure(t *testing.T) {
+func TestRecoveryAfterV24Upgrade(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -530,17 +530,25 @@ func TestRecoveryFromAnUndeliveredV24Failure(t *testing.T) {
 		CREATE TABLE checks (environment TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL,
 			since INTEGER NOT NULL, notified_state TEXT NOT NULL, notified INTEGER NOT NULL, PRIMARY KEY(environment, name));
 		PRAGMA user_version=24;
-		INSERT INTO checks VALUES('lab','probe:site','critical','HTTP 503',?,'ok',0);`, start.UnixMilli())
+		INSERT INTO checks VALUES
+			('lab','probe:site','critical','HTTP 503',?,'ok',0),
+			('lab','probe:delivered','critical','HTTP 503',?,'critical',?);`,
+		start.UnixMilli(), start.UnixMilli(), start.Add(time.Second).UnixMilli())
 	if err := errors.Join(err, db.Close()); err != nil {
 		t.Fatal(err)
 	}
 	s := openStoreAt(t, dir)
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, s)
-		r.checks = []Check{&scripted{name: "probe:site", interval: time.Second, failures: 1, res: Result{State: OK, Detail: "HTTP 200"}}}
+		delivered := &scripted{name: "probe:delivered", interval: time.Second, failures: 1, res: Result{State: Critical, Detail: "HTTP 503"}}
+		r.checks = []Check{delivered, &scripted{name: "probe:site", interval: time.Second, failures: 1, res: Result{State: OK, Detail: "HTTP 200"}}}
+		const summary = "✅ demo/lab probe:site was critical from 2026-11-16T09:59:00Z to 2026-11-16T10:00:00Z"
 		r.step(0)
+		expectMessages(t, r.notifier.messages(), summary)
+		delivered.set(OK, "HTTP 200")
 		r.step(time.Second)
-		expectMessages(t, r.notifier.messages(), "✅ demo/lab probe:site was critical from 2026-11-16T09:59:00Z to 2026-11-16T10:00:00Z")
+		r.step(time.Second)
+		expectMessages(t, r.notifier.messages(), summary, "✅ demo/lab probe:delivered recovered")
 	})
 }
 

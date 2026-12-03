@@ -109,6 +109,8 @@ func TestSchema25PreservesExistingCheckStates(t *testing.T) {
 	ctx := t.Context()
 	_, err = db.ExecContext(ctx, `INSERT INTO checks VALUES
 		('test','probe:site','critical','HTTP 503',5000,'critical',6000),
+		('test','probe:delivered-warning','warning','HTTP 429',5000,'warning',5000),
+		('test','probe:stale-notification','critical','HTTP 503',7000,'critical',6000),
 		('test','probe:critical','critical','HTTP 503',7000,'ok',6000),
 		('test','probe:warning','warning','HTTP 429',8000,'',0),
 		('test','probe:unknown-start','critical','HTTP 503',0,'',0),
@@ -125,11 +127,13 @@ func TestSchema25PreservesExistingCheckStates(t *testing.T) {
 	}
 	defer s.Close()
 	want := map[string]CheckIncident{
-		"probe:site":          {},
-		"probe:critical":      {State: "critical", Started: time.UnixMilli(7000).UTC()},
-		"probe:warning":       {State: "warning", Started: time.UnixMilli(8000).UTC()},
-		"probe:unknown-start": {},
-		"probe:ok":            {},
+		"probe:site":               {State: "critical", Started: time.UnixMilli(5000).UTC(), Delivered: true},
+		"probe:delivered-warning":  {State: "warning", Started: time.UnixMilli(5000).UTC(), Delivered: true},
+		"probe:stale-notification": {},
+		"probe:critical":           {State: "critical", Started: time.UnixMilli(7000).UTC()},
+		"probe:warning":            {State: "warning", Started: time.UnixMilli(8000).UTC()},
+		"probe:unknown-start":      {},
+		"probe:ok":                 {},
 	}
 	checks, err := s.Checks(ctx)
 	if err != nil || len(checks) != len(want) {
