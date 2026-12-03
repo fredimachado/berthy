@@ -403,6 +403,54 @@ func TestApproveRefusesWhenItCannotShowThePlan(t *testing.T) {
 	})
 }
 
+func TestApproveTreatsNullListAsUnreadable(t *testing.T) {
+	const (
+		readFailed = "approval not sent: the pending approvals could not be read"
+		missingID  = "approval not sent: no pending approval with this id"
+	)
+	for name, tc := range map[string]struct {
+		body, want string
+	}{
+		"null body": {`null`, readFailed},
+		"empty list": {`[]`, missingID},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			mode := "human"
+			if asJSON {
+				mode = "json"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var posts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+						posts.Add(1)
+						fmt.Fprint(w, `{"ok":true}`)
+						return
+					}
+					if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+						t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+						return
+					}
+					fmt.Fprint(w, tc.body)
+				}))
+				defer server.Close()
+				args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errout bytes.Buffer
+				code := Run(args, &out, &errout)
+				if code != 1 || posts.Load() != 0 || !strings.Contains(errout.String(), tc.want) {
+					t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+				}
+				if tc.want == missingID && strings.Contains(errout.String(), readFailed) {
+					t.Fatalf("empty list used read-failure line: %q", errout.String())
+				}
+			})
+		}
+	}
+}
+
 func TestApproveRefusesARowWithoutAPlan(t *testing.T) {
 	const readFailed = "approval not sent: the pending approvals could not be read"
 	base := `{"id":"ap1","actor":"claude","kind":"deploy","summary":"x","created":"2026-11-16T11:58:30Z","expires":"2026-11-16T12:13:30Z","status":"pending"`

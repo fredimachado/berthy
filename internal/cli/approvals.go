@@ -303,6 +303,10 @@ func pendingApproval(call func(method, endpoint, query string, body []byte) (age
 		fmt.Fprintln(errout, readFailed)
 		return approvalRow{}, 1, false
 	}
+	if rows == nil {
+		fmt.Fprintln(errout, readFailed)
+		return approvalRow{}, 1, false
+	}
 	for _, row := range rows {
 		if row.ID != id {
 			continue
