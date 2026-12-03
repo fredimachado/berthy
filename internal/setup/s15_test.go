@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"berthy/internal/agent"
+	"berthy/internal/setuptest"
 )
 
 func s15File(t *testing.T, project, env, network string) agent.File {
@@ -109,7 +110,8 @@ func s15Add(t *testing.T, project, env string, replaceBinary bool) (agent.File, 
 				}
 				checkIsolation(strings.Replace(script, "\n"+wantLoop, "\n", 1))
 			}
-		} else {
+		} else if !setuptest.IsResolveScript(c.script) {
+			// The resolve script reads every configured path with realpath to compare them; it changes nothing.
 			checkIsolation(c.script)
 		}
 	}
