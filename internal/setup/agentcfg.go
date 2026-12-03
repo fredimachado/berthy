@@ -643,7 +643,8 @@ const (
 // checkResolvedPaths refuses a configuration whose environments, or the cluster and an environment, overlap on the server
 // once symlinks are resolved: the agent would refuse to start with it. realpath -m answers for paths that do not exist yet.
 // A relative path is refused: the agent opens it from its working directory, which the unit setup installs does not set, and
-// realpath would resolve it from the SSH session's.
+// realpath would resolve it from the SSH session's. So is a path whose .. follows a symlink: the agent's store would open
+// another place than the one checked.
 func (s *Session) checkResolvedPaths(ctx context.Context, cfg agent.File) error {
 	if !path.IsAbs(cfg.Cluster.StateDir) || !path.IsAbs(cfg.Cluster.KeyFile) {
 		return fmt.Errorf("the cluster has a relative state_dir or key_file in %s: make it absolute", configPath)
@@ -654,6 +655,13 @@ func (s *Session) checkResolvedPaths(ctx context.Context, cfg agent.File) error 
 			return fmt.Errorf("%s/%s has a relative state_dir or key_file in %s: make it absolute", h.Project, h.Environment, configPath)
 		}
 		paths = append(paths, h.StateDir, h.KeyFile)
+	}
+	// ValidateResolved also asks about the cleaned spelling of each path, which the agent's store opens. The one script
+	// answers both spellings.
+	for _, p := range paths[:len(paths):len(paths)] {
+		if path.Clean(p) != p {
+			paths = append(paths, path.Clean(p))
+		}
 	}
 	script := resolvePathsMarker + "set -eu\n"
 	for _, p := range paths {

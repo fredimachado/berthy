@@ -285,10 +285,17 @@ func checkPaths(cluster Hosted, envs []Hosted) error {
 // nearest existing ancestor, with the remaining components appended (realpath -m semantics).
 type Resolve func(p string) (string, error)
 
+// errDotDotAfterSymlink means a path's configured spelling and its cleaned spelling resolve to different places.
+var errDotDotAfterSymlink = errors.New("a .. follows a symlink")
+
 // ValidateResolved runs the path checks of Validate (overlaps and duplicate state_dir/key_file) on the resolved paths, so
 // a symlink cannot make two environments, or the cluster and an environment, share a store or a key file. Rotation files
 // are the resolved key file's siblings. Only absolute Linux paths are compared: a resolved path that is relative is an
 // error, since its base is unknown here. f must already pass Validate.
+//
+// The store opens its files with filepath.Join, which cleans a .. before the kernel sees it, while the kernel follows a
+// symlink before the .. after it. A path whose two spellings resolve to different places is refused, so the place checked
+// here is the place every consumer uses. resolve is therefore also asked about path.Clean of each path.
 func (f File) ValidateResolved(resolve Resolve) error {
 	absolute := func(p string) (string, error) {
 		r, err := resolve(p)
@@ -297,24 +304,43 @@ func (f File) ValidateResolved(resolve Resolve) error {
 		}
 		return r, err
 	}
+	same := func(p string) (string, error) {
+		r, err := absolute(p)
+		if err != nil || path.Clean(p) == p {
+			return r, err
+		}
+		c, err := absolute(path.Clean(p))
+		if err == nil && c != r {
+			err = errDotDotAfterSymlink
+		}
+		return r, err
+	}
 	both := func(h Hosted) (Hosted, error) {
-		state, err := absolute(h.StateDir)
+		state, err := same(h.StateDir)
 		if err != nil {
 			return h, err
 		}
-		key, err := absolute(h.KeyFile)
+		key, err := same(h.KeyFile)
 		if err != nil {
 			return h, err
 		}
 		return Hosted{Project: h.Project, Environment: h.Environment, StateDir: state, KeyFile: key}, nil
 	}
+	const dotDot = "has a state_dir or key_file whose .. follows a symlink: write it without a .. component"
 	cluster, err := both(Hosted{StateDir: f.Cluster.StateDir, KeyFile: f.Cluster.KeyFile})
+	if errors.Is(err, errDotDotAfterSymlink) {
+		return errors.New("the cluster " + dotDot)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot resolve the cluster paths: %w", err)
 	}
 	envs := make([]Hosted, len(f.Environments))
 	for i, h := range f.Environments {
-		if envs[i], err = both(h); err != nil {
+		envs[i], err = both(h)
+		if errors.Is(err, errDotDotAfterSymlink) {
+			return fmt.Errorf("%s/%s %s", h.Project, h.Environment, dotDot)
+		}
+		if err != nil {
 			return fmt.Errorf("cannot resolve the paths of %s/%s: %w", h.Project, h.Environment, err)
 		}
 	}

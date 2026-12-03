@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"io"
+	"path"
 	"strings"
 	"testing"
 
@@ -28,12 +29,23 @@ func (r *resolveRunner) Run(ctx context.Context, script string, stdin io.Reader)
 	return r.Runner.Run(ctx, script, stdin)
 }
 
-// srvHostedServer is a server where /srv/hosted is a symlink to /var/lib/berthy/environments.
+// srvHostedServer is a server where /srv/hosted is a symlink to /var/lib/berthy/environments. Like the kernel, it follows
+// the link before a .. that comes after it.
 func srvHostedServer(p string) string {
-	if rest, ok := strings.CutPrefix(p, "/srv/hosted/"); ok {
-		return "/var/lib/berthy/environments/" + rest
+	resolved := "/"
+	for _, c := range strings.Split(p, "/") {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			resolved = path.Dir(resolved)
+			continue
+		}
+		if resolved = path.Join(resolved, c); resolved == "/srv/hosted" {
+			resolved = "/var/lib/berthy/environments"
+		}
 	}
-	return p
+	return resolved
 }
 
 // aliasedSession adds shop/p6 to a server whose shop/p5 keeps its key at /srv/hosted/shop/p6/key.next: through the symlink,
@@ -168,5 +180,46 @@ func TestSetupRefusesARelativeAgentPathBeforeAnyWrite(t *testing.T) {
 			}
 			checkRefusedBeforeAnyWrite(t, got, ok, writes, "shop/p5 has a relative state_dir or key_file in /etc/berthy/agent.json: make it absolute")
 		})
+	}
+}
+
+// shop/p5's state_dir /srv/hosted/../hosted/shop/p6/state is /var/lib/berthy/hosted/shop/p6/state to the kernel, apart from
+// shop/p6's. The agent's store opens it cleaned, /srv/hosted/shop/p6/state, which is shop/p6's state. Setup refuses the
+// spelling before any write, from the same realpath answers.
+func TestSetupRefusesAStateDirWhoseDotDotFollowsASymlinkBeforeAnyWrite(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "real", true: "dry run"}[dry], func(t *testing.T) {
+			s, f := aliasedSession(t, dry)
+			f.config, _ = existingConfig(t, func(c *agent.Config) { c.StateDir = "/srv/hosted/../hosted/shop/p6/state" })
+			asked := 0
+			s.R = &resolveRunner{Runner: f, answer: func(script string) (Result, error) {
+				asked++
+				return realpathAnswer(script, srvHostedServer), nil
+			}}
+			got, ok := runSteps(s)
+			var writes []string
+			for _, c := range f.calls {
+				if agentChange(c.script) {
+					writes = append(writes, c.script)
+				}
+			}
+			checkRefusedBeforeAnyWrite(t, got, ok, writes,
+				"the agent configuration would not be valid on the server: shop/p5 has a state_dir or key_file whose .. follows a symlink: write it without a .. component")
+			if asked != 1 {
+				t.Errorf("setup asked realpath %d times, want once", asked)
+			}
+		})
+	}
+}
+
+func TestSetupAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
+	s, f := aliasedSession(t, false)
+	f.config, _ = existingConfig(t, func(c *agent.Config) {
+		c.StateDir = "/var/lib/berthy/environments/shop/x/../p5/state"
+		c.KeyFile = keyPath
+	})
+	s.R = &resolveRunner{Runner: f, answer: func(script string) (Result, error) { return realpathAnswer(script, srvHostedServer), nil }}
+	if got, ok := runSteps(s); !ok || !f.ran(configPath+".new") {
+		t.Fatalf("ok=%t: %s", ok, statuses(got))
 	}
 }

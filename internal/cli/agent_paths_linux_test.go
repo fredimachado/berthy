@@ -71,9 +71,8 @@ func (a *aliasFixture) symlink(t *testing.T, target, link string) {
 	}
 }
 
-// refused runs the agent command and asserts that it refuses with want before any state directory exists, and that each
-// file of survive is still there.
-func (a *aliasFixture) refused(t *testing.T, want string, survive ...string) {
+// run writes agent.json and runs the agent command with it. It returns the exit code and standard error.
+func (a *aliasFixture) run(t *testing.T) (int, string) {
 	t.Helper()
 	a.key(t, a.file.Cluster.KeyFile)
 	raw, err := json.Marshal(a.file)
@@ -86,16 +85,32 @@ func (a *aliasFixture) refused(t *testing.T, want string, survive ...string) {
 	}
 	var errout bytes.Buffer
 	code := Run([]string{"agent", "--config", config}, io.Discard, &errout)
-	if code != 1 || strings.TrimSpace(errout.String()) != want {
-		t.Errorf("exit %d, stderr %q, want %q", code, errout.String(), want)
-	}
+	return code, errout.String()
+}
+
+// refused runs the agent command and asserts that it refuses with want before it opens any store: a state directory that
+// did not exist still does not, and one that did is still empty. Each file of survive must still be there.
+func (a *aliasFixture) refused(t *testing.T, want string, survive ...string) {
+	t.Helper()
 	dirs := []string{a.file.Cluster.StateDir}
 	for _, h := range a.file.Environments {
 		dirs = append(dirs, h.StateDir)
 	}
+	existed := map[string]bool{}
 	for _, dir := range dirs {
-		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s exists after the refusal: %v", dir, err)
+		_, err := os.Lstat(dir)
+		existed[dir] = err == nil
+	}
+	if code, errout := a.run(t); code != 1 || strings.TrimSpace(errout) != want {
+		t.Errorf("exit %d, stderr %q, want %q", code, errout, want)
+	}
+	for _, dir := range dirs {
+		if !existed[dir] {
+			if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s exists after the refusal: %v", dir, err)
+			}
+		} else if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Errorf("%s changed before the refusal: %v %v", dir, entries, err)
 		}
 	}
 	for _, p := range survive {
@@ -117,6 +132,7 @@ func TestAgentRefusesEnvironmentsThatAliasThroughASymlinkBeforeOpeningAStore(t *
 }
 
 // The kernel follows srv/hosted before it applies the .., so the second key is data/keys/prod.next, not srv/keys/prod.next.
+// The agent refuses it before it opens a store. Its .. follows a symlink, so the cleaned spelling means another place.
 func TestAgentRefusesAKeyThatAliasesThroughASymlinkFollowedByDotDot(t *testing.T) {
 	a := newAliasFixture(t)
 	data := filepath.Join(a.root, "data")
@@ -128,7 +144,7 @@ func TestAgentRefusesAKeyThatAliasesThroughASymlinkFollowedByDotDot(t *testing.T
 	a.add(t, "other", filepath.Join(data, "envs", "other"), a.root+"/srv/hosted/../keys/prod.next")
 	a.key(t, a.file.Environments[0].KeyFile)
 	a.key(t, filepath.Join(data, "keys", "prod.next"))
-	a.refused(t, "hosted environment paths overlap: shop/prod and other/prod", filepath.Join(data, "keys", "prod.next"))
+	a.refused(t, "other/prod has a state_dir or key_file whose .. follows a symlink: write it without a .. component", filepath.Join(data, "keys", "prod.next"))
 }
 
 // A relative key file is the agent's working directory's: keys/prod there is the absolute key's base.
@@ -140,4 +156,44 @@ func TestAgentRefusesARelativeKeyThatAliasesAnAbsoluteRotationFile(t *testing.T)
 	a.key(t, "keys/prod")
 	a.key(t, filepath.Join(a.root, "keys", "prod.next"))
 	a.refused(t, "hosted environment paths overlap: shop/prod and other/prod", filepath.Join(a.root, "keys", "prod.next"))
+}
+
+// dotDotFixture has srv/hosted as a symlink to data/envs, and both data/hosted/state and data/envs/state present.
+func dotDotFixture(t *testing.T) (*aliasFixture, string) {
+	t.Helper()
+	a := newAliasFixture(t)
+	data := filepath.Join(a.root, "data")
+	for _, dir := range []string{filepath.Join(data, "hosted", "state"), filepath.Join(data, "envs", "state")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.symlink(t, filepath.Join(data, "envs"), filepath.Join(a.root, "srv", "hosted"))
+	return a, data
+}
+
+// The kernel reads srv/hosted/../hosted/state as data/hosted/state, which is apart from data/envs/state. The store opens
+// filepath.Join(state_dir, "state.db"), which cleans the .. first: srv/hosted/state/state.db, that is data/envs/state. So
+// the agent refuses the spelling before it opens either store.
+func TestAgentRefusesAStateDirWhoseDotDotFollowsASymlink(t *testing.T) {
+	a, data := dotDotFixture(t)
+	a.add(t, "shop", a.root+"/srv/hosted/../hosted/state", filepath.Join(data, "keys", "shop"))
+	a.add(t, "other", filepath.Join(data, "envs", "state"), filepath.Join(data, "keys", "other"))
+	a.key(t, a.file.Environments[0].KeyFile)
+	a.key(t, a.file.Environments[1].KeyFile)
+	a.refused(t, "shop/prod has a state_dir or key_file whose .. follows a symlink: write it without a .. component")
+}
+
+// A .. that follows no symlink means the same directory either way, so the agent opens the store there.
+func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
+	a, data := dotDotFixture(t)
+	a.add(t, "shop", filepath.Join(data, "hosted")+"/../envs/state", filepath.Join(data, "keys", "shop"))
+	a.key(t, a.file.Environments[0].KeyFile)
+	_, errout := a.run(t)
+	if strings.Contains(errout, "follows a symlink") {
+		t.Fatalf("refused: %s", errout)
+	}
+	if _, err := os.Stat(filepath.Join(data, "envs", "state", "state.db")); err != nil {
+		t.Fatalf("the store did not open in data/envs/state: %v; stderr %s", err, errout)
+	}
 }

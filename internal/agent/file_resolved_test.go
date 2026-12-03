@@ -3,17 +3,29 @@ package agent
 import (
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// srvHosted resolves paths as a server where /srv/hosted is a symlink to /var/lib/berthy/environments.
+// srvHosted resolves paths as a server where /srv/hosted is a symlink to /var/lib/berthy/environments. Like the kernel, it
+// follows the link before a .. that comes after it.
 func srvHosted(p string) (string, error) {
-	if rest, ok := strings.CutPrefix(p, "/srv/hosted/"); ok {
-		return "/var/lib/berthy/environments/" + rest, nil
+	resolved := "/"
+	for _, c := range strings.Split(p, "/") {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			resolved = path.Dir(resolved)
+			continue
+		}
+		if resolved = path.Join(resolved, c); resolved == "/srv/hosted" {
+			resolved = "/var/lib/berthy/environments"
+		}
 	}
-	return p, nil
+	return resolved, nil
 }
 
 func TestFileValidateResolvedRefusesPathsThatAliasThroughASymlink(t *testing.T) {
@@ -148,5 +160,45 @@ func TestResolveLocalFollowsSymlinksBeforeDotDot(t *testing.T) {
 	in := "hosted" + sep + ".." + sep + "keys" + sep + "k"
 	if got, err := ResolveLocal(in); err != nil || got != filepath.Join(data, "keys", "k") {
 		t.Errorf("ResolveLocal(%s) from srv = %q, %v; want %q", in, got, err, filepath.Join(data, "keys", "k"))
+	}
+}
+
+// The store opens files under the cleaned spelling of its state_dir (filepath.Join), and the kernel resolves the configured
+// one. When a .. follows a symlink, the two are different directories, so the check would validate a place the store does
+// not use.
+func TestFileValidateResolvedRefusesADotDotAfterASymlink(t *testing.T) {
+	shop := testHosted("shop", "prod", "shop-prod")
+	other := testHosted("other", "prod", "other-prod")
+	// The kernel reads /var/lib/berthy/hosted/state; cleaned, it is /srv/hosted/state, which is other/prod's state.
+	shop.StateDir = "/srv/hosted/../hosted/state"
+	other.StateDir = "/var/lib/berthy/environments/state"
+	keyed := testHosted("shop", "prod", "shop-prod")
+	keyed.KeyFile = "/srv/hosted/../keys/shop.key"
+	cluster := testFile(testHosted("shop", "prod", "shop-prod"))
+	cluster.Cluster.KeyFile = "/srv/hosted/x/../../cluster.key"
+	const envWant = "shop/prod has a state_dir or key_file whose .. follows a symlink: write it without a .. component"
+	for _, tc := range []struct {
+		name string
+		file File
+		want string
+	}{
+		{"two state directories that the store would share", testFile(shop, other), envWant},
+		{"a key file", testFile(keyed), envWant},
+		{"the cluster", cluster, "the cluster has a state_dir or key_file whose .. follows a symlink: write it without a .. component"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.file.Validate(); err != nil {
+				t.Fatalf("the unresolved paths must not overlap: %v", err)
+			}
+			if err := tc.file.ValidateResolved(srvHosted); err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	plain := testHosted("shop", "prod", "shop-prod")
+	plain.StateDir = "/var/lib/berthy/x/../environments/shop/prod/state"
+	plain.KeyFile = "/srv/hosted/shop/x/../prod/key"
+	if err := testFile(plain).ValidateResolved(srvHosted); err != nil {
+		t.Fatalf("a .. that follows no symlink: %v", err)
 	}
 }
