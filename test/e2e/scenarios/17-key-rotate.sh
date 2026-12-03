@@ -156,33 +156,47 @@ expect_code "the settled agent rotates again" 0 "$code" "$out"
 
 # 10. Another valid key in the key file under the running agent: a dry run changes nothing, and the rotation writes the key in
 # use back, keeps it as key.prev and keeps the replacement beside it as key.displaced.<id>. The agent starts again.
-displaced_names() { (cd "$RUN" && find . -maxdepth 1 -name 'state.key.displaced*' -printf '%f\n' | sort); }
-out=$(displaced_names); code=$?
-expect_code "list the displaced key files before the replacement" 0 "$code" "$out"
-expect_eq "no displaced key file exists before the replacement" "" "$out"
-settled_sum=$(key_sum)
+# key_files lists the key file and every file named after it in $RUN, one name per line, sorted.
+key_files() { (cd "$RUN" && find . -maxdepth 1 -name 'state.key*' -printf '%f\n' | sort); }
+# digest sets the variable named $1 to the SHA-256 of the file $2, and stops the scenario unless sha256sum succeeds and prints
+# exactly one digest.
+digest() {
+  local d
+  d=$(sha256sum -- "$2" | cut -d' ' -f1) || { fail "digest $2" "sha256sum failed"; finish; }
+  [[ $d =~ ^[0-9a-f]{64}$ ]] || { fail "digest $2" "not one SHA-256 digest: $d"; finish; }
+  printf -v "$1" '%s' "$d"
+}
+out=$(key_files); code=$?
+expect_code "list the key files before the replacement" 0 "$code" "$out"
+expect_eq "only the key file and key.prev exist before the replacement" "$(printf 'state.key\nstate.key.prev')" "$out"
+digest settled_sum "$key"
 head -c 32 /dev/urandom >"$RUN/replacement.key" || { fail "write the replacement key" "head failed"; finish; }
-replacement_id=$({ printf 'berthy-state-key-id\000'; cat "$RUN/replacement.key"; } | sha256sum | cut -c1-16)
+replacement_sum=$({ printf 'berthy-state-key-id\000'; cat "$RUN/replacement.key"; } | sha256sum | cut -d' ' -f1) ||
+  { fail "derive the replacement key's ID" "sha256sum failed"; finish; }
+[[ $replacement_sum =~ ^[0-9a-f]{64}$ ]] || { fail "derive the replacement key's ID" "not one SHA-256 digest: $replacement_sum"; finish; }
+replacement_id=${replacement_sum:0:16}
 cp "$RUN/replacement.key" "$key" && chmod 600 "$key" || { fail "replace the key file" "cp or chmod failed"; finish; }
 out=$(adm key rotate --dry-run 2>&1); code=$?
 expect_code "a dry run over the replaced key file" 0 "$code" "$out"
 if cmp -s "$RUN/replacement.key" "$key"; then pass "the dry run leaves the replacement in the key file"; else fail "the dry run leaves the replacement in the key file" "it changed"; fi
-out=$(displaced_names); code=$?
-expect_code "list the displaced key files after the dry run" 0 "$code" "$out"
-expect_eq "the dry run displaces nothing" "" "$out"
+out=$(key_files); code=$?
+expect_code "list the key files after the dry run" 0 "$code" "$out"
+expect_eq "the dry run displaces nothing and stages no key.next" "$(printf 'state.key\nstate.key.prev')" "$out"
 out=$(adm key rotate 2>&1); code=$?
 expect_code "a rotation over the replaced key file" 0 "$code" "$out"
-expect_eq "key.prev holds the settled key" "$settled_sum" "$(sha256sum "$key.prev" | cut -d' ' -f1)"
-out=$(displaced_names); code=$?
-expect_code "list the displaced key files after the rotation" 0 "$code" "$out"
-expect_eq "the replacement is the only displaced key file, named by its ID" "state.key.displaced.$replacement_id" "$out"
+digest prev_sum "$key.prev"
+expect_eq "key.prev holds the settled key" "$settled_sum" "$prev_sum"
+out=$(key_files); code=$?
+expect_code "list the key files after the rotation" 0 "$code" "$out"
+expect_eq "the replacement is kept as key.displaced.<id>, and no key.next is left" \
+  "$(printf 'state.key\nstate.key.displaced.%s\nstate.key.prev' "$replacement_id")" "$out"
 if cmp -s "$RUN/replacement.key" "$key.displaced.$replacement_id"; then pass "key.displaced.<id> holds the replacement byte for byte"; else fail "key.displaced.<id> holds the replacement byte for byte" "it differs"; fi
-if [ -e "$key.next" ]; then fail "no key.next is left after the rotation over the replacement" "it exists"; else pass "no key.next is left after the rotation over the replacement"; fi
-rotated_sum=$(key_sum)
+digest rotated_sum "$key"
 stop_agent
 start_agent >/dev/null 2>&1; code=$?
 expect_code "the agent starts after the rotation over the replacement" 0 "$code"
-expect_eq "the restart leaves the rotated key file as it was" "$rotated_sum" "$(key_sum)"
+digest restarted_sum "$key"
+expect_eq "the restart leaves the rotated key file as it was" "$rotated_sum" "$restarted_sum"
 out=$(adm secret list 2>&1); code=$?
 expect_code "secret list after the rotation over the replacement" 0 "$code" "$out"
 expect_contains "WEB_DB is still stored after the rotation over the replacement" "$out" "WEB_DB"
