@@ -1092,3 +1092,52 @@ func TestATimedOutRunThatLeavesNoExecFreesTheJob(t *testing.T) {
 		t.Fatalf("%d started, asked %+v, runs %+v", started, execs.asked, runs)
 	}
 }
+
+func (f *fakeExecs) questions() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.asked)
+}
+
+// A backup that waits behind a command left running asks Docker with growing pauses rather than at every poll, logs a failing
+// Docker once, and still gives up at once when its context ends.
+func TestRunHeldBacksOffWhileACommandLeftRunningHoldsTheJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		execs := &fakeExecs{err: errors.New("Docker said secret-detail")}
+		r, started := lingeringRig(t, execs)
+		var logs bytes.Buffer
+		r.sched.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+		if run, err := r.sched.RunAndWait(context.Background(), "dump", "manual"); err != nil || run.Status != "failed" {
+			t.Fatalf("run %+v %v", run, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := r.sched.RunHeld(ctx, "dump")
+			done <- err
+		}()
+		<-time.After(time.Minute)
+		synctest.Wait()
+		// Polling every 50 ms would ask 1200 times in the minute.
+		if n := execs.questions(); n < 2 || n > 10 {
+			t.Fatalf("asked Docker %d times in a minute", n)
+		}
+		if n := bytes.Count(logs.Bytes(), []byte("cannot tell whether the command of dump that outlived its run has ended")); n != 1 {
+			t.Fatalf("logged the failing Docker %d times: %s", n, logs.String())
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("RunHeld ended with %v", err)
+			}
+		default:
+			t.Fatal("RunHeld did not give up when its context ended")
+		}
+		if started() != 1 {
+			t.Fatalf("%d runs started", started())
+		}
+	})
+}

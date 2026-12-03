@@ -207,8 +207,9 @@ func (s *Scheduler) claim(ctx context.Context, name string) (bool, string) {
 
 // claimStillHeld reports whether the job is marked running, with the reason worded for the run record. A run that ended at its
 // time limit or by a cancel can leave its command running, because Docker cannot stop an exec; the mark it leaves is asked about
-// once here, and dropped when Docker says the exec has ended. While Docker cannot say, the mark stays. The marks live in memory
-// only: after an agent restart a command left running no longer holds its job.
+// once here, and dropped when Docker says the exec has ended. While Docker cannot say, the mark stays, and the failure is logged
+// once until Docker answers again. The marks live in memory only: after an agent restart a command left running no longer holds
+// its job.
 func (s *Scheduler) claimStillHeld(ctx context.Context, name string) (bool, string) {
 	s.mu.Lock()
 	a := s.running[name]
@@ -229,9 +230,18 @@ func (s *Scheduler) claimStillHeld(ctx context.Context, name string) (bool, stri
 		cancel()
 		switch {
 		case err != nil:
-			s.logf(ctx, "jobs: cannot tell whether the command of %s that outlived its run has ended", name)
+			s.mu.Lock()
+			warned := a.warned
+			a.warned = true
+			s.mu.Unlock()
+			if !warned {
+				s.logf(ctx, "jobs: cannot tell whether the command of %s that outlived its run has ended", name)
+			}
 			return true, unsureDetail
 		case running:
+			s.mu.Lock()
+			a.warned = false
+			s.mu.Unlock()
 			return true, skippedDetail
 		}
 	}
@@ -241,6 +251,14 @@ func (s *Scheduler) claimStillHeld(ctx context.Context, name string) (bool, stri
 	}
 	s.mu.Unlock()
 	return false, ""
+}
+
+// lingers reports whether only a command that a finished run left running holds the job.
+func (s *Scheduler) lingers(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.running[name]
+	return a != nil && a.released
 }
 
 // release clears the mark of the job's run. A run that left its command running leaves its mark for claimStillHeld to clear.
@@ -266,6 +284,7 @@ type activeRun struct {
 	executing bool           // the command is running (guarded by Scheduler.mu)
 	lingering *LingeringExec // the command the run stopped waiting for, which may still run (guarded by Scheduler.mu)
 	released  bool           // the run is over and only lingering holds the mark (guarded by Scheduler.mu)
+	warned    bool           // a failed question to Docker about lingering was logged (guarded by Scheduler.mu)
 }
 
 // Cancelled is why a run of a job was stopped by a person or an agent: the cause of the context the command runs with.
@@ -427,8 +446,13 @@ func (s *Scheduler) RunAndWait(ctx context.Context, name, trigger string) (state
 	return s.execute(ctx, m, name, job, run, "failed", "run canceled"), nil
 }
 
-// holdPoll is how often RunHeld looks again at a job that is running.
-const holdPoll = 50 * time.Millisecond
+// holdPoll is how often RunHeld looks again at a job that is running. While only a command left running holds the job, each
+// look asks Docker, so the pause starts at lingerPoll and doubles up to lingerPollMax.
+const (
+	holdPoll      = 50 * time.Millisecond
+	lingerPoll    = time.Second
+	lingerPollMax = 30 * time.Second
+)
 
 // RunHeld runs the job once for a volume backup, and keeps it marked running until the returned release is called. It first
 // waits for an active run of the job to finish, so the backup never cuts one short. While the job is held, an occurrence
@@ -436,6 +460,7 @@ const holdPoll = 50 * time.Millisecond
 // that fails is a finished run with status failed, not an error. The release is safe to call more than once. A canceled ctx
 // ends the wait, or the run, and no release is returned with an error.
 func (s *Scheduler) RunHeld(ctx context.Context, name string) (state.JobRun, func(), error) {
+	var linger time.Duration
 	for {
 		m, job, run, err := s.begin(ctx, name, "backup")
 		switch {
@@ -447,10 +472,17 @@ func (s *Scheduler) RunHeld(ctx context.Context, name string) (state.JobRun, fun
 		case !errors.Is(err, ErrJobRunning):
 			return state.JobRun{}, nil, err
 		}
+		pause := holdPoll
+		if s.lingers(name) {
+			linger = min(max(2*linger, lingerPoll), lingerPollMax)
+			pause = linger
+		} else {
+			linger = 0
+		}
 		select {
 		case <-ctx.Done():
 			return state.JobRun{}, nil, ctx.Err()
-		case <-time.After(holdPoll):
+		case <-time.After(pause):
 		}
 	}
 }
