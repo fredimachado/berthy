@@ -842,7 +842,7 @@ Compose rules to remember:
 - **Join the shared network yourself.** Berthy does not add it. Each environment defaults to `<project>-<environment>`; set `network` in the manifest to adopt an existing network. Declare it as an external network with `name: ${BERTHY_NETWORK}` in the Compose file, and give each service the alias the API uses. Image roles have the alias `<app>-<role>` on the same network.
 - **Do not publish ports** on all interfaces. A deploy that publishes one is refused with `service … publishes port … on all interfaces; bind it to a private address`. Here nothing is published.
 - A `build:` section is refused. Compose apps deploy images only.
-- Settings that reach into the host (privileged mode, host namespaces, extra capabilities, devices, host bind mounts, `env_file`, secrets or configs read from host files) are accepted only from an `admin` token. See [Token scopes](#token-scopes).
+- Settings that reach into the host (for example, privileged mode, host namespaces, extra capabilities, devices, host bind mounts, `env_file`, secrets or configs read from host files, or sharing a container outside the project) need an `admin` token. The full list is in the [spec](spec-v1.md#compose-app-deploy).
 - A Compose deploy has no automatic rollback and takes no `--version`. The next deploy brings the project to its file.
 
 `examples/todo/deploy/postgres.yml`:
@@ -3627,7 +3627,7 @@ The agent API is HTTP and JSON. Streams (logs, metrics, operation events) use se
 | `deploy` | Everything in `read`, plus `diagnostics`, `job logs`, `deploy`, `rollback`, `restart`, `scale`, `backup run`, `ingress apply`, `lock acquire`, `lock release`, `job run`, `job cancel`, `cancel`, `alerts test`, and the plans in `approvals`. |
 | `admin` | Everything in `deploy`, plus `secret`, `exec`, `run`, `prune`, `restore`, `state-backup`, `key rotate` (not for an agent token), `remove`, `destroy`, `recovery resolve`, `stateful clear`, `approve`, `reject`, `token list`, `token create`, `token revoke` (the last two never for an agent token), and the flags `--allow-recreate`, `--adopt`, `--replace-existing`, `--revert-schema`. Compose settings that reach into the host. |
 
-An `admin` token can deploy Compose settings that reach into the host, such as a writable bind mount of `/`, so whoever holds an environment's `admin` token can act as root on that server, including on the other hosted environments and the agent's own configuration. Give `admin` tokens only to people you would give root on the server; give CI and AI agents `deploy`.
+An `admin` token can authorize Compose settings that reach into the host, such as a writable bind mount of `/`. A deploy that uses them can act as root on that server, including on the other hosted environments and the agent's own configuration. On a protected environment, a deploy sent with a token marked `agent` still waits for a person's approval, and that token cannot approve or reject its own request. Give `admin` tokens only to people you would give root on the server; give CI and AI agents `deploy`.
 
 A token marked `agent` has the scope it says. The mark only decides whether its changes are held on a protected environment, and that it can never approve or reject.
 
@@ -3661,7 +3661,7 @@ Besides these, Berthy creates Docker objects: Swarm services named `<project>-<e
 - **No upgrade in place from a release before projects.** Move the old configuration, state and key aside, then run setup again ([A server set up before projects](#a-server-set-up-before-projects)).
 - **The agent needs at least one hosted environment.** After `destroy`, [use setup to remove a hosted environment](#more-than-one-project-or-environment-on-a-server) when the server still hosts another pair. Removing the final pair requires decommissioning the server separately.
 - **Host ports are shared** by everything on a server. Two hosted environments cannot both publish the same host port.
-- **No finer grant than `admin` for host access through Compose.** An environment's `admin` token is root-equivalent on its server (see [Token scopes](#token-scopes)).
+- **No finer grant than `admin` for host access through Compose.** A deploy that reaches the host with an `admin` token is root-equivalent on its server (see [Token scopes](#token-scopes)); on a protected environment, a token marked `agent` still waits for a person's approval and cannot approve its own deploy.
 - **Plain HTTP over a private network.** The agent has no TLS. It relies on the private network for encryption and authenticates every request with a token. Do not expose its port to the internet.
 - **No proxy and no certificates.** Berthy ships no reverse proxy. Public traffic enters through Cloudflare Tunnel (managed) or an app you run yourself.
 - **Limited secret interpolation.** A template (`env.template`) joins secrets into one value with `${NAME}` only: no defaults, no nesting, no URL encoding and no references to variables. Berthy can make a random secret on the server with `berthy secret generate`. See step 2 and [generating a random secret](#generate-a-random-secret).
