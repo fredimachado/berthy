@@ -165,8 +165,9 @@ jobs:
     if: github.event_name == 'push'
     needs: [gate, build]
     runs-on: ubuntu-latest
-    # RELEASE_SIGNING_KEY is a secret of this environment, not of the repository, so another workflow cannot read it. The
-    # environment's protection rules (required reviewers, v* tags only) are set in the repository settings: CONTRIBUTING.md.
+    # RELEASE_SIGNING_KEY is a secret of this environment, not of the repository. Only a job that names the release
+    # environment and passes its protection rules reads it: a v* tag, and the approval of a required reviewer. Those rules
+    # are set in the repository settings (CONTRIBUTING.md).
     environment: release
     permissions:
       # Creating the release is the only write to the repository this workflow makes.

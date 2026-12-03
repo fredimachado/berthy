@@ -163,16 +163,25 @@ func TestKeygenPrintsASeedAndItsPublicKey(t *testing.T) {
 		t.Fatalf("keygen = %d: %s", code, stderr)
 	}
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	// The failures name the property only: keygen's output holds a seed, which never goes into a log.
 	if len(lines) != 2 {
-		t.Fatalf("keygen printed %q", stdout)
+		t.Fatalf("keygen printed %d lines, want 2", len(lines))
 	}
-	if !strings.HasPrefix(lines[0], "seed:") || !strings.HasPrefix(lines[1], "pub:") {
-		t.Fatalf("keygen did not label its lines: %q", stdout)
+	if !strings.HasPrefix(lines[0], "seed:") {
+		t.Fatal("keygen's first line does not start with seed:")
+	}
+	if !strings.HasPrefix(lines[1], "pub:") {
+		t.Fatal("keygen's second line does not start with pub:")
 	}
 	seed, err1 := base64.StdEncoding.DecodeString(strings.TrimPrefix(lines[0], "seed:"))
 	pub, err2 := base64.StdEncoding.DecodeString(strings.TrimPrefix(lines[1], "pub:"))
-	if err1 != nil || err2 != nil || len(seed) != ed25519.SeedSize || !bytes.Equal(pub, testPublic(seed)) {
-		t.Fatalf("keygen printed %q", stdout)
+	switch {
+	case err1 != nil || len(seed) != ed25519.SeedSize:
+		t.Fatal("keygen's seed is not the base64 of a 32-byte seed")
+	case err2 != nil:
+		t.Fatal("keygen's public key is not base64")
+	case !bytes.Equal(pub, testPublic(seed)):
+		t.Fatal("keygen's public key is not the seed's")
 	}
 	_, again, _ := invoke(t, nil, "keygen")
 	if again == stdout {
