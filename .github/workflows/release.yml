@@ -165,6 +165,9 @@ jobs:
     if: github.event_name == 'push'
     needs: [gate, build]
     runs-on: ubuntu-latest
+    # RELEASE_SIGNING_KEY is a secret of this environment, not of the repository, so another workflow cannot read it. The
+    # environment's protection rules (required reviewers, v* tags only) are set in the repository settings: CONTRIBUTING.md.
+    environment: release
     permissions:
       # Creating the release is the only write to the repository this workflow makes.
       contents: write
@@ -228,7 +231,7 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           if [ -z "$RELEASE_SIGNING_KEY" ]; then
-            echo "::error::The repository secret RELEASE_SIGNING_KEY is missing, so the release cannot be signed. See CONTRIBUTING.md."
+            echo "::error::The secret RELEASE_SIGNING_KEY of the release environment is missing, so the release cannot be signed. See CONTRIBUTING.md."
             exit 1
           fi
           "$RUNNER_TEMP/releasesign" sign "$VERSION" checksums.txt checksums.txt.sig
@@ -265,8 +268,9 @@ jobs:
           # gh release create fails when the release exists, so published assets are never replaced.
           gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
 
-  # A dry run signs and verifies like a release, with a key made in this job: the repository secret is not needed, and the
-  # key is never embedded, so a release CLI refuses what it signs. Nothing is published or attested.
+  # A dry run signs and verifies like a release, with a key made in this job. It runs outside the release environment, so it
+  # never sees RELEASE_SIGNING_KEY, and its key is never embedded, so a release CLI refuses what it signs. Nothing is published
+  # or attested.
   dry-run-sign:
     name: Sign (dry run)
     if: github.event_name == 'workflow_dispatch'
@@ -305,9 +309,10 @@ jobs:
       - name: Sign and verify with a key made for this dry run
         working-directory: dist
         run: |
+          # keygen prints "seed:<base64>" and then "pub:<base64>". Masking the base64 hides the seed in any form it is printed.
           keys=$("$RUNNER_TEMP/releasesign" keygen)
           seed=${keys%%$'\n'*}
-          echo "::add-mask::$seed"
+          echo "::add-mask::${seed#seed:}"
           printf '%s\n' "${keys#*$'\n'}" > "$RUNNER_TEMP/dry-run.pub"
           RELEASE_SIGNING_KEY=$seed "$RUNNER_TEMP/releasesign" sign "$VERSION" checksums.txt checksums.txt.sig
           "$RUNNER_TEMP/releasesign" verify --public-key-file "$RUNNER_TEMP/dry-run.pub" "$VERSION" checksums.txt checksums.txt.sig
