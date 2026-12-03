@@ -39,8 +39,13 @@ func runUptimeRequest(t *testing.T, c *Controller, req Request) state.Operation 
 
 func seedUptimeRelease(t *testing.T, s *state.Store, m manifest.Manifest, bindings ...state.Binding) state.Operation {
 	t.Helper()
+	return seedUptimeReleaseWithRequest(t, s, m, json.RawMessage(`{}`), bindings...)
+}
+
+func seedUptimeReleaseWithRequest(t *testing.T, s *state.Store, m manifest.Manifest, public json.RawMessage, bindings ...state.Binding) state.Operation {
+	t.Helper()
 	ctx := context.Background()
-	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
+	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: public})
 	if err != nil {
 		t.Fatal(err)
 	}

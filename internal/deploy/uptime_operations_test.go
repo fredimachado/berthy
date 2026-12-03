@@ -455,18 +455,25 @@ func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
 	otherImage := "docker.io/example/web@" + digestOfLetter("b")
 	for _, tc := range []struct {
 		name, liveImage, staleImage, staleEnv, generation string
+		adopt                                             bool
 		replicas                                          int
-		wantWait, wantContainer                           string
+		wantWait, wantExec, wantContainer                 string
 	}{
-		{name: "ready", liveImage: image, replicas: 1, wantContainer: "c-current"},
-		{name: "different task image", liveImage: image, staleImage: otherImage, staleEnv: "MODE=new", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
-		{name: "different release image", liveImage: otherImage, replicas: 1, wantWait: "service health deadline exceeded"},
-		{name: "older task spec", liveImage: image, staleImage: image, staleEnv: "MODE=old", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+		{name: "ready", adopt: true, liveImage: image, replicas: 1, wantContainer: "c-current"},
+		{name: "ordinary deploy", liveImage: image, replicas: 1, wantWait: "service generation unavailable", wantExec: "generation unavailable"},
+		{name: "different task image", adopt: true, liveImage: image, staleImage: otherImage, staleEnv: "MODE=new", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+		{name: "different release image", adopt: true, liveImage: otherImage, replicas: 1, wantWait: "service health deadline exceeded", wantExec: "healthy local container unavailable"},
+		{name: "older task spec", adopt: true, liveImage: image, staleImage: image, staleEnv: "MODE=old", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
 		{name: "older generation", liveImage: image, staleImage: image, staleEnv: "MODE=new", generation: "current", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openStore(t)
-			seedUptimeRelease(t, s, uptimeManifest("20s", "1m"), boundBinding("existing", "id"))
+			req := Request{DeployRequest: api.DeployRequest{App: "web", Adopt: tc.adopt}}
+			public, err := req.publicRequest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedUptimeReleaseWithRequest(t, s, uptimeManifest("20s", "1m"), public, boundBinding("existing", "id"))
 			taskSpec := func(image, env, generation string) json.RawMessage {
 				labels := ""
 				if generation != "" {
@@ -504,9 +511,9 @@ func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
 			})
 			t.Run("exec", func(t *testing.T) {
 				container, _, err := c.execTarget(t.Context(), Request{DeployRequest: api.DeployRequest{App: "web", Command: []string{"true"}}})
-				if tc.wantContainer == "" {
-					if err == nil || err.Error() != "healthy local container unavailable" {
-						t.Fatalf("exec returned %q, %v, want healthy local container unavailable", container, err)
+				if tc.wantExec != "" {
+					if err == nil || err.Error() != tc.wantExec {
+						t.Fatalf("exec returned %q, %v, want %q", container, err, tc.wantExec)
 					}
 				} else if err != nil || container != tc.wantContainer {
 					t.Fatalf("exec returned %q, %v, want %q", container, err, tc.wantContainer)

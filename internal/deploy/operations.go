@@ -338,6 +338,8 @@ type taskMatch struct {
 	template                     map[string]any
 }
 
+var errGenerationUnavailable = errors.New("generation unavailable")
+
 func (c *Controller) boundTaskMatch(ctx context.Context, b state.Binding, raw json.RawMessage) (taskMatch, error) {
 	var task struct {
 		ContainerSpec struct{ Labels map[string]string }
@@ -352,6 +354,14 @@ func (c *Controller) boundTaskMatch(ctx context.Context, b state.Binding, raw js
 	release, err := c.Store.Applied(ctx, b.App)
 	if err != nil {
 		return taskMatch{}, errors.New("applied release unavailable")
+	}
+	// Adoption keeps the deploy operation kind and records its flag in the public request.
+	op, err := c.Store.Operation(ctx, release.OperationID)
+	var req struct {
+		Adopt bool `json:"adopt"`
+	}
+	if err != nil || json.Unmarshal(op.PublicRequest, &req) != nil || !req.Adopt {
+		return taskMatch{}, errGenerationUnavailable
 	}
 	image, err := reference.ParseNormalizedNamed(release.Digest)
 	if _, pinned := image.(reference.Canonical); err != nil || !pinned {
@@ -433,6 +443,9 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 			continue
 		}
 		match, err := c.boundTaskMatch(ctx, b, v.TaskTemplate)
+		if errors.Is(err, errGenerationUnavailable) {
+			return errors.New("service generation unavailable")
+		}
 		if err != nil {
 			return err
 		}
