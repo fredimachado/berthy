@@ -101,7 +101,16 @@ out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy the Compose app with a job" 0 "$code" "$out"
 adm job run hang > "$LOG/08a-hang.out" 2>&1 &
 pid=$!
-wait_for "the job's command" adm exec db --service postgres -- test -p /tmp/hang.fifo
+if ! wait_for "the job's command" adm exec db --service postgres -- test -p /tmp/hang.fifo; then
+  fail "the job's command starts" "$(cat "$LOG/08a-hang.out")"
+  # Release what the step holds: end the run, feed a FIFO that appeared late, and join the CLI before the scenario ends.
+  adm job cancel hang > /dev/null 2>&1
+  adm exec db --service postgres -- sh -c '[ ! -p /tmp/hang.fifo ] || timeout 30 sh -c "echo go > /tmp/hang.fifo"' > /dev/null 2>&1
+  kill "$pid" 2> /dev/null
+  wait "$pid"
+  finish
+fi
+pass "the job's command starts"
 out=$(adm job cancel hang 2>&1); code=$?
 expect_code "cancel the Compose job's run" 0 "$code" "$out"
 wait "$pid"; code=$?
@@ -112,12 +121,21 @@ expect_code "the cancelled job's command still runs" 0 "$code" "$out"
 out=$(adm job run hang 2>&1); code=$?
 expect_code "a run while the command still runs is refused" 1 "$code" "$out"
 expect_contains "the refusal says the job is running" "$out" "job is already running"
-out=$(adm exec db --service postgres -- sh -c 'echo go > /tmp/hang.fifo' 2>&1); code=$?
+# The write opens the FIFO, which waits for its reader; timeout bounds it if the command is gone.
+out=$(adm exec db --service postgres -- timeout 30 sh -c 'echo go > /tmp/hang.fifo' 2>&1); code=$?
 expect_code "feed the job's command so it ends" 0 "$code" "$out"
-if wait_for "a run after the command ended" adm job run hang; then
-  pass "the job runs again once its command has ended"
+# hang_admitted runs the job once and keeps its answer. Only the refusal of a job whose command still runs is retried, so the
+# first run admitted after the command ended must succeed.
+hang_admitted() {
+  local code
+  adm job run hang > "$LOG/08a-rerun.out" 2>&1; code=$?
+  echo "$code" > "$LOG/08a-rerun.code"
+  [ "$code" -eq 0 ] || ! grep -q "job is already running" "$LOG/08a-rerun.out"
+}
+if wait_for "a run after the command ended" hang_admitted; then
+  expect_code "the first run admitted after the command ended succeeds" 0 "$(cat "$LOG/08a-rerun.code")" "$(cat "$LOG/08a-rerun.out")"
 else
-  fail "the job runs again once its command has ended" "$(adm jobs 2>&1)"
+  fail "the job is admitted again once its command has ended" "$(cat "$LOG/08a-rerun.out")"
 fi
 
 finish
