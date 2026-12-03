@@ -35,7 +35,7 @@ var (
 type Outcome struct {
 	// Exit is the command's exit code. It is nil when the command did not run to an end.
 	Exit *int
-	// TimedOut means the run was stopped at its time limit: the command is over.
+	// TimedOut means the run was stopped at its time limit: the command is over, unless Exec names it.
 	TimedOut bool
 	// Detail is the reason the command did not run to an end, worded for the run record. It is empty when Exit is set.
 	Detail string
@@ -44,6 +44,16 @@ type Outcome struct {
 	// Output is the last lines of a failed or timed-out run, with every managed secret value replaced. It is empty for a run
 	// that succeeded and for one with no output to read.
 	Output string
+	// Exec is the exec of a Compose app's command that the run stopped waiting for, at its time limit or a cancel. Docker
+	// cannot stop an exec, so the command may still run. It is nil when the command ended, and for an image app's command,
+	// whose container is stopped.
+	Exec *LingeringExec
+}
+
+// LingeringExec is a Docker exec that may outlive the run that started it.
+type LingeringExec struct {
+	Container string
+	ID        string
 }
 
 // Streams is where a command that is run for its output or its input is connected. A command with neither is run as a job is:
@@ -59,8 +69,9 @@ type Streams struct {
 type Runner interface {
 	// Run runs the job's command and returns how it ended. The run is bounded by ctx's deadline, which is the job's timeout:
 	// when it passes, the command is stopped and the outcome says TimedOut. When ctx is canceled for any other reason, the
-	// command is stopped and the error is ctx's. An error that is not ctx's means the run could not be made, and its text is
-	// never recorded; a reason that belongs in the run record is Outcome.Detail instead.
+	// command is stopped and the error is ctx's. A command that cannot be stopped is named by Outcome.Exec instead. An error
+	// that is not ctx's means the run could not be made, and its text is never recorded; a reason that belongs in the run
+	// record is Outcome.Detail instead.
 	Run(ctx context.Context, m manifest.Manifest, name string, job manifest.Job, runID int64) (Outcome, error)
 }
 

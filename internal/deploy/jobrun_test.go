@@ -354,6 +354,41 @@ func TestRunJobOfAComposeAppTimesOutWithTheOutputSoFar(t *testing.T) {
 	}
 }
 
+// Docker cannot stop an exec, so a run that stops waiting for one names it, and the scheduler keeps the job claimed while it
+// runs. A command that ended names none.
+func TestRunJobOfAComposeAppNamesTheExecItStoppedWaitingFor(t *testing.T) {
+	c, f := jobFixture(t)
+	f.composeOf = []engine.ComposeContainer{{ID: "pg-1", Service: "postgres", State: "running", Number: 1}}
+	f.execID = "exec-9"
+	job := manifest.Job{App: "db", Command: []string{"x"}, Timeout: "1m"}
+	want := jobs.LingeringExec{Container: "pg-1", ID: "exec-9"}
+
+	f.execErr = context.DeadlineExceeded
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	out, err := c.RunJob(expired, composeJobManifest(), "dump", job, 17)
+	if err != nil || !out.TimedOut || out.Exec == nil || *out.Exec != want {
+		t.Fatalf("timed out: outcome %+v %v", out, err)
+	}
+
+	f.execErr = context.Canceled
+	cancelled, cancelRun := context.WithCancelCause(context.Background())
+	cancelRun(&jobs.Cancelled{By: "tok"})
+	out, err = c.RunJob(cancelled, composeJobManifest(), "dump", job, 18)
+	if !errors.Is(err, context.Canceled) || out.Exec == nil || *out.Exec != want {
+		t.Fatalf("cancelled: outcome %+v %v", out, err)
+	}
+
+	f.execErr = nil
+	for _, exit := range []int{0, 3} {
+		f.execExit = exit
+		out, err = c.RunJob(context.Background(), composeJobManifest(), "dump", job, 19)
+		if err != nil || out.Exit == nil || *out.Exit != exit || out.Exec != nil {
+			t.Fatalf("exit %d: outcome %+v %v", exit, out, err)
+		}
+	}
+}
+
 func TestRunJobOfAComposeAppSaysWhyItCouldNotRun(t *testing.T) {
 	c, f := jobFixture(t)
 	for _, tc := range []struct {
