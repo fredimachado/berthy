@@ -2848,7 +2848,7 @@ berthy reject  5f1c0d2a1234567890abcdef12345678 -m "not during the freeze" -e pr
 
 The plan is the same object that `--dry-run` of the same request prints. Read it before you approve.
 
-`approve` shows the plan, then runs the request **as the agent that asked**, and follows the operation it starts. Before it runs, the agent plans the stored request again. If the plan is no longer the one that was stored (for example because a release was recorded in between, which changes the diff), nothing runs, the approval is marked `failed`, and you ask for a new request. The audit log shows the agent, with `(approved by <you>)` after its name.
+`approve` shows the plan, then runs the request **as the agent that asked**, and follows the operation it starts. If it cannot read the pending approvals or the id is not there, it refuses to send the approval. Before it runs, the agent plans the stored request again. If the plan is no longer the one that was stored (for example because a release was recorded in between, which changes the diff), nothing runs, the approval is marked `failed`, and you ask for a new request. The audit log shows the agent, with `(approved by <you>)` after its name.
 
 `reject` refuses it; nothing runs. `-m` records a reason (up to 200 characters).
 
