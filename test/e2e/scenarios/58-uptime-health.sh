@@ -72,11 +72,15 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "true" {
+		return
+	}
 	behavior := os.Getenv("WORKER_EXIT")
 	if len(os.Args) == 2 {
 		behavior = os.Args[1]
@@ -113,6 +117,7 @@ build_image() {
     DOCKER_BUILDKIT=0 d build --network none -t "$ref" -f - "$work" >"$LOG/uptime-build-$version.log" <<DOCKERFILE
 FROM scratch
 COPY worker /worker
+COPY worker /usr/local/bin/true
 LABEL berthy.e2e.uptime=$owner berthy.e2e.version=$version
 ENTRYPOINT ["/worker"]
 HEALTHCHECK --interval=1s --retries=1 CMD ["/worker","$check"]
@@ -467,6 +472,11 @@ if ! out=$(adm deploy "$adopted_app" --adopt --version "$adopted_digest" --manif
 fi
 expect_contains 'adoption succeeds' "$out" 'state: succeeded'
 expect_eq 'adoption preserves the live spec' "$before_spec" "$(d service inspect -f '{{json .Spec}}' "$adopted_service")"
+
+out=$(adm wait "$adopted_app" --timeout 30s 2>&1) || die 'wait succeeds before the adopted worker restarts' "$out"
+pass 'wait succeeds before the adopted worker restarts'
+out=$(adm exec "$adopted_app" -- true 2>&1) || die 'exec succeeds before the adopted worker restarts' "$out"
+pass 'exec succeeds before the adopted worker restarts'
 
 watch_worker adopted-restart "$adopted_service"
 out=$(adm restart "$adopted_app" 2>&1) || die 'restart of adopted worker succeeds' "$out"
