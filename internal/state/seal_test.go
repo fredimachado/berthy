@@ -47,6 +47,27 @@ func keyedStore(t *testing.T, key []byte) (s *Store, dir, keyFile string) {
 	return s, dir, keyFile
 }
 
+// templateStore opens a copy of the migrated test database with its all-zero fixture key, whose file sits in a directory of
+// its own, as keyedStore does. It returns the key.
+func templateStore(t *testing.T) (s *Store, dir, keyFile string, key []byte) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	key = make([]byte, 32)
+	keyFile = writeKey(t, filepath.Join(t.TempDir(), "key"), key)
+	s, err := Open(dir, keyFile, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, dir, keyFile, key
+}
+
 func TestSealedValueCarriesItsVersionAndKeyID(t *testing.T) {
 	key := randomKey(t)
 	s, _, _ := keyedStore(t, key)

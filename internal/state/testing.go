@@ -15,6 +15,17 @@ func OpenForTest(stateDir, keyFile, environment string) (*Store, error) {
 	return open(stateDir, keyFile, environment, "OFF")
 }
 
+// FailRotationCommitForTest makes the store's key rotations report err after their transaction committed, as a commit whose
+// answer was lost would. It is for tests only.
+func (s *Store) FailRotationCommitForTest(err error) {
+	s.commitRotation = func(tx *sql.Tx) error {
+		if cerr := tx.Commit(); cerr != nil {
+			return cerr
+		}
+		return err
+	}
+}
+
 var testDatabase = sync.OnceValues(buildTestDatabase)
 
 // CopyTestDatabase creates an empty, migrated state.db for the all-zero fixture key.

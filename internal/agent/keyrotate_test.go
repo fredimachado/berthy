@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -114,6 +115,51 @@ func TestRotateKeyIsRefusedWhileTheEnvironmentIsLocked(t *testing.T) {
 	}
 	if f.s.KeyID() != id {
 		t.Fatal("a refused rotation changed the key")
+	}
+}
+
+// keyRotationIncomplete is the agent's fixed answer while the state key files are not settled. It promises no restart outcome,
+// because it covers a <key>.next that the agent settles when it starts and one whose rotation may not have committed.
+const keyRotationIncomplete = `{"code":"key_rotation_incomplete","message":"the state key files are not settled; keep the key file and any .next file beside it as they are, and check which key the state is sealed with before restarting the agent"}`
+
+// A <key>.next beside the key file belongs to a rotation the agent has not settled. A rotation and its dry run are refused
+// with the fixed key_rotation_incomplete answer, and the files stay as they are.
+func TestRotateKeyIsRefusedWhileItsKeyFilesAreUnsettled(t *testing.T) {
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+	next := filepath.Join(f.dir, "key"+state.KeyNextSuffix)
+	staged := bytes.Repeat([]byte{7}, 32)
+	if err := os.WriteFile(next, staged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, id := f.keyBytes(), f.s.KeyID()
+	for _, body := range []string{`{}`, `{"dry_run":true}`} {
+		w := f.call("POST", "/key/rotate", apAdminToken, body)
+		if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != keyRotationIncomplete {
+			t.Fatalf("rotate %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if got, err := os.ReadFile(next); err != nil || !bytes.Equal(got, staged) {
+		t.Fatalf("the refused rotation changed the next key: %v", err)
+	}
+	if f.s.KeyID() != id || !bytes.Equal(f.keyBytes(), before) {
+		t.Fatal("the refused rotation changed the key")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "key.prev")); !os.IsNotExist(err) {
+		t.Fatalf("the refused rotation wrote a previous key: %v", err)
+	}
+}
+
+// A commit that reports an error may have applied, so the rotation keeps <key>.next, which can hold the only copy of the key
+// in use. The answer is key_rotation_incomplete, which tells the operator to keep it, not the generic failure.
+func TestRotateKeyWithAFailedCommitAnswersKeyRotationIncomplete(t *testing.T) {
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+	f.s.FailRotationCommitForTest(errors.New("the answer to the commit was lost"))
+	w := f.call("POST", "/key/rotate", apAdminToken, `{}`)
+	if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != keyRotationIncomplete {
+		t.Fatalf("rotate with a failed commit: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "key"+state.KeyNextSuffix)); err != nil {
+		t.Fatalf("the next key was not kept: %v", err)
 	}
 }
 

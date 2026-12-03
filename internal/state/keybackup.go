@@ -15,9 +15,15 @@ func ReadSettledKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(path + KeyNextSuffix); !errors.Is(err, fs.ErrNotExist) {
+	if nextKeyMayExist(path) {
 		clear(raw)
 		return nil, ErrRotationUnsettled
 	}
 	return raw, nil
+}
+
+// nextKeyMayExist reports whether <path>.next exists or its absence cannot be established.
+func nextKeyMayExist(path string) bool {
+	_, err := os.Lstat(path + KeyNextSuffix)
+	return !errors.Is(err, fs.ErrNotExist)
 }

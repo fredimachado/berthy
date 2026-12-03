@@ -41,6 +41,14 @@ type Store struct {
 	rotate sync.Mutex
 	// hold, if set, runs after a reader has the db handle and before it queries. Tests use it as a barrier.
 	hold func()
+	// commitRotation, if set, commits a key rotation's transaction in place of tx.Commit. Tests use it to report an error after
+	// the transaction was applied.
+	commitRotation func(*sql.Tx) error
+	// stageNextKey, if set, writes a key rotation's <key>.next in place of writeKeyFile. Tests use it to fail after the rename.
+	stageNextKey func(path string, key []byte) (renamed bool, err error)
+	// keptAside, if set, runs after a key rotation kept a displaced key file and before it writes the key in use to the key
+	// file. Tests use it to fail the rotation there.
+	keptAside func() error
 }
 type Admission struct {
 	RequestID, ActorID, ActorName, Remote, Kind, App, Commit string
