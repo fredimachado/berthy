@@ -89,7 +89,12 @@ func runSetup(args []string, out, errout io.Writer) (code int) {
 }
 
 func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writer) int {
-	f, from, status := parseSetupFlags(args, errout)
+	var cliFlags setupCLIFlags
+	fset := setupFlagSet(&cliFlags, errout)
+	if code, ok := flagSetHelp(fset, args, out, setupUsage); ok {
+		return code
+	}
+	f, from, status := parseSetupFlags(args, errout, fset, &cliFlags)
 	if status != 0 {
 		return status
 	}
@@ -244,33 +249,43 @@ type setupFlags struct {
 	clusterAlerts                                               *agent.ClusterAlerts
 }
 
-func parseSetupFlags(args []string, errout io.Writer) (setupFlags, setupFrom, int) {
-	var f setupFlags
+type setupCLIFlags struct {
+	setupFlags
+	project, clusterAlertsFile, listen, network string
+	protected                                   bool
+}
+
+func setupFlagSet(opts *setupCLIFlags, errout io.Writer) *flag.FlagSet {
 	fset := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fset.SetOutput(errout)
 	fset.Usage = func() { fmt.Fprintln(errout, setupUsage) }
-	fset.StringVar(&f.env, "e", "", "environment")
-	fset.BoolVar(&f.remove, "remove", false, "remove a hosted environment after its apps have been destroyed")
-	fset.BoolVar(&f.purge, "purge", false, "delete this removal's state instead of archiving it")
-	project := fset.String("project", "", "project name")
-	fset.StringVar(&f.host, "host", "", "USER@SERVER to set up over ssh")
-	fset.StringVar(&f.server, "server", "", "NAME of the manifest server to set up")
-	clusterAlerts := fset.String("cluster-alerts", "", "FILE with server alert destinations, or none to clear them")
-	fset.StringVar(&f.clusterSecret, "cluster-secret", "", "write one server alert credential (hidden input or stdin)")
-	fset.BoolVar(&f.local, "local", false, "set up the server this command runs on")
-	listen := fset.String("listen", "", "ADDRESS:PORT the agent listens on; needed on the first run unless the manifest gives the server's address")
-	network := fset.String("network", "", "the shared network, when there is no manifest")
-	protected := fset.Bool("protected", false, "mark the environment as protected, when there is no manifest")
-	fset.StringVar(&f.dir, "manifest-dir", manifest.DefaultDir(), "directory of the manifest")
-	fset.StringVar(&f.binary, "binary", "", "a Linux build of Berthy to install instead of the release that matches this CLI")
-	fset.StringVar(&f.keyFile, "key-file", "", "a saved encryption key to install, when rebuilding a server")
-	fset.BoolVar(&f.newToken, "new-token", false, "add another admin token")
-	fset.BoolVar(&f.showToken, "show-token", false, "print the admin token as well as saving it")
-	fset.StringVar(&f.config, "config", "", "the CLI configuration to add the environment to (by default the one the CLI finds)")
-	fset.BoolVar(&f.noInstall, "no-install-docker", false, "stop when Docker is missing instead of installing it")
-	fset.BoolVar(&f.dry, "dry-run", false, "check and report what would change, without changing anything")
-	fset.BoolVar(&f.asJSON, "json", false, "report as JSON")
-	fset.BoolVar(&f.verbose, "verbose", false, "print each command setup sends and its exit status on standard error; with --dry-run, the commands a real run would send")
+	fset.StringVar(&opts.env, "e", "", "environment")
+	fset.BoolVar(&opts.remove, "remove", false, "remove a hosted environment after its apps have been destroyed")
+	fset.BoolVar(&opts.purge, "purge", false, "delete this removal's state instead of archiving it")
+	fset.StringVar(&opts.project, "project", "", "project name")
+	fset.StringVar(&opts.host, "host", "", "USER@SERVER to set up over ssh")
+	fset.StringVar(&opts.server, "server", "", "NAME of the manifest server to set up")
+	fset.StringVar(&opts.clusterAlertsFile, "cluster-alerts", "", "FILE with server alert destinations, or none to clear them")
+	fset.StringVar(&opts.clusterSecret, "cluster-secret", "", "write one server alert credential (hidden input or stdin)")
+	fset.BoolVar(&opts.local, "local", false, "set up the server this command runs on")
+	fset.StringVar(&opts.listen, "listen", "", "ADDRESS:PORT the agent listens on; needed on the first run unless the manifest gives the server's address")
+	fset.StringVar(&opts.network, "network", "", "the shared network, when there is no manifest")
+	fset.BoolVar(&opts.protected, "protected", false, "mark the environment as protected, when there is no manifest")
+	fset.StringVar(&opts.dir, "manifest-dir", manifest.DefaultDir(), "directory of the manifest")
+	fset.StringVar(&opts.binary, "binary", "", "a Linux build of Berthy to install instead of the release that matches this CLI")
+	fset.StringVar(&opts.keyFile, "key-file", "", "a saved encryption key to install, when rebuilding a server")
+	fset.BoolVar(&opts.newToken, "new-token", false, "add another admin token")
+	fset.BoolVar(&opts.showToken, "show-token", false, "print the admin token as well as saving it")
+	fset.StringVar(&opts.config, "config", "", "the CLI configuration to add the environment to (by default the one the CLI finds)")
+	fset.BoolVar(&opts.noInstall, "no-install-docker", false, "stop when Docker is missing instead of installing it")
+	fset.BoolVar(&opts.dry, "dry-run", false, "check and report what would change, without changing anything")
+	fset.BoolVar(&opts.asJSON, "json", false, "report as JSON")
+	fset.BoolVar(&opts.verbose, "verbose", false, "print each command setup sends and its exit status on standard error; with --dry-run, the commands a real run would send")
+	return fset
+}
+
+func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *setupCLIFlags) (setupFlags, setupFrom, int) {
+	f := &opts.setupFlags
 	if err := fset.Parse(args); err != nil {
 		return setupFlags{}, setupFrom{}, 2
 	}
@@ -350,22 +365,22 @@ func parseSetupFlags(args []string, errout io.Writer) (setupFlags, setupFrom, in
 			return usage("--cluster-secret: %v", err)
 		}
 	}
-	if f.clusterAlertsGiven && *clusterAlerts != "none" {
+	if f.clusterAlertsGiven && opts.clusterAlertsFile != "none" {
 		var err error
-		f.clusterAlerts, err = readClusterAlerts(*clusterAlerts)
+		f.clusterAlerts, err = readClusterAlerts(opts.clusterAlertsFile)
 		if err != nil {
 			return usage("%v", err)
 		}
 	}
 	// The agent's address is needed on a first run only; the server's own configuration has it afterwards.
-	if *listen != "" {
+	if opts.listen != "" {
 		var err error
-		if f.listenIP, f.listenPort, err = setup.ParseListen(*listen); err != nil {
+		if f.listenIP, f.listenPort, err = setup.ParseListen(opts.listen); err != nil {
 			return usage("%v", err)
 		}
 	}
-	if *project != "" && !scope.ValidProject(*project) {
-		return usage("invalid --project %q", *project)
+	if opts.project != "" && !scope.ValidProject(opts.project) {
+		return usage("invalid --project %q", opts.project)
 	}
 	m, err := manifest.Load(f.dir, f.env)
 	switch {
@@ -380,7 +395,7 @@ func parseSetupFlags(args []string, errout io.Writer) (setupFlags, setupFrom, in
 		printRefusal(errout, err.Error(), !f.asJSON)
 		return setupFlags{}, setupFrom{}, 1
 	}
-	from, err := setupSettings(f.dir, f.env, *project, *network, *protected, m)
+	from, err := setupSettings(f.dir, f.env, opts.project, opts.network, opts.protected, m)
 	if err != nil {
 		return usage("%v", err)
 	}
@@ -394,7 +409,7 @@ func parseSetupFlags(args []string, errout io.Writer) (setupFlags, setupFrom, in
 			f.defaultListenIP = net.ParseIP(dest.Address)
 		}
 	}
-	return f, from, 0
+	return *f, from, 0
 }
 
 func checkSetupTokenEnv(project, env, config string) error {

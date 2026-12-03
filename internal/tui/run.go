@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"berthy/internal/agentclient"
@@ -19,6 +20,9 @@ import (
 
 const usage = "usage: ui [-e ENV] [--project NAME] [--config CONFIG]"
 
+// ValueFlags lists the options understood by Run. Each consumes the following argument.
+func ValueFlags() []string { return []string{"-e", "--config", "--project"} }
+
 // Run is "berthy ui [-e ENV] [--project NAME] [--config CONFIG]": it opens the interface on the terminal and returns when the
 // person quits. It reads the configuration before checking for a terminal. No line it prints holds the token.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -28,9 +32,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func runWithUI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, terminal func(any) bool, choose func(context.Context, string, []targetChoice, string, string, io.Reader, io.Writer) (scope.ID, bool, error), dashboard func(context.Context, *agentclient.Target, io.Reader, io.Writer, io.Writer) int) int {
 	var env, config, project string
 	var projectGiven, envGiven bool
+	flags := ValueFlags()
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-e", "--config", "--project":
+		if slices.Contains(flags, args[i]) {
 			if i+1 == len(args) {
 				fmt.Fprintf(stderr, "missing value for %s\n%s\n", args[i], usage)
 				return 2
@@ -46,7 +50,7 @@ func runWithUI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			default:
 				config = args[i]
 			}
-		default:
+		} else {
 			fmt.Fprintf(stderr, "unknown argument %s\n%s\n", args[i], usage)
 			return 2
 		}

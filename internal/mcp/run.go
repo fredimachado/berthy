@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"berthy/internal/agentclient"
@@ -17,6 +18,9 @@ import (
 
 // Version is what the server reports to its client.
 const Version = "dev"
+
+// ValueFlags lists the options understood by Run. Each consumes the following argument.
+func ValueFlags() []string { return []string{"-e", "--config", "--manifest-dir", "--project"} }
 
 // nopCloser lets the transport finish without closing the standard output of the process.
 type nopCloser struct{ io.Writer }
@@ -59,9 +63,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var env, config, project string
 	var projectGiven bool
 	dir := manifest.DefaultDir()
+	flags := ValueFlags()
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-e", "--config", "--manifest-dir", "--project":
+		if slices.Contains(flags, args[i]) {
 			if i+1 == len(args) {
 				fmt.Fprintf(stderr, "missing value for %s\n", args[i])
 				return 2
@@ -78,7 +82,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			default:
 				dir = args[i]
 			}
-		default:
+		} else {
 			fmt.Fprintf(stderr, "unknown argument %s\nusage: mcp -e ENV [--project NAME] [--config CONFIG] [--manifest-dir DIR]\n", args[i])
 			return 2
 		}

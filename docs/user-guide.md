@@ -3161,6 +3161,20 @@ usage: berthy <command> [arguments]
   docs           Print the manifest reference
 ```
 
+Use `berthy help <command> [subcommand]` or add `--help` or `-h` to the command line to see its usage and flags without running it.
+
+<!-- berthy-output: help-deploy.golden lines=1-8 -->
+```text
+usage: berthy deploy [APP] [flags]
+Flags:
+  -e VALUE
+  --project VALUE
+  --config VALUE
+  --json
+  --lock-wait VALUE
+  --dry-run
+```
+
 Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given; `ui` can also choose a configured context at startup. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
 
 A name from the manifest's `aliases` runs the command line it stands for; see [Aliases](#aliases). It is expanded before any flag is checked. Quotes are not interpreted, `-e` and `--config` are not allowed in it, the environment comes from `-e` or `$BERTHY_ENV` as for other agent commands, the arguments you give after the name are appended, and the MCP server does not offer it.

@@ -11,13 +11,18 @@ import (
 	"berthy/internal/version"
 )
 
+const versionJSONFlag = "--json"
+
 // runVersion prints the version of this CLI and its platform: "berthy <version> <os>/<arch>", or with --json an object that
 // also says whether the build is a release. It takes no argument and no flag but --json. It needs no agent.
 func runVersion(args []string, out, errout io.Writer) int {
+	if code, ok := manualHelp(args, out, errout, "version [flags]", []string{versionJSONFlag}, nil); ok {
+		return code
+	}
 	jsonOutput := false
 	for _, a := range args {
 		switch {
-		case a == "--json":
+		case a == versionJSONFlag:
 			jsonOutput = true
 		case strings.HasPrefix(a, "-"):
 			fmt.Fprintf(errout, "unknown flag %s\n", a)

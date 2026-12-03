@@ -24,28 +24,43 @@ import (
 	"berthy/internal/statebackup"
 )
 
+type stateRestoreCLIFlags struct {
+	projectFlag, manifestDir, endpoint, region, bucket, object, dir, keyFile string
+}
+
+func stateRestoreFlagSet(opts *stateRestoreCLIFlags, errout io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("state-restore", flag.ContinueOnError)
+	fs.SetOutput(errout)
+	fs.StringVar(&opts.projectFlag, "project", "", "project the snapshot belongs to")
+	fs.StringVar(&opts.manifestDir, "manifest-dir", manifest.DefaultDir(), "directory of the manifest, used when --project is omitted")
+	fs.StringVar(&opts.endpoint, "endpoint", "", "S3-compatible endpoint URL")
+	fs.StringVar(&opts.region, "region", "", "bucket region, when the storage needs one")
+	fs.StringVar(&opts.bucket, "bucket", "", "bucket name")
+	fs.StringVar(&opts.object, "object", "", "key of the snapshot, which ends in .db")
+	fs.StringVar(&opts.dir, "out", "", "directory to write the state into: created when missing, otherwise empty")
+	fs.StringVar(&opts.keyFile, "key-file", "", "the saved encryption key")
+	return fs
+}
+
+const stateRestoreUsage = "usage: berthy state-restore [--project PROJECT] [--manifest-dir DIR] --endpoint URL --bucket NAME [--region R] --object KEY --out DIR --key-file PATH"
+
 // runStateRestore runs "state-restore": it rebuilds an agent's state from a snapshot in object storage, with the saved key. It
 // needs no agent, so it works when the server is gone. The credentials come from BERTHY_S3_ACCESS_KEY and BERTHY_S3_SECRET_KEY
 // and never from a flag, so they stay out of shell history and the process list.
 func runStateRestore(args []string, out, errout io.Writer) (code int) {
-	fs := flag.NewFlagSet("state-restore", flag.ContinueOnError)
-	fs.SetOutput(errout)
-	projectFlag := fs.String("project", "", "project the snapshot belongs to")
-	manifestDir := fs.String("manifest-dir", manifest.DefaultDir(), "directory of the manifest, used when --project is omitted")
-	endpoint := fs.String("endpoint", "", "S3-compatible endpoint URL")
-	region := fs.String("region", "", "bucket region, when the storage needs one")
-	bucket := fs.String("bucket", "", "bucket name")
-	object := fs.String("object", "", "key of the snapshot, which ends in .db")
-	dir := fs.String("out", "", "directory to write the state into: created when missing, otherwise empty")
-	keyFile := fs.String("key-file", "", "the saved encryption key")
+	var opts stateRestoreCLIFlags
+	fs := stateRestoreFlagSet(&opts, errout)
+	if code, ok := flagSetHelp(fs, args, out, stateRestoreUsage); ok {
+		return code
+	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 0 || *endpoint == "" || *bucket == "" || *object == "" || *dir == "" || *keyFile == "" {
-		fmt.Fprintln(errout, "usage: berthy state-restore [--project PROJECT] [--manifest-dir DIR] --endpoint URL --bucket NAME [--region R] --object KEY --out DIR --key-file PATH")
+	if fs.NArg() != 0 || opts.endpoint == "" || opts.bucket == "" || opts.object == "" || opts.dir == "" || opts.keyFile == "" {
+		fmt.Fprintln(errout, stateRestoreUsage)
 		return 2
 	}
-	if *projectFlag != "" && !scope.ValidProject(*projectFlag) {
+	if opts.projectFlag != "" && !scope.ValidProject(opts.projectFlag) {
 		fmt.Fprintln(errout, "valid --project required")
 		return 2
 	}
@@ -54,20 +69,20 @@ func runStateRestore(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, "set BERTHY_S3_ACCESS_KEY and BERTHY_S3_SECRET_KEY")
 		return 2
 	}
-	parts := strings.Split(*object, "/")
+	parts := strings.Split(opts.object, "/")
 	if len(parts) < 3 || !scope.ValidEnvironment(parts[1]) {
 		fmt.Fprintln(errout, "object key must start with PROJECT/ENVIRONMENT/")
 		return 2
 	}
 	ctx, stop := commandContext()
 	defer finishInterrupt(ctx, stop, &code)
-	store, err := objectstore.New(objectstore.Config{Endpoint: *endpoint, Region: *region, Bucket: *bucket, AccessKey: access, SecretKey: secret})
+	store, err := objectstore.New(objectstore.Config{Endpoint: opts.endpoint, Region: opts.region, Bucket: opts.bucket, AccessKey: access, SecretKey: secret})
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
 	progress := startWait(errout, true, "finding project")
-	project, err := resolveStateRestoreProject(ctx, *projectFlag, *manifestDir, parts[1], store)
+	project, err := resolveStateRestoreProject(ctx, opts.projectFlag, opts.manifestDir, parts[1], store)
 	progress.Close()
 	if err != nil {
 		fmt.Fprintln(errout, err)
@@ -82,8 +97,8 @@ func runStateRestore(args []string, out, errout io.Writer) (code int) {
 		return 2
 	}
 	progress = startWait(errout, true, "restoring state")
-	rep, err := statebackup.Restore(ctx, statebackup.RestoreOptions{Endpoint: *endpoint, Region: *region, Bucket: *bucket, Object: *object,
-		Out: *dir, KeyFile: *keyFile, Project: project, Environment: parts[1], AccessKey: access, SecretKey: secret})
+	rep, err := statebackup.Restore(ctx, statebackup.RestoreOptions{Endpoint: opts.endpoint, Region: opts.region, Bucket: opts.bucket, Object: opts.object,
+		Out: opts.dir, KeyFile: opts.keyFile, Project: project, Environment: parts[1], AccessKey: access, SecretKey: secret})
 	progress.Close()
 	var mismatch *statebackup.KeyMismatchError
 	switch {

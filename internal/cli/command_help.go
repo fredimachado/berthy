@@ -1,0 +1,249 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+)
+
+const commandHelpUsage = "usage: berthy help <command> [subcommand]"
+
+func isHelpFlag(arg string) bool { return arg == "--help" || arg == "-h" }
+
+func runNamedHelp(args []string, out, errout io.Writer, dir string) int {
+	if len(args) > 2 || !slices.Contains(publicCommands, args[0]) ||
+		(len(args) == 2 && !hasHelpSubcommand(args[0], args[1])) {
+		fmt.Fprintln(errout, commandHelpUsage)
+		return 2
+	}
+	return runIn(append(slices.Clone(args), "--help"), out, errout, dir, nil)
+}
+
+func hasHelpSubcommand(cmd, sub string) bool {
+	switch cmd {
+	case "context":
+		_, ok := contextCommands[sub]
+		return ok
+	case "agent":
+		return sub == agentTokenSubcommand
+	case "config":
+		if sub == configSchemaSubcommand {
+			return true
+		}
+	}
+	key := cmd + " " + sub
+	return slices.ContainsFunc(changeHelpKeys(cmd, []string{sub}), func(candidate string) bool {
+		return candidate == key || strings.HasPrefix(candidate, key+" ")
+	}) && len(strings.Fields(sub)) == 1
+}
+
+func printCommandHelp(out io.Writer, usage string, flags []string, takesValue func(string) bool) {
+	fmt.Fprintln(out, "usage: berthy "+usage)
+	printHelpFlags(out, flags, takesValue)
+}
+
+func printHelpFlags(out io.Writer, flags []string, takesValue func(string) bool) {
+	fmt.Fprintln(out, "Flags:")
+	for _, name := range flags {
+		if takesValue != nil && takesValue(name) {
+			fmt.Fprintf(out, "  %s VALUE\n", name)
+		} else {
+			fmt.Fprintln(out, "  "+name)
+		}
+	}
+	fmt.Fprintln(out, "  -h, --help  Show this help")
+}
+
+func readFlags(cmd string) map[string]bool {
+	flags := map[string]bool{
+		"-e": true, "--project": true, "--config": true,
+		"--tail": true, "--grep": true, "--role": true, "--replica": true, "--since": true,
+		"--follow": false, "-f": false, "--watch": false, "--json": false,
+	}
+	switch cmd {
+	case "ps":
+		flags["--all"] = false
+	case "checks":
+		flags["--cluster"] = false
+	}
+	return flags
+}
+
+func printReadHelp(out io.Writer, cmd string, flags map[string]bool) {
+	usage := cmd + " [flags]"
+	if cmd == "describe" || cmd == "logs" {
+		usage = cmd + " APP [flags]"
+	}
+	printCommandHelp(out, usage, slices.Sorted(maps.Keys(flags)), func(name string) bool { return flags[name] })
+	if cmd == "ps" {
+		fmt.Fprintln(out, "Lists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
+	}
+}
+
+// manualHelp uses the same value flags as the command's parser. It only interprets help in flag position.
+func manualHelp(args []string, out, errout io.Writer, usage string, flags, values []string) (int, bool) {
+	found, unknown := false, ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		switch {
+		case isHelpFlag(arg):
+			found = true
+		case slices.Contains(values, arg):
+			i++
+		case unknown == "" && !slices.Contains(flags, arg) && strings.HasPrefix(arg, "-"):
+			unknown = arg
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	if unknown != "" {
+		fmt.Fprintf(errout, "unknown flag %s\n", unknown)
+		return 2, true
+	}
+	printCommandHelp(out, usage, slices.Concat(flags, values), func(name string) bool { return slices.Contains(values, name) })
+	return 0, true
+}
+
+// flagSetHelp follows flag.FlagSet's token boundaries, including its first positional argument and inline values.
+// The FlagSet still validates the other options when help is present.
+func flagSetHelp(fs *flag.FlagSet, args []string, out io.Writer, usage string) (int, bool) {
+	var helpArgs []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			if helpArgs != nil {
+				helpArgs = append(helpArgs, args[i:]...)
+			}
+			break
+		}
+		if isHelpFlag(arg) {
+			if helpArgs == nil {
+				helpArgs = append([]string{}, args[:i]...)
+			}
+			continue
+		}
+		start := i
+		name, _, inline := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if f := fs.Lookup(name); f != nil && !inline && flagTakesValue(f) && i+1 < len(args) {
+			i++
+		}
+		if helpArgs != nil {
+			helpArgs = append(helpArgs, args[start:i+1]...)
+		}
+	}
+	if helpArgs == nil {
+		return 0, false
+	}
+	if fs.Parse(helpArgs) != nil {
+		return 2, true
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(fs.Output(), usage)
+		return 2, true
+	}
+	var flags []string
+	fs.VisitAll(func(f *flag.Flag) {
+		if len(f.Name) == 1 {
+			flags = append(flags, "-"+f.Name)
+		} else {
+			flags = append(flags, "--"+f.Name)
+		}
+	})
+	fmt.Fprintln(out, usage)
+	printHelpFlags(out, flags, func(name string) bool { return flagTakesValue(fs.Lookup(strings.TrimLeft(name, "-"))) })
+	return 0, true
+}
+
+func flagTakesValue(f *flag.Flag) bool {
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !b.IsBoolFlag()
+}
+
+func changeHelpKeys(cmd string, pos []string) []string {
+	if _, ok := changeFlags[cmd]; ok {
+		return []string{cmd}
+	}
+	if len(pos) > 1 {
+		if key, ok := changeKey(cmd, pos); ok {
+			return []string{key}
+		}
+	}
+	var keys []string
+	for _, key := range slices.Sorted(maps.Keys(changeFlags)) {
+		command, rest, _ := strings.Cut(key, " ")
+		sub, _, _ := strings.Cut(rest, " ")
+		if command == cmd && (len(pos) == 0 || sub == pos[0]) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+func printChangeHelp(cmd string, f commandFlags, out, errout io.Writer) int {
+	if len(f.command) > 0 && !takesTrailingCommand(cmd, f) {
+		printRefusal(errout, argumentsAfterDashDashRefusal(cmd, f), !f.json)
+		return 2
+	}
+	keys := changeHelpKeys(cmd, f.pos)
+	if len(keys) == 0 {
+		fmt.Fprintln(errout, commandHelpUsage)
+		return 2
+	}
+	var options []string
+	for _, key := range keys {
+		options = append(options, changeFlags[key]...)
+	}
+	for _, name := range f.given {
+		if !slices.Contains(options, canonicalFlag(name)) {
+			fmt.Fprintf(errout, "%s is not a flag of %s\n", name, cmd)
+			return 2
+		}
+	}
+	for _, key := range keys {
+		flags := changeFlags[key]
+		for _, short := range slices.Sorted(maps.Keys(changeFlagAliases)) {
+			if slices.Contains(flags, canonicalFlag(short)) {
+				flags = append(slices.Clone(flags), short)
+			}
+		}
+		printCommandHelp(out, changeHelpUsage(key), flags, func(name string) bool { return deploymentFlagTakesValue(cmd, name) })
+	}
+	if cmd == "config" && len(f.pos) == 0 {
+		printCommandHelp(out, "config schema [flags]", []string{configSchemaOverlayFlag}, nil)
+	}
+	return 0
+}
+
+func changeHelpUsage(command string) string {
+	args := ""
+	switch command {
+	case "deploy":
+		args = " [APP]"
+	case "versions", "promote", "rollback", "restart", "scale", "remove", "wait", "history", "stateful clear":
+		args = " APP"
+	case "exec", "run":
+		return command + " APP [flags] -- COMMAND..."
+	case "restore":
+		return "restore KEY [flags] [-- COMMAND...]"
+	case "diagnostics", "cancel", "recovery resolve":
+		args = " OPERATION_ID"
+	case "follow":
+		args = " REQUEST_ID"
+	case "approve", "reject":
+		args = " ID"
+	case "job run", "job logs", "job cancel", "backup run", "token create", "token revoke", "secret set", "secret generate", "secret delete", "secret rm":
+		args = " NAME"
+	case "secret set missing":
+		command = "secret set"
+	case "secret generate declared":
+		command = "secret generate"
+	}
+	return command + args + " [flags]"
+}

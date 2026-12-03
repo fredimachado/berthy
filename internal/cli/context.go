@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"berthy/internal/agentclient"
 	"berthy/internal/credstore"
@@ -32,41 +34,78 @@ func (s contextTokenLookup) Get(key credstore.Key) (string, error) {
 	return s.Store.Get(key)
 }
 
-const contextUsage = "usage: berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--host LABEL] [--save-token] [--config FILE]\n" +
-	"       berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]\n" +
-	"       berthy context list [--config FILE] [--check] [--json]\n" +
-	"       berthy context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
+const contextAddSyntax = "berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--host LABEL] [--save-token] [--config FILE]"
+const contextCurrentSyntax = "berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]"
+const contextListSyntax = "berthy context list [--config FILE] [--check] [--json]"
+const contextRemoveSyntax = "berthy context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
+
+const contextUsage = "usage: " + contextAddSyntax + "\n       " + contextCurrentSyntax + "\n       " + contextListSyntax + "\n       " + contextRemoveSyntax
+
+var contextCommands = map[string]func([]string, io.Writer, io.Writer) int{
+	"current": runContextCurrent,
+	"add":     runContextAdd,
+	"list":    runContextList,
+	"remove":  runContextRemove,
+}
 
 // runContext runs commands that inspect or edit the CLI configuration.
 func runContext(args []string, out, errout io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(errout, contextUsage)
-		return 2
+	if len(args) > 0 {
+		if command := contextCommands[args[0]]; command != nil {
+			return command(args[1:], out, errout)
+		}
+		if len(args) == 1 && isHelpFlag(args[0]) {
+			fmt.Fprintln(out, "usage: berthy context <subcommand> [flags]")
+			for _, name := range slices.Sorted(maps.Keys(contextCommands)) {
+				if code := contextCommands[name](args, out, errout); code != 0 {
+					return code
+				}
+			}
+			return 0
+		}
 	}
-	switch args[0] {
+	fmt.Fprintln(errout, contextUsage)
+	return 2
+}
+
+type contextCLIFlags struct {
+	project, env, rawURL, tokenEnv, host, config, dir string
+	saveToken, asJSON, check, deleteToken             bool
+}
+
+func contextFlagSet(subcommand string, opts *contextCLIFlags, errout io.Writer) *flag.FlagSet {
+	fset := flag.NewFlagSet("context "+subcommand, flag.ContinueOnError)
+	fset.SetOutput(errout)
+	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
+	fset.StringVar(&opts.config, "config", "", "CLI configuration file")
+	if subcommand != "list" {
+		fset.StringVar(&opts.env, "e", "", "environment")
+		fset.StringVar(&opts.project, "project", "", "project")
+	}
+	switch subcommand {
 	case "current":
-		return runContextCurrent(args[1:], out, errout)
+		fset.StringVar(&opts.dir, "manifest-dir", manifest.DefaultDir(), "manifest directory")
+		fset.BoolVar(&opts.asJSON, "json", false, "print JSON")
 	case "add":
-		return runContextAdd(args[1:], out, errout)
+		fset.StringVar(&opts.rawURL, "url", "", "agent URL")
+		fset.StringVar(&opts.tokenEnv, "token-env", "", "environment variable that holds the token")
+		fset.StringVar(&opts.host, "host", "", "label that groups this entry in berthy ui")
+		fset.BoolVar(&opts.saveToken, "save-token", false, "save the token in the credential store")
 	case "list":
-		return runContextList(args[1:], out, errout)
+		fset.BoolVar(&opts.asJSON, "json", false, "print JSON")
+		fset.BoolVar(&opts.check, "check", false, "check each agent")
 	case "remove":
-		return runContextRemove(args[1:], out, errout)
-	default:
-		fmt.Fprintln(errout, contextUsage)
-		return 2
+		fset.BoolVar(&opts.deleteToken, "delete-token", false, "delete the stored token")
 	}
+	return fset
 }
 
 func runContextCurrent(args []string, out, errout io.Writer) int {
-	fset := flag.NewFlagSet("context current", flag.ContinueOnError)
-	fset.SetOutput(errout)
-	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
-	env := fset.String("e", "", "environment")
-	project := fset.String("project", "", "project")
-	config := fset.String("config", "", "CLI configuration file")
-	dir := fset.String("manifest-dir", manifest.DefaultDir(), "manifest directory")
-	asJSON := fset.Bool("json", false, "print JSON")
+	var opts contextCLIFlags
+	fset := contextFlagSet("current", &opts, errout)
+	if code, ok := flagSetHelp(fset, args, out, "usage: "+contextCurrentSyntax); ok {
+		return code
+	}
 	if fset.Parse(args) != nil {
 		return 2
 	}
@@ -79,12 +118,12 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 			projectGiven = true
 		}
 	})
-	name, fromVariable := agentclient.EnvironmentName(*env, envGiven)
+	name, fromVariable := agentclient.EnvironmentName(opts.env, envGiven)
 	if fromVariable && !scope.ValidEnvironment(name) {
 		fmt.Fprintln(errout, "BERTHY_ENV is not a valid environment")
 		return 2
 	}
-	if fset.NArg() != 0 || !scope.ValidEnvironment(name) || (projectGiven && !scope.ValidProject(*project)) {
+	if fset.NArg() != 0 || !scope.ValidEnvironment(name) || (projectGiven && !scope.ValidProject(opts.project)) {
 		fmt.Fprintln(errout, "valid environment and project selectors required")
 		return 2
 	}
@@ -92,17 +131,17 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 	if fromVariable {
 		from = "BERTHY_ENV"
 	}
-	location, err := agentclient.ConfigLocation(*config)
+	location, err := agentclient.ConfigLocation(opts.config)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	details, err := agentclient.InspectTarget(location, agentclient.Selector{Project: *project, Environment: name, ManifestDir: *dir}, from)
+	details, err := agentclient.InspectTarget(location, agentclient.Selector{Project: opts.project, Environment: name, ManifestDir: opts.dir}, from)
 	if err != nil {
 		fmt.Fprintln(errout, terminalSafe(err.Error()))
 		return 1
 	}
-	if *asJSON {
+	if opts.asJSON {
 		b, err := json.MarshalIndent(details, "", "  ")
 		if err != nil {
 			fmt.Fprintln(errout, err)
@@ -121,16 +160,11 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 }
 
 func runContextAdd(args []string, out, errout io.Writer) int {
-	fset := flag.NewFlagSet("context add", flag.ContinueOnError)
-	fset.SetOutput(errout)
-	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
-	project := fset.String("project", "", "project")
-	env := fset.String("e", "", "environment")
-	rawURL := fset.String("url", "", "agent URL")
-	tokenEnv := fset.String("token-env", "", "environment variable that holds the token")
-	host := fset.String("host", "", "label that groups this entry in berthy ui")
-	saveToken := fset.Bool("save-token", false, "save the token in the credential store")
-	cliConfig := fset.String("config", "", "CLI configuration file")
+	var opts contextCLIFlags
+	fset := contextFlagSet("add", &opts, errout)
+	if code, ok := flagSetHelp(fset, args, out, "usage: "+contextAddSyntax); ok {
+		return code
+	}
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -139,10 +173,10 @@ func runContextAdd(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, contextUsage)
 		return 2
 	}
-	if fset.NArg() != 0 || *project == "" || *env == "" || *rawURL == "" || *tokenEnv == "" {
+	if fset.NArg() != 0 || opts.project == "" || opts.env == "" || opts.rawURL == "" || opts.tokenEnv == "" {
 		return usage("context add needs --project, -e, --url and --token-env")
 	}
-	path, err := agentclient.ConfigPath(*cliConfig)
+	path, err := agentclient.ConfigPath(opts.config)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
@@ -152,22 +186,22 @@ func runContextAdd(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	have, existed := c.Projects[*project].Environments[*env]
-	entry := agentclient.Environment{URL: *rawURL, TokenEnv: *tokenEnv, Host: have.Host}
+	have, existed := c.Projects[opts.project].Environments[opts.env]
+	entry := agentclient.Environment{URL: opts.rawURL, TokenEnv: opts.tokenEnv, Host: have.Host}
 	fset.Visit(func(f *flag.Flag) {
 		if f.Name == "host" {
-			entry.Host = *host
+			entry.Host = opts.host
 		}
 	})
-	changed, err := c.Put(*project, *env, entry)
+	changed, err := c.Put(opts.project, opts.env, entry)
 	if err != nil {
 		return usage("%v", err)
 	}
 	switch {
 	case !changed:
-		fmt.Fprintf(out, "%s/%s is already at %s in %s (token in $%s)\n", *project, *env, *rawURL, path, *tokenEnv)
+		fmt.Fprintf(out, "%s/%s is already at %s in %s (token in $%s)\n", opts.project, opts.env, opts.rawURL, path, opts.tokenEnv)
 	default:
-		if *cliConfig == "" {
+		if opts.config == "" {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				fmt.Fprintln(errout, err)
 				return 1
@@ -181,17 +215,17 @@ func runContextAdd(args []string, out, errout io.Writer) int {
 		if existed {
 			verb = "updated"
 		}
-		fmt.Fprintf(out, "%s %s/%s at %s to %s (token in $%s)\n", verb, *project, *env, *rawURL, path, *tokenEnv)
+		fmt.Fprintf(out, "%s %s/%s at %s to %s (token in $%s)\n", verb, opts.project, opts.env, opts.rawURL, path, opts.tokenEnv)
 	}
 	stored := false
-	if *saveToken {
-		if code := saveContextToken(*project, *env, entry, out, errout); code != 0 {
+	if opts.saveToken {
+		if code := saveContextToken(opts.project, opts.env, entry, out, errout); code != 0 {
 			return code
 		}
 		stored = true
 	}
-	if !stored && os.Getenv(*tokenEnv) == "" {
-		fmt.Fprintf(errout, "$%s is not set in this shell\n", *tokenEnv)
+	if !stored && os.Getenv(opts.tokenEnv) == "" {
+		fmt.Fprintf(errout, "$%s is not set in this shell\n", opts.tokenEnv)
 	}
 	return 0
 }
@@ -275,12 +309,11 @@ func saveContextToken(project, env string, entry agentclient.Environment, out, e
 }
 
 func runContextList(args []string, out, errout io.Writer) (code int) {
-	fset := flag.NewFlagSet("context list", flag.ContinueOnError)
-	fset.SetOutput(errout)
-	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
-	cliConfig := fset.String("config", "", "CLI configuration file")
-	asJSON := fset.Bool("json", false, "print JSON")
-	check := fset.Bool("check", false, "check each agent")
+	var opts contextCLIFlags
+	fset := contextFlagSet("list", &opts, errout)
+	if code, ok := flagSetHelp(fset, args, out, "usage: "+contextListSyntax); ok {
+		return code
+	}
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -289,7 +322,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, contextUsage)
 		return 2
 	}
-	path, err := agentclient.ConfigPath(*cliConfig)
+	path, err := agentclient.ConfigPath(opts.config)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
@@ -313,7 +346,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 	ctx, stop := contextStoreContext()
 	defer finishInterrupt(ctx, stop, &code)
 	store := agentclient.Tokens(ctx)
-	progress := startWait(errout, !*asJSON, "checking credentials")
+	progress := startWait(errout, !opts.asJSON, "checking credentials")
 	client := contextCheckClient()
 	failed := false
 	for _, id := range c.SortedIDs() {
@@ -338,7 +371,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 			}
 		}
 		r := row{TokenStored: stored, storedStatus: status, Project: project, Environment: env, TokenEnv: e.TokenEnv, TokenSet: os.Getenv(e.TokenEnv) != ""}
-		if *check {
+		if opts.check {
 			r.URL = "<invalid URL>"
 			u, urlErr := agentclient.ParseAgentURL(e.URL)
 			if urlErr != nil {
@@ -380,7 +413,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 	if stop() {
 		return credentialSignalStatus(ctx)
 	}
-	if *asJSON {
+	if opts.asJSON {
 		b, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
 			fmt.Fprintln(errout, err)
@@ -404,7 +437,7 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 			set = "yes"
 		}
 		columns := []string{terminalSafe(r.Project), terminalSafe(r.Environment), terminalSafe(r.URL), terminalSafe(r.TokenEnv), set, s.Status(r.storedStatus)}
-		if *check {
+		if opts.check {
 			columns = append(columns, terminalSafe(r.Check))
 		}
 		table.row(columns...)
@@ -420,13 +453,11 @@ func runContextList(args []string, out, errout io.Writer) (code int) {
 }
 
 func runContextRemove(args []string, out, errout io.Writer) (code int) {
-	fset := flag.NewFlagSet("context remove", flag.ContinueOnError)
-	fset.SetOutput(errout)
-	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
-	project := fset.String("project", "", "project")
-	env := fset.String("e", "", "environment")
-	cliConfig := fset.String("config", "", "CLI configuration file")
-	deleteToken := fset.Bool("delete-token", false, "delete the stored token")
+	var opts contextCLIFlags
+	fset := contextFlagSet("remove", &opts, errout)
+	if code, ok := flagSetHelp(fset, args, out, "usage: "+contextRemoveSyntax); ok {
+		return code
+	}
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -435,10 +466,10 @@ func runContextRemove(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, contextUsage)
 		return 2
 	}
-	if fset.NArg() != 0 || *project == "" || *env == "" {
+	if fset.NArg() != 0 || opts.project == "" || opts.env == "" {
 		return usage("context remove needs --project and -e")
 	}
-	path, err := agentclient.ConfigPath(*cliConfig)
+	path, err := agentclient.ConfigPath(opts.config)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
@@ -448,13 +479,13 @@ func runContextRemove(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	entry, exists := c.Projects[*project].Environments[*env]
+	entry, exists := c.Projects[opts.project].Environments[opts.env]
 	if !exists {
-		fmt.Fprintf(errout, "no environment %s for project %s in the CLI configuration\n", *env, *project)
+		fmt.Fprintf(errout, "no environment %s for project %s in the CLI configuration\n", opts.env, opts.project)
 		return 1
 	}
-	if *deleteToken {
-		if !agentclient.StoreUsable(*project, *env, entry) {
+	if opts.deleteToken {
+		if !agentclient.StoreUsable(opts.project, opts.env, entry) {
 			fmt.Fprintln(errout, "unknown environment or missing token_env")
 			return 1
 		}
@@ -462,7 +493,7 @@ func runContextRemove(args []string, out, errout io.Writer) (code int) {
 		defer finishInterrupt(ctx, stop, &code)
 		store := agentclient.Tokens(ctx)
 		progress := startWait(errout, true, "deleting credential")
-		removed, err := store.Delete(agentclient.StoreKey(*project, *env, entry))
+		removed, err := store.Delete(agentclient.StoreKey(opts.project, opts.env, entry))
 		progress.Close()
 		if stop() {
 			return credentialSignalStatus(ctx)
@@ -476,14 +507,14 @@ func runContextRemove(args []string, out, errout io.Writer) (code int) {
 			return 1
 		}
 		if removed {
-			fmt.Fprintf(out, "deleted the token of %s/%s from the %s\n", *project, *env, store.Name())
+			fmt.Fprintf(out, "deleted the token of %s/%s from the %s\n", opts.project, opts.env, store.Name())
 		}
 	}
-	c.Remove(*project, *env)
+	c.Remove(opts.project, opts.env)
 	if err := agentclient.WriteConfig(path, c); err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	fmt.Fprintf(out, "removed %s/%s from %s\n", *project, *env, path)
+	fmt.Fprintf(out, "removed %s/%s from %s\n", opts.project, opts.env, path)
 	return 0
 }

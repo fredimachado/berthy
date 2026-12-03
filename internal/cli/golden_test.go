@@ -81,6 +81,14 @@ func TestCLIOutput(t *testing.T) {
 			}
 			return out
 		},
+		"help-deploy.golden": func(t *testing.T) string {
+			t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+			code, out, errs := runCLI("help", "deploy")
+			if code != 0 || errs != "" {
+				t.Fatalf("help deploy exit %d, stderr %q", code, errs)
+			}
+			return out
+		},
 		"ps.golden": func(t *testing.T) string {
 			t.Setenv("NO_COLOR", "1")
 			zero := uint64(0)

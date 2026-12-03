@@ -27,10 +27,18 @@ const exitHeld = 3
 // approvalsNow is the clock of the approvals table. Tests replace it.
 var approvalsNow = time.Now
 
+const agentTokenSubcommand = "token"
+const agentTokenAgentFlag = "--agent"
+
+var agentTokenValueFlags = []string{"-e", "--project", "--name", "--scope", "--config"}
+
 // runAgentToken runs "agent token --project P -e ENV [--agent] [--name NAME] [--scope read|deploy|admin] [--config FILE]": it
 // makes a token, prints it once with its digest and the object that goes into the agent's configuration, and a line that adds
 // the environment to another machine's CLI configuration. The line never holds the token.
 func runAgentToken(args []string, out, errout io.Writer) int {
+	if code, ok := manualHelp(args, out, errout, "agent token [flags]", []string{agentTokenAgentFlag}, agentTokenValueFlags); ok {
+		return code
+	}
 	usage := func() int {
 		fmt.Fprintln(errout, "usage: agent token --project PROJECT -e ENV [--agent] [--name NAME] [--scope read|deploy|admin] [--config FILE]")
 		return 2
@@ -39,10 +47,10 @@ func runAgentToken(args []string, out, errout io.Writer) int {
 	tokenScope := "read"
 	isAgent := false
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--agent":
+		switch {
+		case args[i] == agentTokenAgentFlag:
 			isAgent = true
-		case "-e", "--project", "--name", "--scope", "--config":
+		case slices.Contains(agentTokenValueFlags, args[i]):
 			if i+1 == len(args) {
 				return usage()
 			}
