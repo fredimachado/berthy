@@ -72,3 +72,11 @@ if [ "$redacted" != 'pull failed for "https://example.invalid/blob?REDACTED" aft
   exit 1
 fi
 printf 'journal redaction passed: %s\n' "$redacted"
+
+redacted=$(printf '%s\n' 'msg="Get \"https://h.invalid/blob?sig=a%2Fb&expires=123\": EOF"' |
+  bash "$dir/redact-journal.sh")
+if [ "$redacted" != 'msg="Get \"https://h.invalid/blob?REDACTED\": EOF"' ]; then
+  printf 'journal redaction changed escaped quoting: %s\n' "$redacted" >&2
+  exit 1
+fi
+printf 'escaped journal redaction passed: %s\n' "$redacted"

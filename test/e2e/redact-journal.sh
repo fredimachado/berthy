@@ -1,2 +1,2 @@
 #!/bin/bash
-sed -E 's|(https?://[^[:space:]?"<>]*)\?[^[:space:]"<>]*|\1?REDACTED|gI'
+sed -E 's|(https?://[^[:space:]?"<>\\]*)\?[^[:space:]"<>\\]*|\1?REDACTED|gI'
