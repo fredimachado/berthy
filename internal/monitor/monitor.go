@@ -443,10 +443,7 @@ func (m *Monitor) apply(ctx context.Context, t *tracker, res Result, now time.Ti
 	t.cur = next
 	var storeErr error
 	if changed || t.dirty {
-		t.dirty = true
-		if storeErr = m.Store.PutCheck(ctx, next); storeErr == nil {
-			t.dirty = false
-		}
+		storeErr = m.storeCheck(ctx, t)
 	}
 	m.mu.Unlock()
 	if storeErr != nil {
@@ -460,6 +457,7 @@ func (m *Monitor) apply(ctx context.Context, t *tracker, res Result, now time.Ti
 // once the send succeeds.
 func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	if m.Notifier == nil {
+		m.discardSummary(ctx, t)
 		return
 	}
 	m.mu.Lock()
@@ -467,23 +465,30 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	failedAt := t.failedAt
 	m.mu.Unlock()
 	failing := cur.State == Warning || cur.State == Critical
-	summary := cur.Summary.Count > 0
-	alert := summary || failing && (!cur.Incident.Delivered || cur.State != cur.NotifiedState) ||
+	liveFailure := failing && (!cur.Incident.Delivered || cur.State != cur.NotifiedState)
+	pendingSummary := cur.Summary.Count > 0
+	sendSummary := pendingSummary && !liveFailure
+	alert := liveFailure || sendSummary ||
 		cur.State == OK && (cur.NotifiedState == Warning || cur.NotifiedState == Critical)
 	if !alert && !failing {
 		return
 	}
-	if !failedAt.IsZero() && now.Sub(failedAt) < retryAfter {
+	backingOff := !failedAt.IsZero() && now.Sub(failedAt) < retryAfter
+	if backingOff && !pendingSummary {
 		return
 	}
 	nctx, cancel := context.WithTimeout(ctx, notifyTimeout)
 	defer cancel()
 	n, reminder, err := m.Notifier(nctx)
-	if err != nil {
-		m.alertFailed(t, now, err.Error())
+	if err == nil && n == nil {
+		m.discardSummary(ctx, t)
 		return
 	}
-	if n == nil {
+	if backingOff {
+		return
+	}
+	if err != nil {
+		m.alertFailed(t, now, err.Error())
 		return
 	}
 	reminding := !alert
@@ -491,7 +496,7 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 		return
 	}
 	var partial *DeliveryError
-	message := m.alertOf(t.name, cur, reminding)
+	message := m.alertOf(t.name, cur, sendSummary, reminding)
 	err = n.Notify(nctx, message)
 	if err != nil && !errors.As(err, &partial) {
 		m.alertFailed(t, now, err.Error())
@@ -502,17 +507,17 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	t.logged = ""
 	var storeErr error
 	if m.trackers[t.name] == t {
-		t.cur.NotifiedState = message.State
-		t.cur.Notified = now
-		if summary {
+		// A historical summary must leave any newer checkpoint available for reminders and recovery.
+		if !sendSummary || !cur.Incident.Delivered && !cur.Notified.After(cur.Summary.Ended) {
+			t.cur.NotifiedState = message.State
+			t.cur.Notified = now
+		}
+		if sendSummary {
 			t.cur.Summary = state.CheckSummary{}
 		} else if failing {
 			t.cur.Incident.Delivered = true
 		}
-		t.dirty = true
-		if storeErr = m.Store.PutCheck(ctx, t.cur); storeErr == nil {
-			t.dirty = false
-		}
+		storeErr = m.storeCheck(ctx, t)
 	}
 	m.mu.Unlock()
 	if storeErr != nil {
@@ -523,6 +528,26 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	if partial != nil {
 		m.logOnce(t, "alert for "+t.name+" not delivered to every channel: "+partial.Error())
 	}
+}
+
+func (m *Monitor) discardSummary(ctx context.Context, t *tracker) {
+	m.mu.Lock()
+	var storeErr error
+	if m.trackers[t.name] == t && t.cur.Summary.Count > 0 {
+		t.cur.Summary = state.CheckSummary{}
+		storeErr = m.storeCheck(ctx, t)
+	}
+	m.mu.Unlock()
+	if storeErr != nil {
+		m.logOnce(t, "alert state not stored for "+t.name)
+	}
+}
+
+// storeCheck writes the current check while mu protects it from removal.
+func (m *Monitor) storeCheck(ctx context.Context, t *tracker) error {
+	err := m.Store.PutCheck(ctx, t.cur)
+	t.dirty = err != nil
+	return err
 }
 
 // alertFailed records that an alert could not be sent, so the next attempt waits retryAfter.
@@ -584,10 +609,11 @@ func normalize(r Result) Result {
 	return r
 }
 
-// alertOf is the alert for a stored state of a check. reminding selects the text sent again while a check keeps failing.
-func (m *Monitor) alertOf(name string, c state.CheckState, reminding bool) Alert {
+// alertOf formats the chosen summary, reminder or state transition for a check.
+func (m *Monitor) alertOf(name string, c state.CheckState, sendSummary, reminding bool) Alert {
 	a := Alert{Project: m.Project, Environment: m.Env, Server: m.Server, Kind: "check", Name: name, State: c.State, Detail: c.Detail, Since: c.Since}
-	if summary := c.Summary; summary.Count > 0 {
+	if sendSummary {
+		summary := c.Summary
 		a.State, a.Detail, a.Since = OK, "", summary.Ended
 		span := fmt.Sprintf("from %s to %s", summary.Started.UTC().Format(time.RFC3339), summary.Ended.UTC().Format(time.RFC3339))
 		text := fmt.Sprintf("✅ %s %s was %s %s", a.Subject(), a.Name, summary.State, span)
