@@ -112,8 +112,8 @@ type RotateReport struct {
 // transaction and records the rotation in the audit log, then renames the key files: the old key is kept as <key>.prev until
 // ForgetPreviousKey drops it. It refuses with ErrConflict while an operation runs or the lock is held, and with ErrKeyFiles
 // while an earlier rotation's <key>.next exists. A key file that does not hold the key in use is kept aside (see
-// displacedKeyFile), so the rotation writes the key in use back to disk. A crash leaves a state that Open settles: the transaction either
-// committed or it did not, and the key check says which key is current.
+// displacedKeyFile), and the key in use is written back to <key> before anything is staged. A crash leaves a state that Open
+// settles: the transaction either committed or it did not, and the key check says which key is current.
 // With dryRun it checks the same and counts the values, and changes nothing.
 func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (RotateReport, error) {
 	rep := RotateReport{KeyFile: s.keyFile}
@@ -279,9 +279,10 @@ func (s *Store) keyFilesSettled() error {
 }
 
 // displacedKeyFile names where a rotation keeps the key file before it puts the new key in its place, or returns "" when the
-// key file holds the key in use or is missing. A file that holds another key is kept as <key>.displaced.<id>, anything else
-// as <key>.displaced. A name that is taken, or a key file that cannot be looked at, refuses the rotation with ErrKeyFiles, so
-// a rotation never replaces or deletes a file it did not write.
+// key file holds the key in use or is missing. A file that holds another key is kept as <key>.displaced.<id>, and anything
+// it cannot read as a key as <key>.displaced, which may still be a key: readKey also refuses a key with another owner or
+// mode. A name that is taken, or a key file that cannot be looked at, refuses the rotation with ErrKeyFiles, so a rotation
+// never replaces or deletes a file it did not write.
 func (s *Store) displacedKeyFile() (string, error) {
 	if _, err := os.Lstat(s.keyFile); errors.Is(err, fs.ErrNotExist) {
 		return "", nil

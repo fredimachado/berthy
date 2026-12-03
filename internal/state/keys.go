@@ -14,8 +14,8 @@ import (
 //	<key>.prev  the key before the last rotation, kept until a state snapshot made with the current key has succeeded.
 //
 // The state's own key check says which key is current, so a crash at any point leaves a state that Open can settle. A rotation
-// that finds a key file not holding the key in use moves it aside as <key>.displaced.<id>, or <key>.displaced when it holds no
-// key, and never removes it.
+// that finds a key file not holding the key in use moves it aside as <key>.displaced.<id>, or as <key>.displaced when it cannot
+// read the file as a key. That file may still hold a key, even the one in use, so it is never removed.
 const (
 	KeyNextSuffix      = ".next"
 	KeyPrevSuffix      = ".prev"
