@@ -342,3 +342,10 @@
 - Proven: Rendering the full query overflowed, and pinning the window to the start hid the cursor end.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-03: Give rollout recovery its own outcome write budget
+- Rule: In rollout recovery, write the outcome with a separate bounded context because Docker can consume the full recovery deadline.
+- Level: 2. `TestStartupRecordsRecoveryRequiredAfterRestoreDeadline` exercises runtime startup with a stalled restore.
+- Proven: Reusing the expired context failed startup and left the operation running.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
