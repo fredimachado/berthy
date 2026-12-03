@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
@@ -86,32 +87,47 @@ func TestAdoptionPreflightDistinguishesServiceAndImageChecks(t *testing.T) {
 	}
 }
 
+type resolveTimeoutEngine struct{ *positiveEngine }
+
+func (resolveTimeoutEngine) ResolveImage(ctx context.Context, _ string, _ *engine.RegistryAuth) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
 func TestDeployPreflightDistinguishesNetworkAndImageResolution(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		engine Engine
-		want   string
+		name, want, category string
+		engine               Engine
+		waitDeadline         bool
 	}{
-		{"overlay network", preflightNetworkFailure{&positiveEngine{}}, "deployment overlay network"},
-		{"image resolution", &positiveEngine{}, "deployment image resolution"},
+		{"overlay network", "deployment overlay network", "check failed", preflightNetworkFailure{&positiveEngine{}}, false},
+		{"image resolution", "deployment image resolution", "check failed", &positiveEngine{}, false},
+		{"image resolution timeout", "deployment image resolution", "timeout", resolveTimeoutEngine{&positiveEngine{}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := openStore(t)
-			op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "deploy", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})
-			if err != nil {
-				t.Fatal(err)
+			run := func(t *testing.T) {
+				s := openStore(t)
+				op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "deploy", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := &Controller{Engine: tc.engine, Store: s, Environment: "test"}
+				req := Request{DeployRequest: api.DeployRequest{App: "web", Version: "v1", Manifest: dockerManifest(nil)}}
+				c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, req)
+				got, err := s.Operation(context.Background(), op.ID)
+				if err != nil || got.State != "failed" || got.Err != "deployment preflight failed" {
+					t.Fatalf("operation %+v: %v", got, err)
+				}
+				d := storedDiagnostics(t, s, op.ID)
+				if len(d) != 1 || d[0].Kind != "preflight" || d[0].Name != tc.want || d[0].Error != tc.category {
+					t.Fatalf("diagnostics %+v; want check %q category %q", d, tc.want, tc.category)
+				}
 			}
-			c := &Controller{Engine: tc.engine, Store: s, Environment: "test"}
-			req := Request{DeployRequest: api.DeployRequest{App: "web", Version: "v1", Manifest: dockerManifest(nil)}}
-			c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, req)
-			got, err := s.Operation(context.Background(), op.ID)
-			if err != nil || got.State != "failed" {
-				t.Fatalf("operation %+v: %v", got, err)
+			if tc.waitDeadline {
+				synctest.Test(t, run)
+				return
 			}
-			d := storedDiagnostics(t, s, op.ID)
-			if len(d) != 1 || d[0].Kind != "preflight" || d[0].Name != tc.want || d[0].Error != "check failed" {
-				t.Fatalf("diagnostics %+v; want %q", d, tc.want)
-			}
+			run(t)
 		})
 	}
 }

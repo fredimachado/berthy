@@ -1233,8 +1233,8 @@ func TestPlanBoundsImageResolution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !e.ok || e.deadline < resolveImageTimeout {
-			t.Fatalf("ResolveImage deadline present=%t remaining=%v, want at least %v", e.ok, e.deadline, resolveImageTimeout)
+		if !e.ok || e.deadline != 15*time.Second {
+			t.Fatalf("ResolveImage deadline present=%t remaining=%v, want 15s", e.ok, e.deadline)
 		}
 	})
 }
