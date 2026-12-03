@@ -3,6 +3,13 @@
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
+for arg in help -h --help; do
+  out=$(BERTHY_ENV=$ENVN BERTHY_CONFIG="$RUN/missing.json" "$BIN" "$arg" 2>&1); code=$?
+  expect_code "$arg works with a missing config" 0 "$code" "$out"
+  expect_contains "$arg prints usage" "$out" "usage: berthy <command>"
+  expect_contains "$arg points to the manifest reference" "$out" "berthy docs"
+done
+
 out=$(BERTHY_ENV=$ENVN "$BIN" ps --config "$RUN/admin.json" 2>&1); code=$?
 expect_code "ps from BERTHY_ENV" 0 "$code" "$out"
 

@@ -51,6 +51,19 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	}
 	cmd := args[0]
 	args = args[1:]
+	switch cmd {
+	case "help", "-h", "--help":
+		if len(args) != 0 {
+			fmt.Fprintln(errout, "usage: berthy help")
+			return 2
+		}
+		fmt.Fprintln(out, "usage: berthy <command> [arguments]")
+		for _, name := range publicCommands {
+			fmt.Fprintf(out, "  %-13s  %s\n", name, commandSummaries[name])
+		}
+		fmt.Fprintln(out, "Use berthy help <command> for command help and berthy docs for manifest keys.")
+		return 0
+	}
 	if !slices.Contains(builtinCommands, cmd) && !strings.HasPrefix(cmd, "-") {
 		// An alias is expanded before any flag is checked. expandAlias returns no error only for an alias, so the expanded
 		// line starts with a built-in command and is not expanded again.
