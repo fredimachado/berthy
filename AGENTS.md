@@ -88,6 +88,10 @@
 - A flaky test is a bug until shown otherwise. Find the cause instead of
   rerunning it or adding a sleep; several flakes here were real bugs. Run the
   tests with `-race` in WSL, because some races only show there.
+- A test that needs an empty state store copies the migrated template with
+  `state.CopyTestDatabase`. Only schema, migration and opener tests initialise
+  a fresh database. Each package's race run stays under 300 s, half the CI
+  timeout; profile before raising it.
 - Register SQLite test hooks once per process and remove each fixture's
   subscriptions in cleanup. The pinned driver installs every registered
   function on each new connection; repeated registrations slow store opens.
