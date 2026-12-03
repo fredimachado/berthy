@@ -956,11 +956,35 @@ func (f *fakeExecs) answer(running bool, err error) {
 	f.running, f.err = running, err
 }
 
+// openTemplateStore opens a store copied from the migrated template (AGENTS.md: an empty state is a copy, not a fresh
+// database). The key is the zero key the template was built with.
+func openTemplateStore(t *testing.T) *state.Store {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "key")
+	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := state.Open(dir, key, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
 // lingeringRig is a rig whose runs time out the way a Compose job's do: Docker cannot stop the exec, so each outcome names it.
 // It counts the runs that started.
 func lingeringRig(t *testing.T, execs *fakeExecs) (*rig, func() int) {
 	t.Helper()
-	r := newRig(t, map[string]manifest.Job{"dump": tickJob()})
+	r := &rig{store: openTemplateStore(t), clock: &clock{t: time.Date(2026, 11, 16, 10, 0, 30, 0, time.UTC)}, exec: &fakeExec{}, jobs: map[string]manifest.Job{"dump": tickJob()}}
+	r.sched = r.newScheduler(r.store, r.exec)
 	r.sched.ExecRunning = execs.ExecRunning
 	var mu sync.Mutex
 	started := 0
