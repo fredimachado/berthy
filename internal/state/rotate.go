@@ -161,15 +161,24 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		return rep, err
 	}
 	rep.NewKeyID = next.id.String()
-	if err = writeKeyFile(s.keyFile+KeyNextSuffix, raw); err != nil {
+	stage := writeKeyFile
+	if s.stageNextKey != nil {
+		stage = s.stageNextKey
+	}
+	// The <key>.next this call renamed into place is removed on any failure before the commit, including a failed sync after
+	// the rename. keyFilesSettled showed that no other <key>.next existed.
+	commitAttempted := false
+	staged, err := stage(s.keyFile+KeyNextSuffix, raw)
+	if staged {
+		defer func() {
+			if !commitAttempted {
+				os.Remove(s.keyFile + KeyNextSuffix) //nolint:errcheck // The uncommitted rotation error determines the result; this removes its staged key.
+			}
+		}()
+	}
+	if err != nil {
 		return rep, fmt.Errorf("cannot write the next key: %w", err)
 	}
-	commitAttempted := false
-	defer func() {
-		if !commitAttempted {
-			os.Remove(s.keyFile + KeyNextSuffix) //nolint:errcheck // The uncommitted rotation error determines the result; this removes its staged key.
-		}
-	}()
 
 	// No value is sealed or opened by anyone else from here to the swap: seal and open wait for the lock.
 	s.mu.Lock()

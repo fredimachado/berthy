@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -439,6 +440,34 @@ func TestRotateKeyRemovesItsNextKeyWhenItFailsBeforeTheCommit(t *testing.T) {
 	if !maps.Equal(keyDir(t, keyFile), files) {
 		t.Fatal("open changed the key files")
 	}
+}
+
+// Writing <key>.next can rename the file into place and then fail to sync its directory. The rotation stops before its commit,
+// so it removes the file it put there: a <key>.next left behind would refuse every later rotation.
+func TestRotateKeyRemovesItsNextKeyWhenStagingItFailsAfterTheRename(t *testing.T) {
+	s, _, keyFile := keyedStore(t, randomKey(t))
+	ctx := context.Background()
+	opID := fillState(t, s)
+	before := s.KeyID()
+	files := keyDir(t, keyFile)
+	s.stageNextKey = func(path string, key []byte) (bool, error) {
+		renamed, err := writeKeyFile(path, key)
+		if err != nil || !renamed {
+			return renamed, fmt.Errorf("the staging fixture did not rename the key: %w", err)
+		}
+		return true, errors.New("cannot sync the key directory")
+	}
+	if _, err := s.RotateKey(ctx, rotator, false); err == nil || errors.Is(err, ErrKeyFiles) {
+		t.Fatalf("rotate with a failing directory sync: %v", err)
+	}
+	if s.KeyID() != before || !maps.Equal(keyDir(t, keyFile), files) {
+		t.Fatal("the failed rotation changed the key or left a key file")
+	}
+	s.stageNextKey = nil
+	if _, err := s.RotateKey(ctx, rotator, false); err != nil {
+		t.Fatalf("rotate after the failed staging: %v", err)
+	}
+	readsEverything(t, s, opID)
 }
 
 // A crash after the next key was written and before the transaction committed leaves a stray next key. The state is still

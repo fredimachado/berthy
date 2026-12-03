@@ -109,7 +109,7 @@ func settleKeyFiles(keyFile string, finish bool, old stateKey) error {
 // finishRotation renames the key files after a rotation committed: the old key is kept as <key>.prev and the next key takes
 // the key's place. The key file exists at every step, and the steps can be run again after a crash.
 func finishRotation(keyFile string, old stateKey) error {
-	if err := writeKeyFile(keyFile+KeyPrevSuffix, old.raw); err != nil {
+	if _, err := writeKeyFile(keyFile+KeyPrevSuffix, old.raw); err != nil {
 		return err
 	}
 	if err := os.Rename(keyFile+KeyNextSuffix, keyFile); err != nil {
@@ -118,15 +118,16 @@ func finishRotation(keyFile string, old stateKey) error {
 	return syncDir(filepath.Dir(keyFile))
 }
 
-// writeKeyFile writes a private key file that appears whole or not at all.
-func writeKeyFile(path string, key []byte) error {
+// writeKeyFile writes a private key file that appears whole or not at all. renamed says whether the file is at path, which it
+// can be even when the error says the directory could not be synced.
+func writeKeyFile(path string, key []byte) (renamed bool, err error) {
 	tmp := path + ".tmp"
-	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
-		return err
+	if err = os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return false, err
 	}
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = f.Write(key)
 	if err == nil {
@@ -140,9 +141,9 @@ func writeKeyFile(path string, key []byte) error {
 	}
 	if err != nil {
 		os.Remove(tmp) //nolint:errcheck // The write, sync, close or rename error determines the result.
-		return err
+		return false, err
 	}
-	return syncDir(filepath.Dir(path))
+	return true, syncDir(filepath.Dir(path))
 }
 
 // syncDir makes the directory's entries durable. Windows cannot sync a directory, and a key rotation there is only for tests.
