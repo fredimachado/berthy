@@ -32,6 +32,7 @@ The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass
 
 ## How to read the commands
 
+- Run `berthy help`, `berthy -h`, or `berthy --help` on its own to list the commands and see what each one does. These forms work without a manifest or CLI configuration and exit `0`.
 - `prod` is the environment in the story, of the project `todo`. The server is `192.168.50.5`, and its agent listens on `192.168.50.5:7710`.
 - Commands that target one environment need `-e prod`, which names the environment; `ui` can also choose a configured context at startup. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context current` also reads it to inspect the target offline. `context add`, `context list` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
 
@@ -3149,6 +3150,30 @@ Practise this on a test server before you need it.
 ## 5. Reference
 
 ### Commands
+
+`berthy help`, `berthy -h`, and `berthy --help` print the same command list without contacting the agent or reading credentials. The list starts like this.
+
+<!-- berthy-output: help.golden lines=1-4 -->
+```text
+usage: berthy <command> [arguments]
+  help           List commands and their summaries
+  version        Print the CLI version and platform
+  docs           Print the manifest reference
+```
+
+Use `berthy help <command> [subcommand]` to see its usage and flags without running it. `-h` and `--help` request help only in a Berthy flag position before `--`. For example, `berthy help run` shows help for `run`.
+
+<!-- berthy-output: help-deploy.golden lines=1-8 -->
+```text
+usage: berthy deploy [APP] [flags]
+Flags:
+  -e VALUE
+  --project VALUE
+  --config VALUE
+  --json
+  --lock-wait VALUE
+  --dry-run
+```
 
 Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given; `ui` can also choose a configured context at startup. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
 

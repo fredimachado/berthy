@@ -1,0 +1,55 @@
+usage: berthy <command> [arguments]
+  help           List commands and their summaries
+  version        Print the CLI version and platform
+  docs           Print the manifest reference
+  mcp            Run the MCP server on standard input and output
+  ui             Open the terminal UI
+  setup          Prepare a server and install or upgrade the agent
+  context        Manage CLI contexts and inspect the effective target
+  state-restore  Rebuild agent state from a snapshot
+  agent          Run the agent or create an offline token
+  config         Validate or show the manifest, or print its JSON Schema
+  versions       List an image app's registry tags
+  promote        Deploy an applied release from another environment
+  deploy         Deploy an app or every app in the manifest
+  apply          Apply environment settings without deploying an app
+  rollback       Return an app to a previous release
+  restart        Restart an app's tasks or containers
+  scale          Change an image app's replica count
+  exec           Run a command in a running container
+  run            Run a command in a new container of the applied release
+  prune          Remove old images and stopped containers
+  remove         Take down an app and remove its Berthy resources
+  destroy        Remove everything Berthy created in the environment
+  wait           Wait for an app to become healthy
+  history        Show an app's releases and failed deploys
+  diagnostics    Show evidence of a failed operation
+  follow         Follow an admitted operation by request ID
+  audit          Show recent changes and their outcomes
+  lock           Inspect or manage the deploy lock
+  recovery       Resolve an operation stuck in recovery
+  stateful       Clear an app's stateful designation
+  cancel         Stop an operation that can still be undone cleanly
+  secret         Store, generate, list, or remove secrets
+  ingress        Inspect or apply tunnel, route, and DNS settings
+  alerts         Send a test message to each alert channel
+  job            Run or cancel a job, or read its saved logs
+  backup         Run or list volume backups
+  restore        Restore a backup into a volume or a command
+  state-backup   Snapshot the agent's state
+  key            Rotate the agent's state encryption key
+  approvals      List held changes
+  approve        Approve a held change and follow it
+  reject         Refuse a held change
+  token          Create, list, or revoke agent API tokens
+  authorization  Check how the agent would authorize a change
+  ps             List managed apps and their workloads
+  describe       Show an app's roles, tasks, deploys, and drift
+  stats          Show server and container metrics
+  logs           Read an app's container logs
+  df             Show disk space and Docker disk usage
+  doctor         Run the agent's own checks
+  checks         Show stored environment or server checks
+  jobs           List jobs, their schedules, and their last runs
+  agent-info     Show the environment, host, protection, and agent version
+Use berthy help <command> for command help and berthy docs for manifest keys.

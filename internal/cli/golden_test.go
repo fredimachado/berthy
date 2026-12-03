@@ -72,6 +72,23 @@ func TestCLIOutput(t *testing.T) {
 		"held-deploy.golden":            goldenHeldDeploy,
 		"compose-version.golden":        func(t *testing.T) string { return goldenVersionRefusal(t, true) },
 		"image-version-required.golden": func(t *testing.T) string { return goldenVersionRefusal(t, false) },
+		"help.golden": func(t *testing.T) string {
+			t.Setenv("BERTHY_ENV", "dev")
+			t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+			code, out, errs := runCLI("--help")
+			if code != 0 || errs != "" {
+				t.Fatalf("--help exit %d, stderr %q", code, errs)
+			}
+			return out
+		},
+		"help-deploy.golden": func(t *testing.T) string {
+			t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+			code, out, errs := runCLI("help", "deploy")
+			if code != 0 || errs != "" {
+				t.Fatalf("help deploy exit %d, stderr %q", code, errs)
+			}
+			return out
+		},
 		"ps.golden": func(t *testing.T) string {
 			t.Setenv("NO_COLOR", "1")
 			zero := uint64(0)

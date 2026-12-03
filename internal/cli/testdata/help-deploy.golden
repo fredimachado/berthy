@@ -1,0 +1,18 @@
+usage: berthy deploy [APP] [flags]
+Flags:
+  -e VALUE
+  --project VALUE
+  --config VALUE
+  --json
+  --lock-wait VALUE
+  --dry-run
+  --diff
+  --detailed-exitcode
+  --request-id VALUE
+  --manifest-dir VALUE
+  --version VALUE
+  --commit VALUE
+  --adopt
+  --replace-existing
+  --allow-recreate
+  -h, --help  Show this help

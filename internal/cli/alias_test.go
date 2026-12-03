@@ -226,6 +226,7 @@ func TestConfigValidateRefusesABadAlias(t *testing.T) {
 		line, want string
 	}{
 		"shadows deploy": {"  deploy: exec api -- true\n", "deploy"},
+		"shadows help":   {"  help: logs api\n", "alias help shadows the built-in command help"},
 		"sets -e":        {"  bad: exec api -e prod -- true\n", "bad"},
 	} {
 		dir := writeAliasDir(t, aliasManifest+tc.line)

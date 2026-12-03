@@ -181,6 +181,7 @@ type commandFlags struct {
 	// flag name was seen, including when parsing stops with a later missing-value error.
 	dirSet                        bool
 	pos, command, given, versions []string
+	help                          bool
 }
 
 func (f commandFlags) wantsDeployFieldPreview() bool {
@@ -194,6 +195,10 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 		if a == "--" {
 			f.command = append(f.command, args[i+1:]...)
 			break
+		}
+		if isHelpFlag(a) {
+			f.help = true
+			continue
 		}
 		if strings.HasPrefix(a, "-") {
 			f.given = append(f.given, a)
@@ -209,7 +214,7 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 			f.json = true
 		case "--dry-run":
 			f.dry = true
-		case "-i", "--interactive":
+		case interactiveShortFlag, "--interactive":
 			f.interactive = true
 		case "--adopt":
 			f.adopt = true
@@ -292,7 +297,7 @@ func parseDeploymentArgs(cmd string, args []string) (commandFlags, error) {
 				f.lockWait = v
 			case "--registry":
 				f.registry = v
-			case "-m", "--message":
+			case messageShortFlag, "--message":
 				f.message = v
 			case "--to":
 				f.to = v
@@ -317,7 +322,7 @@ func deploymentFlagTakesValue(cmd, flag string) bool {
 	switch flag {
 	case "--diff":
 		return cmd != "deploy"
-	case "--from", "-e", "--project", "--config", "--confirm", "--backup", "--into", "--exec", "--manifest-dir", "--version", "--commit", "--request-id", "--role", "--service", "--timeout", "--lock-wait", "--registry", "-m", "--message", "--to", "--replicas", "--bytes", "--format", "--scope", "--expires", "--run":
+	case "--from", "-e", "--project", "--config", "--confirm", "--backup", "--into", "--exec", "--manifest-dir", "--version", "--commit", "--request-id", "--role", "--service", "--timeout", "--lock-wait", "--registry", messageShortFlag, "--message", "--to", "--replicas", "--bytes", "--format", "--scope", "--expires", "--run":
 		return true
 	}
 	return false
@@ -333,13 +338,15 @@ func countFlag(flags []string, wanted string) int {
 	return n
 }
 
+const messageShortFlag = "-m"
+const interactiveShortFlag = "-i"
+
+var changeFlagAliases = map[string]string{messageShortFlag: "--message", interactiveShortFlag: "--interactive"}
+
 // canonicalFlag is the name changeFlags lists a flag under: -m is --message, and -i is --interactive.
 func canonicalFlag(flag string) string {
-	if flag == "-m" {
-		return "--message"
-	}
-	if flag == "-i" {
-		return "--interactive"
+	if name, ok := changeFlagAliases[flag]; ok {
+		return name
 	}
 	return flag
 }
@@ -495,6 +502,9 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		fmt.Fprintln(errout, err)
 		return 2
 	}
+	if f.help {
+		return printChangeHelp(cmd, f, out, errout)
+	}
 	f.env, f.envFromVariable = agentclient.EnvironmentName(f.env, slices.Contains(f.given, "-e"))
 	if !scope.ValidEnvironment(f.env) {
 		if f.envFromVariable {
@@ -569,6 +579,9 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		return code
 	}
 	if !f.dirSet {
+		if intent == nil {
+			dir = manifest.DefaultDir()
+		}
 		f.dir = dir
 	}
 	if cmd == "config" {

@@ -51,6 +51,27 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	}
 	cmd := args[0]
 	args = args[1:]
+	switch cmd {
+	case "help", "-h", "--help":
+		if cmd == "help" && len(args) != 0 {
+			if len(args) == 1 && isHelpFlag(args[0]) {
+				fmt.Fprintln(out, commandHelpUsage)
+				printHelpFlags(out, nil, nil)
+				return 0
+			}
+			return runNamedHelp(args, out, errout, dir)
+		}
+		if len(args) != 0 {
+			fmt.Fprintln(errout, "usage: berthy help")
+			return 2
+		}
+		fmt.Fprintln(out, "usage: berthy <command> [arguments]")
+		for _, name := range publicCommands {
+			fmt.Fprintf(out, "  %-13s  %s\n", name, commandSummaries[name])
+		}
+		fmt.Fprintln(out, "Use berthy help <command> for command help and berthy docs for manifest keys.")
+		return 0
+	}
 	if !slices.Contains(builtinCommands, cmd) && !strings.HasPrefix(cmd, "-") {
 		// An alias is expanded before any flag is checked. expandAlias returns no error only for an alias, so the expanded
 		// line starts with a built-in command and is not expanded again.
@@ -72,7 +93,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Local: it prints the manifest reference built into this binary and needs no agent, manifest or config.
 		return runDocs(args, out, errout)
 	}
-	if cmd == "config" && len(args) > 0 && args[0] == "schema" {
+	if cmd == "config" && len(args) > 0 && args[0] == configSchemaSubcommand {
 		// Local too, and the same for every environment, so it takes no -e.
 		return runConfigSchema(args[1:], out, errout)
 	}
@@ -89,6 +110,13 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		return runVolumeExtract(os.Stdin, volarchive.TargetDir, errout)
 	}
 	if cmd == "mcp" || cmd == "ui" {
+		flags := tui.ValueFlags()
+		if cmd == "mcp" {
+			flags = mcp.ValueFlags()
+		}
+		if code, ok := manualHelp(args, out, errout, cmd+" [flags]", nil, flags); ok {
+			return code
+		}
 		ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
 		defer finishInterrupt(ctx, stop, &code)
 		if cmd == "mcp" {
@@ -108,9 +136,6 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Local: it reads a snapshot from object storage and needs no agent, so it runs when the server is gone.
 		return runStateRestore(args, out, errout)
 	}
-	if intent == nil && cmd != "agent" {
-		dir = manifest.DefaultDir()
-	}
 	if isDeploymentCommand(cmd) {
 		return runDeployment(cmd, args, out, errout, dir, intent)
 	}
@@ -126,7 +151,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if cmd == "agent" && len(args) > 0 && args[0] == "has-applied-apps" {
 		return runHasAppliedApps(args[1:], out, errout)
 	}
-	if cmd == "agent" && len(args) > 0 && args[0] == "token" {
+	if cmd == "agent" && len(args) > 0 && args[0] == agentTokenSubcommand {
 		return runAgentToken(args[1:], out, errout)
 	}
 	var config, env, project string
@@ -134,81 +159,67 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	var since, tail, grep, role, replica string
 	var follow, cluster, all bool
 	var positional []string
+	var help bool
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--config", "--project", "-e":
+		name := args[i]
+		if isHelpFlag(name) && slices.Contains(publicCommands, cmd) {
+			help = true
+			continue
+		}
+		option, known := readFlags[name]
+		if !known || (!option.shared && !option.appliesTo(cmd)) {
+			if strings.HasPrefix(name, "-") {
+				fmt.Fprintf(errout, "unknown flag %s\n", name)
+				return 2
+			}
+			positional = append(positional, name)
+			continue
+		}
+		var value string
+		if option.takesValue {
 			if i+1 == len(args) {
-				fmt.Fprintln(errout, "missing flag value")
+				if name == "--since" {
+					fmt.Fprintln(errout, "missing since duration")
+				} else {
+					fmt.Fprintln(errout, "missing flag value")
+				}
 				return 2
 			}
 			i++
-			switch args[i-1] {
-			case "--config":
-				config = args[i]
-				configGiven = true
-			case "--project":
-				project = args[i]
-				projectGiven = true
-			default:
-				env = args[i]
-				envGiven = true
-			}
+			value = args[i]
+		}
+		switch name {
+		case "--config":
+			config, configGiven = value, true
+		case "--project":
+			project, projectGiven = value, true
+		case "-e":
+			env, envGiven = value, true
+		case "--tail":
+			tail = value
+		case "--grep":
+			grep = value
+		case "--role":
+			role = value
+		case "--replica":
+			replica = value
+		case "--since":
+			since = value
 		case "--follow", "-f":
 			follow = true
-		case "--tail", "--grep", "--role", "--replica":
-			if i+1 == len(args) {
-				fmt.Fprintln(errout, "missing flag value")
-				return 2
-			}
-			flag := args[i]
-			i++
-			switch flag {
-			case "--tail":
-				tail = args[i]
-			case "--grep":
-				grep = args[i]
-			case "--role":
-				role = args[i]
-			case "--replica":
-				replica = args[i]
-			}
 		case "--watch":
 			watch = true
-		case "--since":
-			if i+1 == len(args) {
-				fmt.Fprintln(errout, "missing since duration")
-				return 2
-			}
-			i++
-			since = args[i]
 		case "--json":
 			jsonOutput = true
-		case "--help":
-			if cmd == "ps" {
-				fmt.Fprintln(out, "usage: berthy ps [--all] [--json] [-e ENV] [--project PROJECT] [--config FILE]\nLists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
-				return 0
-			}
-			fmt.Fprintln(errout, "unknown flag --help")
-			return 2
 		case "--all":
-			if cmd != "ps" {
-				fmt.Fprintln(errout, "unknown flag --all")
-				return 2
-			}
 			all = true
 		case "--cluster":
-			if cmd != "checks" {
-				fmt.Fprintln(errout, "unknown flag --cluster")
-				return 2
-			}
 			cluster = true
-		default:
-			if strings.HasPrefix(args[i], "-") {
-				fmt.Fprintf(errout, "unknown flag %s\n", args[i])
-				return 2
-			}
-			positional = append(positional, args[i])
 		}
+	}
+	if help {
+		printReadHelp(out, cmd)
+		return 0
 	}
 	if cmd == "agent" {
 		if runtime.GOOS != "linux" {
@@ -285,6 +296,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 		<-shutdown
 		return 0
+	}
+	if intent == nil {
+		dir = manifest.DefaultDir()
 	}
 	env, envFromVariable := agentclient.EnvironmentName(env, envGiven)
 	if env == "" {
