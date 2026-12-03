@@ -23,8 +23,23 @@ released="$build_dir/released"
 candidate="$build_dir/candidate"
 mkdir "$build_dir/old-src"
 "${repo_git[@]}" archive "$previous" | tar -x -C "$build_dir/old-src"
-stamped "$released" "$previous" "$build_dir/old-src"
-stamped "$candidate" "$candidate_stamp" "$SRC"
+
+release_arch=$("$GO" env GOHOSTARCH)
+build_release() {
+  local out=$1 version=$2 tree=$3 description info
+  label="Linux release build $version"
+  # Match the tagged release workflow's Linux build for the architecture running the fixture.
+  (cd "$tree" && CGO_ENABLED=0 GOOS=linux GOARCH="$release_arch" "$GO" build -trimpath \
+    -ldflags "-s -w -X berthy/internal/version.Version=$version" -o "$out" ./cmd/berthy) || die "build failed"
+  description=$(LC_ALL=C file -b "$out") || die "could not identify the binary"
+  [[ $description == ELF* && $description == *'statically linked'* ]] || die "$description"
+  info=$("$out" version --json) || die "version --json failed"
+  jq -e --arg v "$version" '.version == $v and .release == true' <<< "$info" >/dev/null || die "unexpected version: $info"
+  pass "$label is static and reports the expected release version"
+}
+
+build_release "$released" "$previous" "$build_dir/old-src"
+build_release "$candidate" "$candidate_stamp" "$SRC"
 start_setup_fixture
 
 project=$PROJECT
