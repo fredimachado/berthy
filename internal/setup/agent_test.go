@@ -53,6 +53,7 @@ type agentFake struct {
 	doctorCode       int
 	doctorBody       string
 	doctorStderr     string
+	rel              *fakeRelease // the release site; nil until a test or a release script needs it
 
 	calls    []call
 	restarts int
@@ -68,6 +69,8 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 	f.calls = append(f.calls, call{script, in})
 	hash := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 	switch {
+	case releaseScript.MatchString(script):
+		return f.release().answer(script), nil
 	case strings.Contains(script, "# setup listen port"):
 		return Result{Stdout: []byte("free\n")}, nil
 	case strings.Contains(script, "# key copy"):
@@ -279,7 +282,7 @@ func agentSession(t *testing.T, f Runner, exe string, dry bool, mod func(*Option
 	if mod != nil {
 		mod(&o)
 	}
-	return &Session{R: f, Opts: o, DryRun: dry}
+	return &Session{R: f, Opts: o, DryRun: dry, releaseKeys: testReleaseKeys()}
 }
 
 func runSteps(s *Session) ([]StepResult, bool) {
@@ -1297,8 +1300,7 @@ func TestReleaseDownloadChecksTheChecksum(t *testing.T) {
 	}
 	for _, want := range []string{
 		"curl -fsSL 'https://github.com/fredimachado/berthy/releases/download/v1.2.3/berthy-linux-amd64'",
-		"curl -fsSL 'https://github.com/fredimachado/berthy/releases/download/v1.2.3/checksums.txt'",
-		`grep -E '[ *]berthy-linux-amd64$' checksums.txt`, "sha256sum -c -", "checksum mismatch", `mktemp -d "$dir/.berthy-download.XXXXXX"`,
+		`printf '%s  %s\n' '` + sha256Hex(releaseBinary) + `' berthy-linux-amd64 | sha256sum -c -`, "checksum mismatch", `mktemp -d "$dir/.berthy-download.XXXXXX"`,
 		"mv -f berthy-linux-amd64 /usr/local/bin/berthy.new",
 	} {
 		if !strings.Contains(c.script, want) {
@@ -1311,7 +1313,7 @@ func TestReleaseDownloadChecksTheChecksum(t *testing.T) {
 }
 
 func TestReleaseDownloadUsesWgetWithoutCurl(t *testing.T) {
-	script := downloadScript("https://x.test/v1", "berthy-linux-arm64", "wget")
+	script := downloadScript("https://x.test/v1", "berthy-linux-arm64", "wget", strings.Repeat("a", 64))
 	if !strings.Contains(script, "wget -qO \"$tmp/berthy-linux-arm64\" 'https://x.test/v1/berthy-linux-arm64'") || strings.Contains(script, "curl") {
 		t.Errorf("script = %s", script)
 	}

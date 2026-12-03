@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -111,6 +112,7 @@ func (o Options) listen() string {
 type Session struct {
 	binary         binaryPlan
 	binaryErr      error
+	releaseKeys    []ed25519.PublicKey // verify a downloaded release; nil means releasesig.Keys
 	suppliedKey    []byte
 	suppliedKeyErr error
 	KeyCopyPath    string // verified copy on this machine

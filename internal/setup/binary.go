@@ -15,11 +15,12 @@ import (
 	"regexp"
 	"strings"
 
+	"berthy/internal/releasesig"
 	"berthy/internal/version"
 )
 
-// DefaultReleaseURL is where releases are downloaded from. A release has berthy-linux-amd64, berthy-linux-arm64 and
-// checksums.txt (in sha256sum format) under <base>/<version>/.
+// DefaultReleaseURL is where releases are downloaded from. A release has berthy-linux-amd64, berthy-linux-arm64,
+// checksums.txt (in sha256sum format) and checksums.txt.sig (see internal/releasesig) under <base>/<version>/.
 const DefaultReleaseURL = "https://github.com/fredimachado/berthy/releases/download"
 
 var versionTag = regexp.MustCompile(`^v[0-9][0-9A-Za-z.+_-]*$`)
@@ -210,33 +211,79 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 		return plan, err
 	}
 	asset := "berthy-linux-" + arch
-	if err := s.checkRelease(ctx, src, asset, fetch); err != nil {
+	digest, err := s.checkRelease(ctx, src, arch, asset, fetch)
+	if err != nil {
 		return plan, err
 	}
-	plan.script = downloadScript(src.url, asset, fetch)
+	plan.script = downloadScript(src.url, asset, fetch, digest)
 	return plan, nil
 }
 
-func (s *Session) checkRelease(ctx context.Context, src *binarySource, asset, fetch string) error {
-	for _, name := range []string{asset, "checksums.txt"} {
-		url := shellQuote(src.url + "/" + name)
-		script := "curl -fsSLI " + url + " >/dev/null 2>&1"
-		if fetch == "wget" {
-			script = "wget --no-hsts -q --spider " + url + " >/dev/null 2>&1"
-		}
+// dryRunDigest stands for the digest in the download a dry run shows: a dry run reads nothing from the release site.
+const dryRunDigest = "<SHA-256 from the signed checksums.txt>"
+
+var sumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *](.+)$`)
+
+// checkRelease makes sure the server can fetch asset, and returns the SHA-256 that the release's signed checksums.txt names
+// for it. The server reads checksums.txt and checksums.txt.sig from the release site, as it will read the release, and this
+// CLI verifies them with its release keys: whoever can replace a release's files cannot make setup install another binary.
+func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, asset, fetch string) (string, error) {
+	keys := s.releaseKeys
+	if keys == nil {
+		keys = releasesig.Keys
+	}
+	// Before any request: no answer from the release site could make it verifiable.
+	if len(keys) == 0 && !s.DryRun {
+		return "", fmt.Errorf("this CLI has no release signing key to verify release %s: pass --binary with a Linux %s build of Berthy", src.version, arch)
+	}
+	quoted := func(name string) string { return shellQuote(src.url + "/" + name) }
+	probe := "curl -fsSLI " + quoted(asset) + " >/dev/null 2>&1"
+	read := func(name string) string { return "# release file\ncurl -fsSL " + quoted(name) }
+	if fetch == "wget" {
+		probe = "wget --no-hsts -q --spider " + quoted(asset) + " >/dev/null 2>&1"
+		read = func(name string) string { return "# release file\nwget --no-hsts -qO- " + quoted(name) }
+	}
+	files := []struct{ name, script string }{
+		{asset, probe}, {"checksums.txt", read("checksums.txt")}, {"checksums.txt.sig", read("checksums.txt.sig")},
+	}
+	got := make([][]byte, len(files))
+	for i, file := range files {
 		if s.DryRun {
-			s.Log.Would(script)
+			s.Log.Would(file.script)
 			continue
 		}
-		res, err := s.R.Run(ctx, script, nil)
+		res, err := s.R.Run(ctx, file.script, nil)
 		if err != nil {
-			return fmt.Errorf("checking release %s asset %s: %w", src.version, name, err)
+			return "", fmt.Errorf("checking release %s asset %s: %w", src.version, file.name, err)
 		}
 		if res.Code != 0 {
-			return fmt.Errorf("cannot fetch release %s asset %s", src.version, name)
+			return "", fmt.Errorf("cannot fetch release %s asset %s", src.version, file.name)
+		}
+		got[i] = res.Stdout
+	}
+	if s.DryRun {
+		return dryRunDigest, nil
+	}
+	sums := got[1]
+	switch err := releasesig.Verify(keys, src.version, sums, got[2]); {
+	case errors.Is(err, releasesig.ErrMalformed):
+		return "", fmt.Errorf("checksums.txt.sig of release %s is not a signature", src.version)
+	case err != nil:
+		return "", fmt.Errorf("checksums.txt of release %s is not signed by a Berthy release key", src.version)
+	}
+	var digests []string
+	for _, line := range strings.Split(string(sums), "\n") {
+		if m := sumLine.FindStringSubmatch(line); m != nil && m[2] == asset {
+			digests = append(digests, m[1])
 		}
 	}
-	return nil
+	switch len(digests) {
+	case 0:
+		return "", fmt.Errorf("the signed checksums.txt of release %s has no entry for %s", src.version, asset)
+	case 1:
+		return digests[0], nil
+	}
+	return "", fmt.Errorf("the signed checksums.txt of release %s has more than one entry for %s", src.version, asset)
 }
 
 // binaryStep stages the prepared binary for activation.
@@ -332,9 +379,11 @@ func uploadBinary(ctx context.Context, s *Session, src *binarySource, script str
 	return nil
 }
 
-// downloadScript downloads a release next to the live binary, checks it against the release's checksums.txt, and leaves it as
-// berthy.new. The download goes to a directory of /usr/local/bin, so the final move is a rename on one filesystem.
-func downloadScript(base, asset, fetch string) string {
+// downloadScript downloads a release next to the live binary, checks it against digest, the SHA-256 this CLI took from the
+// release's signed checksums.txt, and leaves it as berthy.new. The download goes to a directory of /usr/local/bin, so the
+// final move is a rename on one filesystem. The server never compares it with a checksums.txt it fetches itself: the release
+// site can replace that file, and the binary with it, after the CLI verified the signed one.
+func downloadScript(base, asset, fetch, digest string) string {
 	get := func(u, dest string) string {
 		if fetch == "wget" {
 			return "wget -qO " + dest + " " + shellQuote(u)
@@ -346,10 +395,8 @@ func downloadScript(base, asset, fetch string) string {
 		"tmp=$(mktemp -d \"$dir/.berthy-download.XXXXXX\")\n" +
 		"trap 'rm -rf \"$tmp\"' EXIT\n" +
 		get(base+"/"+asset, "\"$tmp/"+asset+"\"") + "\n" +
-		get(base+"/checksums.txt", "\"$tmp/checksums.txt\"") + "\n" +
 		"cd \"$tmp\"\n" +
-		"line=$(grep -E '[ *]" + asset + "$' checksums.txt) || { echo 'checksums.txt has no entry for " + asset + "' >&2; exit 1; }\n" +
-		"printf '%s\\n' \"$line\" | sha256sum -c - >/dev/null 2>&1 || { echo 'checksum mismatch' >&2; exit 1; }\n" +
+		"printf '%s  %s\\n' " + shellQuote(digest) + " " + asset + " | sha256sum -c - >/dev/null 2>&1 || { echo 'checksum mismatch' >&2; exit 1; }\n" +
 		"chmod 0755 " + asset + "\n" +
 		"mv -f " + asset + " " + binPath + ".new\n"
 }

@@ -69,10 +69,10 @@ run_refusal() {
   if cmp -s "$private/$name.before" "$private/$name.after"; then pass "$name leaves server unchanged"; else fail "$name leaves server unchanged" "server changed"; diff -u "$private/$name.before" "$private/$name.after" || :; fi
 }
 run_refusal dev "$BIN" "pass --binary with a Linux"
-# SSH is listening, and port 1 has no listener on the fixture.
+# SSH is listening, and port 1 has no listener on the fixture. With no release key embedded, the CLI refuses before any request.
 remote ss -lnt >"$private/listeners" || die "cannot inspect listeners"
 if grep -Eq ":1[[:space:]]" "$private/listeners"; then die "loopback test port is occupied"; fi
-run_refusal release "$release" "cannot fetch release v9.0.0 asset"
+run_refusal release "$release" "this CLI has no release signing key to verify release v9.0.0: pass --binary with a Linux "
 remote sh -ec 'mv -f /usr/bin/uname.real /usr/bin/uname' || die "cannot restore uname"
 "$BIN" "${base_args[@]}" --binary "$BIN" </dev/null >"$private/success.json" 2>"$private/success.err"; code=$?
 expect_code "native setup succeeds" 0 "$code"

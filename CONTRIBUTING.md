@@ -1,5 +1,7 @@
 # Contributing to Berthy
 
+Agents and people changing the code follow [AGENTS.md](AGENTS.md): how to test, commit and push.
+
 ## Release notes
 
 Use the `release-note` fence in the pull request template to describe what changes for operators. Cover CLI, API, manifest, or automation behavior as applicable. Use `NONE` as the entire block for internal-only changes.
@@ -7,3 +9,43 @@ Use the `release-note` fence in the pull request template to describe what chang
 Use `upgrade-action` for steps operators must take. Include any required order, such as upgrading the agent before applying a manifest that requires a newer version. Both blocks accept Markdown. Close each fence and use a longer outer fence if the text contains a fenced code example.
 
 Release notes show upgrade actions first. A PR with no completed, nonempty blocks and a direct commit both appear under **Other changes**.
+
+## Release signing key (maintainers)
+
+`berthy setup` installs a downloaded agent only when the release's `checksums.txt.sig` signs its `checksums.txt` for that
+version with a public key built into the CLI (`internal/releasesig`). The release workflow's publish job signs with the
+Ed25519 seed in `RELEASE_SIGNING_KEY`, a secret of the `release` environment. A tag push fails before publishing when the
+secret is missing, or when the keys the tagged code embeds do not verify the signature.
+
+The seed is written `seed:<base64>` and a public key `pub:<base64>`. The signing tool and the CLI each accept only their own
+label, so a value pasted in the wrong place is refused instead of being used.
+
+Setting it up once:
+
+1. On a machine you trust, generate an Ed25519 key pair. `go run ./internal/releasesig/cmd/releasesign keygen` prints a new
+   `seed:` line and its `pub:` line, and writes no file. Do not save its output in the repository or in a log.
+2. In the repository settings, under Environments, create the environment `release`:
+   - Required reviewers: the release maintainers. A publish job then waits for one of them to approve it.
+   - Deployment branches and tags: selected tags only, matching `v*`.
+   - Environment secret `RELEASE_SIGNING_KEY`: the whole `seed:` line. Do not add it as a repository secret: any workflow
+     that a person with write access can run reads repository secrets, while only jobs that name this environment, and pass
+     its rules, read its secrets.
+3. Under Rules, add a tag ruleset for `v*` that lets only the release maintainers create, update or delete those tags.
+4. Add the `pub:` line to the `parseKeys` call in `internal/releasesig/releasesig.go`, as one string argument, and merge
+   that change before tagging. A CLI accepts only the keys compiled into it. The same change updates e2e scenario
+   67-setup-preflight: its release CLI then gets past the key check, so it expects `cannot fetch release v9.0.0 asset`
+   instead of the no-key refusal.
+5. Run the release workflow by hand first. The dry run signs with a key of its own and runs outside the `release`
+   environment, so it never reads the secret. Then push the tag. That release is the first signed one. Earlier releases have
+   no `checksums.txt.sig`, and only CLIs of their own versions download them.
+
+A key pair whose seed was ever pasted into a file, a commit, an issue or a log is discarded: generate a new pair and replace
+both the secret and the embedded key. Never move a leaked or swapped seed back into the secret.
+
+Before every release tag: the tag points only at a reviewed commit on `main` that contains the signing workflow and the
+embedded public key. GitHub runs the workflow file of the tagged commit, so a tag on an older commit would publish through
+that commit's unsigned workflow. The tag ruleset decides who can create the tag; the person creating it checks the commit.
+
+Replacing the key: add the new `pub:` line to `parseKeys` and replace the environment secret before the next tag. A CLI
+checks only the release of its own version, so removing the old public key affects only CLIs built after the removal.
+Remove it at once if the old seed may have leaked.
