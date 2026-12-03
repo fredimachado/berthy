@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"time"
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
@@ -16,6 +17,10 @@ import (
 	"github.com/distribution/reference"
 	digest "github.com/opencontainers/go-digest"
 )
+
+// resolveImageTimeout bounds a registry tag lookup inside the agent. Dry-run and approval
+// planning answer before response headers, and the CLI waits 20s for those headers.
+const resolveImageTimeout = 15 * time.Second
 
 type preparedPlan struct {
 	Request   Request
@@ -153,9 +158,15 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	}
 	check = "deployment image resolution"
 	if _, ok := named.(reference.Canonical); !ok {
-		d, err := c.Engine.ResolveImage(ctx, image, auth)
+		resolveCtx, stopResolve := context.WithTimeout(ctx, resolveImageTimeout)
+		d, err := c.Engine.ResolveImage(resolveCtx, image, auth)
+		stopResolve()
 		if err != nil {
-			return Plan{}, errors.New("image resolution failed")
+			category := "check failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				category = "timeout"
+			}
+			return Plan{}, &preflightFailure{check: check, category: category, err: errors.New("image resolution failed")}
 		}
 		pinned, err := reference.WithDigest(reference.TrimNamed(named), digest.Digest(d))
 		if err != nil {
