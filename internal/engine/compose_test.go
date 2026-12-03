@@ -181,6 +181,45 @@ func TestComposeRunCapsEachStream(t *testing.T) {
 	}
 }
 
+func TestComposeRunPassesExtraFilesAfterTheComposeFile(t *testing.T) {
+	dir := t.TempDir()
+	extra := filepath.Join(t.TempDir(), "refs.yaml")
+	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, Files: []string{extra}, Args: []string{"config", "--hash", "web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Args []string `json:"args"`
+	}
+	if err = json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("helper output %q: %v", out, err)
+	}
+	want := []string{"-p", "shop-db", "--project-directory", dir, "-f", filepath.Join(dir, "compose.yaml"), "-f", extra, "--env-file", filepath.Join(dir, ".env"), "config", "--hash", "web"}
+	if strings.Join(got.Args, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("args %q", got.Args)
+	}
+	// A command without files cannot take extra ones.
+	if _, _, err = helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, NoFiles: true, Files: []string{extra}, Args: []string{"down"}}); err == nil {
+		t.Fatal("extra files accepted with NoFiles")
+	}
+}
+
+func TestComposeContainersReportTheCanonicalName(t *testing.T) {
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		return response(200, `[{"Id":"abc123","Names":["/shop-db-web-1/db","/shop-db-db-1"],"Labels":{"com.docker.compose.service":"db"}},`+
+			`{"Id":"def456","Names":["/a/b"],"Labels":{"com.docker.compose.service":"db"}},`+
+			`{"Id":"0123456789abcdef","Labels":{"com.docker.compose.service":"db"}}]`), nil
+	})
+	got, err := e.ComposeContainers(context.Background(), "shop-db")
+	if err != nil || len(got) != 3 {
+		t.Fatalf("containers %+v: %v", got, err)
+	}
+	// Compose's getCanonicalContainerName: the name with one leading slash, else the first name, else the short ID.
+	if got[0].Name != "shop-db-db-1" || got[1].Name != "a/b" || got[2].Name != "0123456789ab" {
+		t.Fatalf("names %q %q %q", got[0].Name, got[1].Name, got[2].Name)
+	}
+}
+
 func TestComposeRunRejectsInvalidCommands(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {

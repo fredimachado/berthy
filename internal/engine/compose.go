@@ -33,6 +33,7 @@ type Compose struct {
 // ComposeRun is one Compose command for a project whose files are in Dir.
 type ComposeRun struct {
 	Project, Dir string   // Dir holds compose.yaml and .env, mode 0700
+	Files        []string // more Compose files by absolute path, after compose.yaml; each overrides what comes before it
 	Args         []string // after the global flags
 	DockerConfig string   // optional DOCKER_CONFIG dir with registry auths
 	// NoFiles runs the command for the project name alone, with no Compose file or environment file. Compose finds the
@@ -65,13 +66,17 @@ func (c Compose) Run(ctx context.Context, r ComposeRun) (stdout, stderr []byte, 
 	if len(c.Command) == 0 || c.Command[0] == "" || c.Host == "" {
 		return nil, nil, errors.New("compose unavailable")
 	}
-	if !composeProject.MatchString(r.Project) || r.Dir == "" || len(r.Args) == 0 {
+	if !composeProject.MatchString(r.Project) || r.Dir == "" || len(r.Args) == 0 || r.NoFiles && len(r.Files) > 0 {
 		return nil, nil, errors.New("invalid compose command")
 	}
 	args := append([]string(nil), c.Command[1:]...)
 	args = append(args, "-p", r.Project)
 	if !r.NoFiles {
-		args = append(args, "--project-directory", r.Dir, "-f", filepath.Join(r.Dir, "compose.yaml"), "--env-file", filepath.Join(r.Dir, ".env"))
+		args = append(args, "--project-directory", r.Dir, "-f", filepath.Join(r.Dir, "compose.yaml"))
+		for _, f := range r.Files {
+			args = append(args, "-f", f)
+		}
+		args = append(args, "--env-file", filepath.Join(r.Dir, ".env"))
 	}
 	args = append(args, r.Args...)
 	cmd := exec.CommandContext(ctx, c.Command[0], args...)
@@ -131,6 +136,9 @@ func (c Compose) Version(ctx context.Context, home string) (string, error) {
 type ComposeContainer struct {
 	ID, Service, ConfigHash string
 	OneOff                  bool
+	// Name is the container's canonical name (canonicalName). Compose resolves a service reference to the container of
+	// that service whose canonical name sorts first.
+	Name string
 	// State is Docker's container state, such as running or exited. Number is the replica number Compose gave the
 	// container, or 0 when it gave none.
 	State  string
@@ -155,6 +163,7 @@ func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]Compo
 	q := url.Values{"all": {"1"}, "filters": {string(f)}}
 	var raw []struct {
 		Id              string
+		Names           []string
 		State           string
 		Labels          map[string]string
 		Mounts          []struct{ Type, Name string }
@@ -188,6 +197,7 @@ func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]Compo
 			State:            c.State,
 			Number:           number,
 			ID:               c.Id,
+			Name:             canonicalName(c.Names, c.Id),
 			Service:          c.Labels["com.docker.compose.service"],
 			ConfigHash:       c.Labels["com.docker.compose.config-hash"],
 			OneOff:           strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true"),
@@ -278,4 +288,18 @@ func (e *Engine) VolumeExists(ctx context.Context, name string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// canonicalName is Compose's getCanonicalContainerName: the name without its leading slash among a container's names
+// (the others are link aliases such as /web/db), else the first name, else the first 12 characters of the ID.
+func canonicalName(names []string, id string) string {
+	for _, n := range names {
+		if strings.LastIndex(n, "/") == 0 {
+			return n[1:]
+		}
+	}
+	if len(names) > 0 {
+		return strings.TrimPrefix(names[0], "/")
+	}
+	return id[:min(len(id), 12)]
 }
