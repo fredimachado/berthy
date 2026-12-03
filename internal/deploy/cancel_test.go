@@ -266,6 +266,7 @@ type preHookCancelFake struct {
 	reached     chan string
 	releaseHook chan struct{}
 	createCtx   context.Context
+	startCtx    context.Context
 	name        string
 	exists      bool
 	running     bool
@@ -294,13 +295,14 @@ func (f *preHookCancelFake) CreateContainer(ctx context.Context, name string, _ 
 	f.name = name
 	f.pause("create")
 	if f.createError {
-		return "", ctx.Err()
+		return "", &engine.StatusError{Code: http.StatusBadRequest}
 	}
 	f.exists = true
 	return preHookContainerID, nil
 }
 
 func (f *preHookCancelFake) StartContainer(ctx context.Context, id string) error {
+	f.startCtx = ctx
 	f.record("StartContainer:" + id)
 	f.running = true
 	f.pause("start")
@@ -404,7 +406,14 @@ func cancelPreHookAtDockerCall(t *testing.T, f *preHookCancelFake, wantPhase str
 	if err != nil || !plan.Accepted {
 		t.Fatalf("cancel: %+v, %v", plan, err)
 	}
-	waitPreHookInterrupted(t, f)
+	if wantPhase == "intent" {
+		synctest.Wait()
+		if err := f.createCtx.Err(); err != nil {
+			t.Errorf("cancel cut the in-flight Docker create request: %v", err)
+		}
+	} else {
+		waitPreHookInterrupted(t, f.startCtx)
+	}
 	release()
 	got, lock := preHookCancelOutcome(t, c, op.ID)
 	if wantPhase == "start_pending" && f.callIndex("StopContainer:"+preHookContainerID) < 0 {
@@ -413,11 +422,11 @@ func cancelPreHookAtDockerCall(t *testing.T, f *preHookCancelFake, wantPhase str
 	return got, lock
 }
 
-func waitPreHookInterrupted(t *testing.T, f *preHookCancelFake) {
+func waitPreHookInterrupted(t *testing.T, ctx context.Context) {
 	t.Helper()
 	select {
-	case <-f.createCtx.Done():
-		if cause := context.Cause(f.createCtx); !isCancelled(cause) {
+	case <-ctx.Done():
+		if cause := context.Cause(ctx); !isCancelled(cause) {
 			t.Fatalf("hook context ended with %v, want an accepted cancel", cause)
 		}
 	case <-time.After(testWait):

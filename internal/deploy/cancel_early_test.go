@@ -44,7 +44,6 @@ func TestCancelBeforePreHookStartRemovesCreatedContainer(t *testing.T) {
 		r.by = cancelAdmin.Name
 		r.stop(&Cancelled{By: r.by})
 		r.mu.Unlock()
-		waitPreHookInterrupted(t, f)
 		release()
 
 		got, lock := preHookCancelOutcome(t, c, op.ID)
@@ -92,7 +91,10 @@ func gatePreHookStartReceipt(t *testing.T, f *preHookCancelFake) (*state.Store, 
 	t.Cleanup(func() { db.Close() })
 	_, err = db.Exec(fmt.Sprintf(`CREATE TRIGGER pause_pre_hook_start BEFORE UPDATE OF phase ON intents
 		WHEN OLD.role = 'pre_hook' AND OLD.phase = 'created' AND NEW.phase = 'start_pending'
-		BEGIN SELECT deploy_test_pause_pre_hook_start(%d); END`, id))
+		BEGIN
+			SELECT deploy_test_pause_pre_hook_start(%d);
+			SELECT RAISE(ABORT, 'fixture interrupted start receipt');
+		END`, id))
 	if err != nil {
 		t.Fatal(err)
 	}

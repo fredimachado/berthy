@@ -173,9 +173,7 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 	if err := cancelledBy(parent); err != nil {
 		return "", err
 	}
-	waitCtx, stop := interruptible(parent)
-	defer stop()
-	v, err := c.runOneOffUntilDone(waitCtx, opID, p, o)
+	v, err := c.runOneOffUntilDone(parent, opID, p, o)
 	if err != nil {
 		if cancel := cancelledBy(parent); cancel != nil {
 			return "", c.settleCancelled(parent, opID, o.Ordinal, cancel)
@@ -269,7 +267,9 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if !ok {
 		return "", errors.New("one-off containers unavailable")
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	waitCtx, stop := interruptible(parent)
+	defer stop()
+	ctx, cancel := context.WithTimeout(waitCtx, timeout)
 	defer cancel()
 	name := fmt.Sprintf("berthy-%s-%s-%s-%d", kind, c.id().Slug(), opID, ordinal)
 	labels := c.id().Labels()
@@ -281,7 +281,18 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if err = c.Store.RecordIntent(ctx, opID, state.Intent{Ordinal: ordinal, Kind: "oneoff", Role: kind, Name: name, Desired: spec}); err != nil {
 		return "", errors.New("one-off journal failed")
 	}
-	id, err := e.CreateContainer(ctx, name, spec)
+	createCtx, endCreate := ctx, func() {}
+	if kind == "pre_hook" {
+		if err = cancelledBy(parent); err != nil {
+			return "", err
+		}
+		// Closing the create request on cancel can leave Docker creating the container after cleanup sees a 404.
+		// Keep the hook deadline, but let the worker get the create reply before it settles an accepted cancel.
+		deadline, _ := ctx.Deadline()
+		createCtx, endCreate = context.WithDeadline(parent, deadline)
+	}
+	id, err := e.CreateContainer(createCtx, name, spec)
+	endCreate()
 	if err != nil || id == "" {
 		return "", ErrOneOffUncertain
 	}
