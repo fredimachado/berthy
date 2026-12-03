@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -286,14 +287,22 @@ type Resolve func(p string) (string, error)
 
 // ValidateResolved runs the path checks of Validate (overlaps and duplicate state_dir/key_file) on the resolved paths, so
 // a symlink cannot make two environments, or the cluster and an environment, share a store or a key file. Rotation files
-// are the resolved key file's siblings. f must already pass Validate.
+// are the resolved key file's siblings. Only absolute Linux paths are compared: a resolved path that is relative is an
+// error, since its base is unknown here. f must already pass Validate.
 func (f File) ValidateResolved(resolve Resolve) error {
+	absolute := func(p string) (string, error) {
+		r, err := resolve(p)
+		if err == nil && !path.IsAbs(r) {
+			err = fmt.Errorf("%s is not an absolute path", r)
+		}
+		return r, err
+	}
 	both := func(h Hosted) (Hosted, error) {
-		state, err := resolve(h.StateDir)
+		state, err := absolute(h.StateDir)
 		if err != nil {
 			return h, err
 		}
-		key, err := resolve(h.KeyFile)
+		key, err := absolute(h.KeyFile)
 		if err != nil {
 			return h, err
 		}
@@ -315,38 +324,63 @@ func (f File) ValidateResolved(resolve Resolve) error {
 // maxSymlinks bounds the links ResolveLocal follows, as Linux's ELOOP limit does.
 const maxSymlinks = 40
 
-// ResolveLocal resolves p on this host with realpath -m semantics: symlinks in its existing ancestors are followed,
-// including one whose target does not exist yet, and the components that do not exist are appended unchanged.
+// ResolveLocal resolves p on this host with realpath -m semantics, as the agent opens it: a relative p starts at the working
+// directory, and the components are taken in the kernel's order, so a .. applies to where the symlink before it points,
+// including a .. in a symlink's target. Cleaning p first would apply the .. to the link's own name. Components that do not
+// exist are taken as they are.
 func ResolveLocal(p string) (string, error) {
-	p = filepath.Clean(p)
-	var missing []string
-	for links := 0; ; {
-		resolved, err := filepath.EvalSymlinks(p)
-		if err == nil {
-			return filepath.Join(append([]string{resolved}, missing...)...), nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
+	if !filepath.IsAbs(p) {
+		wd, err := os.Getwd()
+		if err != nil {
 			return "", err
 		}
-		if target, linkErr := os.Readlink(p); linkErr == nil {
-			if links++; links > maxSymlinks {
-				return "", fmt.Errorf("%s: too many levels of symbolic links", p)
-			}
-			if !filepath.IsAbs(target) {
-				dir, err := filepath.EvalSymlinks(filepath.Dir(p))
-				if err != nil {
-					return "", err
-				}
-				target = filepath.Join(dir, target)
-			}
-			p = filepath.Clean(target)
+		p = wd + string(filepath.Separator) + p
+	}
+	sep := string(filepath.Separator)
+	split := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
+	}
+	vol := filepath.VolumeName(p)
+	resolved := vol + sep
+	pending := split(p[len(vol):])
+	for links := 0; len(pending) > 0; {
+		c := pending[0]
+		pending = pending[1:]
+		switch c {
+		case ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
 			continue
 		}
-		parent := filepath.Dir(p)
-		if parent == p {
+		next := filepath.Join(resolved, c)
+		fi, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			resolved = next
+			continue
+		}
+		if err != nil {
 			return "", err
 		}
-		missing = append([]string{filepath.Base(p)}, missing...)
-		p = parent
+		if fi.Mode()&fs.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		if links++; links > maxSymlinks {
+			return "", fmt.Errorf("%s: too many levels of symbolic links", p)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case filepath.IsAbs(target):
+			v := filepath.VolumeName(target)
+			resolved, target = v+sep, target[len(v):]
+		case target != "" && os.IsPathSeparator(target[0]):
+			resolved = filepath.VolumeName(resolved) + sep
+		}
+		pending = append(split(target), pending...)
 	}
+	return resolved, nil
 }

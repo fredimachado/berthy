@@ -103,3 +103,50 @@ func TestResolveLocalFollowsSymlinksOfExistingAncestors(t *testing.T) {
 		}
 	}
 }
+
+func TestFileValidateResolvedNeverComparesARelativePath(t *testing.T) {
+	shop := testHosted("shop", "prod", "shop-prod")
+	shop.KeyFile = "keys/prod"
+	err := testFile(shop).ValidateResolved(func(p string) (string, error) { return p, nil })
+	if err == nil || err.Error() != "cannot resolve the paths of shop/prod: keys/prod is not an absolute path" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// ResolveLocal resolves the components in the order the kernel does: a .. applies to where the symlink before it points,
+// including a .. inside a symlink's target, and a relative path starts at the working directory.
+func TestResolveLocalFollowsSymlinksBeforeDotDot(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	data := filepath.Join(root, "data")
+	for _, dir := range []string{filepath.Join(data, "envs"), filepath.Join(data, "keys"), filepath.Join(root, "srv")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(data, "envs"), filepath.Join(root, "srv", "hosted")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// The target is relative, with a missing component and two .. after it.
+	if err := os.Symlink("sub"+sep+".."+sep+".."+sep+"keys", filepath.Join(data, "envs", "rel")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{root + sep + "srv" + sep + "hosted" + sep + ".." + sep + "keys" + sep + "prod.next", filepath.Join(data, "keys", "prod.next")},
+		{filepath.Join(data, "envs", "rel", "prod"), filepath.Join(data, "keys", "prod")},
+		{root + sep + "nope" + sep + ".." + sep + "srv" + sep + "hosted" + sep + "x", filepath.Join(data, "envs", "x")},
+	} {
+		got, err := ResolveLocal(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ResolveLocal(%s) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+	t.Chdir(filepath.Join(root, "srv"))
+	in := "hosted" + sep + ".." + sep + "keys" + sep + "k"
+	if got, err := ResolveLocal(in); err != nil || got != filepath.Join(data, "keys", "k") {
+		t.Errorf("ResolveLocal(%s) from srv = %q, %v; want %q", in, got, err, filepath.Join(data, "keys", "k"))
+	}
+}
