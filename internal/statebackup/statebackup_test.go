@@ -77,21 +77,29 @@ func newRigWithoutClaim(t *testing.T, keep int) *rig {
 // newRigOwned builds a rig whose state is Claimed as owner when owner is not empty. The runner's Project stays "demo".
 func newRigOwned(t *testing.T, keep int, owner string) *rig {
 	t.Helper()
+	return newRigWithKey(t, keep, owner, nil)
+}
+
+func newRigWithKey(t *testing.T, keep int, owner string, key []byte) *rig {
+	t.Helper()
 	ctx := context.Background()
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(stateDir, 0700); err != nil {
 		t.Fatal(err)
+	}
+	if key == nil {
+		key = make([]byte, 32)
+		if err := state.CopyTestDatabase(stateDir); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// The raw snapshot assertion needs a random key to search for.
+		state.AllowFreshDatabase(t, stateDir)
 	}
 	keyPath := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// The snapshot test searches its raw bytes for this random key.
-	state.AllowFreshDatabase(t, stateDir)
 	store, err := state.Open(stateDir, keyPath, "prod")
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +204,11 @@ func (f faulty) Put(ctx context.Context, key string, r io.Reader, meta map[strin
 }
 
 func TestASnapshotIsUploadedWithItsSidecarAndNoKeyOrPlaintext(t *testing.T) {
-	g := newRig(t, 14)
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	g := newRigWithKey(t, 14, "demo", key)
 	run := g.run("manual")
 	if run.Status != "succeeded" || run.Key != "demo/prod/berthy-state/20261116T100030Z.db" {
 		t.Fatalf("run: %+v", run)
@@ -695,8 +707,9 @@ func TestTwoEnvironmentsWithOnePrefixNeverWriteOneSnapshotKey(t *testing.T) {
 	if err := os.WriteFile(stageKey, g.key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Keep the same encryption key in both environments so only their scopes differ.
-	state.AllowFreshDatabase(t, stageDir)
+	if err := state.CopyTestDatabase(stageDir); err != nil {
+		t.Fatal(err)
+	}
 	bStore, err := state.Open(stageDir, stageKey, "stage")
 	if err != nil {
 		t.Fatal(err)
