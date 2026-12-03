@@ -133,6 +133,31 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  preview-notes:
+    name: Preview release notes
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      # The pull request endpoint also accepts Contents read.
+      contents: read
+    steps:
+      - name: Check out the dispatched commit and release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Render notes for the job summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./internal/relnotes/cmd/relnotes >> "$GITHUB_STEP_SUMMARY"
+
   # The only job that writes to the repository. It runs for a tag push only, never for a dry run.
   publish:
     name: Publish
@@ -149,6 +174,7 @@ jobs:
       - name: Check out the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Download the binaries
@@ -174,6 +200,17 @@ jobs:
         working-directory: dist
         run: sha256sum berthy-* > checksums.txt
 
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Render release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./internal/relnotes/cmd/relnotes "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -182,4 +219,4 @@ jobs:
           prerelease=()
           case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
           # gh release create fails when the release exists, so published assets are never replaced.
-          gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --generate-notes "${prerelease[@]}"
+          gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
