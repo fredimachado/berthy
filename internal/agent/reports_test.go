@@ -1,17 +1,22 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -20,6 +25,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"berthy/internal/deploy"
+	"berthy/internal/dialtest"
 	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/scope"
@@ -189,6 +195,103 @@ func TestDeployReportsSendOneMessageForAFailedDeployUnderTheDefaultPolicy(t *tes
 		if !strings.Contains(got[0], want) {
 			t.Errorf("message lacks %q: %q", want, got[0])
 		}
+	}
+}
+
+func TestDeployReportsRetryDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		webhook        bool
+		firstStatus    int
+		retryAfter     string
+		wantAttempts   []time.Duration
+		wantDeliveries int
+		wantLog        string
+	}{
+		{name: "Telegram Retry-After", firstStatus: 429, retryAfter: "3", wantAttempts: []time.Duration{0, 3 * time.Second}, wantDeliveries: 1},
+		{name: "transport failures", wantAttempts: []time.Duration{0, 2 * time.Second, 6 * time.Second}, wantLog: "deploy alert not sent: telegram: telegram unavailable"},
+		{name: "first attempt succeeds", firstStatus: 200, wantAttempts: []time.Duration{0}, wantDeliveries: 1},
+		{name: "webhook Retry-After is capped", webhook: true, firstStatus: 429, retryAfter: "60", wantAttempts: []time.Duration{0, 30 * time.Second}, wantDeliveries: 1},
+		{name: "HTTP-date uses backoff", firstStatus: 429, retryAfter: "Fri, 01 Jan 2100 00:00:00 GMT", wantAttempts: []time.Duration{0, 2 * time.Second}, wantDeliveries: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := alertStore(t, "")
+			event := failedDeploy()
+			if tc.webhook {
+				if err := s.PutSecret(t.Context(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "ALERT_WEBHOOK_URL"}, []byte("http://webhook.invalid"+hookPath)); err != nil {
+					t.Fatal(err)
+				}
+				event.Manifest = &manifest.Manifest{Alerts: &manifest.Alerts{Webhook: &manifest.Webhook{URLSecret: "ALERT_WEBHOOK_URL"}}}
+			}
+			synctest.Test(t, func(t *testing.T) {
+				cfg := monitoringConfig("http://telegram.invalid")
+				var mu sync.Mutex
+				var servers sync.WaitGroup
+				var attempts []time.Time
+				var delivered int
+				cfg.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+					mu.Lock()
+					first := len(attempts) == 0
+					attempts = append(attempts, time.Now())
+					mu.Unlock()
+					if tc.firstStatus == 0 {
+						return dialtest.Dial(ctx, network, dialtest.Refused)
+					}
+					status := http.StatusOK
+					if first {
+						status = tc.firstStatus
+					}
+					client, peer := net.Pipe()
+					servers.Go(func() {
+						defer peer.Close()
+						req, err := http.ReadRequest(bufio.NewReader(peer))
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						defer req.Body.Close()
+						if _, err := io.Copy(io.Discard, req.Body); err != nil {
+							t.Error(err)
+							return
+						}
+						body := `{"ok":true}`
+						if _, err := fmt.Fprintf(peer, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\nRetry-After: %s\r\nConnection: close\r\n\r\n%s",
+							status, http.StatusText(status), len(body), tc.retryAfter, body); err != nil {
+							t.Error(err)
+							return
+						}
+						if status == http.StatusOK {
+							mu.Lock()
+							delivered++
+							mu.Unlock()
+						}
+					})
+					return client, nil
+				}
+				var logged []string
+				r := NewReports(cfg, s, testMessageLogger(func(line string) { logged = append(logged, line) }))
+				r.OperationEnded(t.Context(), event)
+				r.Wait()
+				servers.Wait()
+				var elapsed []time.Duration
+				for _, at := range attempts {
+					elapsed = append(elapsed, at.Sub(attempts[0]))
+				}
+				if !slices.Equal(elapsed, tc.wantAttempts) {
+					t.Errorf("attempts at %v from first, want %v", elapsed, tc.wantAttempts)
+				}
+				if delivered != tc.wantDeliveries {
+					t.Errorf("delivered %d alerts, want %d", delivered, tc.wantDeliveries)
+				}
+				var wantLogs []string
+				if tc.wantLog != "" {
+					wantLogs = []string{tc.wantLog}
+				}
+				if !slices.Equal(logged, wantLogs) {
+					t.Errorf("logged %q, want %q", logged, wantLogs)
+				}
+			})
+		})
 	}
 }
 

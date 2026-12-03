@@ -350,4 +350,16 @@ expect_eq "peer test names its project" "$peer" "$(printf '%s' "$peer_test" | jq
 expect_eq "both tests name the same environment" "$(printf '%s' "$first_test" | jq -r '.environment')" "$(printf '%s' "$peer_test" | jq -r '.environment')"
 expect_eq "peer test names the environment" "$ENVN" "$(printf '%s' "$peer_test" | jq -r '.environment')"
 
+# A deploy report that reaches no channel is attempted three times, including during shutdown.
+hook_reset || { fail "clear the fake webhook" "reset failed"; finish; }
+curl_local -fsS -X POST -d '{"status":503}' "http://$HOOK_LISTEN/_fake/fail" >/dev/null ||
+  { fail "make the fake webhook refuse reports" "control request failed"; finish; }
+alerts_manifest all true | sed '/^  telegram:/,+2d' | write_manifest
+out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "the deploy succeeds when its only alert channel refuses reports" 0 "$code" "$out"
+finish_senders || { fail "the agent drains the retries" "shutdown failed"; finish; }
+requests=$(posts deploy web) || { fail "read deploy report attempts" "listing failed"; finish; }
+count=$(printf '%s' "$requests" | jq '[.[] | select(.state == "succeeded" and .detail == "v1")] | length')
+expect_eq "the failed webhook delivery is attempted three times" 3 "$count"
+
 finish

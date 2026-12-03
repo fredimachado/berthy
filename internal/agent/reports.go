@@ -22,7 +22,7 @@ import (
 // Reports tells the alert channel and the telemetry backend about operations. It is the deploy controller's observer. Every
 // operation, of every kind, becomes two log records when telemetry is configured. A deploy or a rollback that ends the way
 // alerts.deploys says becomes one message on every alert channel. Neither ever makes an operation wait: the records are queued
-// and the messages are sent in the background, and a failure is logged, without the bot token or the URL, and dropped.
+// and the messages are sent in the background. Messages that reach no channel are retried before failure is logged.
 type Reports struct {
 	cfg   Config
 	store *state.Store
@@ -81,12 +81,13 @@ func (r *Reports) OperationEnded(ctx context.Context, e deploy.OperationEvent) {
 
 // alert sends the message of e when the manifest that decides it asks for one.
 func (r *Reports) alert(ctx context.Context, e deploy.OperationEvent) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), alertTimeout)
+	ctx = context.WithoutCancel(ctx)
+	configCtx, cancel := context.WithTimeout(ctx, alertTimeout)
 	defer cancel()
 	logger := logctx.From(ctx, r.log)
 	m := e.Manifest
 	if m == nil {
-		latest, err := settingsManifest(ctx, r.store)
+		latest, err := settingsManifest(configCtx, r.store)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return
@@ -99,17 +100,51 @@ func (r *Reports) alert(ctx context.Context, e deploy.OperationEvent) {
 	if m.Alerts == nil || !wantsDeployAlert(m.Alerts.Deploys, e) {
 		return
 	}
-	notifiers := alertNotifiers(ctx, r.cfg, r.store, *m.Alerts)
+	notifiers := alertNotifiers(configCtx, r.cfg, r.store, *m.Alerts)
 	if len(notifiers) == 0 {
 		return
 	}
-	// The failure names the channel, never its URL or token.
-	if err := notifiers.Notify(ctx, deployAlert(r.cfg.ID(), e)); err != nil {
-		logger.InfoContext(ctx, "deploy alert not sent: "+err.Error())
+	alert := deployAlert(r.cfg.ID(), e)
+	backoff := 2 * time.Second
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		sendCtx, cancelSend := context.WithTimeout(ctx, alertTimeout)
+		err := notifiers.Notify(sendCtx, alert)
+		cancelSend()
+		if err == nil {
+			return
+		}
+		var partial *monitor.DeliveryError
+		if attempt == attempts || errors.As(err, &partial) {
+			// The failure names the channel, never its URL or token.
+			logger.InfoContext(ctx, "deploy alert not sent: "+err.Error())
+			return
+		}
+		timer := time.NewTimer(deployAlertRetryDelay(err, backoff))
+		<-timer.C
+		backoff *= 2
 	}
 }
 
-// alertTimeout bounds one message, as the monitor's own messages are bounded.
+// deployAlertRetryDelay uses the longest Retry-After when several channels are rate limited.
+func deployAlertRetryDelay(err error, backoff time.Duration) time.Duration {
+	wait := -time.Second
+	// Notify joins the channel errors when all channels fail.
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, failure := range joined.Unwrap() {
+			var retry *monitor.RetryAfterError
+			if errors.As(failure, &retry) {
+				wait = max(wait, retry.Wait)
+			}
+		}
+	}
+	if wait >= 0 {
+		return wait
+	}
+	return backoff
+}
+
+// alertTimeout bounds one alert attempt.
 const alertTimeout = 15 * time.Second
 
 // alertableKind reports whether the end of e could reach the alert channel at all: a deploy or a rollback, and not the later
