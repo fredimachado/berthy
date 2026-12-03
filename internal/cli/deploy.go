@@ -529,6 +529,12 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 		printRefusal(errout, usage, !f.json)
 		return 2
 	}
+	// Arguments after -- are a command for exec, run and restore --exec only. Anywhere else a flag there is not
+	// read, so --dry-run after -- would run the change for real.
+	if len(f.command) > 0 && !takesTrailingCommand(cmd, f) {
+		printRefusal(errout, argumentsAfterDashDashRefusal(cmd, f), !f.json)
+		return 2
+	}
 	// stateful clear's arguments are checked before the target is resolved, so wrong ones get the usage line.
 	if cmd == "stateful" {
 		if _, _, usage := targetRequest(cmd, f); usage != "" {
@@ -546,10 +552,6 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	}
 	if msg := deployDiffFlagError(f); msg != "" {
 		printRefusal(errout, msg, !f.json)
-		return 2
-	}
-	if cmd == "secret" && len(f.pos) == 1 && (f.pos[0] == "generate" || f.pos[0] == "set") && len(f.command) > 0 {
-		printRefusal(errout, "this command accepts no arguments after --", !f.json)
 		return 2
 	}
 	if cmd == "promote" {
@@ -866,7 +868,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	case "restore":
 		// A restore fills a new volume, or feeds a command in a running container: exactly one of the two.
 		if len(f.pos) != 1 || f.pos[0] == "" || (f.into == "") == (f.exec == "") || f.exec != "" && len(f.command) == 0 {
-			printRefusal(errout, "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND...", !f.json)
+			printRefusal(errout, restoreUsage, !f.json)
 			return 2
 		}
 		if f.into != "" && (f.role != "" || f.service != "" || f.timeout != "" || len(f.command) > 0) {
@@ -893,7 +895,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	case "history", "wait":
 		if cmd == "history" && f.diff != "" {
 			if len(f.pos) < 1 || len(f.pos) > 2 || !releaseNumber(f.diff) || len(f.pos) == 2 && !releaseNumber(f.pos[1]) {
-				printRefusal(errout, "usage: history APP --diff RELEASE [BASE]", !f.json)
+				printRefusal(errout, historyDiffUsage, !f.json)
 				return 2
 			}
 			endpoint = "history/" + url.PathEscape(f.pos[0]) + "/diff"
@@ -1323,18 +1325,16 @@ func agentURL(base *url.URL, prefix, endpoint string) *url.URL {
 
 // targetRequest is the endpoint and body of a command that acts on one operation or app named in its arguments: cancel,
 // recovery resolve and stateful clear, all sent with POST. refusal is the usage line to print, with exit 2, when the
-// arguments are wrong; the body is then nil. None of them takes arguments after --: a flag there is not read, so
-// --dry-run after -- would otherwise run the change for real.
+// arguments are wrong; the body is then nil. Trailing arguments after -- are refused earlier in runDeployment.
 func targetRequest(cmd string, f commandFlags) (endpoint string, body any, refusal string) {
-	trailing := len(f.command) > 0
 	switch cmd {
 	case "cancel":
-		if len(f.pos) != 1 || f.pos[0] == "" || trailing {
+		if len(f.pos) != 1 || f.pos[0] == "" {
 			return "", nil, "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
 		}
 		return "operations/" + url.PathEscape(f.pos[0]) + "/cancel", api.DryRunRequest{DryRun: f.dry}, ""
 	case "recovery":
-		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" || trailing {
+		if len(f.pos) != 2 || f.pos[0] != "resolve" || f.pos[1] == "" {
 			return "", nil, "usage: recovery resolve OPERATION_ID -m REASON"
 		}
 		if f.message == "" {
@@ -1342,10 +1342,65 @@ func targetRequest(cmd string, f commandFlags) (endpoint string, body any, refus
 		}
 		return "operations/" + url.PathEscape(f.pos[1]) + "/resolve", api.ResolveRequest{Reason: f.message, DryRun: f.dry}, ""
 	default: // stateful
-		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) || trailing {
+		if len(f.pos) != 2 || f.pos[0] != "clear" || !manifest.ValidAppName(f.pos[1]) {
 			return "", nil, "usage: stateful clear APP -e ENV [--dry-run] [--json]"
 		}
 		return "stateful/" + url.PathEscape(f.pos[1]) + "/clear", api.DryRunRequest{DryRun: f.dry}, ""
+	}
+}
+
+// takesTrailingCommand reports whether cmd uses the arguments after -- as a command to run.
+func takesTrailingCommand(cmd string, f commandFlags) bool {
+	return cmd == "exec" || cmd == "run" || cmd == "restore" && f.exec != ""
+}
+
+const restoreUsage = "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
+
+const historyDiffUsage = "usage: history APP --diff RELEASE [BASE]"
+
+// argumentsAfterDashDashRefusal is the message when a command that takes no command is given arguments after --.
+// It reuses the usage line that command prints for wrong arguments. cancel, recovery and stateful keep the targetRequest
+// lines; nameless secret generate|set keep "this command accepts no arguments after --". History with --diff uses its
+// diff usage line.
+func argumentsAfterDashDashRefusal(cmd string, f commandFlags) string {
+	if cmd == "history" && f.diff != "" {
+		return historyDiffUsage
+	}
+	switch cmd {
+	case "cancel":
+		return "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
+	case "recovery":
+		return "usage: recovery resolve OPERATION_ID -m REASON"
+	case "stateful":
+		return "usage: stateful clear APP -e ENV [--dry-run] [--json]"
+	case "restore":
+		return restoreUsage
+	case "apply":
+		return "usage: apply -e ENV [--manifest-dir DIR] [--dry-run] [--json]"
+	case "follow":
+		return "usage: follow REQUEST_ID -e ENV [--json]"
+	case "diagnostics":
+		return "usage: diagnostics OPERATION_ID -e ENV [--json]"
+	case "ingress":
+		return "usage: ingress apply|status"
+	case "alerts":
+		return "usage: alerts test"
+	case "key":
+		return "usage: key rotate -e ENV [--dry-run] [--json]"
+	case "token":
+		return tokenUsage
+	case "job":
+		return "usage: job run NAME | job logs NAME [--run ID] | job cancel NAME"
+	case "backup":
+		return "usage: backup list [--backup NAME] | backup run NAME"
+	case "approvals", "approve", "reject":
+		return "usage: approvals [--all] | approve ID | reject ID [-m REASON]"
+	case "versions", "promote", "authorization":
+		return cmd + " accepts no arguments after --"
+	case "secret":
+		return "this command accepts no arguments after --"
+	default:
+		return "this command accepts no arguments after --"
 	}
 }
 

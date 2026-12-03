@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -547,6 +548,115 @@ func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 	}
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("%d requests reached the agent", n)
+	}
+}
+
+// dashDashRefuseWant is the stderr the trailing-- refusal must print for a changeFlags key. Literals are independent of
+// argumentsAfterDashDashRefusal so a wrong helper case cannot hide a lost usage line.
+func dashDashRefuseWant(name string) string {
+	const generic = "this command accepts no arguments after --"
+	switch name {
+	case "cancel":
+		return "usage: cancel OPERATION_ID -e ENV [--dry-run] [--json]"
+	case "recovery resolve":
+		return "usage: recovery resolve OPERATION_ID -m REASON"
+	case "stateful clear":
+		return "usage: stateful clear APP -e ENV [--dry-run] [--json]"
+	case "restore":
+		return "usage: restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP [--service NAME | --role NAME] [--timeout 1h] [--dry-run] -- COMMAND..."
+	case "history --diff":
+		return "usage: history APP --diff RELEASE [BASE]"
+	case "apply":
+		return "usage: apply -e ENV [--manifest-dir DIR] [--dry-run] [--json]"
+	case "follow":
+		return "usage: follow REQUEST_ID -e ENV [--json]"
+	case "diagnostics":
+		return "usage: diagnostics OPERATION_ID -e ENV [--json]"
+	case "ingress apply", "ingress status":
+		return "usage: ingress apply|status"
+	case "alerts test":
+		return "usage: alerts test"
+	case "key rotate":
+		return "usage: key rotate -e ENV [--dry-run] [--json]"
+	case "token create", "token list", "token revoke":
+		return "usage: token create NAME [--scope read|deploy|admin] [--agent] [--expires 90d|36h|2027-02-16] [--dry-run] | token list | token revoke NAME [--dry-run]"
+	case "job cancel", "job run", "job logs":
+		return "usage: job run NAME | job logs NAME [--run ID] | job cancel NAME"
+	case "backup list", "backup run":
+		return "usage: backup list [--backup NAME] | backup run NAME"
+	case "approvals", "approve", "reject":
+		return "usage: approvals [--all] | approve ID | reject ID [-m REASON]"
+	case "versions":
+		return "versions accepts no arguments after --"
+	case "promote":
+		return "promote accepts no arguments after --"
+	case "authorization deploy":
+		return "authorization accepts no arguments after --"
+	default:
+		return generic
+	}
+}
+
+// dashDashRefuseCommands is every changeFlags command that takes no command after --, with the flags each needs so a
+// missing trailing refusal would reach the agent (or its own handler) instead of failing for an unrelated reason.
+func dashDashRefuseCommands() []changeCommand {
+	var rows []changeCommand
+	for _, cc := range append(slices.Clone(changeCommands), bannerTokenCommands...) {
+		if cc.name == "exec" || cc.name == "run" {
+			continue
+		}
+		switch cc.name {
+		case "scale":
+			cc.fixed = append(slices.Clone(cc.fixed), "--replicas", "2")
+		case "lock acquire", "recovery resolve":
+			cc.fixed = append(slices.Clone(cc.fixed), "-m", "reason")
+		case "restore":
+			cc.fixed = append(slices.Clone(cc.fixed), "--into", "vol")
+		}
+		rows = append(rows, cc)
+	}
+	rows = append(rows, changeCommand{name: "history --diff", pos: []string{"history", "api"}, fixed: []string{"--diff", "2"}})
+	return rows
+}
+
+// TestChangeCommandsRefuseArgumentsAfterDashes: every changeFlags command that takes no command after -- refuses a
+// trailing flag before any request, with that command's usage text. exec, run and restore --exec still send.
+func TestChangeCommandsRefuseArgumentsAfterDashes(t *testing.T) {
+	var calls atomic.Int32
+	server := countingAgent(&calls)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	withStdin(t, "postgres://db\n")
+	covered := map[string]bool{"exec": true, "run": true}
+	for _, cc := range dashDashRefuseCommands() {
+		covered[cc.name] = true
+		calls.Store(0)
+		var out, errout bytes.Buffer
+		code := Run(append(cc.argv(cfg), "--", "--dry-run"), &out, &errout)
+		want := dashDashRefuseWant(cc.name)
+		if code != 2 || strings.TrimSpace(errout.String()) != want {
+			t.Errorf("%s: exit %d stderr %q, want 2 and %q", cc.name, code, errout.String(), want)
+		}
+		if n := calls.Load(); n != 0 {
+			t.Errorf("%s: the agent was called %d times", cc.name, n)
+		}
+	}
+	for key := range changeFlags {
+		if !covered[key] {
+			t.Errorf("changeFlags key %q has no refusal or positive row", key)
+		}
+	}
+	for _, args := range [][]string{
+		{"run", "api", "-e", "dev", "--config", cfg, "--", "echo", "hi"},
+		{"restore", "key", "--exec", "db", "-e", "dev", "--config", cfg, "--", "true"},
+		{"exec", "api", "-e", "dev", "--config", cfg, "--", "true"},
+	} {
+		calls.Store(0)
+		var out, errout bytes.Buffer
+		code := Run(args, &out, &errout)
+		if calls.Load() == 0 {
+			t.Errorf("%v: no request reached the agent (exit %d, err %q)", args, code, errout.String())
+		}
 	}
 }
 
