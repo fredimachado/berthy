@@ -296,8 +296,7 @@ func breakResealing(t *testing.T, s *Store) (repair func()) {
 // The state of a rotation whose key files were not renamed is sealed with the key in <key>.next. A second rotation must not
 // replace or remove that file, even when it fails before its commit: the key file alone does not open the state.
 func TestRotateKeyIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T) {
-	oldKey := randomKey(t)
-	s, dir, keyFile := keyedStore(t, oldKey)
+	s, dir, keyFile, oldKey := templateStore(t)
 	ctx := context.Background()
 	opID := fillState(t, s)
 	next := leaveRotationUnsettled(t, s, keyFile)
@@ -341,7 +340,7 @@ func TestRotateKeyIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T) {
 }
 
 func TestRotateKeyDryRunIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T) {
-	s, _, keyFile := keyedStore(t, randomKey(t))
+	s, _, keyFile, _ := templateStore(t)
 	fillState(t, s)
 	leaveRotationUnsettled(t, s, keyFile)
 	files := keyDir(t, keyFile)
@@ -359,7 +358,7 @@ func TestRotateKeyDryRunIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T)
 func TestRotateKeyIsRefusedWhenTheKeyFileDoesNotHoldTheKeyInUse(t *testing.T) {
 	for _, dryRun := range []bool{false, true} {
 		t.Run(strconv.FormatBool(dryRun), func(t *testing.T) {
-			s, _, keyFile := keyedStore(t, randomKey(t))
+			s, _, keyFile, _ := templateStore(t)
 			fillState(t, s)
 			before := s.KeyID()
 			writeKey(t, keyFile, randomKey(t))
@@ -377,7 +376,7 @@ func TestRotateKeyIsRefusedWhenTheKeyFileDoesNotHoldTheKeyInUse(t *testing.T) {
 // A <key>.next beside a key file that cannot be read still marks an unsettled rotation: the refusal names the key files, not a
 // read failure.
 func TestRotateKeyIsRefusedWithAnUnreadableKeyFileBesideANextKey(t *testing.T) {
-	s, _, keyFile := keyedStore(t, randomKey(t))
+	s, _, keyFile, _ := templateStore(t)
 	before := s.KeyID()
 	next := writeKey(t, keyFile+".next", randomKey(t))
 	staged, err := os.ReadFile(next)
@@ -401,8 +400,7 @@ func TestRotateKeyIsRefusedWithAnUnreadableKeyFileBesideANextKey(t *testing.T) {
 // A Commit that reports an error may still have applied the transaction, so the rotation keeps <key>.next, as a crash at that
 // point would, and Open settles the key files by the key check.
 func TestRotateKeyKeepsTheNextKeyWhenItsCommitReportsAnError(t *testing.T) {
-	oldKey := randomKey(t)
-	s, dir, keyFile := keyedStore(t, oldKey)
+	s, dir, keyFile, oldKey := templateStore(t)
 	ctx := context.Background()
 	opID := fillState(t, s)
 	s.commitRotation = func(tx *sql.Tx) error {
@@ -440,8 +438,7 @@ func TestRotateKeyKeepsTheNextKeyWhenItsCommitReportsAnError(t *testing.T) {
 
 // A rotation that fails before its commit leaves the state sealed with the key file, so it removes the next key it wrote.
 func TestRotateKeyRemovesItsNextKeyWhenItFailsBeforeTheCommit(t *testing.T) {
-	oldKey := randomKey(t)
-	s, dir, keyFile := keyedStore(t, oldKey)
+	s, dir, keyFile, _ := templateStore(t)
 	opID := fillState(t, s)
 	before := s.KeyID()
 	files := keyDir(t, keyFile)
@@ -469,7 +466,7 @@ func TestRotateKeyRemovesItsNextKeyWhenItFailsBeforeTheCommit(t *testing.T) {
 // Writing <key>.next can rename the file into place and then fail to sync its directory. The rotation stops before its commit,
 // so it removes the file it put there: a <key>.next left behind would refuse every later rotation.
 func TestRotateKeyRemovesItsNextKeyWhenStagingItFailsAfterTheRename(t *testing.T) {
-	s, _, keyFile := keyedStore(t, randomKey(t))
+	s, _, keyFile, _ := templateStore(t)
 	ctx := context.Background()
 	opID := fillState(t, s)
 	before := s.KeyID()
