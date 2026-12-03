@@ -87,6 +87,8 @@ func skillCommandProblems(skill string) []string {
 				if next >= 0 {
 					i += next + 1
 					check(n+1, line[end:markers[i][0]])
+				} else if end-start == 1 {
+					return append(problems, fmt.Sprintf("SKILL.md:%d: inline code must open and close on one line", n+1))
 				}
 			}
 			continue
@@ -153,6 +155,7 @@ func TestSkillCommandDrift(t *testing.T) {
 		{"continued change flag", "```sh\nberthy deploy APP \\\n  --bogus\n```", "unknown flag --bogus"},
 		{"inline change flag", "Run `berthy deploy APP --bogus`.", "unknown flag --bogus"},
 		{"inline logs flag", "Read `berthy logs APP -e ENV --tails 500`.", "--tails"},
+		{"wrapped inline span", "Run `berthy logs APP --tails\n500`.", "SKILL.md:1: inline code must open and close on one line"},
 		{"ignore prose", "Run berthy logs APP, then pass --dry-run to the deploy command", ""},
 		{"ignore prose between spans", "Read ``logs`` berthy logs APP --bogus with `help`", ""},
 	} {
