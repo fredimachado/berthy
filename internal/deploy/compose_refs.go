@@ -122,7 +122,7 @@ func (c *Controller) composeRefHashes(ctx context.Context, project, dir string, 
 	}
 	hashes, ok := c.readRefHashes(ctx, project, dir, override, names)
 	if !ok {
-		logctx.From(ctx, c.Log).WarnContext(ctx, "compose reference hashes unavailable; services with references are compared by their plain hash")
+		logctx.From(ctx, c.Log).WarnContext(ctx, "compose reference hashes unavailable; existing services with references plan recreate")
 		return nil
 	}
 	return hashes
