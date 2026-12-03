@@ -688,6 +688,13 @@ type recoveringKey struct{}
 
 const recoveryFinishTimeout = 10 * time.Second
 
+func (c *Controller) finishRecovery(ctx context.Context, op state.Operation, outcome state.Outcome) error {
+	// Docker can use the entire recovery budget before the outcome is known.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryFinishTimeout)
+	defer cancel()
+	return c.finish(finishCtx, op, outcome, target{})
+}
+
 func (c *Controller) Recover(ctx context.Context) error {
 	c.recoverMu.Lock()
 	defer c.recoverMu.Unlock()
@@ -715,18 +722,12 @@ func (c *Controller) Recover(ctx context.Context) error {
 	}
 	before, after := recordedSchema(op, intents)
 	reason := ""
-	finish := func(outcome state.Outcome) error {
-		// Docker can use the entire recovery budget before the outcome is known.
-		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryFinishTimeout)
-		defer cancel()
-		return c.finish(finishCtx, op, outcome, target{})
-	}
 	// A retry of an operation already marked recovery_required must not append another event and audit row.
 	required := func(msg string) error {
 		if op.State == "recovery_required" {
 			return ErrRecoveryPending
 		}
-		return finish(state.Outcome{State: "recovery_required", Err: msg, SchemaBefore: before, SchemaAfter: after, Reason: reason})
+		return c.finishRecovery(ctx, op, state.Outcome{State: "recovery_required", Err: msg, SchemaBefore: before, SchemaAfter: after, Reason: reason})
 	}
 	hasHooks := false
 	composeRun := false
@@ -761,17 +762,17 @@ func (c *Controller) Recover(ctx context.Context) error {
 		if out.SchemaAfter == "" {
 			out.SchemaAfter = after
 		}
-		return finish(out)
+		return c.finishRecovery(ctx, op, out)
 	}
 	if composeRun {
 		// Compose has no compensation: the next deploy converges the project, as up is idempotent.
-		return finish(state.Outcome{State: "interrupted", Err: string(errComposeInterrupted), SchemaBefore: before, SchemaAfter: after})
+		return c.finishRecovery(ctx, op, state.Outcome{State: "interrupted", Err: string(errComposeInterrupted), SchemaBefore: before, SchemaAfter: after})
 	}
 	reason = c.captureInterrupted(ctx, op.ID, intents)
 	if err = c.compensateRollout(ctx, op.App, intents); err != nil {
 		return required("service recovery required")
 	}
-	return finish(state.Outcome{State: "interrupted", Err: "operation interrupted and cleaned up", SchemaBefore: before, SchemaAfter: after, Reason: reason})
+	return c.finishRecovery(ctx, op, state.Outcome{State: "interrupted", Err: "operation interrupted and cleaned up", SchemaBefore: before, SchemaAfter: after, Reason: reason})
 }
 
 // recordedSchema returns the schema states of an operation, falling back to the versions its finished one-offs journaled.

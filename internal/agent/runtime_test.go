@@ -257,19 +257,27 @@ func TestRecoveryNoticeNamesResolveCommand(t *testing.T) {
 	}
 }
 
-type stalledStartupRestore struct {
+type stalledStartupService struct {
 	deploy.Engine
 	live     json.RawMessage
 	timedOut atomic.Bool
 }
 
-func (f *stalledStartupRestore) InspectService(context.Context, string) (engine.ServiceSnapshot, error) {
+func (f *stalledStartupService) InspectService(context.Context, string) (engine.ServiceSnapshot, error) {
 	return engine.ServiceSnapshot{ID: "id", Spec: f.live}, nil
 }
 
-func (f *stalledStartupRestore) UpdateService(ctx context.Context, _ string, _ uint64, _ json.RawMessage, _ *engine.RegistryAuth) error {
+func (f *stalledStartupService) UpdateService(ctx context.Context, _ string, _ uint64, _ json.RawMessage, _ *engine.RegistryAuth) error {
+	return f.waitForDeadline(ctx)
+}
+
+func (f *stalledStartupService) DeleteService(ctx context.Context, _ string) error {
+	return f.waitForDeadline(ctx)
+}
+
+func (f *stalledStartupService) waitForDeadline(ctx context.Context) error {
 	if _, ok := ctx.Deadline(); !ok {
-		return errors.New("restore update has no deadline")
+		return errors.New("service mutation has no deadline")
 	}
 	<-ctx.Done()
 	f.timedOut.Store(errors.Is(ctx.Err(), context.DeadlineExceeded))
@@ -306,7 +314,7 @@ func TestStartupRecordsRecoveryRequiredAfterRestoreDeadline(t *testing.T) {
 		if err := s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Before: before, Desired: desired}); err != nil {
 			t.Fatal(err)
 		}
-		f := &stalledStartupRestore{Engine: sh.Engine, live: desired}
+		f := &stalledStartupService{Engine: sh.Engine, live: desired}
 		rt.deployment.Engine = f
 		startErr := rt.Start(ctx)
 		if !f.timedOut.Load() {
@@ -317,6 +325,45 @@ func TestStartupRecordsRecoveryRequiredAfterRestoreDeadline(t *testing.T) {
 			t.Fatalf("Start error = %v, operation state = %q (%v), want successful start with recovery_required", startErr, got.State, readErr)
 		}
 	})
+}
+
+func TestStartupRecordsInterruptedAfterServiceDeleteDeadline(t *testing.T) {
+	for _, kind := range []string{"remove", "destroy"} {
+		t.Run(kind, func(t *testing.T) {
+			sh, cfg := runtimeConfig(t)
+			if err := state.CopyTestDatabase(cfg.StateDir); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				rt, err := OpenRuntime(sh, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rt.Close()
+				ctx := t.Context()
+				s := rt.deployment.Store
+				op, _, err := s.Admit(ctx, state.Admission{RequestID: "interrupted", ActorID: "a", Kind: kind, App: "web", PublicRequest: json.RawMessage(`{}`)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				live := json.RawMessage(`{"Name":"svc"}`)
+				intent := state.Intent{Kind: "remove_service", Role: "web", Name: "svc", ServiceID: "id", Before: live, Desired: json.RawMessage(`{}`)}
+				if err := s.RecordIntent(ctx, op.ID, intent); err != nil {
+					t.Fatal(err)
+				}
+				f := &stalledStartupService{Engine: sh.Engine, live: live}
+				rt.deployment.Engine = f
+				startErr := rt.Start(ctx)
+				if !f.timedOut.Load() {
+					t.Fatal("service delete did not exhaust the startup deadline")
+				}
+				got, readErr := s.Operation(ctx, op.ID)
+				if startErr != nil || readErr != nil || got.State != "interrupted" {
+					t.Fatalf("Start error = %v, operation state = %q (%v), want successful start with interrupted", startErr, got.State, readErr)
+				}
+			})
+		})
+	}
 }
 
 func TestRestartScopesPendingRecoveryNotice(t *testing.T) {

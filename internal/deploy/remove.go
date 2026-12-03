@@ -852,5 +852,5 @@ func (c *Controller) recoverRemove(ctx context.Context, op state.Operation, inte
 	if op.Kind == "destroy" {
 		interrupted = errDestroyInterrupted
 	}
-	return c.finish(ctx, op, state.Outcome{State: "interrupted", Err: string(interrupted)}, target{})
+	return c.finishRecovery(ctx, op, state.Outcome{State: "interrupted", Err: string(interrupted)})
 }

@@ -343,11 +343,11 @@
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
 
-## 2026-12-03: Give rollout recovery its own outcome write budget
-- Rule: In rollout recovery, write the outcome with a separate bounded context because Docker can consume the full recovery deadline.
-- Level: 2. `TestStartupRecordsRecoveryRequiredAfterRestoreDeadline` exercises runtime startup with a stalled restore.
+## 2026-12-03: Give service recovery its own outcome write budget
+- Rule: In startup recovery that mutates a Swarm service, write the outcome through `finishRecovery` because Docker can consume the full recovery deadline.
+- Level: 2. `TestStartupRecordsRecoveryRequiredAfterRestoreDeadline` and `TestStartupRecordsInterruptedAfterServiceDeleteDeadline` cover a stalled rollback update and a stalled deletion during removal or destruction.
 - Proven: Reusing the expired context failed startup and left the operation running.
-- Existing violations: 1 fixed, 0 baselined.
+- Existing violations: 2 fixed, 0 baselined.
 - Follow-up: none.
 
 ## 2026-12-03: Preserve compensation inspection failures
