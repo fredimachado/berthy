@@ -86,4 +86,38 @@ out=$(adm exec web --service x -- true 2>&1); code=$?
 expect_code "--service is refused for an image app" 1 "$code" "$out"
 expect_contains "the refusal says to use --role" "$out" "use --role for an image app"
 
+# A Compose job runs as an exec, which Docker cannot stop: a cancel ends the run, and the command goes on. Until Docker says
+# it has ended, the job counts as running and another run is refused. The command blocks on a FIFO until it is fed, and
+# leaves a marker on its way out so the run after it ends at once.
+cat >> "$MAN/berthy.yml" <<'YML'
+jobs:
+  hang:
+    app: db
+    service: postgres
+    timeout: 5m
+    command: ["sh", "-c", "[ -e /tmp/hang.done ] && exit 0; mkfifo /tmp/hang.fifo && cat /tmp/hang.fifo && rm /tmp/hang.fifo && touch /tmp/hang.done"]
+YML
+out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "deploy the Compose app with a job" 0 "$code" "$out"
+adm job run hang > "$LOG/08a-hang.out" 2>&1 &
+pid=$!
+wait_for "the job's command" adm exec db --service postgres -- test -p /tmp/hang.fifo
+out=$(adm job cancel hang 2>&1); code=$?
+expect_code "cancel the Compose job's run" 0 "$code" "$out"
+wait "$pid"; code=$?
+expect_code "the cancelled Compose job run fails" 1 "$code" "$(cat "$LOG/08a-hang.out")"
+expect_contains "the run says who cancelled it" "$(cat "$LOG/08a-hang.out")" "cancelled by"
+out=$(adm exec db --service postgres -- test -p /tmp/hang.fifo 2>&1); code=$?
+expect_code "the cancelled job's command still runs" 0 "$code" "$out"
+out=$(adm job run hang 2>&1); code=$?
+expect_code "a run while the command still runs is refused" 1 "$code" "$out"
+expect_contains "the refusal says the job is running" "$out" "job is already running"
+out=$(adm exec db --service postgres -- sh -c 'echo go > /tmp/hang.fifo' 2>&1); code=$?
+expect_code "feed the job's command so it ends" 0 "$code" "$out"
+if wait_for "a run after the command ended" adm job run hang; then
+  pass "the job runs again once its command has ended"
+else
+  fail "the job runs again once its command has ended" "$(adm jobs 2>&1)"
+fi
+
 finish
