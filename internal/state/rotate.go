@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strconv"
 )
 
@@ -169,14 +168,20 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 	}
 	rep.NewKeyID = next.id.String()
 	// A key file that does not hold the key in use was changed under the running store. It moves aside before anything else is
-	// written, and stays there whatever happens next: the rotation writes the key in use to <key>.prev and the new key to <key>.
+	// written, and stays there whatever happens next.
 	if displaced != "" {
 		if err = os.Rename(s.keyFile, displaced); err != nil {
 			return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 		}
-		if err = syncDir(filepath.Dir(s.keyFile)); err != nil {
+	}
+	// Open needs the key file, so the key in use goes back to it, moved aside or deleted, before <key>.next is staged. Every
+	// failure from here on then leaves key files that Open settles, and the key file exists at every step.
+	if _, err = os.Lstat(s.keyFile); errors.Is(err, fs.ErrNotExist) {
+		if _, err = writeKeyFile(s.keyFile, s.ring().current.raw); err != nil {
 			return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 		}
+	} else if err != nil {
+		return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 	}
 	stage := writeKeyFile
 	if s.stageNextKey != nil {
