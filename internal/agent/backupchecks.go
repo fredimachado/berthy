@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"berthy/internal/api"
+	"berthy/internal/backup"
 	"berthy/internal/manifest"
 	"berthy/internal/monitor"
 	"berthy/internal/schedule"
@@ -27,6 +28,7 @@ const (
 //
 //   - the newest finished run failed: critical, with its detail;
 //   - a scheduled backup is overdue: critical;
+//   - files changed during the newest success: warning;
 //   - the newest success is under half the size of the one before: warning;
 //   - a backup that never ran is unknown, so it never alerts; and any other is ok.
 func backupResult(b manifest.Backup, loc *time.Location, h state.BackupHistory, firstSeen, now time.Time) monitor.Result {
@@ -53,6 +55,9 @@ func backupResult(b manifest.Backup, loc *time.Location, h state.BackupHistory, 
 	}
 	if lastSuccess == nil {
 		return monitor.Result{State: monitor.Unknown, Detail: "not run yet"}
+	}
+	if backup.IsChangedFilesDetail(lastSuccess.Detail) {
+		return monitor.Result{State: monitor.Warning, Detail: lastSuccess.Detail}
 	}
 	if len(h.Successes) > 1 {
 		prev := h.Successes[1].Size

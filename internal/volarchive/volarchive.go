@@ -29,6 +29,7 @@ type Stats struct {
 	Symlinks  int   `json:"symlinks"`
 	Hardlinks int   `json:"hardlinks"`
 	Skipped   int   `json:"skipped"` // sockets, devices, FIFOs and files that vanished while the tree was read
+	Changed   int   `json:"changed"` // regular files padded or cut to their header size
 	Bytes     int64 `json:"bytes"`   // content bytes of regular files
 }
 
@@ -38,6 +39,10 @@ const rootName = "."
 // Write streams a gzip-compressed PAX tar of the tree under root to w. See the package comment for what it keeps. Sockets,
 // devices and FIFOs are skipped and counted. Entries come in lexical order, a directory before what it holds.
 func Write(w io.Writer, root string) (Stats, error) {
+	return write(w, root, nil)
+}
+
+func write(w io.Writer, root string, beforeRead func()) (Stats, error) {
 	var st Stats
 	r, err := os.OpenRoot(root)
 	if err != nil {
@@ -46,7 +51,7 @@ func Write(w io.Writer, root string) (Stats, error) {
 	defer r.Close()
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
-	wr := &writer{tw: tw, root: r, st: &st, firstLink: map[inodeKey]string{}}
+	wr := &writer{tw: tw, root: r, st: &st, firstLink: map[inodeKey]string{}, beforeRead: beforeRead}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return wr.gone(walkErr)
@@ -76,6 +81,8 @@ type writer struct {
 	st   *Stats
 	// firstLink maps an inode with more than one name to the first name that was archived.
 	firstLink map[inodeKey]string
+	// beforeRead lets tests edit a file after its header fixes its size.
+	beforeRead func()
 }
 
 // gone absorbs the error of an entry that vanished while the tree was walked, and counts it as skipped.
@@ -154,8 +161,15 @@ func (w *writer) regular(name string, info fs.FileInfo) error {
 	if err = w.header(h); err != nil {
 		return err
 	}
-	if err = copyFixed(w.tw, f, h.Size); err != nil {
+	if w.beforeRead != nil {
+		w.beforeRead()
+	}
+	changed, err := copyFixed(w.tw, f, h.Size)
+	if err != nil {
 		return err
+	}
+	if changed {
+		w.st.Changed++
 	}
 	if multi {
 		w.firstLink[key] = name
@@ -173,17 +187,20 @@ func (w *writer) header(h *tar.Header) error {
 	return w.tw.WriteHeader(h)
 }
 
-// copyFixed writes exactly size bytes of r to w. A file that shrank is padded with zeros, one that grew is cut at size,
-// because a tar header fixes the size before the content is written.
-func copyFixed(w io.Writer, r io.Reader, size int64) error {
+// copyFixed writes exactly size bytes of r to w and reports whether it padded or cut the content to fit.
+func copyFixed(w io.Writer, r io.Reader, size int64) (bool, error) {
 	n, err := io.Copy(w, io.LimitReader(r, size))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n < size {
 		_, err = io.CopyN(w, zeros{}, size-n)
+		return true, err
 	}
-	return err
+	var extra [1]byte
+	// The archive already has the bytes in the header. A probe error must not fail that copy.
+	nextra, _ := r.Read(extra[:]) //nolint:errcheck // only returned data can establish growth
+	return nextra > 0, nil
 }
 
 type zeros struct{}

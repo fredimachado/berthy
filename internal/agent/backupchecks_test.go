@@ -126,6 +126,32 @@ func TestBackupResultWarnsWhenTheBackupShrankBelowHalf(t *testing.T) {
 	}
 }
 
+func TestBackupResultWarnsUntilTheNextUnchangedSuccess(t *testing.T) {
+	changed := success(at(10, 0, 0), 100)
+	changed.Detail = "2 files changed while archiving"
+	clean := success(at(10, 5, 0), 100)
+	for _, c := range []struct {
+		name      string
+		history   state.BackupHistory
+		cron      string
+		now       time.Time
+		wantState string
+		detail    string
+	}{
+		{"changed", state.BackupHistory{Last: &changed, Successes: []state.BackupRun{changed}}, "", at(10, 1, 0), monitor.Warning, changed.Detail},
+		{"cleared", state.BackupHistory{Last: &clean, Successes: []state.BackupRun{clean, changed}}, "", at(10, 6, 0), monitor.OK, "last success"},
+		{"failed", state.BackupHistory{Last: failure("archive failed"), Successes: []state.BackupRun{changed}}, "", at(10, 6, 0), monitor.Critical, "archive failed"},
+		{"overdue", state.BackupHistory{Last: &changed, Successes: []state.BackupRun{changed}}, "0 * * * *", at(12, 1, 0), monitor.Critical, "overdue:"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := backupResult(manifest.Backup{Schedule: c.cron}, time.UTC, c.history, at(0, 0, 0), c.now)
+			if got.State != c.wantState || !strings.HasPrefix(got.Detail, c.detail) || c.wantState == monitor.Warning && got.Detail != c.detail {
+				t.Errorf("check = %+v, want %s with %q", got, c.wantState, c.detail)
+			}
+		})
+	}
+}
+
 func TestBackupResultOkSaysHowOldAndHowBig(t *testing.T) {
 	s := success(at(10, 0, 0), 1536)
 	got := backupResult(manifest.Backup{Schedule: "0 * * * *"}, time.UTC, state.BackupHistory{Last: &s, Successes: []state.BackupRun{s}}, at(0, 0, 0), at(10, 5, 30))

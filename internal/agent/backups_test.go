@@ -510,6 +510,23 @@ func TestBackupRoutesNeedTheScopesOfTheTokenTable(t *testing.T) {
 	}
 }
 
+func TestBackupRunStatusAllowsOnlyChangedFilesDetailOnSuccess(t *testing.T) {
+	for _, detail := range []string{"1 file changed while archiving", "2 files changed while archiving"} {
+		if got := backupRunStatus(state.BackupRun{Status: "succeeded", Detail: detail}); got.Detail != detail {
+			t.Errorf("successful run detail = %q, want %q", got.Detail, detail)
+		}
+	}
+	for _, detail := range []string{"", "private helper output", "0 files changed while archiving", "02 files changed while archiving", "+2 files changed while archiving", "2 files changed while archiving\n", "prefix 2 files changed while archiving", "2 files changed while archiving: private"} {
+		if got := backupRunStatus(state.BackupRun{Status: "succeeded", Detail: detail}); got.Detail != "" {
+			t.Errorf("unsafe successful run detail = %q, want empty", got.Detail)
+		}
+	}
+	run := state.BackupRun{Status: "failed", Detail: "archive failed"}
+	if got := backupRunStatus(run); got.Detail != run.Detail {
+		t.Errorf("failed run detail = %q, want %q", got.Detail, run.Detail)
+	}
+}
+
 func TestBackupRunRefusalsRecordNothing(t *testing.T) {
 	g := newBackupRig(t)
 	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/lost/run", deployToken, "")

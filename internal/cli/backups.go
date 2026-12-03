@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +47,13 @@ func printBackups(out, errout io.Writer, body []byte, asJSON bool) int {
 	}
 	s := styleFor(out, true)
 	var table cliTable
-	table.header(s, "BACKUP", "APP", "VOLUME", "SIZE", "FINISHED", "SHA256", "KEY")
+	table.header(s, "BACKUP", "APP", "VOLUME", "SIZE", "FINISHED", "SHA256", "CHANGED", "KEY")
 	for _, r := range rows {
-		table.row(terminalSafe(r.Backup), terminalSafe(r.App), volumeOrCommand(r.Volume), api.HumanSize(r.Size), s.paint(toneMuted, r.Finished.UTC().Format(time.RFC3339)), s.paint(toneMuted, terminalSafe(r.SHA256)), terminalSafe(r.Key))
+		changed := ""
+		if r.ChangedFiles > 0 {
+			changed = s.paint(toneWarning, strconv.Itoa(r.ChangedFiles))
+		}
+		table.row(terminalSafe(r.Backup), terminalSafe(r.App), volumeOrCommand(r.Volume), api.HumanSize(r.Size), s.paint(toneMuted, r.Finished.UTC().Format(time.RFC3339)), s.paint(toneMuted, terminalSafe(r.SHA256)), changed, terminalSafe(r.Key))
 	}
 	if err := table.write(out, s); err != nil {
 		fmt.Fprintln(errout, err)

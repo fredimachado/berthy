@@ -198,6 +198,7 @@ type Sidecar struct {
 	Started      time.Time `json:"started"`
 	Finished     time.Time `json:"finished"`
 	RunID        int64     `json:"run_id"`
+	ChangedFiles int       `json:"changed_files"`
 	// KeyID names the backup key a sealed backup was sealed with: the ID of the state key it is derived from. It is 16 lowercase
 	// hex characters when the format is sealed and empty otherwise.
 	KeyID string `json:"key_id,omitempty"`
@@ -210,10 +211,11 @@ type Result struct {
 }
 
 var (
-	sha256Hex  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	keyIDHex   = regexp.MustCompile(`^[0-9a-f]{16}$`)
-	dirSegment = regexp.MustCompile(`^[A-Za-z0-9._@+=-]+$`)
-	volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+	sha256Hex          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	keyIDHex           = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	dirSegment         = regexp.MustCompile(`^[A-Za-z0-9._@+=-]+$`)
+	volumeName         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+	changedFilesDetail = regexp.MustCompile(`^[1-9][0-9]* files? changed while archiving$`)
 )
 
 func (r *Runner) now() time.Time {
@@ -516,18 +518,22 @@ func (p *Pending) Execute(ctx context.Context) Result {
 		}
 		release = rel
 	}
-	transfer := p.transfer
+	var size int64
+	var sum, stage string
+	var changedFiles int
+	var err error
 	if p.format.command {
-		transfer = p.transferCommand
+		size, sum, stage, err = p.transferCommand(ctx)
+	} else {
+		size, sum, stage, changedFiles, err = p.transfer(ctx)
 	}
-	size, sum, stage, err := transfer(ctx)
 	release()
 	if err != nil {
 		return fail(stage, err)
 	}
 	finished := p.r.now()
 	sidecar := Sidecar{Format: p.format.name(), Project: p.r.Project, Environment: p.r.Env, Backup: run.Backup, App: run.App, Volume: run.Volume, DockerVolume: p.dockerVolume,
-		Size: size, SHA256: sum, Started: run.Started, Finished: finished, RunID: run.ID}
+		Size: size, SHA256: sum, Started: run.Started, Finished: finished, RunID: run.ID, ChangedFiles: changedFiles}
 	if p.seal != nil {
 		sidecar.KeyID = p.seal.ID
 	}
@@ -536,10 +542,18 @@ func (p *Pending) Execute(ctx context.Context) Result {
 		return fail("sidecar failed", err)
 	}
 	run.Status, run.Size, run.SHA256, run.Finished = "succeeded", size, sum, finished
-	p.r.finish(ctx, run.ID, "succeeded", size, sum, "")
+	if changedFiles == 1 {
+		run.Detail = "1 file changed while archiving"
+	} else if changedFiles > 1 {
+		run.Detail = fmt.Sprintf("%d files changed while archiving", changedFiles)
+	}
+	p.r.finish(ctx, run.ID, "succeeded", size, sum, run.Detail)
 	p.r.retain(ctx, p.store, run.Backup, p.dir, p.backup)
 	return Result{Run: run, Key: p.key}
 }
+
+// IsChangedFilesDetail reports whether detail is the fixed warning from a successful volume backup.
+func IsChangedFilesDetail(detail string) bool { return changedFilesDetail.MatchString(detail) }
 
 // prepare runs the backup's `before` job and holds it. A job that does not succeed fails the preparation, and releases the job.
 func (p *Pending) prepare(ctx context.Context) (func(), error) {
@@ -580,7 +594,7 @@ func (w *hashingWriter) Write(p []byte) (int, error) {
 
 // transfer streams the volume's archive into storage through a pipe, hashing it on the way. Whichever side fails first
 // ends the other, and its stage is the one reported.
-func (p *Pending) transfer(ctx context.Context) (size int64, sum, stage string, err error) {
+func (p *Pending) transfer(ctx context.Context) (size int64, sum, stage string, changedFiles int, err error) {
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pr, pw := io.Pipe()
@@ -588,7 +602,7 @@ func (p *Pending) transfer(ctx context.Context) (size int64, sum, stage string, 
 	hw := &hashingWriter{w: pw, h: hash}
 	dst, sw, err := p.sealer(hw)
 	if err != nil {
-		return 0, "", "encrypt failed", err
+		return 0, "", "encrypt failed", 0, err
 	}
 	var mu sync.Mutex
 	var firstStage string
@@ -603,7 +617,8 @@ func (p *Pending) transfer(ctx context.Context) (size int64, sum, stage string, 
 	archived := make(chan struct{})
 	go func() {
 		defer close(archived)
-		_, aerr := p.r.Archiver.Archive(tctx, p.dockerVolume, dst)
+		_, changed, aerr := p.r.Archiver.archive(tctx, p.dockerVolume, dst)
+		changedFiles = changed
 		if aerr != nil {
 			record("archive failed", aerr)
 		} else if sw != nil {
@@ -624,12 +639,12 @@ func (p *Pending) transfer(ctx context.Context) (size int64, sum, stage string, 
 	mu.Lock()
 	defer mu.Unlock()
 	if firstErr != nil {
-		return 0, "", firstStage, firstErr
+		return 0, "", firstStage, 0, firstErr
 	}
 	if uploaded != hw.n {
-		return 0, "", "upload failed", errors.New("stored size differs from the archive")
+		return 0, "", "upload failed", 0, errors.New("stored size differs from the archive")
 	}
-	return hw.n, hex.EncodeToString(hash.Sum(nil)), "", nil
+	return hw.n, hex.EncodeToString(hash.Sum(nil)), "", changedFiles, nil
 }
 
 // sealer is where a backup's bytes go on their way to hw: hw itself, or for a sealed backup a writer that seals them into hw,
@@ -896,7 +911,7 @@ func (r *Runner) List(ctx context.Context, m manifest.Manifest, name string) ([]
 			return nil, ErrStorage
 		}
 		for _, s := range list {
-			out = append(out, api.BackupEntry{Key: s.archiveKey, Format: s.Format, Backup: s.Backup, App: s.App, Volume: s.Volume, Size: s.Size, SHA256: s.SHA256, Finished: s.Finished, KeyID: s.KeyID})
+			out = append(out, api.BackupEntry{Key: s.archiveKey, Format: s.Format, Backup: s.Backup, App: s.App, Volume: s.Volume, Size: s.Size, SHA256: s.SHA256, Finished: s.Finished, KeyID: s.KeyID, ChangedFiles: s.ChangedFiles})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b api.BackupEntry) int { return b.Finished.Compare(a.Finished) })

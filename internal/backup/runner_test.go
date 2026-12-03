@@ -302,6 +302,57 @@ func TestRunUploadsTheArchiveThenItsSidecarAndRecordsTheRun(t *testing.T) {
 	}
 }
 
+func TestRunRecordsTheArchiveSummary(t *testing.T) {
+	const changed = `{"changed":2,"skipped":8}`
+	for _, c := range []struct {
+		name, stderr, detail, count string
+		wantNotice                  bool
+	}{
+		{"changed", changed + "\n", "2 files changed while archiving", "2", false},
+		{"singular", `{"changed":1}` + "\n", "1 file changed while archiving", "1", false},
+		{"zero", `{"changed":0}` + "\n", "", "0", false},
+		{"missing count", "{}\n", "", "0", true},
+		{"null count", `{"changed":null}` + "\n", "", "0", true},
+		{"missing", "", "", "0", true},
+		{"malformed", "private-helper-output", "", "0", true},
+		{"oversized", changed + "\n" + strings.Repeat(" ", 4096) + "private-helper-output", "", "0", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newRig(t)
+			g.archive("archive bytes")
+			g.docker.stderr = c.stderr
+			var journal bytes.Buffer
+			g.runner.Archiver.Log = slog.New(slog.NewJSONHandler(&journal, nil))
+
+			res := g.run("uploads")
+			for _, run := range []state.BackupRun{res.Run, g.lastRun("uploads")} {
+				if run.Status != "succeeded" || run.Detail != c.detail {
+					t.Errorf("run status %q, detail %q, want succeeded and %q", run.Status, run.Detail, c.detail)
+				}
+			}
+			if got := string(g.objs.objects[res.Key]); got != "archive bytes" {
+				t.Errorf("archive bytes = %q", got)
+			}
+			var sidecar struct {
+				ChangedFiles json.RawMessage `json:"changed_files"`
+			}
+			if err := json.Unmarshal(g.objs.objects[sidecarKeyOf(res.Key)], &sidecar); err != nil || string(sidecar.ChangedFiles) != c.count {
+				t.Errorf("sidecar changed_files = %q, want %s (decode: %v)", sidecar.ChangedFiles, c.count, err)
+			}
+			if c.wantNotice {
+				var notice struct {
+					Message string `json:"msg"`
+				}
+				if err := json.Unmarshal(journal.Bytes(), &notice); err != nil || notice.Message != "volume archive summary unavailable" || strings.Contains(journal.String(), "private-helper-output") {
+					t.Errorf("summary notice = %q (decode: %v)", journal.String(), err)
+				}
+			} else if journal.Len() != 0 {
+				t.Errorf("unexpected summary notice = %q", journal.String())
+			}
+		})
+	}
+}
+
 func TestRunUsesTheManifestsPrefix(t *testing.T) {
 	g := newRig(t)
 	b := g.m.Backups["uploads"]
@@ -619,8 +670,10 @@ func TestListShowsOnlyBackupsWithASidecarNewestFirst(t *testing.T) {
 	g.archive("one")
 	first := g.run("uploads")
 	g.archive("twotwo")
+	g.docker.stderr = `{"changed":2}`
 	second := g.run("uploads")
 	g.archive("docs-archive")
+	g.docker.stderr = `{"changed":0}`
 	third := g.run("docs")
 	g.objs.put("demo/prod/files/uploads/uploads/20250101T000000Z-99.tar.gz", []byte("orphan"))
 	g.objs.put("demo/prod/files/uploads/uploads/20250101T000000Z-98.json", []byte("not json"))
@@ -634,6 +687,9 @@ func TestListShowsOnlyBackupsWithASidecarNewestFirst(t *testing.T) {
 	e := list[1]
 	if e.Backup != "uploads" || e.App != "files" || e.Volume != "uploads" || e.Size != 6 || e.SHA256 != sum("twotwo") || e.Finished.IsZero() {
 		t.Fatalf("entry: %+v", e)
+	}
+	if e.ChangedFiles != 2 || list[0].ChangedFiles != 0 || list[2].ChangedFiles != 0 {
+		t.Errorf("list changed counts = %d, %d, %d, want 0, 2, 0", list[0].ChangedFiles, e.ChangedFiles, list[2].ChangedFiles)
 	}
 	only, err := g.runner.List(context.Background(), g.m, "uploads")
 	if err != nil || len(only) != 2 || only[0].Key != second.Key {
