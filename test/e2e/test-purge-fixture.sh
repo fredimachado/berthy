@@ -29,6 +29,10 @@ d() {
         return 1
       fi
       if [[ $* == *'--format'* ]]; then
+        if [ -e "$E2E_ROOT/ledger-service-lookup-error" ]; then
+          echo 'fake Docker could not list the ledger service' >&2
+          return 1
+        fi
         [ -f "$E2E_ROOT/alive-services" ] && cat "$E2E_ROOT/alive-services"
         return 0
       fi
@@ -39,6 +43,10 @@ d() {
       return 0 ;;
     'service inspect')
       local name=${*: -1}
+      if [ "$name" = shop-prodc-lookup-error ] && [ -e "$E2E_ROOT/ledger-service-lookup-error" ]; then
+        echo 'fake Docker could not inspect the ledger service' >&2
+        return 1
+      fi
       if [ "${INSPECT_ERROR:-}" = "$name" ]; then
         echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2
         return 1
@@ -59,6 +67,7 @@ d() {
           mv -f "$E2E_ROOT/alive-services.new" "$E2E_ROOT/alive-services"
         fi
         if [ "$id" = foreign-prodc-id ]; then rm -f "$E2E_ROOT/foreign-prodc"; fi
+        if [ "$id" = shop-prodc-lookup-error ]; then touch "$E2E_ROOT/ledger-service-lookup-error"; fi
         if [ "$id" = shop-prodc-disappearing ]; then
           echo 'fake Docker reports service removal already in progress' >&2
           return 1
@@ -495,5 +504,22 @@ regression_failed=0
     exit 1
   fi
   echo 'PASS disappearing ledger service clears the ledger'
+) || regression_failed=1
+(
+  printf 'service\tshop-prodc-lookup-error\n' > "$E2E_ROOT/fixture-objects"
+  printf '%s\n' shop-prodc-lookup-error > "$E2E_ROOT/alive-services"
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL ledger service lookup: cleanup returned success' >&2
+    exit 1
+  fi
+  if ! grep -Fxq $'service\tshop-prodc-lookup-error' "$E2E_ROOT/fixture-objects"; then
+    echo 'FAIL ledger service lookup: cleanup lost the ledger entry' >&2
+    exit 1
+  fi
+  if [ "$out" != 'service shop-prodc-lookup-error lookup failed: fake Docker could not list the ledger service' ]; then
+    printf 'FAIL ledger service lookup: expected one lookup error, got\n%s\n' "$out" >&2
+    exit 1
+  fi
+  printf 'PASS ledger service lookup reports one error and keeps the ledger\n%s\n' "$out"
 ) || regression_failed=1
 exit "$regression_failed"

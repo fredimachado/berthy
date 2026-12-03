@@ -611,22 +611,14 @@ purge_fixture() {
       failed=1
       continue
     fi
-    for i in $(seq 1 60); do
+    for i in {0..60}; do
       service_gone "$name" "$tmp"
       status=$?
-      if [ "$status" -eq 0 ]; then
-        break
-      fi
-      if [ "$status" -eq 2 ]; then
-        lookup_error=$(cat "$tmp")
-        echo "service $name lookup failed: ${lookup_error//$'\n'/ }" >&2
-        failed=1
+      if [ "$status" -ne 1 ] || [ "$i" -eq 60 ]; then
         break
       fi
       sleep 0.5
     done
-    service_gone "$name" "$tmp"
-    status=$?
     if [ "$status" -eq 1 ]; then
       echo "cleanup: service $name still present (last removal error: ${last_rm_error:-none})" >&2
       failed=1
