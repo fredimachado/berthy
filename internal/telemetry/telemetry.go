@@ -165,19 +165,20 @@ func (e *Exporter) start(ctx context.Context, cfg Config) (*pipeline, error) {
 		_ = p.provider.Shutdown(context.Background()) //nolint:errcheck // Registration already failed; shutdown only releases the incomplete pipeline.
 		return nil, errors.New("OTLP instruments could not be registered")
 	}
+	target := endpointTarget(metricsURL)
+	// Both Flush and the periodic reader can report an export once the pipeline is live.
+	e.log("telemetry: exporting metrics to " + target)
 	e.mu.Lock()
 	e.live = p
 	e.configured = true
-	e.target = endpointTarget(metricsURL)
+	e.target = target
 	e.lastErr = ""
 	e.lastOK = time.Time{}
 	if e.ready != nil {
 		close(e.ready)
 		e.ready = nil
 	}
-	target := e.target
 	e.mu.Unlock()
-	e.log("telemetry: exporting metrics to " + target)
 	return p, nil
 }
 
