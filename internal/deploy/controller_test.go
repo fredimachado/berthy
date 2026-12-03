@@ -1208,6 +1208,37 @@ func TestDeployByTagRecordsTheTag(t *testing.T) {
 	}
 }
 
+type resolveDeadlineEngine struct {
+	*positiveEngine
+	deadline time.Duration
+	ok       bool
+}
+
+func (e *resolveDeadlineEngine) ResolveImage(ctx context.Context, _ string, _ *engine.RegistryAuth) (string, error) {
+	cutoff, ok := ctx.Deadline()
+	e.ok = ok
+	if ok {
+		e.deadline = time.Until(cutoff)
+	}
+	return "sha256:" + strings.Repeat("d", 64), nil
+}
+
+func TestPlanBoundsImageResolution(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &resolveDeadlineEngine{positiveEngine: &positiveEngine{}}
+		c := &Controller{Engine: e, Store: openStore(t), Environment: "test"}
+		_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{
+			App: "web", Version: "v1.0.2", DryRun: true, Manifest: dockerManifest(nil),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !e.ok || e.deadline < resolveImageTimeout {
+			t.Fatalf("ResolveImage deadline present=%t remaining=%v, want at least %v", e.ok, e.deadline, resolveImageTimeout)
+		}
+	})
+}
+
 func TestDeployByDigestRecordsNoTag(t *testing.T) {
 	s := openStore(t)
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
