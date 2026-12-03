@@ -36,6 +36,10 @@ func newCancelFake() *cancelFake {
 	return &cancelFake{diagFake: newDiagFake(), pulling: make(chan struct{}), waiting: make(chan string, 16), release: make(chan struct{})}
 }
 func (f *cancelFake) releaseCommands() { f.releaseOnce.Do(func() { close(f.release) }) }
+func (f *cancelFake) RemoveContainer(_ context.Context, id string) error {
+	f.record("RemoveContainer:" + id)
+	return nil
+}
 func (f *cancelFake) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
 	if f.pullBlocks {
 		return engine.Image{}, &engine.StatusError{Code: 404}
@@ -144,7 +148,7 @@ func TestCancelWhilePullingStopsAndChangesNothing(t *testing.T) {
 	requireNothingDeployed(t, f, s)
 }
 
-func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
+func TestCancelDuringAPreDeployCommandRemovesItsContainer(t *testing.T) {
 	f := newCancelFake()
 	c, s := cancelControllerWithStore(f, openDurableStore(t))
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
@@ -155,8 +159,9 @@ func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
-	if f.callIndex("StopContainer:"+name) < 0 {
-		t.Errorf("the command's container %s was not stopped: %v", name, f.calls)
+	stop, remove := f.callIndex("StopContainer:"+name), f.callIndex("RemoveContainer:"+name)
+	if stop < 0 || remove <= stop {
+		t.Errorf("the command's container %s was not stopped and then removed: %v", name, f.calls)
 	}
 	requireNothingDeployed(t, f, s)
 }
@@ -250,6 +255,222 @@ func cancelStartingPreDeployCommand(t *testing.T, removeErr error, wantPhase str
 		t.Errorf("hook intent phase %q, want %q", gotPhase, wantPhase)
 	}
 	return got, s, f.cancelFake
+}
+
+type preHookCancelFake struct {
+	*cancelFake
+	createError error
+	stopError   error
+	goneOnStop  bool
+	pauseAt     string
+	reached     chan string
+	releaseHook chan struct{}
+	createCtx   context.Context
+	startCtx    context.Context
+	name        string
+	exists      bool
+	running     bool
+}
+
+const preHookContainerID = "hook-container-id"
+
+func newPreHookCancelFake(phase string) *preHookCancelFake {
+	base := newCancelFake()
+	base.exits = []int{0}
+	return &preHookCancelFake{
+		cancelFake: base, pauseAt: phase,
+		reached: make(chan string), releaseHook: make(chan struct{}),
+	}
+}
+
+func (f *preHookCancelFake) pause(phase string) {
+	if phase == f.pauseAt {
+		close(f.reached)
+		<-f.releaseHook
+	}
+}
+
+func (f *preHookCancelFake) CreateContainer(ctx context.Context, name string, _ json.RawMessage) (string, error) {
+	f.createCtx = ctx
+	f.name = name
+	f.pause("create")
+	if f.createError != nil {
+		return "", f.createError
+	}
+	f.exists = true
+	return preHookContainerID, nil
+}
+
+func (f *preHookCancelFake) StartContainer(ctx context.Context, id string) error {
+	f.startCtx = ctx
+	f.record("StartContainer:" + id)
+	f.running = true
+	f.pause("start")
+	if f.goneOnStop {
+		f.exists, f.running = false, false
+	}
+	return ctx.Err()
+}
+
+func (f *preHookCancelFake) InspectContainer(_ context.Context, id string) (engine.ContainerSnapshot, error) {
+	if !f.exists || (id != f.name && id != preHookContainerID) {
+		return engine.ContainerSnapshot{}, &engine.StatusError{Code: http.StatusNotFound}
+	}
+	return engine.ContainerSnapshot{ID: preHookContainerID, Running: f.running}, nil
+}
+
+func (f *preHookCancelFake) StopContainer(ctx context.Context, id string, _ int) error {
+	f.record("StopContainer:" + id)
+	ctr, err := f.InspectContainer(ctx, id)
+	if err != nil {
+		return err
+	}
+	if f.stopError != nil {
+		return f.stopError
+	}
+	if !ctr.Running {
+		return &engine.StatusError{Code: http.StatusNotModified}
+	}
+	f.running = false
+	return nil
+}
+
+func (f *preHookCancelFake) RemoveContainer(ctx context.Context, id string) error {
+	if _, err := f.InspectContainer(ctx, id); err != nil {
+		return err
+	}
+	f.exists, f.running = false, false
+	return nil
+}
+
+func TestCancelDuringPreHookCreateWithNoContainerReleasesTheLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPreHookCancelFake("create")
+		f.createError = &engine.StatusError{Code: http.StatusBadRequest}
+		got, lock, _ := cancelPreHookAtDockerCall(t, f, "intent")
+		requirePreHookCancelled(t, f, got, lock)
+	})
+}
+
+func TestCancelDuringPreHookCreateWithLostReplyKeepsTheLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPreHookCancelFake("create")
+		f.createError = context.DeadlineExceeded
+		got, lock, s := cancelPreHookAtDockerCall(t, f, "intent")
+		if f.callIndex("StopContainer:"+f.name) < 0 {
+			t.Errorf("no stop by the reserved name %q", f.name)
+		}
+		steps, err := s.Intents(context.Background(), got.ID)
+		if err != nil || len(steps) != 1 {
+			t.Fatalf("got %d hook intents, %v, want one", len(steps), err)
+		}
+		if steps[0].Phase != "intent" {
+			t.Errorf("hook phase %q, want intent", steps[0].Phase)
+		}
+		if got.State != "recovery_required" || got.Err != "one-off outcome uncertain" || got.Reason != "cancelled by tok" || lock != got.ID {
+			t.Errorf("operation %s %q %q, lock owner %q, want recovery_required with uncertain outcome and lock owner %q", got.State, got.Err, got.Reason, lock, got.ID)
+		}
+	})
+}
+
+func TestCancelDuringPreHookStartWithMissingContainerReleasesTheLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPreHookCancelFake("start")
+		f.goneOnStop = true
+		got, lock, _ := cancelPreHookAtDockerCall(t, f, "start_pending")
+		requirePreHookCancelled(t, f, got, lock)
+	})
+}
+
+func TestCancelDuringPreHookStartKeepsTheLockIfStopFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPreHookCancelFake("start")
+		f.stopError = errors.New("Docker transport failed")
+		got, lock, _ := cancelPreHookAtDockerCall(t, f, "start_pending")
+		if got.State != "recovery_required" || got.Err != "one-off outcome uncertain" || got.Reason != "cancelled by tok" || lock != got.ID {
+			t.Errorf("operation %s %q %q, lock owner %q, want recovery_required with uncertain outcome and lock owner %q", got.State, got.Err, got.Reason, lock, got.ID)
+		}
+		if !f.exists || !f.running {
+			t.Error("container is no longer running after an unconfirmed stop")
+		}
+	})
+}
+
+func deployPausedPreHook(t *testing.T, c *Controller, f *preHookCancelFake) (state.Operation, func()) {
+	t.Helper()
+	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
+		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
+	}))
+	release := sync.OnceFunc(func() { close(f.releaseHook) })
+	t.Cleanup(func() {
+		release()
+		f.releaseCommands()
+	})
+	receive(t, f.reached)
+	return op, release
+}
+
+func cancelPreHookAtDockerCall(t *testing.T, f *preHookCancelFake, wantPhase string) (state.Operation, string, *state.Store) {
+	t.Helper()
+	ctx := context.Background()
+	c, s := cancelControllerWithStore(f.cancelFake, openDurableStore(t))
+	c.Engine = f
+	op, release := deployPausedPreHook(t, c, f)
+	steps, err := s.Intents(ctx, op.ID)
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("got %d hook intents, %v, want one", len(steps), err)
+	}
+	if steps[0].Phase != wantPhase {
+		t.Fatalf("hook intent phase %q, want %q", steps[0].Phase, wantPhase)
+	}
+	plan, err := c.Cancel(ctx, cancelAdmin, op.ID, false)
+	if err != nil || !plan.Accepted {
+		t.Fatalf("cancel: %+v, %v", plan, err)
+	}
+	if wantPhase == "intent" {
+		synctest.Wait()
+		if err := f.createCtx.Err(); err != nil {
+			t.Errorf("cancel cut the in-flight Docker create request: %v", err)
+		}
+	} else {
+		waitPreHookInterrupted(t, f.startCtx)
+	}
+	release()
+	got, lock := preHookCancelOutcome(t, c, op.ID)
+	if wantPhase == "start_pending" && f.callIndex("StopContainer:"+preHookContainerID) < 0 {
+		t.Errorf("no stop of hook container %q", preHookContainerID)
+	}
+	return got, lock, s
+}
+
+func waitPreHookInterrupted(t *testing.T, ctx context.Context) {
+	t.Helper()
+	select {
+	case <-ctx.Done():
+		if cause := context.Cause(ctx); !isCancelled(cause) {
+			t.Fatalf("hook context ended with %v, want an accepted cancel", cause)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the cancel never reached the hook context")
+	}
+}
+
+func preHookCancelOutcome(t *testing.T, c *Controller, id string) (state.Operation, string) {
+	t.Helper()
+	got := waitOperation(t, c, id)
+	lock, err := c.Store.Lock(context.Background())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return got, lock.OperationID
+}
+
+func requirePreHookCancelled(t *testing.T, f *preHookCancelFake, got state.Operation, lock string) {
+	t.Helper()
+	if got.State != "failed" || got.Err != "operation cancelled" || got.Reason != "cancelled by tok" || lock != "" || f.exists {
+		t.Errorf("operation %s %q %q, lock owner %q, container exists=%t running=%t, want failed with cancel reason, no lock and no container",
+			got.State, got.Err, got.Reason, lock, f.exists, f.running)
+	}
 }
 
 func TestCancelDuringAMigrationIsRefusedAndTheDeployGoesOn(t *testing.T) {

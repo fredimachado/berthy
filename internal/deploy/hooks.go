@@ -29,6 +29,8 @@ type oneOffEngine interface {
 
 var ErrOneOffUncertain = errors.New("one-off outcome uncertain")
 
+var errPreHookCreateUnconfirmed = fmt.Errorf("pre-deploy container create unconfirmed: %w", ErrOneOffUncertain)
+
 // oneOffRetryDelay is the wait between an attempt that exited non-zero and the next one.
 var oneOffRetryDelay = 5 * time.Second
 
@@ -173,21 +175,18 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 	if err := cancelledBy(parent); err != nil {
 		return "", err
 	}
-	waitCtx, stop := interruptible(parent)
-	defer stop()
-	v, err := c.runOneOffUntilDone(waitCtx, opID, p, o)
+	v, err := c.runOneOffUntilDone(parent, opID, p, o)
 	if err != nil {
 		if cancel := cancelledBy(parent); cancel != nil {
-			return "", c.settleCancelled(parent, opID, o.Ordinal, cancel)
+			return "", c.settleCancelled(parent, opID, o.Ordinal, cancel, errors.Is(err, errPreHookCreateUnconfirmed))
 		}
 	}
 	return v, err
 }
 
-// settleCancelled stops the container of a command a cancel interrupted and journals that it is over, so nothing is left running
-// under the lock the operation is about to release. It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain
-// when cleanup or its journal write cannot be confirmed.
-func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error) error {
+// settleCancelled stops the interrupted command, removes a pre-deploy hook's container, and journals the step as finished.
+// It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain when cleanup or its journal write cannot be confirmed.
+func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error, createUnconfirmed bool) error {
 	steps, err := c.Store.Intents(ctx, opID)
 	if err != nil {
 		return ErrOneOffUncertain
@@ -209,7 +208,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	}
 	container := receipt.ID
 	if container == "" {
-		// A container that was never confirmed is stopped by its name.
+		// Without a receipt, address the container by the name reserved in this step's intent.
 		container = step.Name
 	}
 	e, ok := c.Engine.(oneOffEngine)
@@ -219,15 +218,16 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	stopCtx, done := captureContext(ctx)
 	defer done()
 	err = e.StopContainer(stopCtx, container, runStopGrace)
-	if step.Role == "pre_hook" && step.Phase == "start_pending" && statusIs(err, http.StatusNotModified) {
-		// Docker can report the container stopped before handling the interrupted start. Remove it so it cannot start later.
+	if step.Role == "pre_hook" && (err == nil || statusIs(err, http.StatusNotModified)) {
+		// Remove even a stopped container: Docker can report 304 before handling an interrupted start.
 		remover, ok := e.(runEngine)
 		if !ok {
 			return ErrOneOffUncertain
 		}
 		err = remover.RemoveContainer(stopCtx, container)
 	}
-	if err != nil && !statusIs(err, http.StatusNotFound) {
+	// After a lost create reply, Docker can return 404 while it is still creating the container.
+	if err != nil && (createUnconfirmed || !statusIs(err, http.StatusNotFound)) {
 		return ErrOneOffUncertain
 	}
 	if step.Phase != "finished" {
@@ -270,7 +270,9 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if !ok {
 		return "", errors.New("one-off containers unavailable")
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	waitCtx, stop := interruptible(parent)
+	defer stop()
+	ctx, cancel := context.WithTimeout(waitCtx, timeout)
 	defer cancel()
 	name := fmt.Sprintf("berthy-%s-%s-%s-%d", kind, c.id().Slug(), opID, ordinal)
 	labels := c.id().Labels()
@@ -282,8 +284,23 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if err = c.Store.RecordIntent(ctx, opID, state.Intent{Ordinal: ordinal, Kind: "oneoff", Role: kind, Name: name, Desired: spec}); err != nil {
 		return "", errors.New("one-off journal failed")
 	}
-	id, err := e.CreateContainer(ctx, name, spec)
+	createCtx, endCreate := ctx, func() {}
+	if kind == "pre_hook" {
+		if err = cancelledBy(parent); err != nil {
+			return "", err
+		}
+		// Closing the create request on cancel can leave Docker creating the container after cleanup sees a 404.
+		// Keep the hook deadline, but let the worker get the create reply before it settles an accepted cancel.
+		deadline, _ := ctx.Deadline()
+		createCtx, endCreate = context.WithDeadline(parent, deadline)
+	}
+	id, err := e.CreateContainer(createCtx, name, spec)
+	endCreate()
 	if err != nil || id == "" {
+		var refusal *engine.StatusError
+		if kind == "pre_hook" && !errors.As(err, &refusal) {
+			return "", errPreHookCreateUnconfirmed
+		}
 		return "", ErrOneOffUncertain
 	}
 	receipt, _ := json.Marshal(struct { //nolint:errcheck // The receipt contains only a container ID string.
