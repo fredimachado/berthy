@@ -24,7 +24,9 @@ Setting it up once:
 2. Store the seed line, the base64 of the 32-byte seed, as the repository secret `RELEASE_SIGNING_KEY` (Settings, Secrets and
    variables, Actions). The secret holds only the seed, not the 64-byte private key.
 3. Add the public key line to the `parseKeys` call in `internal/releasesig/releasesig.go`, as one string argument, and merge
-   that change before tagging. A CLI accepts only the keys compiled into it.
+   that change before tagging. A CLI accepts only the keys compiled into it. The same change updates e2e scenario
+   67-setup-preflight: its release CLI then gets past the key check, so it expects `cannot fetch release v9.0.0 asset`
+   instead of the no-key refusal.
 4. Run the release workflow by hand first. The dry run signs with a key of its own, so it does not need the secret. Then push
    the tag. That release is the first signed one. Earlier releases have no `checksums.txt.sig`, and only CLIs of their own
    versions download them.

@@ -227,3 +227,23 @@ func TestReleaseDryRunSendsNoReleaseRequest(t *testing.T) {
 		}
 	}
 }
+
+// A CLI with no release key can verify nothing, so it says so before it asks the release site for anything: what the site
+// answers cannot replace the --binary guidance.
+func TestReleaseWithNoKeyRefusesBeforeAnyReleaseRequest(t *testing.T) {
+	f := setUpAgent(t, elfFile(t, emX86))
+	f.release().missing = "checksums.txt.sig"
+	s, got := releaseRun(t, f, false, func(s *Session) { s.releaseKeys = []ed25519.PublicKey{} })
+	r := stepOf(t, got, "check")
+	if r.Status != StatusFailed || r.Detail != "this CLI has no release signing key to verify release v1.2.3: pass --binary with a Linux amd64 build of Berthy" {
+		t.Fatalf("check = %+v", r)
+	}
+	if s.staged.Binary {
+		t.Error("staged.Binary = true")
+	}
+	for _, sc := range f.scripts() {
+		if releaseScript.MatchString(sc) {
+			t.Errorf("a release request was sent: %q", sc)
+		}
+	}
+}

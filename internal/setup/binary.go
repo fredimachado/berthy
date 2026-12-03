@@ -232,6 +232,9 @@ func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, ass
 	if keys == nil {
 		keys = releasesig.Keys
 	}
+	// Before any request: no answer from the release site could make it verifiable.
+	if len(keys) == 0 && !s.DryRun {		return "", fmt.Errorf("this CLI has no release signing key to verify release %s: pass --binary with a Linux %s build of Berthy", src.version, arch)
+	}
 	quoted := func(name string) string { return shellQuote(src.url + "/" + name) }
 	probe := "curl -fsSLI " + quoted(asset) + " >/dev/null 2>&1"
 	read := func(name string) string { return "# release file\ncurl -fsSL " + quoted(name) }
@@ -259,9 +262,6 @@ func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, ass
 	}
 	if s.DryRun {
 		return dryRunDigest, nil
-	}
-	if len(keys) == 0 {
-		return "", fmt.Errorf("this CLI has no release signing key to verify release %s: pass --binary with a Linux %s build of Berthy", src.version, arch)
 	}
 	sums := got[1]
 	switch err := releasesig.Verify(keys, src.version, sums, got[2]); {
