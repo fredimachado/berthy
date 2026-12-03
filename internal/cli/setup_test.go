@@ -82,6 +82,8 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		return setup.Result{Stdout: answer}, err
 	case strings.Contains(script, "uid=$(id -u)"):
 		return setup.Result{Stdout: []byte("0\nroot\n")}, nil
+	case setuptest.IsResolveScript(script):
+		return setup.Result{Stdout: setuptest.RealpathAnswer(script, nil)}, nil
 	case strings.Contains(script, "# hosted path probe"):
 		if strings.Contains(script, "s='/var/lib/berthy/cluster/state'") {
 			if s.config == "" {

@@ -150,6 +150,9 @@ func runSetupClusterSecretWriter(args []string, stdin io.Reader, errout io.Write
 		return 1
 	}
 	f, err := agent.LoadFile("/etc/berthy/agent.json")
+	if err == nil {
+		err = f.ValidateResolved(agent.ResolveLocal)
+	}
 	if err != nil {
 		fmt.Fprintln(errout, "setup-cluster-secret: cannot load the installed agent configuration")
 		return 1

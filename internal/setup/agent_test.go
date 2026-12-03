@@ -78,6 +78,8 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 		return Result{Stdout: answer}, err
 	case script == loginScript:
 		return Result{Stdout: []byte("0\nroot\n")}, nil
+	case setuptest.IsResolveScript(script):
+		return Result{Stdout: setuptest.RealpathAnswer(script, nil)}, nil
 	case strings.Contains(script, "# hosted path probe"):
 		clusterDir, _ := clusterPaths()
 		if strings.Contains(script, "s="+shellQuote(clusterDir)) {
@@ -580,7 +582,7 @@ func TestDryRunOfFreshServerSendsOnlyReads(t *testing.T) {
 		t.Errorf("key detail = %q", d)
 	}
 	for _, sc := range f.scripts() {
-		if sc != loginScript && !strings.Contains(sc, "uname -s") && !strings.Contains(sc, "# hosted path probe") {
+		if sc != loginScript && !strings.Contains(sc, "uname -s") && !strings.Contains(sc, "# hosted path probe") && !setuptest.IsResolveScript(sc) {
 			t.Errorf("a dry run sent %q", sc)
 		}
 	}

@@ -635,6 +635,65 @@ func configFixScript() string {
 	return "chown berthy:berthy " + configPath + " && chmod 0600 " + configPath
 }
 
+const (
+	resolvePathsMarker = "# resolve agent paths\n"
+	resolveFailure     = "could not resolve the agent's state and key paths on the server"
+)
+
+// checkResolvedPaths refuses a configuration whose environments, or the cluster and an environment, overlap on the server
+// once symlinks are resolved: the agent would refuse to start with it. realpath -m answers for paths that do not exist yet.
+// A relative path is refused: the agent opens it from its working directory, which the unit setup installs does not set, and
+// realpath would resolve it from the SSH session's. So is a path whose .. follows a symlink: the agent's store would open
+// another place than the one checked.
+func (s *Session) checkResolvedPaths(ctx context.Context, cfg agent.File) error {
+	if !path.IsAbs(cfg.Cluster.StateDir) || !path.IsAbs(cfg.Cluster.KeyFile) {
+		return fmt.Errorf("the cluster has a relative state_dir or key_file in %s: make it absolute", configPath)
+	}
+	paths := []string{cfg.Cluster.StateDir, cfg.Cluster.KeyFile}
+	for _, h := range cfg.Environments {
+		if !path.IsAbs(h.StateDir) || !path.IsAbs(h.KeyFile) {
+			return fmt.Errorf("%s/%s has a relative state_dir or key_file in %s: make it absolute", h.Project, h.Environment, configPath)
+		}
+		paths = append(paths, h.StateDir, h.KeyFile)
+	}
+	// ValidateResolved also asks about the cleaned spelling of each path, which the agent's store opens. The one script
+	// answers both spellings.
+	for _, p := range paths[:len(paths):len(paths)] {
+		if path.Clean(p) != p {
+			paths = append(paths, path.Clean(p))
+		}
+	}
+	script := resolvePathsMarker + "set -eu\n"
+	for _, p := range paths {
+		script += "realpath -zm -- " + shellQuote(p) + "\n"
+	}
+	res, err := s.R.Run(ctx, script, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return fmt.Errorf("resolving the agent's paths: %w", err)
+	}
+	if err != nil || res.Code != 0 || len(res.Stderr) != 0 || len(res.Stdout) >= maxCaptured {
+		return errors.New(resolveFailure)
+	}
+	resolved := make(map[string]string, len(paths))
+	rest := string(res.Stdout)
+	for _, p := range paths {
+		r, tail, ok := strings.Cut(rest, "\x00")
+		if !ok || !path.IsAbs(r) || path.Clean(r) != r || strings.ContainsAny(r, "\r\n") {
+			return errors.New(resolveFailure)
+		}
+		resolved[p], rest = r, tail
+	}
+	if rest != "" {
+		return errors.New(resolveFailure)
+	}
+	err = cfg.ValidateResolved(func(p string) (string, error) { return resolved[p], nil })
+	if err != nil {
+		return fmt.Errorf("the agent configuration would not be valid on the server: %v", err)
+	}
+	return nil
+}
+
 // configStep writes the agent's configuration next to the live one, only when its content changes; the service step puts it in
 // place. It starts from the server's own configuration and keeps everything setup does not own.
 func configStep(ctx context.Context, s *Session) (string, string, error) {

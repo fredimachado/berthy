@@ -124,7 +124,7 @@ func TestSetupDryRunVerboseListsWhatARealRunSends(t *testing.T) {
 	}
 
 	for _, sc := range dry.scripts {
-		if !strings.Contains(sc, "uid=$(id -u)") && !strings.Contains(sc, "uname -s") && !strings.Contains(sc, "# hosted path probe") {
+		if !strings.Contains(sc, "uid=$(id -u)") && !strings.Contains(sc, "uname -s") && !strings.Contains(sc, "# hosted path probe") && !setuptest.IsResolveScript(sc) {
 			t.Errorf("a dry run sent %q", sc)
 		}
 	}
