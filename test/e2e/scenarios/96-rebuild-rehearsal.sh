@@ -51,7 +51,6 @@ start_server() {
     bash "$fixture" install-docker "$server" > "$LOG/rebuild-install-$server.log" 2>&1 ||
       die "could not install Docker on $server"
   fi
-  inside "$server" docker swarm init --advertise-addr "$(bash "$fixture" ip "$server")" >/dev/null
   # Both hosts must see the same registry and bucket addresses from the same manifest.
   ssh -M -S "$private/$server.ssh" -fNT -o BatchMode=yes -o ExitOnForwardFailure=yes \
     -R "$REG:$REG" -R "$S3_LISTEN:$S3_LISTEN" "$server"
@@ -63,6 +62,7 @@ start_server "$server_a"
 start_server "$server_b"
 ip_a=$(bash "$fixture" ip "$server_a")
 ip_b=$(bash "$fixture" ip "$server_b")
+inside "$server_a" docker swarm init --advertise-addr "$ip_a" >/dev/null
 
 image="$REG/e2e/web@$WEB_V1_DIGEST"
 region=us-east-1
@@ -167,7 +167,12 @@ inside "$server_b" env BERTHY_S3_ACCESS_KEY="$access" BERTHY_S3_SECRET_KEY="$s3_
   /root/berthy state-restore --project "$PROJECT" --endpoint "http://$S3_LISTEN" \
   --bucket "$S3_BUCKET" --region "$region" --object "$snapshot_key" \
   --out "/var/lib/berthy/environments/$PROJECT/$ENVN/state" --key-file /root/rebuild.key
+swarm_state=$(inside "$server_b" docker info --format '{{.Swarm.LocalNodeState}}')
+[ "$swarm_state" = inactive ] || die "B's Swarm was already $swarm_state before setup"
 setup_on "$server_b" "$ip_b" --key-file "$saved_key"
+jq -e 'any(.steps[]; .step == "swarm" and .status == "changed")' "$private/setup.json" >/dev/null ||
+  die "setup --key-file did not initialize B's Swarm"
+pass "setup --key-file initialized B's Swarm"
 cli doctor
 services=$(inside "$server_b" docker service ls --format '{{.Name}}') || die "could not list B's services"
 if grep -Fxq -- "$NETWORK-web-main" <<<"$services"; then die "B already has the workload"; fi
