@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"berthy/internal/agent"
-	"berthy/internal/dialtest"
 	"berthy/internal/setup"
 )
 
@@ -344,29 +343,30 @@ func TestApproveRefusesWhenItCannotShowThePlan(t *testing.T) {
 			}
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				var posts atomic.Int32
-				var cfg string
-				if tc.list.hangUp {
-					cfg = ingressCLIConfig(t, dialtest.HangUp(t))
-				} else {
-					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
-							posts.Add(1)
-							w.WriteHeader(http.StatusOK)
-							fmt.Fprint(w, `{"ok":true}`)
-							return
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+						posts.Add(1)
+						w.WriteHeader(http.StatusOK)
+						fmt.Fprint(w, `{"ok":true}`)
+						return
+					}
+					if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+						t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if tc.list.hangUp {
+						conn, _, err := http.NewResponseController(w).Hijack()
+						if err == nil {
+							_ = conn.Close()
 						}
-						if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
-							t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
-							w.WriteHeader(http.StatusNotFound)
-							return
-						}
-						w.WriteHeader(tc.list.status)
-						fmt.Fprint(w, tc.list.body)
-					}))
-					t.Cleanup(server.Close)
-					cfg = ingressCLIConfig(t, server.URL)
-				}
-				args := []string{"approve", "ap1", "-e", "dev", "--config", cfg}
+						return
+					}
+					w.WriteHeader(tc.list.status)
+					fmt.Fprint(w, tc.list.body)
+				}))
+				t.Cleanup(server.Close)
+				args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
 				if asJSON {
 					args = append(args, "--json")
 				}
