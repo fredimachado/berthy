@@ -81,7 +81,7 @@ func TestLegacyRefusalSiblings(t *testing.T) {
 		requests     int
 	}{
 		{"reject", []string{"reject", "ap1"}, "/approvals/ap1/reject", "POST", 2},
-		{"approve", []string{"approve", "ap1"}, "/approvals/ap1/approve", "POST", 4},
+		{"approve", []string{"approve", "ap1"}, "/approvals/ap1/approve", "POST", 3},
 		{"backup run", []string{"backup", "run", "daily"}, "/backups/daily/run", "POST", 2},
 		{"job run", []string{"job", "run", "daily"}, "/jobs/daily/run", "POST", 2},
 		{"job cancel", []string{"job", "cancel", "daily"}, "/jobs/daily/cancel", "POST", 2},
@@ -94,6 +94,10 @@ func TestLegacyRefusalSiblings(t *testing.T) {
 					calls = append(calls, r.Method+" "+r.URL.Path)
 					if r.URL.Path == "/v1/environments/dev/agent" && confirmed {
 						fmt.Fprint(w, `{"version":"v0.8.0"}`)
+						return
+					}
+					if tc.name == "approve" && r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/approvals") {
+						fmt.Fprint(w, `[{"id":"ap1","actor":"claude","kind":"deploy","summary":"x","plan":{},"created":"2026-11-16T11:58:30Z","expires":"2026-11-16T12:13:30Z","status":"pending"}]`)
 						return
 					}
 					w.WriteHeader(404)
@@ -110,7 +114,14 @@ func TestLegacyRefusalSiblings(t *testing.T) {
 				if confirmed {
 					want = "\x1b[31m" + lead + "\x1b[0m\x1b[36m" + agentclient.OlderAgentMessage + "\x1b[0m\n"
 				}
-				if code != 1 || out.Len() != 0 || errs.String() != want || len(calls) != tc.requests || !strings.HasSuffix(calls[len(calls)-2], tc.method+" /v1/projects/demo/environments/dev"+tc.path) {
+				if tc.name == "approve" {
+					if !strings.Contains(out.String(), "approval: ap1") {
+						t.Fatalf("approve preview missing: %q", out.String())
+					}
+				} else if out.Len() != 0 {
+					t.Fatalf("exit %d out %q err %q want %q calls %v", code, out.String(), errs.String(), want, calls)
+				}
+				if code != 1 || errs.String() != want || len(calls) != tc.requests || !strings.HasSuffix(calls[len(calls)-2], tc.method+" /v1/projects/demo/environments/dev"+tc.path) {
 					t.Fatalf("exit %d out %q err %q want %q calls %v", code, out.String(), errs.String(), want, calls)
 				}
 			})

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,6 +133,8 @@ func (h *heldAgent) handler() http.Handler {
 		h.bodies = append(h.bodies, string(body))
 		h.mu.Unlock()
 		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/approvals"):
+			fmt.Fprint(w, "["+pendingRow+"]")
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") && h.approve != nil:
 			h.approve(w, r)
 		case r.Method != "GET":
@@ -308,6 +311,222 @@ func TestApproveFailureAndPlainAnswers(t *testing.T) {
 			code := Run([]string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}, &out, &errout)
 			if code != tc.wantCode || !strings.Contains(errout.String(), tc.wantErr) || !strings.Contains(out.String(), tc.wantOut) {
 				t.Fatalf("exit %d stdout %q stderr %q", code, out.String(), errout.String())
+			}
+		})
+	}
+}
+
+func TestApproveRefusesWhenItCannotShowThePlan(t *testing.T) {
+	const (
+		readFailed = "approval not sent: the pending approvals could not be read"
+		missingID  = "approval not sent: no pending approval with this id"
+	)
+	type listAnswer struct {
+		status int
+		body   string
+		hangUp bool
+	}
+	for name, tc := range map[string]struct {
+		list     listAnswer
+		wantLine string
+	}{
+		"malformed JSON":      {listAnswer{status: 200, body: `{`}, readFailed},
+		"trailing data":       {listAnswer{status: 200, body: `[]{}`}, readFailed},
+		"status 500":          {listAnswer{status: 500, body: `{"message":"broken"}`}, readFailed},
+		"transport failure":   {listAnswer{hangUp: true}, readFailed},
+		"list without the id": {listAnswer{status: 200, body: `[{"id":"other","actor":"claude","kind":"deploy","summary":"x","plan":{},"created":"2026-11-16T11:58:30Z","expires":"2026-11-16T12:13:30Z","status":"pending"}]`}, missingID},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			mode := "human"
+			if asJSON {
+				mode = "json"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var posts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+						posts.Add(1)
+						w.WriteHeader(http.StatusOK)
+						fmt.Fprint(w, `{"ok":true}`)
+						return
+					}
+					if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+						t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if tc.list.hangUp {
+						conn, _, err := http.NewResponseController(w).Hijack()
+						if err == nil {
+							_ = conn.Close()
+						}
+						return
+					}
+					w.WriteHeader(tc.list.status)
+					fmt.Fprint(w, tc.list.body)
+				}))
+				t.Cleanup(server.Close)
+				args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errout bytes.Buffer
+				code := Run(args, &out, &errout)
+				if code != 1 || !strings.Contains(errout.String(), tc.wantLine) || posts.Load() != 0 {
+					t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+				}
+				if strings.Contains(out.String()+errout.String(), "test-token") {
+					t.Fatalf("token leaked: %q %q", out.String(), errout.String())
+				}
+			})
+		}
+	}
+	t.Run("list with the id still posts", func(t *testing.T) {
+		var posts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/approvals"):
+				fmt.Fprint(w, "["+pendingRow+"]")
+			case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve"):
+				posts.Add(1)
+				fmt.Fprint(w, `{"ok":true}`)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer server.Close()
+		var out, errout bytes.Buffer
+		code := Run([]string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}, &out, &errout)
+		if code != 0 || posts.Load() != 1 || !strings.Contains(out.String(), "approval: ap1") {
+			t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+		}
+	})
+}
+
+func TestApproveTreatsNullListAsUnreadable(t *testing.T) {
+	const (
+		readFailed = "approval not sent: the pending approvals could not be read"
+		missingID  = "approval not sent: no pending approval with this id"
+	)
+	for name, tc := range map[string]struct {
+		body, want string
+	}{
+		"null body":  {`null`, readFailed},
+		"empty list": {`[]`, missingID},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			mode := "human"
+			if asJSON {
+				mode = "json"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var posts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+						posts.Add(1)
+						fmt.Fprint(w, `{"ok":true}`)
+						return
+					}
+					if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+						t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+						return
+					}
+					fmt.Fprint(w, tc.body)
+				}))
+				defer server.Close()
+				args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errout bytes.Buffer
+				code := Run(args, &out, &errout)
+				if code != 1 || posts.Load() != 0 || !strings.Contains(errout.String(), tc.want) {
+					t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+				}
+				if tc.want == missingID && strings.Contains(errout.String(), readFailed) {
+					t.Fatalf("empty list used read-failure line: %q", errout.String())
+				}
+			})
+		}
+	}
+}
+
+func TestApproveRefusesARowWithoutAPlan(t *testing.T) {
+	const readFailed = "approval not sent: the pending approvals could not be read"
+	base := `{"id":"ap1","actor":"claude","kind":"deploy","summary":"x","created":"2026-11-16T11:58:30Z","expires":"2026-11-16T12:13:30Z","status":"pending"`
+	for name, body := range map[string]string{
+		"plan omitted": "[" + base + `}]`,
+		"plan null":    "[" + base + `,"plan":null}]`,
+	} {
+		for _, asJSON := range []bool{false, true} {
+			mode := "human"
+			if asJSON {
+				mode = "json"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var posts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+						posts.Add(1)
+						fmt.Fprint(w, `{"ok":true}`)
+						return
+					}
+					if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+						t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+						return
+					}
+					fmt.Fprint(w, body)
+				}))
+				defer server.Close()
+				args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errout bytes.Buffer
+				code := Run(args, &out, &errout)
+				if code != 1 || posts.Load() != 0 || !strings.Contains(errout.String(), readFailed) {
+					t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+				}
+			})
+		}
+	}
+}
+
+func TestApproveRefusesAHistoricalApprovalWithoutPendingQuery(t *testing.T) {
+	const missingID = "approval not sent: no pending approval with this id"
+	historical := `[{"id":"ap1","actor":"claude","kind":"deploy","summary":"deploy api","plan":{"app":"api"},"created":"2026-11-16T11:00:00Z","expires":"2026-11-16T11:15:00Z","status":"approved","decided_by":"alice"}]`
+	for _, asJSON := range []bool{false, true} {
+		mode := "human"
+		if asJSON {
+			mode = "json"
+		}
+		t.Run(mode, func(t *testing.T) {
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+					posts.Add(1)
+					fmt.Fprint(w, `{"ok":true}`)
+					return
+				}
+				if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+					return
+				}
+				if r.URL.Query().Get("status") == "pending" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				fmt.Fprint(w, historical)
+			}))
+			defer server.Close()
+			args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			var out, errout bytes.Buffer
+			code := Run(args, &out, &errout)
+			if code != 1 || posts.Load() != 0 || !strings.Contains(errout.String(), missingID) {
+				t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
 			}
 		})
 	}
