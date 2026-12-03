@@ -209,7 +209,7 @@ func TestApprovedOperationWatcherIdentity(t *testing.T) {
 				})}
 				call := func(method, endpoint, query string, body []byte) ([]byte, int, error) {
 					if method == "GET" {
-						return []byte(fmt.Sprintf(`[{"id":"ap1","kind":%q}]`, tc.kind)), 200, nil
+						return []byte(fmt.Sprintf(`[{"id":"ap1","kind":%q,"plan":{}}]`, tc.kind)), 200, nil
 					}
 					return []byte(`{"operation_id":"op","events_url":"/v1/operations/op/events"}`), 202, nil
 				}
