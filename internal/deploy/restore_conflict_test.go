@@ -24,20 +24,24 @@ func outOfSequence() error {
 	return errors.Join(engine.ErrServiceVersionConflict, &engine.StatusError{Code: http.StatusInternalServerError})
 }
 
-// restoreConflictEngine refuses the first restores of the previous release as out of sequence, as Swarm does while the
-// failed rollout is still writing the service. After a refusal, change (when set) alters what an inspection shows.
+// restoreConflictEngine keeps a service version as Swarm does: every write moves it, and an update that names another
+// version is refused out of sequence. The first (refusals) restores of the previous release find the version moved by the
+// failed rollout's own write. After a refusal, change (when set) alters what an inspection shows.
 type restoreConflictEngine struct {
 	*diagFake
 	refusals int
 	change   func(engine.ServiceSnapshot) engine.ServiceSnapshot
 	cmu      sync.Mutex
+	version  uint64
 	restores int
+	restored uint64 // the version the restore that landed named
 }
 
 func (e *restoreConflictEngine) InspectService(ctx context.Context, name string) (engine.ServiceSnapshot, error) {
 	live, err := e.diagFake.InspectService(ctx, name)
 	e.cmu.Lock()
 	defer e.cmu.Unlock()
+	live.Version = e.version
 	if err == nil && e.change != nil && e.restores > 0 {
 		live = e.change(live)
 	}
@@ -45,16 +49,27 @@ func (e *restoreConflictEngine) InspectService(ctx context.Context, name string)
 }
 
 func (e *restoreConflictEngine) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
-	if strings.Contains(string(spec), strings.Repeat("a", 64)) {
-		e.cmu.Lock()
+	e.cmu.Lock()
+	defer e.cmu.Unlock()
+	restore := strings.Contains(string(spec), strings.Repeat("a", 64))
+	if restore {
 		e.restores++
-		refused := e.restores <= e.refusals
-		e.cmu.Unlock()
-		if refused {
+		if e.restores <= e.refusals {
+			e.version++
 			return outOfSequence()
 		}
 	}
-	return e.diagFake.UpdateService(ctx, id, version, spec, auth)
+	if version != e.version {
+		return outOfSequence()
+	}
+	if err := e.diagFake.UpdateService(ctx, id, version, spec, auth); err != nil {
+		return err
+	}
+	if restore {
+		e.restored = version
+	}
+	e.version++
+	return nil
 }
 
 // failSecondRelease deploys release a, then release b, whose task fails its start attempts, with the engine wrap returns:
@@ -115,12 +130,16 @@ func TestRestoreRetriesAnUpdateSwarmRefusedAsOutOfSequence(t *testing.T) {
 		op, s, f := failSecondRelease(t, func(f *diagFake) Engine {
 			e = &restoreConflictEngine{diagFake: f, refusals: 1}
 			return e
-		}, nil, testWait)
+		}, nil, time.Hour)
 		if op.State != "rolled_back" || op.Err != "rollout failed and was cleaned up" {
 			t.Fatalf("operation %s %q, compensation %q", op.State, op.Err, compensationDiagnostics(t, s, op.ID))
 		}
 		if e.restores != 2 {
 			t.Fatalf("restore attempts = %d, want the refused one and its retry", e.restores)
+		}
+		// The forward update moved the version to 1 and the failed rollout's write to 2: the retry names the version it re-inspected.
+		if e.restored != 2 || e.version != 3 {
+			t.Fatalf("the restore landed with version %d, service at %d: want the re-inspected version 2", e.restored, e.version)
 		}
 		if live := diagLiveSpec(f); !strings.Contains(live, strings.Repeat("a", 64)) || strings.Contains(live, strings.Repeat("b", 64)) {
 			t.Fatalf("the previous release was not restored: %s", live)
