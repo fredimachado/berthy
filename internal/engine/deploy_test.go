@@ -4,13 +4,51 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestServiceUpdateRequestDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		contextTimeout time.Duration
+		wantText       string
+	}{
+		{"client", 10 * time.Second, "Docker unavailable"},
+		{"context", 2 * time.Second, "context deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})
+				e.client.Timeout = 5 * time.Second
+				ctx, cancel := context.WithTimeout(context.Background(), tc.contextTimeout)
+				defer cancel()
+				started := time.Now()
+				err := e.UpdateService(ctx, "service1", 42, json.RawMessage(`{"Name":"web"}`), nil)
+				if !errors.Is(err, context.DeadlineExceeded) || err.Error() != tc.wantText {
+					t.Fatalf("UpdateService error = %v, want deadline error with text %q", err, tc.wantText)
+				}
+				want := min(e.client.Timeout, tc.contextTimeout)
+				var requestErr interface{ RequestDeadline() time.Duration }
+				if !errors.As(err, &requestErr) || requestErr.RequestDeadline() != want {
+					t.Fatalf("UpdateService error = %v, want recorded deadline %v", err, want)
+				}
+				if elapsed := time.Since(started); elapsed != want {
+					t.Fatalf("UpdateService elapsed = %v, want %v", elapsed, want)
+				}
+			})
+		})
+	}
+}
 
 func TestServiceUpdateUsesVersionAndAuth(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {

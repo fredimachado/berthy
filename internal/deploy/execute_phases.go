@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -355,8 +356,9 @@ func (c *Controller) unwindDeploy(ctx context.Context, d *deployRun, cause error
 	recoveryErr := c.compensateTouchedRoles(ctx, d.opID, req.App, touched)
 	if recoveryErr != nil {
 		logger := logctx.From(ctx, c.Log)
-		for _, message := range compensationMessages(recoveryErr) {
-			logger.InfoContext(ctx, message)
+		for _, step := range compensationSteps(recoveryErr) {
+			message := compensationMessages(step)[0]
+			logger.LogAttrs(ctx, slog.LevelInfo, message, compensationAttributes(step)...)
 			c.storeDiagnostics(context.WithoutCancel(ctx), d.opID, []Diagnostic{{Kind: "compensation", Error: message, Captured: time.Now().UTC()}})
 		}
 		d.outcome.State = "recovery_required"

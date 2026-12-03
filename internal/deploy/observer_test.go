@@ -20,7 +20,7 @@ import (
 
 type localLogRecord struct {
 	line []byte
-	attr map[string]string
+	attr map[string]any
 }
 
 func localLogs(t *testing.T, output *bytes.Buffer, message string) []localLogRecord {
@@ -30,7 +30,7 @@ func localLogs(t *testing.T, output *bytes.Buffer, message string) []localLogRec
 		if len(line) == 0 {
 			continue
 		}
-		var attrs map[string]string
+		var attrs map[string]any
 		if err := json.Unmarshal(line, &attrs); err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,8 @@ func assertLocalOperation(t *testing.T, record localLogRecord, op state.Operatio
 		if key == "state" && value == "" {
 			count = 0
 		}
-		if record.attr[key] != value || bytes.Count(record.line, []byte(`"`+key+`":`)) != count {
+		actual, _ := record.attr[key].(string)
+		if actual != value || bytes.Count(record.line, []byte(`"`+key+`":`)) != count {
 			t.Errorf("%q record: want %d occurrence(s) of %s=%q, got %s", record.attr["msg"], count, key, value, record.line)
 		}
 	}

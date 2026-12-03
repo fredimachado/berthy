@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -920,16 +922,56 @@ func TestFinalRolloutFallbackIsPublic(t *testing.T) {
 	}
 }
 
-type failingRestoreEngine struct{ *diagFake }
+type failingCompensationEngine struct {
+	*diagFake
+	fail func(context.Context) error
+}
 
-func (f failingRestoreEngine) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
+func (f failingCompensationEngine) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
 	if strings.Contains(string(spec), strings.Repeat("a", 64)) {
-		return errors.New("private docker error")
+		return f.fail(ctx)
 	}
 	return f.diagFake.UpdateService(ctx, id, version, spec, auth)
 }
 
+func (f failingCompensationEngine) DeleteService(ctx context.Context, _ string) error {
+	return f.fail(ctx)
+}
+
 func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		category string
+		status   int
+		restore  bool
+		fail     func(context.Context) error
+	}{
+		{"restore timeout", "timeout", 0, true, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			<-ctx.Done()
+			return ctx.Err()
+		}},
+		{"restore status", "status", http.StatusInternalServerError, true, func(context.Context) error {
+			return fmt.Errorf("private docker error: %w", &engine.StatusError{Code: http.StatusInternalServerError})
+		}},
+		{"restore transport", "transport", 0, true, func(context.Context) error {
+			return &net.OpError{Op: "dial", Err: errors.New("private docker error: connection refused")}
+		}},
+		{"remove status", "status", http.StatusInternalServerError, false, func(context.Context) error {
+			return &engine.StatusError{Code: http.StatusInternalServerError}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				assertFailedCompensation(t, tc.restore, tc.fail, tc.category, tc.status)
+			})
+		})
+	}
+}
+
+func assertFailedCompensation(t *testing.T, restore bool, fail func(context.Context) error, category string, status int) {
+	t.Helper()
 	f := newDiagFake()
 	f.tasksFor = func(generation, image string) []engine.ServiceTask {
 		if strings.Contains(image, strings.Repeat("b", 64)) {
@@ -939,11 +981,23 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 	}
 	f.diagnose = exitedContainers(2, "starting")
 	c, s := diagControllerWithStore(f, openDurableStore(t))
-	first := Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}}
-	if op := admitAndDrain(t, c, first); op.State != "succeeded" {
-		t.Fatalf("first: %+v", op)
+	want := "compensation: created service could not be removed"
+	if restore {
+		first := Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: webManifest(testDeployTimeout, nil)}}
+		if op := admitAndDrain(t, c, first); op.State != "succeeded" {
+			t.Fatalf("first: %+v", op)
+		}
+		want = "compensation: restore update failed"
 	}
-	c.Engine = failingRestoreEngine{f}
+	var deadlineMS int64
+	c.Engine = failingCompensationEngine{f, func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			return errors.New("compensation has no recovery deadline")
+		}
+		deadlineMS = time.Until(deadline).Milliseconds()
+		return fail(ctx)
+	}}
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "test")
 	c.Log = logger
@@ -956,7 +1010,6 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 	if err != nil || lock.OperationID != op.ID {
 		t.Fatalf("lock: %+v, %v", lock, err)
 	}
-	const want = "compensation: restore update failed"
 	logged := output.String()
 	diagnostics := storedDiagnostics(t, s, op.ID)
 	public, err := json.Marshal(struct {
@@ -974,6 +1027,14 @@ func TestFailedCompensationRecordsCategoryAndKeepsLock(t *testing.T) {
 		t.Fatalf("want one compensation record, got %q", logged)
 	}
 	assertLocalOperation(t, records[0], op, "proj", "test", "admin", "")
+	var wantStatus any
+	if status != 0 {
+		wantStatus = float64(status)
+	}
+	if record := records[0].attr; record["failure"] != category || record["status"] != wantStatus ||
+		deadlineMS <= 0 || record["deadline_ms"] != float64(deadlineMS) {
+		t.Errorf("compensation record = %v, want failure=%s status=%d (omitted if zero) deadline_ms=%d", record, category, status, deadlineMS)
+	}
 	found := false
 	for _, d := range diagnostics {
 		if d.Error == want {
