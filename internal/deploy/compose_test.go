@@ -34,9 +34,9 @@ const hashOne = "database hash-0000000000000001\n"
 // fakeCompose answers the Compose CLI's config and hash calls with canned output, records every run, and reads the
 // project's files when up runs.
 type fakeCompose struct {
-	mu         sync.Mutex
-	config     string
-	hashes     string
+	mu     sync.Mutex
+	config string
+	hashes string
 	// refHashes and refErr answer `config --hash` run with an extra Compose file, the reference override, whose content
 	// and mode refFile and refMode record. With neither set, that run fails.
 	refHashes  string
