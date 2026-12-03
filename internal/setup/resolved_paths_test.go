@@ -2,7 +2,6 @@ package setup
 
 import (
 	"context"
-	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -20,12 +19,10 @@ func realpathAnswer(script string, resolve func(string) string) Result {
 type resolveRunner struct {
 	Runner
 	answer func(script string) (Result, error)
-	asked  bool
 }
 
 func (r *resolveRunner) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
 	if setuptest.IsResolveScript(script) {
-		r.asked = true
 		return r.answer(script)
 	}
 	return r.Runner.Run(ctx, script, stdin)
@@ -45,39 +42,64 @@ func aliasedSession(t *testing.T, dry bool) (*Session, *agentFake) {
 	t.Helper()
 	exe := elfFile(t, emX86)
 	f := setUpAgent(t, exe)
+	// shop/p6 has no state or key yet, so the key step would prepare its directories and generate its key.
+	f.probe = without(setuptest.NewProbeFacts("p6net").Installed(fileHash(t, exe), sha256Hex(unitContent())).Lines(),
+		"state_dir_stat=", "state_db=", "key_sha=", "key_stat=")
 	f.config, _ = existingConfig(t, func(c *agent.Config) { c.KeyFile = "/srv/hosted/shop/p6/key.next" })
 	s := agentSession(t, f, exe, dry, func(o *Options) { o.Env, o.Network = "p6", "p6net" })
 	return s, f
 }
 
-func TestConfigStepRefusesEnvironmentsThatOverlapOnTheServer(t *testing.T) {
+// runResolved runs setup against the aliased server with answer as its realpath answers. It returns the step results, and
+// the scripts that changed the server.
+func runResolved(t *testing.T, dry bool, answer func(script string) (Result, error)) ([]StepResult, bool, []string) {
+	t.Helper()
+	s, f := aliasedSession(t, dry)
+	s.R = &resolveRunner{Runner: f, answer: answer}
+	got, ok := runSteps(s)
+	var writes []string
+	for _, c := range f.calls {
+		if agentChange(c.script) {
+			writes = append(writes, c.script)
+		}
+	}
+	return got, ok, writes
+}
+
+// checkRefusedBeforeAnyWrite asserts that setup stopped at the check step with want, before any script changed the server.
+func checkRefusedBeforeAnyWrite(t *testing.T, got []StepResult, ok bool, writes []string, want string) {
+	t.Helper()
+	if ok || len(got) == 0 {
+		t.Fatalf("setup succeeded: %s", statuses(got))
+	}
+	if len(writes) != 0 {
+		t.Errorf("setup changed the server before the refusal: %q", writes)
+	}
+	if last := got[len(got)-1]; last.Step != "check" || last.Status != StatusFailed || last.Detail != want {
+		t.Errorf("stopped at %+v, want check failed with %q", last, want)
+	}
+}
+
+func TestSetupRefusesEnvironmentsThatOverlapOnTheServerBeforeAnyWrite(t *testing.T) {
 	for _, dry := range []bool{false, true} {
-		s, f := aliasedSession(t, dry)
-		r := &resolveRunner{Runner: f, answer: func(script string) (Result, error) { return realpathAnswer(script, srvHostedServer), nil }}
-		s.R = r
-		_, _, err := configStep(context.Background(), s)
-		want := "the agent configuration would not be valid on the server: hosted environment paths overlap: shop/p5 and shop/p6"
-		if err == nil || err.Error() != want {
-			t.Fatalf("dry run %t: got %v, want %q", dry, err, want)
-		}
-		if f.ran(configPath+".new") || s.staged.Config {
-			t.Errorf("dry run %t: the configuration was staged", dry)
-		}
+		t.Run(map[bool]string{false: "real", true: "dry run"}[dry], func(t *testing.T) {
+			got, ok, writes := runResolved(t, dry, func(script string) (Result, error) { return realpathAnswer(script, srvHostedServer), nil })
+			checkRefusedBeforeAnyWrite(t, got, ok, writes, "the agent configuration would not be valid on the server: hosted environment paths overlap: shop/p5 and shop/p6")
+		})
 	}
 }
 
-func TestConfigStepAcceptsPathsThatDoNotOverlapOnTheServer(t *testing.T) {
+func TestSetupAcceptsPathsThatDoNotOverlapOnTheServer(t *testing.T) {
 	s, f := aliasedSession(t, false)
-	r := &resolveRunner{Runner: f, answer: func(script string) (Result, error) {
-		return realpathAnswer(script, nil), nil
-	}}
-	s.R = r
-	if _, _, err := configStep(context.Background(), s); err != nil || !r.asked || !f.ran(configPath+".new") {
-		t.Fatalf("err=%v asked=%t", err, r.asked)
+	asked := 0
+	s.R = &resolveRunner{Runner: f, answer: func(script string) (Result, error) { asked++; return realpathAnswer(script, nil), nil }}
+	got, ok := runSteps(s)
+	if !ok || asked != 1 || !f.ran(configPath+".new") {
+		t.Fatalf("ok=%t asked=%d: %s", ok, asked, statuses(got))
 	}
 }
 
-func TestConfigStepRefusesAnIncompleteResolveAnswer(t *testing.T) {
+func TestSetupRefusesAnIncompleteResolveAnswer(t *testing.T) {
 	transport := &SSHTransportError{Target: "ops@s1"}
 	identity := func(script string) Result { return realpathAnswer(script, nil) }
 	for _, tc := range []struct {
@@ -116,15 +138,8 @@ func TestConfigStepRefusesAnIncompleteResolveAnswer(t *testing.T) {
 		}, resolveFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f := aliasedSession(t, false)
-			s.R = &resolveRunner{Runner: f, answer: tc.answer}
-			_, _, err := configStep(context.Background(), s)
-			if err == nil || err.Error() != tc.want || tc.name == "transport" && !errors.Is(err, transport) {
-				t.Fatalf("got %v, want %q", err, tc.want)
-			}
-			if f.ran(configPath + ".new") {
-				t.Error("the configuration was written")
-			}
+			got, ok, writes := runResolved(t, false, tc.answer)
+			checkRefusedBeforeAnyWrite(t, got, ok, writes, tc.want)
 		})
 	}
 }

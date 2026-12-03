@@ -51,6 +51,8 @@ func (f *fakeServer) Run(ctx context.Context, script string, stdin io.Reader) (R
 		return Result{Stdout: []byte(f.uid + "\n" + f.user + "\n")}, nil
 	case strings.Contains(script, "echo \"os=$(uname"):
 		return Result{Stdout: []byte(strings.Join(f.probe, "\n") + "\n")}, nil
+	case setuptest.IsResolveScript(script):
+		return Result{Stdout: setuptest.RealpathAnswer(script, nil)}, nil
 	}
 	if f.failOn != "" && strings.Contains(script, f.failOn) {
 		return Result{Stdout: []byte(f.installTail), Stderr: []byte(f.failMessage), Code: 1}, nil
@@ -608,7 +610,7 @@ func assertOnlyReads(t *testing.T, f *fakeServer) {
 	t.Helper()
 	for _, s := range f.scripts {
 		switch {
-		case s == loginScript, strings.Contains(s, "uname -s"):
+		case s == loginScript, strings.Contains(s, "uname -s"), setuptest.IsResolveScript(s):
 		default:
 			t.Errorf("a dry run sent %q", s)
 		}

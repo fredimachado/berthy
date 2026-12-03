@@ -302,7 +302,13 @@ func checkStep(ctx context.Context, s *Session) (string, string, error) {
 	if err := s.resolveListen(ctx, f); err != nil {
 		return "", "", err
 	}
-	if _, err := s.desiredFile(f); err != nil {
+	cfg, err := s.desiredFile(f)
+	if err != nil {
+		return "", "", err
+	}
+	// Before any step writes on the server: the key step prepares this environment's paths, which a symlink can alias. A
+	// token or the listen address does not change the paths later steps write, so this one check covers the run.
+	if err := s.checkResolvedPaths(ctx, cfg); err != nil {
 		return "", "", err
 	}
 	assigned := false

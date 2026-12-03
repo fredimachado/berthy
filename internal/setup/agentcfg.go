@@ -692,9 +692,6 @@ func configStep(ctx context.Context, s *Session) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if err := s.checkResolvedPaths(ctx, cfg); err != nil {
-		return "", "", err
-	}
 	want, err := marshalConfig(cfg)
 	if err != nil {
 		return "", "", err
