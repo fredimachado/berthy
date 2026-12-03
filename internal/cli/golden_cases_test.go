@@ -17,6 +17,27 @@ import (
 	"berthy/internal/setup"
 )
 
+func goldenSkillInstall(t *testing.T, refuse bool) string {
+	relative := filepath.Join(".agents", "skills")
+	dir := filepath.Join(t.TempDir(), relative)
+	path := filepath.Join(dir, "berthy", "SKILL.md")
+	wantCode := 0
+	if refuse {
+		wantCode = 1
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("# My skill\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errs := runCLI("skill", "install", "--dir", dir)
+	if code != wantCode || (refuse && out != "") || (!refuse && errs != "") {
+		t.Fatalf("skill install exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	return strings.ReplaceAll(out+errs, path, filepath.ToSlash(filepath.Join(relative, "berthy", "SKILL.md")))
+}
+
 func goldenSetup(t *testing.T) string {
 	t.Setenv("NO_COLOR", "1")
 	old := hiddenInput

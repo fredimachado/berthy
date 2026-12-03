@@ -93,6 +93,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Local: it prints the manifest reference built into this binary and needs no agent, manifest or config.
 		return runDocs(args, out, errout)
 	}
+	if cmd == "skill" {
+		return runSkill(args, out, errout)
+	}
 	if cmd == "config" && len(args) > 0 && args[0] == configSchemaSubcommand {
 		// Local too, and the same for every environment, so it takes no -e.
 		return runConfigSchema(args[1:], out, errout)

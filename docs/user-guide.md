@@ -2767,6 +2767,29 @@ A snapshot taken before the rotation needs the old key. `state-restore` names th
 
 The agent can control Docker, which is as good as root on the server. You may want an AI agent to **look at** production, and even **ask for** changes, but not to make them unreviewed. A protected environment does that.
 
+#### Install the Berthy skill
+
+Run `berthy skill install` from your project root to give your AI agent the
+Berthy workflows that ship with your CLI.
+
+<!-- berthy-output: skill-install.golden -->
+```text
+Installed Berthy skill at .agents/skills/berthy/SKILL.md
+For Claude Code, use --dir .claude/skills.
+```
+
+`--dir DIR` writes to `DIR/berthy/SKILL.md`. `--user` writes to
+`~/.agents/skills/berthy/SKILL.md` on every platform. Use
+`berthy skill print` to read the same version-stamped skill on stdout.
+
+Run install again after upgrading Berthy to replace a stamped file. An
+unstamped file stays in place and install exits 1.
+
+<!-- berthy-output: skill-install-refusal.golden -->
+```text
+refusing to replace .agents/skills/berthy/SKILL.md because it was not written by berthy skill install
+```
+
 #### What `protected: true` does
 
 - It **admits only image digests.** A human admin can pick a tag in the CLI. The agent still receives the resolved digest (step 4).
@@ -3286,6 +3309,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | `config show` | `-e`, `--manifest-dir`, `--json`, `--origin` | Print the merged manifest. With `--origin`, one line per value with the file and line that set it, or `default`. |
 | `config schema` | `--overlay` | Print a JSON Schema (draft-07) of the manifest, or with `--overlay` of an overlay, for an editor. Needs no `-e`. |
 | `docs` | an optional section name | Print the manifest reference, or one section of it, such as `docs backups`. |
+| `skill print`, `skill install` | `--dir DIR` or `--user` for install | Print the version-stamped Berthy skill or install it under `.agents/skills` by default. |
 | `agent token` | `--project`, `-e`, `--agent`, `--name`, `--scope read\|deploy\|admin`, `--config` | Make a token offline and print it once, with its digest and the object for the `tokens` list of `agent.json`, and a `context add` line for another machine. No agent, no network. To make a token on a running agent, use `token create`. |
 | `state-restore` | `--project`, `--manifest-dir`, `--endpoint`, `--bucket`, `--region`, `--object`, `--out`, `--key-file` | Rebuild the agent's state from a snapshot. `--project` may be omitted when the manifest or the bucket names one project for the snapshot's environment. Credentials from `BERTHY_S3_ACCESS_KEY` and `BERTHY_S3_SECRET_KEY`. |
 | `agent` | `--config <file>` | Run the agent (Linux only). `berthy.service` runs this. |

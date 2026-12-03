@@ -24,6 +24,8 @@ func runNamedHelp(args []string, out, errout io.Writer, dir string) int {
 
 func hasHelpSubcommand(cmd, sub string) bool {
 	switch cmd {
+	case "skill":
+		return sub == "print" || sub == "install"
 	case "context":
 		_, ok := contextCommands[sub]
 		return ok

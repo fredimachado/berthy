@@ -23,7 +23,7 @@ var deploymentCommands = []string{"config", "versions", "promote", "deploy", "ap
 var readCommandNames = []string{"ps", "describe", "stats", "logs", "df", "doctor", "checks", "jobs", "agent-info"}
 
 // localCommands are the public built-ins that never call the agent through a manifest alias: they serve, set up or print locally.
-var localCommands = []string{"help", "version", "docs", "mcp", "ui", "setup", "context", "state-restore", "agent"}
+var localCommands = []string{"help", "version", "docs", "skill", "mcp", "ui", "setup", "context", "state-restore", "agent"}
 
 // helperCommands are internal entry points. They stay in builtinCommands so aliases cannot take their names, but bare usage omits them.
 var helperCommands = []string{"probe-helper", "volume-archive", "volume-extract"}
@@ -38,6 +38,7 @@ var commandSummaries = map[string]string{
 	"help":          "List commands and their summaries",
 	"version":       "Print the CLI version and platform",
 	"docs":          "Print the manifest reference",
+	"skill":         "Print or install the Berthy skill",
 	"mcp":           "Run the MCP server on standard input and output",
 	"ui":            "Open the terminal UI",
 	"setup":         "Prepare a server and install or upgrade the agent",

@@ -43,9 +43,9 @@ refuses a manifest with an unknown key.
 None of these needs an agent or a token. Run `berthy docs <section>` before you
 write that section of a manifest.
 
-Only `ps` answers `--help`. Every other command refuses a flag it does not
-read and exits `2`, so `berthy deploy --help` teaches you nothing. Use the
-command list at the end of this file.
+Run `berthy help` to list commands and `berthy help <command>` to see a
+command's usage and flags. A command also shows its help with `-h` or
+`--help`.
 
 Most commands take `--json` and then print exactly one JSON object. Use it when
 you need to read a result, instead of parsing the text.
@@ -335,40 +335,3 @@ To connect it, the person adds this to the client's `.mcp.json`:
 ```
 
 The variable name is the one `berthy context list` shows for that environment.
-
-## Commands
-
-Scope is the least token that may run the command: `read`, then `deploy`, then
-`admin`. Every command that talks to an agent also takes `-e ENV`, and most
-take `--json`.
-
-Read, with a `read` token:
-
-- `ps [--all]`: apps, replicas, health, running images.
-- `describe APP`: one app in full.
-- `logs APP [--tail N] [--since 10m] [--grep REGEX] [--role NAME]`. Do not use
-  `--follow`: it never returns.
-- `history APP`, `stats`, `df`, `doctor`, `checks`, `jobs`, `audit`,
-  `agent-info`, `lock status`, `backup list`, `ingress status`, `approvals`.
-- `wait APP --healthy [--timeout 5m]`: blocks until healthy, at most 10m.
-
-Change, with a `deploy` token:
-
-- `deploy APP --version REF [--dry-run] [--diff] [--commit SHA]`
-- `deploy --version APP=REF [--dry-run] [--diff]`: every app, in order.
-- `rollback APP [--to RELEASE_ID] [--dry-run]`
-- `restart APP [--role NAME] [--dry-run]`
-- `scale APP --role NAME --replicas N [--dry-run]`
-- `apply [--dry-run]`: environment settings such as probes and alerts, without
-  deploying an app.
-- `diagnostics OPERATION_ID`, `cancel OPERATION_ID`, `backup run NAME`,
-  `job run NAME`, `job logs NAME`.
-
-With an `admin` token, and usually the person's to run: `secret set`,
-`secret generate`, `secret import`, `secret list`, `secret rm`, `exec`, `run`,
-`restore`, `prune`, `remove`, `destroy`, `token create`, `token list`,
-`token revoke`, `approve`, `reject`.
-
-Local, with no agent: `setup`, `context add`, `context list`,
-`context remove`, `config validate`, `config show`, `config schema`, `docs`,
-`version`, `mcp`, `ui`.
