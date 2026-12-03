@@ -417,7 +417,7 @@ func TestGuardAcceptsAFirstApplyWithVolumesFrom(t *testing.T) {
 	runner := &fakeCompose{config: config, hashes: hashScale}
 	// Compose writes sidecar's hash from the service with its reference resolved to a container ID, so it never equals
 	// compose config --hash.
-	applied := []engine.ComposeContainer{keptComposeContainer("c1", "database", "hash-0000000000000001"), keptComposeContainer("s1", "sidecar", "resolved-hash-000000")}
+	applied := []engine.ComposeContainer{keptComposeContainer("c1", "database", "hash-0000000000000001"), keptComposeContainer("s1", "sidecar", sidecarResolved)}
 	runner.onUp = func(context.Context) { docker.containers = applied }
 	c, s := composeControllerWithStore(t, runner, docker, openDurableStore(t))
 	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("first", composeFileOne, composeApp(true))); got.State != "succeeded" {
@@ -428,7 +428,7 @@ func TestGuardAcceptsAFirstApplyWithVolumesFrom(t *testing.T) {
 	}
 	// The planner compares sidecar's label with the hash Compose computes with the reference resolved (#322), so an
 	// unchanged redeploy is accepted and keeps both containers.
-	runner.refHashes = "sidecar resolved-hash-000000\n"
+	runner.refHashes = "sidecar " + sidecarResolved + "\n"
 	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("again", composeFileOne, composeApp(true))); got.State != "succeeded" {
 		t.Fatalf("unchanged redeploy %s: %s", got.State, got.Err)
 	}

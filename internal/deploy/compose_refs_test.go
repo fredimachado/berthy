@@ -11,6 +11,16 @@ import (
 	"berthy/internal/engine"
 )
 
+// Resolved config hashes, in the form Compose prints and writes: 64 lowercase hex digits.
+var (
+	readerResolved  = strings.Repeat("1", 64)
+	readerChanged   = strings.Repeat("2", 64)
+	readerOther     = strings.Repeat("3", 64)
+	auxResolved     = strings.Repeat("4", 64)
+	netResolved     = strings.Repeat("5", 64)
+	sidecarResolved = strings.Repeat("6", 64)
+)
+
 // refsConfig is `compose config --format json` for a database service db and the services given as JSON members.
 func refsConfig(services string) string {
 	return `{"services":{"db":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]},` + services + `},"volumes":{"data":{"name":"shop-test-db_data"}}}`
@@ -64,8 +74,8 @@ func TestComposeServiceReferencesPlanKeepWhenUnchanged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Compose wrote reader's label from the service with its reference resolved, so the plain hash never matches it.
 			plan, runner := planRefs(t, true, refsConfig(`"reader":{"image":"alpine:3.20",`+tc.reader+`}`),
-				"db hash-db-000000001\nreader hash-reader-plain\n", "reader hash-reader-resolved\n",
-				refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", "hash-reader-resolved"))
+				"db hash-db-000000001\nreader hash-reader-plain\n", "reader "+readerResolved+"\n",
+				refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", readerResolved))
 			if got := actions(plan); got != "db=keep reader=keep" || len(plan.Blockers) != 0 {
 				t.Fatalf("plan %s, blockers %v", got, plan.Blockers)
 			}
@@ -89,8 +99,8 @@ func TestComposeServiceReferencesPlanKeepWhenUnchanged(t *testing.T) {
 func TestComposeChangedServiceWithReferencesPlansRecreate(t *testing.T) {
 	// An env change on reader changes the hash Compose computes with its reference resolved.
 	plan, _ := planRefs(t, true, refsConfig(`"reader":{"image":"alpine:3.20","volumes_from":["db"]}`),
-		"db hash-db-000000001\nreader hash-reader-plain\n", "reader hash-reader-changed\n",
-		refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", "hash-reader-resolved"))
+		"db hash-db-000000001\nreader hash-reader-plain\n", "reader "+readerChanged+"\n",
+		refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", readerResolved))
 	if got := actions(plan); got != "db=keep reader=recreate" {
 		t.Fatalf("plan %s", got)
 	}
@@ -107,9 +117,9 @@ func TestComposeRecreatedServiceRecreatesTheServicesThatReferenceIt(t *testing.T
 		`"net":{"image":"alpine:3.20","network_mode":"service:db"},"other":{"image":"alpine:3.20"}`)
 	plan, _ := planRefs(t, false, config,
 		"aux hash-aux-plain0\ndb hash-db-000000002\nnet hash-net-plain0\nother hash-other-00001\nreader hash-reader-plain\n",
-		"aux hash-aux-resolved\nnet hash-net-resolved\nreader hash-reader-resolved\n",
-		refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", "hash-reader-resolved"),
-		refsContainer("aux-id-1", "aux", "hash-aux-resolved"), refsContainer("net-id-1", "net", "hash-net-resolved"),
+		"aux "+auxResolved+"\nnet "+netResolved+"\nreader "+readerResolved+"\n",
+		refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", readerResolved),
+		refsContainer("aux-id-1", "aux", auxResolved), refsContainer("net-id-1", "net", netResolved),
 		refsContainer("other-id-1", "other", "hash-other-00001"))
 	if got, want := actions(plan), "aux=recreate db=recreate net=recreate other=keep reader=recreate"; got != want {
 		t.Fatalf("plan %s, want %s", got, want)
@@ -118,8 +128,8 @@ func TestComposeRecreatedServiceRecreatesTheServicesThatReferenceIt(t *testing.T
 
 func TestComposeReferencedServiceWithoutContainerRecreatesItsReferrer(t *testing.T) {
 	plan, runner := planRefs(t, false, refsConfig(`"reader":{"image":"alpine:3.20","volumes_from":["db"]}`),
-		"db hash-db-000000001\nreader hash-reader-plain\n", "reader hash-reader-resolved\n",
-		refsContainer("reader-id-1", "reader", "hash-reader-resolved"))
+		"db hash-db-000000001\nreader hash-reader-plain\n", "reader "+readerResolved+"\n",
+		refsContainer("reader-id-1", "reader", readerResolved))
 	if got := actions(plan); got != "db=create reader=recreate" {
 		t.Fatalf("plan %s", got)
 	}
@@ -135,7 +145,7 @@ func TestComposeScaledReferencedServiceRecreatesItsReferrer(t *testing.T) {
 	config := `{"services":{"db":{"image":"alpine:3.20","scale":2},"reader":{"image":"alpine:3.20","volumes_from":["db"]}}}`
 	db9 := refsContainer("db-id-9", "db", "hash-db-000000001")
 	db9.Name = "shop-test-db-db-9"
-	reader := refsContainer("reader-id-1", "reader", "hash-reader-resolved")
+	reader := refsContainer("reader-id-1", "reader", readerResolved)
 	for _, tc := range []struct {
 		name       string
 		containers []engine.ComposeContainer
@@ -145,7 +155,7 @@ func TestComposeScaledReferencedServiceRecreatesItsReferrer(t *testing.T) {
 		{"two of two", []engine.ComposeContainer{db9, refsContainer("db-id-1", "db", "hash-db-000000001"), reader}, "db=keep reader=keep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, _ := planRefs(t, false, config, "db hash-db-000000001\nreader hash-reader-plain\n", "reader hash-reader-resolved\n", tc.containers...)
+			plan, _ := planRefs(t, false, config, "db hash-db-000000001\nreader hash-reader-plain\n", "reader "+readerResolved+"\n", tc.containers...)
 			if got := actions(plan); got != tc.want {
 				t.Fatalf("plan %s, want %s", got, tc.want)
 			}
@@ -154,7 +164,7 @@ func TestComposeScaledReferencedServiceRecreatesItsReferrer(t *testing.T) {
 }
 
 func TestComposeReferenceHashFailureFallsBackToRecreate(t *testing.T) {
-	const resolved, plain = "hash-reader-resolved", "hash-reader-plain"
+	resolved, plain := readerResolved, "hash-reader-plain"
 	for _, tc := range []struct {
 		name, out, label string
 		err              error
@@ -162,10 +172,13 @@ func TestComposeReferenceHashFailureFallsBackToRecreate(t *testing.T) {
 		{"the run fails", "", resolved, errors.New("compose exited with status 15")},
 		{"a malformed hash", "reader not/a/hash\n", resolved, nil},
 		{"a missing line", "\n", resolved, nil},
-		{"a line too many", "reader hash-reader-resolved\ndb hash-db-000000001\n", resolved, nil},
-		{"another service", "db hash-reader-resolved\n", resolved, nil},
+		{"a line too many", "reader " + readerResolved + "\ndb hash-db-000000001\n", resolved, nil},
+		{"another service", "db " + readerResolved + "\n", resolved, nil},
 		// Two hashes for one service are no answer, whichever comes last.
-		{"a repeated service", "reader hash-reader-other0\nreader hash-reader-resolved\n", resolved, nil},
+		{"a repeated service", "reader " + readerOther + "\nreader " + readerResolved + "\n", resolved, nil},
+		// Compose prints a SHA-256 digest; anything else is no answer, even when the label holds the same text.
+		{"an invalid digest equal to the label", "reader hash-reader-resolved\n", "hash-reader-resolved", nil},
+		{"an uppercase digest equal to the label", "reader " + strings.ToUpper(strings.Repeat("ab", 32)) + "\n", strings.ToUpper(strings.Repeat("ab", 32)), nil},
 		// Without the resolved hash, a label equal to the plain hash proves nothing: reader moved from
 		// volumes_from container:db, whose hash names the bare db, to the service db, which Compose resolves to an ID.
 		{"the run fails and the label equals the plain hash", "", plain, errors.New("compose exited with status 15")},
@@ -211,8 +224,8 @@ func TestGuardedUpKeepsAServiceThatSharesAnOutsideContainer(t *testing.T) {
 	// Compose hashes volumes_from container:backup as the bare name backup. With the hash resolved the same way, the
 	// guard sees the unchanged service as kept, not as diverged.
 	config := `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]},"sidecar":{"image":"alpine:3.20","volumes_from":["container:backup"]}},"volumes":{"data":{"name":"shop-test-db_data"}}}`
-	docker := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"), keptComposeContainer("s1", "sidecar", "resolved-hash-000000"))
-	runner := &fakeCompose{config: config, hashes: hashScale, refHashes: "sidecar resolved-hash-000000\n"}
+	docker := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"), keptComposeContainer("s1", "sidecar", sidecarResolved))
+	runner := &fakeCompose{config: config, hashes: hashScale, refHashes: "sidecar " + sidecarResolved + "\n"}
 	c, _ := composeController(t, runner, docker)
 	if got := deployCompose(t, c, Actor{ID: "admin", Admin: true}, composeReq("again", composeFileOne, composeApp(true))); got.State != "succeeded" {
 		t.Fatalf("unchanged redeploy %s: %s", got.State, got.Err)

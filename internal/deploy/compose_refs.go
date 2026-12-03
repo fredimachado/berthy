@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -149,9 +150,13 @@ func (c *Controller) readRefHashes(ctx context.Context, project, dir string, ove
 		return nil, false
 	}
 	for _, name := range names {
-		if hashes[name] == "" {
+		if !composeConfigHash.MatchString(hashes[name]) {
 			return nil, false
 		}
 	}
 	return hashes, true
 }
+
+// composeConfigHash matches the config hash Compose computes (ServiceHash, the same in v2.39.4 and v5.5.1): a SHA-256 digest
+// as 64 lowercase hex digits. readRefHashes takes nothing else as an answer, whatever the container's label holds.
+var composeConfigHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
