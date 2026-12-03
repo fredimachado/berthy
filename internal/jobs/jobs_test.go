@@ -1093,51 +1093,48 @@ func TestATimedOutRunThatLeavesNoExecFreesTheJob(t *testing.T) {
 	}
 }
 
-func (f *fakeExecs) questions() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.asked)
-}
-
-// A backup that waits behind a command left running asks Docker with growing pauses rather than at every poll, logs a failing
-// Docker once, and still gives up at once when its context ends.
-func TestRunHeldBacksOffWhileACommandLeftRunningHoldsTheJob(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		execs := &fakeExecs{err: errors.New("Docker said secret-detail")}
-		r, started := lingeringRig(t, execs)
-		var logs bytes.Buffer
-		r.sched.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-		if run, err := r.sched.RunAndWait(context.Background(), "dump", "manual"); err != nil || run.Status != "failed" {
-			t.Fatalf("run %+v %v", run, err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			_, _, err := r.sched.RunHeld(ctx, "dump")
-			done <- err
-		}()
-		<-time.After(time.Minute)
-		synctest.Wait()
-		// Polling every 50 ms would ask 1200 times in the minute.
-		if n := execs.questions(); n < 2 || n > 10 {
-			t.Fatalf("asked Docker %d times in a minute", n)
-		}
-		if n := bytes.Count(logs.Bytes(), []byte("cannot tell whether the command of dump that outlived its run has ended")); n != 1 {
-			t.Fatalf("logged the failing Docker %d times: %s", n, logs.String())
-		}
-		cancel()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("RunHeld ended with %v", err)
-			}
-		default:
-			t.Fatal("RunHeld did not give up when its context ended")
-		}
-		if started() != 1 {
-			t.Fatalf("%d runs started", started())
-		}
-	})
+// A backup whose `before` job is held only by a command a timed-out run left running fails at once rather than waiting for
+// a command that may never end. The claim stays: no second run starts. A Docker that cannot answer gives the same refusal
+// and is logged once.
+func TestRunHeldRefusesAJobThatACommandLeftRunningHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer error
+	}{{"the command runs", nil}, {"Docker cannot say", errors.New("Docker said secret-detail")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				execs := &fakeExecs{running: true, err: tc.answer}
+				r, started := lingeringRig(t, execs)
+				var logs bytes.Buffer
+				r.sched.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+				if run, err := r.sched.RunAndWait(context.Background(), "dump", "manual"); err != nil || run.Status != "failed" {
+					t.Fatalf("run %+v %v", run, err)
+				}
+				// The deadline only turns a RunHeld that waits into a failure instead of a hang.
+				ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+				defer cancel()
+				begin := time.Now()
+				run, release, err := r.sched.RunHeld(ctx, "dump")
+				if !errors.Is(err, ErrCommandLeftRunning) || err.Error() != "previous run may still be running" || release != nil || run.ID != 0 {
+					t.Fatalf("RunHeld = %+v, release %v, %v", run, release != nil, err)
+				}
+				if waited := time.Since(begin); waited != 0 {
+					t.Fatalf("RunHeld waited %v", waited)
+				}
+				if _, err := r.sched.Start(context.Background(), "dump", "manual"); !errors.Is(err, ErrJobRunning) {
+					t.Fatalf("manual run after the refusal: %v", err)
+				}
+				if n := started(); n != 1 {
+					t.Fatalf("%d runs started", n)
+				}
+				want := 0
+				if tc.answer != nil {
+					want = 1
+				}
+				if n := bytes.Count(logs.Bytes(), []byte("cannot tell whether the command of dump that outlived its run has ended")); n != want {
+					t.Fatalf("logged the failing Docker %d times: %s", n, logs.String())
+				}
+			})
+		})
+	}
 }

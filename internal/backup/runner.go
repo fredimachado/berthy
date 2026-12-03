@@ -556,11 +556,15 @@ func (p *Pending) Execute(ctx context.Context) Result {
 func IsChangedFilesDetail(detail string) bool { return changedFilesDetail.MatchString(detail) }
 
 // prepare runs the backup's `before` job and holds it. A job that does not succeed fails the preparation, and releases the job.
+// A job that a command left running by an earlier run still holds fails it with the scheduler's fixed reason.
 func (p *Pending) prepare(ctx context.Context) (func(), error) {
 	if p.r.Jobs == nil {
 		return nil, errors.New("jobs unavailable")
 	}
 	job, release, err := p.r.Jobs.RunHeld(ctx, p.backup.Before)
+	if errors.Is(err, jobs.ErrCommandLeftRunning) {
+		return nil, jobs.ErrCommandLeftRunning
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			p.r.logf(ctx, "backup %s: preparation job %s could not run", p.run.Backup, p.backup.Before)

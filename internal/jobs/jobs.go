@@ -29,6 +29,9 @@ var (
 	ErrJobRunning = errors.New("job is already running")
 	// ErrUnknownJob means the running manifest has no job with that name.
 	ErrUnknownJob = errors.New("unknown job")
+	// ErrCommandLeftRunning means only a command that a timed-out or canceled run left running holds the job, or Docker
+	// cannot say whether it has ended. Nothing bounds that command, so a caller that needs the job does not wait for it.
+	ErrCommandLeftRunning = errors.New(unsureDetail)
 )
 
 // Outcome is how a run of a job ended.
@@ -446,21 +449,17 @@ func (s *Scheduler) RunAndWait(ctx context.Context, name, trigger string) (state
 	return s.execute(ctx, m, name, job, run, "failed", "run canceled"), nil
 }
 
-// holdPoll is how often RunHeld looks again at a job that is running. While only a command left running holds the job, each
-// look asks Docker, so the pause starts at lingerPoll and doubles up to lingerPollMax.
-const (
-	holdPoll      = 50 * time.Millisecond
-	lingerPoll    = time.Second
-	lingerPollMax = 30 * time.Second
-)
+// holdPoll is how often RunHeld looks again at a job whose run is in progress.
+const holdPoll = 50 * time.Millisecond
 
 // RunHeld runs the job once for a volume backup, and keeps it marked running until the returned release is called. It first
-// waits for an active run of the job to finish, so the backup never cuts one short. While the job is held, an occurrence
-// that arrives is recorded as skipped, as for any run in progress. The run is recorded with trigger "backup"; a command
-// that fails is a finished run with status failed, not an error. The release is safe to call more than once. A canceled ctx
-// ends the wait, or the run, and no release is returned with an error.
+// waits for an active run of the job to finish, so the backup never cuts one short; that run ends by its time limit. A job
+// that only a command left running by a timed-out or canceled run holds is refused at once with ErrCommandLeftRunning:
+// nothing bounds that command, and the backup would otherwise stay running, with its volume claimed, until it ends. While
+// the job is held, an occurrence that arrives is recorded as skipped, as for any run in progress. The run is recorded with
+// trigger "backup"; a command that fails is a finished run with status failed, not an error. The release is safe to call
+// more than once. A canceled ctx ends the wait, or the run, and no release is returned with an error.
 func (s *Scheduler) RunHeld(ctx context.Context, name string) (state.JobRun, func(), error) {
-	var linger time.Duration
 	for {
 		m, job, run, err := s.begin(ctx, name, "backup")
 		switch {
@@ -471,18 +470,13 @@ func (s *Scheduler) RunHeld(ctx context.Context, name string) (state.JobRun, fun
 			return s.execute(ctx, m, name, job, run, "failed", "run canceled"), release, nil
 		case !errors.Is(err, ErrJobRunning):
 			return state.JobRun{}, nil, err
-		}
-		pause := holdPoll
-		if s.lingers(name) {
-			linger = min(max(2*linger, lingerPoll), lingerPollMax)
-			pause = linger
-		} else {
-			linger = 0
+		case s.lingers(name):
+			return state.JobRun{}, nil, ErrCommandLeftRunning
 		}
 		select {
 		case <-ctx.Done():
 			return state.JobRun{}, nil, ctx.Err()
-		case <-time.After(pause):
+		case <-time.After(holdPoll):
 		}
 	}
 }

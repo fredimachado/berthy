@@ -13,9 +13,12 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_PASSWORD: \${POSTGRES_PASSWORD}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
   side:
     image: $REG/e2e/web@$WEB_V1_DIGEST
     entrypoint: ["sleep", "3600"]
+volumes:
+  pgdata: {}
 YML
 
 # The manifest has the image app web (from base_manifest) and the Compose app db. POSTGRES_PASSWORD reaches the project's
@@ -88,15 +91,30 @@ expect_contains "the refusal says to use --role" "$out" "use --role for an image
 
 # A Compose job runs as an exec, which Docker cannot stop: a cancel ends the run, and the command goes on. Until Docker says
 # it has ended, the job counts as running and another run is refused. The command blocks on a FIFO until it is fed, and
-# leaves a marker on its way out so the run after it ends at once.
-cat >> "$MAN/berthy.yml" <<'YML'
+# leaves a marker on its way out so the run after it ends at once. The volume backup pgdata needs that job first.
+cat >> "$MAN/berthy.yml" <<YML
 jobs:
   hang:
     app: db
     service: postgres
     timeout: 5m
     command: ["sh", "-c", "[ -e /tmp/hang.done ] && exit 0; mkfifo /tmp/hang.fifo && cat /tmp/hang.fifo && rm /tmp/hang.fifo && touch /tmp/hang.done"]
+destinations:
+  offsite:
+    type: s3
+    endpoint: http://$S3_LISTEN
+    bucket: $S3_BUCKET
+    access_key_secret: S3_ACCESS_KEY
+    secret_key_secret: S3_SECRET_KEY
+backups:
+  pgdata:
+    app: db
+    volume: pgdata
+    before: hang
+    destination: offsite
 YML
+printf 'AKIAE2ETESTACCESS' | adm secret set S3_ACCESS_KEY > /dev/null 2>&1
+printf 'e2e-test-secret-key-0123456789' | adm secret set S3_SECRET_KEY > /dev/null 2>&1
 out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy the Compose app with a job" 0 "$code" "$out"
 adm job run hang > "$LOG/08a-hang.out" 2>&1 &
@@ -130,6 +148,11 @@ expect_code "the cancelled job's command still runs" 0 "$code" "$out"
 out=$(adm job run hang 2>&1); code=$?
 expect_code "a run while the command still runs is refused" 1 "$code" "$out"
 expect_contains "the refusal says the job is running" "$out" "job is already running"
+# A backup does not wait for a command that nothing bounds: one whose `before` job the command holds fails at once. timeout
+# turns a backup that waits into a failure instead of a hang.
+out=$(timeout 120 "$BIN" backup -e "$ENVN" --config "$RUN/admin.json" run pgdata 2>&1); code=$?
+expect_code "a backup whose before job the command holds fails" 1 "$code" "$out"
+expect_contains "the backup says the previous run may still be running" "$out" "preparation failed: previous run may still be running"
 # The write opens the FIFO, which waits for its reader; timeout bounds it if the command is gone.
 out=$(adm exec db --service postgres -- timeout 30 sh -c 'echo go > /tmp/hang.fifo' 2>&1); code=$?
 expect_code "feed the job's command so it ends" 0 "$code" "$out"
