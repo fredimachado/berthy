@@ -376,7 +376,10 @@ func TestFailedSendIsRetriedAndStateAdvances(t *testing.T) {
 func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 	for _, name := range []string{"undelivered incident", "delivered incident", "failed summary survives restart"} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			if err := state.CopyTestDatabase(dir); err != nil {
 				t.Fatal(err)
 			}
