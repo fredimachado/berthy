@@ -66,12 +66,29 @@ failed=0
 docker_stopped=0
 for index in "${!names[@]}"; do
   name=${names[index]}
-  if ! D_TIMEOUT=30 d info >/dev/null 2>&1; then
-    if [ "$index" -eq 0 ]; then
-      echo "Docker stopped answering before $name; the remaining scenarios did not run"
-    else
-      echo "Docker stopped answering after ${names[index-1]}; the remaining scenarios did not run"
+  info_rc=0
+  info=$(D_TIMEOUT=30 d info 2>&1) || info_rc=$?
+  swarm_rc=0
+  if [ "$info_rc" -eq 0 ]; then
+    swarm=$(D_TIMEOUT=30 d node ls 2>&1) || swarm_rc=$?
+  fi
+  if [ "$info_rc" -ne 0 ] || [ "$swarm_rc" -ne 0 ]; then
+    docker_status=Docker
+    if [ "$swarm_rc" -ne 0 ]; then
+      docker_status='Docker Swarm'
     fi
+    if [ "$index" -eq 0 ]; then
+      echo "$docker_status stopped answering before $name; the remaining scenarios did not run"
+    else
+      echo "$docker_status stopped answering after ${names[index-1]}; the remaining scenarios did not run"
+    fi
+    mkdir -p "$E2E_ROOT/runs"
+    {
+      printf 'docker info exited %s\n%s\n' "$info_rc" "$info"
+      if [ "$swarm_rc" -ne 0 ]; then
+        printf 'docker node ls exited %s\n%s\n' "$swarm_rc" "$swarm"
+      fi
+    } >"$E2E_ROOT/runs/docker-probe.log"
     docker_stopped=1
     for skipped in "${names[@]:index}"; do
       results+=("NOT RUN  $skipped")
