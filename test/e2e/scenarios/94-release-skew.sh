@@ -6,15 +6,23 @@ set -euo pipefail
 . "$REPO/test/e2e/setup-v080-fixture.sh"
 umask 077
 
-previous=v0.9.1
-candidate_stamp=v1.0.0-rc.0
+repo_git=(git -c safe.directory="$REPO" -C "$REPO")
+# Only stable release tags qualify, and HEAD itself may already carry the next release tag.
+mapfile -t release_tags < <("${repo_git[@]}" tag --list 'v*' | sed -nE 's/^(v[0-9]+\.[0-9]+\.[0-9]+)$/--match=\1/p')
+if [ "${#release_tags[@]}" -eq 0 ] || \
+  ! previous=$("${repo_git[@]}" describe --tags --abbrev=0 "${release_tags[@]}" HEAD^ 2>/dev/null); then
+  echo "94-release-skew: no stable release tag (vMAJOR.MINOR.PATCH) reachable from HEAD^" >&2
+  exit 1
+fi
+patch=${previous##*.}
+candidate_stamp="${previous%.*}.$((10#$patch + 1))"
 echo "skew: previous=$previous candidate=$candidate_stamp"
 private=$(mktemp -d /dev/shm/berthy-release-skew.XXXXXXXX)
 build_dir=$(mktemp -d "$RUN/release-skew-build.XXXXXXXX")
 released="$build_dir/released"
 candidate="$build_dir/candidate"
 mkdir "$build_dir/old-src"
-git -c safe.directory="$REPO" -C "$REPO" archive "$previous" | tar -x -C "$build_dir/old-src"
+"${repo_git[@]}" archive "$previous" | tar -x -C "$build_dir/old-src"
 stamped "$released" "$previous" "$build_dir/old-src"
 stamped "$candidate" "$candidate_stamp" "$SRC"
 start_setup_fixture
@@ -22,7 +30,7 @@ start_setup_fixture
 project=$PROJECT
 cfg="$private/config.json"
 manifest="$private/manifest"
-{ echo 'min_version: 0.9.0'; base_manifest; } > "$manifest/berthy.yml"
+{ printf 'min_version: %s\n' "${previous#v}"; base_manifest; } > "$manifest/berthy.yml"
 deploy_args=(web --manifest-dir "$manifest")
 
 agent_version() {
