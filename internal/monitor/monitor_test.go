@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -374,7 +376,7 @@ func TestFailedSendIsRetriedAndStateAdvances(t *testing.T) {
 }
 
 func TestRecoveryAfterAnAlertOutage(t *testing.T) {
-	for _, name := range []string{"undelivered incident", "delivered incident", "failed summary survives restart"} {
+	for _, name := range []string{"undelivered incident", "delivered incident", "failed summary survives restart", "two incidents in one outage", "failed recovery before another incident"} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "state")
 			if err := os.Mkdir(dir, 0700); err != nil {
@@ -389,8 +391,13 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 				c := &scripted{name: "probe:site", interval: time.Second, failures: 1}
 				r.checks = []Check{c}
 				hook := &recordTransport{status: http.StatusServiceUnavailable}
+				telegram := &recordTransport{status: http.StatusServiceUnavailable, reply: `{"ok":true}`}
 				notifier := func(context.Context) (Notifier, time.Duration, error) {
-					return &Webhook{URL: "https://example.test" + secretURLPath, Client: &http.Client{Transport: hook}}, 0, nil
+					webhook := &Webhook{URL: "https://example.test" + secretURLPath, Client: &http.Client{Transport: hook}}
+					if name == "two incidents in one outage" {
+						return Notifiers{webhook, &Telegram{Token: testToken, ChatID: "1", HTTP: &http.Client{Transport: telegram}}}, 0, nil
+					}
+					return webhook, 0, nil
 				}
 				r.m.Notifier = notifier
 				expectWebhook := func(calls int, text string) {
@@ -450,11 +457,56 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 					r.m.Notifier = notifier
 					r.step(time.Second)
 					expectWebhook(3, summary)
+				case "two incidents in one outage":
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					hook.status, telegram.status = http.StatusOK, http.StatusOK
+					const summary = "✅ demo/lab probe:site had 2 incidents (worst state critical) from 2026-11-16T10:00:01Z to 2026-11-16T10:00:04Z"
+					r.attach()
+					r.m.Notifier = notifier
+					r.step(27 * time.Second)
+					expectWebhook(2, summary)
+					body, err := telegram.last.GetBody()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer body.Close()
+					data, err := io.ReadAll(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					form, err := url.ParseQuery(string(data))
+					if err != nil || telegram.calls != 2 || form.Get("text") != summary {
+						t.Fatalf("Telegram attempts = %d, text = %q, error = %v, want two attempts and %q", telegram.calls, form.Get("text"), err, summary)
+					}
+				case "failed recovery before another incident":
+					hook.status = http.StatusOK
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					hook.status = http.StatusServiceUnavailable
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					expectWebhook(2, "✅ demo/lab probe:site recovered")
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					hook.status = http.StatusOK
+					r.step(28 * time.Second)
+					expectWebhook(3, "✅ demo/lab probe:site was critical from 2026-11-16T10:00:03Z to 2026-11-16T10:00:04Z")
 				}
-				calls := hook.calls
+				calls, telegramCalls := hook.calls, telegram.calls
 				r.step(time.Minute)
-				if hook.calls != calls {
-					t.Fatalf("delivered recovery repeated: %d attempts, want %d", hook.calls, calls)
+				if hook.calls != calls || telegram.calls != telegramCalls {
+					t.Fatalf("delivered recovery repeated: attempts webhook = %d and Telegram = %d, want %d and %d", hook.calls, telegram.calls, calls, telegramCalls)
 				}
 			})
 		})

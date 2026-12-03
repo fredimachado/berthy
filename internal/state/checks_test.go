@@ -119,11 +119,12 @@ func TestSchema25PreservesExistingCheckStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var incident string
-	var started, ended int64
-	err = s.db.QueryRowContext(ctx, `SELECT incident_state,incident_started,incident_ended FROM checks WHERE name='probe:site'`).Scan(&incident, &started, &ended)
-	if err != nil || incident != "" || started != 0 || ended != 0 {
-		t.Fatalf("incident on upgraded row = %q, %d, %d, error %v", incident, started, ended, err)
+	var incident, summary string
+	var started, delivered, summaryStarted, summaryEnded, summaryCount int64
+	err = s.db.QueryRowContext(ctx, `SELECT incident_state,incident_started,incident_delivered,summary_state,summary_started,summary_ended,summary_count FROM checks WHERE name='probe:site'`).
+		Scan(&incident, &started, &delivered, &summary, &summaryStarted, &summaryEnded, &summaryCount)
+	if err != nil || incident != "" || started != 0 || delivered != 0 || summary != "" || summaryStarted != 0 || summaryEnded != 0 || summaryCount != 0 {
+		t.Fatalf("upgraded row incident = (%q, %d, %d), summary = (%q, %d, %d, %d), error %v", incident, started, delivered, summary, summaryStarted, summaryEnded, summaryCount, err)
 	}
 	checks, err := s.Checks(ctx)
 	if err != nil || len(checks) != 1 || checks[0].State != "critical" || checks[0].Detail != "HTTP 503" || checks[0].Since.UnixMilli() != 5000 ||

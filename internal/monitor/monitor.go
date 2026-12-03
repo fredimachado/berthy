@@ -419,23 +419,27 @@ func (m *Monitor) apply(ctx context.Context, t *tracker, res Result, now time.Ti
 	if next.State != prev.State {
 		next.Since = now
 	}
-	if next.Incident.Ended.IsZero() {
-		switch {
-		case next.State == Warning || next.State == Critical:
-			if next.Incident.State == "" {
-				next.Incident = state.CheckIncident{State: next.State, Started: next.Since}
-			} else if next.State == Critical {
-				next.Incident.State = Critical
-			}
-		case next.State == OK && next.Incident.State != "":
-			if next.NotifiedState == Warning || next.NotifiedState == Critical {
-				next.Incident = state.CheckIncident{}
-			} else {
-				next.Incident.Ended = now
-			}
+	switch {
+	case next.State == Warning || next.State == Critical:
+		if next.Incident.State == "" {
+			next.Incident = state.CheckIncident{State: next.State, Started: next.Since}
+		} else if next.State == Critical {
+			next.Incident.State = Critical
 		}
+	case next.State == OK && next.Incident.State != "":
+		if !next.Incident.Delivered {
+			if next.Summary.Count == 0 {
+				next.Summary.State = next.Incident.State
+				next.Summary.Started = next.Incident.Started
+			} else if next.Incident.State == Critical {
+				next.Summary.State = Critical
+			}
+			next.Summary.Ended = now
+			next.Summary.Count++
+		}
+		next.Incident = state.CheckIncident{}
 	}
-	changed := next.State != prev.State || next.Detail != prev.Detail || !next.Since.Equal(prev.Since) || next.Incident != prev.Incident
+	changed := next.State != prev.State || next.Detail != prev.Detail || !next.Since.Equal(prev.Since) || next.Incident != prev.Incident || next.Summary != prev.Summary
 	t.cur = next
 	var storeErr error
 	if changed || t.dirty {
@@ -463,9 +467,10 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	failedAt := t.failedAt
 	m.mu.Unlock()
 	failing := cur.State == Warning || cur.State == Critical
-	summary := !cur.Incident.Ended.IsZero()
-	alert := summary || cur.State != "" && cur.State != Unknown && cur.State != cur.NotifiedState && (cur.State != OK || (cur.NotifiedState != "" && cur.NotifiedState != OK))
-	if !alert && (!failing || cur.NotifiedState != cur.State) {
+	summary := cur.Summary.Count > 0
+	alert := summary || failing && (!cur.Incident.Delivered || cur.State != cur.NotifiedState) ||
+		cur.State == OK && (cur.NotifiedState == Warning || cur.NotifiedState == Critical)
+	if !alert && !failing {
 		return
 	}
 	if !failedAt.IsZero() && now.Sub(failedAt) < retryAfter {
@@ -500,7 +505,9 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 		t.cur.NotifiedState = message.State
 		t.cur.Notified = now
 		if summary {
-			t.cur.Incident = state.CheckIncident{}
+			t.cur.Summary = state.CheckSummary{}
+		} else if failing {
+			t.cur.Incident.Delivered = true
 		}
 		t.dirty = true
 		if storeErr = m.Store.PutCheck(ctx, t.cur); storeErr == nil {
@@ -580,10 +587,14 @@ func normalize(r Result) Result {
 // alertOf is the alert for a stored state of a check. reminding selects the text sent again while a check keeps failing.
 func (m *Monitor) alertOf(name string, c state.CheckState, reminding bool) Alert {
 	a := Alert{Project: m.Project, Environment: m.Env, Server: m.Server, Kind: "check", Name: name, State: c.State, Detail: c.Detail, Since: c.Since}
-	if incident := c.Incident; !incident.Ended.IsZero() {
-		a.State, a.Detail, a.Since = OK, "", incident.Ended
-		a.Text = truncate(fmt.Sprintf("✅ %s %s was %s from %s to %s", a.Subject(), a.Name, incident.State,
-			incident.Started.UTC().Format(time.RFC3339), incident.Ended.UTC().Format(time.RFC3339)), maxMessage)
+	if summary := c.Summary; summary.Count > 0 {
+		a.State, a.Detail, a.Since = OK, "", summary.Ended
+		span := fmt.Sprintf("from %s to %s", summary.Started.UTC().Format(time.RFC3339), summary.Ended.UTC().Format(time.RFC3339))
+		text := fmt.Sprintf("✅ %s %s was %s %s", a.Subject(), a.Name, summary.State, span)
+		if summary.Count > 1 {
+			text = fmt.Sprintf("✅ %s %s had %d incidents (worst state %s) %s", a.Subject(), a.Name, summary.Count, summary.State, span)
+		}
+		a.Text = truncate(text, maxMessage)
 		return a
 	}
 	a.Text = message(a, reminding)

@@ -15,12 +15,21 @@ type CheckState struct {
 	NotifiedState       string
 	Notified            time.Time
 	Incident            CheckIncident
+	Summary             CheckSummary
 }
 
-// CheckIncident records the worst state of an ongoing failure, or of a recovery whose summary is still due.
+// CheckIncident records an ongoing failure and whether any channel received an alert for it.
 type CheckIncident struct {
+	State     string
+	Started   time.Time
+	Delivered bool
+}
+
+// CheckSummary combines recovered, unreported incidents while their delivery is pending.
+type CheckSummary struct {
 	State          string
 	Started, Ended time.Time
+	Count          int
 }
 
 // maxCheckDetail bounds the detail stored for one check.
@@ -44,7 +53,8 @@ func toMilli(t time.Time) int64 {
 
 // Checks returns the stored state of every check, sorted by name.
 func (s *Store) Checks(ctx context.Context) ([]CheckState, error) {
-	rows, err := s.query(ctx, `SELECT name,state,detail,since,notified_state,notified,incident_state,incident_started,incident_ended FROM checks WHERE environment=? ORDER BY name`, s.env)
+	rows, err := s.query(ctx, `SELECT name,state,detail,since,notified_state,notified,incident_state,incident_started,incident_delivered,
+		summary_state,summary_started,summary_ended,summary_count FROM checks WHERE environment=? ORDER BY name`, s.env)
 	if err != nil {
 		return nil, err
 	}
@@ -52,13 +62,15 @@ func (s *Store) Checks(ctx context.Context) ([]CheckState, error) {
 	var out []CheckState
 	for rows.Next() {
 		var c CheckState
-		var since, notified, started, ended int64
-		if err = rows.Scan(&c.Name, &c.State, &c.Detail, &since, &c.NotifiedState, &notified, &c.Incident.State, &started, &ended); err != nil {
+		var since, notified, started, summaryStarted, summaryEnded int64
+		if err = rows.Scan(&c.Name, &c.State, &c.Detail, &since, &c.NotifiedState, &notified, &c.Incident.State, &started, &c.Incident.Delivered,
+			&c.Summary.State, &summaryStarted, &summaryEnded, &c.Summary.Count); err != nil {
 			return nil, err
 		}
 		c.Since = fromMilli(since)
 		c.Notified = fromMilli(notified)
-		c.Incident.Started, c.Incident.Ended = fromMilli(started), fromMilli(ended)
+		c.Incident.Started = fromMilli(started)
+		c.Summary.Started, c.Summary.Ended = fromMilli(summaryStarted), fromMilli(summaryEnded)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -70,12 +82,15 @@ func (s *Store) PutCheck(ctx context.Context, c CheckState) error {
 	if c.Name == "" || len(c.Name) > 200 || !checkStates[c.State] || c.NotifiedState != "" && !checkStates[c.NotifiedState] || len(c.Detail) > maxCheckDetail {
 		return errors.New("invalid check state")
 	}
-	_, err := s.exec(ctx, `INSERT INTO checks(environment,name,state,detail,since,notified_state,notified,incident_state,incident_started,incident_ended)
-		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(environment,name) DO UPDATE SET state=excluded.state,detail=excluded.detail,
+	_, err := s.exec(ctx, `INSERT INTO checks(environment,name,state,detail,since,notified_state,notified,incident_state,incident_started,incident_delivered,
+		summary_state,summary_started,summary_ended,summary_count)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(environment,name) DO UPDATE SET state=excluded.state,detail=excluded.detail,
 		since=excluded.since,notified_state=excluded.notified_state,notified=excluded.notified,
-		incident_state=excluded.incident_state,incident_started=excluded.incident_started,incident_ended=excluded.incident_ended`,
+		incident_state=excluded.incident_state,incident_started=excluded.incident_started,incident_delivered=excluded.incident_delivered,
+		summary_state=excluded.summary_state,summary_started=excluded.summary_started,summary_ended=excluded.summary_ended,summary_count=excluded.summary_count`,
 		s.env, c.Name, c.State, c.Detail, toMilli(c.Since), c.NotifiedState, toMilli(c.Notified),
-		c.Incident.State, toMilli(c.Incident.Started), toMilli(c.Incident.Ended))
+		c.Incident.State, toMilli(c.Incident.Started), c.Incident.Delivered,
+		c.Summary.State, toMilli(c.Summary.Started), toMilli(c.Summary.Ended), c.Summary.Count)
 	return err
 }
 
