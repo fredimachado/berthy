@@ -20,7 +20,7 @@ type composeExpected struct {
 	ImageVolumes map[string]composeImageIdentity // by mount target, the held images com.docker.compose.image-volume-digest names
 	Volumes      []string                        // resolved names of the named volumes the service mounts; anonymous volumes are not listed
 	Networks     []string                        // IDs of the existing networks the service attaches to; none for a network_mode service
-	ServiceRefs  bool                            // the service has service references, so Compose hashes it with resolved container IDs
+	ServiceRefs  bool                            // referencedServices names a service, whose container ID Compose hashes in; the guard skips the hash
 }
 
 // composeImageIdentity is the two digests a Compose label may name an image by: Digest, the one Compose v5 writes, and
@@ -108,7 +108,7 @@ func composeServiceImageDigest(img engine.ImageContent, platform string) (string
 // (missing when Docker holds no such image) and network IDs by network key (missing when the network does not exist).
 // It makes no calls. Its error is composeServiceImageDigest's.
 func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, contents map[string]engine.ImageContent, networkIDs map[string]string) (composeExpected, error) {
-	w := composeExpected{HasImage: svc.Image != "", ServiceRefs: serviceRefs(svc)}
+	w := composeExpected{HasImage: svc.Image != "", ServiceRefs: len(referencedServices(svc)) > 0}
 	if img, ok := contents[svc.Image]; w.HasImage && ok {
 		d, err := composeServiceImageDigest(img, svc.Platform)
 		if err != nil {
@@ -148,22 +148,6 @@ func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, content
 	sort.Strings(w.Volumes)
 	sort.Strings(w.Networks)
 	return w, nil
-}
-
-// serviceRefs reports whether svc names another service of the project in volumes_from (no container: prefix), or with
-// service: in network_mode, ipc or pid.
-func serviceRefs(svc composeConfigService) bool {
-	for _, ref := range svc.VolumesFrom {
-		if !strings.HasPrefix(ref, "container:") {
-			return true
-		}
-	}
-	for _, mode := range []string{svc.NetworkMode, svc.Ipc, svc.Pid} {
-		if strings.HasPrefix(mode, "service:") {
-			return true
-		}
-	}
-	return false
 }
 
 // composeExpectations reads, for the configured services, the image contents and network IDs that composeExpectedFor
