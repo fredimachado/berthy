@@ -268,11 +268,11 @@ func (d *composeDocker) VolumeExists(_ context.Context, name string) (bool, erro
 	return d.volumes[name], nil
 }
 
-func (d *composeDocker) InspectVolume(_ context.Context, name string) (string, map[string]string, error) {
+func (d *composeDocker) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
 	if !d.volumes[name] {
-		return "", nil, &engine.StatusError{Code: 404}
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
 	}
-	return "local", nil, nil
+	return engine.VolumeInfo{Driver: "local"}, nil
 }
 
 func composeController(t *testing.T, runner *fakeCompose, docker *composeDocker) (*Controller, *state.Store) {
@@ -1477,11 +1477,11 @@ func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 
 type existingHostVolumeEngine struct{ *composeDocker }
 
-func (e existingHostVolumeEngine) InspectVolume(_ context.Context, name string) (string, map[string]string, error) {
+func (e existingHostVolumeEngine) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
 	if name == "host-backed" {
-		return "local", map[string]string{"type": "none", "o": "bind", "device": "/private/host/path"}, nil
+		return engine.VolumeInfo{Driver: "local", Options: map[string]string{"type": "none", "o": "bind", "device": "/private/host/path"}}, nil
 	}
-	return "", nil, &engine.StatusError{Code: 404}
+	return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
 }
 
 func TestExistingExternalHostVolumeNeedsAdmin(t *testing.T) {

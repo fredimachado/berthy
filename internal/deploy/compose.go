@@ -748,7 +748,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	}
 	check = "compose volumes"
 	inspector, _ := c.Engine.(interface {
-		InspectVolume(context.Context, string) (string, map[string]string, error)
+		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
 	hostVolumes := map[string]bool{}
 	for _, service := range cfg.Services {
@@ -760,11 +760,11 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			if inspector == nil {
 				return composeChecked{}, errComposeUnavailable
 			}
-			driver, options, err := inspector.InspectVolume(ctx, volume.Name)
+			info, err := inspector.InspectVolume(ctx, volume.Name)
 			if err != nil && !statusIs(err, 404) {
 				return composeChecked{}, errComposePlan
 			}
-			if err == nil && ((driver != "" && driver != "local") || len(options) > 0) {
+			if err == nil && ((info.Driver != "" && info.Driver != "local") || len(info.Options) > 0) {
 				hostVolumes[mount.Source] = true
 			}
 		}

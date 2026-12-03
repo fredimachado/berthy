@@ -138,8 +138,8 @@ func (d *destroyDocker) InspectContainer(ctx context.Context, id string) (engine
 	return d.volumeDocker.InspectContainer(ctx, id)
 }
 
-func (d *destroyDocker) InspectVolume(context.Context, string) (string, map[string]string, error) {
-	return "local", nil, nil
+func (d *destroyDocker) InspectVolume(context.Context, string) (engine.VolumeInfo, error) {
+	return engine.VolumeInfo{Driver: "local"}, nil
 }
 
 func (d *destroyDocker) ProjectVolumes(context.Context, string) ([]string, error) {
