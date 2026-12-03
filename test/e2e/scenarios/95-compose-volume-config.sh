@@ -1,7 +1,8 @@
 #!/bin/bash
 # A deploy that changes an existing Compose volume's labels is refused: Compose keeps the volume as it is, so no release
 # may claim the new configuration. Restoring the label in the file deploys again, which also shows that a label with a
-# literal $ (written $$ in the file, printed $$ by compose config) matches the volume Docker holds.
+# literal $ (written $$ in the file, printed $$ by compose config) matches the volume Docker holds, and that a label
+# with ${HOME} inside text, which Compose renders in a different directory for the plan and for up, is not a change.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -41,6 +42,7 @@ volumes:
     labels:
       backup.retention: "$1"
       price: "USD \$\$5"
+      note: "kept in \${HOME} for backups"
 YML
 }
 retention() { d volume inspect --format '{{index .Labels "backup.retention"}}' "$volume"; }
@@ -58,6 +60,11 @@ out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy the Compose app with a labelled volume" 0 "$code" "$out"
 expect_eq "Compose created the volume with the weekly label" "weekly" "$(retention)"
 expect_eq "Docker holds the literal dollar once" 'USD $5' "$(d volume inspect --format '{{index .Labels "price"}}' "$volume")"
+note=$(d volume inspect --format '{{index .Labels "note"}}' "$volume")
+case "$note" in
+  "kept in /"*" for backups") pass 'Compose rendered ${HOME} in the note label' ;;
+  *) fail 'Compose rendered ${HOME} in the note label' "$note" ;;
+esac
 before=$(applied_id); code=$?
 expect_code "read the applied release" 0 "$code" "$before"
 
