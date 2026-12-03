@@ -104,8 +104,9 @@ changes to them is refused.
 
 **Do not reach for the flags that override a safety check.** `--allow-recreate`,
 `--adopt`, `--replace-existing`, `--revert-schema` and `--volumes`, and the
-commands `remove`, `destroy`, `prune`, `restore` and `key rotate`, replace or
-delete data. Use one only when the person asked for exactly that in this
+commands `berthy remove`, `berthy destroy`, `berthy prune`, `berthy restore`
+and `berthy key rotate`, replace or delete data. Use one only when the person
+asked for exactly that in this
 conversation, and show the dry run first. When a deploy is refused because it
 would recreate a stateful app, tell the person. Do not add the flag.
 
@@ -315,10 +316,10 @@ looking at an environment and for `deploy`, `rollback`, `restart`,
 `"status": "held for approval"` is not an error: report the `approval_id` and
 stop.
 
-Everything else has no MCP tool on purpose. That covers secrets, `scale`,
-`exec`, `run`, `prune`, `remove`, `destroy`, the lock, ingress, jobs and
-approvals. Use the CLI for those, and expect most of them to be the person's
-call.
+Everything else has no MCP tool on purpose. That covers secrets, `berthy scale`,
+`berthy exec`, `berthy run`, `berthy prune`, `berthy remove`, `berthy destroy`,
+the lock, ingress, jobs and approvals. Use the CLI for those, and expect most
+of them to be the person's call.
 
 To connect it, the person adds this to the client's `.mcp.json`:
 

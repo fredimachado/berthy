@@ -75,8 +75,9 @@ func runSkillInstall(args []string, out, errout io.Writer) int {
 		return nil
 	})
 	user := fs.Bool("user", false, "install under the user's home folder")
-	if code, ok := flagSetHelp(fs, args, out, skillInstallUsage); ok {
-		return code
+	helpArgs := flagSetHelpArgs(fs, args)
+	if helpArgs != nil {
+		args = helpArgs
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -84,6 +85,10 @@ func runSkillInstall(args []string, out, errout io.Writer) int {
 	if fs.NArg() != 0 || (*user && dirGiven) || dir == "" {
 		fs.Usage()
 		return 2
+	}
+	if helpArgs != nil {
+		printFlagSetHelp(fs, out, skillInstallUsage)
+		return 0
 	}
 	if *user {
 		home, err := KeyHome()
