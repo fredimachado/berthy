@@ -181,6 +181,7 @@ jobs:
 
       - name: Check e2e scenarios
         run: |
+          bash test/e2e/test-purge-fixture.sh
           python3 test/e2e/tests/scenarios.py
           bash test/e2e/tests/lock-wait-names.sh
           bash test/e2e/tests/managed-inventory-cleanup.sh
