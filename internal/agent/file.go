@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -142,11 +144,8 @@ func (f File) Validate() error {
 			return fmt.Errorf("cluster: %w", err)
 		}
 	}
-	clusterPaths := Hosted{StateDir: f.Cluster.StateDir, KeyFile: f.Cluster.KeyFile}
 	ids := map[string]bool{}
 	prefixes := map[string]bool{}
-	states := map[string]bool{}
-	keyFiles := map[string]bool{}
 	networks := map[string]bool{}
 	digests := map[string]bool{}
 	for _, h := range f.Environments {
@@ -155,9 +154,6 @@ func (f File) Validate() error {
 		}
 		if h.StateDir == "" || h.KeyFile == "" {
 			return fmt.Errorf("a hosted environment needs state_dir and key_file")
-		}
-		if hostedPathsOverlap(clusterPaths, h) {
-			return fmt.Errorf("cluster and hosted environment paths overlap: %s/%s", h.Project, h.Environment)
 		}
 		id := h.Project + "/" + h.Environment
 		if ids[id] {
@@ -169,14 +165,6 @@ func (f File) Validate() error {
 			return fmt.Errorf("duplicate project-environment prefix")
 		}
 		prefixes[prefix] = true
-		if states[h.StateDir] {
-			return fmt.Errorf("duplicate state_dir")
-		}
-		states[h.StateDir] = true
-		if keyFiles[h.KeyFile] {
-			return fmt.Errorf("duplicate key_file")
-		}
-		keyFiles[h.KeyFile] = true
 		if h.Network != "" {
 			if networks[h.Network] {
 				return fmt.Errorf("duplicate network")
@@ -191,12 +179,8 @@ func (f File) Validate() error {
 			digests[d] = true
 		}
 	}
-	for i, a := range f.Environments {
-		for _, b := range f.Environments[i+1:] {
-			if hostedPathsOverlap(a, b) {
-				return fmt.Errorf("hosted environment paths overlap: %s/%s and %s/%s", a.Project, a.Environment, b.Project, b.Environment)
-			}
-		}
+	if err := checkPaths(Hosted{StateDir: f.Cluster.StateDir, KeyFile: f.Cluster.KeyFile}, f.Environments); err != nil {
+		return err
 	}
 	for _, c := range f.Configs() {
 		if err := c.Validate(); err != nil {
@@ -267,4 +251,102 @@ func (f File) Configs() []Config {
 		}
 	}
 	return out
+}
+
+// checkPaths refuses environments whose state or key paths repeat or overlap each other's or the cluster's.
+func checkPaths(cluster Hosted, envs []Hosted) error {
+	states := map[string]bool{}
+	keyFiles := map[string]bool{}
+	for _, h := range envs {
+		if hostedPathsOverlap(cluster, h) {
+			return fmt.Errorf("cluster and hosted environment paths overlap: %s/%s", h.Project, h.Environment)
+		}
+		if states[h.StateDir] {
+			return fmt.Errorf("duplicate state_dir")
+		}
+		states[h.StateDir] = true
+		if keyFiles[h.KeyFile] {
+			return fmt.Errorf("duplicate key_file")
+		}
+		keyFiles[h.KeyFile] = true
+	}
+	for i, a := range envs {
+		for _, b := range envs[i+1:] {
+			if hostedPathsOverlap(a, b) {
+				return fmt.Errorf("hosted environment paths overlap: %s/%s and %s/%s", a.Project, a.Environment, b.Project, b.Environment)
+			}
+		}
+	}
+	return nil
+}
+
+// Resolve maps a configured path to its canonical form on this host. A path that does not exist yet resolves through its
+// nearest existing ancestor, with the remaining components appended (realpath -m semantics).
+type Resolve func(p string) (string, error)
+
+// ValidateResolved runs the path checks of Validate (overlaps and duplicate state_dir/key_file) on the resolved paths, so
+// a symlink cannot make two environments, or the cluster and an environment, share a store or a key file. Rotation files
+// are the resolved key file's siblings. f must already pass Validate.
+func (f File) ValidateResolved(resolve Resolve) error {
+	both := func(h Hosted) (Hosted, error) {
+		state, err := resolve(h.StateDir)
+		if err != nil {
+			return h, err
+		}
+		key, err := resolve(h.KeyFile)
+		if err != nil {
+			return h, err
+		}
+		return Hosted{Project: h.Project, Environment: h.Environment, StateDir: state, KeyFile: key}, nil
+	}
+	cluster, err := both(Hosted{StateDir: f.Cluster.StateDir, KeyFile: f.Cluster.KeyFile})
+	if err != nil {
+		return fmt.Errorf("cannot resolve the cluster paths: %w", err)
+	}
+	envs := make([]Hosted, len(f.Environments))
+	for i, h := range f.Environments {
+		if envs[i], err = both(h); err != nil {
+			return fmt.Errorf("cannot resolve the paths of %s/%s: %w", h.Project, h.Environment, err)
+		}
+	}
+	return checkPaths(cluster, envs)
+}
+
+// maxSymlinks bounds the links ResolveLocal follows, as Linux's ELOOP limit does.
+const maxSymlinks = 40
+
+// ResolveLocal resolves p on this host with realpath -m semantics: symlinks in its existing ancestors are followed,
+// including one whose target does not exist yet, and the components that do not exist are appended unchanged.
+func ResolveLocal(p string) (string, error) {
+	p = filepath.Clean(p)
+	var missing []string
+	for links := 0; ; {
+		resolved, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(append([]string{resolved}, missing...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if target, linkErr := os.Readlink(p); linkErr == nil {
+			if links++; links > maxSymlinks {
+				return "", fmt.Errorf("%s: too many levels of symbolic links", p)
+			}
+			if !filepath.IsAbs(target) {
+				dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+				if err != nil {
+					return "", err
+				}
+				target = filepath.Join(dir, target)
+			}
+			p = filepath.Clean(target)
+			continue
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return "", err
+		}
+		missing = append([]string{filepath.Base(p)}, missing...)
+		p = parent
+	}
 }
