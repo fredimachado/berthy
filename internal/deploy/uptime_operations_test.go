@@ -450,6 +450,73 @@ func TestWaitUsesAppliedRoleUptime(t *testing.T) {
 	}
 }
 
+func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
+	image := "docker.io/example/web@" + digestOfLetter("a")
+	otherImage := "docker.io/example/web@" + digestOfLetter("b")
+	for _, tc := range []struct {
+		name, liveImage, staleImage, staleEnv, generation string
+		replicas                                          int
+		wantWait, wantContainer                           string
+	}{
+		{name: "ready", liveImage: image, replicas: 1, wantContainer: "c-current"},
+		{name: "different task image", liveImage: image, staleImage: otherImage, staleEnv: "MODE=new", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+		{name: "different release image", liveImage: otherImage, replicas: 1, wantWait: "service health deadline exceeded"},
+		{name: "older task spec", liveImage: image, staleImage: image, staleEnv: "MODE=old", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+		{name: "older generation", liveImage: image, staleImage: image, staleEnv: "MODE=new", generation: "current", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openStore(t)
+			seedUptimeRelease(t, s, uptimeManifest("20s", "1m"), boundBinding("existing", "id"))
+			spec := uptimeRuntimeSpec(tc.generation, `["CMD","true"]`, "")
+			spec = json.RawMessage(strings.NewReplacer(
+				image, tc.liveImage,
+				`"ContainerSpec":{`, `"Runtime":"container","ContainerSpec":{"Env":["MODE=new"],`,
+				`"Replicas":1`, `"Replicas":`+strconv.Itoa(tc.replicas),
+			).Replace(string(spec)))
+			current := runningTask("current", tc.generation)
+			current.Image, current.Slot = tc.liveImage, 2
+			if err := json.Unmarshal([]byte(`{"Spec":{"ContainerSpec":{"Env":["MODE=new"],"Image":"`+tc.liveImage+`","Labels":{"berthy.operation":"`+tc.generation+`"},"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}}`), &current); err != nil {
+				t.Fatal(err)
+			}
+			tasks := onService("id", current)
+			if tc.staleImage != "" {
+				stale := runningTask("stale", "")
+				stale.Image = tc.staleImage
+				if err := json.Unmarshal([]byte(`{"Spec":{"ContainerSpec":{"Env":["`+tc.staleEnv+`"],"Image":"`+tc.staleImage+`","Labels":{"berthy.operation":""},"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}}`), &stale); err != nil {
+					t.Fatal(err)
+				}
+				tasks = onService("id", stale, current)
+			}
+			f := &uptimeRuntimeEngine{
+				runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec},
+				tasks:         tasks,
+				health:        func() string { return "healthy" },
+			}
+			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			t.Run("wait", func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					err := c.Wait(ctx, "web", "web")
+					if tc.wantWait == "" && err != nil || tc.wantWait != "" && (err == nil || err.Error() != tc.wantWait) {
+						t.Fatalf("wait returned %v, want %q", err, tc.wantWait)
+					}
+				})
+			})
+			t.Run("exec", func(t *testing.T) {
+				container, _, err := c.execTarget(t.Context(), Request{DeployRequest: api.DeployRequest{App: "web", Command: []string{"true"}}})
+				if tc.wantContainer == "" {
+					if err == nil || err.Error() != "healthy local container unavailable" {
+						t.Fatalf("exec returned %q, %v, want healthy local container unavailable", container, err)
+					}
+				} else if err != nil || container != tc.wantContainer {
+					t.Fatalf("exec returned %q, %v, want %q", container, err, tc.wantContainer)
+				}
+			})
+		})
+	}
+}
+
 func TestExecSelectsMatureUptimeTask(t *testing.T) {
 	for _, tc := range []struct{ name, check, health, wantState, wantContainer string }{
 		{"uptime", `["NONE"]`, "none", "succeeded", "c-mature"},
