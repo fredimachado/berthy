@@ -22,7 +22,9 @@ var (
 // Keys are the public keys of Berthy's release signing keys. The repository owner adds each one, as the pub:<base64> line
 // keygen prints, as a string argument of parseKeys when the release workflow gets its RELEASE_SIGNING_KEY (CONTRIBUTING.md).
 // While it is empty, no download can be verified. A value that is not a labelled public key panics when the package loads.
-var Keys = mustKeys(parseKeys())
+var Keys = mustKeys(parseKeys(
+	"pub:kVR75en20QsQYfcqiD7T2dHHEjz854AhSebF2eXWej8=",
+))
 
 // A seed and a public key are both 32 bytes of base64, so each is written with its own label: pasting one where the other
 // belongs fails where it enters instead of putting a seed into the repository.
