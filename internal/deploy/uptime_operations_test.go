@@ -467,24 +467,23 @@ func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openStore(t)
 			seedUptimeRelease(t, s, uptimeManifest("20s", "1m"), boundBinding("existing", "id"))
-			spec := uptimeRuntimeSpec(tc.generation, `["CMD","true"]`, "")
-			spec = json.RawMessage(strings.NewReplacer(
-				image, tc.liveImage,
-				`"ContainerSpec":{`, `"Runtime":"container","ContainerSpec":{"Env":["MODE=new"],`,
-				`"Replicas":1`, `"Replicas":`+strconv.Itoa(tc.replicas),
-			).Replace(string(spec)))
+			taskSpec := func(image, env, generation string) json.RawMessage {
+				labels := ""
+				if generation != "" {
+					labels = `,"Labels":{"berthy.operation":"` + generation + `"}`
+				}
+				return json.RawMessage(`{"ContainerSpec":{"Env":["` + env + `"],"Image":"` + image + `"` + labels + `,"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}`)
+			}
 			current := runningTask("current", tc.generation)
 			current.Image, current.Slot = tc.liveImage, 2
-			if err := json.Unmarshal([]byte(`{"Spec":{"ContainerSpec":{"Env":["MODE=new"],"Image":"`+tc.liveImage+`","Labels":{"berthy.operation":"`+tc.generation+`"},"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}}`), &current); err != nil {
-				t.Fatal(err)
-			}
+			current.Spec = taskSpec(tc.liveImage, "MODE=new", tc.generation)
+			template := `{"Runtime":"container",` + string(current.Spec[1:])
+			spec := json.RawMessage(`{"Name":"existing","TaskTemplate":` + template + `,"Mode":{"Replicated":{"Replicas":` + strconv.Itoa(tc.replicas) + `}}}`)
 			tasks := onService("id", current)
 			if tc.staleImage != "" {
 				stale := runningTask("stale", "")
 				stale.Image = tc.staleImage
-				if err := json.Unmarshal([]byte(`{"Spec":{"ContainerSpec":{"Env":["`+tc.staleEnv+`"],"Image":"`+tc.staleImage+`","Labels":{"berthy.operation":""},"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}}`), &stale); err != nil {
-					t.Fatal(err)
-				}
+				stale.Spec = taskSpec(tc.staleImage, tc.staleEnv, "")
 				tasks = onService("id", stale, current)
 			}
 			f := &uptimeRuntimeEngine{

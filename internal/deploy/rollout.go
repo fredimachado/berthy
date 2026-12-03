@@ -271,18 +271,18 @@ func healthyOnce(ctx context.Context, e healthReader, id, generation string, rep
 }
 
 func healthyIn(ctx context.Context, e healthReader, tasks []engine.ServiceTask, id, generation string, replicas int, uptime time.Duration, now time.Time) (next time.Time, err error) {
-	slots, next := readySlots(ctx, e, tasks, id, generation, uptime, now)
+	slots, next := readySlots(ctx, e, tasks, taskMatch{serviceID: id, generation: generation}, uptime, now)
 	if !slotsCover(slots, replicas) || ctx.Err() != nil {
 		return next, errors.New("service generation is not healthy")
 	}
 	return time.Time{}, nil
 }
 
-func readySlots(ctx context.Context, e healthReader, tasks []engine.ServiceTask, id, generation string, uptime time.Duration, now time.Time) (map[uint64]bool, time.Time) {
+func readySlots(ctx context.Context, e healthReader, tasks []engine.ServiceTask, match taskMatch, uptime time.Duration, now time.Time) (map[uint64]bool, time.Time) {
 	slots := make(map[uint64]bool)
 	var next time.Time
 	for _, t := range tasks {
-		if t.ServiceID != id || t.Labels["berthy.operation"] != generation {
+		if !match.matches(t) {
 			continue
 		}
 		ready, eligible := taskReady(ctx, e, t, uptime, now)
@@ -338,10 +338,14 @@ func startFailed(t engine.ServiceTask, budget startBudget) bool {
 	return t.State == "failed" || t.State == "rejected" || budget.uptime > 0 && t.State == "complete"
 }
 
-// waitHealthy renews startup time on a new high count of healthy slots. The hold ends only after a fresh healthy
-// poll begun at or after its boundary. Losing coverage returns the wait to the last startup cutoff.
 func waitHealthy(ctx context.Context, e healthReader, id, generation string, replicas int, budget startBudget, timing rolloutTiming) (time.Time, error) {
-	pace := newPacer(e, serviceEvents(id))
+	return waitHealthyTasks(ctx, e, taskMatch{serviceID: id, generation: generation}, replicas, budget, timing)
+}
+
+// waitHealthyTasks renews startup time on a new high count of healthy slots. The hold ends only after a fresh healthy
+// poll begun at or after its boundary. Losing coverage returns the wait to the last startup cutoff.
+func waitHealthyTasks(ctx context.Context, e healthReader, match taskMatch, replicas int, budget startBudget, timing rolloutTiming) (time.Time, error) {
+	pace := newPacer(e, serviceEvents(match.serviceID))
 	defer pace.close()
 	readCutoff := timing.cutoff
 	readCtx, stopRead := withRolloutCutoff(ctx, readCutoff)
@@ -362,7 +366,7 @@ func waitHealthy(ctx context.Context, e healthReader, id, generation string, rep
 			return time.Time{}, expired
 		}
 		pollStarted := time.Now()
-		tasks, err := e.ServiceTasks(readCtx, id)
+		tasks, err := e.ServiceTasks(readCtx, match.serviceID)
 		if readCtx.Err() != nil {
 			return time.Time{}, expired
 		}
@@ -370,7 +374,7 @@ func waitHealthy(ctx context.Context, e healthReader, id, generation string, rep
 		if err == nil {
 			newFailure := false
 			for _, t := range tasks {
-				if t.ServiceID == id && t.Labels["berthy.operation"] == generation && t.ID != "" && startFailed(t, budget) && !failed[t.ID] {
+				if t.ID != "" && startFailed(t, budget) && !failed[t.ID] && match.matches(t) {
 					failed[t.ID] = true
 					newFailure = true
 				}
@@ -385,7 +389,7 @@ func waitHealthy(ctx context.Context, e healthReader, id, generation string, rep
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
-			slots, eligible := readySlots(readCtx, e, tasks, id, generation, budget.uptime, pollStarted)
+			slots, eligible := readySlots(readCtx, e, tasks, match, budget.uptime, pollStarted)
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
