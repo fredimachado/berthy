@@ -152,10 +152,20 @@ case "$first_key" in "$RUN"/*) ;; *) fail "the first pair's key is in the run di
 alias_dir=$RUN/alias
 if [ -e "$alias_dir" ] || [ -L "$alias_dir" ]; then fail "the alias path is free" "$alias_dir exists"; exit 1; fi
 ln -s "$RUN" "$alias_dir" || exit 1
+# Every exit from here removes the link and restores the fragments, each even when the other fails; the trap keeps the
+# scenario's exit status.
+undo_alias() {
+  local status=0
+  rm -f "$alias_dir" || status=1
+  restore || status=1
+  return "$status"
+}
+trap 'undo_alias || echo "could not remove $alias_dir or restore the fragments" >&2' EXIT
 write_fragment "$PROJECT" "$THIRD" "$RUN/state-$PROJECT-$THIRD" "$alias_dir${first_key#"$RUN"}.next" "$(entry_of "$PROJECT" "$THIRD")" &&
   write_agent_config || exit 1
 refused "a key file aliased through a symlink" "hosted environment paths overlap"
-rm "$alias_dir" && restore || exit 1
+trap - EXIT
+undo_alias || exit 1
 
 cp -a "$RUN/state-$SECOND-$ENVN" "$RUN/state-copy" && cp "$RUN/key-$SECOND-$ENVN" "$RUN/key-copy" || exit 1
 misassigned() {
