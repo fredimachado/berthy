@@ -81,6 +81,12 @@ apps:
     roles:
       main:
         volumes: ["data:/usr/share/nginx/html"]
+        entrypoint:
+          - sh
+          - -ec
+          - |
+            printf '%s' "\$REBUILD_SECRET" | sha256sum > /usr/share/nginx/html/rebuild-secret.sha256
+            exec nginx -g 'daemon off;'
         health:
           test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
           interval: 2s
@@ -133,6 +139,7 @@ setup_on "$server_a" "$ip_a"
 saved_key=$(jq -er '.key_copy | strings' "$private/setup.json")
 test -f "$saved_key" || die "setup on A did not save the key"
 printf '%s' "$app_secret" | cli secret set REBUILD_SECRET
+printf '%s' "$app_secret" | sha256sum > "$private/expected-secret.sha256"
 printf '%s' "$access" | cli secret set S3_ACCESS_KEY
 printf '%s' "$s3_secret" | cli secret set S3_SECRET_KEY
 cli deploy web --version "$WEB_V1_DIGEST"
@@ -185,8 +192,10 @@ restored_release=$(cli history web --json | jq -ceS 'select(length == 1) | .[0]'
 cli deploy web --version "$WEB_V1_DIGEST"
 after_image=$(deployed_image "$server_b")
 [ "$after_image" = "$before_image" ] || die "B deployed a different digest"
-cli exec web -- sh -ec 'test "$REBUILD_SECRET" = "$1"' sh "$app_secret"
-pass "B recovered A's release record, deployed its digest and read the restored secret"
+cli exec web -i -- wget -qO- http://127.0.0.1/rebuild-secret.sha256 </dev/null > "$private/served-secret.sha256"
+cmp -s "$private/expected-secret.sha256" "$private/served-secret.sha256" ||
+  die "B served a different secret digest"
+pass "B recovered A's release record, deployed its image and served the expected secret digest"
 
 listed=$(cli backup list --json)
 jq -e --arg key "$backup_key" '[.[] | select(.key == $key)] | length == 1' <<<"$listed" >/dev/null ||
