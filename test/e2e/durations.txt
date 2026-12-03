@@ -97,3 +97,4 @@
 92-resend-lost-answer 240
 93-stateful-protection 300
 94-release-skew 120
+95-rebuild-rehearsal 300
