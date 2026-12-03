@@ -207,7 +207,7 @@ cli restore "$backup_key" --into "$into"
 restored_from=$(inside "$server_b" docker volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$into")
 [ "$restored_from" = "$backup_key" ] || die "B's restored volume has the wrong backup key"
 # Like the guide's database recipe, load the recovered file into the redeployed app.
-inside "$server_b" docker run --rm --network none --entrypoint cat \
+inside "$server_b" docker run --rm --log-driver none --network none --entrypoint cat \
   --mount "type=volume,source=$into,target=/restored,readonly" "$image" /restored/rebuild.bin > "$private/restored"
 cmp -s "$private/seed" "$private/restored" || die "B's restored volume differs from the seed"
 cli exec web -i -- sh -c 'cat > /usr/share/nginx/html/rebuild.bin' < "$private/restored"
