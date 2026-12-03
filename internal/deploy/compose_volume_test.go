@@ -57,6 +57,29 @@ func TestComposeVolumeDiverged(t *testing.T) {
 	}
 }
 
+// TestComposeVolumeDollarEscaping: `compose config --format json` writes each literal $ of a label or driver option as
+// $$ (Compose v5.5.1 prints "USD $$5" and the key "k$$$$ey" for a volume whose Docker labels are "USD $5" and "k$$ey"),
+// so the file's values are unescaped once before they are compared with Docker's.
+func TestComposeVolumeDollarEscaping(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want composeConfigVolume
+		live engine.VolumeInfo
+		diff bool
+	}{
+		{"unchanged literal dollar", composeConfigVolume{Labels: map[string]string{"price": "USD $$5", "k$$$$ey": "two $$$$ dollars"}},
+			engine.VolumeInfo{Driver: "local", Labels: composeOwned(map[string]string{"price": "USD $5", "k$$ey": "two $$ dollars"})}, false},
+		{"unchanged dollar in a driver option", composeConfigVolume{DriverOpts: map[string]string{"opt$$$$k": "v$$1"}},
+			engine.VolumeInfo{Driver: "local", Options: map[string]string{"opt$$k": "v$1"}, Labels: composeOwned(nil)}, false},
+		{"two literal dollars become one", composeConfigVolume{Labels: map[string]string{"price": "USD $$5"}},
+			engine.VolumeInfo{Driver: "local", Labels: composeOwned(map[string]string{"price": "USD $$5"})}, true},
+	} {
+		if got := composeVolumeDiverged("shop-test-db", tc.want, tc.live); got != tc.diff {
+			t.Errorf("%s: diverged %v, want %v", tc.name, got, tc.diff)
+		}
+	}
+}
+
 // TestComposeVolumeConfigurationChangeBlocks: a volume whose configuration differs from the file is a blocker for every
 // token and for adoption, and its action stays keep, the only actions older CLIs accept being create and keep.
 func TestComposeVolumeConfigurationChangeBlocks(t *testing.T) {

@@ -25,8 +25,19 @@ func composeVolumeDiverged(project string, want composeConfigVolume, live engine
 	if live.Labels[composeLabelPrefix+"config-hash"] == "" || live.Labels[composeLabelPrefix+"project"] != project {
 		return false
 	}
-	return volumeDriver(want.Driver) != volumeDriver(live.Driver) || !maps.Equal(want.DriverOpts, live.Options) ||
-		!maps.Equal(userLabels(want.Labels), userLabels(live.Labels))
+	return volumeDriver(want.Driver) != volumeDriver(live.Driver) || !maps.Equal(unescapeConfig(want.DriverOpts), live.Options) ||
+		!maps.Equal(userLabels(unescapeConfig(want.Labels)), userLabels(live.Labels))
+}
+
+// unescapeConfig undoes the escaping `compose config` applies to its output: it writes each literal $ of a label or
+// driver option, key or value, as $$ (Compose v5.5.1 prints "USD $$5" for the label Docker holds as "USD $5"). Each $$
+// becomes one $, so the values read as Compose passed them to Docker.
+func unescapeConfig(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[strings.ReplaceAll(k, "$$", "$")] = strings.ReplaceAll(v, "$$", "$")
+	}
+	return out
 }
 
 // volumeDriver is a volume's driver, local when none is named, as Docker and Compose's hash both take it.
