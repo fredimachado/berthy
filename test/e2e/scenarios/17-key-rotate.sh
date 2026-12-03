@@ -3,7 +3,8 @@
 # next deploy. A dry run changes nothing. The rotation prints key IDs and the command that copies the key, never a key; it
 # keeps the old key as <key>.prev, records key_rotate in the audit log and shows a state_key check in the doctor. An agent
 # token cannot rotate. The agent starts again with only the new key, and refuses the environment with only the old one. A
-# rotation whose key files cannot be renamed leaves key.next, and another rotation is refused until a restart settles it.
+# rotation whose key files cannot be renamed leaves key.next, and another rotation is refused until a restart settles it. A
+# key file replaced under the running agent is kept as key.displaced.<id>, and the rotation keeps the key in use as key.prev.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -152,5 +153,41 @@ expect_code "secret list after the settled rotation" 0 "$code" "$out"
 expect_contains "WEB_DB is still stored after the settled rotation" "$out" "WEB_DB"
 out=$(adm key rotate 2>&1); code=$?
 expect_code "the settled agent rotates again" 0 "$code" "$out"
+
+# 10. Another valid key in the key file under the running agent: a dry run changes nothing, and the rotation writes the key in
+# use back, keeps it as key.prev and keeps the replacement beside it as key.displaced.<id>. The agent starts again.
+displaced_names() { (cd "$RUN" && find . -maxdepth 1 -name 'state.key.displaced*' -printf '%f\n' | sort); }
+out=$(displaced_names); code=$?
+expect_code "list the displaced key files before the replacement" 0 "$code" "$out"
+expect_eq "no displaced key file exists before the replacement" "" "$out"
+settled_sum=$(key_sum)
+head -c 32 /dev/urandom >"$RUN/replacement.key" || { fail "write the replacement key" "head failed"; finish; }
+replacement_id=$({ printf 'berthy-state-key-id\000'; cat "$RUN/replacement.key"; } | sha256sum | cut -c1-16)
+cp "$RUN/replacement.key" "$key" && chmod 600 "$key" || { fail "replace the key file" "cp or chmod failed"; finish; }
+out=$(adm key rotate --dry-run 2>&1); code=$?
+expect_code "a dry run over the replaced key file" 0 "$code" "$out"
+if cmp -s "$RUN/replacement.key" "$key"; then pass "the dry run leaves the replacement in the key file"; else fail "the dry run leaves the replacement in the key file" "it changed"; fi
+out=$(displaced_names); code=$?
+expect_code "list the displaced key files after the dry run" 0 "$code" "$out"
+expect_eq "the dry run displaces nothing" "" "$out"
+out=$(adm key rotate 2>&1); code=$?
+expect_code "a rotation over the replaced key file" 0 "$code" "$out"
+expect_eq "key.prev holds the settled key" "$settled_sum" "$(sha256sum "$key.prev" | cut -d' ' -f1)"
+out=$(displaced_names); code=$?
+expect_code "list the displaced key files after the rotation" 0 "$code" "$out"
+expect_eq "the replacement is the only displaced key file, named by its ID" "state.key.displaced.$replacement_id" "$out"
+if cmp -s "$RUN/replacement.key" "$key.displaced.$replacement_id"; then pass "key.displaced.<id> holds the replacement byte for byte"; else fail "key.displaced.<id> holds the replacement byte for byte" "it differs"; fi
+if [ -e "$key.next" ]; then fail "no key.next is left after the rotation over the replacement" "it exists"; else pass "no key.next is left after the rotation over the replacement"; fi
+rotated_sum=$(key_sum)
+stop_agent
+start_agent >/dev/null 2>&1; code=$?
+expect_code "the agent starts after the rotation over the replacement" 0 "$code"
+expect_eq "the restart leaves the rotated key file as it was" "$rotated_sum" "$(key_sum)"
+out=$(adm secret list 2>&1); code=$?
+expect_code "secret list after the rotation over the replacement" 0 "$code" "$out"
+expect_contains "WEB_DB is still stored after the rotation over the replacement" "$out" "WEB_DB"
+out=$(adm deploy web --version v2 --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "deploy v2 after the rotation over the replacement" 0 "$code" "$out"
+expect_contains "the secret reaches the container after the rotation over the replacement" "$(service_spec "$svc")" '"DATABASE_URL=postgres://before-the-rotation"'
 
 finish
