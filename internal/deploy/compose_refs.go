@@ -16,7 +16,9 @@ import (
 // mode is dropped), and service:svc in network_mode, ipc or pid becomes container:<ID> (Compose v5.5.1
 // resolveServiceReferences, the same in v2.39.4). `compose config --hash` hashes the unresolved service, so its value
 // never matches such a container. composeRefHashes asks Compose for the resolved hash instead, through an override file
-// that writes the references in their resolved form.
+// that writes the references in their resolved form. Compose v2.39.4's `config --hash` hashes the unresolved env_file
+// form, while its up hashes the environment read from the file, so there a service with references and an env_file
+// never matches and plans recreate, as before #322.
 
 // referencedServices returns the services of the project that svc references: each volumes_from entry without
 // container: (its :mode dropped), and service: in network_mode, ipc or pid.
@@ -111,8 +113,8 @@ func composeRefsOverride(cfg composeConfigFile, containers []engine.ComposeConta
 
 // composeRefHashes returns, by service, the hash Compose writes for each service composeRefsOverride covers, read with
 // one `compose config --hash` run over the staged files and the override. It returns nil when no service needs it, and
-// when the run fails or its output is not exactly one valid hash for each of those services: the plan then compares
-// the plain hash, which never matches such a service, so the service is recreated rather than kept on a guess.
+// when the run fails or its output is not exactly one valid hash for each of those services. A service with references
+// that has no hash here is unresolved, and the plan recreates its existing containers rather than keep them on a guess.
 func (c *Controller) composeRefHashes(ctx context.Context, project, dir string, cfg composeConfigFile, containers []engine.ComposeContainer) map[string]string {
 	override, names := composeRefsOverride(cfg, containers)
 	if len(names) == 0 {

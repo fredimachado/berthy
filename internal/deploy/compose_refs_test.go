@@ -128,20 +128,52 @@ func TestComposeReferencedServiceWithoutContainerRecreatesItsReferrer(t *testing
 	}
 }
 
-func TestComposeReferenceHashFailureFallsBackToRecreate(t *testing.T) {
+func TestComposeScaledReferencedServiceRecreatesItsReferrer(t *testing.T) {
+	// A replica Compose adds or removes can become, or stop being, the first container by canonical name: db-10 sorts
+	// before db-9. Berthy does not predict Compose's choice; a referenced service whose container count changes
+	// recreates the services that reference it.
+	config := `{"services":{"db":{"image":"alpine:3.20","scale":2},"reader":{"image":"alpine:3.20","volumes_from":["db"]}}}`
+	db9 := refsContainer("db-id-9", "db", "hash-db-000000001")
+	db9.Name = "shop-test-db-db-9"
+	reader := refsContainer("reader-id-1", "reader", "hash-reader-resolved")
 	for _, tc := range []struct {
-		name, out string
-		err       error
+		name       string
+		containers []engine.ComposeContainer
+		want       string
 	}{
-		{"the run fails", "", errors.New("compose exited with status 15")},
-		{"a malformed hash", "reader not/a/hash\n", nil},
-		{"a missing line", "\n", nil},
-		{"a line too many", "reader hash-reader-resolved\ndb hash-db-000000001\n", nil},
-		{"another service", "db hash-reader-resolved\n", nil},
+		{"scaled from one to two", []engine.ComposeContainer{db9, reader}, "db=keep reader=recreate"},
+		{"two of two", []engine.ComposeContainer{db9, refsContainer("db-id-1", "db", "hash-db-000000001"), reader}, "db=keep reader=keep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &fakeCompose{config: refsConfig(`"reader":{"image":"alpine:3.20","volumes_from":["db"]}`), hashes: "db hash-db-000000001\nreader hash-reader-plain\n", refHashes: tc.out, refErr: tc.err}
-			c, _ := composeController(t, runner, newComposeDocker(refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", "hash-reader-resolved")))
+			plan, _ := planRefs(t, false, config, "db hash-db-000000001\nreader hash-reader-plain\n", "reader hash-reader-resolved\n", tc.containers...)
+			if got := actions(plan); got != tc.want {
+				t.Fatalf("plan %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComposeReferenceHashFailureFallsBackToRecreate(t *testing.T) {
+	const resolved, plain = "hash-reader-resolved", "hash-reader-plain"
+	for _, tc := range []struct {
+		name, out, label string
+		err              error
+	}{
+		{"the run fails", "", resolved, errors.New("compose exited with status 15")},
+		{"a malformed hash", "reader not/a/hash\n", resolved, nil},
+		{"a missing line", "\n", resolved, nil},
+		{"a line too many", "reader hash-reader-resolved\ndb hash-db-000000001\n", resolved, nil},
+		{"another service", "db hash-reader-resolved\n", resolved, nil},
+		// Two hashes for one service are no answer, whichever comes last.
+		{"a repeated service", "reader hash-reader-other0\nreader hash-reader-resolved\n", resolved, nil},
+		// Without the resolved hash, a label equal to the plain hash proves nothing: reader moved from
+		// volumes_from container:db, whose hash names the bare db, to the service db, which Compose resolves to an ID.
+		{"the run fails and the label equals the plain hash", "", plain, errors.New("compose exited with status 15")},
+		{"a malformed hash and the label equals the plain hash", "reader not/a/hash\n", plain, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: refsConfig(`"reader":{"image":"alpine:3.20","volumes_from":["db"]}`), hashes: "db hash-db-000000001\nreader " + plain + "\n", refHashes: tc.out, refErr: tc.err}
+			c, _ := composeController(t, runner, newComposeDocker(refsContainer("db-id-1", "db", "hash-db-000000001"), refsContainer("reader-id-1", "reader", tc.label)))
 			plan, err := c.Plan(context.Background(), Actor{ID: "ci"}, composeReq("plan", composeFileOne, composeApp(true)))
 			if err != nil {
 				t.Fatal(err)
@@ -187,5 +219,14 @@ func TestGuardedUpKeepsAServiceThatSharesAnOutsideContainer(t *testing.T) {
 	}
 	if got := strings.Join(runner.upArgs, " "); got != guardedUp {
 		t.Fatalf("up args %q, want the guarded up", got)
+	}
+}
+
+func TestComposeHashesRefusesARepeatedService(t *testing.T) {
+	if _, err := composeHashes([]byte("db hash-db-000000001\ndb hash-db-000000002\n")); !errors.Is(err, errComposeConfig) {
+		t.Fatalf("repeated service: %v", err)
+	}
+	if got, err := composeHashes([]byte("db hash-db-000000001\nreader hash-reader-plain\n")); err != nil || len(got) != 2 {
+		t.Fatalf("hashes %v: %v", got, err)
 	}
 }

@@ -364,7 +364,7 @@ func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, project
 	return names, nil
 }
 
-// composeHashes reads the `<service> <hash>` lines of `compose config --hash *`.
+// composeHashes reads the `<service> <hash>` lines of `compose config --hash *`. A service named twice is no answer.
 func composeHashes(out []byte) (map[string]string, error) {
 	hashes := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -372,7 +372,7 @@ func composeHashes(out []byte) (map[string]string, error) {
 		if len(fields) == 0 {
 			continue
 		}
-		if len(fields) != 2 || !composeHash.MatchString(fields[1]) {
+		if _, repeated := hashes[fields[0]]; repeated || len(fields) != 2 || !composeHash.MatchString(fields[1]) {
 			return nil, errComposeConfig
 		}
 		hashes[fields[0]] = fields[1]
@@ -394,6 +394,9 @@ type composeInputs struct {
 	VolumeExists  map[string]bool            // by resolved volume name, for every non-external volume
 	HostVolumes   map[string]bool            // by Compose volume key
 	Expected      map[string]composeExpected // by service; nil unless the app is stateful (then only the hash is compared)
+	// Unresolved are the services Compose hashes with their references resolved (resolvedHash) whose resolved hash could
+	// not be read. Their plain hash proves nothing, so an existing container of one is recreated.
+	Unresolved map[string]bool
 }
 
 // guarded reports whether the app's containers must not be recreated, removed or scaled down: a stateful app without an
@@ -463,9 +466,9 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		if containers := byService[name]; len(containers) > 0 {
 			action = "keep"
 			for _, ctr := range containers {
-				// For a service with references, in.Hashes holds the hash with them resolved when Compose could give it
-				// (composeRefHashes); otherwise the plain hash, which never matches such a service.
-				if ctr.ConfigHash != in.Hashes[name] || in.Expected != nil && composeDiverged(ctr, in.Hashes[name], in.Expected[name]) {
+				// For a service with references, in.Hashes holds the hash with them resolved (composeRefHashes); one whose
+				// resolved hash could not be read is recreated.
+				if in.Unresolved[name] || ctr.ConfigHash != in.Hashes[name] || in.Expected != nil && composeDiverged(ctr, in.Hashes[name], in.Expected[name]) {
 					action = "recreate"
 					break
 				}
@@ -474,12 +477,18 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		actions[name] = action
 	}
 	// Compose recreates a service when it creates or recreates a service it references, though its own hash, resolved
-	// against the current container, still matches. Repeat until nothing changes, so a chain of references follows.
+	// against the current container, still matches. A referenced service whose container count changes may change which
+	// container comes first by canonical name, the one a reference resolves to; rather than predict Compose's choice, the
+	// services that reference it are recreated too. Repeat until nothing changes, so a chain of references follows.
+	changes := func(ref string) bool {
+		a := actions[ref]
+		return a == "create" || a == "recreate" || len(byService[ref]) != in.Config.Services[ref].scale()
+	}
 	for changed := true; changed; {
 		changed = false
 		for name, svc := range in.Config.Services {
 			for _, ref := range referencedServices(svc) {
-				if a := actions[ref]; actions[name] == "keep" && (a == "create" || a == "recreate") {
+				if actions[name] == "keep" && changes(ref) {
 					actions[name], changed = "recreate", true
 				}
 			}
@@ -721,9 +730,15 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	if err != nil {
 		return composeChecked{}, errComposePlan
 	}
-	// From here on, a service with references has the hash Compose writes for it when that could be read.
-	for name, hash := range c.composeRefHashes(ctx, project, dir, cfg, containers) {
-		hashes[name] = hash
+	// From here on, a service with references has the hash Compose writes for it, or is unresolved.
+	refHashes := c.composeRefHashes(ctx, project, dir, cfg, containers)
+	unresolved := map[string]bool{}
+	for name, svc := range cfg.Services {
+		if hash, ok := refHashes[name]; ok {
+			hashes[name] = hash
+		} else if resolvedHash(svc) {
+			unresolved[name] = true
+		}
 	}
 	var expected map[string]composeExpected
 	if app.Stateful {
@@ -779,6 +794,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		Adopt:         adopt,
 		Config:        cfg,
 		Hashes:        hashes,
+		Unresolved:    unresolved,
 		Containers:    containers,
 		VolumeExists:  exists,
 		HostVolumes:   hostVolumes,
