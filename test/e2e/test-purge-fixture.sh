@@ -29,6 +29,10 @@ d() {
         return 1
       fi
       if [[ $* == *'--format'* ]]; then
+        if [ -e "$E2E_ROOT/ledger-service-lookup-error" ]; then
+          echo 'fake Docker could not list the ledger service' >&2
+          return 1
+        fi
         [ -f "$E2E_ROOT/alive-services" ] && cat "$E2E_ROOT/alive-services"
         return 0
       fi
@@ -39,6 +43,10 @@ d() {
       return 0 ;;
     'service inspect')
       local name=${*: -1}
+      if [ "$name" = shop-prodc-lookup-error ] && [ -e "$E2E_ROOT/ledger-service-lookup-error" ]; then
+        echo 'fake Docker could not inspect the ledger service' >&2
+        return 1
+      fi
       if [ "${INSPECT_ERROR:-}" = "$name" ]; then
         echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2
         return 1
@@ -59,6 +67,11 @@ d() {
           mv -f "$E2E_ROOT/alive-services.new" "$E2E_ROOT/alive-services"
         fi
         if [ "$id" = foreign-prodc-id ]; then rm -f "$E2E_ROOT/foreign-prodc"; fi
+        if [ "$id" = shop-prodc-lookup-error ]; then touch "$E2E_ROOT/ledger-service-lookup-error"; fi
+        if [ "$id" = shop-prodc-disappearing ]; then
+          echo 'fake Docker reports service removal already in progress' >&2
+          return 1
+        fi
       done
       return 0 ;;
     'network ls')
@@ -141,7 +154,20 @@ d() {
       if [ "${VANISH_OWN_NETWORK:-}" = 1 ]; then touch "$E2E_ROOT/network-gone"; return 1; fi ;;
     'ps -aq')
       if [[ $* == *'label=com.docker.compose.project=shop-prod-foreign-db'* ]]; then echo other-container
-      elif [[ $* == *'label=com.docker.compose.project=shop-prod-db'* ]]; then echo own-container; fi ;;
+      elif [[ $* == *'label=com.docker.compose.project=shop-prod-delayed-db'* ]]; then
+        if [ ! -e "$E2E_ROOT/compose-removal-observed" ]; then
+          echo delayed-compose-container
+          if [ -e "$E2E_ROOT/compose-removal-started" ]; then touch "$E2E_ROOT/compose-removal-observed"; fi
+        fi
+      elif [[ $* == *'label=com.docker.compose.project=shop-prod-db'* ]]; then
+        if [ ! -e "$E2E_ROOT/own-container-gone" ]; then echo own-container; fi
+      elif [[ $* == *'label=berthy.project=shop'* && $* == *'label=berthy.environment=prod' ]]; then
+        case ${TASK_CONTAINER:-} in
+          disappearing) if [ ! -e "$E2E_ROOT/task-container-gone" ]; then echo swarm-task-id; fi ;;
+          stuck) echo swarm-task-id ;;
+          list-error) echo 'fake Docker could not list task containers' >&2; return 1 ;;
+        esac
+      fi ;;
     'ps -a') printf '%s\n' 'own-container shop-prod-db' 'other-container shop-two-lab-db' 'similar-container shop-prod-foreign-db' ;;
     'volume ls')
       if [ "${3:-}" = --format ] && [ "${4:-}" = '{{.Name}}' ]; then
@@ -162,7 +188,21 @@ d() {
           'shop-prod_data2 com.docker.compose.project=shop-two-lab-db'
       fi ;;
     'volume rm') printf '%s\n' "$3" >> "$E2E_ROOT/removed-volumes"; [ "${FAIL_VOLUME:-}" != "$3" ] ;;
-    'rm -f') printf '%s\n' "$3" >> "$E2E_ROOT/removed-containers" ;;
+    'rm -f')
+      printf '%s\n' "$3" >> "$E2E_ROOT/removed-containers"
+      case $3 in
+        own-container) touch "$E2E_ROOT/own-container-gone" ;;
+        delayed-compose-container)
+          if [ ! -e "$E2E_ROOT/compose-removal-started" ]; then
+            touch "$E2E_ROOT/compose-removal-started"
+            echo 'fake Docker reports removal already in progress' >&2
+            return 1
+          fi ;;
+        swarm-task-id)
+          if [ "$TASK_CONTAINER" = disappearing ]; then touch "$E2E_ROOT/task-container-gone"; fi
+          echo 'fake Docker reports removal already in progress' >&2
+          return 1 ;;
+      esac ;;
     'rm -fv') ;;
     *) printf 'unexpected docker command: %s\n' "$*" >&2; return 1 ;;
   esac
@@ -387,3 +427,99 @@ fi
 unset INSPECT_ERROR
 rm -f "$E2E_ROOT/fixture-objects"
 echo 'PASS purge_fixture keeps other projects and removes owned environment volumes'
+
+# The default owner already covers shop/prod.
+rm -f "$RUN/environments.d/one.json"
+regression_failed=0
+(
+  TASK_CONTAINER=disappearing
+  printf 'service\tshop-prodc-web-main\n' > "$E2E_ROOT/fixture-objects"
+  if ! out=$(purge_fixture 2>&1 >/dev/null); then
+    echo "FAIL disappearing task container: cleanup returned failure: $out" >&2
+    exit 1
+  fi
+  if [ ! -e "$E2E_ROOT/task-container-gone" ] || [ -e "$E2E_ROOT/fixture-objects" ]; then
+    echo 'FAIL disappearing task container: cleanup missed removal or kept the ledger' >&2
+    exit 1
+  fi
+  echo 'PASS disappearing task container clears the ledger'
+) || regression_failed=1
+(
+  TASK_CONTAINER=stuck
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL stuck task container: cleanup returned success' >&2
+    exit 1
+  fi
+  if [[ $out != *swarm-task-id* || $out != *'fake Docker reports removal already in progress'* ]]; then
+    echo "FAIL stuck task container: missing ID or Docker removal error: $out" >&2
+    exit 1
+  fi
+  echo "PASS stuck task container reports its ID and removal error: $out"
+) || regression_failed=1
+(
+  TASK_CONTAINER=list-error
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL task container listing: cleanup returned success' >&2
+    exit 1
+  fi
+  if ! grep -Eq 'shop/prod.*fake Docker could not list task containers' <<< "$out"; then
+    echo "FAIL task container listing: missing owner or Docker listing error: $out" >&2
+    exit 1
+  fi
+  echo "PASS task container listing reports the Docker error: $out"
+) || regression_failed=1
+(
+  printf 'unknown-kind\tshop-prod-object\n' > "$E2E_ROOT/fixture-objects"
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL unknown ledger kind: cleanup returned success' >&2
+    exit 1
+  fi
+  if [[ $out != *unknown-kind* ]]; then
+    echo "FAIL unknown ledger kind: missing kind in diagnostic: $out" >&2
+    exit 1
+  fi
+  echo "PASS unknown ledger kind is reported: $out"
+) || regression_failed=1
+(
+  printf 'compose\tshop-prod-delayed-db\n' > "$E2E_ROOT/fixture-objects"
+  if ! out=$(purge_fixture 2>&1 >/dev/null); then
+    echo "FAIL delayed Compose container: cleanup returned failure: $out" >&2
+    exit 1
+  fi
+  if [[ $(grep -Fxc delayed-compose-container "$E2E_ROOT/removed-containers") != 2 ]] || [ -e "$E2E_ROOT/fixture-objects" ]; then
+    echo 'FAIL delayed Compose container: cleanup did not retry removal or kept the ledger' >&2
+    exit 1
+  fi
+  echo 'PASS delayed Compose container is retried and clears the ledger'
+) || regression_failed=1
+(
+  printf 'service\tshop-prodc-disappearing\n' > "$E2E_ROOT/fixture-objects"
+  printf '%s\n' shop-prodc-disappearing > "$E2E_ROOT/alive-services"
+  if ! out=$(purge_fixture 2>&1 >/dev/null); then
+    echo "FAIL disappearing ledger service: cleanup returned failure: $out" >&2
+    exit 1
+  fi
+  if ! grep -Fxq shop-prodc-disappearing "$E2E_ROOT/removed-services" || [ -e "$E2E_ROOT/fixture-objects" ]; then
+    echo 'FAIL disappearing ledger service: cleanup missed removal or kept the ledger' >&2
+    exit 1
+  fi
+  echo 'PASS disappearing ledger service clears the ledger'
+) || regression_failed=1
+(
+  printf 'service\tshop-prodc-lookup-error\n' > "$E2E_ROOT/fixture-objects"
+  printf '%s\n' shop-prodc-lookup-error > "$E2E_ROOT/alive-services"
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL ledger service lookup: cleanup returned success' >&2
+    exit 1
+  fi
+  if ! grep -Fxq $'service\tshop-prodc-lookup-error' "$E2E_ROOT/fixture-objects"; then
+    echo 'FAIL ledger service lookup: cleanup lost the ledger entry' >&2
+    exit 1
+  fi
+  if [ "$out" != 'service shop-prodc-lookup-error lookup failed: fake Docker could not list the ledger service' ]; then
+    printf 'FAIL ledger service lookup: expected one lookup error, got\n%s\n' "$out" >&2
+    exit 1
+  fi
+  printf 'PASS ledger service lookup reports one error and keeps the ledger\n%s\n' "$out"
+) || regression_failed=1
+exit "$regression_failed"
