@@ -2248,7 +2248,7 @@ They always run:
 - **Memory**: warning below 10 percent available, critical below 5 percent.
 - **Restart loops** of the apps Berthy manages: three restarts of one replica, or three failed or rejected Swarm tasks, within 10 minutes, or an out-of-memory kill. For ten minutes after the agent first reads the Docker inventory, a role with no issue found is unknown (`watching restarts since agent start`), so an agent restart cannot send a false recovery for a service that is still looping. A role that already shows a loop, task failures or an out-of-memory kill warns at once.
 - **Down**: each role of an image app and each service of a Compose app, named `down:<app>/<role or service>`. It is critical when fewer replicas run and are healthy than the app should run, for two minutes. An image role should run the replicas its service is set to, so a scale to 0 is fine. A Compose service should run the containers it has, so a container that is stopped by hand is down, and so is a service whose containers are gone. A container that runs and is unhealthy is not healthy. The app is named as its restart checks name it: a Compose app by its Compose project. Nothing is judged while a deploy, rollback, restart, scale, remove or ingress change of that app runs, or for two minutes after it ends. The detail says what was seen, for example `0 of 2 replicas running for 2m`, `1 of 2 replicas healthy (1 unhealthy) for 2m` or `exited with code 137 for 2m`. The exit code is read from the status of an exited Compose container; when the status gives none, the detail says `container exited`. A Compose container that exited with code 0 is a finished job, the same notion a Compose deploy accepts a one-shot by: the service does not want it running, so it is neither wanted nor down. For the first two minutes of a shortfall the check is unknown, with `not yet confirmed` in its detail, so an alert is never undone by a short gap.
-- **Backups**: failed, overdue or suspiciously small (step 10), and jobs that fail (step 9).
+- **Backups**: failed, overdue, suspiciously small or taken while files changed size (step 10), and jobs that fail (step 9).
 - **The tunnel**, when managed ingress is set up.
 - **Credentials**: the registry password of each registry that a deployed image app pulls from, and the Cloudflare API token when managed ingress is set up. `doctor` asks each time it runs, and the monitor asks every 10 minutes. A check changes state after two answers in a row that are not ok, so an alert comes 10 to 20 minutes after a credential stops working. A refused or missing credential is critical. The Cloudflare token warns when it expires within 14 days. A registry does not say when its password expires, so Berthy finds an expired password only when the registry refuses it. A check that could not be asked is unknown and never alerts: an outage of the registry or of Cloudflare is not a refused credential.
 
@@ -2543,14 +2543,25 @@ berthy backup list --backup main-db -e prod
 
 `backup run` (a `deploy` token) runs the backup now, waits for it, prints the run and **exits 0 only when it succeeded**. Backups of the same volume run one at a time: a second is refused with `409`. `backup list` (a `read` token) shows what is in storage:
 
+<!-- berthy-output: backup-list.golden -->
 ```text
-BACKUP   APP       VOLUME    SIZE     FINISHED              SHA256    KEY
-main-db  postgres  db-dumps  38 MiB   2026-11-16T01:00:12Z  <hash>    todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz
+BACKUP   APP  VOLUME   SIZE     FINISHED              SHA256                                                            CHANGED  KEY
+uploads  api  uploads  1.5 KiB  2026-11-16T10:00:03Z  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  2        api/uploads/uploads/20261116T100000Z-2.tar.gz
+uploads  api  uploads  12 B     2026-11-15T10:00:01Z  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef           api/uploads/uploads/20261115T100000Z-1.tar.gz
 ```
 
 The **key** is what `restore` takes. A backup is listed only when its description file (`<same name>.json`, with the checksum and size) exists. The agent writes it after the upload finishes, so a backup that is listed is complete. An interrupted upload leaves nothing that looks like a good backup.
 
 How a run goes: the `before` job runs and must succeed; the agent reads the volume through a read-only mount and streams a gzip tar to storage while hashing it; only then it writes the description file, records the run and applies retention (`keep: N` deletes all but the `N` newest backups of this job; objects without a description file are never touched). A failed run is recorded with a detail that starts with its step: `preparation failed`, `archive failed`, `command failed`, `upload failed` or `sidecar failed`. A backup of a command runs the command in place of the first two steps.
+
+A successful volume backup warns when files change size while the helper reads them. `backup run` prints the count in `detail`, and `backup list` shows it under `CHANGED`. The column is blank when there is no count, including for older backups.
+
+<!-- berthy-output: backup-run.golden lines=7-7 -->
+```text
+detail: 2 files changed while archiving
+```
+
+The archive pads files that shrank with zeros and cuts files that grew to their original size. Those archived files may contain inconsistent data. Stop writes during the backup, or use a `before` job to produce a consistent copy in the backed-up volume.
 
 A scheduled run happens once per occurrence (read in the manifest's `timezone`, see step 9), even across an agent restart, and occurrences missed while the agent was down are not made up. If a backup of the volume is still running at an occurrence, that occurrence is skipped without an alert.
 
@@ -2574,6 +2585,7 @@ Every backup of the deployed manifest has a check, `backup:<name>`, that runs ev
 
 - **Failure:** the newest finished run failed (critical, with its detail).
 - **Overdue:** a scheduled backup is late (critical). An hourly backup is overdue after two hours; a daily one an hour after it should have run.
+- **Changed files:** files changed size while the newest successful volume backup was being archived (warning, with the count). A later successful backup with no changed files clears this warning.
 - **Size drop:** the newest backup is under half the size of the one before (warning).
 
 The `ps` table summarizes backup ages. `describe` shows each backup’s `last_success`, `age`, `size` and `last_status`.

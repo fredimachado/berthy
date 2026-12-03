@@ -309,6 +309,7 @@ func TestRunRecordsTheArchiveSummary(t *testing.T) {
 		wantNotice                  bool
 	}{
 		{"changed", changed + "\n", "2 files changed while archiving", "2", false},
+		{"singular", `{"changed":1}` + "\n", "1 file changed while archiving", "1", false},
 		{"zero", `{"changed":0}` + "\n", "", "0", false},
 		{"missing", "", "", "0", true},
 		{"malformed", "private-helper-output", "", "0", true},
@@ -667,8 +668,10 @@ func TestListShowsOnlyBackupsWithASidecarNewestFirst(t *testing.T) {
 	g.archive("one")
 	first := g.run("uploads")
 	g.archive("twotwo")
+	g.docker.stderr = `{"changed":2}`
 	second := g.run("uploads")
 	g.archive("docs-archive")
+	g.docker.stderr = `{"changed":0}`
 	third := g.run("docs")
 	g.objs.put("demo/prod/files/uploads/uploads/20250101T000000Z-99.tar.gz", []byte("orphan"))
 	g.objs.put("demo/prod/files/uploads/uploads/20250101T000000Z-98.json", []byte("not json"))
@@ -682,6 +685,9 @@ func TestListShowsOnlyBackupsWithASidecarNewestFirst(t *testing.T) {
 	e := list[1]
 	if e.Backup != "uploads" || e.App != "files" || e.Volume != "uploads" || e.Size != 6 || e.SHA256 != sum("twotwo") || e.Finished.IsZero() {
 		t.Fatalf("entry: %+v", e)
+	}
+	if e.ChangedFiles != 2 || list[0].ChangedFiles != 0 || list[2].ChangedFiles != 0 {
+		t.Errorf("list changed counts = %d, %d, %d, want 0, 2, 0", list[0].ChangedFiles, e.ChangedFiles, list[2].ChangedFiles)
 	}
 	only, err := g.runner.List(context.Background(), g.m, "uploads")
 	if err != nil || len(only) != 2 || only[0].Key != second.Key {

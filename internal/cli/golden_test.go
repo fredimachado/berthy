@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"net/http"
@@ -86,6 +87,20 @@ func TestCLIOutput(t *testing.T) {
 			code, out, errs := runCLI("help", "deploy")
 			if code != 0 || errs != "" {
 				t.Fatalf("help deploy exit %d, stderr %q", code, errs)
+			}
+			return out
+		},
+		"backup-list.golden": func(t *testing.T) string {
+			var out, errs bytes.Buffer
+			if code := printBackups(&out, &errs, []byte(backupEntries), false); code != 0 || errs.Len() != 0 {
+				t.Fatalf("backup list exit %d, stderr %q", code, errs.String())
+			}
+			return out.String()
+		},
+		"backup-run.golden": func(t *testing.T) string {
+			code, out, errs := runBackup(t, &backupAgent{finishAt: 1, final: changedBackup})
+			if code != 0 || errs != "" {
+				t.Fatalf("backup run exit %d, stderr %q", code, errs)
 			}
 			return out
 		},

@@ -211,10 +211,11 @@ type Result struct {
 }
 
 var (
-	sha256Hex  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	keyIDHex   = regexp.MustCompile(`^[0-9a-f]{16}$`)
-	dirSegment = regexp.MustCompile(`^[A-Za-z0-9._@+=-]+$`)
-	volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+	sha256Hex          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	keyIDHex           = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	dirSegment         = regexp.MustCompile(`^[A-Za-z0-9._@+=-]+$`)
+	volumeName         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+	changedFilesDetail = regexp.MustCompile(`^[1-9][0-9]* files? changed while archiving$`)
 )
 
 func (r *Runner) now() time.Time {
@@ -541,13 +542,18 @@ func (p *Pending) Execute(ctx context.Context) Result {
 		return fail("sidecar failed", err)
 	}
 	run.Status, run.Size, run.SHA256, run.Finished = "succeeded", size, sum, finished
-	if changedFiles > 0 {
+	if changedFiles == 1 {
+		run.Detail = "1 file changed while archiving"
+	} else if changedFiles > 1 {
 		run.Detail = fmt.Sprintf("%d files changed while archiving", changedFiles)
 	}
 	p.r.finish(ctx, run.ID, "succeeded", size, sum, run.Detail)
 	p.r.retain(ctx, p.store, run.Backup, p.dir, p.backup)
 	return Result{Run: run, Key: p.key}
 }
+
+// IsChangedFilesDetail reports whether detail is the fixed warning from a successful volume backup.
+func IsChangedFilesDetail(detail string) bool { return changedFilesDetail.MatchString(detail) }
 
 // prepare runs the backup's `before` job and holds it. A job that does not succeed fails the preparation, and releases the job.
 func (p *Pending) prepare(ctx context.Context) (func(), error) {
@@ -905,7 +911,7 @@ func (r *Runner) List(ctx context.Context, m manifest.Manifest, name string) ([]
 			return nil, ErrStorage
 		}
 		for _, s := range list {
-			out = append(out, api.BackupEntry{Key: s.archiveKey, Format: s.Format, Backup: s.Backup, App: s.App, Volume: s.Volume, Size: s.Size, SHA256: s.SHA256, Finished: s.Finished, KeyID: s.KeyID})
+			out = append(out, api.BackupEntry{Key: s.archiveKey, Format: s.Format, Backup: s.Backup, App: s.App, Volume: s.Volume, Size: s.Size, SHA256: s.SHA256, Finished: s.Finished, KeyID: s.KeyID, ChangedFiles: s.ChangedFiles})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b api.BackupEntry) int { return b.Finished.Compare(a.Finished) })

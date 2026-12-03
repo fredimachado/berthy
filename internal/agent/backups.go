@@ -420,7 +420,7 @@ func (rt *routeRuntime) handleBackupRun(call routeCall) {
 func backupRunStatus(r state.BackupRun) api.BackupRun {
 	out := api.BackupRun{ID: r.ID, Backup: r.Backup, App: r.App, Volume: r.Volume, Destination: r.Destination, Key: r.ObjectKey, Trigger: r.Trigger,
 		Started: r.Started, Status: r.Status, Size: r.Size, SHA256: r.SHA256}
-	if r.Status != "succeeded" {
+	if r.Status != "succeeded" || backup.IsChangedFilesDetail(r.Detail) {
 		out.Detail = r.Detail
 	}
 	if !r.Finished.IsZero() {

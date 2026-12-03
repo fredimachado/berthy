@@ -314,6 +314,16 @@ if [ "$hold_code" = 204 ]; then
         wait_vol_backup; code=$?
         expect_code "the volume backup finished" 0 "$code" "$(cat "$RUN/vol-data.out")"
         expect_contains "the volume backup succeeded" "$(cat "$RUN/vol-data.out")" "status: succeeded"
+        expect_not_contains "the unchanged volume run reports no changed files" "$(cat "$RUN/vol-data.out")" "changed while archiving"
+        volume_key=$(sed -n 's/^key: //p' "$RUN/vol-data.out")
+        listed=$(adm backup list --backup vol-data --json 2>&1); code=$?
+        expect_code "list the unchanged volume backup" 0 "$code" "$listed"
+        if [ "$code" = 0 ] && [ -n "$volume_key" ] && jq -e --arg key "$volume_key" \
+          'map(select(.key == $key)) | length == 1 and (.[0].changed_files // 0) == 0' <<<"$listed" >/dev/null; then
+          pass "the unchanged volume has no changed-files count in the listing"
+        else
+          fail "the unchanged volume has no changed-files count in the listing" "key '$volume_key': $listed"
+        fi
         expect_eq "no archive helper is left" "" "$(archive_helpers)"
       else
         fail "release S3 hold after inspect" "DELETE did not answer 204; fake S3 was restarted"
