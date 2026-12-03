@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,9 +18,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
+	"berthy/internal/dialtest"
 	"berthy/internal/engine"
 	"berthy/internal/logctx"
+	"berthy/internal/manifest"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
 )
@@ -110,6 +114,69 @@ func TestCloseAfterAFailedStartReleasesTheState(t *testing.T) {
 	}
 	closedRuntime(t, r)
 	openableState(t, c)
+}
+
+func TestDeployFinishingAfterRuntimeCloseCannotStartAlert(t *testing.T) {
+	s := openIngressStore(t)
+	if err := s.PutSecret(t.Context(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "TELEGRAM_BOT_TOKEN"}, []byte(reportsBotToken)); err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Manifest{
+		Project: "demo", Network: "overlay",
+		Apps: map[string]manifest.App{
+			"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"main": {Health: &manifest.Health{Test: []string{"CMD", "true"}}}}},
+		},
+		Alerts: &manifest.Alerts{Deploys: "all", Telegram: &manifest.Telegram{BotTokenSecret: "TELEGRAM_BOT_TOKEN", ChatID: "1"}},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		cfg := monitoringConfig("http://telegram.invalid")
+		cfg.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			attempts.Add(1)
+			return dialtest.Dial(ctx, network, dialtest.Refused)
+		}
+		created, finish := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(finish) })
+		reports := NewReports(cfg, s, nil)
+		c := &deploy.Controller{Store: s, Environment: "lab", Observer: reports, Engine: &monitorDeployEngine{created: created, finish: finish}}
+		rt := &Runtime{deployment: c, reports: reports}
+		rt.startContext(t.Context())
+		defer func() {
+			release()
+			if err := c.Drain(context.Background()); err != nil {
+				t.Error(err)
+			}
+			reports.Wait()
+		}()
+		op, admitted, err := c.Admit(t.Context(), deploy.Actor{ID: "ci", Admin: true}, deploy.Request{DeployRequest: api.DeployRequest{
+			RequestID: "late-deploy", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m,
+		}})
+		if err != nil || !admitted {
+			t.Fatalf("admit deploy: admitted %v, error %v", admitted, err)
+		}
+		select {
+		case <-created:
+		case <-time.After(time.Minute):
+			t.Fatal("deploy did not reach the blocked service creation")
+		}
+		started := time.Now()
+		rt.Close()
+		if elapsed := time.Since(started); elapsed != operationGrace || rt.opsEnded {
+			t.Fatalf("Close returned after %s with operations ended = %v, want %s and a running deploy", elapsed, rt.opsEnded, operationGrace)
+		}
+		release()
+		if err := c.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reports.Wait()
+		got, err := s.Operation(t.Context(), op.ID)
+		if err != nil || got.State != "succeeded" {
+			t.Fatalf("deploy state after release = %q, error %v, want succeeded", got.State, err)
+		}
+		if n := attempts.Load(); n != 0 {
+			t.Errorf("alert connection attempts after Close = %d, want 0", n)
+		}
+	})
 }
 
 func TestOpenRuntimeRefusesAConfigWithoutState(t *testing.T) {

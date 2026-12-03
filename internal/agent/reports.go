@@ -28,7 +28,11 @@ type Reports struct {
 	store *state.Store
 	logs  *telemetry.Logs
 	log   *slog.Logger
-	wg    sync.WaitGroup
+
+	// sendMu serializes sender admission with closing it before the runtime joins the senders.
+	sendMu sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
 
 	retryCtx      context.Context
 	stopRetries   context.CancelFunc
@@ -60,6 +64,14 @@ func (r *Reports) Run(ctx context.Context) { r.logs.Run(ctx) }
 // Wait returns once the alert messages that were started have been sent or have failed.
 func (r *Reports) Wait() { r.wg.Wait() }
 
+// stop closes alert admission and interrupts pending retries.
+func (r *Reports) stop() {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	r.closed = true
+	r.stopRetries()
+}
+
 // OperationStarted queues the start record of an operation.
 func (r *Reports) OperationStarted(ctx context.Context, e deploy.OperationEvent) {
 	r.logs.Emit(ctx, operationRecord(r.cfg.ID(), e, e.Started, e.Kind+" started"))
@@ -75,6 +87,11 @@ func (r *Reports) OperationEnded(ctx context.Context, e deploy.OperationEvent) {
 	}
 	r.logs.Emit(ctx, operationRecord(r.cfg.ID(), e, e.Ended, e.Kind+" "+strings.ReplaceAll(e.State, "_", " ")))
 	if !alertableKind(e) {
+		return
+	}
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	if r.closed {
 		return
 	}
 	r.wg.Add(1)

@@ -262,7 +262,7 @@ func (r *Runtime) Close() {
 
 func (r *Runtime) stop() {
 	if r.reports != nil {
-		r.reports.stopRetries()
+		r.reports.stop()
 	}
 	if r.cancel != nil {
 		r.cancel()

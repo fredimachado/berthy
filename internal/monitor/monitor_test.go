@@ -572,6 +572,69 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 	}
 }
 
+func TestAcceptedSummaryStaysClearedAfterShutdown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	s := openStoreAt(t, dir)
+	ended := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	if err := s.PutCheck(t.Context(), state.CheckState{Name: "probe:site", State: OK, Since: ended,
+		Summary: state.CheckSummary{State: Critical, Started: ended.Add(-time.Minute), Ended: ended, Count: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, s)
+		r.checks = []Check{&scripted{name: "probe:site", interval: time.Second, failures: 1, res: Result{State: OK}}}
+		accepted := make(chan struct{})
+		signalAccepted := sync.OnceFunc(func() { close(accepted) })
+		accept := notifierFunc(func(ctx context.Context, a Alert) error {
+			err := r.notifier.Notify(ctx, a)
+			if err == nil {
+				signalAccepted()
+			}
+			return err
+		})
+		waitForCancellation := notifierFunc(func(ctx context.Context, _ Alert) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		r.m.Notifier = func(context.Context) (Notifier, time.Duration, error) {
+			return Notifiers{accept, waitForCancellation}, 0, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.m.Run(ctx)
+		}()
+		defer func() { cancel(); <-done }()
+		select {
+		case <-accepted:
+		case <-time.After(time.Minute):
+			t.Fatal("no alert channel accepted the pending summary")
+		}
+		cancel()
+		<-done
+		expectMessages(t, r.notifier.messages(), "✅ demo/lab probe:site was critical from 2026-11-16T09:59:00Z to 2026-11-16T10:00:00Z")
+	})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := state.Open(dir, filepath.Join(dir, "key"), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	checks, err := reopened.Checks(t.Context())
+	if err != nil || len(checks) != 1 || checks[0].Summary != (state.CheckSummary{}) || checks[0].NotifiedState != OK {
+		t.Fatalf("checks after reopening: %+v, error %v, want cleared summary and notified state ok", checks, err)
+	}
+}
+
 func TestRecoveryAfterV24Upgrade(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(dir, 0700); err != nil {

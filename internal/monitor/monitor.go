@@ -31,6 +31,8 @@ const (
 	rebuildTimeout = 20 * time.Second
 	runTimeout     = 30 * time.Second
 	notifyTimeout  = 15 * time.Second
+	// An accepted alert still needs its delivery recorded while the monitor drains.
+	notifyStoreTimeout = 5 * time.Second
 	// retryAfter is the least time between two attempts to send an alert after one has failed.
 	retryAfter = 30 * time.Second
 	// maxMessage bounds the text of one alert, below Telegram's limit.
@@ -517,7 +519,9 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 		} else if failing {
 			t.cur.Incident.Delivered = true
 		}
-		storeErr = m.storeCheck(ctx, t)
+		writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), notifyStoreTimeout)
+		storeErr = m.storeCheck(writeCtx, t)
+		cancelWrite()
 	}
 	m.mu.Unlock()
 	if storeErr != nil {
