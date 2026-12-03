@@ -473,7 +473,7 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 		var v any
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.UseNumber()
-		if dec.Decode(&v) != nil {
+		if dec.Decode(&v) != nil || dec.Decode(&struct{}{}) != io.EOF {
 			fmt.Fprintln(errout, "invalid agent response")
 			return 1
 		}
