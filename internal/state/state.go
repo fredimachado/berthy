@@ -175,6 +175,10 @@ func Open(stateDir, keyFile, environment string) (*Store, error) {
 	return open(stateDir, keyFile, environment, "FULL")
 }
 
+func stateDSN(path, synchronous string) string {
+	return path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(" + synchronous + ")"
+}
+
 func open(stateDir, keyFile, environment, synchronous string) (*Store, error) {
 	if environment == "" || stateDir == "" || keyFile == "" {
 		return nil, errors.New("state directory, key file and environment required")
@@ -201,7 +205,7 @@ func open(stateDir, keyFile, environment, synchronous string) (*Store, error) {
 		owner.Close() //nolint:errcheck // The database preparation error determines the result.
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(stateDir, "state.db"))
+	db, err := sql.Open("sqlite", stateDSN(filepath.Join(stateDir, "state.db"), synchronous))
 	if err != nil {
 		owner.Close() //nolint:errcheck // The database open error determines the result.
 		return nil, err
@@ -212,8 +216,9 @@ func open(stateDir, keyFile, environment, synchronous string) (*Store, error) {
 		s.Close() //nolint:errcheck // The initialization error determines the result; close releases the store.
 		return nil, err
 	}
-	// Set synchronous before switching to WAL, which can flush a fresh database.
-	if _, err = db.Exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=` + synchronous + `; PRAGMA journal_mode=WAL;`); err != nil {
+	// Switching to WAL can flush a fresh database. The DSN sets synchronous
+	// first, and WAL persists after the connection closes.
+	if _, err = db.Exec(`PRAGMA journal_mode=WAL;`); err != nil {
 		return fail(err)
 	}
 	var version int
