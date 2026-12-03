@@ -190,6 +190,10 @@ func openStateAt(t *testing.T, dir, env string) *state.Store {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// An empty state is a copy of the migrated template (AGENTS.md).
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
@@ -204,13 +208,7 @@ func openStateAt(t *testing.T, dir, env string) *state.Store {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return newRigOn(t, openState(t))
-}
-
-// newRigOn is newRig on the given store.
-func newRigOn(t *testing.T, st *state.Store) *rig {
-	t.Helper()
-	g := &rig{t: t, docker: newFakeDocker(), objs: newMemStore(), st: st, jobs: &fakeJobs{run: state.JobRun{ID: 1, Status: "succeeded"}}, clock: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)}
+	g := &rig{t: t, docker: newFakeDocker(), objs: newMemStore(), st: openState(t), jobs: &fakeJobs{run: state.JobRun{ID: 1, Status: "succeeded"}}, clock: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)}
 	g.docker.volumes["files_uploads"] = nil
 	arch, _ := newArchiver(g.docker)
 	g.m = manifest.Manifest{
@@ -528,7 +526,7 @@ func TestABeforeJobThatCannotRunFailsThePreparation(t *testing.T) {
 // stays held, and no second run of it starts.
 func TestABeforeJobThatACommandLeftRunningHoldsFailsThePreparationAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		g := newRigOn(t, openTemplateState(t, "prod"))
+		g := newRig(t)
 		g.m.Jobs = map[string]manifest.Job{"dump": {App: "files", Command: []string{"dump"}}}
 		b := g.m.Backups["uploads"]
 		b.Before = "dump"
@@ -1100,26 +1098,4 @@ func TestTwoEnvironmentsWithOnePrefixNeverWriteOneArchiveKey(t *testing.T) {
 	if first.Key != wantA || second.Key != wantB {
 		t.Fatalf("keys\n got %q and %q\nwant %q and %q", first.Key, second.Key, wantA, wantB)
 	}
-}
-
-// openTemplateState opens a store copied from the migrated template, for a test that needs an empty state.
-func openTemplateState(t *testing.T, env string) *state.Store {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "private")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.CopyTestDatabase(dir); err != nil {
-		t.Fatal(err)
-	}
-	key := filepath.Join(dir, "key")
-	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := state.Open(dir, key, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
 }
