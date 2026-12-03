@@ -22,7 +22,7 @@ const bootstrapSchema = `
  CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, environment TEXT NOT NULL, operation_id TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL, remote TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS ingress (environment TEXT PRIMARY KEY, account_id TEXT NOT NULL, api_token_secret TEXT NOT NULL, tunnel_id TEXT NOT NULL, tunnel_name TEXT NOT NULL, dns INTEGER NOT NULL, updated INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS ingress_routes (environment TEXT NOT NULL, hostname TEXT NOT NULL, app TEXT NOT NULL, role TEXT NOT NULL, service TEXT NOT NULL, zone_id TEXT NOT NULL, dns_record_id TEXT NOT NULL, route_created INTEGER NOT NULL DEFAULT 1, dns_created INTEGER NOT NULL DEFAULT 1, dns_prior_comment TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, hostname));
- CREATE TABLE IF NOT EXISTS checks (environment TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL, since INTEGER NOT NULL, notified_state TEXT NOT NULL, notified INTEGER NOT NULL, PRIMARY KEY(environment, name));
+ CREATE TABLE IF NOT EXISTS checks (environment TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL, since INTEGER NOT NULL, notified_state TEXT NOT NULL, notified INTEGER NOT NULL, incident_state TEXT NOT NULL DEFAULT '', incident_started INTEGER NOT NULL DEFAULT 0, incident_delivered INTEGER NOT NULL DEFAULT 0, summary_state TEXT NOT NULL DEFAULT '', summary_started INTEGER NOT NULL DEFAULT 0, summary_ended INTEGER NOT NULL DEFAULT 0, summary_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, name));
  CREATE TABLE IF NOT EXISTS job_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, environment TEXT NOT NULL, job TEXT NOT NULL, app TEXT NOT NULL, trigger TEXT NOT NULL, scheduled INTEGER NOT NULL, started INTEGER NOT NULL, finished INTEGER NOT NULL, status TEXT NOT NULL, exit_code INTEGER, detail TEXT NOT NULL, container TEXT NOT NULL, output_sealed BLOB);
  CREATE UNIQUE INDEX IF NOT EXISTS job_runs_occurrence ON job_runs(environment, job, scheduled) WHERE scheduled <> 0;
  CREATE TABLE IF NOT EXISTS backups (id INTEGER PRIMARY KEY AUTOINCREMENT, environment TEXT NOT NULL, backup TEXT NOT NULL, app TEXT NOT NULL, volume TEXT NOT NULL, destination TEXT NOT NULL, object_key TEXT NOT NULL, trigger TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER NOT NULL, status TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, detail TEXT NOT NULL, scheduled INTEGER NOT NULL DEFAULT 0);
@@ -56,6 +56,7 @@ var schemaSteps = [...]schemaStep{
 	22: {apply: schema22},
 	23: {apply: schema23},
 	24: {apply: schema24},
+	25: {apply: schema25, existingOnly: true},
 }
 
 const schemaVersion = len(schemaSteps) - 1
@@ -256,4 +257,24 @@ func schema23(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func schema25(tx *sql.Tx) error {
+	// A state from before checks existed already got the new columns from bootstrapSchema.
+	var has int
+	err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('checks') WHERE name='incident_state'`).Scan(&has)
+	if err == nil && has == 0 {
+		_, err = tx.Exec(`ALTER TABLE checks ADD COLUMN incident_state TEXT NOT NULL DEFAULT '';
+			ALTER TABLE checks ADD COLUMN incident_started INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE checks ADD COLUMN incident_delivered INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE checks ADD COLUMN summary_state TEXT NOT NULL DEFAULT '';
+			ALTER TABLE checks ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE checks ADD COLUMN summary_ended INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE checks ADD COLUMN summary_count INTEGER NOT NULL DEFAULT 0;
+			UPDATE checks SET incident_state=state,incident_started=since
+				WHERE state IN ('warning','critical') AND notified_state NOT IN ('warning','critical') AND since<>0;
+			UPDATE checks SET incident_state=state,incident_started=since,incident_delivered=1
+				WHERE state IN ('warning','critical') AND notified_state=state AND notified>=since;`)
+	}
+	return err
 }

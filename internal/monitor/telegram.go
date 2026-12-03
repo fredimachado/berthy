@@ -73,7 +73,7 @@ func (t *Telegram) Notify(ctx context.Context, a Alert) error {
 		return ErrTelegramUnavailable
 	}
 	if resp.StatusCode != http.StatusOK {
-		return &TelegramStatusError{Code: resp.StatusCode}
+		return withRetryAfter(resp, &TelegramStatusError{Code: resp.StatusCode})
 	}
 	var reply struct {
 		OK bool `json:"ok"`

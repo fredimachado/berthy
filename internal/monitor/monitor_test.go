@@ -3,12 +3,17 @@ package monitor
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/state"
@@ -368,6 +373,409 @@ func TestFailedSendIsRetriedAndStateAdvances(t *testing.T) {
 	if len(r.logs) != 1 || !strings.Contains(r.logs[0], "probe:api") {
 		t.Fatalf("log lines: %q", r.logs)
 	}
+}
+
+func TestRecoveryAfterAnAlertOutage(t *testing.T) {
+	for _, name := range []string{
+		"undelivered incident", "delivered incident", "failed summary survives restart",
+		"two incidents in one outage", "failed recovery before another incident",
+		"no channel configured", "no notifier function", "channel removed during backoff",
+		"live failure before summary", "severity changes before summary",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
+			s := openStoreAt(t, dir)
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, s)
+				c := &scripted{name: "probe:site", interval: time.Second, failures: 1}
+				r.checks = []Check{c}
+				hook := &recordTransport{status: http.StatusServiceUnavailable}
+				telegram := &recordTransport{status: http.StatusServiceUnavailable, reply: `{"ok":true}`}
+				notifier := func(context.Context) (Notifier, time.Duration, error) {
+					if r.nilNote {
+						return nil, 0, nil
+					}
+					webhook := &Webhook{URL: "https://example.test" + secretURLPath, Client: &http.Client{Transport: hook}}
+					if name == "two incidents in one outage" {
+						return Notifiers{webhook, &Telegram{Token: testToken, ChatID: "1", HTTP: &http.Client{Transport: telegram}}}, 0, nil
+					}
+					return webhook, 0, nil
+				}
+				r.m.Notifier = notifier
+				expectWebhook := func(calls int, text string) {
+					t.Helper()
+					if hook.calls != calls {
+						t.Fatalf("webhook attempts = %d, want %d for %q", hook.calls, calls, text)
+					}
+					body, err := hook.last.GetBody()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer body.Close()
+					var alert webhookBody
+					if err := json.NewDecoder(body).Decode(&alert); err != nil {
+						t.Fatal(err)
+					}
+					if alert.Text != text {
+						t.Fatalf("webhook text = %q, want %q", alert.Text, text)
+					}
+				}
+				c.set(OK, "HTTP 200")
+				r.step(0)
+				switch name {
+				case "undelivered incident":
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					expectWebhook(1, "🟠 demo/lab probe:site: HTTP 429")
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					hook.status = http.StatusOK
+					r.step(27 * time.Second)
+					expectWebhook(2, "✅ demo/lab probe:site was critical from 2026-11-16T10:00:01Z to 2026-11-16T10:00:04Z")
+				case "delivered incident":
+					hook.status = http.StatusOK
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					expectWebhook(2, "✅ demo/lab probe:site recovered")
+				case "failed summary survives restart":
+					const summary = "✅ demo/lab probe:site was critical from 2026-11-16T10:00:01Z to 2026-11-16T10:00:31Z"
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					c.set(OK, "HTTP 200")
+					r.step(30 * time.Second)
+					expectWebhook(2, summary)
+					hook.status = http.StatusOK
+					r.step(29 * time.Second)
+					expectWebhook(2, summary)
+					r.attach()
+					r.m.Notifier = notifier
+					r.step(time.Second)
+					expectWebhook(3, summary)
+				case "two incidents in one outage":
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					hook.status, telegram.status = http.StatusOK, http.StatusOK
+					const summary = "✅ demo/lab probe:site had 2 incidents (worst state critical) from 2026-11-16T10:00:01Z to 2026-11-16T10:00:04Z"
+					r.attach()
+					r.m.Notifier = notifier
+					r.step(27 * time.Second)
+					expectWebhook(2, summary)
+					body, err := telegram.last.GetBody()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer body.Close()
+					data, err := io.ReadAll(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					form, err := url.ParseQuery(string(data))
+					if err != nil || telegram.calls != 2 || form.Get("text") != summary {
+						t.Fatalf("Telegram attempts = %d, text = %q, error = %v, want two attempts and %q", telegram.calls, form.Get("text"), err, summary)
+					}
+				case "failed recovery before another incident":
+					hook.status = http.StatusOK
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					hook.status = http.StatusServiceUnavailable
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					expectWebhook(2, "✅ demo/lab probe:site recovered")
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					hook.status = http.StatusOK
+					r.step(28 * time.Second)
+					expectWebhook(3, "✅ demo/lab probe:site was critical from 2026-11-16T10:00:03Z to 2026-11-16T10:00:04Z")
+				case "no channel configured", "no notifier function":
+					r.nilNote = true
+					if name == "no notifier function" {
+						r.m.Notifier = nil
+					}
+					for range 2 {
+						c.set(Critical, "HTTP 503")
+						r.step(time.Second)
+						c.set(OK, "HTTP 200")
+						r.step(time.Second)
+					}
+					r.attach()
+					r.nilNote = false
+					r.m.Notifier = notifier
+					hook.status = http.StatusOK
+					r.step(time.Second)
+					if hook.calls != 0 {
+						t.Errorf("webhook attempts after enabling alerts = %d, want 0", hook.calls)
+					}
+				case "channel removed during backoff":
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					r.nilNote = true
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					r.nilNote = false
+					hook.status = http.StatusOK
+					r.step(29 * time.Second)
+					if hook.calls != 1 {
+						t.Errorf("webhook attempts after re-enabling alerts = %d, want 1", hook.calls)
+					}
+				case "live failure before summary", "severity changes before summary":
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					expectWebhook(1, "🟠 demo/lab probe:site: HTTP 429")
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					hook.status = http.StatusOK
+					r.step(28 * time.Second)
+					expectWebhook(2, "🔴 demo/lab probe:site: HTTP 503")
+					calls := 2
+					if name == "severity changes before summary" {
+						c.set(Warning, "HTTP 429")
+						r.step(time.Second)
+						expectWebhook(3, "🟠 demo/lab probe:site: HTTP 429")
+						c.set(Critical, "HTTP 503")
+						r.step(time.Second)
+						expectWebhook(4, "🔴 demo/lab probe:site: HTTP 503")
+						calls = 4
+					}
+					r.step(time.Second)
+					if hook.calls != calls {
+						t.Errorf("webhook attempts while still critical = %d, want %d", hook.calls, calls)
+					}
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					expectWebhook(calls+2, "✅ demo/lab probe:site recovered")
+				}
+				calls, telegramCalls := hook.calls, telegram.calls
+				r.step(time.Minute)
+				if hook.calls != calls || telegram.calls != telegramCalls {
+					t.Fatalf("delivered recovery repeated: attempts webhook = %d and Telegram = %d, want %d and %d", hook.calls, telegram.calls, calls, telegramCalls)
+				}
+			})
+		})
+	}
+}
+
+func TestPendingSummaryAndRecovery(t *testing.T) {
+	const (
+		critical = "🔴 demo/lab probe:site: HTTP 503"
+		summary  = "✅ demo/lab probe:site was warning from 2026-11-16T10:00:01Z to 2026-11-16T10:00:02Z"
+		recovery = "✅ demo/lab probe:site recovered"
+	)
+	for _, scenario := range []string{
+		"flap after recovery", "unknown before recovery", "channel removed while unknown",
+		"recovery rejected once", "recovery partially delivered",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
+			r := newRig(t, openStoreAt(t, dir))
+			c := &scripted{name: "probe:site", interval: time.Second, failures: 1}
+			r.checks = []Check{c}
+			var recoveryAttempts int
+			r.m.Notifier = func(context.Context) (Notifier, time.Duration, error) {
+				if r.nilNote {
+					return nil, 0, nil
+				}
+				return notifierFunc(func(ctx context.Context, a Alert) error {
+					if a.Text == recovery {
+						recoveryAttempts++
+						if scenario == "recovery rejected once" && recoveryAttempts == 1 {
+							return ErrWebhookUnavailable
+						}
+					}
+					err := r.notifier.Notify(ctx, a)
+					if err == nil && a.Text == recovery && scenario == "recovery partially delivered" {
+						return &DeliveryError{Err: ErrWebhookUnavailable, Delivered: 1}
+					}
+					return err
+				}), 0, nil
+			}
+			c.set(OK, "HTTP 200")
+			r.step(0)
+			r.notifier.down = true
+			c.set(Warning, "HTTP 429")
+			r.step(time.Second)
+			c.set(OK, "HTTP 200")
+			r.step(time.Second)
+			c.set(Critical, "HTTP 503")
+			r.notifier.down = false
+			r.step(29 * time.Second)
+			expectMessages(t, r.notifier.messages(), critical)
+			if scenario == "unknown before recovery" || scenario == "channel removed while unknown" {
+				r.nilNote = scenario == "channel removed while unknown"
+				c.set(Unknown, "probe helper unavailable")
+				r.step(time.Second)
+				expectMessages(t, r.notifier.messages(), critical)
+				r.nilNote = false
+			}
+			c.set(OK, "HTTP 200")
+			r.step(time.Second)
+			switch scenario {
+			case "channel removed while unknown":
+				expectMessages(t, r.notifier.messages(), critical, recovery)
+			case "recovery rejected once":
+				expectMessages(t, r.notifier.messages(), critical, summary)
+				if got := r.stored(c.Name()); got.Summary.Count != 0 || got.NotifiedState != Critical || recoveryAttempts != 1 {
+					t.Fatalf("after rejected recovery: summary count = %d, notified = %s, attempts = %d", got.Summary.Count, got.NotifiedState, recoveryAttempts)
+				}
+				r.step(29 * time.Second)
+				if recoveryAttempts != 1 {
+					t.Fatalf("recovery retried before backoff elapsed: %d attempts", recoveryAttempts)
+				}
+				r.step(time.Second)
+				expectMessages(t, r.notifier.messages(), critical, summary, recovery)
+				if got := r.stored(c.Name()); got.NotifiedState != OK || recoveryAttempts != 2 {
+					t.Fatalf("after recovery retry: notified = %s, attempts = %d, want ok and 2", got.NotifiedState, recoveryAttempts)
+				}
+			default:
+				expectMessages(t, r.notifier.messages(), critical, summary, recovery)
+				if scenario == "flap after recovery" {
+					c.set(Critical, "HTTP 502")
+					r.step(time.Second)
+					expectMessages(t, r.notifier.messages(), critical, summary, recovery, "🔴 demo/lab probe:site: HTTP 502")
+				}
+			}
+			accepted, attempts := r.notifier.messages(), recoveryAttempts
+			r.step(time.Minute)
+			expectMessages(t, r.notifier.messages(), accepted...)
+			if recoveryAttempts != attempts {
+				t.Errorf("recovery attempts after delivery = %d, want %d", recoveryAttempts, attempts)
+			}
+		})
+	}
+}
+
+func TestAcceptedSummaryStaysClearedAfterShutdown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	s := openStoreAt(t, dir)
+	ended := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+	if err := s.PutCheck(t.Context(), state.CheckState{Name: "probe:site", State: OK, Since: ended,
+		Summary: state.CheckSummary{State: Critical, Started: ended.Add(-time.Minute), Ended: ended, Count: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, s)
+		r.checks = []Check{&scripted{name: "probe:site", interval: time.Second, failures: 1, res: Result{State: OK}}}
+		accepted := make(chan struct{})
+		signalAccepted := sync.OnceFunc(func() { close(accepted) })
+		accept := notifierFunc(func(ctx context.Context, a Alert) error {
+			err := r.notifier.Notify(ctx, a)
+			if err == nil {
+				signalAccepted()
+			}
+			return err
+		})
+		waitForCancellation := notifierFunc(func(ctx context.Context, _ Alert) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		r.m.Notifier = func(context.Context) (Notifier, time.Duration, error) {
+			return Notifiers{accept, waitForCancellation}, 0, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.m.Run(ctx)
+		}()
+		defer func() { cancel(); <-done }()
+		select {
+		case <-accepted:
+		case <-time.After(time.Minute):
+			t.Fatal("no alert channel accepted the pending summary")
+		}
+		cancel()
+		<-done
+		expectMessages(t, r.notifier.messages(), "✅ demo/lab probe:site was critical from 2026-11-16T09:59:00Z to 2026-11-16T10:00:00Z")
+	})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := state.Open(dir, filepath.Join(dir, "key"), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	checks, err := reopened.Checks(t.Context())
+	if err != nil || len(checks) != 1 || checks[0].Summary != (state.CheckSummary{}) || checks[0].NotifiedState != OK {
+		t.Fatalf("checks after reopening: %+v, error %v, want cleared summary and notified state ok", checks, err)
+	}
+}
+
+func TestRecoveryAfterV24Upgrade(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 16, 9, 59, 0, 0, time.UTC)
+	_, err = db.ExecContext(t.Context(), `DROP TABLE checks;
+		CREATE TABLE checks (environment TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL,
+			since INTEGER NOT NULL, notified_state TEXT NOT NULL, notified INTEGER NOT NULL, PRIMARY KEY(environment, name));
+		PRAGMA user_version=24;
+		INSERT INTO checks VALUES
+			('lab','probe:site','critical','HTTP 503',?,'ok',0),
+			('lab','probe:delivered','critical','HTTP 503',?,'critical',?);`,
+		start.UnixMilli(), start.UnixMilli(), start.Add(time.Second).UnixMilli())
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	s := openStoreAt(t, dir)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, s)
+		delivered := &scripted{name: "probe:delivered", interval: time.Second, failures: 1, res: Result{State: Critical, Detail: "HTTP 503"}}
+		r.checks = []Check{delivered, &scripted{name: "probe:site", interval: time.Second, failures: 1, res: Result{State: OK, Detail: "HTTP 200"}}}
+		const summary = "✅ demo/lab probe:site was critical from 2026-11-16T09:59:00Z to 2026-11-16T10:00:00Z"
+		r.step(0)
+		expectMessages(t, r.notifier.messages(), summary)
+		delivered.set(OK, "HTTP 200")
+		r.step(time.Second)
+		r.step(time.Second)
+		expectMessages(t, r.notifier.messages(), summary, "✅ demo/lab probe:delivered recovered")
+	})
 }
 
 func TestAlertTextNamesProjectAndEnvironment(t *testing.T) {

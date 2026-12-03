@@ -261,6 +261,9 @@ func (r *Runtime) Close() {
 }
 
 func (r *Runtime) stop() {
+	if r.reports != nil {
+		r.reports.stopRetries()
+	}
 	if r.cancel != nil {
 		r.cancel()
 	}
@@ -274,22 +277,22 @@ func (r *Runtime) wait() {
 	awaitWorker(r.jobsDone)
 	awaitWorker(r.monitorDone)
 	awaitWorker(r.recoveryDone)
-	// A running operation records its outcome and the reports hear of it. The agent no longer takes requests by now, so no
-	// operation starts after this wait.
+	// Requests have stopped. Give running operations time to record their outcomes and queue their alerts.
 	if r.deployment != nil {
 		waitCtx, cancelWait := context.WithTimeout(logctx.With(context.Background(), r.log), operationGrace)
 		r.opsEnded = r.deployment.Drain(waitCtx) == nil
 		cancelWait()
 	}
-	// The queued records and messages are sent before the store closes.
+	// Flush queued records and join alert sends before closing the store.
 	r.waitReports()
 }
 
 func (r *Runtime) waitReports() {
-	awaitWorker(r.reportsDone)
 	if r.reports != nil {
+		r.reports.closeAdmission()
 		r.reports.Wait()
 	}
+	awaitWorker(r.reportsDone)
 }
 
 func (r *Runtime) closeStore() {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,9 +18,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"berthy/internal/api"
 	"berthy/internal/deploy"
+	"berthy/internal/dialtest"
 	"berthy/internal/engine"
 	"berthy/internal/logctx"
+	"berthy/internal/manifest"
 	"berthy/internal/monitor"
 	"berthy/internal/state"
 )
@@ -110,6 +114,150 @@ func TestCloseAfterAFailedStartReleasesTheState(t *testing.T) {
 	}
 	closedRuntime(t, r)
 	openableState(t, c)
+}
+
+func TestDeployFinishingAfterRuntimeCloseCannotStartAlert(t *testing.T) {
+	testDeployAlertDuringDrain(t, false)
+}
+
+func TestDeployFinishingWithinShutdownGraceSendsOneAlert(t *testing.T) {
+	testDeployAlertDuringDrain(t, true)
+}
+
+type heldReportObserver struct {
+	deploy.Observer
+	mayReturn <-chan struct{}
+}
+
+func (o heldReportObserver) OperationEnded(ctx context.Context, e deploy.OperationEvent) {
+	o.Observer.OperationEnded(ctx, e)
+	<-o.mayReturn
+}
+
+func testDeployAlertDuringDrain(t *testing.T, withinGrace bool) {
+	t.Helper()
+	s := openIngressStore(t)
+	if err := s.PutSecret(t.Context(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "TELEGRAM_BOT_TOKEN"}, []byte(reportsBotToken)); err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Manifest{
+		Project: "demo", Network: "overlay",
+		Apps: map[string]manifest.App{
+			"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"main": {Health: &manifest.Health{Test: []string{"CMD", "true"}}}}},
+		},
+		Alerts: &manifest.Alerts{Deploys: "all", Telegram: &manifest.Telegram{BotTokenSecret: "TELEGRAM_BOT_TOKEN", ChatID: "1"}},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		attemptMayFinish := make(chan struct{})
+		finishAttempt := sync.OnceFunc(func() { close(attemptMayFinish) })
+		attemptStarted := make(chan time.Time, 1)
+		cfg := monitoringConfig("http://telegram.invalid")
+		cfg.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			attempts.Add(1)
+			if withinGrace {
+				select {
+				case attemptStarted <- time.Now():
+				default:
+				}
+				<-attemptMayFinish
+			}
+			return dialtest.Dial(ctx, network, dialtest.Refused)
+		}
+		created, finish := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(finish) })
+		reports := NewReports(cfg, s, nil)
+		c := &deploy.Controller{Store: s, Environment: "lab", Observer: reports, Engine: &monitorDeployEngine{created: created, finish: finish}}
+		operationMayReturn := make(chan struct{})
+		finishOperation := sync.OnceFunc(func() { close(operationMayReturn) })
+		if withinGrace {
+			// Hold Drain until the sender is known to be blocked inside its attempt.
+			c.Observer = heldReportObserver{Observer: reports, mayReturn: operationMayReturn}
+		}
+		rt := &Runtime{deployment: c, reports: reports}
+		runtimeCtx := rt.startContext(t.Context())
+		var closed chan struct{}
+		defer func() {
+			release()
+			finishOperation()
+			finishAttempt()
+			if closed != nil {
+				<-closed
+			}
+			if err := c.Drain(context.Background()); err != nil {
+				t.Error(err)
+			}
+			reports.Wait()
+		}()
+		op, admitted, err := c.Admit(t.Context(), deploy.Actor{ID: "ci", Admin: true}, deploy.Request{DeployRequest: api.DeployRequest{
+			RequestID: "late-deploy", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m,
+		}})
+		if err != nil || !admitted {
+			t.Fatalf("admit deploy: admitted %v, error %v", admitted, err)
+		}
+		select {
+		case <-created:
+		case <-time.After(time.Minute):
+			t.Fatal("deploy did not reach the blocked service creation")
+		}
+		started := time.Now()
+		if withinGrace {
+			closed = make(chan struct{})
+			go func() {
+				defer close(closed)
+				rt.Close()
+			}()
+			synctest.Wait()
+			if runtimeCtx.Err() == nil {
+				t.Fatal("shutdown did not start")
+			}
+			release()
+			var attemptAt time.Time
+			select {
+			case attemptAt = <-attemptStarted:
+				if elapsed := attemptAt.Sub(started); elapsed >= operationGrace {
+					t.Fatalf("alert attempt started after %s, want it during the shutdown grace", elapsed)
+				}
+			case <-closed:
+				t.Fatalf("alert connection attempts during shutdown grace = %d, want 1", attempts.Load())
+			case <-time.After(time.Minute):
+				t.Fatal("deploy did not reach the alert attempt during shutdown")
+			}
+			finishOperation()
+			synctest.Wait()
+			select {
+			case <-closed:
+				t.Fatal("Close returned before the alert attempt finished")
+			default:
+			}
+			finishAttempt()
+			select {
+			case <-closed:
+			case <-time.After(time.Minute):
+				t.Fatal("Close did not join the alert sender")
+			}
+			if n, elapsed := attempts.Load(), time.Since(attemptAt); n != 1 || !rt.opsEnded || elapsed != 0 {
+				t.Errorf("Close returned %s after the first attempt with attempts = %d and operations ended = %v, want 0s, 1 and true", elapsed, n, rt.opsEnded)
+			}
+			return
+		}
+		rt.Close()
+		if elapsed := time.Since(started); elapsed != operationGrace || rt.opsEnded {
+			t.Fatalf("Close returned after %s with operations ended = %v, want %s and a running deploy", elapsed, rt.opsEnded, operationGrace)
+		}
+		release()
+		if err := c.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reports.Wait()
+		got, err := s.Operation(t.Context(), op.ID)
+		if err != nil || got.State != "succeeded" {
+			t.Fatalf("deploy state after release = %q, error %v, want succeeded", got.State, err)
+		}
+		if n := attempts.Load(); n != 0 {
+			t.Errorf("alert connection attempts after Close = %d, want 0", n)
+		}
+	})
 }
 
 func TestOpenRuntimeRefusesAConfigWithoutState(t *testing.T) {

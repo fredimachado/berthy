@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +97,56 @@ func TestUpgradeVersionFourAddsChecksTable(t *testing.T) {
 	}
 	if err = upgraded.PutCheck(context.Background(), CheckState{Name: "memory", State: "ok"}); err != nil {
 		t.Fatalf("checks table unusable after upgrade: %v", err)
+	}
+}
+
+func TestSchema25PreservesExistingCheckStates(t *testing.T) {
+	dir, keyFile := frozenState(t, "testdata/schema-v24.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err = db.ExecContext(ctx, `INSERT INTO checks VALUES
+		('test','probe:site','critical','HTTP 503',5000,'critical',6000),
+		('test','probe:delivered-warning','warning','HTTP 429',5000,'warning',5000),
+		('test','probe:stale-notification','critical','HTTP 503',7000,'critical',6000),
+		('test','probe:critical','critical','HTTP 503',7000,'ok',6000),
+		('test','probe:warning','warning','HTTP 429',8000,'',0),
+		('test','probe:unknown-start','critical','HTTP 503',0,'',0),
+		('test','probe:ok','ok','HTTP 200',9000,'',0)`)
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	want := map[string]CheckIncident{
+		"probe:site":               {State: "critical", Started: time.UnixMilli(5000).UTC(), Delivered: true},
+		"probe:delivered-warning":  {State: "warning", Started: time.UnixMilli(5000).UTC(), Delivered: true},
+		"probe:stale-notification": {},
+		"probe:critical":           {State: "critical", Started: time.UnixMilli(7000).UTC()},
+		"probe:warning":            {State: "warning", Started: time.UnixMilli(8000).UTC()},
+		"probe:unknown-start":      {},
+		"probe:ok":                 {},
+	}
+	checks, err := s.Checks(ctx)
+	if err != nil || len(checks) != len(want) {
+		t.Fatalf("check after upgrade: %+v, error %v", checks, err)
+	}
+	for _, c := range checks {
+		if incident, ok := want[c.Name]; !ok || c.Incident != incident || c.Summary != (CheckSummary{}) {
+			t.Errorf("%s after upgrade: incident %+v, summary %+v, want incident %+v and empty summary", c.Name, c.Incident, c.Summary, incident)
+		}
+		if c.Name == "probe:site" && (c.State != "critical" || c.Detail != "HTTP 503" || c.Since.UnixMilli() != 5000 ||
+			c.NotifiedState != "critical" || c.Notified.UnixMilli() != 6000) {
+			t.Errorf("delivered check changed on upgrade: %+v", c)
+		}
 	}
 }
 

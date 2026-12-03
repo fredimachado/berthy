@@ -3,6 +3,9 @@ package monitor
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,3 +104,24 @@ type channelError struct {
 
 func (e *channelError) Error() string { return e.channel + ": " + e.err.Error() }
 func (e *channelError) Unwrap() error { return e.err }
+
+// RetryAfterError carries the wait requested by a rate-limited alert channel.
+type RetryAfterError struct {
+	Wait time.Duration
+	err  error
+}
+
+func (e *RetryAfterError) Error() string { return e.err.Error() }
+func (e *RetryAfterError) Unwrap() error { return e.err }
+
+func withRetryAfter(resp *http.Response, err error) error {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return err
+	}
+	value := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if value == "" || strings.Trim(value, "0123456789") != "" {
+		return err
+	}
+	seconds, _ := strconv.ParseUint(value, 10, 64) //nolint:errcheck // An out-of-range integer saturates before the cap.
+	return &RetryAfterError{Wait: time.Duration(min(seconds, 30)) * time.Second, err: err}
+}

@@ -328,6 +328,12 @@ project: $peer
 alerts:
   webhook:
     url_secret: ALERT_WEBHOOK_URL
+probes:
+  incident:
+    tcp: $TG_LISTEN
+    interval: 5s
+    timeout: 2s
+    failures: 1
 apps:
   web:
     kind: image
@@ -349,5 +355,45 @@ expect_eq "first test names its project" "$PROJECT" "$(printf '%s' "$first_test"
 expect_eq "peer test names its project" "$peer" "$(printf '%s' "$peer_test" | jq -r '.project')"
 expect_eq "both tests name the same environment" "$(printf '%s' "$first_test" | jq -r '.environment')" "$(printf '%s' "$peer_test" | jq -r '.environment')"
 expect_eq "peer test names the environment" "$ENVN" "$(printf '%s' "$peer_test" | jq -r '.environment')"
+
+# A deploy report that reaches no channel is attempted three times while the agent is running.
+hook_reset || { fail "clear the fake webhook" "reset failed"; finish; }
+curl_local -fsS -X POST -d '{"status":503}' "http://$HOOK_LISTEN/_fake/fail" >/dev/null ||
+  { fail "make the fake webhook refuse reports" "control request failed"; finish; }
+alerts_manifest all true | sed -e '/^  telegram:/,+2d' -e '/^    headers_secret: ALERT_WEBHOOK_HEADERS$/d' | write_manifest
+out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "the deploy succeeds when its only alert channel refuses reports" 0 "$code" "$out"
+wait_posts deploy 3 20 web >/dev/null || { fail "list deploy alert attempts" "listing failed"; finish; }
+finish_senders || { fail "the agent drains the alert sender" "shutdown failed"; finish; }
+requests=$(posts deploy web) || { fail "read deploy report attempts" "listing failed"; finish; }
+count=$(printf '%s' "$requests" | jq '[.[] | select(.state == "succeeded" and .detail == "v1")] | length')
+expect_eq "the failed webhook delivery is attempted three times" 3 "$count"
+
+# A check recovers while the only alert channel still refuses delivery.
+start_agent || { fail "restart the agent for the incident test" "agent unavailable"; finish; }
+incident_probe_state() {
+  env_cmd "$peer" "$ENVN" checks --json | jq -e --arg state "$1" '.[] | select(.name == "probe:incident" and .state == $state)'
+}
+wait_for "incident probe is healthy" incident_probe_state ok ||
+  { fail "the incident probe starts healthy" "healthy state not observed"; finish; }
+stop_proc "$RUN/tg.pid" "$TG_BIN"
+count=$(wait_posts check 1 30 probe:incident) || { fail "list failed incident alerts" "listing failed"; finish; }
+expect_eq "the failing check tries the webhook while it returns 503" 1 "$count"
+spawn "$RUN/tg.pid" "$LOG/telegram.log" "$TG_BIN" -listen "$TG_LISTEN" -token-file "$RUN/tg-token" -messages "$RUN/tg-messages.json" ||
+  { fail "restart the incident probe target" "start failed"; finish; }
+wait_for "incident probe recovers" incident_probe_state ok ||
+  { fail "the check recovers before the webhook returns to service" "recovery not observed"; finish; }
+pass "the check recovers before the webhook returns to service"
+curl_local -fsS -X POST "http://$HOOK_LISTEN/_fake/reset" >/dev/null ||
+  { fail "restore the fake webhook" "reset failed"; finish; }
+wait_posts check 1 45 probe:incident >/dev/null ||
+  { fail "list delivered incident alerts" "listing failed"; finish; }
+finish_senders || { fail "the agent drains the recovery alert" "shutdown failed"; finish; }
+requests=$(posts check probe:incident) || { fail "read incident alerts" "listing failed"; finish; }
+summaries=$(printf '%s' "$requests" | jq -c --arg text "✅ $peer/$ENVN probe:incident was critical from " \
+  '[.[] | .text | select(startswith($text) and test("was critical from [0-9T:Z-]+ to [0-9T:Z-]+$"))]')
+count=$(printf '%s' "$summaries" | jq 'length')
+expect_eq "the recovered check delivers one incident summary" 1 "$count"
+printf '%s\n' "$summaries" | jq -r '.[]'
 
 finish
