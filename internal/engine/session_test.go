@@ -483,3 +483,27 @@ func TestNewStreamWrapsAConnection(t *testing.T) {
 		t.Fatalf("output %q %v", out, err)
 	}
 }
+
+func TestExecRunning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		reply   string
+		running bool
+		ok      bool
+	}{
+		"running":                 {200, `{"Running":true,"ExitCode":null}`, true, true},
+		"ended":                   {200, `{"Running":false,"ExitCode":0}`, false, true},
+		"gone with its container": {404, `{"message":"No such exec instance: e1"}`, false, true},
+		"daemon failure":          {500, `{"message":"boom"}`, false, false},
+		"not json":                {200, `nope`, false, false},
+	} {
+		d := newFakeDocker(t, map[string]http.HandlerFunc{"GET /v1.44/exec/e1/json": jsonReply(tc.status, tc.reply)})
+		running, err := d.engine.ExecRunning(attachCtx(t), "e1")
+		if (err == nil) != tc.ok || running != tc.running {
+			t.Errorf("%s: %v %v", name, running, err)
+		}
+	}
+	if _, err := New("").ExecRunning(attachCtx(t), "bad id/.."); err == nil {
+		t.Error("invalid exec id accepted")
+	}
+}

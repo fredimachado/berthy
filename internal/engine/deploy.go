@@ -704,7 +704,7 @@ func (e *Engine) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
 }
 func (e *Engine) Exec(ctx context.Context, id string, command []string) (ExecResult, error) {
 	var out bytes.Buffer
-	code, err := e.exec(ctx, id, command, func(r io.Reader) error {
+	_, code, err := e.exec(ctx, id, command, func(r io.Reader) error {
 		o, err := dockerOutput(r)
 		out.Write(o)
 		return err
@@ -719,7 +719,8 @@ func (e *Engine) Exec(ctx context.Context, id string, command []string) (ExecRes
 // that prints a great deal still returns its exit code. Memory use does not depend on the amount of output. ctx must have
 // a deadline.
 func (e *Engine) ExecDiscard(ctx context.Context, id string, command []string) (int, error) {
-	return e.exec(ctx, id, command, func(r io.Reader) error { return dockerStream(r, io.Discard, -1) })
+	_, code, err := e.exec(ctx, id, command, func(r io.Reader) error { return dockerStream(r, io.Discard, -1) })
+	return code, err
 }
 
 // ExecStream runs a command in a container with its input and output streamed. What stdin gives is sent to the command, and
@@ -728,33 +729,34 @@ func (e *Engine) ExecDiscard(ctx context.Context, id string, command []string) (
 // the tail holds the stdout and stderr, interleaved as they came. Memory use is bounded by tailMax, whatever the command
 // prints. A stdout that fails ends the run with its error, and so does a stdin that cannot be read. A stdin that
 // the command stopped taking is an error only when the command exited 0, since a non-zero exit code says more. ctx must have a
-// deadline.
-func (e *Engine) ExecStream(ctx context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (int, string, error) {
-	tail := NewTailBuffer(tailMax)
+// deadline. execID names the exec once it was started, also with an error: Docker cannot stop an exec, so one whose wait ended
+// early, such as at ctx's deadline, may still run.
+func (e *Engine) ExecStream(ctx context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (exit int, tail string, execID string, err error) {
+	buf := NewTailBuffer(tailMax)
 	if stdout == nil {
-		stdout = tail
+		stdout = buf
 	}
 	if stdin == nil {
-		code, err := e.exec(ctx, id, command, func(r io.Reader) error { return demux(r, stdout, tail, -1) })
-		return code, tail.String(), err
+		execID, exit, err = e.exec(ctx, id, command, func(r io.Reader) error { return demux(r, stdout, buf, -1) })
+		return exit, buf.String(), execID, err
 	}
 	s, execID, err := e.StartExecSession(ctx, id, command, false)
 	if err != nil {
-		return 0, "", err
+		return 0, "", "", err
 	}
 	defer s.Close() //nolint:errcheck // Stream and command results determine the outcome.
-	inErr, err := copyStream(s, stdin, stdout, tail)
+	inErr, err := copyStream(s, stdin, stdout, buf)
 	if err != nil {
-		return 0, tail.String(), err
+		return 0, buf.String(), execID, err
 	}
 	code, err := e.execExitCodeWhenSet(ctx, execID)
 	switch {
 	case err != nil:
-		return 0, tail.String(), err
+		return 0, buf.String(), execID, err
 	case inErr != nil && code == 0:
-		return code, tail.String(), inErr
+		return code, buf.String(), execID, inErr
 	}
-	return code, tail.String(), nil
+	return code, buf.String(), execID, nil
 }
 
 // AttachStream attaches to a created container, calls start to start it, and streams like ExecStream: stdin is sent and
@@ -874,22 +876,24 @@ func (t *TailBuffer) String() string {
 	return strings.ToValidUTF8(string(t.bytes()), "")
 }
 
-// exec creates an exec in a container, starts it, hands the output stream to consume, and returns the exit code.
-func (e *Engine) exec(ctx context.Context, id string, command []string, consume func(io.Reader) error) (int, error) {
+// exec creates an exec in a container, starts it, hands the output stream to consume, and returns the exec's id and exit code.
+// The id is returned once the exec was started, also with an error.
+func (e *Engine) exec(ctx context.Context, id string, command []string, consume func(io.Reader) error) (string, int, error) {
 	execID, err := e.createExec(ctx, id, command, false, false)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	resp, err := e.request(ctx, "POST", "/exec/"+execID+"/start", []byte(`{"Detach":false,"Tty":false}`), nil, streamDeadline)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	err = consume(resp.Body)
 	resp.Body.Close() //nolint:errcheck // The output read and exec exit status determine the result.
 	if err != nil {
-		return 0, err
+		return execID, 0, err
 	}
-	return e.ExecExitCode(ctx, execID)
+	code, err := e.ExecExitCode(ctx, execID)
+	return execID, code, err
 }
 
 // createExec creates an exec in a container and returns its id, ready to be put in a path. It always attaches stdout and
@@ -938,6 +942,25 @@ func (e *Engine) ExecExitCode(ctx context.Context, execID string) (int, error) {
 		return 0, fmt.Errorf("Docker exec has no exit status") //nolint:staticcheck // Docker is a proper name.
 	}
 	return *status.ExitCode, nil
+}
+
+// ExecRunning reports whether an exec still runs. Docker answers 404 for an exec it no longer holds, which removing its
+// container leaves, and that exec has ended.
+func (e *Engine) ExecRunning(ctx context.Context, execID string) (bool, error) {
+	p, err := pathID(execID)
+	if err != nil {
+		return false, err
+	}
+	var status struct{ Running bool }
+	err = e.jsonRequest(ctx, "GET", "/exec/"+p+"/json", nil, nil, &status)
+	var notFound *StatusError
+	switch {
+	case errors.As(err, &notFound) && notFound.Code == 404:
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return status.Running, nil
 }
 func (e *Engine) InventoryImages(ctx context.Context) ([]InventoryImage, error) {
 	var x []InventoryImage

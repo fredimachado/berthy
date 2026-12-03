@@ -25,6 +25,7 @@ type jobFake struct {
 	execExit   int
 	execTail   string
 	execErr    error
+	execID     string // the exec ExecStream names
 	execCmd    []string
 	execTarget string
 	streamOut  string // what the command writes to its stdout when it is streamed
@@ -44,11 +45,11 @@ func (f *jobFake) LogTail(_ context.Context, id string, lines, maxBytes int) (st
 func (f *jobFake) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
 	return f.composeOf, nil
 }
-func (f *jobFake) ExecStream(_ context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, maxBytes int) (int, string, error) {
+func (f *jobFake) ExecStream(_ context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, maxBytes int) (int, string, string, error) {
 	f.log("exec")
 	f.execTarget, f.execCmd = id, command
 	f.stream(stdin, stdout)
-	return f.execExit, f.execTail, f.execErr
+	return f.execExit, f.execTail, f.execID, f.execErr
 }
 
 // AttachStream is the attach of a streamed one-off container: it starts the container, gives it its input and takes its output.

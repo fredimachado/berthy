@@ -18,8 +18,11 @@ import (
 // the tail of its output, or streams it.
 type composeJobEngine interface {
 	ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error)
-	ExecStream(ctx context.Context, containerID string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (exit int, tail string, err error)
+	ExecStream(ctx context.Context, containerID string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (exit int, tail string, execID string, err error)
 }
+
+// The controller finds this interface by a type assertion, which a changed method of the engine would fail only at run time.
+var _ composeJobEngine = (*engine.Engine)(nil)
 
 // streamEngine is what a streamed command of an image app needs of Docker: the one-off container calls, and the attach that
 // carries its input and output.
@@ -200,7 +203,7 @@ func (c *Controller) runComposeCommand(ctx context.Context, m manifest.Manifest,
 		return jobs.Outcome{}, err
 	}
 	out := jobs.Outcome{Container: id}
-	exit, tail, err := e.ExecStream(ctx, id, job.Command, st.Stdin, st.Stdout, diagnosticLogBytes)
+	exit, tail, _, err := e.ExecStream(ctx, id, job.Command, st.Stdin, st.Stdout, diagnosticLogBytes)
 	capCtx, cancel := captureContext(ctx)
 	defer cancel()
 	switch {
