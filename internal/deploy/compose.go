@@ -392,10 +392,11 @@ type composeInputs struct {
 	Config        composeConfigFile
 	Hashes        map[string]string
 	Containers    []engine.ComposeContainer
-	VolumeExists  map[string]bool              // by resolved volume name, for every non-external volume
-	Volumes       map[string]engine.VolumeInfo // by resolved volume name, what Docker reports for each existing non-external volume
-	HostVolumes   map[string]bool              // by Compose volume key
-	Expected      map[string]composeExpected   // by service; nil unless the app is stateful (then only the hash is compared)
+	VolumeExists  map[string]bool                // by resolved volume name, for every non-external volume
+	Volumes       map[string]engine.VolumeInfo   // by resolved volume name, what Docker reports for each existing non-external volume
+	HostVolumes   map[string]bool                // by Compose volume key
+	Sources       map[string]composeVolumeSource // by Compose volume key, which values the source file interpolates
+	Expected      map[string]composeExpected     // by service; nil unless the app is stateful (then only the hash is compared)
 	// Unresolved are the services Compose hashes with their references resolved (resolvedHash) whose resolved hash could
 	// not be read. Their plain hash proves nothing, so an existing container of one is recreated.
 	Unresolved map[string]bool
@@ -511,7 +512,7 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		action := "keep"
 		if !in.VolumeExists[v.Name] {
 			action = "create"
-		} else if live, ok := in.Volumes[v.Name]; ok && composeVolumeDiverged(in.Project, v, live) {
+		} else if live, ok := in.Volumes[v.Name]; ok && composeVolumeDiverged(in.Project, v, live, in.Sources[key]) {
 			// Compose keeps the volume as it is, so the plan says keep; the deploy may not claim the file's configuration.
 			// This applies to administrators and adoptions too: only a new volume takes a new configuration.
 			blockers = append(blockers, composeVolumeBlocker(key))
@@ -815,9 +816,8 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		if found {
 			live[v.Name] = info
 		}
-		// up runs in the project's directory, not in dir, and renders a relative device and ${HOME} there.
-		v.DriverOpts = composeStagedAt(v.DriverOpts, dir, c.composeDir(project))
-		v.Labels = composeStagedAt(v.Labels, dir, c.composeDir(project))
+		// up runs in the project's directory, not in dir, and resolves a relative device there.
+		v.DriverOpts = composeDeviceAt(v.DriverOpts, dir, c.composeDir(project))
 		cfg.Volumes[key] = v
 	}
 	in := composeInputs{
@@ -835,6 +835,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		VolumeExists:  exists,
 		Volumes:       live,
 		HostVolumes:   hostVolumes,
+		Sources:       composeVolumeSources(req.ComposeFile, sortedKeys(cfg.Volumes)),
 		Expected:      expected,
 	}
 	return composeChecked{Plan: buildComposePlan(in), Guarded: in.guarded() && !in.Adopt, Config: cfg, Hashes: hashes, Containers: containers}, nil

@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -52,7 +53,7 @@ func TestComposeVolumeDiverged(t *testing.T) {
 			return l
 		}()}, false},
 	} {
-		if got := composeVolumeDiverged("shop-test-db", tc.want, tc.live); got != tc.diff {
+		if got := composeVolumeDiverged("shop-test-db", tc.want, tc.live, composeVolumeSource{}); got != tc.diff {
 			t.Errorf("%s: diverged %v, want %v", tc.name, got, tc.diff)
 		}
 	}
@@ -75,7 +76,7 @@ func TestComposeVolumeDollarEscaping(t *testing.T) {
 		{"two literal dollars become one", composeConfigVolume{Labels: map[string]string{"price": "USD $$5"}},
 			engine.VolumeInfo{Driver: "local", Labels: composeOwned(map[string]string{"price": "USD $$5"})}, true},
 	} {
-		if got := composeVolumeDiverged("shop-test-db", tc.want, tc.live); got != tc.diff {
+		if got := composeVolumeDiverged("shop-test-db", tc.want, tc.live, composeVolumeSource{}); got != tc.diff {
 			t.Errorf("%s: diverged %v, want %v", tc.name, got, tc.diff)
 		}
 	}
@@ -96,7 +97,7 @@ func TestComposeVolumePluginDriverTag(t *testing.T) {
 		{"rclone", "sshfs:latest", true},
 		{"rclone", "rclone:1.2", true},
 	} {
-		got := composeVolumeDiverged("shop-test-db", composeConfigVolume{Driver: tc.want}, engine.VolumeInfo{Driver: tc.live, Labels: composeOwned(nil)})
+		got := composeVolumeDiverged("shop-test-db", composeConfigVolume{Driver: tc.want}, engine.VolumeInfo{Driver: tc.live, Labels: composeOwned(nil)}, composeVolumeSource{})
 		if got != tc.diff {
 			t.Errorf("driver %q, Docker reports %q: diverged %v, want %v", tc.want, tc.live, got, tc.diff)
 		}
@@ -227,55 +228,119 @@ func TestComposeVolumeRelativeDeviceUsesTheProjectDirectory(t *testing.T) {
 	}
 }
 
-func TestComposeStagedAtMovesOnlyTheStagingDirectory(t *testing.T) {
-	for _, tc := range []struct{ value, want string }{
+func TestComposeDeviceAtMovesOnlyADeviceInsideTheStagingDirectory(t *testing.T) {
+	for _, tc := range []struct{ device, want string }{
 		{"/srv/compose/.plan-1/x", "/srv/compose/shop-test-db/x"},
 		{"/srv/compose/.plan-1", "/srv/compose/shop-test-db"},
 		{"/srv/compose/.plan-10/x", "/srv/compose/.plan-10/x"},
 		{"/data/x", "/data/x"},
-		{"kept in /srv/compose/.plan-1/data and /srv/compose/.plan-1", "kept in /srv/compose/shop-test-db/data and /srv/compose/shop-test-db"},
-		{"/srv/compose/.plan-1x and /srv/compose/.plan-1/y", "/srv/compose/.plan-1x and /srv/compose/shop-test-db/y"},
 	} {
-		values := map[string]string{"o": "bind", "device": tc.value}
-		got := composeStagedAt(values, "/srv/compose/.plan-1", "/srv/compose/shop-test-db")
-		if got["device"] != tc.want || got["o"] != "bind" || values["device"] != tc.value {
-			t.Errorf("value %q: got %v (input now %v), want %q", tc.value, got, values, tc.want)
+		opts := map[string]string{"type": "none", "o": "bind", "device": tc.device}
+		got := composeDeviceAt(opts, "/srv/compose/.plan-1", "/srv/compose/shop-test-db")
+		if got["device"] != tc.want || got["o"] != "bind" || opts["device"] != tc.device {
+			t.Errorf("device %q: got %v (input now %v), want device %q", tc.device, got, opts, tc.want)
 		}
 	}
 }
 
-// TestComposeVolumeHomeLabelUsesTheProjectDirectory: the Compose runner sets HOME to the directory of each run, so a
-// label such as `location: "${HOME}/data"` renders under the staging directory in a plan and under the project's own
-// directory in up, where Docker got it. Two plans of the same file find the volume unchanged; another label that changed
-// is still a change.
-func TestComposeVolumeHomeLabelUsesTheProjectDirectory(t *testing.T) {
-	tier := "gold"
+// TestComposeVolumeSourcesFindInterpolatedValues: a value with a $ that is not part of $$ is interpolated; a volume
+// whose values the file does not show plainly is unread, so none of its labels or options are compared.
+func TestComposeVolumeSourcesFindInterpolatedValues(t *testing.T) {
+	file := `services:
+  app: {image: alpine}
+x-base: &base
+  labels: {a: "${X}"}
+x-value: &value "${Y}"
+volumes:
+  plain:
+    labels:
+      lit: "USD $$5"
+      home: "kept in ${HOME} for backups"
+      bare: "$PWD/x"
+      aliased: *value
+      n: 5
+    driver_opts:
+      device: "${HOME}/data"
+      o: bind
+  listed:
+    labels: ["a=${X}", "b=lit", "c$$d=${Y}", "e"]
+  empty:
+  merged:
+    <<: *base
+  listname:
+    labels: ["${K}=v"]
+  nested:
+    labels: {a: {b: c}}
+`
+	got := composeVolumeSources(file, []string{"plain", "listed", "empty", "merged", "listname", "nested", "included"})
+	want := map[string]composeVolumeSource{
+		"plain":    {Labels: map[string]bool{"home": true, "bare": true, "aliased": true}, Options: map[string]bool{"device": true}},
+		"listed":   {Labels: map[string]bool{"a": true, "c$d": true}},
+		"empty":    {},
+		"merged":   {Unread: true},
+		"listname": {Unread: true},
+		"nested":   {Unread: true},
+		"included": {Unread: true},
+	}
+	for key, w := range want {
+		g := got[key]
+		if g.Unread != w.Unread || !maps.Equal(g.Labels, w.Labels) || !maps.Equal(g.Options, w.Options) {
+			t.Errorf("volume %s: %+v, want %+v", key, g, w)
+		}
+	}
+	for _, bad := range []string{"", "[1]", "a: 1\n---\nb: 2\n", "volumes: [x]\n", "volumes:\n  <<: {data: {}}\n"} {
+		if got := composeVolumeSources(bad, []string{"data"}); !got["data"].Unread {
+			t.Errorf("file %q: %+v, want unread", bad, got["data"])
+		}
+	}
+}
+
+// TestComposeVolumeInterpolatedValuesCompareEqual: Compose interpolates the file in each run's own environment, which
+// Berthy does not reproduce: HOME and PWD are the run's directory, a staging directory in the plan and the project's
+// directory in up, and only up gets DOCKER_CONFIG. A label the source file writes with interpolation therefore compares
+// as equal whatever `compose config` rendered, while a literal label, including one with an escaped $$, still compares.
+func TestComposeVolumeInterpolatedValuesCompareEqual(t *testing.T) {
+	tier, price := "gold", "5"
+	file := func() string {
+		return "services:\n  database:\n    image: alpine:3.20\n    volumes:\n      - data:/data\nvolumes:\n  data:\n    labels:\n" +
+			"      note: \"kept in ${HOME} for backups\"\n      path: \"${PWD}/x\"\n      docker: \"${DOCKER_CONFIG:+configured}\"\n" +
+			"      tier: " + tier + "\n      price: \"USD $$" + price + "\"\n"
+	}
 	runner := &fakeCompose{hashes: hashOne, configIn: func(dir string) string {
-		labels, _ := json.Marshal(map[string]string{"location": filepath.Join(dir, "data"), "note": "kept in " + dir, "tier": tier}) //nolint:errcheck // A string map always marshals as JSON.
+		labels, _ := json.Marshal(map[string]string{"note": "kept in " + dir + " for backups", "path": dir + "/x", "docker": "", "tier": tier, "price": "USD $$" + price}) //nolint:errcheck // A string map always marshals as JSON.
 		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"shop-test-db_data","labels":` + string(labels) + `}}}`
 	}}
 	docker := newComposeDocker()
 	c, _ := composeController(t, runner, docker)
 	home := c.composeDir("shop-test-db")
 	docker.volumeInfo = map[string]engine.VolumeInfo{"shop-test-db_data": {Driver: "local",
-		Labels: composeOwned(map[string]string{"location": filepath.Join(home, "data"), "note": "kept in " + home, "tier": "gold"})}}
-	for i := range 2 {
-		plan, err := c.Plan(context.Background(), Actor{ID: "ci"}, composeReq("same", composeFileOne, composeApp(false)))
+		Labels: composeOwned(map[string]string{"note": "kept in " + home + " for backups", "path": home + "/x", "docker": "configured", "tier": "gold", "price": "USD $5"})}}
+	plan := func(name string) []string {
+		t.Helper()
+		runner.mu.Lock()
+		f := file()
+		runner.mu.Unlock()
+		p, err := c.Plan(context.Background(), Actor{ID: "ci"}, composeReq(name, f, composeApp(false)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(plan.Compose.Blockers) != 0 {
-			t.Fatalf("unchanged ${HOME} label, plan %d: blockers %q", i+1, plan.Compose.Blockers)
+		return p.Compose.Blockers
+	}
+	for i := range 2 {
+		if blockers := plan("same"); len(blockers) != 0 {
+			t.Fatalf("unchanged interpolated labels, plan %d: blockers %q", i+1, blockers)
 		}
 	}
 	runner.mu.Lock()
 	tier = "silver"
 	runner.mu.Unlock()
-	plan, err := c.Plan(context.Background(), Actor{ID: "ci"}, composeReq("tier", composeFileOne, composeApp(false)))
-	if err != nil {
-		t.Fatal(err)
+	if blockers := plan("tier"); len(blockers) != 1 || blockers[0] != composeVolumeBlocker("data") {
+		t.Fatalf("changed literal label beside interpolated ones: blockers %q", blockers)
 	}
-	if len(plan.Compose.Blockers) != 1 || plan.Compose.Blockers[0] != composeVolumeBlocker("data") {
-		t.Fatalf("changed label beside a ${HOME} label: blockers %q", plan.Compose.Blockers)
+	runner.mu.Lock()
+	tier, price = "gold", "6"
+	runner.mu.Unlock()
+	if blockers := plan("price"); len(blockers) != 1 || blockers[0] != composeVolumeBlocker("data") {
+		t.Fatalf("changed literal $$ label: blockers %q", blockers)
 	}
 }
