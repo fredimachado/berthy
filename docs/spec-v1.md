@@ -1444,12 +1444,12 @@ The agent's SQLite file holds its operations, releases, audit log, checks and se
 
 `berthy key rotate -e ENV [--dry-run]` (`admin` scope, never an agent token, which is refused with `403` and `an agent token cannot rotate the state key` before approval is considered, on every environment) replaces the key:
 
-1. It refuses with `409` while an operation runs or the deploy lock is held, and with `--dry-run` stops there after counting the sealed values.
+1. It refuses with `409` while an operation runs or the deploy lock is held, and with `500` `key_rotation_incomplete` while `<key>.next` exists or the key file does not hold the key the agent seals with: an earlier rotation is not settled, and the state may be sealed with the key in `<key>.next`, so a rotation never replaces or removes that file. With `--dry-run` it stops there after counting the sealed values.
 2. It writes a new random key beside the key file as `<key>.next` (mode 0600, synced).
 3. In one transaction it seals every sealed value again with the new key, each under its own record, seals the key check, and records `key_rotate` in the audit log with the token that asked. Nothing else seals or opens a value while this runs.
 4. It copies the old key to `<key>.prev`, renames `<key>.next` to `<key>` and swaps its keys in memory. The agent opens a value with the key its header names, so the previous key opens anything still sealed with it.
 
-The key check says which key the state is sealed with, so a crash leaves a state that `Open` settles. When the check names the key file, a `<key>.next` is the leftover of a rotation that did not commit and is removed. When it names `<key>.next`, the rotation committed and the agent finishes the renames. The key file exists at every step.
+The key check says which key the state is sealed with, so a crash leaves a state that `Open` settles. When the check names the key file, a `<key>.next` is the leftover of a rotation that did not commit and is removed. When it names `<key>.next`, the rotation committed and the agent finishes the renames. The key file exists at every step. A rotation removes its `<key>.next` only when it fails before it commits; a commit that reports an error may still have applied, so it leaves the file for `Open` to settle.
 
 The previous key is deleted after a state snapshot made with the current key succeeds. The agent answers with the IDs of the old and the new key, how many values it sealed again and where the key file is, never a key. The CLI prints the command that copies the new key off the server. The next `berthy setup` run saves the new key on the operator's machine and keeps the copy of the old one. The doctor shows a `state_key` check while a previous key is kept. `setup --key-file` never replaces a key on the server: a rotation happens only through the agent. The agent's user owns `/var/lib/berthy`, where the key and its two companions live.
 
