@@ -1276,14 +1276,12 @@ Compose creates a named volume once and never changes it afterwards. If you chan
 volume db-dumps keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name
 ```
 
-The simplest fix is to put the volume's previous settings back in the file. To get the new settings and keep the data, move the data to a new volume in two deploys:
+Berthy refuses the deploy rather than record a configuration that Docker does not hold. You have two choices:
 
-1. Back up the volume first if it has a backup (`berthy backup run <name>`), and stop whatever writes to it.
-2. Keep the old volume as it was, add a volume under a new key with the new settings, and mount it in the same service at a second path, for example `/new`. Deploy: Compose creates the new volume, empty.
-3. Copy the data inside the running container: `berthy exec <app> --service <service> -- cp -a /data/. /new/`. The image must have `cp`; for a database, its own dump and restore tools are safer.
-4. Mount the new volume at the data path, remove the old one from the file, and deploy again.
+- Put the volume's previous driver, options and labels back in the file. The volume and its data stay as they are.
+- Give the volume a new name. Compose creates the new volume, empty, and the old one stays in Docker, with its data, until you remove it.
 
-Both deploys change the service's mounts, so for a `stateful` app each needs `--allow-recreate` and an admin token. The old volume stays in Docker until you remove it. `berthy restore` cannot do the copy: it refuses an existing volume, and a volume it creates holds Berthy's labels, not the file's. Only volumes Compose created for the app are compared; a volume that `berthy restore` or you created by hand is not.
+Berthy has no command that moves data into a volume with a new configuration, and `berthy restore` cannot do it either: it refuses an existing volume, and a volume it creates carries Berthy's labels, not the file's. Moving the data is a maintenance task for the app. Back the volume up first (`berthy backup run`), keep everything that writes to it stopped until the new mount is in place, and check the copy before you switch. A new volume name changes the service's mounts, so for a `stateful` app that deploy needs `--allow-recreate` and an admin token. Only volumes Compose created for the app are compared; a volume that `berthy restore` or you created by hand is not.
 
 A container is ready when it runs and is healthy if it has a health check, or when Berthy observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Berthy reports `Compose project did not stay ready long enough`.
 
