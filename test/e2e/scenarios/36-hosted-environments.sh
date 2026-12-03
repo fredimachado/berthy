@@ -7,8 +7,8 @@
 #      project) each admin token answers only on its own URL, and a command that does not say which project is refused;
 #   4. the restarts lost nothing: the release of step 1 is in the history;
 #   5. an agent.json of an earlier release is refused with a message that says so;
-#   6. a state directory twice stops the agent. A claimed state given to another pair fails that pair with HTTP 503,
-#      while the healthy pair still answers;
+#   6. a state directory twice stops the agent, and so does a key file that is another pair's key.next through a symlink.
+#      A claimed state given to another pair fails that pair with HTTP 503, while the healthy pair still answers;
 #   7. a hosted environment without a key file stops the agent.
 # Then the fixture's own agent.json comes back, and the agent starts and serves the release of step 1.
 set -uo pipefail
@@ -145,6 +145,17 @@ refused "an earlier layout" "layout of an earlier Berthy release" "$RUN/earlier.
 write_fragment "$PROJECT" "$THIRD" "$RUN/state" "$RUN/key-$PROJECT-$THIRD" "$(entry_of "$PROJECT" "$THIRD")" && write_agent_config || exit 1
 refused "a state directory twice" "duplicate state_dir"
 restore || exit 1
+
+# Through a symlink to the run directory, a new-looking key file is the rotation file of the first pair's key.
+first_key=$(jq -er '.key_file' "$RUN/environments.d/$PROJECT-$ENVN.json") || exit 1
+case "$first_key" in "$RUN"/*) ;; *) fail "the first pair's key is in the run directory" "$first_key"; exit 1;; esac
+alias_dir=$RUN/alias
+if [ -e "$alias_dir" ] || [ -L "$alias_dir" ]; then fail "the alias path is free" "$alias_dir exists"; exit 1; fi
+ln -s "$RUN" "$alias_dir" || exit 1
+write_fragment "$PROJECT" "$THIRD" "$RUN/state-$PROJECT-$THIRD" "$alias_dir${first_key#"$RUN"}.next" "$(entry_of "$PROJECT" "$THIRD")" &&
+  write_agent_config || exit 1
+refused "a key file aliased through a symlink" "hosted environment paths overlap"
+rm "$alias_dir" && restore || exit 1
 
 cp -a "$RUN/state-$SECOND-$ENVN" "$RUN/state-copy" && cp "$RUN/key-$SECOND-$ENVN" "$RUN/key-copy" || exit 1
 misassigned() {
