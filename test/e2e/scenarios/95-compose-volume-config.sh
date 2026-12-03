@@ -1,6 +1,7 @@
 #!/bin/bash
 # A deploy that changes an existing Compose volume's labels is refused: Compose keeps the volume as it is, so no release
-# may claim the new configuration. Restoring the label in the file deploys again.
+# may claim the new configuration. Restoring the label in the file deploys again, which also shows that a label with a
+# literal $ (written $$ in the file, printed $$ by compose config) matches the volume Docker holds.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -39,6 +40,7 @@ volumes:
   data:
     labels:
       backup.retention: "$1"
+      price: "USD \$\$5"
 YML
 }
 retention() { d volume inspect --format '{{index .Labels "backup.retention"}}' "$volume"; }
@@ -55,6 +57,7 @@ write_compose weekly
 out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy the Compose app with a labelled volume" 0 "$code" "$out"
 expect_eq "Compose created the volume with the weekly label" "weekly" "$(retention)"
+expect_eq "Docker holds the literal dollar once" 'USD $5' "$(d volume inspect --format '{{index .Labels "price"}}' "$volume")"
 before=$(applied_id); code=$?
 expect_code "read the applied release" 0 "$code" "$before"
 

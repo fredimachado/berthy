@@ -103,4 +103,4 @@ test/e2e/scenarios/71-cluster-alerts.sh	166	  -p '0.0.0.0::80' --entrypoint slee
 test/e2e/scenarios/77-disk-inodes.sh	75	for i in $(seq 1 180); do ready && break; sleep 1; done	Space attempts while waiting for inode check discovery.
 test/e2e/scenarios/77-disk-inodes.sh	111	for i in $(seq 1 180); do inode_metrics_exported && break; sleep 1; done	Space attempts while waiting for inode metrics export.
 test/e2e/scenarios/93-stateful-protection.sh	8	keep='["sleep", "3600"]'	Keep the compose fixture containers running for the scenario.
-test/e2e/scenarios/95-compose-volume-config.sh	36	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/95-compose-volume-config.sh	37	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
