@@ -220,6 +220,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 2
 		}
 		f, err := agent.LoadFile(config)
+		if err == nil {
+			err = f.ValidateResolved(agent.ResolveLocal)
+		}
 		if err != nil {
 			fmt.Fprintln(errout, err)
 			return 1
