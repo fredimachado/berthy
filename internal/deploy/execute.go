@@ -392,6 +392,7 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 	}
 	return e
 }
+
 // inspectRestoreTarget reads the service an update intent changed. restored reports that it already holds the intent's
 // before spec; otherwise it holds the desired spec, or the error says it changed outside Berthy.
 func (c *Controller) inspectRestoreTarget(ctx context.Context, i state.Intent) (live engine.ServiceSnapshot, restored bool, err error) {
