@@ -13,10 +13,13 @@ import (
 //	<key>.next  the key a rotation is moving to. It exists from before the rotation commits until its files are renamed.
 //	<key>.prev  the key before the last rotation, kept until a state snapshot made with the current key has succeeded.
 //
-// The state's own key check says which key is current, so a crash at any point leaves a state that Open can settle.
+// The state's own key check says which key is current, so a crash at any point leaves a state that Open can settle. A rotation
+// that finds a key file not holding the key in use moves it aside as <key>.displaced.<id>, or <key>.displaced when it holds no
+// key, and never removes it.
 const (
-	KeyNextSuffix = ".next"
-	KeyPrevSuffix = ".prev"
+	KeyNextSuffix      = ".next"
+	KeyPrevSuffix      = ".prev"
+	keyDisplacedSuffix = ".displaced"
 )
 
 // keyFiles are the keys found beside a key file. next and prev are nil when absent or unreadable: only main must be there.

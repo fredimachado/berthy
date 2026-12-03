@@ -117,44 +117,34 @@ func TestRotateKeyIsRefusedWhileTheEnvironmentIsLocked(t *testing.T) {
 	}
 }
 
-// Key files that do not settle the key in use are refused with the fixed key_rotation_incomplete answer, for a rotation and its
-// dry run, and stay as they are: a <key>.next beside the key file belongs to a rotation the agent has not settled, and a key
-// file with another key was replaced under the agent. The answer must hold in both cases, so it promises no restart outcome.
+// keyRotationIncomplete is the agent's fixed answer while the state key files are not settled. It promises no restart outcome,
+// because it covers a <key>.next that the agent settles when it starts and one whose rotation may not have committed.
+const keyRotationIncomplete = `{"code":"key_rotation_incomplete","message":"the state key files are not settled; keep the key file and any .next file beside it as they are, and check which key the state is sealed with before restarting the agent"}`
+
+// A <key>.next beside the key file belongs to a rotation the agent has not settled. A rotation and its dry run are refused
+// with the fixed key_rotation_incomplete answer, and the files stay as they are.
 func TestRotateKeyIsRefusedWhileItsKeyFilesAreUnsettled(t *testing.T) {
-	const want = `{"code":"key_rotation_incomplete","message":"the state key files are not settled; keep the key file and any .next file beside it as they are, and check which key the state is sealed with before restarting the agent"}`
-	for _, tc := range []struct{ name, file string }{
-		{"next key present", "key" + state.KeyNextSuffix},
-		{"key file replaced", "key"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
-			path := filepath.Join(f.dir, tc.file)
-			written := bytes.Repeat([]byte{7}, 32)
-			if err := os.WriteFile(path, written, 0600); err != nil {
-				t.Fatal(err)
-			}
-			before, id := f.keyBytes(), f.s.KeyID()
-			for _, body := range []string{`{}`, `{"dry_run":true}`} {
-				w := f.call("POST", "/key/rotate", apAdminToken, body)
-				if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != want {
-					t.Fatalf("rotate %s: %d %s", body, w.Code, w.Body.String())
-				}
-			}
-			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, written) {
-				t.Fatalf("the refused rotation changed %s: %v", tc.file, err)
-			}
-			if f.s.KeyID() != id || !bytes.Equal(f.keyBytes(), before) {
-				t.Fatal("the refused rotation changed the key")
-			}
-			if _, err := os.Stat(filepath.Join(f.dir, "key.prev")); !os.IsNotExist(err) {
-				t.Fatalf("the refused rotation wrote a previous key: %v", err)
-			}
-			if tc.file == "key" {
-				if _, err := os.Stat(filepath.Join(f.dir, "key"+state.KeyNextSuffix)); !os.IsNotExist(err) {
-					t.Fatalf("the refused rotation wrote a next key: %v", err)
-				}
-			}
-		})
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+	next := filepath.Join(f.dir, "key"+state.KeyNextSuffix)
+	staged := bytes.Repeat([]byte{7}, 32)
+	if err := os.WriteFile(next, staged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, id := f.keyBytes(), f.s.KeyID()
+	for _, body := range []string{`{}`, `{"dry_run":true}`} {
+		w := f.call("POST", "/key/rotate", apAdminToken, body)
+		if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != keyRotationIncomplete {
+			t.Fatalf("rotate %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if got, err := os.ReadFile(next); err != nil || !bytes.Equal(got, staged) {
+		t.Fatalf("the refused rotation changed the next key: %v", err)
+	}
+	if f.s.KeyID() != id || !bytes.Equal(f.keyBytes(), before) {
+		t.Fatal("the refused rotation changed the key")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "key.prev")); !os.IsNotExist(err) {
+		t.Fatalf("the refused rotation wrote a previous key: %v", err)
 	}
 }
 

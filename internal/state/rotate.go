@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -91,9 +93,8 @@ func (c sealedColumn) values(ctx context.Context, tx *sql.Tx) ([]sealedValue, er
 }
 
 // ErrKeyFiles means the key files do not settle the key the store seals with: a rotation committed and could not rename them,
-// so the new key is only in <key>.next, or RotateKey refused because <key>.next exists or the key file holds another key. The
-// agent shows its text, so it holds in every one of those cases: Open settles a <key>.next, but it cannot open the state
-// with a replaced key file.
+// so the new key is only in <key>.next, or RotateKey refused because <key>.next exists or a key file it would keep aside
+// cannot be. The agent shows its text, so it holds in every one of those cases.
 var ErrKeyFiles = errors.New("the state key files are not settled; keep the key file and any .next file beside it as they are, and check which key the state is sealed with before restarting the agent")
 
 // RotateReport says what a rotation did, or with a dry run what it would do. The key IDs name keys and never reveal them.
@@ -110,7 +111,8 @@ type RotateReport struct {
 // RotateKey replaces the key the state is sealed with. It writes a new key beside the key file, seals every value again in one
 // transaction and records the rotation in the audit log, then renames the key files: the old key is kept as <key>.prev until
 // ForgetPreviousKey drops it. It refuses with ErrConflict while an operation runs or the lock is held, and with ErrKeyFiles
-// while an earlier rotation's key files are not settled. A crash leaves a state that Open settles: the transaction either
+// while an earlier rotation's <key>.next exists. A key file that does not hold the key in use is kept aside (see
+// displacedKeyFile), so the rotation writes the key in use back to disk. A crash leaves a state that Open settles: the transaction either
 // committed or it did not, and the key check says which key is current.
 // With dryRun it checks the same and counts the values, and changes nothing.
 func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (RotateReport, error) {
@@ -123,6 +125,10 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 	}
 	defer s.rotate.Unlock()
 	if err := s.keyFilesSettled(); err != nil {
+		return rep, err
+	}
+	displaced, err := s.displacedKeyFile()
+	if err != nil {
 		return rep, err
 	}
 	// The transaction holds the store's only connection, so nothing else changes the state until it ends.
@@ -161,6 +167,16 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		return rep, err
 	}
 	rep.NewKeyID = next.id.String()
+	// A key file that does not hold the key in use was changed under the running store. It moves aside before anything else is
+	// written, and stays there whatever happens next: the rotation writes the key in use to <key>.prev and the new key to <key>.
+	if displaced != "" {
+		if err = os.Rename(s.keyFile, displaced); err != nil {
+			return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
+		}
+		if err = syncDir(filepath.Dir(s.keyFile)); err != nil {
+			return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
+		}
+	}
 	stage := writeKeyFile
 	if s.stageNextKey != nil {
 		stage = s.stageNextKey
@@ -246,21 +262,37 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 	return rep, nil
 }
 
-// keyFilesSettled refuses a rotation with ErrKeyFiles unless the key file alone holds the key the store seals with. A
-// <key>.next is left by an earlier rotation that only Open settles, and the state may be sealed with it, so a rotation never
-// replaces or removes it. A key file with another key was replaced under the running store, and a rotation would drop it.
+// keyFilesSettled refuses a rotation with ErrKeyFiles while <key>.next exists or its absence cannot be established. It is left
+// by an earlier rotation that only Open settles, and the state may be sealed with it, so a rotation never replaces or removes
+// it. The key file itself never refuses a rotation: a rotation is the only operation that writes the key in use back to disk.
 func (s *Store) keyFilesSettled() error {
-	raw, err := ReadSettledKey(s.keyFile)
-	if err != nil {
-		// ReadSettledKey reads the key file before it looks for <key>.next, so a read failure is checked for one too.
-		if errors.Is(err, ErrRotationUnsettled) || nextKeyMayExist(s.keyFile) {
-			return fmt.Errorf("%w: %w", ErrKeyFiles, err)
-		}
-		return fmt.Errorf("cannot read the key file: %w", err)
-	}
-	defer clear(raw)
-	if keyIDOf(raw) != s.ring().current.id {
-		return fmt.Errorf("%w: the key file does not hold the key in use", ErrKeyFiles)
+	if nextKeyMayExist(s.keyFile) {
+		return fmt.Errorf("%w: %w", ErrKeyFiles, ErrRotationUnsettled)
 	}
 	return nil
+}
+
+// displacedKeyFile names where a rotation keeps the key file before it puts the new key in its place, or returns "" when the
+// key file holds the key in use or is missing. A file that holds another key is kept as <key>.displaced.<id>, anything else
+// as <key>.displaced. A name that is taken, or a key file that cannot be looked at, refuses the rotation with ErrKeyFiles, so
+// a rotation never replaces or deletes a file it did not write.
+func (s *Store) displacedKeyFile() (string, error) {
+	if _, err := os.Lstat(s.keyFile); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrKeyFiles, err)
+	}
+	name := s.keyFile + keyDisplacedSuffix
+	if raw, err := readKey(s.keyFile); err == nil {
+		id := keyIDOf(raw)
+		clear(raw)
+		if id == s.ring().current.id {
+			return "", nil
+		}
+		name += "." + id.String()
+	}
+	if _, err := os.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("%w: the name for the displaced key file is taken", ErrKeyFiles)
+	}
+	return name, nil
 }
