@@ -68,6 +68,25 @@ container_image_inventory() {
   printf '%s\n' "$inventory"
 }
 
+# A partial listing cannot prove a name is free.
+refuse_existing_fixture_name() {
+  local kind=$1 name=$2 listing errors
+  errors=$(mktemp "$E2E_ROOT/fixture-listing.XXXXXX") || return 1
+  if ! listing=$(d "$kind" ls --format '{{.Name}}' 2>"$errors") || [ -s "$errors" ]; then
+    printf 'fixture cannot list Docker %ss to check %s\n' "$kind" "$name" >&2
+    cat "$errors" >&2
+    rm -f "$errors"
+    return 1
+  fi
+  rm -f "$errors"
+  if printf '%s\n' "$listing" | grep -Fxq -- "$name"; then
+    echo "fixture refuses existing unrecorded $kind $name" >&2
+    return 1
+  fi
+}
+
+refuse_existing_volume() { refuse_existing_fixture_name volume "$1"; }
+
 # record_deploy PROJECT ENV [ARGS]: journal names before a deploy can create them, including on interruption.
 record_deploy() (
   local project=$1 env=$2 dir=. app= arg kind name tmp pending combined lock existing
@@ -99,25 +118,20 @@ record_deploy() (
     grep -Fxq -- "$kind"$'\t'"$name" "$E2E_ROOT/fixture-objects" && continue
     grep -Fxq -- "$kind"$'\t'"$name" "$pending" && continue
     case $kind in
-      volume)
-        existing=$(d volume ls --format '{{.Name}}') || { rm -f "$tmp"; return 1; }
-        if printf '%s\n' "$existing" | grep -Fxq -- "$name"; then existing=yes; else existing=; fi
-        ;;
-      service)
-        existing=$(d service ls --format '{{.Name}}') || { rm -f "$tmp"; return 1; }
-        if printf '%s\n' "$existing" | grep -Fxq -- "$name"; then existing=yes; else existing=; fi
+      volume|service)
+        refuse_existing_fixture_name "$kind" "$name" || return 1
         ;;
       compose)
         existing=$(d ps -aq --filter "label=com.docker.compose.project=$name") || { rm -f "$tmp"; return 1; }
         existing+=$(d network ls -q --filter "label=com.docker.compose.project=$name") || { rm -f "$tmp"; return 1; }
         existing+=$(d volume ls -q --filter "label=com.docker.compose.project=$name") || { rm -f "$tmp"; return 1; }
+        if [ -n "$existing" ]; then
+          echo "fixture refuses existing unrecorded $kind $name" >&2
+          return 1
+        fi
         ;;
       *) rm -f "$tmp"; return 1 ;;
     esac
-    if [ -n "$existing" ]; then
-      echo "fixture refuses existing unrecorded $kind $name" >&2
-      return 1
-    fi
     printf '%s\t%s\n' "$kind" "$name" >> "$pending" || return 1
   done < "$tmp"
   cat "$E2E_ROOT/fixture-objects" "$pending" > "$combined" || return 1
@@ -261,15 +275,11 @@ write_fragment() {
 
 # create_environment_network records the exact network before creating it, so interrupted setup can remove it.
 create_environment_network() (
-  local name=$1 lock listing
+  local name=$1 lock
   mkdir -p "$E2E_ROOT" || return 1
   exec {lock}>>"$E2E_ROOT/fixture-objects.lock" || return 1
   flock -x "$lock" || return 1
-  listing=$(d network ls --format '{{.Name}}') || return 1
-  if printf '%s\n' "$listing" | grep -Fxq -- "$name"; then
-    echo "fixture refuses existing unrecorded network $name" >&2
-    return 1
-  fi
+  refuse_existing_fixture_name network "$name" || return 1
   printf 'network\t%s\n' "$name" >> "$E2E_ROOT/fixture-objects" || return 1
   d network create --driver overlay --attachable --label "berthy-e2e.fixture=$FIXTURE_ID" "$name" >/dev/null || return 1
 )

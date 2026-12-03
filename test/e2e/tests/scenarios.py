@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check scenario identifiers, duration coverage, and reviewed sleeps."""
+"""Check scenario identifiers, duration coverage, reviewed sleeps, and fixture volumes."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -20,6 +20,14 @@ for path in scenarios:
     source = path.read_text(encoding="utf-8")
     if re.search(r"(?m)^[ \t]*(?:expect_code|expect_eq|expect_contains|expect_not_contains|fail|pass)[ \t]+", source) and not re.search(r"(?m)^finish[ \t]*\s*\Z", source):
         errors.append(f"scenario with shell assertions must end with finish: {path.relative_to(root)}")
+    # Compose fixtures use a top-level mapping, including ones written with printf.
+    named_volume = re.search(
+        r"(?m)^volumes:[ \t]*(?:\{[^}\n]*:|(?:#[^\n]*)?\n(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]+[^\s#:][^:\n]*:)"
+        r"|^[ \t]*printf[ \t]+['\"]volumes:\\n[ \t]+[\w.-]+:",
+        source,
+    )
+    if named_volume and not re.search(r"(?m)^[ \t]*refuse_existing_volume[ \t]+", source):
+        errors.append(f"scenario with a named Compose volume must call refuse_existing_volume: {path.relative_to(root)}")
 for paths in ids.values():
     if len(paths) > 1:
         errors.append(f"duplicate scenario ID: {', '.join(paths)}")
@@ -72,4 +80,4 @@ for key in sorted(observed.keys() | exceptions.keys()):
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print("Scenario IDs, durations, and reviewed sleeps match.")
+print("Scenario IDs, durations, reviewed sleeps, and fixture volume checks match.")

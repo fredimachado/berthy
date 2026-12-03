@@ -73,6 +73,7 @@ services:
 volumes:
   pgdata: {}
 YML
+  refuse_existing_volume "$p-$e-db_pgdata" || exit 1
   for app in web db; do
     args=(); [ "$app" = web ] && args=(--version v1)
     out=$(env_cmd "$p" "$e" deploy "$app" "${args[@]}" 2>&1); code=$?

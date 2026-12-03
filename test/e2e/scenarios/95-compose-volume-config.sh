@@ -10,16 +10,7 @@ project="$PROJECT-$ENVN-db"
 volume="${project}_data"
 refusal="volume data keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name"
 
-# The volume must be absent before this run creates it: a successful listing filtered to exactly that name, with no
-# output, proves that. The harness's fixture cleanup removes the Compose project and its volume afterwards.
-if ! listed=$(d volume ls -q --filter "name=^${volume}\$" 2>&1); then
-  fail "list volumes before the deploy" "$listed"
-  finish
-fi
-if [ -n "$listed" ]; then
-  fail "the fixture starts without the scenario's volume" "$listed"
-  finish
-fi
+refuse_existing_volume "$volume" || exit 1
 pass "the fixture starts without the scenario's volume"
 
 write_manifest <<YML
