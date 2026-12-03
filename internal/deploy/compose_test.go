@@ -37,6 +37,9 @@ type fakeCompose struct {
 	mu     sync.Mutex
 	config string
 	hashes string
+	// configIn, when set, answers `config --format json` in place of config, given the run's project directory, as
+	// Compose resolves a relative path against it.
+	configIn func(dir string) string
 	// refHashes and refErr answer `config --hash` run with an extra Compose file, the reference override, whose content
 	// and mode refFile and refMode record. With neither set, that run fails.
 	refHashes  string
@@ -109,6 +112,9 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 		}
 		if len(r.Args) > 1 && r.Args[1] == "--hash" {
 			return []byte(f.hashes), nil, nil
+		}
+		if f.configIn != nil {
+			return []byte(f.configIn(r.Dir)), nil, nil
 		}
 		return []byte(f.config), nil, nil
 	case "up":
@@ -221,6 +227,9 @@ type composeDocker struct {
 	*positiveEngine
 	containers []engine.ComposeContainer
 	volumes    map[string]bool
+	// volumeInfo answers InspectVolume for a volume it names, which also exists; any other volume in volumes is a plain
+	// local volume.
+	volumeInfo map[string]engine.VolumeInfo
 	// projectVolumes are the volumes Compose created for the project, found by label.
 	projectVolumes []string
 	// imageContent answers InspectImageContent; nil holds every image with the ID "image".
@@ -265,14 +274,18 @@ func runningComposeSnapshot(id string) engine.ContainerSnapshot {
 }
 
 func (d *composeDocker) VolumeExists(_ context.Context, name string) (bool, error) {
-	return d.volumes[name], nil
+	_, described := d.volumeInfo[name]
+	return d.volumes[name] || described, nil
 }
 
-func (d *composeDocker) InspectVolume(_ context.Context, name string) (string, map[string]string, error) {
-	if !d.volumes[name] {
-		return "", nil, &engine.StatusError{Code: 404}
+func (d *composeDocker) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	if info, ok := d.volumeInfo[name]; ok {
+		return info, nil
 	}
-	return "local", nil, nil
+	if !d.volumes[name] {
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
+	}
+	return engine.VolumeInfo{Driver: "local"}, nil
 }
 
 func composeController(t *testing.T, runner *fakeCompose, docker *composeDocker) (*Controller, *state.Store) {
@@ -1477,11 +1490,11 @@ func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 
 type existingHostVolumeEngine struct{ *composeDocker }
 
-func (e existingHostVolumeEngine) InspectVolume(_ context.Context, name string) (string, map[string]string, error) {
+func (e existingHostVolumeEngine) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
 	if name == "host-backed" {
-		return "local", map[string]string{"type": "none", "o": "bind", "device": "/private/host/path"}, nil
+		return engine.VolumeInfo{Driver: "local", Options: map[string]string{"type": "none", "o": "bind", "device": "/private/host/path"}}, nil
 	}
-	return "", nil, &engine.StatusError{Code: 404}
+	return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
 }
 
 func TestExistingExternalHostVolumeNeedsAdmin(t *testing.T) {

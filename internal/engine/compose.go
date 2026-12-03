@@ -259,18 +259,25 @@ func (e *Engine) VolumeLabels(ctx context.Context, name string) (map[string]stri
 	return nil, false, err
 }
 
-// InspectVolume returns the driver and options of a named volume.
-func (e *Engine) InspectVolume(ctx context.Context, name string) (string, map[string]string, error) {
+// VolumeInfo is what Docker reports for a volume: its driver, the driver options it was created with, and its labels.
+type VolumeInfo struct {
+	Driver  string
+	Options map[string]string
+	Labels  map[string]string
+}
+
+// InspectVolume returns the driver, options and labels of a named volume. Docker answers 404 for a volume it does not
+// hold.
+func (e *Engine) InspectVolume(ctx context.Context, name string) (VolumeInfo, error) {
 	p, err := pathID(name)
 	if err != nil {
-		return "", nil, err
+		return VolumeInfo{}, err
 	}
-	var v struct {
-		Driver  string
-		Options map[string]string
+	var v VolumeInfo
+	if err = e.jsonRequest(ctx, "GET", "/volumes/"+p, nil, nil, &v); err != nil {
+		return VolumeInfo{}, err
 	}
-	err = e.jsonRequest(ctx, "GET", "/volumes/"+p, nil, nil, &v)
-	return v.Driver, v.Options, err
+	return v, nil
 }
 
 // VolumeExists reports whether Docker holds a volume with this name. Docker answers 404 for a volume it does not hold.

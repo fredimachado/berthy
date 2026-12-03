@@ -1270,6 +1270,19 @@ state: succeeded
 4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`. For a `stateful` app without `--allow-recreate`, it runs `docker compose up -d --no-recreate --remove-orphans=false` instead, then checks that every container is still there and matches the file. If not, the deploy fails and records no release.
 5. Waits for five seconds of ready observations, then confirms readiness with a fresh poll before recording the release and releasing the lock.
 
+Compose creates a named volume once and never changes it afterwards. If you change an existing volume's `labels`, `driver` or `driver_opts` in the Compose file but keep its name, Compose would leave the volume as it is, so the deploy stops at step 2, before anything changes, whatever the token:
+
+```text
+volume db-dumps keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name
+```
+
+Berthy refuses the deploy rather than record a configuration that Docker does not hold. You have two choices:
+
+- Put the volume's previous driver, options and labels back in the file. The volume and its data stay as they are.
+- Give the volume a new name. Compose creates a new volume and does not copy the old one's data into it; the old volume stays in Docker, with its data, until you remove it. A new volume is not always empty: an NFS export, or a local volume the image fills on first mount, can already hold data, so check what the new mount holds before you copy anything into it.
+
+Berthy has no command that moves data into a volume with a new configuration, and `berthy restore` cannot do it either: it refuses an existing volume, and a volume it creates carries Berthy's labels, not the file's. Moving the data is a maintenance task for the app. Back the volume up first (`berthy backup run`), keep everything that writes to it stopped until the new mount is in place, and check the copy before you switch. A new volume name changes the service's mounts, so for a `stateful` app that deploy needs `--allow-recreate` and an admin token. Only volumes Compose created for the app are compared; a volume that `berthy restore` or you created by hand is not. A label or driver option the file sets with a variable, such as `${HOME}`, is not compared, because Compose fills it in differently for the plan and for the deploy.
+
 A container is ready when it runs and is healthy if it has a health check, or when Berthy observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Berthy reports `Compose project did not stay ready long enough`.
 
 The deploy fails as soon as Berthy observes a container exit with a nonzero code, turn unhealthy, or restart during this deploy. The message names the service, for example `service worker exited with code 3` or `service web is unhealthy`. A confirmed restart fails even when its last exit code was 0. If Berthy cannot recover that code from Docker, it reports `service worker restarted (last exit code unavailable)`.

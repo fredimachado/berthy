@@ -292,6 +292,27 @@ func TestVolumeExistsTreatsNotFoundAsAbsent(t *testing.T) {
 	}
 }
 
+func TestInspectVolumeReadsDriverOptionsAndLabels(t *testing.T) {
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/v1.44/volumes/shop-db_data":
+			return response(200, `{"Name":"shop-db_data","Driver":"local","Options":{"type":"tmpfs"},"Labels":{"backup.retention":"weekly","com.docker.compose.project":"shop-db"}}`), nil
+		case "/v1.44/volumes/shop-db_new":
+			return response(404, `{"message":"no such volume"}`), nil
+		}
+		return response(500, `{}`), nil
+	})
+	got, err := e.InspectVolume(context.Background(), "shop-db_data")
+	if err != nil || got.Driver != "local" || got.Options["type"] != "tmpfs" || len(got.Options) != 1 ||
+		got.Labels["backup.retention"] != "weekly" || got.Labels["com.docker.compose.project"] != "shop-db" || len(got.Labels) != 2 {
+		t.Fatalf("volume %+v: %v", got, err)
+	}
+	var status *StatusError
+	if _, err = e.InspectVolume(context.Background(), "shop-db_new"); !errors.As(err, &status) || status.Code != 404 {
+		t.Fatalf("missing volume: %v", err)
+	}
+}
+
 func TestComposeContainersReportStateAndNumber(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		return response(200, `[{"Id":"abc123","State":"running","Labels":{"com.docker.compose.service":"db","com.docker.compose.container-number":"2"}},{"Id":"def456","State":"exited","Labels":{"com.docker.compose.service":"db"}}]`), nil
