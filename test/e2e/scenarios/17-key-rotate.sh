@@ -124,7 +124,7 @@ expect_contains "WEB_DB is still stored after the restarts" "$out" "WEB_DB"
 
 # 9. A leftover key.prev.tmp keeps the agent from renaming its key files: the rotation commits, so the state is sealed with
 # the key in key.next. Another rotation, a dry run included, is refused and leaves key.next as it was. A restart settles it.
-incomplete="its key files are not in place yet"
+incomplete="the state key files are not settled"
 settled_sum=$(key_sum)
 mkdir "$key.prev.tmp" && touch "$key.prev.tmp/obstacle"
 out=$(adm key rotate 2>&1); code=$?

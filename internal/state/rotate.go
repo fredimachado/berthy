@@ -90,9 +90,11 @@ func (c sealedColumn) values(ctx context.Context, tx *sql.Tx) ([]sealedValue, er
 	return out, rows.Err()
 }
 
-// ErrKeyFiles means a rotation committed, so the state is sealed with the new key, but the key files could not be renamed. The
-// agent finishes the renames the next time it starts. RotateKey refuses with it until then.
-var ErrKeyFiles = errors.New("the state is sealed with the new key, but its key files are not in place yet; the agent finishes them when it starts")
+// ErrKeyFiles means the key files do not settle the key the store seals with: a rotation committed and could not rename them,
+// so the new key is only in <key>.next, or RotateKey refused because <key>.next exists or the key file holds another key. The
+// agent shows its text, so it holds in every one of those cases: Open settles a <key>.next, but it cannot open the state
+// with a replaced key file.
+var ErrKeyFiles = errors.New("the state key files are not settled; keep the key file and any .next file beside it as they are, and check which key the state is sealed with before restarting the agent")
 
 // RotateReport says what a rotation did, or with a dry run what it would do. The key IDs name keys and never reveal them.
 type RotateReport struct {
