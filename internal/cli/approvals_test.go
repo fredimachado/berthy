@@ -411,7 +411,7 @@ func TestApproveTreatsNullListAsUnreadable(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body, want string
 	}{
-		"null body": {`null`, readFailed},
+		"null body":  {`null`, readFailed},
 		"empty list": {`[]`, missingID},
 	} {
 		for _, asJSON := range []bool{false, true} {
