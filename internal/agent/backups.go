@@ -419,7 +419,10 @@ func (rt *routeRuntime) handleBackupRun(call routeCall) {
 
 func backupRunStatus(r state.BackupRun) api.BackupRun {
 	out := api.BackupRun{ID: r.ID, Backup: r.Backup, App: r.App, Volume: r.Volume, Destination: r.Destination, Key: r.ObjectKey, Trigger: r.Trigger,
-		Started: r.Started, Status: r.Status, Size: r.Size, SHA256: r.SHA256, Detail: r.Detail}
+		Started: r.Started, Status: r.Status, Size: r.Size, SHA256: r.SHA256}
+	if r.Status != "succeeded" {
+		out.Detail = r.Detail
+	}
 	if !r.Finished.IsZero() {
 		t := r.Finished
 		out.Finished = &t

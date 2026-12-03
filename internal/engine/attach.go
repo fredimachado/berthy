@@ -19,9 +19,10 @@ const stderrKept = 4 << 10
 // BoundedBuffer keeps the first limit bytes written to it and drops the rest. Writes never fail, so a chatty stream is
 // never stopped by it. It is safe for concurrent use: the stream's reader writes while the caller reads.
 type BoundedBuffer struct {
-	mu    sync.Mutex
-	limit int
-	buf   []byte
+	mu        sync.Mutex
+	limit     int
+	buf       []byte
+	truncated bool
 }
 
 func NewBoundedBuffer(limit int) *BoundedBuffer { return &BoundedBuffer{limit: limit} }
@@ -29,7 +30,11 @@ func NewBoundedBuffer(limit int) *BoundedBuffer { return &BoundedBuffer{limit: l
 func (b *BoundedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if room := b.limit - len(b.buf); room > 0 {
+	room := b.limit - len(b.buf)
+	if len(p) > room {
+		b.truncated = true
+	}
+	if room > 0 {
 		b.buf = append(b.buf, p[:min(room, len(p))]...)
 	}
 	return len(p), nil
@@ -39,6 +44,13 @@ func (b *BoundedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.buf)
+}
+
+// Truncated reports whether any bytes were dropped.
+func (b *BoundedBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }
 
 // Attach attaches to a created container, before it starts, without a TTY. It returns the container's stdout with

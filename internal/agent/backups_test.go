@@ -510,6 +510,17 @@ func TestBackupRoutesNeedTheScopesOfTheTokenTable(t *testing.T) {
 	}
 }
 
+func TestBackupRunStatusKeepsSuccessfulDetailInternal(t *testing.T) {
+	run := state.BackupRun{Status: "succeeded", Detail: "2 files changed while archiving"}
+	if got := backupRunStatus(run); got.Detail != "" {
+		t.Errorf("successful run detail = %q, want empty", got.Detail)
+	}
+	run.Status, run.Detail = "failed", "archive failed"
+	if got := backupRunStatus(run); got.Detail != run.Detail {
+		t.Errorf("failed run detail = %q, want %q", got.Detail, run.Detail)
+	}
+}
+
 func TestBackupRunRefusalsRecordNothing(t *testing.T) {
 	g := newBackupRig(t)
 	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/lost/run", deployToken, "")
