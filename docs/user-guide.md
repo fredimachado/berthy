@@ -298,11 +298,21 @@ Exit codes: `0` all steps fine, `1` a step failed (the output names it) or the m
 
 Setup installs the version of Berthy that runs it. It picks the source in this order:
 
-1. `--binary <path>`, a Linux build for the server's architecture. Setup checks that it is an ELF executable of that architecture.
+1. `--binary <path>`, a Linux build for the server's architecture. Setup checks that it is an ELF executable of that architecture, and nothing else: you vouch for that file.
 2. **This CLI**, when it is a Linux build for the server's architecture. It uploads itself.
-3. **The release download.** The server downloads `berthy-linux-<arch>` and `checksums.txt` for the CLI's version from the release site, and verifies the checksum. The base URL is GitHub's releases unless `BERTHY_RELEASE_URL` says otherwise (`https`, or `http` on a loopback or private address).
+3. **The release download.** During the `check` step, the server fetches `checksums.txt` and `checksums.txt.sig` for the CLI's version from the release site. The CLI checks that the signature covers that `checksums.txt` for exactly its own version, made with a Berthy release key built into the CLI. The server then downloads `berthy-linux-<arch>` and compares it with the SHA-256 that the signed file lists. If any of this fails, setup stops and names the check, before anything is installed. The base URL is GitHub's releases unless `BERTHY_RELEASE_URL` says otherwise (`https`, or `http` on a loopback or private address).
 
 A development build on macOS or Windows has no release to download, so give it `--binary`.
+
+#### Verifying a release
+
+Every signed release publishes, next to the five `berthy-<os>-<arch>` files:
+
+- `checksums.txt`, the SHA-256 of each file.
+- `checksums.txt.sig`, a signature over the line `berthy release <version>` followed by `checksums.txt`. The release workflow makes it with the project's release key. Setup checks it for you when it downloads the agent.
+- A build provenance attestation for each binary. It ties the file's digest to this repository, the release workflow and the tag. To check a file you downloaded yourself, use the GitHub CLI. For example, `gh attestation verify berthy-linux-amd64 --repo fredimachado/berthy` checks that the attestation for that file came from a workflow of this repository. Add `--signer-workflow fredimachado/berthy/.github/workflows/release.yml` and `--source-ref refs/tags/<version>` to require the release workflow and the tag you expect.
+
+Releases published before signing began have no `checksums.txt.sig` and no attestation. A CLI of one of those versions still downloads its own release and checks only `checksums.txt`. A newer CLI downloads only its own version, which is signed. To install an unsigned release with a newer CLI, download and check the file yourself and pass it with `--binary`.
 
 #### The `verify` step
 
@@ -3704,7 +3714,7 @@ Besides these, Berthy creates Docker objects: Swarm services named `<project>-<e
 - **Images are not built.** CI builds and pushes them.
 - **A Compose app has no automatic rollback, no `scale` and no `--version`.** `exec` works on a Compose app with `--service`. A Compose `build:` is refused.
 - **`hostnames` only on image apps.** Compose services are published by a rule you add in Cloudflare.
-- **Release downloads need a published release of that version.** The repository's release workflow publishes one when a version tag (`v*`) is pushed, with the `berthy-<os>-<arch>` CLIs and `checksums.txt`. A release publishes only a commit whose CI run succeeded, and the workflow can also be run by hand as a dry run that publishes nothing. A Linux CLI of the server's architecture uploads itself. A release CLI on another platform downloads its own version from the release site (`BERTHY_RELEASE_URL` overrides it) and checks the checksum. A development build on another platform, or a version with no published release, uses `--binary <path>` instead.
+- **Release downloads need a published release of that version.** The repository's release workflow publishes one when a version tag (`v*`) is pushed, with the `berthy-<os>-<arch>` CLIs, `checksums.txt`, its signature `checksums.txt.sig` and a provenance attestation for each binary. A release publishes only a commit whose CI run succeeded, and the workflow can also be run by hand as a dry run that signs with a key made for that run and publishes nothing. A Linux CLI of the server's architecture uploads itself. A release CLI on another platform downloads its own version from the release site (`BERTHY_RELEASE_URL` overrides it) and installs it only when its signed checksum matches (see "Verifying a release"). A development build on another platform, or a version with no published release, uses `--binary <path>` instead.
 - **A scheduled restore drill is not built.** You verify restores by hand (steps 10 and 15).
 
 #### Not verified against real services

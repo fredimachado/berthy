@@ -17,8 +17,9 @@ var (
 	ErrSignature = errors.New("the signature does not match")
 )
 
-// Keys are the public keys of Berthy's release signing keys. The repository owner adds a key here, as base64, when the
-// release workflow gets its RELEASE_SIGNING_KEY. While it is empty, no download can be verified.
+// Keys are the public keys of Berthy's release signing keys. The repository owner adds each one as a base64 string argument
+// of parseKeys when the release workflow gets its RELEASE_SIGNING_KEY (CONTRIBUTING.md). While it is empty, no download can
+// be verified.
 var Keys = parseKeys()
 
 func parseKeys(encoded ...string) []ed25519.PublicKey {
