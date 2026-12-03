@@ -590,6 +590,27 @@ func TestOffIsReportedOnlyOnceTheLastPipelineHasShutDown(t *testing.T) {
 	}
 }
 
+func TestExportTargetIsLoggedBeforePipelineIsLive(t *testing.T) {
+	rc := newReceiver(t)
+	cfg := &Config{Endpoint: rc.srv.URL}
+	e := &Exporter{Collector: testCollector(t), Config: fixedConfig(cfg), exportEvery: time.Hour, configEvery: time.Hour}
+	logged := make(chan struct{})
+	var liveAtLog bool
+	e.Log = func(msg string) {
+		if msg == "telemetry: exporting metrics to "+rc.srv.URL {
+			e.mu.Lock()
+			liveAtLog = e.live != nil
+			e.mu.Unlock()
+			close(logged)
+		}
+	}
+	startExporter(t, e)
+	waitEvent(t, "the export target log", logged)
+	if liveAtLog {
+		t.Fatal("pipeline was already live when its export target was logged")
+	}
+}
+
 func TestFailureIsReportedWithoutHeaderValues(t *testing.T) {
 	const header = "Bearer TEST-ONLY-SECRET-42"
 	const privateBody = "private-collector-response"
