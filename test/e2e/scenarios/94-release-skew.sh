@@ -1,0 +1,96 @@
+#!/bin/bash
+# Exercise both directions of version skew and upgrade state written by the previous release.
+set -euo pipefail
+. "$(dirname "$0")/../lib.sh"
+. "$RUN/digests.env"
+. "$REPO/test/e2e/setup-v080-fixture.sh"
+umask 077
+
+previous=v0.9.1
+candidate_stamp=v1.0.0-rc.0
+echo "skew: previous=$previous candidate=$candidate_stamp"
+private=$(mktemp -d /dev/shm/berthy-release-skew.XXXXXXXX)
+build_dir=$(mktemp -d "$RUN/release-skew-build.XXXXXXXX")
+released="$build_dir/released"
+candidate="$build_dir/candidate"
+mkdir "$build_dir/old-src"
+git -c safe.directory="$REPO" -C "$REPO" archive "$previous" | tar -x -C "$build_dir/old-src"
+stamped "$released" "$previous" "$build_dir/old-src"
+stamped "$candidate" "$candidate_stamp" "$SRC"
+start_setup_fixture
+
+project=$PROJECT
+cfg="$private/config.json"
+manifest="$private/manifest"
+{ echo 'min_version: 0.9.0'; base_manifest; } > "$manifest/berthy.yml"
+deploy_args=(web --manifest-dir "$manifest")
+
+agent_version() {
+  cli "$1" agent-info --json | jq -e --arg v "$2" --arg p "$PROJECT" --arg e "$ENVN" \
+    '.version == $v and .project == $p and .environment == $e'
+}
+
+state_dir() {
+  inside cat /etc/berthy/agent.json | jq -er --arg p "$PROJECT" --arg e "$ENVN" \
+    '.environments[] | select(.project == $p and .environment == $e) | .state_dir | strings | select(length > 0)'
+}
+
+deploy() {
+  local out
+  out=$(cli "$1" deploy "${deploy_args[@]}" --version "$2" 2>&1) || die "$out"
+  expect_contains "$label reaches terminal success" "$out" 'state: succeeded'
+  [ "$E2E_FAILS" -eq 0 ] || finish
+}
+
+read_and_preview() {
+  local out
+  out=$(cli "$1" ps 2>&1) || die "$out"
+  expect_contains "$label lists the scoped service" "$out" "$PROJECT-$ENVN-web-main"
+  out=$(cli "$1" deploy "${deploy_args[@]}" --version "$2" --dry-run --json 2>&1) || die "$out"
+  jq -e --arg digest "$2" '.app == "web" and (.image | endswith($digest)) and ((.blockers // []) | length == 0)' \
+    <<< "$out" >/dev/null || die "unexpected deploy preview: $out"
+  pass "$label previews the deploy"
+}
+
+label="released CLI installs the released agent and deploys v1"
+install_setup_pair "$released" "$private/install.json"
+check agent_version "$released" "$previous"
+deploy "$released" "$WEB_V1_DIGEST"
+before=$(state_dir) || die "could not read the released agent's state directory"
+history=$(cli "$released" history web --json) || die "history read failed"
+release=$(jq -er --arg digest "$WEB_V1_DIGEST" \
+  'select(length == 1) | .[0] | select(.app == "web" and .id > 0 and (.digest | endswith($digest))) | .id' \
+  <<< "$history") || die "expected exactly one v1 release in history"
+pass "$label (release $release)"
+
+label="candidate CLI against the released agent"
+read_and_preview "$candidate" "$WEB_V2_DIGEST"
+doctor_before=$(cli "$candidate" doctor 2>&1) || die "$doctor_before"
+
+label="candidate setup upgrades the released agent in place"
+# Linux setup uploads the CLI itself. An explicit --binary would bypass the downgrade check.
+report="$private/upgrade.json"
+if ! cli "$candidate" setup --host "ops@$server" --listen "$ip:7710" --manifest-dir "$manifest" \
+  --no-install-docker --json </dev/null > "$report" 2> "$report.stderr"; then
+  detail=$(jq -r '.steps[]? | select(.status == "failed") | "\(.step): \(.detail)"' "$report")
+  die "${detail:-$(cat "$report.stderr")}"
+fi
+check agent_version "$candidate" "$candidate_stamp"
+after=$(state_dir) || die "could not read the candidate agent's state directory"
+expect_eq "setup preserves the state directory" "$before" "$after"
+history=$(cli "$candidate" history web --json) || die "history read failed"
+check jq -e --argjson id "$release" --arg digest "$WEB_V1_DIGEST" \
+  'length == 1 and (.[0] | .app == "web" and .id == $id and (.digest | endswith($digest)))' <<< "$history"
+pass "candidate agent retains release $release"
+expect_contains "candidate doctor advises upgrading the released agent" "$doctor_before" \
+  "note: the agent runs $previous, this CLI is $candidate_stamp; berthy setup upgrades the agent"
+label="candidate CLI deploys v2 after the upgrade"
+deploy "$candidate" "$WEB_V2_DIGEST"
+
+label="released CLI against the candidate agent"
+read_and_preview "$released" "$WEB_V1_DIGEST"
+out=$(cli "$released" doctor 2>&1) || die "$out"
+expect_contains "released doctor advises upgrading the CLI" "$out" \
+  "note: the agent runs $candidate_stamp, this CLI is $previous; upgrade this CLI"
+
+finish
