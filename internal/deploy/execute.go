@@ -392,34 +392,71 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 	}
 	return e
 }
-func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Intent) error {
-	live, err := c.inspectCompensationService(ctx, i.Name, "bound service recovery inspection failed")
+
+// inspectRestoreTarget reads the service an update intent changed. restored reports that it already holds the intent's
+// before spec; otherwise it holds the desired spec, or the error says it changed outside Berthy.
+func (c *Controller) inspectRestoreTarget(ctx context.Context, i state.Intent) (live engine.ServiceSnapshot, restored bool, err error) {
+	live, err = c.inspectCompensationService(ctx, i.Name, "bound service recovery inspection failed")
+	if err != nil {
+		return live, false, err
+	}
+	if live.ID != i.ServiceID {
+		return live, false, errors.New(compensationChanged)
+	}
+	if sameSpec(live.Spec, i.Before) {
+		return live, true, nil
+	}
+	if !matchesStoredSpec(i.Desired, live.Spec) {
+		return live, false, errors.New(compensationChanged)
+	}
+	return live, false, nil
+}
+
+// restoreBeforeSpec puts the intent's before spec back on the service it updated.
+func (c *Controller) restoreBeforeSpec(ctx context.Context, app string, i state.Intent) error {
+	// The pacer listens before the first inspection, so the write that moves the version after it wakes a retry at once.
+	pace := newPacer(c.Engine, serviceEvents(i.ServiceID))
+	defer pace.close()
+	live, restored, err := c.inspectRestoreTarget(ctx, i)
+	if err != nil || restored {
+		return err
+	}
+	auth, err := c.operationAuth(ctx, app, i.Before)
 	if err != nil {
 		return err
 	}
-	if live.ID != i.ServiceID {
-		return errors.New(compensationChanged)
-	}
-	if !sameSpec(live.Spec, i.Before) {
-		if !matchesStoredSpec(i.Desired, live.Spec) {
-			return errors.New(compensationChanged)
-		}
-		auth, err := c.operationAuth(ctx, app, i.Before)
-		if err != nil {
-			return err
-		}
+	for {
 		deadline := compensationDeadline(ctx)
-		if err = c.Engine.UpdateService(ctx, live.ID, live.Version, i.Before, auth); err != nil {
+		err = c.Engine.UpdateService(ctx, live.ID, live.Version, i.Before, auth)
+		if err == nil {
+			break
+		}
+		// Swarm refuses an update out of sequence before writing the service: the failed rollout wrote it after the
+		// inspection. The retry does not wait for that rollout to settle, as the forward path does: one whose tasks keep
+		// failing may not settle within the compensation's budget, and the restore replaces it anyway. Without a deadline
+		// nothing would end the retries.
+		cutoff, bounded := ctx.Deadline()
+		if !errors.Is(err, engine.ErrServiceVersionConflict) || !bounded || !pace.wait(ctx) || !time.Now().Before(cutoff) {
 			return &compensationStepError{message: compensationUpdate, cause: err, deadline: deadline}
 		}
-		const unconfirmed = "service restoration unconfirmed"
-		live, err = c.inspectCompensationService(ctx, i.Name, unconfirmed)
-		if err != nil {
+		if live, restored, err = c.inspectRestoreTarget(ctx, i); err != nil || restored {
 			return err
 		}
-		if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
-			return errors.New(unconfirmed)
-		}
+	}
+	const unconfirmed = "service restoration unconfirmed"
+	live, err = c.inspectCompensationService(ctx, i.Name, unconfirmed)
+	if err != nil {
+		return err
+	}
+	if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
+		return errors.New(unconfirmed)
+	}
+	return nil
+}
+
+func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Intent) error {
+	if err := c.restoreBeforeSpec(ctx, app, i); err != nil {
+		return err
 	}
 	var before struct {
 		TaskTemplate struct {
