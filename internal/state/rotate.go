@@ -91,7 +91,7 @@ func (c sealedColumn) values(ctx context.Context, tx *sql.Tx) ([]sealedValue, er
 }
 
 // ErrKeyFiles means a rotation committed, so the state is sealed with the new key, but the key files could not be renamed. The
-// agent finishes the renames the next time it starts.
+// agent finishes the renames the next time it starts. RotateKey refuses with it until then.
 var ErrKeyFiles = errors.New("the state is sealed with the new key, but its key files are not in place yet; the agent finishes them when it starts")
 
 // RotateReport says what a rotation did, or with a dry run what it would do. The key IDs name keys and never reveal them.
@@ -107,8 +107,9 @@ type RotateReport struct {
 
 // RotateKey replaces the key the state is sealed with. It writes a new key beside the key file, seals every value again in one
 // transaction and records the rotation in the audit log, then renames the key files: the old key is kept as <key>.prev until
-// ForgetPreviousKey drops it. It refuses with ErrConflict while an operation runs or the lock is held. A crash leaves a state
-// that Open settles: the transaction either committed or it did not, and the key check says which key is current.
+// ForgetPreviousKey drops it. It refuses with ErrConflict while an operation runs or the lock is held, and with ErrKeyFiles
+// while an earlier rotation's key files are not settled. A crash leaves a state that Open settles: the transaction either
+// committed or it did not, and the key check says which key is current.
 // With dryRun it checks the same and counts the values, and changes nothing.
 func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (RotateReport, error) {
 	rep := RotateReport{KeyFile: s.keyFile}
@@ -119,6 +120,9 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		return rep, ErrConflict
 	}
 	defer s.rotate.Unlock()
+	if err := s.keyFilesSettled(); err != nil {
+		return rep, err
+	}
 	// The transaction holds the store's only connection, so nothing else changes the state until it ends.
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -158,9 +162,9 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 	if err = writeKeyFile(s.keyFile+KeyNextSuffix, raw); err != nil {
 		return rep, fmt.Errorf("cannot write the next key: %w", err)
 	}
-	committed := false
+	commitAttempted := false
 	defer func() {
-		if !committed {
+		if !commitAttempted {
 			os.Remove(s.keyFile + KeyNextSuffix) //nolint:errcheck // The uncommitted rotation error determines the result; this removes its staged key.
 		}
 	}()
@@ -213,14 +217,38 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 	if err = auditTx(ctx, tx, s.env, "", Admission{ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: "key_rotate"}, "succeeded"); err != nil {
 		return rep, err
 	}
-	if err = tx.Commit(); err != nil {
+	commit := tx.Commit
+	if s.commitRotation != nil {
+		commit = func() error { return s.commitRotation(tx) }
+	}
+	// A Commit that reports an error may still have applied the transaction, so the next key stays from here on. Open settles
+	// the key files by the key check, as after a crash.
+	commitAttempted = true
+	if err = commit(); err != nil {
 		return rep, err
 	}
-	committed = true
 	s.keys = keyring{current: next, others: []stateKey{old.current}}
 	unlock()
 	if err = finishRotation(s.keyFile, old.current); err != nil {
 		return rep, fmt.Errorf("%w: %v", ErrKeyFiles, err)
 	}
 	return rep, nil
+}
+
+// keyFilesSettled refuses a rotation with ErrKeyFiles unless the key file alone holds the key the store seals with. A
+// <key>.next is left by an earlier rotation that only Open settles, and the state may be sealed with it, so a rotation never
+// replaces or removes it. A key file with another key was replaced under the running store, and a rotation would drop it.
+func (s *Store) keyFilesSettled() error {
+	raw, err := ReadSettledKey(s.keyFile)
+	if errors.Is(err, ErrRotationUnsettled) {
+		return fmt.Errorf("%w: %w", ErrKeyFiles, err)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot read the key file: %w", err)
+	}
+	defer clear(raw)
+	if keyIDOf(raw) != s.ring().current.id {
+		return fmt.Errorf("%w: the key file does not hold the key in use", ErrKeyFiles)
+	}
+	return nil
 }

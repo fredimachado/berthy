@@ -41,6 +41,9 @@ type Store struct {
 	rotate sync.Mutex
 	// hold, if set, runs after a reader has the db handle and before it queries. Tests use it as a barrier.
 	hold func()
+	// commitRotation, if set, commits a key rotation's transaction in place of tx.Commit. Tests use it to report an error after
+	// the transaction was applied.
+	commitRotation func(*sql.Tx) error
 }
 type Admission struct {
 	RequestID, ActorID, ActorName, Remote, Kind, App, Commit string

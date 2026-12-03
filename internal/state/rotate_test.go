@@ -3,9 +3,12 @@ package state
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -226,6 +229,215 @@ func TestRotateKeyNeedsAnActor(t *testing.T) {
 	s, _, _ := keyedStore(t, randomKey(t))
 	if _, err := s.RotateKey(context.Background(), Actor{}, false); err == nil {
 		t.Fatal("rotated without an actor")
+	}
+}
+
+// keyDir returns every file in the key file's directory by name, with its contents.
+func keyDir(t *testing.T, keyFile string) map[string]string {
+	t.Helper()
+	dir := filepath.Dir(keyFile)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = string(b)
+	}
+	return out
+}
+
+// leaveRotationUnsettled rotates s while a leftover <key>.prev.tmp keeps the key files from being renamed, as a full disk
+// would. The rotation commits and fails with ErrKeyFiles: the state is sealed with the new key, which is only in <key>.next,
+// and the key file still holds the old one. It removes the leftover and returns the new key.
+func leaveRotationUnsettled(t *testing.T, s *Store, keyFile string) []byte {
+	t.Helper()
+	obstacle := keyFile + ".prev.tmp"
+	if err := os.Mkdir(obstacle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(obstacle, "obstacle"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := s.RotateKey(context.Background(), rotator, false)
+	if !errors.Is(err, ErrKeyFiles) || s.KeyID() != rep.NewKeyID {
+		t.Fatalf("the rotation did not commit with its key files out of place: %v", err)
+	}
+	if err = os.RemoveAll(obstacle); err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.ReadFile(keyFile + ".next")
+	if err != nil || keyIDOf(next).String() != rep.NewKeyID {
+		t.Fatalf("the next key file does not hold the new key: %v", err)
+	}
+	return next
+}
+
+// breakResealing stores a value no key opens, so a rotation fails while it reseals, before it commits. The returned function
+// removes the value.
+func breakResealing(t *testing.T, s *Store) (repair func()) {
+	t.Helper()
+	if _, err := s.db.Exec(`INSERT INTO secrets VALUES('prod','UNREADABLE','',?)`, []byte("not a sealed value")); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := s.db.Exec(`DELETE FROM secrets WHERE name='UNREADABLE'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The state of a rotation whose key files were not renamed is sealed with the key in <key>.next. A second rotation must not
+// replace or remove that file, even when it fails before its commit: the key file alone does not open the state.
+func TestRotateKeyIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T) {
+	oldKey := randomKey(t)
+	s, dir, keyFile := keyedStore(t, oldKey)
+	ctx := context.Background()
+	opID := fillState(t, s)
+	next := leaveRotationUnsettled(t, s, keyFile)
+	sealedWith := s.KeyID()
+	files := keyDir(t, keyFile)
+	audit := auditActions(t, s)
+	repair := breakResealing(t, s)
+
+	if _, err := s.RotateKey(ctx, rotator, false); !errors.Is(err, ErrKeyFiles) {
+		t.Errorf("a rotation while the earlier one is unsettled: %v, want ErrKeyFiles", err)
+	}
+	if got := keyDir(t, keyFile); !maps.Equal(got, files) {
+		t.Error("the refused rotation changed the key files")
+	}
+	if s.KeyID() != sealedWith || !slices.Equal(auditActions(t, s), audit) {
+		t.Error("the refused rotation changed the key or the audit log")
+	}
+	repair()
+	readsEverything(t, s, opID)
+	s.Close()
+
+	reopened, err := Open(dir, keyFile, "prod")
+	if err != nil {
+		t.Fatalf("open after the refused rotation: %v", err)
+	}
+	defer reopened.Close()
+	readsEverything(t, reopened, opID)
+	if got, _ := os.ReadFile(keyFile); !bytes.Equal(got, next) {
+		t.Fatal("open did not put the new key in the key file")
+	}
+	if got, _ := os.ReadFile(keyFile + ".prev"); !bytes.Equal(got, oldKey) {
+		t.Fatal("open did not keep the old key as the previous key")
+	}
+	if _, err = os.Stat(keyFile + ".next"); !os.IsNotExist(err) {
+		t.Fatalf("open left the next key: %v", err)
+	}
+	if _, err = reopened.RotateKey(ctx, rotator, false); err != nil {
+		t.Fatalf("rotate once open settled the key files: %v", err)
+	}
+	readsEverything(t, reopened, opID)
+}
+
+func TestRotateKeyDryRunIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T) {
+	s, _, keyFile := keyedStore(t, randomKey(t))
+	fillState(t, s)
+	leaveRotationUnsettled(t, s, keyFile)
+	files := keyDir(t, keyFile)
+	audit := auditActions(t, s)
+	if _, err := s.RotateKey(context.Background(), rotator, true); !errors.Is(err, ErrKeyFiles) {
+		t.Fatalf("a dry run while the earlier rotation is unsettled: %v, want ErrKeyFiles", err)
+	}
+	if !maps.Equal(keyDir(t, keyFile), files) || !slices.Equal(auditActions(t, s), audit) {
+		t.Fatal("the refused dry run changed the key files or the audit log")
+	}
+}
+
+// A key file that does not hold the key the store seals with was replaced under the running store. A rotation would drop the
+// replaced file's key, so it is refused.
+func TestRotateKeyIsRefusedWhenTheKeyFileDoesNotHoldTheKeyInUse(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(strconv.FormatBool(dryRun), func(t *testing.T) {
+			s, _, keyFile := keyedStore(t, randomKey(t))
+			fillState(t, s)
+			before := s.KeyID()
+			writeKey(t, keyFile, randomKey(t))
+			files := keyDir(t, keyFile)
+			if _, err := s.RotateKey(context.Background(), rotator, dryRun); !errors.Is(err, ErrKeyFiles) {
+				t.Fatalf("rotate with a replaced key file: %v, want ErrKeyFiles", err)
+			}
+			if s.KeyID() != before || !maps.Equal(keyDir(t, keyFile), files) {
+				t.Fatal("the refused rotation changed the key or the key files")
+			}
+		})
+	}
+}
+
+// A Commit that reports an error may still have applied the transaction, so the rotation keeps <key>.next, as a crash at that
+// point would, and Open settles the key files by the key check.
+func TestRotateKeyKeepsTheNextKeyWhenItsCommitReportsAnError(t *testing.T) {
+	oldKey := randomKey(t)
+	s, dir, keyFile := keyedStore(t, oldKey)
+	ctx := context.Background()
+	opID := fillState(t, s)
+	s.commitRotation = func(tx *sql.Tx) error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return errors.New("the answer to the commit was lost")
+	}
+	rep, err := s.RotateKey(ctx, rotator, false)
+	if err == nil || errors.Is(err, ErrKeyFiles) {
+		t.Fatalf("rotate with a failing commit: %v", err)
+	}
+	next, err := os.ReadFile(keyFile + ".next")
+	if err != nil || keyIDOf(next).String() != rep.NewKeyID {
+		t.Fatalf("the next key was not kept: %v", err)
+	}
+	if got, _ := os.ReadFile(keyFile); !bytes.Equal(got, oldKey) {
+		t.Fatal("the key file changed")
+	}
+	s.Close()
+
+	reopened, err := Open(dir, keyFile, "prod")
+	if err != nil {
+		t.Fatalf("open after the failed commit: %v", err)
+	}
+	defer reopened.Close()
+	readsEverything(t, reopened, opID)
+	if got, _ := os.ReadFile(keyFile); !bytes.Equal(got, next) {
+		t.Fatal("open did not put the new key in the key file")
+	}
+	if _, err = os.Stat(keyFile + ".next"); !os.IsNotExist(err) {
+		t.Fatalf("open left the next key: %v", err)
+	}
+}
+
+// A rotation that fails before its commit leaves the state sealed with the key file, so it removes the next key it wrote.
+func TestRotateKeyRemovesItsNextKeyWhenItFailsBeforeTheCommit(t *testing.T) {
+	oldKey := randomKey(t)
+	s, dir, keyFile := keyedStore(t, oldKey)
+	opID := fillState(t, s)
+	before := s.KeyID()
+	files := keyDir(t, keyFile)
+	repair := breakResealing(t, s)
+	if _, err := s.RotateKey(context.Background(), rotator, false); err == nil || errors.Is(err, ErrKeyFiles) {
+		t.Fatalf("rotate with a value no key opens: %v", err)
+	}
+	if s.KeyID() != before || !maps.Equal(keyDir(t, keyFile), files) {
+		t.Fatal("the failed rotation changed the key or left a key file")
+	}
+	repair()
+	s.Close()
+
+	reopened, err := Open(dir, keyFile, "prod")
+	if err != nil {
+		t.Fatalf("open after the failed rotation: %v", err)
+	}
+	defer reopened.Close()
+	readsEverything(t, reopened, opID)
+	if !maps.Equal(keyDir(t, keyFile), files) {
+		t.Fatal("open changed the key files")
 	}
 }
 
