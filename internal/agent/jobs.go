@@ -35,7 +35,10 @@ func NewJobs(c Config, e *engine.Engine, d *deploy.Controller, log *slog.Logger)
 			return m, err
 		},
 		Runner: jobs.RunnerFunc(d.RunJob),
-		Log:    log,
+		ExecRunning: func(ctx context.Context, x jobs.LingeringExec) (bool, error) {
+			return e.ExecRunning(ctx, x.ID)
+		},
+		Log: log,
 	}
 }
 

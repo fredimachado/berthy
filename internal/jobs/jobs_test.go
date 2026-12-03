@@ -561,7 +561,7 @@ func TestSchedulerStoreFailureNoticesOmitDriverText(t *testing.T) {
 			case "scheduled":
 				s.occur(ctx, m, "tick", job, at)
 			case "skipped":
-				s.claim("tick")
+				s.claim(ctx, "tick")
 				defer s.release("tick")
 				s.occur(ctx, m, "tick", job, at)
 			}
@@ -932,5 +932,139 @@ func TestVerifiedBeforeJobForAnotherAppUsesStoredJob(t *testing.T) {
 	defer release()
 	if run.Status != "succeeded" || len(r.exec.calls) != 1 || len(r.exec.calls[0]) != 1 || r.exec.calls[0][0] != "stored" {
 		t.Fatalf("run: %+v, commands: %v", run, r.exec.calls)
+	}
+}
+
+// fakeExecs plays Docker's answer to whether an exec a run left behind still runs, and records the execs it was asked about.
+type fakeExecs struct {
+	mu      sync.Mutex
+	running bool
+	err     error
+	asked   []LingeringExec
+}
+
+func (f *fakeExecs) ExecRunning(_ context.Context, x LingeringExec) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, x)
+	return f.running, f.err
+}
+
+func (f *fakeExecs) answer(running bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.running, f.err = running, err
+}
+
+// lingeringRig is a rig whose runs time out the way a Compose job's do: Docker cannot stop the exec, so each outcome names it.
+// It counts the runs that started.
+func lingeringRig(t *testing.T, execs *fakeExecs) (*rig, func() int) {
+	t.Helper()
+	r := newRig(t, map[string]manifest.Job{"dump": tickJob()})
+	r.sched.ExecRunning = execs.ExecRunning
+	var mu sync.Mutex
+	started := 0
+	r.sched.Runner = runnerFunc(func(context.Context, manifest.Job) (Outcome, error) {
+		mu.Lock()
+		started++
+		mu.Unlock()
+		return Outcome{TimedOut: true, Container: "pg-1", Exec: &LingeringExec{Container: "pg-1", ID: "exec-1"}}, nil
+	})
+	return r, func() int { mu.Lock(); defer mu.Unlock(); return started }
+}
+
+func TestAComposeJobStaysRunningWhileItsTimedOutCommandRuns(t *testing.T) {
+	ctx := context.Background()
+	execs := &fakeExecs{running: true}
+	r, started := lingeringRig(t, execs)
+	r.settle(ctx)
+	r.clock.Add(time.Minute)
+	r.settle(ctx)
+	runs := r.runs(t, "dump")
+	if len(runs) != 2 || runs[0].Status != "skipped" || runs[0].Detail != "previous run still running" || runs[1].Status != "failed" || runs[1].Detail != "timed out after 1h0m0s" || started() != 1 {
+		t.Fatalf("while the exec runs: %d started, runs %+v", started(), runs)
+	}
+	if _, err := r.sched.Start(ctx, "dump", "manual"); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("manual run while the exec runs: %v", err)
+	}
+	// A skip says nothing about the job, so the failed run stays its last one.
+	if last, err := r.store.LastJobRuns(ctx); err != nil || last["dump"].Status != "failed" {
+		t.Fatalf("last run %+v %v", last["dump"], err)
+	}
+	execs.answer(false, nil)
+	r.clock.Add(time.Minute)
+	r.settle(ctx)
+	if runs = r.runs(t, "dump"); len(runs) != 3 || runs[0].Status != "failed" || started() != 2 {
+		t.Fatalf("after the exec ended: %d started, runs %+v", started(), runs)
+	}
+	for _, x := range execs.asked {
+		if x != (LingeringExec{Container: "pg-1", ID: "exec-1"}) {
+			t.Fatalf("asked about %+v", execs.asked)
+		}
+	}
+	if len(execs.asked) != 3 {
+		t.Fatalf("asked %d times: %+v", len(execs.asked), execs.asked)
+	}
+}
+
+func TestAComposeJobStaysRunningWhenDockerCannotSayWhetherItsCommandEnded(t *testing.T) {
+	ctx := context.Background()
+	execs := &fakeExecs{err: errors.New("Docker said secret-detail")}
+	r, started := lingeringRig(t, execs)
+	var logs bytes.Buffer
+	r.sched.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	r.settle(ctx)
+	r.clock.Add(time.Minute)
+	r.settle(ctx)
+	runs := r.runs(t, "dump")
+	if len(runs) != 2 || runs[0].Status != "skipped" || runs[0].Detail != "previous run may still be running" || started() != 1 {
+		t.Fatalf("while Docker fails: %d started, runs %+v", started(), runs)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &record); err != nil || record["msg"] != "jobs: cannot tell whether the command of dump that outlived its run has ended" {
+		t.Fatalf("log %q: %v", logs.String(), err)
+	}
+	execs.answer(false, nil)
+	r.clock.Add(time.Minute)
+	r.settle(ctx)
+	if started() != 2 {
+		t.Fatalf("after Docker answered: %d started", started())
+	}
+}
+
+func TestAManualComposeRunThatTimesOutKeepsTheJobRunning(t *testing.T) {
+	ctx := context.Background()
+	execs := &fakeExecs{running: true}
+	r, started := lingeringRig(t, execs)
+	if run, err := r.sched.RunAndWait(ctx, "dump", "manual"); err != nil || run.Status != "failed" {
+		t.Fatalf("run %+v %v", run, err)
+	}
+	if _, err := r.sched.Start(ctx, "dump", "manual"); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("second manual run while the exec runs: %v", err)
+	}
+	execs.answer(false, nil)
+	if _, err := r.sched.Start(ctx, "dump", "manual"); err != nil {
+		t.Fatalf("manual run after the exec ended: %v", err)
+	}
+	r.sched.Wait()
+	if started() != 2 {
+		t.Fatalf("%d runs started", started())
+	}
+}
+
+func TestATimedOutRunThatLeavesNoExecFreesTheJob(t *testing.T) {
+	ctx := context.Background()
+	execs := &fakeExecs{running: true}
+	r, _ := lingeringRig(t, execs)
+	started := 0
+	r.sched.Runner = runnerFunc(func(context.Context, manifest.Job) (Outcome, error) {
+		started++
+		return Outcome{TimedOut: true, Container: "berthy-job-1"}, nil
+	})
+	r.settle(ctx)
+	r.clock.Add(time.Minute)
+	r.settle(ctx)
+	if runs := r.runs(t, "dump"); len(runs) != 2 || runs[0].Status != "failed" || started != 2 || len(execs.asked) != 0 {
+		t.Fatalf("%d started, asked %+v, runs %+v", started, execs.asked, runs)
 	}
 }
