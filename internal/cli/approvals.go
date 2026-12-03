@@ -304,9 +304,14 @@ func pendingApproval(call func(method, endpoint, query string, body []byte) (age
 		return approvalRow{}, 1, false
 	}
 	for _, row := range rows {
-		if row.ID == id {
-			return row, 0, true
+		if row.ID != id {
+			continue
 		}
+		if len(row.Plan) == 0 || bytes.Equal(bytes.TrimSpace(row.Plan), []byte("null")) {
+			fmt.Fprintln(errout, readFailed)
+			return approvalRow{}, 1, false
+		}
+		return row, 0, true
 	}
 	fmt.Fprintln(errout, "approval not sent: no pending approval with this id")
 	return approvalRow{}, 1, false
