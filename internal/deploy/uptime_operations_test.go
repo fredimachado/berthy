@@ -450,6 +450,79 @@ func TestWaitUsesAppliedRoleUptime(t *testing.T) {
 	}
 }
 
+func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
+	image := "docker.io/example/web@" + digestOfLetter("a")
+	otherImage := "docker.io/example/web@" + digestOfLetter("b")
+	for _, tc := range []struct {
+		name, liveImage, staleImage, staleEnv, generation string
+		adopt                                             bool
+		replicas                                          int
+		wantWait, wantExec, wantContainer                 string
+	}{
+		{name: "ready", adopt: true, liveImage: image, replicas: 1, wantContainer: "c-current"},
+		{name: "ordinary deploy", liveImage: image, replicas: 1, wantWait: "service generation unavailable", wantExec: "generation unavailable"},
+		{name: "different task image", adopt: true, liveImage: image, staleImage: otherImage, staleEnv: "MODE=new", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+		{name: "different release image", adopt: true, liveImage: otherImage, replicas: 1, wantWait: "service health deadline exceeded", wantExec: "healthy local container unavailable"},
+		{name: "older task spec", adopt: true, liveImage: image, staleImage: image, staleEnv: "MODE=old", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+		{name: "older generation", liveImage: image, staleImage: image, staleEnv: "MODE=new", generation: "current", replicas: 2, wantWait: "service health deadline exceeded", wantContainer: "c-current"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openStore(t)
+			req := Request{DeployRequest: api.DeployRequest{App: "web", Adopt: tc.adopt}}
+			public, err := req.publicRequest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedUptimeReleaseWithRequest(t, s, uptimeManifest("20s", "1m"), public, boundBinding("existing", "id"))
+			taskSpec := func(image, env, generation string) json.RawMessage {
+				labels := ""
+				if generation != "" {
+					labels = `,"Labels":{"berthy.operation":"` + generation + `"}`
+				}
+				return json.RawMessage(`{"ContainerSpec":{"Env":["` + env + `"],"Image":"` + image + `"` + labels + `,"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}`)
+			}
+			current := runningTask("current", tc.generation)
+			current.Image, current.Slot = tc.liveImage, 2
+			current.Spec = taskSpec(tc.liveImage, "MODE=new", tc.generation)
+			template := `{"Runtime":"container",` + string(current.Spec[1:])
+			spec := json.RawMessage(`{"Name":"existing","TaskTemplate":` + template + `,"Mode":{"Replicated":{"Replicas":` + strconv.Itoa(tc.replicas) + `}}}`)
+			tasks := onService("id", current)
+			if tc.staleImage != "" {
+				stale := runningTask("stale", "")
+				stale.Image = tc.staleImage
+				stale.Spec = taskSpec(tc.staleImage, tc.staleEnv, "")
+				tasks = onService("id", stale, current)
+			}
+			f := &uptimeRuntimeEngine{
+				runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec},
+				tasks:         tasks,
+				health:        func() string { return "healthy" },
+			}
+			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			t.Run("wait", func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					err := c.Wait(ctx, "web", "web")
+					if tc.wantWait == "" && err != nil || tc.wantWait != "" && (err == nil || err.Error() != tc.wantWait) {
+						t.Fatalf("wait returned %v, want %q", err, tc.wantWait)
+					}
+				})
+			})
+			t.Run("exec", func(t *testing.T) {
+				container, _, err := c.execTarget(t.Context(), Request{DeployRequest: api.DeployRequest{App: "web", Command: []string{"true"}}})
+				if tc.wantExec != "" {
+					if err == nil || err.Error() != tc.wantExec {
+						t.Fatalf("exec returned %q, %v, want %q", container, err, tc.wantExec)
+					}
+				} else if err != nil || container != tc.wantContainer {
+					t.Fatalf("exec returned %q, %v, want %q", container, err, tc.wantContainer)
+				}
+			})
+		})
+	}
+}
+
 func TestExecSelectsMatureUptimeTask(t *testing.T) {
 	for _, tc := range []struct{ name, check, health, wantState, wantContainer string }{
 		{"uptime", `["NONE"]`, "none", "succeeded", "c-mature"},

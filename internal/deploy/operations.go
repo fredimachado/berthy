@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -331,6 +332,72 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	}
 	return state.Outcome{State: "succeeded"}
 }
+
+type taskMatch struct {
+	serviceID, generation, image string
+	template                     map[string]any
+}
+
+var errGenerationUnavailable = errors.New("generation unavailable")
+
+func (c *Controller) boundTaskMatch(ctx context.Context, b state.Binding, raw json.RawMessage) (taskMatch, error) {
+	var task struct {
+		ContainerSpec struct{ Labels map[string]string }
+	}
+	if json.Unmarshal(raw, &task) != nil {
+		return taskMatch{}, errors.New("invalid service task")
+	}
+	match := taskMatch{serviceID: b.ServiceID, generation: task.ContainerSpec.Labels["berthy.operation"]}
+	if match.generation != "" {
+		return match, nil
+	}
+	release, err := c.Store.Applied(ctx, b.App)
+	if err != nil {
+		return taskMatch{}, errors.New("applied release unavailable")
+	}
+	// Adoption keeps the deploy operation kind and records its flag in the public request.
+	op, err := c.Store.Operation(ctx, release.OperationID)
+	var req struct {
+		Adopt bool `json:"adopt"`
+	}
+	if err != nil || json.Unmarshal(op.PublicRequest, &req) != nil || !req.Adopt {
+		return taskMatch{}, errGenerationUnavailable
+	}
+	image, err := reference.ParseNormalizedNamed(release.Digest)
+	if _, pinned := image.(reference.Canonical); err != nil || !pinned {
+		return taskMatch{}, errors.New("applied image is not pinned")
+	}
+	match.image = image.String()
+	match.template = normalizedTaskTemplate(raw)
+	return match, nil
+}
+
+func (m taskMatch) matches(t engine.ServiceTask) bool {
+	if t.ServiceID != m.serviceID {
+		return false
+	}
+	if m.image == "" {
+		return t.Labels["berthy.operation"] == m.generation
+	}
+	image, err := reference.ParseNormalizedNamed(t.Image)
+	return err == nil && image.String() == m.image && m.template != nil && reflect.DeepEqual(m.template, normalizedTaskTemplate(t.Spec))
+}
+
+func normalizedTaskTemplate(raw json.RawMessage) map[string]any {
+	var spec map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&spec) != nil {
+		return nil
+	}
+	// Moby sets this default only on the service side: https://github.com/moby/moby/blob/6a43e3d/daemon/cluster/convert/service.go#L121-L125
+	// The task API omits the endpoint spec, so endpoint-only changes are invisible here.
+	if spec["Runtime"] == "container" {
+		delete(spec, "Runtime")
+	}
+	return spec
+}
+
 func (c *Controller) Wait(ctx context.Context, app, role string) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errors.New("wait requires a deadline")
@@ -361,10 +428,8 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		}
 		var v struct {
 			Name         string
-			TaskTemplate struct {
-				ContainerSpec struct{ Labels map[string]string }
-			}
-			Mode struct{ Replicated *struct{ Replicas int } }
+			TaskTemplate json.RawMessage
+			Mode         struct{ Replicated *struct{ Replicas int } }
 		}
 		if json.Unmarshal(live.Spec, &v) != nil || v.Name != b.Name || v.Mode.Replicated == nil || v.Mode.Replicated.Replicas < 0 {
 			return errors.New("invalid bound service")
@@ -377,11 +442,14 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 			// A role stopped by scale --replicas 0 has no replicas to wait for; it is ready at once.
 			continue
 		}
-		generation := v.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
-		if generation == "" {
+		match, err := c.boundTaskMatch(ctx, b, v.TaskTemplate)
+		if errors.Is(err, errGenerationUnavailable) {
 			return errors.New("service generation unavailable")
 		}
-		if _, err = waitHealthy(ctx, c.Engine, b.ServiceID, generation, v.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
+		if err != nil {
+			return err
+		}
+		if _, err = waitHealthyTasks(ctx, c.Engine, match, v.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
 			return err
 		}
 	}
@@ -703,16 +771,14 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (string, strin
 	}
 	var spec struct {
 		Name         string
-		TaskTemplate struct {
-			ContainerSpec struct{ Labels map[string]string }
-		}
+		TaskTemplate json.RawMessage
 	}
 	if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != b.Name {
 		return "", "", errors.New("invalid service")
 	}
-	generation := spec.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
-	if generation == "" {
-		return "", "", errors.New("generation unavailable")
+	match, err := c.boundTaskMatch(ctx, b, spec.TaskTemplate)
+	if err != nil {
+		return "", "", err
 	}
 	uptime, err := appliedRoleUptime(m.Apps[req.App], b.Role, live.Spec)
 	if err != nil {
@@ -725,11 +791,12 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (string, strin
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].Slot < tasks[j].Slot })
 	now := time.Now()
 	for _, task := range tasks {
-		if task.ServiceID != b.ServiceID || task.State != "running" || task.DesiredState != "running" || task.Labels["berthy.operation"] != generation || task.ContainerID == "" {
+		if !match.matches(task) || task.State != "running" || task.DesiredState != "running" || task.ContainerID == "" {
 			continue
 		}
 		container, err := e.InspectContainer(ctx, task.ContainerID)
-		if err != nil || !container.Running || container.ID != task.ContainerID || container.Labels["berthy.operation"] != generation {
+		if err != nil || !container.Running || container.ID != task.ContainerID ||
+			match.generation != "" && container.Labels["berthy.operation"] != match.generation {
 			continue
 		}
 		if ready, _ := taskReady(ctx, c.Engine, task, uptime, now); ready {

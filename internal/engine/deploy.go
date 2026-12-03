@@ -42,6 +42,7 @@ type ServiceTask struct {
 	ID, ServiceID, NodeID, ContainerID, State, DesiredState, Image string
 	Slot, Version, SpecVersion                                     uint64
 	Labels                                                         map[string]string
+	Spec                                                           json.RawMessage `json:"-"`
 	// Timestamp is when the task last changed state: Docker's status timestamp, or its last update when that is missing.
 	Timestamp time.Time
 	// RunningSince is the status timestamp of a running task. UpdatedAt cannot establish when it started.
@@ -390,13 +391,8 @@ func (e *Engine) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceT
 		UpdatedAt                           time.Time
 		Version                             struct{ Index uint64 }
 		SpecVersion                         struct{ Index uint64 }
-		Spec                                struct {
-			ContainerSpec struct {
-				Labels map[string]string
-				Image  string
-			}
-		}
-		Status struct {
+		Spec                                json.RawMessage
+		Status                              struct {
 			State, Err, Message string
 			Timestamp           time.Time
 			ContainerStatus     struct {
@@ -410,6 +406,15 @@ func (e *Engine) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceT
 	}
 	out := make([]ServiceTask, 0, len(all))
 	for _, t := range all {
+		var spec struct {
+			ContainerSpec struct {
+				Labels map[string]string
+				Image  string
+			}
+		}
+		if len(t.Spec) > 0 && json.Unmarshal(t.Spec, &spec) != nil {
+			return nil, fmt.Errorf("invalid Docker response")
+		}
 		if t.ServiceID != serviceID {
 			continue
 		}
@@ -421,7 +426,7 @@ func (e *Engine) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceT
 		if t.Status.State == "running" {
 			runningSince = t.Status.Timestamp
 		}
-		out = append(out, ServiceTask{ID: t.ID, ServiceID: t.ServiceID, NodeID: t.NodeID, ContainerID: t.Status.ContainerStatus.ContainerID, State: t.Status.State, DesiredState: t.DesiredState, Slot: t.Slot, Version: t.Version.Index, SpecVersion: t.SpecVersion.Index, Labels: t.Spec.ContainerSpec.Labels, Image: t.Spec.ContainerSpec.Image, Timestamp: at, RunningSince: runningSince, Err: t.Status.Err, Message: t.Status.Message, ExitCode: t.Status.ContainerStatus.ExitCode})
+		out = append(out, ServiceTask{ID: t.ID, ServiceID: t.ServiceID, NodeID: t.NodeID, ContainerID: t.Status.ContainerStatus.ContainerID, State: t.Status.State, DesiredState: t.DesiredState, Slot: t.Slot, Version: t.Version.Index, SpecVersion: t.SpecVersion.Index, Labels: spec.ContainerSpec.Labels, Image: spec.ContainerSpec.Image, Spec: t.Spec, Timestamp: at, RunningSince: runningSince, Err: t.Status.Err, Message: t.Status.Message, ExitCode: t.Status.ContainerStatus.ExitCode})
 	}
 	return out, nil
 }
