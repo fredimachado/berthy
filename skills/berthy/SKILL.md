@@ -47,8 +47,8 @@ Run `berthy help` to list commands and `berthy help <command>` to see a
 command's usage and flags. A command also shows its help with `-h` or
 `--help`.
 
-Most commands take `--json` and then print exactly one JSON object. Use it when
-you need to read a result, instead of parsing the text.
+When a command supports `--json`, parse its JSON result in the documented
+shape.
 
 ## Rules
 
@@ -65,30 +65,33 @@ conversation.
   to run `berthy secret set NAME -e ENV` in their own terminal. It asks at a
   hidden prompt.
 - To see what is stored and what a deploy still needs, run
-  `berthy secret list -e ENV --manifest-dir .`. It prints names only.
+  `berthy secret list -e ENV --manifest-dir DIR`, where `DIR` holds the
+  manifest. It shows secret names and what needs them.
 - The one exception is a token that `berthy setup` prints. See "Setting up a
   server" below.
 
-**Look before you change.** Run the command with `--dry-run` first, read the
-plan, and show the person what it will do. A dry run changes nothing and is
-never held for approval. Add `--diff` to a deploy dry run for a field by field
-comparison with what runs now.
+**Look before you change.** When the command supports `--dry-run`, run it
+first, read the plan, and show the person what it will do. A dry run changes
+nothing and is never held for approval. Add `--diff` to a deploy dry run for
+a field by field comparison with what runs now.
 
-**Read the exit code.** It says what happened, and three of the codes are not
-failures.
+**Read the exit code.** This table covers Berthy's own codes. Interactive
+`berthy exec` and `berthy run` can return the remote program's code.
 
 | Code | Meaning | What you do |
 | --- | --- | --- |
 | `0` | Done | Carry on. |
-| `1` | Failed or refused | Read the message. For a failed deploy, read `berthy diagnostics <operation id> -e ENV` before anything else. |
-| `2` | The command line is wrong | Fix the flag or add `-e`. Nothing was sent. |
+| `1` | Failed, refused, or reply lost | Read the message. For a failed deploy with an operation ID, use `berthy diagnostics OPERATION_ID -e ENV`. |
+| `2` | The command line is wrong | Fix the usage the CLI reports. |
 | `3` | Held for approval | Stop. Give the person the approval id and tell them to run `berthy approve <id> -e ENV`. Do not retry and do not look for another way to make the change. |
 | `4` | The outcome is unknown | The operation may still be running. Do not run it again. Check with `berthy history <app> -e ENV` and `berthy describe <app> -e ENV`. |
 | `5` | A `--dry-run --detailed-exitcode` preview found changes | Deploy if that is what was asked. |
 | `130` | Interrupted locally | The operation may continue on the agent. Treat it like `4`. |
 
-In a script, `cmd || rollback` fires on `4` and `130` too. Check the code
-explicitly before rolling back.
+If the CLI says "the agent may have admitted this change", use
+`berthy follow REQUEST_ID -e ENV` with the request ID it prints or the one
+you supplied. Use the same environment and token. Follow the request before
+any retry or rollback. In a script, check the code before rolling back.
 
 **A held change is working as designed.** On a protected environment, a change
 asked for with an agent token waits until a person approves it. Only a person
@@ -96,11 +99,11 @@ with an admin token can approve. You cannot, and trying other commands to get
 the same effect defeats the review. Report it and wait. An approval expires
 after 15 minutes by default, so say so.
 
-**A protected environment takes a digest, not a tag.** Give
-`--version sha256:<64 hex>`, taken from the image build. A tag is refused with
-`protected environment requires a digest`. The manifest, the overlay and the
-app's Compose file must also be committed: a deploy from a checkout with local
-changes to them is refused.
+**Protected environments require an image digest at admission.** Agents and
+CI give `--version sha256:<64 hex>` from the image build. A human administrator
+can choose a tag interactively. The CLI resolves it to a digest, previews the
+deploy, and asks for confirmation. Commit the manifest, overlay, and app's
+Compose file before deploying.
 
 **Do not reach for the flags that override a safety check.** `--allow-recreate`,
 `--adopt`, `--replace-existing`, `--revert-schema` and `--volumes`, and the
@@ -113,14 +116,13 @@ would recreate a stateful app, tell the person. Do not add the flag.
 **Do not redeploy to see if it works this time.** A failed deploy leaves
 evidence. Read it, then decide. See "When a deploy fails" below.
 
-**Know which token you hold.** After `berthy setup`, the CLI on this machine
-uses the admin token that setup made. With it nothing is held for approval,
-even on a protected environment, so the dry run and the person's yes are the
-only review a change gets. For routine work after the first deploy, suggest an
-agent token: the person runs
-`berthy token create NAME -e ENV --agent --scope deploy` (or `--scope read`),
-and from then on your changes on a protected environment wait for their
-approval.
+**Know which token you hold.** A human admin token bypasses the approval gate.
+The CLI uses the configured token variable or falls back to the saved admin
+token. `berthy token create NAME -e ENV --agent --scope deploy` shows the new
+token once. The person gives it to the agent process through the environment
+entry's token variable shown by `berthy context list`. `berthy mcp` reads only
+that variable. To request a deploy, use a `deploy`-scoped agent token. A
+`read`-scoped token can only inspect.
 
 ## Writing the manifest
 
@@ -218,19 +220,21 @@ prints `manifest valid`.
    see what the apps are.
 2. Write `berthy.yml` and the overlays. Validate each environment.
 3. Set up the server. See "Setting up a server" below.
-4. Settle the secrets. `berthy secret list -e ENV --manifest-dir .` prints a
-   `missing:` line for each one a deploy needs. Generate the ones declared
-   under `secrets` with `berthy secret generate -e ENV`. The person sets the
-   rest.
+4. Settle the secrets. `berthy secret list -e ENV --manifest-dir DIR` shows
+   unmet secret requirements for the manifest in `DIR`. Generate the ones
+   declared under `secrets` with `berthy secret generate -e ENV`. The person
+   sets the rest.
 5. Deploy. `berthy deploy -e ENV --version api=REF --dry-run` plans every app in
    `depends_on` order, and the same command without `--dry-run` runs it. A
-   Compose app takes no `--version`. An image app needs one.
+   Compose app takes no `--version`. Give a version for each image app on its
+   first deploy. An already-deployed image app keeps its applied version if
+   you omit its version.
 6. Check the result with `berthy wait APP --healthy -e ENV`, `berthy ps -e ENV`
    and `berthy doctor -e ENV`.
 7. For CI, the person makes a deploy token with
    `berthy token create ci -e ENV --scope deploy --expires 90d` and stores it in
    the CI secret store. The job joins the private network, runs
-   `berthy config validate`, then
+   `berthy config validate -e ENV`, then
    `berthy deploy APP -e ENV --version "$IMAGE_DIGEST" --commit "$(git rev-parse HEAD)"`.
 
 ## Setting up a server
@@ -251,29 +255,31 @@ so it reads the project, the network and `protected` from the manifest.
    the server up, the clean preview is your check and you go on. If setup was
    your idea, show them the preview and ask first, because it installs Docker
    when it is missing, turns on Swarm and adds a service.
-3. Read the result. Exit `0` means every step is fine. Exit `1` names the step
-   that failed. Fix the cause and run the same command again: every step
-   checks first and acts only when something is missing, so a second run is
-   safe. Run one setup at a time against a server.
+3. Read the step results even on exit `0`. Some steps can be skipped. If a
+   step fails, fix the reported cause before running setup again. Run one
+   setup at a time against a server.
 
 `--listen` is needed on the first run only. A later run with a different
 address is refused.
 
 What a first run leaves behind, and what you do about each:
 
-- **The admin token.** Setup saves it in this machine's credential store and
-  prints nothing, and later commands find it there. Do not pass
-  `--show-token`. When there is no store, or the save is not confirmed, setup
-  prints the token once. That is the only copy. Give it to the person once,
-  with the variable name setup names for it, and tell them to store it and set
-  that variable. Do not write it to a file and do not repeat it. If it is
-  lost, `berthy setup --new-token` adds another admin token.
-- **A copy of the encryption key**, in `~/.berthy/keys`. Do not open it. Tell
-  the person the path the `cli_key` step printed and that they should keep a
-  second copy in a password manager. Without the key, the secrets of a lost
-  server are gone.
+- **The admin token.** Later CLI commands can use a token setup saved in
+  this machine's credential store. Do not pass `--show-token`. When there is
+  no store, or the save is not confirmed, setup prints the new token once.
+  Give the person the token and the variable name once. Tell them to store
+  it and set that variable. Do not write the token to a file. If it is lost,
+  `berthy setup --new-token` adds another admin token.
+- **The encryption key.** If `cli_key` says `saved a copy of the encryption key in`
+  or `the copy of the encryption key is in`, report that path and ask the
+  person to keep a second copy in a password manager. Do not open the copy.
+  Otherwise, relay the step's recovery instruction, including any next steps
+  it points to.
 - **A context in the CLI configuration**, written by the `cli_config` step. If
   that step reports `skipped`, do what its hint says.
+- **Verification.** A failed critical doctor check fails the `verify` step.
+  If the step only confirms reachability, relay its instruction to run
+  `berthy doctor -e ENV` with an admin token.
 - **Next steps.** Setup prints them. Without a terminal it skips its secrets
   guide, so continue with the secrets step above.
 
@@ -284,8 +290,6 @@ Things that stop a run:
 - A development build on macOS or Windows has no release for the server to
   download. Pass `--binary PATH` with a Linux build for the server's
   architecture.
-- The `verify` step runs the agent's `doctor`. A critical check that fails
-  also fails the step, and the detail says which.
 
 ## When a deploy fails
 
@@ -308,18 +312,16 @@ Someone froze deploys on purpose. Report it and do not release the lock.
 
 ## MCP or CLI
 
-If you have tools named `list_resources`, `describe_resource`,
-`list_console_logs`, `list_deploys`, `get_deploy_diagnostics` and
-`execute_resource_command`, the Berthy MCP server is connected. Prefer it for
-looking at an environment and for `deploy`, `rollback`, `restart`,
-`backup_run` and `restore`. Pass `dry_run` first. A result with
-`"status": "held for approval"` is not an error: report the `approval_id` and
-stop.
+Read tools such as `list_resources` and `describe_resource` identify the
+Berthy MCP server. Prefer them for inspecting an environment. If
+`execute_resource_command` is listed, use it for the changes it supports.
+Pass `dry_run` first for those commands except `backup_run`, which has no dry
+run. For a result with `"status": "held for approval"`, report the
+`approval_id` and stop.
 
-Everything else has no MCP tool on purpose. That covers secrets, `berthy scale`,
-`berthy exec`, `berthy run`, `berthy prune`, `berthy remove`, `berthy destroy`,
-the lock, ingress, jobs and approvals. Use the CLI for those, and expect most
-of them to be the person's call.
+Use `list_approvals` to check approval status. Approving or rejecting is for
+the person with an admin token. Use the CLI for changes outside the MCP
+tool's supported commands.
 
 To connect it, the person adds this to the client's `.mcp.json`:
 
