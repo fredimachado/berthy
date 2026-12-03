@@ -57,6 +57,20 @@ func TestRemoteCommandsReportAgentConnectionFailure(t *testing.T) {
 				}
 				var out, errs bytes.Buffer
 				code := Run(argv, &out, &errs)
+				if args[0] == "approve" {
+					const refusal = "approval not sent: the pending approvals could not be read\n"
+					if asJSON {
+						if !strings.HasSuffix(errs.String(), refusal) {
+							t.Fatalf("stderr %q, want suffix %q", errs.String(), refusal)
+						}
+						errs.Truncate(errs.Len() - len(refusal))
+					} else {
+						if !strings.HasSuffix(errs.String(), "\n"+refusal) && errs.String() != "agent connection failed at "+u.Host+": connection failed\n"+refusal {
+							t.Fatalf("stderr %q", errs.String())
+						}
+						errs.Truncate(errs.Len() - len(refusal))
+					}
+				}
 				checkConnectionResult(t, code, &out, &errs, asJSON, u.Host, "connection failed")
 			})
 		}

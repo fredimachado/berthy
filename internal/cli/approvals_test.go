@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"berthy/internal/agent"
+	"berthy/internal/dialtest"
 	"berthy/internal/setup"
 )
 
@@ -132,6 +134,8 @@ func (h *heldAgent) handler() http.Handler {
 		h.bodies = append(h.bodies, string(body))
 		h.mu.Unlock()
 		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/approvals"):
+			fmt.Fprint(w, "["+pendingRow+"]")
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") && h.approve != nil:
 			h.approve(w, r)
 		case r.Method != "GET":
@@ -311,6 +315,92 @@ func TestApproveFailureAndPlainAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApproveRefusesWhenItCannotShowThePlan(t *testing.T) {
+	const (
+		readFailed = "approval not sent: the pending approvals could not be read"
+		missingID  = "approval not sent: no pending approval with this id"
+	)
+	type listAnswer struct {
+		status int
+		body   string
+		hangUp bool
+	}
+	for name, tc := range map[string]struct {
+		list     listAnswer
+		wantLine string
+	}{
+		"malformed JSON":      {listAnswer{status: 200, body: `{`}, readFailed},
+		"trailing data":       {listAnswer{status: 200, body: `[]{}`}, readFailed},
+		"status 500":          {listAnswer{status: 500, body: `{"message":"broken"}`}, readFailed},
+		"transport failure":   {listAnswer{hangUp: true}, readFailed},
+		"list without the id": {listAnswer{status: 200, body: `[{"id":"other","actor":"claude","kind":"deploy","summary":"x","plan":{},"created":"2026-11-16T11:58:30Z","expires":"2026-11-16T12:13:30Z","status":"pending"}]`}, missingID},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			mode := "human"
+			if asJSON {
+				mode = "json"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var posts atomic.Int32
+				var cfg string
+				if tc.list.hangUp {
+					cfg = ingressCLIConfig(t, dialtest.HangUp(t))
+				} else {
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+							posts.Add(1)
+							w.WriteHeader(http.StatusOK)
+							fmt.Fprint(w, `{"ok":true}`)
+							return
+						}
+						if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+							t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+							w.WriteHeader(http.StatusNotFound)
+							return
+						}
+						w.WriteHeader(tc.list.status)
+						fmt.Fprint(w, tc.list.body)
+					}))
+					t.Cleanup(server.Close)
+					cfg = ingressCLIConfig(t, server.URL)
+				}
+				args := []string{"approve", "ap1", "-e", "dev", "--config", cfg}
+				if asJSON {
+					args = append(args, "--json")
+				}
+				var out, errout bytes.Buffer
+				code := Run(args, &out, &errout)
+				if code != 1 || !strings.Contains(errout.String(), tc.wantLine) || posts.Load() != 0 {
+					t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+				}
+				if strings.Contains(out.String()+errout.String(), "test-token") {
+					t.Fatalf("token leaked: %q %q", out.String(), errout.String())
+				}
+			})
+		}
+	}
+	t.Run("list with the id still posts", func(t *testing.T) {
+		var posts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/approvals"):
+				fmt.Fprint(w, "["+pendingRow+"]")
+			case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve"):
+				posts.Add(1)
+				fmt.Fprint(w, `{"ok":true}`)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer server.Close()
+		var out, errout bytes.Buffer
+		code := Run([]string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}, &out, &errout)
+		if code != 0 || posts.Load() != 1 || !strings.Contains(out.String(), "approval: ap1") {
+			t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+		}
+	})
 }
 
 func TestRejectSendsTheReasonAndReportsIt(t *testing.T) {

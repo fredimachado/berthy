@@ -48,7 +48,7 @@ func TestCommandProgressStreams(t *testing.T) {
 						} else {
 							call := func(method, endpoint, query string, body []byte) ([]byte, int, error) {
 								if method == "GET" {
-									return []byte(`[]`), 200, nil
+									return []byte(`[{"id":"ap1","kind":"deploy","summary":"x","actor":"a","plan":{}}]`), 200, nil
 								}
 								entered <- struct{}{}
 								<-release
@@ -73,8 +73,12 @@ func TestCommandProgressStreams(t *testing.T) {
 						}
 						wantErr = "\r\x1b[2K| " + label + " (0.2s)"
 					}
-					if got := out.String(); got != "" {
-						t.Errorf("pending stdout = %q", got)
+					wantOut := ""
+					if command == "approve" && mode != "json" {
+						wantOut = "approval: ap1\nsummary: x\nrequested by: a\nplan:\n"
+					}
+					if got := out.String(); got != wantOut {
+						t.Errorf("pending stdout = %q, want %q", got, wantOut)
 					}
 					if got := errs.String(); got != wantErr {
 						t.Errorf("pending stderr = %q, want %q", got, wantErr)
@@ -86,8 +90,8 @@ func TestCommandProgressStreams(t *testing.T) {
 						wantErr += "\r\x1b[2K"
 					}
 					wantErr += "agent returned HTTP 403: refused\n"
-					if got := out.String(); got != "" {
-						t.Errorf("final stdout = %q", got)
+					if got := out.String(); got != wantOut {
+						t.Errorf("final stdout = %q, want %q", got, wantOut)
 					}
 					if got := errs.String(); got != wantErr {
 						t.Errorf("final stderr = %q, want %q", got, wantErr)

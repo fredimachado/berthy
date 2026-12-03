@@ -721,7 +721,7 @@ func TestApproveInterruptIncludesConfig(t *testing.T) {
 	})}
 	call := func(method, endpoint, query string, body []byte) ([]byte, int, error) {
 		if method == "GET" {
-			return []byte(`[]`), 200, nil
+			return []byte(`[{"id":"ap1","kind":"deploy","summary":"x","actor":"a","plan":{}}]`), 200, nil
 		}
 		return []byte(`{"operation_id":"op1","events_url":"/v1/operations/op1/events"}`), 202, nil
 	}

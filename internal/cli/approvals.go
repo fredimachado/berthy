@@ -245,22 +245,13 @@ func runApprove(ctx context.Context, call func(method, endpoint, query string, b
 
 func runApproveResult(ctx context.Context, call func(method, endpoint, query string, body []byte) (agentclient.Result, error), client *http.Client, f commandFlags, base *url.URL, prefix, token string, out, errout io.Writer) int {
 	id := f.pos[0]
-	kind := ""
-	if r, err := call("GET", "approvals", "", nil); err == nil && r.Status == http.StatusOK {
-		data := r.Data
-		var rows []approvalRow
-		if json.Unmarshal(data, &rows) == nil {
-			for _, r := range rows {
-				if r.ID != id {
-					continue
-				}
-				kind = r.Kind
-				if !f.json {
-					fmt.Fprintf(out, "approval: %s\nsummary: %s\nrequested by: %s\n", terminalSafe(r.ID), terminalSafe(r.Summary), terminalSafe(r.Actor))
-					printPlan(out, r.Plan)
-				}
-			}
-		}
+	row, code, ok := pendingApproval(call, id, out, errout, f.json, base, token)
+	if !ok {
+		return code
+	}
+	if !f.json {
+		fmt.Fprintf(out, "approval: %s\nsummary: %s\nrequested by: %s\n", terminalSafe(row.ID), terminalSafe(row.Summary), terminalSafe(row.Actor))
+		printPlan(out, row.Plan)
 	}
 	progress := newProgressLine(errout, !f.json && stderrTerminal(errout))
 	if progress.enabled {
@@ -280,7 +271,7 @@ func runApproveResult(ctx context.Context, call func(method, endpoint, query str
 			fmt.Fprintln(errout, "invalid operation events URL")
 			return 1
 		}
-		cmd, _, _ := strings.Cut(kind, " ")
+		cmd, _, _ := strings.Cut(row.Kind, " ")
 		return watchOperation(ctx, client, target, accepted.OperationID, out, errout, f.json, cmd, operationWatchOptions{config: f.config})
 	}
 	if status != http.StatusOK && status != http.StatusAccepted {
@@ -288,6 +279,37 @@ func runApproveResult(ctx context.Context, call func(method, endpoint, query str
 		return 1
 	}
 	return printResponse(out, errout, data, f.json)
+}
+
+// pendingApproval reads GET approvals and returns the row for id. On a transport error, refusal, undecodable body or
+// missing id it prints why the approval was not sent and returns ok false.
+func pendingApproval(call func(method, endpoint, query string, body []byte) (agentclient.Result, error), id string, out, errout io.Writer, asJSON bool, base *url.URL, token string) (approvalRow, int, bool) {
+	const readFailed = "approval not sent: the pending approvals could not be read"
+	result, err := call("GET", "approvals", "", nil)
+	if err != nil {
+		printAgentRequestError(out, errout, agentclient.Target{Base: base, Token: token}, err, asJSON)
+		fmt.Fprintln(errout, readFailed)
+		return approvalRow{}, 1, false
+	}
+	if result.Status != http.StatusOK {
+		printAgentRefusal(errout, safeSecretText(agentclient.Message(result.Status, result.Data), token), !asJSON, result.Older)
+		fmt.Fprintln(errout, readFailed)
+		return approvalRow{}, 1, false
+	}
+	var rows []approvalRow
+	dec := json.NewDecoder(bytes.NewReader(result.Data))
+	dec.UseNumber()
+	if dec.Decode(&rows) != nil || dec.Decode(&struct{}{}) != io.EOF {
+		fmt.Fprintln(errout, readFailed)
+		return approvalRow{}, 1, false
+	}
+	for _, row := range rows {
+		if row.ID == id {
+			return row, 0, true
+		}
+	}
+	fmt.Fprintln(errout, "approval not sent: no pending approval with this id")
+	return approvalRow{}, 1, false
 }
 
 // printApprovals prints the approvals as a table, or as indented JSON. all adds the status and decider columns.
