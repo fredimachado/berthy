@@ -458,7 +458,7 @@ func printDryRun(out, errout io.Writer, b []byte) int {
 	var v any
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	if dec.Decode(&v) != nil {
+	if dec.Decode(&v) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
 	}
