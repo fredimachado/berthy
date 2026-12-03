@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -157,6 +158,92 @@ func TestSchemaRevertPlansImageRollbackFirst(t *testing.T) {
 	}
 	if len(f.calls) != 0 || f.spec != nil {
 		t.Fatalf("dry run changed state: %v", f.calls)
+	}
+}
+
+func TestSchemaRevertRefusesComposeRollback(t *testing.T) {
+	const want = Refusal("schema revert cannot roll back to a Compose release")
+	for _, target := range []string{"implicit", "explicit"} {
+		t.Run(target, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			runner := &fakeCompose{config: configOne, hashes: hashOne}
+			c, s := composeControllerWithStore(t, runner, newComposeDocker(), openStoreAt(t, dir))
+			actor := Actor{ID: "admin", Admin: true}
+
+			cacheFile := strings.ReplaceAll(composeFileOne, "database:", "cache:")
+			cache := admitRetentionFixture(t, s, "cache-compose", "deploy", "cache")
+			source, err := json.Marshal(map[string]string{"compose_file": cacheFile, "project": "shared"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RecordIntent(ctx, cache.ID, state.Intent{Ordinal: composeSourceOrdinal, Kind: "compose_source", Name: "shared", Desired: source}); err != nil {
+				t.Fatal(err)
+			}
+			cacheManifest := json.RawMessage(`{"project":"shop","network":"berthy","apps":{"cache":{"kind":"compose","file":"compose.yaml","project_name":"shared"}}}`)
+			finishRetentionFixture(t, s, cache, state.Outcome{State: "succeeded", Release: &state.Release{App: "cache", Digest: digestOf(cacheFile), Manifest: cacheManifest}})
+			old, err := s.Applied(ctx, "cache")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			m := revertManifest()
+			m.Apps = map[string]manifest.App{"cache": m.Apps["app"]}
+			source, err = json.Marshal(map[string]any{"manifest": m, "image": newImage})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			migration := admitRetentionFixture(t, s, "cache-image", "deploy", "cache")
+			if err := s.RecordIntent(ctx, migration.ID, state.Intent{Ordinal: 9000, Kind: "schema_source", Desired: source}); err != nil {
+				t.Fatal(err)
+			}
+			finishRetentionFixture(t, s, migration, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: &state.Release{App: "cache", Digest: newImage, Manifest: raw}})
+			orderSeedTimes(t, dir, "cache-compose", "cache-image")
+
+			db := composeApp(true)
+			app := db.Apps["db"]
+			app.ProjectName = "shared"
+			db.Apps["db"] = app
+			if op := deployCompose(t, c, actor, composeReq("db", composeFileTwo, db)); op.State != "succeeded" {
+				t.Fatalf("deploy db: %s %q", op.State, op.Err)
+			}
+			dbRelease := appliedID(t, s)
+			if designated, err := s.IsStateful(ctx, "db"); err != nil || !designated {
+				t.Fatalf("db designation: %v, %v", designated, err)
+			}
+			reservations := 0
+			c.Reserve = func(context.Context, []state.Claim) ([]state.Claim, error) {
+				reservations++
+				return nil, nil
+			}
+			req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "cache", RevertSchema: true}}
+			if target == "explicit" {
+				req.TargetRelease = old.ID
+			}
+			if _, err := c.Plan(ctx, actor, req); !errors.Is(err, want) {
+				t.Errorf("plan error = %v, want %q", err, want)
+			}
+			op := admitRetentionFixture(t, s, "revert", "rollback", "cache")
+			c.execute(ctx, op, actor, req)
+			got, err := s.Operation(ctx, op.ID)
+			if err != nil || got.State != "failed" || got.Err != string(want) {
+				t.Errorf("run = %s %q, error %v, want failed %q", got.State, got.Err, err, want)
+			}
+			if runner.upRuns() != 1 || reservations != 0 {
+				t.Errorf("Compose up ran %d times total, want only the db deploy, and got %d reservations during revert, want zero", runner.upRuns(), reservations)
+			}
+			file, err := os.ReadFile(filepath.Join(c.composeDir("shared"), "compose.yaml"))
+			if err != nil || string(file) != composeFileTwo || appliedID(t, s) != dbRelease {
+				t.Errorf("db release or Compose file changed: file %q, error %v", file, err)
+			}
+		})
+	}
+	if !PublicMessage(string(want)) {
+		t.Errorf("refusal %q is not public", want)
 	}
 }
 
