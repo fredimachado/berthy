@@ -379,7 +379,8 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 	for _, name := range []string{
 		"undelivered incident", "delivered incident", "failed summary survives restart",
 		"two incidents in one outage", "failed recovery before another incident",
-		"no channel configured", "no notifier function", "channel removed during backoff", "live failure before summary",
+		"no channel configured", "no notifier function", "channel removed during backoff",
+		"live failure before summary", "severity changes before summary",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "state")
@@ -541,7 +542,7 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 					if hook.calls != 1 {
 						t.Errorf("webhook attempts after re-enabling alerts = %d, want 1", hook.calls)
 					}
-				case "live failure before summary":
+				case "live failure before summary", "severity changes before summary":
 					c.set(Warning, "HTTP 429")
 					r.step(time.Second)
 					expectWebhook(1, "🟠 demo/lab probe:site: HTTP 429")
@@ -552,15 +553,25 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 					hook.status = http.StatusOK
 					r.step(28 * time.Second)
 					expectWebhook(2, "🔴 demo/lab probe:site: HTTP 503")
+					calls := 2
+					if name == "severity changes before summary" {
+						c.set(Warning, "HTTP 429")
+						r.step(time.Second)
+						expectWebhook(3, "🟠 demo/lab probe:site: HTTP 429")
+						c.set(Critical, "HTTP 503")
+						r.step(time.Second)
+						expectWebhook(4, "🔴 demo/lab probe:site: HTTP 503")
+						calls = 4
+					}
 					r.step(time.Second)
-					expectWebhook(3, "✅ demo/lab probe:site was warning from 2026-11-16T10:00:01Z to 2026-11-16T10:00:02Z")
-					r.step(time.Second)
-					if hook.calls != 3 {
-						t.Errorf("webhook attempts while still critical = %d, want 3", hook.calls)
+					if hook.calls != calls {
+						t.Errorf("webhook attempts while still critical = %d, want %d", hook.calls, calls)
 					}
 					c.set(OK, "HTTP 200")
 					r.step(time.Second)
-					expectWebhook(4, "✅ demo/lab probe:site recovered")
+					expectWebhook(calls+1, "✅ demo/lab probe:site was warning from 2026-11-16T10:00:01Z to 2026-11-16T10:00:02Z")
+					r.step(time.Second)
+					expectWebhook(calls+2, "✅ demo/lab probe:site recovered")
 				}
 				calls, telegramCalls := hook.calls, telegram.calls
 				r.step(time.Minute)

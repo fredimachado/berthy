@@ -469,7 +469,7 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	failing := cur.State == Warning || cur.State == Critical
 	liveFailure := failing && (!cur.Incident.Delivered || cur.State != cur.NotifiedState)
 	pendingSummary := cur.Summary.Count > 0
-	sendSummary := pendingSummary && !liveFailure
+	sendSummary := pendingSummary && !failing
 	alert := liveFailure || sendSummary ||
 		cur.State == OK && (cur.NotifiedState == Warning || cur.NotifiedState == Critical)
 	if !alert && !failing {

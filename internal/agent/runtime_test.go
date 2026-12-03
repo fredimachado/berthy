@@ -117,6 +117,15 @@ func TestCloseAfterAFailedStartReleasesTheState(t *testing.T) {
 }
 
 func TestDeployFinishingAfterRuntimeCloseCannotStartAlert(t *testing.T) {
+	testDeployAlertDuringDrain(t, false)
+}
+
+func TestDeployFinishingWithinShutdownGraceSendsOneAlert(t *testing.T) {
+	testDeployAlertDuringDrain(t, true)
+}
+
+func testDeployAlertDuringDrain(t *testing.T, withinGrace bool) {
+	t.Helper()
 	s := openIngressStore(t)
 	if err := s.PutSecret(t.Context(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "TELEGRAM_BOT_TOKEN"}, []byte(reportsBotToken)); err != nil {
 		t.Fatal(err)
@@ -130,9 +139,19 @@ func TestDeployFinishingAfterRuntimeCloseCannotStartAlert(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int32
+		attemptMayFinish := make(chan struct{})
+		finishAttempt := sync.OnceFunc(func() { close(attemptMayFinish) })
+		attemptStarted := make(chan time.Time, 1)
 		cfg := monitoringConfig("http://telegram.invalid")
 		cfg.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			attempts.Add(1)
+			if withinGrace {
+				select {
+				case attemptStarted <- time.Now():
+				default:
+				}
+				<-attemptMayFinish
+			}
 			return dialtest.Dial(ctx, network, dialtest.Refused)
 		}
 		created, finish := make(chan struct{}), make(chan struct{})
@@ -140,9 +159,14 @@ func TestDeployFinishingAfterRuntimeCloseCannotStartAlert(t *testing.T) {
 		reports := NewReports(cfg, s, nil)
 		c := &deploy.Controller{Store: s, Environment: "lab", Observer: reports, Engine: &monitorDeployEngine{created: created, finish: finish}}
 		rt := &Runtime{deployment: c, reports: reports}
-		rt.startContext(t.Context())
+		runtimeCtx := rt.startContext(t.Context())
+		var closed chan struct{}
 		defer func() {
 			release()
+			finishAttempt()
+			if closed != nil {
+				<-closed
+			}
 			if err := c.Drain(context.Background()); err != nil {
 				t.Error(err)
 			}
@@ -160,6 +184,44 @@ func TestDeployFinishingAfterRuntimeCloseCannotStartAlert(t *testing.T) {
 			t.Fatal("deploy did not reach the blocked service creation")
 		}
 		started := time.Now()
+		if withinGrace {
+			closed = make(chan struct{})
+			go func() {
+				defer close(closed)
+				rt.Close()
+			}()
+			synctest.Wait()
+			if runtimeCtx.Err() == nil {
+				t.Fatal("shutdown did not start")
+			}
+			release()
+			var attemptAt time.Time
+			select {
+			case attemptAt = <-attemptStarted:
+				if elapsed := attemptAt.Sub(started); elapsed >= operationGrace {
+					t.Fatalf("alert attempt started after %s, want it during the shutdown grace", elapsed)
+				}
+			case <-closed:
+				t.Fatalf("alert connection attempts during shutdown grace = %d, want 1", attempts.Load())
+			case <-time.After(time.Minute):
+				t.Fatal("deploy did not reach the alert attempt during shutdown")
+			}
+			select {
+			case <-closed:
+				t.Fatal("Close returned before the alert attempt finished")
+			default:
+			}
+			finishAttempt()
+			select {
+			case <-closed:
+			case <-time.After(time.Minute):
+				t.Fatal("Close did not join the alert sender")
+			}
+			if n, elapsed := attempts.Load(), time.Since(attemptAt); n != 1 || !rt.opsEnded || elapsed != 0 {
+				t.Errorf("Close returned %s after the first attempt with attempts = %d and operations ended = %v, want 0s, 1 and true", elapsed, n, rt.opsEnded)
+			}
+			return
+		}
 		rt.Close()
 		if elapsed := time.Since(started); elapsed != operationGrace || rt.opsEnded {
 			t.Fatalf("Close returned after %s with operations ended = %v, want %s and a running deploy", elapsed, rt.opsEnded, operationGrace)

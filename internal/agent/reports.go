@@ -64,12 +64,11 @@ func (r *Reports) Run(ctx context.Context) { r.logs.Run(ctx) }
 // Wait returns once the alert messages that were started have been sent or have failed.
 func (r *Reports) Wait() { r.wg.Wait() }
 
-// stop closes alert admission and interrupts pending retries.
-func (r *Reports) stop() {
+// closeAdmission prevents new senders from registering before the final Wait.
+func (r *Reports) closeAdmission() {
 	r.sendMu.Lock()
 	defer r.sendMu.Unlock()
 	r.closed = true
-	r.stopRetries()
 }
 
 // OperationStarted queues the start record of an operation.
