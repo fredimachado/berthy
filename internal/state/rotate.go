@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -167,20 +169,22 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		return rep, err
 	}
 	rep.NewKeyID = next.id.String()
-	// A key file that does not hold the key in use was changed under the running store. It moves aside before anything else is
-	// written, and stays there whatever happens next.
+	// A key file that does not hold the key in use was changed under the running store. A copy of it is kept before anything
+	// else is written, and stays whatever happens next.
 	if displaced != "" {
-		if err = os.Rename(s.keyFile, displaced); err != nil {
+		if err = keepAside(s.keyFile, displaced); err != nil {
 			return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 		}
 	}
-	// Open needs the key file, so the key in use goes back to it, moved aside or deleted, before <key>.next is staged. Every
-	// failure from here on then leaves key files that Open settles, and the key file exists at every step.
-	if _, err = os.Lstat(s.keyFile); errors.Is(err, fs.ErrNotExist) {
-		if _, err = writeKeyFile(s.keyFile, s.ring().current.raw); err != nil {
+	if s.keptAside != nil {
+		if err = s.keptAside(); err != nil {
 			return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 		}
-	} else if err != nil {
+	}
+	// Open needs the key file, so the key in use replaces it in one rename before <key>.next is staged. Until then the key file
+	// holds what it held before the rotation, so it exists at every instant, and every failure from here on leaves key files
+	// that Open settles.
+	if _, err = writeKeyFile(s.keyFile, s.ring().current.raw); err != nil {
 		return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 	}
 	stage := writeKeyFile
@@ -278,16 +282,18 @@ func (s *Store) keyFilesSettled() error {
 	return nil
 }
 
-// displacedKeyFile names where a rotation keeps the key file before it puts the new key in its place, or returns "" when the
-// key file holds the key in use or is missing. A file that holds another key is kept as <key>.displaced.<id>, and anything
-// it cannot read as a key as <key>.displaced, which may still be a key: readKey also refuses a key with another owner or
-// mode. A name that is taken, or a key file that cannot be looked at, refuses the rotation with ErrKeyFiles, so a rotation
-// never replaces or deletes a file it did not write.
+// displacedKeyFile names where a rotation copies the key file before the key in use replaces it, or returns "" when the key
+// file holds the key in use or is missing. A file that holds another key is kept as <key>.displaced.<id>, and a file it
+// cannot read as a key as <key>.displaced, which may still be a key: readKey also refuses a key with another owner or mode.
+// A name that is taken, a key file that is not a regular file, or one that cannot be looked at refuses the rotation with
+// ErrKeyFiles, so a rotation never replaces or deletes anything it cannot keep a copy of.
 func (s *Store) displacedKeyFile() (string, error) {
-	if _, err := os.Lstat(s.keyFile); errors.Is(err, fs.ErrNotExist) {
+	if info, err := os.Lstat(s.keyFile); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	} else if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrKeyFiles, err)
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: the key file is not a regular file", ErrKeyFiles)
 	}
 	name := s.keyFile + keyDisplacedSuffix
 	if raw, err := readKey(s.keyFile); err == nil {
@@ -302,4 +308,41 @@ func (s *Store) displacedKeyFile() (string, error) {
 		return "", fmt.Errorf("%w: the name for the displaced key file is taken", ErrKeyFiles)
 	}
 	return name, nil
+}
+
+// keepAside copies the key file to name, which it creates, then syncs the copy and its folder. It copies only a regular file,
+// checked on the opened handle, so it never follows a symlink to another file. A copy cut short is left as it is: the key file
+// itself is untouched, and a displaced file is never removed.
+func keepAside(keyFile, name string) error {
+	info, err := os.Lstat(keyFile)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(keyFile)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	opened, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return errors.New("the key file is not a regular file")
+	}
+	dst, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	if err == nil {
+		err = dst.Sync()
+	}
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(name))
 }

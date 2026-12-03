@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -355,7 +356,7 @@ func TestRotateKeyDryRunIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T)
 
 // A key file replaced, deleted or made unusable under the running store must not block a rotation: the rotation is the only
 // operation that writes the key in use back to disk. It keeps that key as <key>.prev, puts the new key in the key file, and
-// moves a file it would replace aside, as <key>.displaced.<id> when it holds a key and <key>.displaced when it does not.
+// keeps a copy of a file it replaces, as <key>.displaced.<id> when it holds a key and <key>.displaced when it does not.
 func TestRotateKeyWritesTheKeyInUseBackOverAnUnsettledKeyFile(t *testing.T) {
 	other := bytes.Repeat([]byte{9}, 32)
 	for _, tc := range []struct {
@@ -373,15 +374,6 @@ func TestRotateKeyWritesTheKeyInUseBackOverAnUnsettledKeyFile(t *testing.T) {
 		}, nil},
 		{"replaced by a file that is not a key", func(t *testing.T, keyFile string) { writeKey(t, keyFile, []byte("not a key")) },
 			map[string]string{"key.displaced": "not a key"}},
-		{"replaced by a directory", func(t *testing.T, keyFile string) {
-			if err := os.Remove(keyFile); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(keyFile, 0700); err != nil {
-				t.Fatal(err)
-			}
-			writeKey(t, filepath.Join(keyFile, "inside"), []byte("kept"))
-		}, map[string]string{filepath.Join("key.displaced", "inside"): "kept"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, dir, keyFile, oldKey := templateStore(t)
@@ -416,6 +408,93 @@ func TestRotateKeyWritesTheKeyInUseBackOverAnUnsettledKeyFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A rotation keeps a displaced key file by copying it, so the key file holds what it held before the rotation until one rename
+// puts the key in use in its place. A rotation that stops between the two leaves the key file as it found it, the copy beside
+// it, and no next key.
+func TestRotateKeyThatStopsAfterKeepingTheKeyFileAsideLeavesItInPlace(t *testing.T) {
+	s, _, keyFile, _ := templateStore(t)
+	other := bytes.Repeat([]byte{9}, 32)
+	writeKey(t, keyFile, other)
+	stop := errors.New("stopped after keeping the key file aside")
+	s.keptAside = func() error { return stop }
+	if _, err := s.RotateKey(context.Background(), rotator, false); !errors.Is(err, ErrKeyFiles) || !errors.Is(err, stop) {
+		t.Fatalf("rotate that stops after keeping the key file aside: %v, want ErrKeyFiles wrapping the stop", err)
+	}
+	if got, err := os.ReadFile(keyFile); err != nil || !bytes.Equal(got, other) {
+		t.Fatalf("the key file does not hold the replacement: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(keyFile + ".displaced." + keyIDOf(other).String()); err != nil || !bytes.Equal(got, other) {
+		t.Fatalf("the displaced copy does not hold the replacement: %q %v", got, err)
+	}
+	if _, err := os.Lstat(keyFile + KeyNextSuffix); !os.IsNotExist(err) {
+		t.Fatalf("the stopped rotation left a next key: %v", err)
+	}
+}
+
+// A rotation copies only a regular key file aside: a directory or a symlink in its place refuses the dry run and the rotation
+// with ErrKeyFiles, and nothing changes.
+func TestRotateKeyIsRefusedWhenTheKeyFileIsNotARegularFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, keyFile string)
+	}{
+		{"directory", func(t *testing.T, keyFile string) {
+			if err := os.Remove(keyFile); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(keyFile, 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeKey(t, filepath.Join(keyFile, "inside"), []byte("kept"))
+		}},
+		{"symlink", func(t *testing.T, keyFile string) {
+			target := writeKey(t, filepath.Join(t.TempDir(), "target"), bytes.Repeat([]byte{9}, 32))
+			if err := os.Remove(keyFile); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, keyFile); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("cannot create a symlink: %v", err)
+				}
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, keyFile, _ := templateStore(t)
+			before := s.KeyID()
+			tc.prepare(t, keyFile)
+			names := keyDirNames(t, keyFile)
+			for _, dryRun := range []bool{true, false} {
+				if _, err := s.RotateKey(context.Background(), rotator, dryRun); !errors.Is(err, ErrKeyFiles) {
+					t.Fatalf("rotate (dry run %v) over a key file that is a %s: %v, want ErrKeyFiles", dryRun, tc.name, err)
+				}
+			}
+			if s.KeyID() != before || !slices.Equal(keyDirNames(t, keyFile), names) {
+				t.Fatal("the refused rotation changed the key or the key files")
+			}
+			info, err := os.Lstat(keyFile)
+			if err != nil || info.Mode().IsRegular() {
+				t.Fatalf("the refused rotation replaced the %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+// keyDirNames returns the names in the key file's directory, sorted.
+func keyDirNames(t *testing.T, keyFile string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(keyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 // A rotation never replaces a file it would keep a displaced key file as: it is refused, and nothing changes.

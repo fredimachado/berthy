@@ -46,6 +46,9 @@ type Store struct {
 	commitRotation func(*sql.Tx) error
 	// stageNextKey, if set, writes a key rotation's <key>.next in place of writeKeyFile. Tests use it to fail after the rename.
 	stageNextKey func(path string, key []byte) (renamed bool, err error)
+	// keptAside, if set, runs after a key rotation kept a displaced key file and before it writes the key in use to the key
+	// file. Tests use it to fail the rotation there.
+	keptAside func() error
 }
 type Admission struct {
 	RequestID, ActorID, ActorName, Remote, Kind, App, Commit string
