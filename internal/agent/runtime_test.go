@@ -124,6 +124,16 @@ func TestDeployFinishingWithinShutdownGraceSendsOneAlert(t *testing.T) {
 	testDeployAlertDuringDrain(t, true)
 }
 
+type heldReportObserver struct {
+	deploy.Observer
+	mayReturn <-chan struct{}
+}
+
+func (o heldReportObserver) OperationEnded(ctx context.Context, e deploy.OperationEvent) {
+	o.Observer.OperationEnded(ctx, e)
+	<-o.mayReturn
+}
+
 func testDeployAlertDuringDrain(t *testing.T, withinGrace bool) {
 	t.Helper()
 	s := openIngressStore(t)
@@ -158,11 +168,18 @@ func testDeployAlertDuringDrain(t *testing.T, withinGrace bool) {
 		release := sync.OnceFunc(func() { close(finish) })
 		reports := NewReports(cfg, s, nil)
 		c := &deploy.Controller{Store: s, Environment: "lab", Observer: reports, Engine: &monitorDeployEngine{created: created, finish: finish}}
+		operationMayReturn := make(chan struct{})
+		finishOperation := sync.OnceFunc(func() { close(operationMayReturn) })
+		if withinGrace {
+			// Hold Drain until the sender is known to be blocked inside its attempt.
+			c.Observer = heldReportObserver{Observer: reports, mayReturn: operationMayReturn}
+		}
 		rt := &Runtime{deployment: c, reports: reports}
 		runtimeCtx := rt.startContext(t.Context())
 		var closed chan struct{}
 		defer func() {
 			release()
+			finishOperation()
 			finishAttempt()
 			if closed != nil {
 				<-closed
@@ -206,6 +223,8 @@ func testDeployAlertDuringDrain(t *testing.T, withinGrace bool) {
 			case <-time.After(time.Minute):
 				t.Fatal("deploy did not reach the alert attempt during shutdown")
 			}
+			finishOperation()
+			synctest.Wait()
 			select {
 			case <-closed:
 				t.Fatal("Close returned before the alert attempt finished")

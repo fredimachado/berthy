@@ -469,10 +469,12 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	failing := cur.State == Warning || cur.State == Critical
 	liveFailure := failing && (!cur.Incident.Delivered || cur.State != cur.NotifiedState)
 	pendingSummary := cur.Summary.Count > 0
-	sendSummary := pendingSummary && !failing
-	alert := liveFailure || sendSummary ||
-		cur.State == OK && (cur.NotifiedState == Warning || cur.NotifiedState == Critical)
-	if !alert && !failing {
+	sendSummary := pendingSummary && cur.State == OK
+	// A failure notified after the summarized incident still needs its own recovery.
+	recovery := cur.State == OK && (cur.NotifiedState == Warning || cur.NotifiedState == Critical) &&
+		(!sendSummary || cur.Notified.After(cur.Summary.Ended))
+	alert := liveFailure || sendSummary || recovery
+	if !alert && !failing && !pendingSummary {
 		return
 	}
 	backingOff := !failedAt.IsZero() && now.Sub(failedAt) < retryAfter
@@ -486,7 +488,7 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 		m.discardSummary(ctx, t)
 		return
 	}
-	if backingOff {
+	if backingOff || !alert && !failing {
 		return
 	}
 	if err != nil {
@@ -497,26 +499,40 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	if reminding && (reminder <= 0 || now.Sub(cur.Notified) < reminder) {
 		return
 	}
+	if sendSummary {
+		if !m.sendAlert(nctx, t, n, m.alertOf(t.name, cur, true, false), true, now) || !recovery {
+			return
+		}
+		cancel()
+		var cancelRecovery context.CancelFunc
+		nctx, cancelRecovery = context.WithTimeout(ctx, notifyTimeout)
+		defer cancelRecovery()
+	}
+	m.sendAlert(nctx, t, n, m.alertOf(t.name, cur, false, reminding), false, now)
+}
+
+// sendAlert records one accepted delivery before another alert can be sent.
+func (m *Monitor) sendAlert(ctx context.Context, t *tracker, n Notifier, message Alert, summary bool, now time.Time) bool {
 	var partial *DeliveryError
-	message := m.alertOf(t.name, cur, sendSummary, reminding)
-	err = n.Notify(nctx, message)
+	err := n.Notify(ctx, message)
 	if err != nil && !errors.As(err, &partial) {
 		m.alertFailed(t, now, err.Error())
-		return
+		return false
 	}
 	m.mu.Lock()
 	t.failedAt = time.Time{}
 	t.logged = ""
 	var storeErr error
-	if m.trackers[t.name] == t {
+	tracked := m.trackers[t.name] == t
+	if tracked {
 		// A historical summary must leave any newer checkpoint available for reminders and recovery.
-		if !sendSummary || !cur.Incident.Delivered && !cur.Notified.After(cur.Summary.Ended) {
+		if !summary || !t.cur.Notified.After(t.cur.Summary.Ended) {
 			t.cur.NotifiedState = message.State
 			t.cur.Notified = now
 		}
-		if sendSummary {
+		if summary {
 			t.cur.Summary = state.CheckSummary{}
-		} else if failing {
+		} else if message.State == Warning || message.State == Critical {
 			t.cur.Incident.Delivered = true
 		}
 		writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), notifyStoreTimeout)
@@ -532,6 +548,7 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	if partial != nil {
 		m.logOnce(t, "alert for "+t.name+" not delivered to every channel: "+partial.Error())
 	}
+	return tracked && storeErr == nil
 }
 
 func (m *Monitor) discardSummary(ctx context.Context, t *tracker) {

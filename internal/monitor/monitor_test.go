@@ -569,8 +569,6 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 					}
 					c.set(OK, "HTTP 200")
 					r.step(time.Second)
-					expectWebhook(calls+1, "✅ demo/lab probe:site was warning from 2026-11-16T10:00:01Z to 2026-11-16T10:00:02Z")
-					r.step(time.Second)
 					expectWebhook(calls+2, "✅ demo/lab probe:site recovered")
 				}
 				calls, telegramCalls := hook.calls, telegram.calls
@@ -579,6 +577,101 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 					t.Fatalf("delivered recovery repeated: attempts webhook = %d and Telegram = %d, want %d and %d", hook.calls, telegram.calls, calls, telegramCalls)
 				}
 			})
+		})
+	}
+}
+
+func TestPendingSummaryAndRecovery(t *testing.T) {
+	const (
+		critical = "🔴 demo/lab probe:site: HTTP 503"
+		summary  = "✅ demo/lab probe:site was warning from 2026-11-16T10:00:01Z to 2026-11-16T10:00:02Z"
+		recovery = "✅ demo/lab probe:site recovered"
+	)
+	for _, scenario := range []string{
+		"flap after recovery", "unknown before recovery", "channel removed while unknown",
+		"recovery rejected once", "recovery partially delivered",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
+			r := newRig(t, openStoreAt(t, dir))
+			c := &scripted{name: "probe:site", interval: time.Second, failures: 1}
+			r.checks = []Check{c}
+			var recoveryAttempts int
+			r.m.Notifier = func(context.Context) (Notifier, time.Duration, error) {
+				if r.nilNote {
+					return nil, 0, nil
+				}
+				return notifierFunc(func(ctx context.Context, a Alert) error {
+					if a.Text == recovery {
+						recoveryAttempts++
+						if scenario == "recovery rejected once" && recoveryAttempts == 1 {
+							return ErrWebhookUnavailable
+						}
+					}
+					err := r.notifier.Notify(ctx, a)
+					if err == nil && a.Text == recovery && scenario == "recovery partially delivered" {
+						return &DeliveryError{Err: ErrWebhookUnavailable, Delivered: 1}
+					}
+					return err
+				}), 0, nil
+			}
+			c.set(OK, "HTTP 200")
+			r.step(0)
+			r.notifier.down = true
+			c.set(Warning, "HTTP 429")
+			r.step(time.Second)
+			c.set(OK, "HTTP 200")
+			r.step(time.Second)
+			c.set(Critical, "HTTP 503")
+			r.notifier.down = false
+			r.step(29 * time.Second)
+			expectMessages(t, r.notifier.messages(), critical)
+			if scenario == "unknown before recovery" || scenario == "channel removed while unknown" {
+				r.nilNote = scenario == "channel removed while unknown"
+				c.set(Unknown, "probe helper unavailable")
+				r.step(time.Second)
+				expectMessages(t, r.notifier.messages(), critical)
+				r.nilNote = false
+			}
+			c.set(OK, "HTTP 200")
+			r.step(time.Second)
+			switch scenario {
+			case "channel removed while unknown":
+				expectMessages(t, r.notifier.messages(), critical, recovery)
+			case "recovery rejected once":
+				expectMessages(t, r.notifier.messages(), critical, summary)
+				if got := r.stored(c.Name()); got.Summary.Count != 0 || got.NotifiedState != Critical || recoveryAttempts != 1 {
+					t.Fatalf("after rejected recovery: summary count = %d, notified = %s, attempts = %d", got.Summary.Count, got.NotifiedState, recoveryAttempts)
+				}
+				r.step(29 * time.Second)
+				if recoveryAttempts != 1 {
+					t.Fatalf("recovery retried before backoff elapsed: %d attempts", recoveryAttempts)
+				}
+				r.step(time.Second)
+				expectMessages(t, r.notifier.messages(), critical, summary, recovery)
+				if got := r.stored(c.Name()); got.NotifiedState != OK || recoveryAttempts != 2 {
+					t.Fatalf("after recovery retry: notified = %s, attempts = %d, want ok and 2", got.NotifiedState, recoveryAttempts)
+				}
+			default:
+				expectMessages(t, r.notifier.messages(), critical, summary, recovery)
+				if scenario == "flap after recovery" {
+					c.set(Critical, "HTTP 502")
+					r.step(time.Second)
+					expectMessages(t, r.notifier.messages(), critical, summary, recovery, "🔴 demo/lab probe:site: HTTP 502")
+				}
+			}
+			accepted, attempts := r.notifier.messages(), recoveryAttempts
+			r.step(time.Minute)
+			expectMessages(t, r.notifier.messages(), accepted...)
+			if recoveryAttempts != attempts {
+				t.Errorf("recovery attempts after delivery = %d, want %d", recoveryAttempts, attempts)
+			}
 		})
 	}
 }
