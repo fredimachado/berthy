@@ -251,6 +251,48 @@ func TestExtractCreatesParentsAndAppliesDirectoryModesLast(t *testing.T) {
 	}
 }
 
+func TestWriteCountsFilesThatChangeSize(t *testing.T) {
+	const original = "abcd"
+	for _, c := range []struct {
+		name, content, archived string
+		changed                 int
+	}{
+		{"shrank", "ab", "ab\x00\x00", 1},
+		{"grew", "abcdef", original, 1},
+		{"unchanged", original, original, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			p := filepath.Join(root, "file")
+			if err := os.WriteFile(p, []byte(original), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			st, err := write(&buf, root, func() {
+				if c.content == original {
+					return
+				}
+				if err := os.WriteFile(p, []byte(c.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst, err := extractArchive(t, buf.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dst, "file")); err != nil || string(data) != c.archived {
+				t.Fatalf("archived file: %q %v, want %q", data, err, c.archived)
+			}
+			if st.Changed != c.changed {
+				t.Errorf("Changed = %d, want %d", st.Changed, c.changed)
+			}
+		})
+	}
+}
+
 func TestCopyFixedKeepsTheHeaderSizeWhateverTheFileDoes(t *testing.T) {
 	cases := map[string]struct {
 		content string
@@ -264,12 +306,12 @@ func TestCopyFixedKeepsTheHeaderSizeWhateverTheFileDoes(t *testing.T) {
 	}
 	for name, c := range cases {
 		var out bytes.Buffer
-		if err := copyFixed(&out, strings.NewReader(c.content), c.size); err != nil || out.String() != c.want {
+		if _, err := copyFixed(&out, strings.NewReader(c.content), c.size); err != nil || out.String() != c.want {
 			t.Errorf("%s: %q %v", name, out.String(), err)
 		}
 	}
 	boom := errors.New("read failed")
-	if err := copyFixed(io.Discard, io.MultiReader(strings.NewReader("a"), errReader{boom}), 5); !errors.Is(err, boom) {
+	if _, err := copyFixed(io.Discard, io.MultiReader(strings.NewReader("a"), errReader{boom}), 5); !errors.Is(err, boom) {
 		t.Errorf("read error: %v", err)
 	}
 }
