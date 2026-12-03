@@ -42,10 +42,13 @@ volumes:
 YML
 }
 retention() { d volume inspect --format '{{index .Labels "backup.retention"}}' "$volume"; }
+# applied_id prints the ID of the app's applied release: the answer must be exactly one JSON object whose id is a positive
+# integer.
 applied_id() {
   local row
   row=$(curl_local -f -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/applied/db") &&
-    jq -er 'if (.id | type) == "number" and .id > 0 then .id else error("no applied release") end' <<<"$row"
+    jq -ser 'if length == 1 and (.[0] | type) == "object" and (.[0].id | type) == "number" and .[0].id > 0 and (.[0].id | floor) == .[0].id
+      then .[0].id else error("not exactly one applied release") end' <<<"$row"
 }
 
 write_compose weekly
