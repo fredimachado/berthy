@@ -59,6 +59,10 @@ d() {
           mv -f "$E2E_ROOT/alive-services.new" "$E2E_ROOT/alive-services"
         fi
         if [ "$id" = foreign-prodc-id ]; then rm -f "$E2E_ROOT/foreign-prodc"; fi
+        if [ "$id" = shop-prodc-disappearing ]; then
+          echo 'fake Docker reports service removal already in progress' >&2
+          return 1
+        fi
       done
       return 0 ;;
     'network ls')
@@ -141,6 +145,11 @@ d() {
       if [ "${VANISH_OWN_NETWORK:-}" = 1 ]; then touch "$E2E_ROOT/network-gone"; return 1; fi ;;
     'ps -aq')
       if [[ $* == *'label=com.docker.compose.project=shop-prod-foreign-db'* ]]; then echo other-container
+      elif [[ $* == *'label=com.docker.compose.project=shop-prod-delayed-db'* ]]; then
+        if [ ! -e "$E2E_ROOT/compose-removal-observed" ]; then
+          echo delayed-compose-container
+          if [ -e "$E2E_ROOT/compose-removal-started" ]; then touch "$E2E_ROOT/compose-removal-observed"; fi
+        fi
       elif [[ $* == *'label=com.docker.compose.project=shop-prod-db'* ]]; then
         if [ ! -e "$E2E_ROOT/own-container-gone" ]; then echo own-container; fi
       elif [[ $* == *'label=berthy.project=shop'* && $* == *'label=berthy.environment=prod' ]]; then
@@ -174,6 +183,12 @@ d() {
       printf '%s\n' "$3" >> "$E2E_ROOT/removed-containers"
       case $3 in
         own-container) touch "$E2E_ROOT/own-container-gone" ;;
+        delayed-compose-container)
+          if [ ! -e "$E2E_ROOT/compose-removal-started" ]; then
+            touch "$E2E_ROOT/compose-removal-started"
+            echo 'fake Docker reports removal already in progress' >&2
+            return 1
+          fi ;;
         swarm-task-id)
           if [ "$TASK_CONTAINER" = disappearing ]; then touch "$E2E_ROOT/task-container-gone"; fi
           echo 'fake Docker reports removal already in progress' >&2
@@ -455,5 +470,30 @@ regression_failed=0
     exit 1
   fi
   echo "PASS unknown ledger kind is reported: $out"
+) || regression_failed=1
+(
+  printf 'compose\tshop-prod-delayed-db\n' > "$E2E_ROOT/fixture-objects"
+  if ! out=$(purge_fixture 2>&1 >/dev/null); then
+    echo "FAIL delayed Compose container: cleanup returned failure: $out" >&2
+    exit 1
+  fi
+  if [[ $(grep -Fxc delayed-compose-container "$E2E_ROOT/removed-containers") != 2 ]] || [ -e "$E2E_ROOT/fixture-objects" ]; then
+    echo 'FAIL delayed Compose container: cleanup did not retry removal or kept the ledger' >&2
+    exit 1
+  fi
+  echo 'PASS delayed Compose container is retried and clears the ledger'
+) || regression_failed=1
+(
+  printf 'service\tshop-prodc-disappearing\n' > "$E2E_ROOT/fixture-objects"
+  printf '%s\n' shop-prodc-disappearing > "$E2E_ROOT/alive-services"
+  if ! out=$(purge_fixture 2>&1 >/dev/null); then
+    echo "FAIL disappearing ledger service: cleanup returned failure: $out" >&2
+    exit 1
+  fi
+  if ! grep -Fxq shop-prodc-disappearing "$E2E_ROOT/removed-services" || [ -e "$E2E_ROOT/fixture-objects" ]; then
+    echo 'FAIL disappearing ledger service: cleanup missed removal or kept the ledger' >&2
+    exit 1
+  fi
+  echo 'PASS disappearing ledger service clears the ledger'
 ) || regression_failed=1
 exit "$regression_failed"

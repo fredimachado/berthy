@@ -604,11 +604,7 @@ purge_fixture() {
     status=$?
     last_rm_error=
     if [ "$status" -eq 1 ]; then
-      if ! out=$(d service rm "$name" 2>&1 >/dev/null); then
-        last_rm_error=${out//$'\n'/ }
-        echo "cleanup: could not remove service $name: $last_rm_error" >&2
-        failed=1
-      fi
+      out=$(d service rm "$name" 2>&1 >/dev/null) || last_rm_error=${out//$'\n'/ }
     elif [ "$status" -eq 2 ]; then
       lookup_error=$(cat "$tmp")
       echo "service $name lookup failed: ${lookup_error//$'\n'/ }" >&2
@@ -699,24 +695,25 @@ purge_fixture() {
   # The ledger survives a removed Compose working directory and failed cleanup.
   while IFS= read -r project; do
     [ -n "$project" ] || continue
-    if ! listing=$(d ps -aq --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
-      lookup_error=$(cat "$tmp")
-      echo "cleanup: could not list containers of Compose project $project: ${lookup_error//$'\n'/ }" >&2
-      failed=1
-    elif [ -n "$listing" ]; then
-      last_rm_error=
+    last_rm_error=
+    for i in {0..60}; do
+      if ! listing=$(d ps -aq --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
+        lookup_error=$(cat "$tmp")
+        echo "cleanup: could not list containers of Compose project $project: ${lookup_error//$'\n'/ }" >&2
+        failed=1
+        break
+      fi
+      [ -z "$listing" ] && break
+      if [ "$i" -eq 60 ]; then
+        echo "cleanup: containers of Compose project $project still present: ${listing//$'\n'/ } (last removal error: ${last_rm_error:-none})" >&2
+        failed=1
+        break
+      fi
       while read -r v; do
         out=$(d rm -f "$v" 2>&1 >/dev/null) || last_rm_error=${out//$'\n'/ }
       done <<< "$listing"
-      if ! listing=$(d ps -aq --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
-        lookup_error=$(cat "$tmp")
-        echo "cleanup: could not confirm container removal for Compose project $project: ${lookup_error//$'\n'/ }" >&2
-        failed=1
-      elif [ -n "$listing" ]; then
-        echo "cleanup: containers of Compose project $project still present: ${listing//$'\n'/ } (last removal error: ${last_rm_error:-none})" >&2
-        failed=1
-      fi
-    fi
+      sleep 0.5
+    done
     if ! listing=$(d network ls -q --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
       lookup_error=$(cat "$tmp")
       echo "cleanup: could not list networks of Compose project $project: ${lookup_error//$'\n'/ }" >&2
