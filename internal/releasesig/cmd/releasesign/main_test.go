@@ -1,0 +1,182 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"berthy/internal/releasesig"
+)
+
+// testSeed is a test-only signing seed; no release trusts it.
+var testSeed = bytes.Repeat([]byte{9}, ed25519.SeedSize)
+
+func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+func testPublic(seed []byte) []byte {
+	return ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+}
+
+func invoke(t *testing.T, env map[string]string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := run(args, func(k string) string { return env[k] }, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+// release writes a checksums.txt and returns the directory.
+func release(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	sums := strings.Repeat("1", 64) + "  berthy-linux-amd64\n" + strings.Repeat("2", 64) + "  berthy-linux-arm64\n"
+	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(sums), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func writePublic(t *testing.T, dir string, seed []byte) string {
+	t.Helper()
+	p := filepath.Join(dir, "release.pub")
+	if err := os.WriteFile(p, []byte(b64(testPublic(seed))+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestSignThenVerifyWithAPublicKeyFile(t *testing.T) {
+	dir := release(t)
+	sums, sig := filepath.Join(dir, "checksums.txt"), filepath.Join(dir, "checksums.txt.sig")
+	code, _, stderr := invoke(t, map[string]string{"RELEASE_SIGNING_KEY": b64(testSeed)}, "sign", "v1.0.0", sums, sig)
+	if code != 0 {
+		t.Fatalf("sign = %d: %s", code, stderr)
+	}
+	content, err := os.ReadFile(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumBytes, _ := os.ReadFile(sums)
+	if err := releasesig.Verify([]ed25519.PublicKey{testPublic(testSeed)}, "v1.0.0", sumBytes, content); err != nil {
+		t.Fatalf("the written signature does not verify: %v", err)
+	}
+	code, stdout, stderr := invoke(t, nil, "verify", "--public-key-file", writePublic(t, dir, testSeed), "v1.0.0", sums, sig)
+	if code != 0 || stdout != "checksums.txt.sig verifies for v1.0.0\n" {
+		t.Fatalf("verify = %d %q %q", code, stdout, stderr)
+	}
+}
+
+func TestSignRefusesAMissingOrBadSeed(t *testing.T) {
+	dir := release(t)
+	sums, sig := filepath.Join(dir, "checksums.txt"), filepath.Join(dir, "checksums.txt.sig")
+	short := b64(testSeed[:31])
+	for _, tc := range []struct{ name, value, want string }{
+		{"missing", "", "RELEASE_SIGNING_KEY is not set\n"},
+		{"not base64", "not base64!", "RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes\n"},
+		{"31 bytes", short, "RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes\n"},
+		{"a 64-byte private key", b64(ed25519.NewKeyFromSeed(testSeed)), "RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := invoke(t, map[string]string{"RELEASE_SIGNING_KEY": tc.value}, "sign", "v1.0.0", sums, sig)
+			if code != 1 || stderr != tc.want || stdout != "" {
+				t.Fatalf("sign = %d %q %q", code, stdout, stderr)
+			}
+			if tc.value != "" && strings.Contains(stderr, tc.value) {
+				t.Fatal("the refusal repeats the secret")
+			}
+			if _, err := os.Stat(sig); !os.IsNotExist(err) {
+				t.Fatalf("a signature was written: %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusals(t *testing.T) {
+	dir := release(t)
+	sums := filepath.Join(dir, "checksums.txt")
+	sumBytes, _ := os.ReadFile(sums)
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := write("good.sig", releasesig.Sign(testSeed, "v1.0.0", sumBytes))
+	other := bytes.Repeat([]byte{8}, ed25519.SeedSize)
+	pub := writePublic(t, dir, testSeed)
+	flipped := bytes.Clone(sumBytes)
+	flipped[0] ^= 1
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"another version", []string{"verify", "--public-key-file", pub, "v1.0.1", sums, good}, "checksums.txt.sig does not sign this checksums.txt for v1.0.1 with the release key\n"},
+		{"a changed byte", []string{"verify", "--public-key-file", pub, "v1.0.0", write("flipped.txt", flipped), good}, "checksums.txt.sig does not sign this checksums.txt for v1.0.0 with the release key\n"},
+		{"another key", []string{"verify", "--public-key-file", writePublic(t, t.TempDir(), other), "v1.0.0", sums, good}, "checksums.txt.sig does not sign this checksums.txt for v1.0.0 with the release key\n"},
+		{"a malformed signature", []string{"verify", "--public-key-file", pub, "v1.0.0", sums, write("bad.sig", []byte("nope\n"))}, "checksums.txt.sig is not a release signature\n"},
+		{"a missing signature", []string{"verify", "--public-key-file", pub, "v1.0.0", sums, filepath.Join(dir, "none.sig")}, "cannot read the signature file\n"},
+		{"a missing checksums.txt", []string{"verify", "--public-key-file", pub, "v1.0.0", filepath.Join(dir, "none.txt"), good}, "cannot read the checksums file\n"},
+		{"a bad public key file", []string{"verify", "--public-key-file", write("bad.pub", []byte("short\n")), "v1.0.0", sums, good}, "the public key file does not hold one base64 Ed25519 public key\n"},
+		{"a missing public key file", []string{"verify", "--public-key-file", filepath.Join(dir, "none.pub"), "v1.0.0", sums, good}, "cannot read the public key file\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := invoke(t, nil, tc.args...)
+			if code != 1 || stderr != tc.want || stdout != "" {
+				t.Fatalf("verify = %d %q %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Without --public-key-file, verify trusts the keys compiled into the CLI, so a test key is never accepted.
+func TestVerifyUsesTheEmbeddedKeys(t *testing.T) {
+	dir := release(t)
+	sums := filepath.Join(dir, "checksums.txt")
+	sumBytes, _ := os.ReadFile(sums)
+	sig := filepath.Join(dir, "checksums.txt.sig")
+	if err := os.WriteFile(sig, releasesig.Sign(testSeed, "v1.0.0", sumBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := "checksums.txt.sig does not sign this checksums.txt for v1.0.0 with the release key\n"
+	if len(releasesig.Keys) == 0 {
+		want = "internal/releasesig embeds no release signing key\n"
+	}
+	code, stdout, stderr := invoke(t, nil, "verify", "v1.0.0", sums, sig)
+	if code != 1 || stderr != want || stdout != "" {
+		t.Fatalf("verify = %d %q %q", code, stdout, stderr)
+	}
+}
+
+func TestKeygenPrintsASeedAndItsPublicKey(t *testing.T) {
+	code, stdout, stderr := invoke(t, nil, "keygen")
+	if code != 0 {
+		t.Fatalf("keygen = %d: %s", code, stderr)
+	}
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("keygen printed %q", stdout)
+	}
+	seed, err1 := base64.StdEncoding.DecodeString(lines[0])
+	pub, err2 := base64.StdEncoding.DecodeString(lines[1])
+	if err1 != nil || err2 != nil || len(seed) != ed25519.SeedSize || !bytes.Equal(pub, testPublic(seed)) {
+		t.Fatalf("keygen printed %q", stdout)
+	}
+	_, again, _ := invoke(t, nil, "keygen")
+	if again == stdout {
+		t.Fatal("keygen repeated a key")
+	}
+}
+
+func TestUsage(t *testing.T) {
+	for _, args := range [][]string{nil, {"sign"}, {"sign", "v1", "a"}, {"verify", "v1", "a"}, {"verify", "--public-key-file"}, {"keygen", "x"}, {"other"}} {
+		code, stdout, stderr := invoke(t, nil, args...)
+		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "usage: releasesign ") {
+			t.Errorf("%q = %d %q %q", args, code, stdout, stderr)
+		}
+	}
+}
