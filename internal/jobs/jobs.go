@@ -29,13 +29,16 @@ var (
 	ErrJobRunning = errors.New("job is already running")
 	// ErrUnknownJob means the running manifest has no job with that name.
 	ErrUnknownJob = errors.New("unknown job")
+	// ErrCommandLeftRunning means only a command that a timed-out or canceled run left running holds the job, or Docker
+	// cannot say whether it has ended. Nothing bounds that command, so a caller that needs the job does not wait for it.
+	ErrCommandLeftRunning = errors.New(unsureDetail)
 )
 
 // Outcome is how a run of a job ended.
 type Outcome struct {
 	// Exit is the command's exit code. It is nil when the command did not run to an end.
 	Exit *int
-	// TimedOut means the run was stopped at its time limit: the command is over.
+	// TimedOut means the run was stopped at its time limit: the command is over, unless Exec names it.
 	TimedOut bool
 	// Detail is the reason the command did not run to an end, worded for the run record. It is empty when Exit is set.
 	Detail string
@@ -44,6 +47,16 @@ type Outcome struct {
 	// Output is the last lines of a failed or timed-out run, with every managed secret value replaced. It is empty for a run
 	// that succeeded and for one with no output to read.
 	Output string
+	// Exec is the exec of a Compose app's command that the run stopped waiting for, at its time limit or a cancel. Docker
+	// cannot stop an exec, so the command may still run. It is nil when the command ended, and for an image app's command,
+	// whose container is stopped.
+	Exec *LingeringExec
+}
+
+// LingeringExec is a Docker exec that may outlive the run that started it.
+type LingeringExec struct {
+	Container string
+	ID        string
 }
 
 // Streams is where a command that is run for its output or its input is connected. A command with neither is run as a job is:
@@ -59,8 +72,9 @@ type Streams struct {
 type Runner interface {
 	// Run runs the job's command and returns how it ended. The run is bounded by ctx's deadline, which is the job's timeout:
 	// when it passes, the command is stopped and the outcome says TimedOut. When ctx is canceled for any other reason, the
-	// command is stopped and the error is ctx's. An error that is not ctx's means the run could not be made, and its text is
-	// never recorded; a reason that belongs in the run record is Outcome.Detail instead.
+	// command is stopped and the error is ctx's. A command that cannot be stopped is named by Outcome.Exec instead. An error
+	// that is not ctx's means the run could not be made, and its text is never recorded; a reason that belongs in the run
+	// record is Outcome.Detail instead.
 	Run(ctx context.Context, m manifest.Manifest, name string, job manifest.Job, runID int64) (Outcome, error)
 }
 
@@ -79,6 +93,9 @@ type Scheduler struct {
 	// Manifest returns the running manifest. It returns sql.ErrNoRows when nothing is deployed, which means no jobs.
 	Manifest func(ctx context.Context) (manifest.Manifest, error)
 	Runner   Runner
+	// ExecRunning reports whether an exec that a run left behind (Outcome.Exec) still runs, and false for one Docker no longer
+	// holds. Nil means such an exec never keeps the job running.
+	ExecRunning func(ctx context.Context, x LingeringExec) (bool, error)
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log receives operational messages. They never contain secrets.
@@ -88,12 +105,20 @@ type Scheduler struct {
 
 	minutes schedule.Minutes // the minutes handled
 	mu      sync.Mutex
-	running map[string]*activeRun // job name -> the run in progress (one writer: guarded by mu)
+	running map[string]*activeRun // job name -> the run in progress, or the command it left running (guarded by mu)
 	base    context.Context       // Run's context, which on-demand runs outlive their request with
 	wg      sync.WaitGroup        // the runs in progress
 }
 
-const skippedDetail = "previous run still running"
+// The details of an occurrence skipped because the job is running: its run is in progress or left its command running, or
+// Docker cannot say whether that command has ended.
+const (
+	skippedDetail = "previous run still running"
+	unsureDetail  = "previous run may still be running"
+)
+
+// execCheckLimit bounds the question to Docker of whether a command left running has ended.
+const execCheckLimit = 10 * time.Second
 
 func (s *Scheduler) now() time.Time {
 	if s.Now != nil {
@@ -165,35 +190,104 @@ func (s *Scheduler) step(ctx context.Context) {
 	}
 }
 
-// claim marks the job as running, and reports false when it already was.
-func (s *Scheduler) claim(name string) bool {
+// claim marks the job as running. When it already is, it reports false with the reason, worded for the run record.
+func (s *Scheduler) claim(ctx context.Context, name string) (bool, string) {
+	if held, reason := s.claimStillHeld(ctx, name); held {
+		return false, reason
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[name] != nil {
-		return false
+		return false, skippedDetail
 	}
 	if s.running == nil {
 		s.running = map[string]*activeRun{}
 	}
-	ctx, stop := context.WithCancelCause(context.Background())
-	s.running[name] = &activeRun{ctx: ctx, stop: stop}
-	return true
+	runCtx, stop := context.WithCancelCause(context.Background())
+	s.running[name] = &activeRun{ctx: runCtx, stop: stop}
+	return true, ""
 }
 
+// claimStillHeld reports whether the job is marked running, with the reason worded for the run record. A run that ended at its
+// time limit or by a cancel can leave its command running, because Docker cannot stop an exec; the mark it leaves is asked about
+// once here, and dropped when Docker says the exec has ended. While Docker cannot say, the mark stays, and the failure is logged
+// once until Docker answers again. The marks live in memory only: after an agent restart a command left running no longer holds
+// its job.
+func (s *Scheduler) claimStillHeld(ctx context.Context, name string) (bool, string) {
+	s.mu.Lock()
+	a := s.running[name]
+	var left *LingeringExec
+	if a != nil && a.released {
+		left = a.lingering
+	}
+	s.mu.Unlock()
+	switch {
+	case a == nil:
+		return false, ""
+	case left == nil:
+		return true, skippedDetail
+	}
+	if s.ExecRunning != nil {
+		qctx, cancel := context.WithTimeout(ctx, execCheckLimit)
+		running, err := s.ExecRunning(qctx, *left)
+		cancel()
+		switch {
+		case err != nil:
+			s.mu.Lock()
+			warned := a.warned
+			a.warned = true
+			s.mu.Unlock()
+			if !warned {
+				s.logf(ctx, "jobs: cannot tell whether the command of %s that outlived its run has ended", name)
+			}
+			return true, unsureDetail
+		case running:
+			s.mu.Lock()
+			a.warned = false
+			s.mu.Unlock()
+			return true, skippedDetail
+		}
+	}
+	s.mu.Lock()
+	if s.running[name] == a {
+		delete(s.running, name)
+	}
+	s.mu.Unlock()
+	return false, ""
+}
+
+// lingers reports whether only a command that a finished run left running holds the job.
+func (s *Scheduler) lingers(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.running[name]
+	return a != nil && a.released
+}
+
+// release clears the mark of the job's run. A run that left its command running leaves its mark for claimStillHeld to clear.
 func (s *Scheduler) release(name string) {
 	s.mu.Lock()
-	if a := s.running[name]; a != nil {
-		a.stop(nil)
+	defer s.mu.Unlock()
+	a := s.running[name]
+	if a == nil {
+		return
+	}
+	a.stop(nil)
+	if a.lingering != nil {
+		a.released = true
+		return
 	}
 	delete(s.running, name)
-	s.mu.Unlock()
 }
 
 // activeRun is the run of a job that is marked running. A cancel ends ctx, with a *Cancelled as its cause, while the command runs.
 type activeRun struct {
 	ctx       context.Context
 	stop      context.CancelCauseFunc
-	executing bool // the command is running (guarded by Scheduler.mu)
+	executing bool           // the command is running (guarded by Scheduler.mu)
+	lingering *LingeringExec // the command the run stopped waiting for, which may still run (guarded by Scheduler.mu)
+	released  bool           // the run is over and only lingering holds the mark (guarded by Scheduler.mu)
+	warned    bool           // a failed question to Docker about lingering was logged (guarded by Scheduler.mu)
 }
 
 // Cancelled is why a run of a job was stopped by a person or an agent: the cause of the context the command runs with.
@@ -249,8 +343,8 @@ func (s *Scheduler) linked(ctx context.Context, name string) (context.Context, c
 // occur handles one scheduled occurrence: it skips it when the job is still running, and otherwise starts a run.
 func (s *Scheduler) occur(ctx context.Context, m manifest.Manifest, name string, job manifest.Job, at time.Time) {
 	now := s.now().UTC()
-	if !s.claim(name) {
-		_, err := s.Store.StartJobRun(ctx, state.JobRun{Job: name, App: job.App, Trigger: "schedule", Scheduled: at, Started: now, Finished: now, Status: "skipped", Detail: skippedDetail})
+	if ok, reason := s.claim(ctx, name); !ok {
+		_, err := s.Store.StartJobRun(ctx, state.JobRun{Job: name, App: job.App, Trigger: "schedule", Scheduled: at, Started: now, Finished: now, Status: "skipped", Detail: reason})
 		switch {
 		case err == nil:
 			s.audit(ctx, name, "skipped")
@@ -314,7 +408,7 @@ func (s *Scheduler) begin(ctx context.Context, name, trigger string) (manifest.M
 	if trigger == "backup" && hasVerified && !useVerified && job.App != verified.Manifest.Jobs[name].App {
 		return m, job, state.JobRun{}, ErrUnknownJob
 	}
-	if !s.claim(name) {
+	if ok, _ := s.claim(ctx, name); !ok {
 		return m, job, state.JobRun{}, ErrJobRunning
 	}
 	run := state.JobRun{Job: name, App: job.App, Trigger: trigger, Started: s.now().UTC()}
@@ -355,14 +449,16 @@ func (s *Scheduler) RunAndWait(ctx context.Context, name, trigger string) (state
 	return s.execute(ctx, m, name, job, run, "failed", "run canceled"), nil
 }
 
-// holdPoll is how often RunHeld looks again at a job that is running.
+// holdPoll is how often RunHeld looks again at a job whose run is in progress.
 const holdPoll = 50 * time.Millisecond
 
 // RunHeld runs the job once for a volume backup, and keeps it marked running until the returned release is called. It first
-// waits for an active run of the job to finish, so the backup never cuts one short. While the job is held, an occurrence
-// that arrives is recorded as skipped, as for any run in progress. The run is recorded with trigger "backup"; a command
-// that fails is a finished run with status failed, not an error. The release is safe to call more than once. A canceled ctx
-// ends the wait, or the run, and no release is returned with an error.
+// waits for an active run of the job to finish, so the backup never cuts one short; that run ends by its time limit. A job
+// that only a command left running by a timed-out or canceled run holds is refused at once with ErrCommandLeftRunning:
+// nothing bounds that command, and the backup would otherwise stay running, with its volume claimed, until it ends. While
+// the job is held, an occurrence that arrives is recorded as skipped, as for any run in progress. The run is recorded with
+// trigger "backup"; a command that fails is a finished run with status failed, not an error. The release is safe to call
+// more than once. A canceled ctx ends the wait, or the run, and no release is returned with an error.
 func (s *Scheduler) RunHeld(ctx context.Context, name string) (state.JobRun, func(), error) {
 	for {
 		m, job, run, err := s.begin(ctx, name, "backup")
@@ -374,6 +470,8 @@ func (s *Scheduler) RunHeld(ctx context.Context, name string) (state.JobRun, fun
 			return s.execute(ctx, m, name, job, run, "failed", "run canceled"), release, nil
 		case !errors.Is(err, ErrJobRunning):
 			return state.JobRun{}, nil, err
+		case s.lingers(name):
+			return state.JobRun{}, nil, ErrCommandLeftRunning
 		}
 		select {
 		case <-ctx.Done():
@@ -393,6 +491,13 @@ func (s *Scheduler) execute(ctx context.Context, m manifest.Manifest, name strin
 	runCtx, endRun := s.linked(ctx, name)
 	ectx, cancel := context.WithTimeout(runCtx, timeout)
 	out, err := s.Runner.Run(ectx, m, name, job, run.ID)
+	if out.Exec != nil {
+		s.mu.Lock()
+		if a := s.running[name]; a != nil {
+			a.lingering = out.Exec
+		}
+		s.mu.Unlock()
+	}
 	deadline := errors.Is(ectx.Err(), context.DeadlineExceeded)
 	var by *Cancelled
 	errors.As(context.Cause(runCtx), &by)

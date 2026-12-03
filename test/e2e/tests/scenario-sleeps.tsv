@@ -2,8 +2,8 @@ test/e2e/scenarios/03b-compose-log-limit.sh	16	    entrypoint: ["sleep", "3600"]
 test/e2e/scenarios/03b-compose-log-limit.sh	19	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/04-identity-env.sh	116	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/07-min-version.sh	36	    sleep 0.25	Poll for the previous agent process to exit.
-test/e2e/scenarios/08a-compose-exec.sh	18	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/08a-compose-exec.sh	45	  sleep 1	Poll until the compose service accepts exec.
+test/e2e/scenarios/08a-compose-exec.sh	19	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/08a-compose-exec.sh	60	  sleep 1	Poll until the compose service accepts exec.
 test/e2e/scenarios/08b-run.sh	58	out=$(adm run web --timeout 2s -- sleep 30 2>&1); code=$?	Keep the run command alive past its timeout.
 test/e2e/scenarios/08c-interactive.sh	46	    sleep 0.25	Poll for a running session container.
 test/e2e/scenarios/08c-interactive.sh	48	  sleep 1	Allow the session to settle after its container appears.

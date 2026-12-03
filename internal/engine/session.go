@@ -146,7 +146,8 @@ func (e *Engine) stream(ctx context.Context, method, path string, body []byte) (
 }
 
 // StartExecSession creates an exec in the container with its stdin attached, and a terminal when tty is set, starts it on a
-// connection taken over from HTTP, and returns the stream and the exec's id.
+// connection taken over from HTTP, and returns the stream and the exec's id. A start that fails returns the id too: Docker may
+// have taken it.
 func (e *Engine) StartExecSession(ctx context.Context, containerID string, command []string, tty bool) (*Stream, string, error) {
 	execID, err := e.createExec(ctx, containerID, command, true, tty)
 	if err != nil {
@@ -154,7 +155,7 @@ func (e *Engine) StartExecSession(ctx context.Context, containerID string, comma
 	}
 	s, err := e.stream(ctx, "POST", "/exec/"+execID+"/start", []byte(`{"Detach":false,"Tty":`+strconv.FormatBool(tty)+`}`))
 	if err != nil {
-		return nil, "", err
+		return nil, execID, err
 	}
 	return s, execID, nil
 }

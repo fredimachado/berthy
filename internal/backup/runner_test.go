@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/jobs"
@@ -187,6 +188,10 @@ func openStateEnv(t *testing.T, env string) *state.Store {
 func openStateAt(t *testing.T, dir, env string) *state.Store {
 	t.Helper()
 	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// An empty state is a copy of the migrated template (AGENTS.md).
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	key := filepath.Join(dir, "key")
@@ -514,6 +519,61 @@ func TestABeforeJobThatCannotRunFailsThePreparation(t *testing.T) {
 	if res := g.run("uploads"); res.Run.Status != "failed" || !strings.HasPrefix(res.Run.Detail, "preparation failed") {
 		t.Fatalf("without a scheduler: %+v", res.Run)
 	}
+}
+
+// A backup whose `before` job is held only by a command a timed-out run left running fails its preparation at once: the
+// command may never end, so waiting for it would keep the backup running and its volume claimed without limit. The job
+// stays held, and no second run of it starts.
+func TestABeforeJobThatACommandLeftRunningHoldsFailsThePreparationAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newRig(t)
+		g.m.Jobs = map[string]manifest.Job{"dump": {App: "files", Command: []string{"dump"}}}
+		b := g.m.Backups["uploads"]
+		b.Before = "dump"
+		g.m.Backups["uploads"] = b
+		var mu sync.Mutex
+		started := 0
+		sched := &jobs.Scheduler{
+			Env: "prod", Store: g.st,
+			Manifest: func(context.Context) (manifest.Manifest, error) { return g.m, nil },
+			Runner: jobs.RunnerFunc(func(context.Context, manifest.Manifest, string, manifest.Job, int64) (jobs.Outcome, error) {
+				mu.Lock()
+				started++
+				mu.Unlock()
+				return jobs.Outcome{TimedOut: true, Container: "files-1", Exec: &jobs.LingeringExec{Container: "files-1", ID: "exec-1"}}, nil
+			}),
+			ExecRunning: func(context.Context, jobs.LingeringExec) (bool, error) { return true, nil },
+		}
+		g.runner.Jobs = sched
+		if run, err := sched.RunAndWait(context.Background(), "dump", "manual"); err != nil || run.Status != "failed" {
+			t.Fatalf("job run %+v %v", run, err)
+		}
+		// The deadline only turns a preparation that waits into a failure instead of a hang.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		begin := time.Now()
+		res, err := g.runner.Run(ctx, g.m, "uploads", "manual")
+		if want := "preparation failed: previous run may still be running"; err != nil || res.Run.Status != "failed" || res.Run.Detail != want {
+			t.Fatalf("backup %+v %v, want detail %q", res.Run, err, want)
+		}
+		if waited := time.Since(begin); waited != 0 {
+			t.Fatalf("the backup waited %v", waited)
+		}
+		if rec := g.lastRun("uploads"); rec.Status != "failed" || rec.Detail != "preparation failed: previous run may still be running" {
+			t.Fatalf("recorded: %+v", rec)
+		}
+		if g.docker.count("CreateContainer") != 0 || len(g.objs.keys()) != 0 {
+			t.Fatalf("the archive started: %v %v", g.docker.calls, g.objs.keys())
+		}
+		if _, err := sched.Start(context.Background(), "dump", "manual"); !errors.Is(err, jobs.ErrJobRunning) {
+			t.Fatalf("manual run after the backup: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if started != 1 {
+			t.Fatalf("%d job runs started", started)
+		}
+	})
 }
 
 func TestABeforeJobIsHeldUntilTheArchiveHasEnded(t *testing.T) {

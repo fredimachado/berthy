@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +30,7 @@ type jobFake struct {
 	execExit   int
 	execTail   string
 	execErr    error
+	execID     string // the exec ExecStream names
 	execCmd    []string
 	execTarget string
 	streamOut  string // what the command writes to its stdout when it is streamed
@@ -44,11 +50,11 @@ func (f *jobFake) LogTail(_ context.Context, id string, lines, maxBytes int) (st
 func (f *jobFake) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
 	return f.composeOf, nil
 }
-func (f *jobFake) ExecStream(_ context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, maxBytes int) (int, string, error) {
+func (f *jobFake) ExecStream(_ context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, maxBytes int) (int, string, string, error) {
 	f.log("exec")
 	f.execTarget, f.execCmd = id, command
 	f.stream(stdin, stdout)
-	return f.execExit, f.execTail, f.execErr
+	return f.execExit, f.execTail, f.execID, f.execErr
 }
 
 // AttachStream is the attach of a streamed one-off container: it starts the container, gives it its input and takes its output.
@@ -353,6 +359,41 @@ func TestRunJobOfAComposeAppTimesOutWithTheOutputSoFar(t *testing.T) {
 	}
 }
 
+// Docker cannot stop an exec, so a run that stops waiting for one names it, and the scheduler keeps the job claimed while it
+// runs. A command that ended names none.
+func TestRunJobOfAComposeAppNamesTheExecItStoppedWaitingFor(t *testing.T) {
+	c, f := jobFixture(t)
+	f.composeOf = []engine.ComposeContainer{{ID: "pg-1", Service: "postgres", State: "running", Number: 1}}
+	f.execID = "exec-9"
+	job := manifest.Job{App: "db", Command: []string{"x"}, Timeout: "1m"}
+	want := jobs.LingeringExec{Container: "pg-1", ID: "exec-9"}
+
+	f.execErr = context.DeadlineExceeded
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	out, err := c.RunJob(expired, composeJobManifest(), "dump", job, 17)
+	if err != nil || !out.TimedOut || out.Exec == nil || *out.Exec != want {
+		t.Fatalf("timed out: outcome %+v %v", out, err)
+	}
+
+	f.execErr = context.Canceled
+	cancelled, cancelRun := context.WithCancelCause(context.Background())
+	cancelRun(&jobs.Cancelled{By: "tok"})
+	out, err = c.RunJob(cancelled, composeJobManifest(), "dump", job, 18)
+	if !errors.Is(err, context.Canceled) || out.Exec == nil || *out.Exec != want {
+		t.Fatalf("cancelled: outcome %+v %v", out, err)
+	}
+
+	f.execErr = nil
+	for _, exit := range []int{0, 3} {
+		f.execExit = exit
+		out, err = c.RunJob(context.Background(), composeJobManifest(), "dump", job, 19)
+		if err != nil || out.Exit == nil || *out.Exit != exit || out.Exec != nil {
+			t.Fatalf("exit %d: outcome %+v %v", exit, out, err)
+		}
+	}
+}
+
 func TestRunJobOfAComposeAppSaysWhyItCouldNotRun(t *testing.T) {
 	c, f := jobFixture(t)
 	for _, tc := range []struct {
@@ -440,5 +481,98 @@ func TestImagePreparationPanicDropsTheLease(t *testing.T) {
 	}()
 	if finished != 1 {
 		t.Fatalf("lease finish calls: %d", finished)
+	}
+}
+
+// A cancel that comes after Docker took the start of the exec, and before it answered, may leave the command running, so the run
+// names that exec too. The engine is the real one, against a fake Docker that holds the start until the client leaves.
+func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
+	c, _ := jobFixture(t)
+	dir, err := os.MkdirTemp("", "berthy-exec-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "docker.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		os.RemoveAll(dir)
+		t.Fatal(err)
+	}
+	received := make(chan struct{})
+	// release ends a held /start whether or not the server noticed the client leave: with its body unread, an HTTP/1 server may
+	// not. Teardown closes it, stops new handlers and joins the started ones before it removes the socket directory.
+	release := make(chan struct{})
+	var handlersMu sync.Mutex
+	var handlers sync.WaitGroup
+	closed := false
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlersMu.Lock()
+		if closed {
+			handlersMu.Unlock()
+			return
+		}
+		handlers.Add(1)
+		handlersMu.Unlock()
+		defer handlers.Done()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1.44/containers/json":
+			io.WriteString(w, `[{"Id":"pg1","Names":["/pg1"],"State":"running","Labels":{"com.docker.compose.service":"postgres","com.docker.compose.container-number":"1"}}]`)
+		case "POST /v1.44/containers/pg1/exec":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"Id":"e1"}`)
+		case "POST /v1.44/exec/e1/start":
+			close(received)
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, `{"message":"unexpected"}`, http.StatusNotFound)
+		}
+	})}
+	served := make(chan struct{})
+	go func() { defer close(served); _ = server.Serve(listener) }()
+	defer func() {
+		close(release)
+		handlersMu.Lock()
+		closed = true
+		handlersMu.Unlock()
+		_ = server.Close()
+		<-served
+		handlers.Wait()
+		_ = os.RemoveAll(dir)
+	}()
+	c.Engine = engine.New(path)
+
+	// A run always has its time limit as a deadline; this one is far off, and the cancel ends the run.
+	runCtx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := context.WithTimeout(runCtx, time.Hour)
+	defer stop()
+	type result struct {
+		out jobs.Outcome
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := c.RunJob(ctx, composeJobManifest(), "dump", manifest.Job{App: "db", Service: "postgres", Command: []string{"x"}, Timeout: "1m"}, 20)
+		done <- result{out, err}
+	}()
+	select {
+	case <-received:
+	case got := <-done:
+		t.Fatalf("the run ended before Docker received the start of its exec: %+v %v", got.out, got.err)
+	case <-time.After(testWait):
+		t.Fatal("Docker never received the start of the exec")
+	}
+	cancel(&jobs.Cancelled{By: "tok"})
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) || got.out.Exec == nil || *got.out.Exec != (jobs.LingeringExec{Container: "pg1", ID: "e1"}) {
+			t.Fatalf("outcome %+v %v", got.out, got.err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the run did not end after its cancel")
 	}
 }

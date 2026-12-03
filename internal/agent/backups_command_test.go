@@ -32,7 +32,7 @@ func (e *commandEngine) ComposeContainers(context.Context, string) ([]engine.Com
 	return []engine.ComposeContainer{{ID: "db-1", Service: "db", State: "running", Number: 1}}, nil
 }
 
-func (e *commandEngine) ExecStream(_ context.Context, _ string, command []string, stdin io.Reader, stdout io.Writer, _ int) (int, string, error) {
+func (e *commandEngine) ExecStream(_ context.Context, _ string, command []string, stdin io.Reader, stdout io.Writer, _ int) (int, string, string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.ran = append(e.ran, strings.Join(command, " "))
@@ -43,7 +43,7 @@ func (e *commandEngine) ExecStream(_ context.Context, _ string, command []string
 	if stdout != nil {
 		io.WriteString(stdout, e.dump)
 	}
-	return e.exit, e.stderr, nil
+	return e.exit, e.stderr, "exec-1", nil
 }
 
 func commandRig(t *testing.T) (*backupRig, *commandEngine) {

@@ -621,6 +621,19 @@ func TestNewJobsNeedsStateAndDocker(t *testing.T) {
 	}
 }
 
+// The scheduler asks the agent's Docker whether a Compose job's command that outlived its run has ended. A Docker that cannot
+// be reached cannot say, which keeps the job running.
+func TestNewJobsAsksDockerAboutACommandLeftRunning(t *testing.T) {
+	s := openIngressStore(t)
+	sched := NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock")), &deploy.Controller{Store: s, Environment: "lab"}, nil)
+	if sched.ExecRunning == nil {
+		t.Fatal("the scheduler cannot ask about a command left running")
+	}
+	if running, err := sched.ExecRunning(context.Background(), jobs.LingeringExec{Container: "db-1", ID: "exec-1"}); err == nil || running {
+		t.Fatalf("an unreachable Docker answered: %v %v", running, err)
+	}
+}
+
 func TestAppJobsMatchesImageAndComposeApps(t *testing.T) {
 	s := openIngressStore(t)
 	ctx := context.Background()

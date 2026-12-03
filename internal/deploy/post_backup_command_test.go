@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"berthy/internal/api"
 	"berthy/internal/jobs"
@@ -269,4 +271,64 @@ func TestPostDeployBackupOfAnotherAppRunsNewBeforeJob(t *testing.T) {
 	if len(f.specs) != 1 || !strings.Contains(string(f.specs[0]), image) || !strings.Contains(string(f.specs[0]), "proj-test_newdata") {
 		t.Fatalf("before job did not use verified web release: %s", f.specs)
 	}
+}
+
+// A deploy whose backup hook needs a job that only a command left running holds fails the hook at once instead of waiting,
+// with the deploy lock held, for a command that may never end.
+func TestPostDeployVolumeBackupFailsAtOnceWhileACommandLeftRunningHoldsItsBeforeJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := runManifest("web")
+		c, base, s := runFixture(t, old)
+		c.Engine = &jobFake{runFake: base}
+		// The job ran from the applied manifest and timed out there.
+		old.Jobs = map[string]manifest.Job{"prepare": {App: "web", Role: "web", Command: []string{"prepare"}}}
+		started := 0
+		sched := &jobs.Scheduler{
+			Env: "test", Store: s,
+			Manifest: func(context.Context) (manifest.Manifest, error) { return old, nil },
+			Runner: jobs.RunnerFunc(func(context.Context, manifest.Manifest, string, manifest.Job, int64) (jobs.Outcome, error) {
+				started++
+				return jobs.Outcome{TimedOut: true, Container: "web-1", Exec: &jobs.LingeringExec{Container: "web-1", ID: "exec-1"}}, nil
+			}),
+			ExecRunning: func(context.Context, jobs.LingeringExec) (bool, error) { return true, nil },
+		}
+		c.Backups = heldJobBackup{sched}
+		m := runManifest("web")
+		role := m.Apps["web"].Roles["web"]
+		role.Volumes = []string{"newdata:/data"}
+		m.Apps["web"].Roles["web"] = role
+		m.Jobs = map[string]manifest.Job{"prepare": {App: "web", Role: "web", Command: []string{"prepare"}}}
+		m.Backups = map[string]manifest.Backup{"data": {App: "web", Volume: "newdata", Before: "prepare", Destination: "offsite"}}
+		if err := s.AddClaims(context.Background(), []state.Claim{{Kind: state.ClaimVolume, Name: "proj-test_newdata"}}); err != nil {
+			t.Fatal(err)
+		}
+		if run, err := sched.RunAndWait(context.Background(), "prepare", "manual"); err != nil || run.Status != "failed" {
+			t.Fatalf("job run %+v %v", run, err)
+		}
+		op, _, err := s.Admit(context.Background(), state.Admission{RequestID: "post-held", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := s.Finish(context.Background(), op.ID, state.Outcome{State: "succeeded"}); err != nil {
+				t.Error(err)
+			}
+		})
+		// The deadline only turns a hook that waits into a failure instead of a hang.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		image := "example/web@sha256:" + strings.Repeat("b", 64)
+		p := preparedPlan{Image: image, Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: m}}}
+		begin := time.Now()
+		err = c.runBackupHook(ctx, op.ID, p, "post_hook", 1, "data")
+		if err == nil || hookFailureText(err, "post") != "post-deploy backup failed" || ctx.Err() != nil {
+			t.Fatalf("backup hook: %v (ctx %v)", err, ctx.Err())
+		}
+		if waited := time.Since(begin); waited != 0 {
+			t.Fatalf("the hook waited %v", waited)
+		}
+		if started != 1 {
+			t.Fatalf("%d job runs started", started)
+		}
+	})
 }

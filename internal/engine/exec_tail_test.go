@@ -17,12 +17,12 @@ func TestExecStreamWithoutStdoutKeepsTheLastBytesOfAChattyCommand(t *testing.T) 
 		b.Write(hdr[:])
 		b.WriteString(strings.Repeat("x", 1<<20-4) + "end" + string(rune('0'+i)))
 	}
-	exit, tail, err := execEngine(t, b.String(), "7").ExecStream(execCtx(t), "c1", []string{"true"}, nil, nil, 64<<10)
+	exit, tail, _, err := execEngine(t, b.String(), "7").ExecStream(execCtx(t), "c1", []string{"true"}, nil, nil, 64<<10)
 	if err != nil || exit != 7 || len(tail) != 64<<10 || !strings.HasSuffix(tail, "end2") {
 		t.Fatalf("exec tail: exit %d, %d bytes, %v", exit, len(tail), err)
 	}
 	// Output that fits is returned whole.
-	exit, tail, err = execEngine(t, execFrames(2, 10), "0").ExecStream(execCtx(t), "c1", []string{"true"}, nil, nil, 64<<10)
+	exit, tail, _, err = execEngine(t, execFrames(2, 10), "0").ExecStream(execCtx(t), "c1", []string{"true"}, nil, nil, 64<<10)
 	if err != nil || exit != 0 || tail != strings.Repeat("x", 20) {
 		t.Fatalf("short output: %d %q %v", exit, tail, err)
 	}
@@ -30,7 +30,7 @@ func TestExecStreamWithoutStdoutKeepsTheLastBytesOfAChattyCommand(t *testing.T) 
 
 func TestExecStreamWithoutStdoutRefusesAMalformedStreamButKeepsWhatItRead(t *testing.T) {
 	stream := execFrames(1, 5) + "garbage"
-	_, tail, err := execEngine(t, stream, "0").ExecStream(execCtx(t), "c1", []string{"true"}, nil, nil, 64<<10)
+	_, tail, _, err := execEngine(t, stream, "0").ExecStream(execCtx(t), "c1", []string{"true"}, nil, nil, 64<<10)
 	if err == nil || tail != "xxxxx" {
 		t.Fatalf("malformed stream: %q %v", tail, err)
 	}
