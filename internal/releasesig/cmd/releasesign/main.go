@@ -5,16 +5,14 @@
 //	releasesign verify [--public-key-file <file>] <version> <checksums> <sig>
 //	releasesign keygen
 //
-// sign reads a base64 Ed25519 seed from RELEASE_SIGNING_KEY. verify checks with the keys embedded in internal/releasesig, or
-// with the one key in --public-key-file. keygen prints a new seed and its public key, one base64 line each, for a dry run
-// that must not use the release key.
+// sign reads an Ed25519 seed, written seed:<base64>, from RELEASE_SIGNING_KEY. verify checks with the keys embedded in
+// internal/releasesig, or with the one key, written pub:<base64>, in --public-key-file. keygen prints a new seed and its
+// public key, one labelled line each.
 package main
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -83,8 +81,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		if err != nil {
 			return fail("cannot generate a key")
 		}
-		enc := base64.StdEncoding.EncodeToString
-		fmt.Fprintf(stdout, "%s\n%s\n", enc(priv.Seed()), enc(pub))
+		fmt.Fprintf(stdout, "%s\n%s\n", releasesig.EncodeSeed(priv.Seed()), releasesig.EncodePublicKey(pub))
 		return 0
 	}
 	fmt.Fprint(stderr, usage)
@@ -97,9 +94,12 @@ func readSeed(value string) ([]byte, error) {
 	if value == "" {
 		return nil, errors.New("RELEASE_SIGNING_KEY is not set")
 	}
-	seed, err := base64.StdEncoding.DecodeString(value)
-	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, errors.New("RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes")
+	seed, err := releasesig.ParseSeed(value)
+	switch {
+	case errors.Is(err, releasesig.ErrPublicKeyNotSeed):
+		return nil, errors.New("RELEASE_SIGNING_KEY holds a public key (pub:), not the seed (seed:)")
+	case err != nil:
+		return nil, errors.New("RELEASE_SIGNING_KEY is not seed:<base64 of a 32-byte Ed25519 seed>")
 	}
 	return seed, nil
 }
@@ -109,10 +109,12 @@ func readPublic(path string) (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, errors.New("cannot read the public key file")
 	}
-	line := bytes.TrimSuffix(b, []byte("\n"))
-	key, err := base64.StdEncoding.DecodeString(string(line))
-	if bytes.ContainsAny(line, "\r\n") || err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("the public key file does not hold one base64 Ed25519 public key")
+	key, err := releasesig.ParsePublicKey(strings.TrimSuffix(string(b), "\n"))
+	switch {
+	case errors.Is(err, releasesig.ErrSeedNotPublicKey):
+		return nil, errors.New("the public key file holds a seed (seed:), not a public key (pub:): discard that key pair")
+	case err != nil:
+		return nil, errors.New("the public key file does not hold one line pub:<base64 of a 32-byte Ed25519 public key>")
 	}
 	return key, nil
 }

@@ -42,7 +42,7 @@ func release(t *testing.T) string {
 func writePublic(t *testing.T, dir string, seed []byte) string {
 	t.Helper()
 	p := filepath.Join(dir, "release.pub")
-	if err := os.WriteFile(p, []byte(b64(testPublic(seed))+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("pub:"+b64(testPublic(seed))+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -51,7 +51,7 @@ func writePublic(t *testing.T, dir string, seed []byte) string {
 func TestSignThenVerifyWithAPublicKeyFile(t *testing.T) {
 	dir := release(t)
 	sums, sig := filepath.Join(dir, "checksums.txt"), filepath.Join(dir, "checksums.txt.sig")
-	code, _, stderr := invoke(t, map[string]string{"RELEASE_SIGNING_KEY": b64(testSeed)}, "sign", "v1.0.0", sums, sig)
+	code, _, stderr := invoke(t, map[string]string{"RELEASE_SIGNING_KEY": "seed:" + b64(testSeed)}, "sign", "v1.0.0", sums, sig)
 	if code != 0 {
 		t.Fatalf("sign = %d: %s", code, stderr)
 	}
@@ -71,15 +71,18 @@ func TestSignThenVerifyWithAPublicKeyFile(t *testing.T) {
 
 func TestSignRefusesAMissingOrBadSeed(t *testing.T) {
 	dir := release(t)
-	sums, sig := filepath.Join(dir, "checksums.txt"), filepath.Join(dir, "checksums.txt.sig")
-	short := b64(testSeed[:31])
+	sums := filepath.Join(dir, "checksums.txt")
+	shape := "RELEASE_SIGNING_KEY is not seed:<base64 of a 32-byte Ed25519 seed>\n"
 	for _, tc := range []struct{ name, value, want string }{
 		{"missing", "", "RELEASE_SIGNING_KEY is not set\n"},
-		{"not base64", "not base64!", "RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes\n"},
-		{"31 bytes", short, "RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes\n"},
-		{"a 64-byte private key", b64(ed25519.NewKeyFromSeed(testSeed)), "RELEASE_SIGNING_KEY is not a base64 Ed25519 seed of 32 bytes\n"},
+		{"a public key", "pub:" + b64(testPublic(testSeed)), "RELEASE_SIGNING_KEY holds a public key (pub:), not the seed (seed:)\n"},
+		{"no label", b64(testSeed), shape},
+		{"not base64", "seed:not base64!", shape},
+		{"31 bytes", "seed:" + b64(testSeed[:31]), shape},
+		{"a 64-byte private key", "seed:" + b64(ed25519.NewKeyFromSeed(testSeed)), shape},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			sig := filepath.Join(t.TempDir(), "checksums.txt.sig")
 			code, stdout, stderr := invoke(t, map[string]string{"RELEASE_SIGNING_KEY": tc.value}, "sign", "v1.0.0", sums, sig)
 			if code != 1 || stderr != tc.want || stdout != "" {
 				t.Fatalf("sign = %d %q %q", code, stdout, stderr)
@@ -121,7 +124,9 @@ func TestVerifyRefusals(t *testing.T) {
 		{"a malformed signature", []string{"verify", "--public-key-file", pub, "v1.0.0", sums, write("bad.sig", []byte("nope\n"))}, "checksums.txt.sig is not a release signature\n"},
 		{"a missing signature", []string{"verify", "--public-key-file", pub, "v1.0.0", sums, filepath.Join(dir, "none.sig")}, "cannot read the signature file\n"},
 		{"a missing checksums.txt", []string{"verify", "--public-key-file", pub, "v1.0.0", filepath.Join(dir, "none.txt"), good}, "cannot read the checksums file\n"},
-		{"a bad public key file", []string{"verify", "--public-key-file", write("bad.pub", []byte("short\n")), "v1.0.0", sums, good}, "the public key file does not hold one base64 Ed25519 public key\n"},
+		{"a bad public key file", []string{"verify", "--public-key-file", write("bad.pub", []byte("pub:short\n")), "v1.0.0", sums, good}, "the public key file does not hold one line pub:<base64 of a 32-byte Ed25519 public key>\n"},
+		{"an unlabelled public key file", []string{"verify", "--public-key-file", write("bare.pub", []byte(b64(testPublic(testSeed))+"\n")), "v1.0.0", sums, good}, "the public key file does not hold one line pub:<base64 of a 32-byte Ed25519 public key>\n"},
+		{"a seed in the public key file", []string{"verify", "--public-key-file", write("seed.pub", []byte("seed:"+b64(testSeed)+"\n")), "v1.0.0", sums, good}, "the public key file holds a seed (seed:), not a public key (pub:): discard that key pair\n"},
 		{"a missing public key file", []string{"verify", "--public-key-file", filepath.Join(dir, "none.pub"), "v1.0.0", sums, good}, "cannot read the public key file\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,8 +166,11 @@ func TestKeygenPrintsASeedAndItsPublicKey(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("keygen printed %q", stdout)
 	}
-	seed, err1 := base64.StdEncoding.DecodeString(lines[0])
-	pub, err2 := base64.StdEncoding.DecodeString(lines[1])
+	if !strings.HasPrefix(lines[0], "seed:") || !strings.HasPrefix(lines[1], "pub:") {
+		t.Fatalf("keygen did not label its lines: %q", stdout)
+	}
+	seed, err1 := base64.StdEncoding.DecodeString(strings.TrimPrefix(lines[0], "seed:"))
+	pub, err2 := base64.StdEncoding.DecodeString(strings.TrimPrefix(lines[1], "pub:"))
 	if err1 != nil || err2 != nil || len(seed) != ed25519.SeedSize || !bytes.Equal(pub, testPublic(seed)) {
 		t.Fatalf("keygen printed %q", stdout)
 	}

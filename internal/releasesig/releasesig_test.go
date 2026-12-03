@@ -3,7 +3,9 @@ package releasesig
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -66,10 +68,65 @@ func TestVerifyRefusals(t *testing.T) {
 	})
 }
 
-func TestEmbeddedKeysAreEd25519PublicKeys(t *testing.T) {
-	for i, k := range Keys {
-		if len(k) != ed25519.PublicKeySize {
-			t.Errorf("key %d has %d bytes", i, len(k))
-		}
+// A seed and a public key are both 32 bytes, so only their labels keep one from being pasted where the other belongs.
+func TestParseKeysTakesOnlyLabelledPublicKeys(t *testing.T) {
+	seed, pub := testKey(t, 1)
+	_, other := testKey(t, 2)
+	b64 := base64.StdEncoding.EncodeToString
+	keys, err := parseKeys("pub:"+b64(pub), "pub:"+b64(other))
+	if err != nil || len(keys) != 2 || !bytes.Equal(keys[0], pub) || !bytes.Equal(keys[1], other) {
+		t.Fatalf("parseKeys = %v, %v", keys, err)
+	}
+	for _, tc := range []struct {
+		name, value string
+		want        error
+	}{
+		{"a seed", "seed:" + b64(seed), ErrSeedNotPublicKey},
+		{"no label", b64(pub), ErrPublicKeyShape},
+		{"31 bytes", "pub:" + b64(pub[:31]), ErrPublicKeyShape},
+		{"not base64", "pub:not base64!", ErrPublicKeyShape},
+		{"a line break", "pub:" + b64(pub[:16]) + "\n" + b64(pub[16:]), ErrPublicKeyShape},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys, err := parseKeys("pub:"+b64(other), tc.value)
+			if !errors.Is(err, tc.want) || keys != nil {
+				t.Fatalf("parseKeys = %v, %v; want %v", keys, err, tc.want)
+			}
+			if strings.Contains(err.Error(), tc.value) || strings.Contains(err.Error(), b64(seed)) {
+				t.Fatal("the error repeats the value")
+			}
+		})
+	}
+}
+
+func TestParseSeedTakesOnlyALabelledSeed(t *testing.T) {
+	seed, pub := testKey(t, 1)
+	b64 := base64.StdEncoding.EncodeToString
+	if got, err := ParseSeed("seed:" + b64(seed)); err != nil || !bytes.Equal(got, seed) {
+		t.Fatalf("ParseSeed = %v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		name, value string
+		want        error
+	}{
+		{"a public key", "pub:" + b64(pub), ErrPublicKeyNotSeed},
+		{"no label", b64(seed), ErrSeedShape},
+		{"a 64-byte private key", "seed:" + b64(ed25519.NewKeyFromSeed(seed)), ErrSeedShape},
+		{"empty", "", ErrSeedShape},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := ParseSeed(tc.value); !errors.Is(err, tc.want) || got != nil {
+				t.Fatalf("ParseSeed = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEncodedKeysParseBack(t *testing.T) {
+	seed, pub := testKey(t, 3)
+	gotSeed, err1 := ParseSeed(EncodeSeed(seed))
+	gotPub, err2 := ParsePublicKey(EncodePublicKey(pub))
+	if err1 != nil || err2 != nil || !bytes.Equal(gotSeed, seed) || !bytes.Equal(gotPub, pub) {
+		t.Fatalf("round trip: %v %v", err1, err2)
 	}
 }
