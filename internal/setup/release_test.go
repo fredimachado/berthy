@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -246,4 +250,80 @@ func TestReleaseWithNoKeyRefusesBeforeAnyReleaseRequest(t *testing.T) {
 			t.Errorf("a release request was sent: %q", sc)
 		}
 	}
+}
+
+// The download script itself, run by sh on this machine: the fake server above only models it. The release is served as a
+// file:// URL, which curl reads like any other, and the script's fixed agent path is moved into a temporary directory; the
+// rest of the script runs as setup sends it.
+func TestDownloadScriptStagesOnlyTheVerifiedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the download script runs on the Linux server; Windows has no POSIX sh with sha256sum to run it")
+	}
+	for _, tool := range []string{"sh", "sha256sum", "curl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed here, and the download script needs it", tool)
+		}
+	}
+	root := t.TempDir()
+	release := filepath.Join(root, "release", "v1.2.3")
+	bin := filepath.Join(root, "bin", "berthy")
+	for _, dir := range []string{release, filepath.Dir(bin)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	write(filepath.Join(release, "berthy-linux-amd64"), releaseBinary)
+	live := []byte("the live agent")
+	write(bin, live)
+	download := func(digest string) (string, error) {
+		t.Helper()
+		script := downloadScript("file://"+release, "berthy-linux-amd64", "curl", digest)
+		if strings.Count(script, binPath) < 2 {
+			t.Fatalf("the script no longer names %s twice:\n%s", binPath, script)
+		}
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", strings.ReplaceAll(script, binPath, bin))
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stderr.String(), err
+	}
+	leftovers := func() {
+		t.Helper()
+		if m, _ := filepath.Glob(filepath.Join(filepath.Dir(bin), ".berthy-download.*")); len(m) != 0 {
+			t.Errorf("the download left %v", m)
+		}
+	}
+
+	staged := []byte("a binary staged earlier")
+	write(bin+".new", staged)
+	stderr, err := download(sha256Hex([]byte("\x7fELF another agent")))
+	if err == nil || !strings.Contains(stderr, "checksum mismatch") {
+		t.Fatalf("a mismatch ran with %v: %q", err, stderr)
+	}
+	if !bytes.Equal(read(bin), live) || !bytes.Equal(read(bin+".new"), staged) {
+		t.Fatal("a mismatched download changed the live or the staged binary")
+	}
+	leftovers()
+
+	if stderr, err := download(sha256Hex(releaseBinary)); err != nil {
+		t.Fatalf("a matching download failed: %v: %s", err, stderr)
+	}
+	if !bytes.Equal(read(bin+".new"), releaseBinary) || !bytes.Equal(read(bin), live) {
+		t.Fatal("a matching download did not stage exactly the release, or touched the live binary")
+	}
+	leftovers()
 }
