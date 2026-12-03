@@ -356,3 +356,10 @@
 - Proven: Dropping the inspection wrapper removed the failure fields from all four journal records.
 - Existing violations: 4 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-03: Retain deadlines after Docker sends headers
+- Rule: In Docker JSON reads, retain the body-read cause and request budget beneath the fixed error text because a response can stall after headers arrive.
+- Level: 2. `TestServiceJSONReadPreservesDeadline` exercises both the client and the caller deadline.
+- Proven: Dropping the request error wrapper lost the typed deadline in both cases.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.

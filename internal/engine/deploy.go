@@ -220,7 +220,7 @@ func (e *Engine) jsonRequestAt(ctx context.Context, version, method, path string
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDockerResponse+1))
 	if err != nil {
-		return fmt.Errorf("Docker response read failed") //nolint:staticcheck // Docker is a proper name.
+		return &RequestError{cause: err, deadline: deadline, message: "Docker response read failed"}
 	}
 	if len(b) > maxDockerResponse {
 		return fmt.Errorf("Docker response too large") //nolint:staticcheck // Docker is a proper name.

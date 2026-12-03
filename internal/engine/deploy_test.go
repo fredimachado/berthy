@@ -14,6 +14,57 @@ import (
 	"time"
 )
 
+type deadlineResponseBody struct {
+	ctx context.Context
+}
+
+func (b deadlineResponseBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (deadlineResponseBody) Close() error { return nil }
+
+func TestServiceJSONReadPreservesDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		run    func(context.Context, *Engine) error
+		budget time.Duration
+	}{
+		{"inspect client deadline", func(ctx context.Context, e *Engine) error {
+			_, err := e.InspectService(ctx, "service1")
+			return err
+		}, 5 * time.Second},
+		{"create context deadline", func(ctx context.Context, e *Engine) error {
+			_, err := e.CreateService(ctx, json.RawMessage(`{"Name":"web"}`), nil)
+			return err
+		}, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+					resp := response(http.StatusOK, "")
+					resp.Body = deadlineResponseBody{ctx: r.Context()}
+					return resp, nil
+				})
+				e.client.Timeout = 5 * time.Second
+				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+				defer cancel()
+				started := time.Now()
+				err := tc.run(ctx, e)
+				var requestErr *RequestError
+				if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "Docker response read failed" ||
+					!errors.As(err, &requestErr) || requestErr.RequestDeadline() != tc.budget {
+					t.Fatalf("JSON read error = %v, want fixed text with deadline cause and %v budget", err, tc.budget)
+				}
+				if elapsed := time.Since(started); elapsed != tc.budget {
+					t.Fatalf("JSON read elapsed = %v, want %v", elapsed, tc.budget)
+				}
+			})
+		})
+	}
+}
+
 func TestServiceUpdateRequestDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := fakeEngine(func(r *http.Request) (*http.Response, error) {
