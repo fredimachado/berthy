@@ -496,6 +496,9 @@ func TestExecRunning(t *testing.T) {
 		"gone with its container": {404, `{"message":"No such exec instance: e1"}`, false, true},
 		"daemon failure":          {500, `{"message":"boom"}`, false, false},
 		"not json":                {200, `nope`, false, false},
+		"no running state":        {200, `{}`, false, false},
+		"null running state":      {200, `{"Running":null}`, false, false},
+		"null body":               {200, `null`, false, false},
 	} {
 		d := newFakeDocker(t, map[string]http.HandlerFunc{"GET /v1.44/exec/e1/json": jsonReply(tc.status, tc.reply)})
 		running, err := d.engine.ExecRunning(attachCtx(t), "e1")

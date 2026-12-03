@@ -945,13 +945,13 @@ func (e *Engine) ExecExitCode(ctx context.Context, execID string) (int, error) {
 }
 
 // ExecRunning reports whether an exec still runs. Docker answers 404 for an exec it no longer holds, which removing its
-// container leaves, and that exec has ended.
+// container leaves, and that exec has ended. An answer without a running state is an error, never an exec that ended.
 func (e *Engine) ExecRunning(ctx context.Context, execID string) (bool, error) {
 	p, err := pathID(execID)
 	if err != nil {
 		return false, err
 	}
-	var status struct{ Running bool }
+	var status struct{ Running *bool }
 	err = e.jsonRequest(ctx, "GET", "/exec/"+p+"/json", nil, nil, &status)
 	var notFound *StatusError
 	switch {
@@ -959,8 +959,10 @@ func (e *Engine) ExecRunning(ctx context.Context, execID string) (bool, error) {
 		return false, nil
 	case err != nil:
 		return false, err
+	case status.Running == nil:
+		return false, fmt.Errorf("Docker exec has no running state") //nolint:staticcheck // Docker is a proper name.
 	}
-	return status.Running, nil
+	return *status.Running, nil
 }
 func (e *Engine) InventoryImages(ctx context.Context) ([]InventoryImage, error) {
 	var x []InventoryImage
