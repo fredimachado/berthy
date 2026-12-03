@@ -83,7 +83,7 @@ func gatePreHookStartReceipt(t *testing.T, f *preHookCancelFake) (*state.Store, 
 	preHookStartGates.Store(id, f)
 	t.Cleanup(func() { preHookStartGates.Delete(id) })
 	dir := t.TempDir()
-	s := openStoreWithOpener(t, dir, state.Open, true)
+	s := openStoreWithOpener(t, dir, state.Open)
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)

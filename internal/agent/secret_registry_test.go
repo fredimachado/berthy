@@ -50,6 +50,9 @@ func newSecretFixture(t *testing.T) *secretFixture {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)

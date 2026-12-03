@@ -13,12 +13,12 @@ import (
 // OpenForTest opens a disposable state store without durable SQLite flushes.
 // It is for tests only.
 func OpenForTest(stateDir, keyFile, environment string) (*Store, error) {
-	return open(stateDir, keyFile, environment, "OFF", false)
+	return open(stateDir, keyFile, environment, "OFF", true)
 }
 
 var freshTestDatabases sync.Map
 
-// AllowFreshDatabase permits Open to initialize a database in dir for this test.
+// AllowFreshDatabase permits Open and OpenForTest to initialize a database in dir for this test.
 // The test must own dir.
 func AllowFreshDatabase(t testing.TB, dir string) {
 	t.Helper()

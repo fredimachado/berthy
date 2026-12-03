@@ -461,6 +461,9 @@ func TestRestartRefusesAServiceOfAnotherProjectThanTheAppliedRelease(t *testing.
 			os.Chmod(dir, 0700)
 			key := filepath.Join(dir, "key")
 			os.WriteFile(key, make([]byte, 32), 0600)
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
 			s, err := state.OpenForTest(dir, key, "stage")
 			if err != nil {
 				t.Fatal(err)
@@ -497,6 +500,9 @@ func TestScaleToZeroStopsTheRole(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
@@ -644,6 +650,9 @@ func TestPruneProtectsContainersAndRetainedReleases(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
@@ -738,6 +747,9 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
@@ -857,6 +869,9 @@ func TestWaitWithoutRoleChecksAllBindings(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
@@ -998,6 +1013,9 @@ func TestExecPlanNamesTheCommandSoAPersonCanReviewIt(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
