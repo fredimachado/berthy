@@ -2,7 +2,8 @@
 # 17-key-rotate proves `key rotate` on the real agent. A secret reaches its container before a rotation and after it, on the
 # next deploy. A dry run changes nothing. The rotation prints key IDs and the command that copies the key, never a key; it
 # keeps the old key as <key>.prev, records key_rotate in the audit log and shows a state_key check in the doctor. An agent
-# token cannot rotate. The agent starts again with only the new key, and refuses the environment with only the old one.
+# token cannot rotate. The agent starts again with only the new key, and refuses the environment with only the old one. A
+# rotation whose key files cannot be renamed leaves key.next, and another rotation is refused until a restart settles it.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -120,5 +121,36 @@ expect_code "the agent starts again with the new key" 0 "$code"
 out=$(adm secret list 2>&1); code=$?
 expect_code "secret list with the new key" 0 "$code" "$out"
 expect_contains "WEB_DB is still stored after the restarts" "$out" "WEB_DB"
+
+# 9. A leftover key.prev.tmp keeps the agent from renaming its key files: the rotation commits, so the state is sealed with
+# the key in key.next. Another rotation, a dry run included, is refused and leaves key.next as it was. A restart settles it.
+incomplete="its key files are not in place yet"
+settled_sum=$(key_sum)
+mkdir "$key.prev.tmp" && touch "$key.prev.tmp/obstacle"
+out=$(adm key rotate 2>&1); code=$?
+expect_code "a rotation whose key files cannot be renamed fails" 1 "$code" "$out"
+expect_contains "it says the key files are not in place" "$out" "$incomplete"
+expect_eq "the key file still holds the settled key" "$settled_sum" "$(key_sum)"
+if [ -f "$key.next" ]; then pass "the new key is in key.next"; else fail "the new key is in key.next" "it is missing"; fi
+rm -rf "$key.prev.tmp"
+next_sum=$(sha256sum "$key.next" | cut -d' ' -f1)
+out=$(adm key rotate 2>&1); code=$?
+expect_code "a rotation while key.next exists is refused" 1 "$code" "$out"
+expect_contains "the refusal says the key files are not in place" "$out" "$incomplete"
+out=$(adm key rotate --dry-run 2>&1); code=$?
+expect_code "a dry run while key.next exists is refused" 1 "$code" "$out"
+expect_contains "the dry run's refusal says the key files are not in place" "$out" "$incomplete"
+expect_eq "the refusals leave key.next as it was" "$next_sum" "$(sha256sum "$key.next" | cut -d' ' -f1)"
+expect_eq "the refusals leave the key file as it was" "$settled_sum" "$(key_sum)"
+stop_agent
+start_agent >/dev/null 2>&1; code=$?
+expect_code "the agent starts and settles the key files" 0 "$code"
+expect_eq "the key file holds the key from key.next" "$next_sum" "$(key_sum)"
+if [ -e "$key.next" ]; then fail "no key.next is left after the restart" "it exists"; else pass "no key.next is left after the restart"; fi
+out=$(adm secret list 2>&1); code=$?
+expect_code "secret list after the settled rotation" 0 "$code" "$out"
+expect_contains "WEB_DB is still stored after the settled rotation" "$out" "WEB_DB"
+out=$(adm key rotate 2>&1); code=$?
+expect_code "the settled agent rotates again" 0 "$code" "$out"
 
 finish
