@@ -1,0 +1,55 @@
+package deploy
+
+import (
+	"maps"
+	"strings"
+
+	"berthy/internal/engine"
+)
+
+// Compose (v5.5.1 reconcileVolumes, v2.38.2 ensureVolume) records the hash of a volume's configuration (name, driver,
+// driver_opts, external and labels) in the com.docker.compose.config-hash label when it creates the volume, and never
+// changes an existing volume. When the file's configuration no longer matches, up asks whether to recreate the volume,
+// which loses its data; with no terminal it takes the empty answer as no, keeps the volume and exits 0. A deploy would
+// then record a release whose volume configuration Docker does not hold, so the plan refuses it.
+
+// composeLabelPrefix starts the labels Compose writes on what it creates. They are not the user's configuration.
+const composeLabelPrefix = "com.docker.compose."
+
+// composeVolumeDiverged reports whether Compose would keep an existing volume whose configuration differs from want.
+// Compose compares only a volume that carries its config-hash label and, in v5.5.1, belongs to this project: never one
+// berthy restore, a person or another tool created. The values are compared instead of Compose's hash: the driver ("" is
+// local), the driver options and the labels other than Compose's own. A volume with the same values matches whatever
+// its hash label says, since its configuration is the file's.
+func composeVolumeDiverged(project string, want composeConfigVolume, live engine.VolumeInfo) bool {
+	if live.Labels[composeLabelPrefix+"config-hash"] == "" || live.Labels[composeLabelPrefix+"project"] != project {
+		return false
+	}
+	return volumeDriver(want.Driver) != volumeDriver(live.Driver) || !maps.Equal(want.DriverOpts, live.Options) ||
+		!maps.Equal(userLabels(want.Labels), userLabels(live.Labels))
+}
+
+// volumeDriver is a volume's driver, local when none is named, as Docker and Compose's hash both take it.
+func volumeDriver(driver string) string {
+	if driver == "" {
+		return "local"
+	}
+	return driver
+}
+
+// userLabels returns labels without Compose's own.
+func userLabels(labels map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range labels {
+		if !strings.HasPrefix(k, composeLabelPrefix) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// composeVolumeBlocker refuses a deploy that would change the configuration of the existing volume with Compose key key.
+// It names the key only: a label or option value can hold a secret.
+func composeVolumeBlocker(key string) string {
+	return "volume " + key + " keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name"
+}

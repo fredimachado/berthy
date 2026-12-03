@@ -221,6 +221,9 @@ type composeDocker struct {
 	*positiveEngine
 	containers []engine.ComposeContainer
 	volumes    map[string]bool
+	// volumeInfo answers InspectVolume for a volume it names, which also exists; any other volume in volumes is a plain
+	// local volume.
+	volumeInfo map[string]engine.VolumeInfo
 	// projectVolumes are the volumes Compose created for the project, found by label.
 	projectVolumes []string
 	// imageContent answers InspectImageContent; nil holds every image with the ID "image".
@@ -265,10 +268,14 @@ func runningComposeSnapshot(id string) engine.ContainerSnapshot {
 }
 
 func (d *composeDocker) VolumeExists(_ context.Context, name string) (bool, error) {
-	return d.volumes[name], nil
+	_, described := d.volumeInfo[name]
+	return d.volumes[name] || described, nil
 }
 
 func (d *composeDocker) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	if info, ok := d.volumeInfo[name]; ok {
+		return info, nil
+	}
 	if !d.volumes[name] {
 		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
 	}

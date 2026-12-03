@@ -78,7 +78,7 @@ const (
 
 // composeMessage matches the refusals a Compose plan, an adoption or an exec can name a service, port or app in. Only these
 // dynamic texts are public besides the fixed Refusal values.
-var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
+var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|volume [A-Za-z0-9_.-]{1,128} keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run berthy stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
 
 // composeHash matches one config hash printed by `compose config --hash`.
 var composeHash = regexp.MustCompile(`^[A-Za-z0-9:._-]{8,256}$`)
@@ -323,6 +323,7 @@ type composeConfigVolume struct {
 	Name       string            `json:"name"`
 	Driver     string            `json:"driver,omitempty"`
 	DriverOpts map[string]string `json:"driver_opts,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
 	External   json.RawMessage   `json:"external,omitempty"`
 }
 
@@ -391,9 +392,10 @@ type composeInputs struct {
 	Config        composeConfigFile
 	Hashes        map[string]string
 	Containers    []engine.ComposeContainer
-	VolumeExists  map[string]bool            // by resolved volume name, for every non-external volume
-	HostVolumes   map[string]bool            // by Compose volume key
-	Expected      map[string]composeExpected // by service; nil unless the app is stateful (then only the hash is compared)
+	VolumeExists  map[string]bool              // by resolved volume name, for every non-external volume
+	Volumes       map[string]engine.VolumeInfo // by resolved volume name, what Docker reports for each existing non-external volume
+	HostVolumes   map[string]bool              // by Compose volume key
+	Expected      map[string]composeExpected   // by service; nil unless the app is stateful (then only the hash is compared)
 	// Unresolved are the services Compose hashes with their references resolved (resolvedHash) whose resolved hash could
 	// not be read. Their plain hash proves nothing, so an existing container of one is recreated.
 	Unresolved map[string]bool
@@ -509,6 +511,10 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		action := "keep"
 		if !in.VolumeExists[v.Name] {
 			action = "create"
+		} else if live, ok := in.Volumes[v.Name]; ok && composeVolumeDiverged(in.Project, v, live) {
+			// Compose keeps the volume as it is, so the plan says keep; the deploy may not claim the file's configuration.
+			// This applies to administrators and adoptions too: only a new volume takes a new configuration.
+			blockers = append(blockers, composeVolumeBlocker(key))
 		}
 		plan.Volumes = append(plan.Volumes, ComposeVolume{Name: v.Name, Action: action})
 	}
@@ -750,6 +756,31 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	inspector, _ := c.Engine.(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
+	// inspected holds what Docker reports by volume name, so each volume is inspected once; a volume Docker does not hold
+	// is recorded as absent.
+	inspected := map[string]engine.VolumeInfo{}
+	absent := map[string]bool{}
+	inspect := func(name string) (engine.VolumeInfo, bool, error) {
+		if info, ok := inspected[name]; ok {
+			return info, true, nil
+		}
+		if absent[name] {
+			return engine.VolumeInfo{}, false, nil
+		}
+		if inspector == nil {
+			return engine.VolumeInfo{}, false, errComposeUnavailable
+		}
+		info, err := inspector.InspectVolume(ctx, name)
+		switch {
+		case statusIs(err, 404):
+			absent[name] = true
+			return engine.VolumeInfo{}, false, nil
+		case err != nil:
+			return engine.VolumeInfo{}, false, errComposePlan
+		}
+		inspected[name] = info
+		return info, true, nil
+	}
 	hostVolumes := map[string]bool{}
 	for _, service := range cfg.Services {
 		for _, mount := range service.Volumes {
@@ -757,19 +788,17 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			if mount.Type != "volume" || !ok {
 				continue
 			}
-			if inspector == nil {
-				return composeChecked{}, errComposeUnavailable
+			info, found, err := inspect(volume.Name)
+			if err != nil {
+				return composeChecked{}, err
 			}
-			info, err := inspector.InspectVolume(ctx, volume.Name)
-			if err != nil && !statusIs(err, 404) {
-				return composeChecked{}, errComposePlan
-			}
-			if err == nil && ((info.Driver != "" && info.Driver != "local") || len(info.Options) > 0) {
+			if found && ((info.Driver != "" && info.Driver != "local") || len(info.Options) > 0) {
 				hostVolumes[mount.Source] = true
 			}
 		}
 	}
 	exists := map[string]bool{}
+	live := map[string]engine.VolumeInfo{}
 	for _, key := range sortedKeys(cfg.Volumes) {
 		v := cfg.Volumes[key]
 		if v.external() {
@@ -778,11 +807,14 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		if v.Name == "" {
 			return composeChecked{}, errComposeConfig
 		}
-		found, err := ce.VolumeExists(ctx, v.Name)
+		info, found, err := inspect(v.Name)
 		if err != nil {
-			return composeChecked{}, errComposePlan
+			return composeChecked{}, err
 		}
 		exists[v.Name] = found
+		if found {
+			live[v.Name] = info
+		}
 	}
 	in := composeInputs{
 		Project:       project,
@@ -797,6 +829,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		Unresolved:    unresolved,
 		Containers:    containers,
 		VolumeExists:  exists,
+		Volumes:       live,
 		HostVolumes:   hostVolumes,
 		Expected:      expected,
 	}
