@@ -6,7 +6,7 @@
 # It builds the binaries (unless --no-build). Then, for each scenario (default: every scenarios/*.sh in name order), it
 # builds a fresh fixture with setup.sh and runs the scenario, so scenarios are independent. A name such as 00-smoke, or the
 # file name 00-smoke.sh, selects scenarios/00-smoke.sh. Afterwards it stops the fixture with stop.sh unless --keep is
-# given, prints a summary, and exits 1 when any scenario failed.
+# given, prints a summary, and exits 1 when any scenario fails or Docker stops answering.
 #
 # The logs of each scenario are kept under $E2E_ROOT/runs/<scenario>, because setup clears $E2E_ROOT/logs for the next one.
 set -uo pipefail
@@ -63,7 +63,21 @@ fi
 
 results=()
 failed=0
-for name in "${names[@]}"; do
+docker_stopped=0
+for index in "${!names[@]}"; do
+  name=${names[index]}
+  if ! D_TIMEOUT=30 d info >/dev/null 2>&1; then
+    if [ "$index" -eq 0 ]; then
+      echo "Docker stopped answering before $name; the remaining scenarios did not run"
+    else
+      echo "Docker stopped answering after ${names[index-1]}; the remaining scenarios did not run"
+    fi
+    docker_stopped=1
+    for skipped in "${names[@]:index}"; do
+      results+=("NOT RUN  $skipped")
+    done
+    break
+  fi
   echo "== $name"
   if bash "$DIR/setup.sh"; then
     bash "$DIR/scenarios/$name.sh"
@@ -86,6 +100,8 @@ done
 
 if [ "$keep" -eq 1 ]; then
   echo "--keep: the fixture is still running; stop it with stop.sh"
+elif [ "$docker_stopped" -eq 1 ]; then
+  timeout --kill-after=1s 30s bash "$DIR/stop.sh" || echo "stop.sh reported a problem" >&2
 else
   bash "$DIR/stop.sh" || echo "stop.sh reported a problem" >&2
 fi
@@ -95,8 +111,8 @@ for line in "${results[@]}"; do
   echo "  $line"
 done
 
-if [ "$failed" -eq 0 ]; then
-  exit 0
+if [ "$failed" -gt 0 ]; then
+  echo "$failed scenario(s) failed"
+  exit 1
 fi
-echo "$failed scenario(s) failed"
-exit 1
+exit "$docker_stopped"

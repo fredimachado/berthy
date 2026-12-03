@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"berthy/internal/engine"
@@ -256,19 +257,65 @@ const (
 	compensationFailed  = "compensation: failed"
 )
 
+func compensationSteps(err error) []error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var steps []error
+		for _, e := range joined.Unwrap() {
+			steps = append(steps, compensationSteps(e)...)
+		}
+		return steps
+	}
+	return []error{err}
+}
+
 func compensationMessages(err error) []string {
 	var messages []string
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, e := range joined.Unwrap() {
-			messages = append(messages, compensationMessages(e)...)
+	for _, step := range compensationSteps(err) {
+		switch message := step.Error(); message {
+		case compensationIntents, compensationChanged, compensationUpdate, compensationHealth, compensationRemove:
+			messages = append(messages, message)
+		default:
+			messages = append(messages, compensationFailed)
 		}
-		return messages
 	}
-	switch err.Error() {
-	case compensationIntents, compensationChanged, compensationUpdate, compensationHealth, compensationRemove:
-		return []string{err.Error()}
+	return messages
+}
+
+type compensationStepError struct {
+	message  string
+	cause    error
+	deadline time.Duration
+}
+
+func (e *compensationStepError) Error() string { return e.message }
+func (e *compensationStepError) Unwrap() error { return e.cause }
+
+func compensationDeadline(ctx context.Context) time.Duration {
+	if cutoff, ok := ctx.Deadline(); ok {
+		return max(0, time.Until(cutoff))
+	}
+	return 0
+}
+
+func compensationAttributes(err error) []slog.Attr {
+	var step *compensationStepError
+	if !errors.As(err, &step) {
+		return nil
+	}
+	deadline := step.deadline
+	var request *engine.RequestError
+	if errors.As(step.cause, &request) {
+		deadline = request.RequestDeadline()
+	}
+	attrs := []slog.Attr{slog.Int64("deadline_ms", deadline.Milliseconds())}
+	var status *engine.StatusError
+	switch {
+	case errors.As(step.cause, &status):
+		return append(attrs, slog.String("failure", "status"), slog.Int("status", status.Code))
+	case errors.Is(step.cause, context.DeadlineExceeded):
+		return append(attrs, slog.String("failure", "timeout"))
 	default:
-		return []string{compensationFailed}
+		return append(attrs, slog.String("failure", "transport"))
 	}
 }
 
@@ -282,33 +329,40 @@ func (c *Controller) compensateRollout(ctx context.Context, app string, intents 
 			e = c.restoreUpdate(ctx, app, i)
 		case "create":
 			e = c.removeCreated(ctx, i)
-			if e != nil {
-				e = errors.New(compensationRemove)
-			}
 		}
 		combined = errors.Join(combined, e)
 	}
 	return combined
 }
+
+func (c *Controller) inspectCompensationService(ctx context.Context, name, message string) (engine.ServiceSnapshot, error) {
+	deadline := compensationDeadline(ctx)
+	live, err := c.Engine.InspectService(ctx, name)
+	if err != nil {
+		return live, &compensationStepError{message: message, cause: err, deadline: deadline}
+	}
+	return live, nil
+}
+
 func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
-	live, e := c.Engine.InspectService(ctx, i.Name)
+	live, e := c.inspectCompensationService(ctx, i.Name, compensationRemove)
 	if e != nil {
 		var status *engine.StatusError
 		if errors.As(e, &status) && status.Code == 404 {
 			return nil
 		}
-		return errors.New("recovery inspection failed")
+		return e
 	}
 	var receipt struct {
 		ID   string          `json:"id"`
 		Spec json.RawMessage `json:"spec"`
 	}
 	if json.Unmarshal(i.Receipt, &receipt) != nil {
-		return errors.New("service receipt invalid")
+		return errors.New(compensationRemove)
 	}
 	if receipt.ID != "" {
 		if live.ID != receipt.ID || !sameSpec(live.Spec, receipt.Spec) {
-			return errors.New("service ownership uncertain")
+			return errors.New(compensationRemove)
 		}
 	} else {
 		var owner struct {
@@ -321,23 +375,27 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 			}
 		}
 		if live.ID == "" || i.Generation == "" || json.Unmarshal(live.Spec, &owner) != nil || owner.Labels["berthy.operation"] != i.Generation || owner.TaskTemplate.ContainerSpec.Labels["berthy.operation"] != i.Generation || !matchesStoredSpec(i.Desired, live.Spec) {
-			return errors.New("service ownership uncertain")
+			return errors.New(compensationRemove)
 		}
 	}
+	deadline := compensationDeadline(ctx)
 	if e = c.Engine.DeleteService(ctx, live.ID); e != nil {
-		return errors.New("service cleanup failed")
+		return &compensationStepError{message: compensationRemove, cause: e, deadline: deadline}
 	}
-	_, e = c.Engine.InspectService(ctx, i.Name)
+	_, e = c.inspectCompensationService(ctx, i.Name, compensationRemove)
+	if e == nil {
+		return errors.New(compensationRemove)
+	}
 	var status *engine.StatusError
-	if !errors.As(e, &status) || status.Code != 404 {
-		return errors.New("service cleanup unconfirmed")
+	if errors.As(e, &status) && status.Code == 404 {
+		return nil
 	}
-	return nil
+	return e
 }
 func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Intent) error {
-	live, err := c.Engine.InspectService(ctx, i.Name)
+	live, err := c.inspectCompensationService(ctx, i.Name, "bound service recovery inspection failed")
 	if err != nil {
-		return errors.New("bound service recovery inspection failed")
+		return err
 	}
 	if live.ID != i.ServiceID {
 		return errors.New(compensationChanged)
@@ -350,12 +408,17 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		if err != nil {
 			return err
 		}
+		deadline := compensationDeadline(ctx)
 		if err = c.Engine.UpdateService(ctx, live.ID, live.Version, i.Before, auth); err != nil {
-			return errors.New(compensationUpdate)
+			return &compensationStepError{message: compensationUpdate, cause: err, deadline: deadline}
 		}
-		live, err = c.Engine.InspectService(ctx, i.Name)
-		if err != nil || live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
-			return errors.New("service restoration unconfirmed")
+		const unconfirmed = "service restoration unconfirmed"
+		live, err = c.inspectCompensationService(ctx, i.Name, unconfirmed)
+		if err != nil {
+			return err
+		}
+		if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
+			return errors.New(unconfirmed)
 		}
 	}
 	var before struct {

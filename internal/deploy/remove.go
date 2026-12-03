@@ -45,6 +45,8 @@ const (
 var (
 	// removeServiceWait is how long a removal waits for a deleted service to disappear.
 	removeServiceWait = time.Minute
+	// removeServiceCommitTimeout bounds the Swarm commit before waiting for disappearance.
+	removeServiceCommitTimeout = 30 * time.Second
 	// removeVolumeWait is how long a removal waits for the containers of a deleted service to let go of a volume before it
 	// reports the volume as in use.
 	removeVolumeWait = 20 * time.Second
@@ -589,7 +591,10 @@ func (c *Controller) deleteBoundService(ctx context.Context, i state.Intent) err
 	if err != nil || live.ID != i.ServiceID {
 		return errors.New("bound service changed")
 	}
-	if err = c.Engine.DeleteService(ctx, live.ID); err != nil && !serviceMissing(err) {
+	commitCtx, cancelCommit := context.WithTimeout(ctx, removeServiceCommitTimeout)
+	err = c.Engine.DeleteService(commitCtx, live.ID)
+	cancelCommit()
+	if err != nil && !serviceMissing(err) {
 		return err
 	}
 	deadline := time.Now().Add(removeServiceWait)
@@ -847,5 +852,5 @@ func (c *Controller) recoverRemove(ctx context.Context, op state.Operation, inte
 	if op.Kind == "destroy" {
 		interrupted = errDestroyInterrupted
 	}
-	return c.finish(ctx, op, state.Outcome{State: "interrupted", Err: string(interrupted)}, target{})
+	return c.finishRecovery(ctx, op, state.Outcome{State: "interrupted", Err: string(interrupted)})
 }

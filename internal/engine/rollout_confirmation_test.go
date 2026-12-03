@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestUpdateServiceClassifiesSwarmVersionConflict(t *testing.T) {
@@ -28,7 +29,9 @@ func TestUpdateServiceClassifiesSwarmVersionConflict(t *testing.T) {
 			e := fakeEngine(func(*http.Request) (*http.Response, error) {
 				return response(tc.status, tc.body), nil
 			})
-			err := e.UpdateService(t.Context(), "id", 9, []byte(`{"Name":"svc"}`), nil)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			err := e.UpdateService(ctx, "id", 9, []byte(`{"Name":"svc"}`), nil)
 			if errors.Is(err, ErrServiceVersionConflict) != tc.confirmed {
 				t.Fatalf("UpdateService error = %v, confirmed conflict want %t", err, tc.confirmed)
 			}

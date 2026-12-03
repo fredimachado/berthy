@@ -112,70 +112,115 @@ func authHeader(auth *RegistryAuth) (string, error) {
 // dockerAPI is the API version of every request but the image content inspect, which needs 1.48 for manifest data.
 const dockerAPI = "v1.44"
 
-func (e *Engine) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
-	return e.requestAt(ctx, dockerAPI, method, path, body, auth, stream)
+// ErrTransport means the Docker request failed before an HTTP response arrived.
+var ErrTransport = errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
+
+// RequestError preserves the cause and the time available to the request when it started.
+type RequestError struct {
+	cause    error
+	deadline time.Duration
+	message  string
 }
 
-func (e *Engine) requestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
-	resp, err := e.sendRequest(ctx, version, method, path, body, auth, stream)
+func (e *RequestError) Error() string {
+	if e.message != "" {
+		return e.message
+	}
+	return e.cause.Error()
+}
+
+func (e *RequestError) Unwrap() error { return e.cause }
+
+func (e *RequestError) RequestDeadline() time.Duration { return e.deadline }
+
+// A nonempty requestDeadline requires a context deadline and supplies the refusal when it is missing.
+type requestDeadline string
+
+const (
+	clientDeadline          requestDeadline = ""
+	streamDeadline          requestDeadline = "Docker stream requires a deadline"
+	serviceMutationDeadline requestDeadline = "Docker service mutation requires a deadline"
+)
+
+func (e *Engine) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, error) {
+	resp, _, err := e.requestAt(ctx, dockerAPI, method, path, body, auth, limit)
+	return resp, err
+}
+
+func (e *Engine) requestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
+	resp, deadline, err := e.sendRequest(ctx, version, method, path, body, auth, limit)
 	if err != nil {
-		return nil, err
+		return nil, deadline, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
-		return nil, &StatusError{Code: resp.StatusCode}
+		return nil, deadline, &RequestError{cause: &StatusError{Code: resp.StatusCode}, deadline: deadline}
 	}
-	return resp, nil
+	return resp, deadline, nil
 }
 
-func (e *Engine) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, stream bool) (*http.Response, error) {
+func (e *Engine) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker/"+version+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("invalid Docker request")
+		return nil, 0, fmt.Errorf("invalid Docker request")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	h, err := authHeader(auth)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if h != "" {
 		req.Header.Set("X-Registry-Auth", h)
 	}
 	client := e.client
-	if stream {
+	cutoff, bounded := ctx.Deadline()
+	if limit != clientDeadline {
+		if !bounded {
+			return nil, 0, errors.New(string(limit))
+		}
 		client = &http.Client{Transport: e.client.Transport}
-		if _, ok := ctx.Deadline(); !ok {
-			return nil, fmt.Errorf("Docker stream requires a deadline") //nolint:staticcheck // Docker is a proper name.
+	}
+	deadline := client.Timeout
+	if bounded {
+		remaining := max(0, time.Until(cutoff))
+		if deadline == 0 || remaining < deadline {
+			deadline = remaining
 		}
 	}
 	resp, err := doDocker(client, req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if cause := ctx.Err(); cause != nil {
+			return nil, deadline, &RequestError{cause: cause, deadline: deadline}
 		}
-		return nil, fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, deadline, &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
+		}
+		return nil, deadline, &RequestError{cause: ErrTransport, deadline: deadline}
 	}
-	return resp, nil
+	return resp, deadline, nil
 }
 func (e *Engine) jsonRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, out any) error {
-	return e.jsonRequestAt(ctx, dockerAPI, method, path, body, auth, out)
+	return e.jsonRequestAt(ctx, dockerAPI, method, path, body, auth, out, clientDeadline)
 }
 
-func (e *Engine) jsonRequestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, out any) error {
-	resp, err := e.requestAt(ctx, version, method, path, body, auth, false)
+func (e *Engine) jsonRequestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, out any, limit requestDeadline) error {
+	resp, deadline, err := e.requestAt(ctx, version, method, path, body, auth, limit)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if out == nil {
 		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse))
-		return err
+		if err != nil {
+			return &RequestError{cause: err, deadline: deadline}
+		}
+		return nil
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDockerResponse+1))
 	if err != nil {
-		return fmt.Errorf("Docker response read failed") //nolint:staticcheck // Docker is a proper name.
+		return &RequestError{cause: err, deadline: deadline, message: "Docker response read failed"}
 	}
 	if len(b) > maxDockerResponse {
 		return fmt.Errorf("Docker response too large") //nolint:staticcheck // Docker is a proper name.
@@ -207,7 +252,7 @@ func (e *Engine) CreateService(ctx context.Context, spec json.RawMessage, auth *
 		return "", fmt.Errorf("invalid service spec")
 	}
 	var x struct{ ID string }
-	err := e.jsonRequest(ctx, "POST", "/services/create", spec, auth, &x)
+	err := e.jsonRequestAt(ctx, dockerAPI, "POST", "/services/create", spec, auth, &x, serviceMutationDeadline)
 	return x.ID, err
 }
 func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *RegistryAuth) error {
@@ -218,12 +263,13 @@ func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, s
 	if !validSpec(spec) {
 		return fmt.Errorf("invalid service spec")
 	}
-	resp, err := e.sendRequest(ctx, dockerAPI, "POST", "/services/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, auth, false)
+	resp, deadline, err := e.sendRequest(ctx, dockerAPI, "POST", "/services/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, auth, serviceMutationDeadline)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		status := &StatusError{Code: resp.StatusCode}
 		// Docker 28.5.2 exposes this Swarm refusal as a generic HTTP 500 with only a message.
 		if resp.StatusCode == http.StatusInternalServerError {
 			const limit = 4096
@@ -233,20 +279,23 @@ func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, s
 			data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 			if err == nil && len(data) <= limit && strictjson.Unmarshal(data, &body) == nil &&
 				body.Message == "rpc error: code = Unknown desc = update out of sequence" {
-				return ErrServiceVersionConflict
+				return &RequestError{cause: errors.Join(ErrServiceVersionConflict, status), deadline: deadline, message: ErrServiceVersionConflict.Error()}
 			}
 		}
-		return &StatusError{Code: resp.StatusCode}
+		return &RequestError{cause: status, deadline: deadline}
 	}
 	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse))
-	return err
+	if err != nil {
+		return &RequestError{cause: err, deadline: deadline}
+	}
+	return nil
 }
 func (e *Engine) DeleteService(ctx context.Context, id string) error {
 	p, err := pathID(id)
 	if err != nil {
 		return err
 	}
-	return e.jsonRequest(ctx, "DELETE", "/services/"+p, nil, nil, nil)
+	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/services/"+p, nil, nil, nil, serviceMutationDeadline)
 }
 func (e *Engine) InspectNetwork(ctx context.Context, name string) (Network, error) {
 	p, err := pathID(name)
@@ -285,7 +334,7 @@ func (e *Engine) PullImage(ctx context.Context, ref string, auth *RegistryAuth) 
 		return err
 	}
 	q := url.Values{"fromImage": {ref}}
-	resp, err := e.request(ctx, "POST", "/images/create?"+q.Encode(), nil, auth, true)
+	resp, err := e.request(ctx, "POST", "/images/create?"+q.Encode(), nil, auth, streamDeadline)
 	if err != nil {
 		return err
 	}
@@ -537,7 +586,7 @@ func (e *Engine) StopContainer(ctx context.Context, id string, seconds int) erro
 	// the pooled client's cap, so the stop is bounded by the grace it asks for plus a margin instead.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second+stopMargin)
 	defer cancel()
-	resp, err := e.request(ctx, "POST", "/containers/"+p+"/stop?t="+strconv.Itoa(seconds), nil, nil, true)
+	resp, err := e.request(ctx, "POST", "/containers/"+p+"/stop?t="+strconv.Itoa(seconds), nil, nil, streamDeadline)
 	if err != nil {
 		return err
 	}
@@ -554,7 +603,7 @@ func (e *Engine) WaitContainer(ctx context.Context, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	resp, err := e.request(ctx, "POST", "/containers/"+p+"/wait?condition=not-running", nil, nil, true)
+	resp, err := e.request(ctx, "POST", "/containers/"+p+"/wait?condition=not-running", nil, nil, streamDeadline)
 	if err != nil {
 		return 0, err
 	}
@@ -640,7 +689,7 @@ func (e *Engine) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := e.request(ctx, "GET", "/containers/"+p+"/logs?stdout=1&stderr=1", nil, nil, true)
+	resp, err := e.request(ctx, "GET", "/containers/"+p+"/logs?stdout=1&stderr=1", nil, nil, streamDeadline)
 	if err != nil {
 		return nil, err
 	}
@@ -825,7 +874,7 @@ func (e *Engine) exec(ctx context.Context, id string, command []string, consume 
 	if err != nil {
 		return 0, err
 	}
-	resp, err := e.request(ctx, "POST", "/exec/"+execID+"/start", []byte(`{"Detach":false,"Tty":false}`), nil, true)
+	resp, err := e.request(ctx, "POST", "/exec/"+execID+"/start", []byte(`{"Detach":false,"Tty":false}`), nil, streamDeadline)
 	if err != nil {
 		return 0, err
 	}
@@ -927,7 +976,7 @@ func (e *Engine) ImportImage(ctx context.Context, repo, tag string, changes []st
 		return err
 	}
 	q := url.Values{"fromSrc": {"-"}, "repo": {repo}, "tag": {tag}, "changes": changes}
-	resp, err := e.request(ctx, "POST", "/images/create?"+q.Encode(), archive, nil, true)
+	resp, err := e.request(ctx, "POST", "/images/create?"+q.Encode(), archive, nil, streamDeadline)
 	if err != nil {
 		return err
 	}

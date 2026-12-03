@@ -342,3 +342,24 @@
 - Proven: Rendering the full query overflowed, and pinning the window to the start hid the cursor end.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-03: Give service recovery its own outcome write budget
+- Rule: In startup recovery that mutates a Swarm service, write the outcome through `finishRecovery` because Docker can consume the full recovery deadline.
+- Level: 2. `TestStartupRecordsRecoveryRequiredAfterRestoreDeadline` and `TestStartupRecordsInterruptedAfterServiceDeleteDeadline` cover a stalled rollback update and a stalled deletion during removal or destruction.
+- Proven: Reusing the expired context failed startup and left the operation running.
+- Existing violations: 2 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-03: Preserve compensation inspection failures
+- Rule: In rollout compensation, keep the cause and deadline of a failed Docker inspection because the journal needs the same fixed category and status it records for a failed mutation.
+- Level: 2. `TestFailedCompensationInspectionRecordsCategory` covers the initial and confirming inspections for restore and removal.
+- Proven: Dropping the inspection wrapper removed the failure fields from all four journal records.
+- Existing violations: 4 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-03: Retain deadlines after Docker sends headers
+- Rule: In Docker JSON reads, retain the body-read cause and request budget beneath the fixed error text because a response can stall after headers arrive.
+- Level: 2. `TestServiceJSONReadPreservesDeadline` exercises both the client and the caller deadline.
+- Proven: Dropping the request error wrapper lost the typed deadline in both cases.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
