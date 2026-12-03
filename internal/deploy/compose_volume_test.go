@@ -80,6 +80,28 @@ func TestComposeVolumeDollarEscaping(t *testing.T) {
 	}
 }
 
+// TestComposeVolumePluginDriverTag: Docker reports a managed plugin installed without a tag as NAME:latest, while
+// Compose keeps the name the file gives.
+func TestComposeVolumePluginDriverTag(t *testing.T) {
+	for _, tc := range []struct {
+		want, live string
+		diff       bool
+	}{
+		{"rclone", "rclone:latest", false},
+		{"rclone:latest", "rclone:latest", false},
+		{"rclone", "rclone", false},
+		{"registry.example:5000/rclone", "registry.example:5000/rclone:latest", false},
+		{"rclone:1.2", "rclone:latest", true},
+		{"rclone", "sshfs:latest", true},
+		{"rclone", "rclone:1.2", true},
+	} {
+		got := composeVolumeDiverged("shop-test-db", composeConfigVolume{Driver: tc.want}, engine.VolumeInfo{Driver: tc.live, Labels: composeOwned(nil)})
+		if got != tc.diff {
+			t.Errorf("driver %q, Docker reports %q: diverged %v, want %v", tc.want, tc.live, got, tc.diff)
+		}
+	}
+}
+
 // TestComposeVolumeConfigurationChangeBlocks: a volume whose configuration differs from the file is a blocker for every
 // token and for adoption, and its action stays keep, the only actions older CLIs accept being create and keep.
 func TestComposeVolumeConfigurationChangeBlocks(t *testing.T) {

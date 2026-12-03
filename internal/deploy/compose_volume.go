@@ -25,8 +25,19 @@ func composeVolumeDiverged(project string, want composeConfigVolume, live engine
 	if live.Labels[composeLabelPrefix+"config-hash"] == "" || live.Labels[composeLabelPrefix+"project"] != project {
 		return false
 	}
-	return volumeDriver(want.Driver) != volumeDriver(live.Driver) || !maps.Equal(unescapeConfig(want.DriverOpts), live.Options) ||
+	return !sameDriver(volumeDriver(want.Driver), volumeDriver(live.Driver)) || !maps.Equal(unescapeConfig(want.DriverOpts), live.Options) ||
 		!maps.Equal(userLabels(unescapeConfig(want.Labels)), userLabels(live.Labels))
+}
+
+// sameDriver reports whether Docker's driver live is the driver want the file names. Docker reports a managed plugin the
+// file names without a tag (rclone) as NAME:latest, while Compose keeps the name as written; another tag or plugin
+// differs.
+func sameDriver(want, live string) bool {
+	if live == want {
+		return true
+	}
+	untagged := !strings.Contains(want[strings.LastIndex(want, "/")+1:], ":")
+	return untagged && live == want+":latest"
 }
 
 // unescapeConfig undoes the escaping `compose config` applies to its output: it writes each literal $ of a label or
