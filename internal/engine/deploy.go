@@ -729,8 +729,8 @@ func (e *Engine) ExecDiscard(ctx context.Context, id string, command []string) (
 // the tail holds the stdout and stderr, interleaved as they came. Memory use is bounded by tailMax, whatever the command
 // prints. A stdout that fails ends the run with its error, and so does a stdin that cannot be read. A stdin that
 // the command stopped taking is an error only when the command exited 0, since a non-zero exit code says more. ctx must have a
-// deadline. execID names the exec once it was started, also with an error: Docker cannot stop an exec, so one whose wait ended
-// early, such as at ctx's deadline, may still run.
+// deadline. execID names the exec once it was created, also with an error: a start that failed may have reached Docker, and
+// Docker cannot stop an exec, so one whose wait ended early, such as at ctx's deadline, may still run.
 func (e *Engine) ExecStream(ctx context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (exit int, tail string, execID string, err error) {
 	buf := NewTailBuffer(tailMax)
 	if stdout == nil {
@@ -742,7 +742,7 @@ func (e *Engine) ExecStream(ctx context.Context, id string, command []string, st
 	}
 	s, execID, err := e.StartExecSession(ctx, id, command, false)
 	if err != nil {
-		return 0, "", "", err
+		return 0, "", execID, err
 	}
 	defer s.Close() //nolint:errcheck // Stream and command results determine the outcome.
 	inErr, err := copyStream(s, stdin, stdout, buf)
@@ -877,7 +877,7 @@ func (t *TailBuffer) String() string {
 }
 
 // exec creates an exec in a container, starts it, hands the output stream to consume, and returns the exec's id and exit code.
-// The id is returned once the exec was started, also with an error.
+// The id is returned once the exec was created, also with an error: a start that failed may have reached Docker.
 func (e *Engine) exec(ctx context.Context, id string, command []string, consume func(io.Reader) error) (string, int, error) {
 	execID, err := e.createExec(ctx, id, command, false, false)
 	if err != nil {
@@ -885,7 +885,7 @@ func (e *Engine) exec(ctx context.Context, id string, command []string, consume 
 	}
 	resp, err := e.request(ctx, "POST", "/exec/"+execID+"/start", []byte(`{"Detach":false,"Tty":false}`), nil, streamDeadline)
 	if err != nil {
-		return "", 0, err
+		return execID, 0, err
 	}
 	err = consume(resp.Body)
 	resp.Body.Close() //nolint:errcheck // The output read and exec exit status determine the result.

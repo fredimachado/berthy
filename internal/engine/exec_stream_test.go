@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -96,5 +97,34 @@ func TestExecStreamNamesTheExecAlsoWhenItsStreamFails(t *testing.T) {
 	_, _, execID, err = d.engine.ExecStream(attachCtx(t), "c1", []string{"pg_restore"}, strings.NewReader("the dump"), io.Discard, 1<<10)
 	if err == nil || execID != "e1" {
 		t.Fatalf("broken stream with input: id %q, %v", execID, err)
+	}
+}
+
+// Docker may start an exec whose start it took but did not answer before the run ended, so that exec is named too.
+func TestExecStreamNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
+	for name, stdin := range map[string]io.Reader{"no input": nil, "with input": strings.NewReader("the dump")} {
+		t.Run(name, func(t *testing.T) {
+			received := make(chan struct{})
+			d := newFakeDocker(t, map[string]http.HandlerFunc{
+				"POST /v1.44/containers/c1/exec": jsonReply(201, `{"Id":"e1"}`),
+				"POST /v1.44/exec/e1/start": func(_ http.ResponseWriter, r *http.Request) {
+					close(received)
+					<-r.Context().Done()
+				},
+			})
+			ctx, cancel := context.WithCancel(attachCtx(t))
+			defer cancel()
+			go func() {
+				select {
+				case <-received:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			_, _, execID, err := d.engine.ExecStream(ctx, "c1", []string{"pg_restore"}, stdin, io.Discard, 1<<10)
+			if !errors.Is(err, context.Canceled) || execID != "e1" {
+				t.Fatalf("id %q, %v", execID, err)
+			}
+		})
 	}
 }

@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -476,5 +480,72 @@ func TestImagePreparationPanicDropsTheLease(t *testing.T) {
 	}()
 	if finished != 1 {
 		t.Fatalf("lease finish calls: %d", finished)
+	}
+}
+
+// A cancel that comes after Docker took the start of the exec, and before it answered, may leave the command running, so the run
+// names that exec too. The engine is the real one, against a fake Docker that holds the start until the client leaves.
+func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
+	c, _ := jobFixture(t)
+	dir, err := os.MkdirTemp("", "berthy-exec-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "docker.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		os.RemoveAll(dir)
+		t.Fatal(err)
+	}
+	received := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1.44/containers/json":
+			io.WriteString(w, `[{"Id":"pg1","Names":["/pg1"],"State":"running","Labels":{"com.docker.compose.service":"postgres","com.docker.compose.container-number":"1"}}]`)
+		case "POST /v1.44/containers/pg1/exec":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"Id":"e1"}`)
+		case "POST /v1.44/exec/e1/start":
+			close(received)
+			<-r.Context().Done()
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, `{"message":"unexpected"}`, http.StatusNotFound)
+		}
+	})}
+	served := make(chan struct{})
+	go func() { defer close(served); _ = server.Serve(listener) }()
+	defer func() { _ = server.Close(); <-served; _ = os.RemoveAll(dir) }()
+	c.Engine = engine.New(path)
+
+	// A run always has its time limit as a deadline; this one is far off, and the cancel ends the run.
+	runCtx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ctx, stop := context.WithTimeout(runCtx, time.Hour)
+	defer stop()
+	type result struct {
+		out jobs.Outcome
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := c.RunJob(ctx, composeJobManifest(), "dump", manifest.Job{App: "db", Service: "postgres", Command: []string{"x"}, Timeout: "1m"}, 20)
+		done <- result{out, err}
+	}()
+	select {
+	case <-received:
+	case got := <-done:
+		t.Fatalf("the run ended before Docker received the start of its exec: %+v %v", got.out, got.err)
+	case <-time.After(testWait):
+		t.Fatal("Docker never received the start of the exec")
+	}
+	cancel(&jobs.Cancelled{By: "tok"})
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) || got.out.Exec == nil || *got.out.Exec != (jobs.LingeringExec{Container: "pg1", ID: "e1"}) {
+			t.Fatalf("outcome %+v %v", got.out, got.err)
+		}
+	case <-time.After(testWait):
+		t.Fatal("the run did not end after its cancel")
 	}
 }
