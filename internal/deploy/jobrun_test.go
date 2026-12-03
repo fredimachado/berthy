@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -498,7 +499,21 @@ func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 	received := make(chan struct{})
+	// release ends a held /start whether or not the server noticed the client leave: with its body unread, an HTTP/1 server may
+	// not. Teardown closes it, stops new handlers and joins the started ones before it removes the socket directory.
+	release := make(chan struct{})
+	var handlersMu sync.Mutex
+	var handlers sync.WaitGroup
+	closed := false
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlersMu.Lock()
+		if closed {
+			handlersMu.Unlock()
+			return
+		}
+		handlers.Add(1)
+		handlersMu.Unlock()
+		defer handlers.Done()
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1.44/containers/json":
 			io.WriteString(w, `[{"Id":"pg1","Names":["/pg1"],"State":"running","Labels":{"com.docker.compose.service":"postgres","com.docker.compose.container-number":"1"}}]`)
@@ -507,7 +522,10 @@ func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 			io.WriteString(w, `{"Id":"e1"}`)
 		case "POST /v1.44/exec/e1/start":
 			close(received)
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.Error(w, `{"message":"unexpected"}`, http.StatusNotFound)
@@ -515,7 +533,16 @@ func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 	})}
 	served := make(chan struct{})
 	go func() { defer close(served); _ = server.Serve(listener) }()
-	defer func() { _ = server.Close(); <-served; _ = os.RemoveAll(dir) }()
+	defer func() {
+		close(release)
+		handlersMu.Lock()
+		closed = true
+		handlersMu.Unlock()
+		_ = server.Close()
+		<-served
+		handlers.Wait()
+		_ = os.RemoveAll(dir)
+	}()
 	c.Engine = engine.New(path)
 
 	// A run always has its time limit as a deadline; this one is far off, and the cancel ends the run.
