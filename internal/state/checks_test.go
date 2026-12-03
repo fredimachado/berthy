@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +97,38 @@ func TestUpgradeVersionFourAddsChecksTable(t *testing.T) {
 	}
 	if err = upgraded.PutCheck(context.Background(), CheckState{Name: "memory", State: "ok"}); err != nil {
 		t.Fatalf("checks table unusable after upgrade: %v", err)
+	}
+}
+
+func TestSchema25PreservesExistingCheckStates(t *testing.T) {
+	dir, keyFile := frozenState(t, "testdata/schema-v24.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err = db.ExecContext(ctx, `INSERT INTO checks VALUES('test','probe:site','critical','HTTP 503',5000,'critical',6000)`)
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var incident string
+	var started, ended int64
+	err = s.db.QueryRowContext(ctx, `SELECT incident_state,incident_started,incident_ended FROM checks WHERE name='probe:site'`).Scan(&incident, &started, &ended)
+	if err != nil || incident != "" || started != 0 || ended != 0 {
+		t.Fatalf("incident on upgraded row = %q, %d, %d, error %v", incident, started, ended, err)
+	}
+	checks, err := s.Checks(ctx)
+	if err != nil || len(checks) != 1 || checks[0].State != "critical" || checks[0].Detail != "HTTP 503" || checks[0].Since.UnixMilli() != 5000 ||
+		checks[0].NotifiedState != "critical" || checks[0].Notified.UnixMilli() != 6000 {
+		t.Fatalf("check after upgrade: %+v, error %v", checks, err)
 	}
 }
 

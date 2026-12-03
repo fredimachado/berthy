@@ -14,6 +14,13 @@ type CheckState struct {
 	Since               time.Time
 	NotifiedState       string
 	Notified            time.Time
+	Incident            CheckIncident
+}
+
+// CheckIncident records the worst state of an ongoing failure, or of a recovery whose summary is still due.
+type CheckIncident struct {
+	State          string
+	Started, Ended time.Time
 }
 
 // maxCheckDetail bounds the detail stored for one check.
@@ -37,7 +44,7 @@ func toMilli(t time.Time) int64 {
 
 // Checks returns the stored state of every check, sorted by name.
 func (s *Store) Checks(ctx context.Context) ([]CheckState, error) {
-	rows, err := s.query(ctx, `SELECT name,state,detail,since,notified_state,notified FROM checks WHERE environment=? ORDER BY name`, s.env)
+	rows, err := s.query(ctx, `SELECT name,state,detail,since,notified_state,notified,incident_state,incident_started,incident_ended FROM checks WHERE environment=? ORDER BY name`, s.env)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +52,13 @@ func (s *Store) Checks(ctx context.Context) ([]CheckState, error) {
 	var out []CheckState
 	for rows.Next() {
 		var c CheckState
-		var since, notified int64
-		if err = rows.Scan(&c.Name, &c.State, &c.Detail, &since, &c.NotifiedState, &notified); err != nil {
+		var since, notified, started, ended int64
+		if err = rows.Scan(&c.Name, &c.State, &c.Detail, &since, &c.NotifiedState, &notified, &c.Incident.State, &started, &ended); err != nil {
 			return nil, err
 		}
 		c.Since = fromMilli(since)
 		c.Notified = fromMilli(notified)
+		c.Incident.Started, c.Incident.Ended = fromMilli(started), fromMilli(ended)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -62,7 +70,12 @@ func (s *Store) PutCheck(ctx context.Context, c CheckState) error {
 	if c.Name == "" || len(c.Name) > 200 || !checkStates[c.State] || c.NotifiedState != "" && !checkStates[c.NotifiedState] || len(c.Detail) > maxCheckDetail {
 		return errors.New("invalid check state")
 	}
-	_, err := s.exec(ctx, `INSERT INTO checks VALUES(?,?,?,?,?,?,?) ON CONFLICT(environment,name) DO UPDATE SET state=excluded.state,detail=excluded.detail,since=excluded.since,notified_state=excluded.notified_state,notified=excluded.notified`, s.env, c.Name, c.State, c.Detail, toMilli(c.Since), c.NotifiedState, toMilli(c.Notified))
+	_, err := s.exec(ctx, `INSERT INTO checks(environment,name,state,detail,since,notified_state,notified,incident_state,incident_started,incident_ended)
+		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(environment,name) DO UPDATE SET state=excluded.state,detail=excluded.detail,
+		since=excluded.since,notified_state=excluded.notified_state,notified=excluded.notified,
+		incident_state=excluded.incident_state,incident_started=excluded.incident_started,incident_ended=excluded.incident_ended`,
+		s.env, c.Name, c.State, c.Detail, toMilli(c.Since), c.NotifiedState, toMilli(c.Notified),
+		c.Incident.State, toMilli(c.Incident.Started), toMilli(c.Incident.Ended))
 	return err
 }
 

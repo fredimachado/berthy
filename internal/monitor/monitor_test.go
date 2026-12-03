@@ -3,12 +3,15 @@ package monitor
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/state"
@@ -367,6 +370,91 @@ func TestFailedSendIsRetriedAndStateAdvances(t *testing.T) {
 	}
 	if len(r.logs) != 1 || !strings.Contains(r.logs[0], "probe:api") {
 		t.Fatalf("log lines: %q", r.logs)
+	}
+}
+
+func TestRecoveryAfterAnAlertOutage(t *testing.T) {
+	for _, name := range []string{"undelivered incident", "delivered incident", "failed summary survives restart"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
+			s := openStoreAt(t, dir)
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, s)
+				c := &scripted{name: "probe:site", interval: time.Second, failures: 1}
+				r.checks = []Check{c}
+				hook := &recordTransport{status: http.StatusServiceUnavailable}
+				notifier := func(context.Context) (Notifier, time.Duration, error) {
+					return &Webhook{URL: "https://example.test" + secretURLPath, Client: &http.Client{Transport: hook}}, 0, nil
+				}
+				r.m.Notifier = notifier
+				expectWebhook := func(calls int, text string) {
+					t.Helper()
+					if hook.calls != calls {
+						t.Fatalf("webhook attempts = %d, want %d for %q", hook.calls, calls, text)
+					}
+					body, err := hook.last.GetBody()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer body.Close()
+					var alert webhookBody
+					if err := json.NewDecoder(body).Decode(&alert); err != nil {
+						t.Fatal(err)
+					}
+					if alert.Text != text {
+						t.Fatalf("webhook text = %q, want %q", alert.Text, text)
+					}
+				}
+				c.set(OK, "HTTP 200")
+				r.step(0)
+				switch name {
+				case "undelivered incident":
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					expectWebhook(1, "🟠 demo/lab probe:site: HTTP 429")
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					c.set(Warning, "HTTP 429")
+					r.step(time.Second)
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					hook.status = http.StatusOK
+					r.step(27 * time.Second)
+					expectWebhook(2, "✅ demo/lab probe:site was critical from 2026-11-16T10:00:01Z to 2026-11-16T10:00:04Z")
+				case "delivered incident":
+					hook.status = http.StatusOK
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					c.set(OK, "HTTP 200")
+					r.step(time.Second)
+					expectWebhook(2, "✅ demo/lab probe:site recovered")
+				case "failed summary survives restart":
+					const summary = "✅ demo/lab probe:site was critical from 2026-11-16T10:00:01Z to 2026-11-16T10:00:31Z"
+					c.set(Critical, "HTTP 503")
+					r.step(time.Second)
+					expectWebhook(1, "🔴 demo/lab probe:site: HTTP 503")
+					c.set(OK, "HTTP 200")
+					r.step(30 * time.Second)
+					expectWebhook(2, summary)
+					hook.status = http.StatusOK
+					r.step(29 * time.Second)
+					expectWebhook(2, summary)
+					r.attach()
+					r.m.Notifier = notifier
+					r.step(time.Second)
+					expectWebhook(3, summary)
+				}
+				calls := hook.calls
+				r.step(time.Minute)
+				if hook.calls != calls {
+					t.Fatalf("delivered recovery repeated: %d attempts, want %d", hook.calls, calls)
+				}
+			})
+		})
 	}
 }
 

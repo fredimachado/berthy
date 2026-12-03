@@ -49,20 +49,27 @@ func TestTelegramSendsChatAndText(t *testing.T) {
 
 // recordTransport answers every request with a fixed reply and remembers the last request.
 type recordTransport struct {
-	mu    sync.Mutex
-	last  *http.Request
-	reply string
-	err   error
+	mu     sync.Mutex
+	last   *http.Request
+	reply  string
+	err    error
+	status int
+	calls  int
 }
 
 func (rt *recordTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.last = r
+	rt.calls++
 	if rt.err != nil {
 		return nil, rt.err
 	}
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(rt.reply)), Header: make(http.Header), Request: r}, nil
+	status := rt.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(rt.reply)), Header: make(http.Header), Request: r}, nil
 }
 
 func TestTelegramDefaultsToTheBotAPI(t *testing.T) {

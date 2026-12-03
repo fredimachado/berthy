@@ -2164,6 +2164,8 @@ berthy alerts test -e prod
 
 `alerts test` sends a test message to each of the selected environment's configured channels and prints one line for each, `telegram: ok` or `webhook: failed: webhook returned HTTP 502`. It exits 1 when any channel failed. It needs a `deploy` token and has no dry run: it refuses `--dry-run`. An alert goes out when a check **changes state**. Its first symbol says which way: a red circle for critical, an orange one for warning, a green check for recovered, and a repeat arrow for a reminder. Hosted alerts name the project and environment immediately after the symbol. For example, a reminder reads `🔁 todo/prod still failing: probe:site: HTTP 503`, and a test reads `🧪 todo/prod test alert from berthy`.
 
+If a check recovers before any channel receives its failure alert, the agent sends one recovery summary with the worst state and the start and end times, such as `✅ todo/prod probe:site was critical from 2026-11-16T10:00:01Z to 2026-11-16T10:00:31Z`.
+
 Manifest alerts cover this environment's probes, apps and other environment checks. The agent evaluates host checks once and delivers host warnings and recoveries through the server-level destinations set by setup. Host alert text starts with the severity symbol and `server HOSTNAME`; a reminder starts `🔁 still failing: server HOSTNAME`. Without a server destination, the agent still records host checks and `doctor` reports that host problems alert nobody.
 
 ##### The webhook
@@ -2195,7 +2197,7 @@ The webhook gets one `POST` of a small JSON document for each alert, with `Conte
 | `since` | When the state began. |
 | `text` | The line Telegram would get, ready to show. |
 
-None of them holds output of your application or the value of a secret. A delivery that fails is logged without the URL and is not retried by itself; a check that is still failing sends its next reminder as usual. When a state change reaches one channel and not the other, it counts as delivered, so a channel that is down does not make the other one repeat itself. `doctor` shows a `telegram` and a `webhook` check, which fail while a secret of the channel is not stored or the headers cannot be read.
+None of them holds output of your application or the value of a secret. Delivery failures are logged without the URL. The monitor retries failed check alerts on later runs of the check. When a state change reaches one channel and not the other, it counts as delivered, so a channel that is down does not make the other one repeat itself. `doctor` shows a `telegram` and a `webhook` check, which fail while a secret of the channel is not stored or the headers cannot be read.
 
 ##### Heartbeat
 

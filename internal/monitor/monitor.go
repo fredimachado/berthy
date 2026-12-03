@@ -419,7 +419,23 @@ func (m *Monitor) apply(ctx context.Context, t *tracker, res Result, now time.Ti
 	if next.State != prev.State {
 		next.Since = now
 	}
-	changed := next.State != prev.State || next.Detail != prev.Detail || !next.Since.Equal(prev.Since)
+	if next.Incident.Ended.IsZero() {
+		switch {
+		case next.State == Warning || next.State == Critical:
+			if next.Incident.State == "" {
+				next.Incident = state.CheckIncident{State: next.State, Started: next.Since}
+			} else if next.State == Critical {
+				next.Incident.State = Critical
+			}
+		case next.State == OK && next.Incident.State != "":
+			if next.NotifiedState == Warning || next.NotifiedState == Critical {
+				next.Incident = state.CheckIncident{}
+			} else {
+				next.Incident.Ended = now
+			}
+		}
+	}
+	changed := next.State != prev.State || next.Detail != prev.Detail || !next.Since.Equal(prev.Since) || next.Incident != prev.Incident
 	t.cur = next
 	var storeErr error
 	if changed || t.dirty {
@@ -447,7 +463,8 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	failedAt := t.failedAt
 	m.mu.Unlock()
 	failing := cur.State == Warning || cur.State == Critical
-	alert := cur.State != "" && cur.State != Unknown && cur.State != cur.NotifiedState && (cur.State != OK || (cur.NotifiedState != "" && cur.NotifiedState != OK))
+	summary := !cur.Incident.Ended.IsZero()
+	alert := summary || cur.State != "" && cur.State != Unknown && cur.State != cur.NotifiedState && (cur.State != OK || (cur.NotifiedState != "" && cur.NotifiedState != OK))
 	if !alert && (!failing || cur.NotifiedState != cur.State) {
 		return
 	}
@@ -469,7 +486,8 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 		return
 	}
 	var partial *DeliveryError
-	err = n.Notify(nctx, m.alertOf(t.name, cur, reminding))
+	message := m.alertOf(t.name, cur, reminding)
+	err = n.Notify(nctx, message)
 	if err != nil && !errors.As(err, &partial) {
 		m.alertFailed(t, now, err.Error())
 		return
@@ -479,8 +497,11 @@ func (m *Monitor) notify(ctx context.Context, t *tracker, now time.Time) {
 	t.logged = ""
 	var storeErr error
 	if m.trackers[t.name] == t {
-		t.cur.NotifiedState = cur.State
+		t.cur.NotifiedState = message.State
 		t.cur.Notified = now
+		if summary {
+			t.cur.Incident = state.CheckIncident{}
+		}
 		t.dirty = true
 		if storeErr = m.Store.PutCheck(ctx, t.cur); storeErr == nil {
 			t.dirty = false
@@ -559,6 +580,12 @@ func normalize(r Result) Result {
 // alertOf is the alert for a stored state of a check. reminding selects the text sent again while a check keeps failing.
 func (m *Monitor) alertOf(name string, c state.CheckState, reminding bool) Alert {
 	a := Alert{Project: m.Project, Environment: m.Env, Server: m.Server, Kind: "check", Name: name, State: c.State, Detail: c.Detail, Since: c.Since}
+	if incident := c.Incident; !incident.Ended.IsZero() {
+		a.State, a.Detail, a.Since = OK, "", incident.Ended
+		a.Text = truncate(fmt.Sprintf("✅ %s %s was %s from %s to %s", a.Subject(), a.Name, incident.State,
+			incident.Started.UTC().Format(time.RFC3339), incident.Ended.UTC().Format(time.RFC3339)), maxMessage)
+		return a
+	}
 	a.Text = message(a, reminding)
 	return a
 }
