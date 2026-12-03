@@ -13,8 +13,13 @@ type PR struct {
 	Title, URL, Body string
 }
 
+// Commit is a direct commit included in the release.
+type Commit struct {
+	Subject, URL string
+}
+
 // Render creates release Markdown in the order supplied for each section.
-func Render(version, prevVersion string, prs []PR) string {
+func Render(version, prevVersion string, prs []PR, commits []Commit) string {
 	var upgrades, changes, other strings.Builder
 	var internal []string
 	for _, pr := range prs {
@@ -37,6 +42,9 @@ func Render(version, prevVersion string, prs []PR) string {
 		if len(notes) == 0 && len(actions) == 0 {
 			fmt.Fprintf(&other, "- %s (%s)\n", pr.Title, link)
 		}
+	}
+	for _, commit := range commits {
+		fmt.Fprintf(&other, "- %s ([commit](%s))\n", commit.Subject, commit.URL)
 	}
 
 	var result strings.Builder

@@ -19,7 +19,7 @@ func TestRenderRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Render("v0.10.0", "v0.9.1", prs); got != string(want) {
+	if got := Render("v0.10.0", "v0.9.1", prs, nil); got != string(want) {
 		t.Fatalf("release notes mismatch\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -28,7 +28,7 @@ func TestRenderOtherChanges(t *testing.T) {
 	prs := []PR{{Number: 14, Title: "Fix a terminal redraw", URL: "https://github.com/fredimachado/berthy/pull/14",
 		Body: "Ordinary PR description."}}
 	want := "## Other changes\n\n- Fix a terminal redraw ([#14](https://github.com/fredimachado/berthy/pull/14))\n\n"
-	if got := Render("v0.1.0", "", prs); got != want {
+	if got := Render("v0.1.0", "", prs, nil); got != want {
 		t.Fatalf("fallback mismatch\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }

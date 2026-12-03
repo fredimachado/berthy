@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -15,19 +16,24 @@ import (
 )
 
 func main() {
-	notes, err := render(os.Args[1:], os.Getenv("GITHUB_REPOSITORY"))
+	os.Exit(run(os.Args[1:], os.Getenv("GITHUB_REPOSITORY"), os.Stdout, os.Stderr, output))
+}
+
+func run(args []string, repo string, stdout, stderr io.Writer, output func(string, ...string) (string, error)) int {
+	notes, err := render(args, repo, output)
 	if err == nil {
-		_, err = fmt.Print(notes)
+		_, err = io.WriteString(stdout, notes)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "relnotes:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "relnotes:", err)
+		return 1
 	}
+	return 0
 }
 
 var squashPR = regexp.MustCompile(` \(#([1-9][0-9]*)\)$`)
 
-func render(args []string, repo string) (string, error) {
+func render(args []string, repo string, output func(string, ...string) (string, error)) (string, error) {
 	if len(args) > 1 {
 		return "", errors.New("usage: relnotes [tag]")
 	}
@@ -61,19 +67,28 @@ func render(args []string, repo string) (string, error) {
 	if prev != "" {
 		revisions = "refs/tags/" + prev + ".." + target
 	}
-	subjects, err := output("git", "log", "--first-parent", "--reverse", "--format=%s", revisions, "--")
+	history, err := output("git", "log", "--first-parent", "--reverse", "--format=%H %s", revisions, "--")
 	if err != nil {
 		return "", err
 	}
 
 	var prs []relnotes.PR
+	var commits []relnotes.Commit
 	seen := make(map[string]bool)
-	for _, subject := range strings.Split(subjects, "\n") {
+	for line := range strings.Lines(history) {
+		sha, subject, ok := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		if !ok {
+			continue
+		}
 		match := squashPR.FindStringSubmatch(subject)
-		if match == nil || seen[match[1]] {
+		if match == nil {
+			commits = append(commits, relnotes.Commit{Subject: subject, URL: "https://github.com/" + repo + "/commit/" + sha})
 			continue
 		}
 		number := match[1]
+		if seen[number] {
+			continue
+		}
 		body, err := output("gh", "api", "--method", "GET", "repos/"+repo+"/pulls/"+number,
 			"--jq", "{number, title, url: .html_url, body}")
 		if err != nil {
@@ -86,14 +101,15 @@ func render(args []string, repo string) (string, error) {
 		prs = append(prs, pr)
 		seen[number] = true
 	}
-	return relnotes.Render(current, prev, prs), nil
+	return relnotes.Render(current, prev, prs, commits), nil
 }
 
-// previousTag includes prereleases in semver order. Without a current tag it finds the highest tag.
+// previousTag includes prereleases only when the target is a prerelease.
 func previousTag(tags []string, current string) string {
+	includePrereleases := isPrerelease(current)
 	var prev string
 	for _, tag := range tags {
-		if !version.IsRelease(tag) {
+		if !version.IsRelease(tag) || (!includePrereleases && isPrerelease(tag)) {
 			continue
 		}
 		ceiling := current
@@ -108,6 +124,11 @@ func previousTag(tags []string, current string) string {
 		}
 	}
 	return prev
+}
+
+func isPrerelease(tag string) bool {
+	version, _, _ := strings.Cut(tag, "+")
+	return strings.Contains(version, "-")
 }
 
 func output(name string, args ...string) (string, error) {

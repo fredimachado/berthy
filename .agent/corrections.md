@@ -363,3 +363,24 @@
 - Proven: Dropping the request error wrapper lost the typed deadline in both cases.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-04: Keep direct commits in release notes
+- Rule: In release notes, list direct first-parent commits by subject and commit link, so they appear alongside squash-merged PRs.
+- Level: 2. `TestRunIncludesDirectCommits` checks one entry for each.
+- Proven: Dropping the direct-commit branch removed the commit from Other changes.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-04: Base stable release notes on the previous stable tag
+- Rule: In release notes, use a stable base for stable tags and HEAD previews, so changes shipped in RCs still reach stable users.
+- Level: 2. `TestRunUsesStableBaseForStableNotes` checks a stable tag, a later RC, a first stable tag, and HEAD.
+- Proven: Allowing RC bases for stable tags hid the upgrade action and produced the wrong compare link.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-04: Write release notes only after all PRs load
+- Rule: In the release-notes command, gather and decode every PR before writing to stdout, so a failed lookup cannot leave partial notes.
+- Level: 2. `TestRunDoesNotWritePartialNotes` checks the exit status, stdout, and diagnostic when the second lookup fails or returns malformed JSON.
+- Proven: Printing each PR as it was read leaked the first PR's title in both cases.
+- Existing violations: 0 fixed, 0 baselined. The tests cover existing behavior.
+- Follow-up: none.
