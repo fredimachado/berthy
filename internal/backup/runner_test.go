@@ -311,6 +311,8 @@ func TestRunRecordsTheArchiveSummary(t *testing.T) {
 		{"changed", changed + "\n", "2 files changed while archiving", "2", false},
 		{"singular", `{"changed":1}` + "\n", "1 file changed while archiving", "1", false},
 		{"zero", `{"changed":0}` + "\n", "", "0", false},
+		{"missing count", "{}\n", "", "0", true},
+		{"null count", `{"changed":null}` + "\n", "", "0", true},
 		{"missing", "", "", "0", true},
 		{"malformed", "private-helper-output", "", "0", true},
 		{"oversized", changed + "\n" + strings.Repeat(" ", 4096) + "private-helper-output", "", "0", true},

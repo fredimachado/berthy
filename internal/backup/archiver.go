@@ -111,12 +111,15 @@ func (a *Archiver) archive(ctx context.Context, volume string, w io.Writer) (int
 		a.log(ctx, "volume archive failed (helper exit %d)", code)
 		return n, 0, fmt.Errorf("volume archive failed (helper exit %d)", code)
 	}
-	var summary *volarchive.Stats
-	if stderr == nil || stderr.Truncated() || json.Unmarshal([]byte(stderr.String()), &summary) != nil || summary == nil || summary.Changed < 0 {
+	var summary struct {
+		volarchive.Stats
+		Changed *int `json:"changed"`
+	}
+	if stderr == nil || stderr.Truncated() || json.Unmarshal([]byte(stderr.String()), &summary) != nil || summary.Changed == nil || *summary.Changed < 0 {
 		a.log(ctx, "volume archive summary unavailable")
 		return n, 0, nil
 	}
-	return n, summary.Changed, nil
+	return n, *summary.Changed, nil
 }
 
 // ErrRestoreVolumeRemoved marks a failed restore whose newly created volume was confirmed gone.
