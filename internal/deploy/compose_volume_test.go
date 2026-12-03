@@ -227,17 +227,55 @@ func TestComposeVolumeRelativeDeviceUsesTheProjectDirectory(t *testing.T) {
 	}
 }
 
-func TestComposeDeviceAtMovesOnlyADeviceInsideTheStagingDirectory(t *testing.T) {
-	for _, tc := range []struct{ device, want string }{
+func TestComposeStagedAtMovesOnlyTheStagingDirectory(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
 		{"/srv/compose/.plan-1/x", "/srv/compose/shop-test-db/x"},
 		{"/srv/compose/.plan-1", "/srv/compose/shop-test-db"},
 		{"/srv/compose/.plan-10/x", "/srv/compose/.plan-10/x"},
 		{"/data/x", "/data/x"},
+		{"kept in /srv/compose/.plan-1/data and /srv/compose/.plan-1", "kept in /srv/compose/shop-test-db/data and /srv/compose/shop-test-db"},
+		{"/srv/compose/.plan-1x and /srv/compose/.plan-1/y", "/srv/compose/.plan-1x and /srv/compose/shop-test-db/y"},
 	} {
-		opts := map[string]string{"type": "none", "o": "bind", "device": tc.device}
-		got := composeDeviceAt(opts, "/srv/compose/.plan-1", "/srv/compose/shop-test-db")
-		if got["device"] != tc.want || got["o"] != "bind" || opts["device"] != tc.device {
-			t.Errorf("device %q: got %v (input now %v), want device %q", tc.device, got, opts, tc.want)
+		values := map[string]string{"o": "bind", "device": tc.value}
+		got := composeStagedAt(values, "/srv/compose/.plan-1", "/srv/compose/shop-test-db")
+		if got["device"] != tc.want || got["o"] != "bind" || values["device"] != tc.value {
+			t.Errorf("value %q: got %v (input now %v), want %q", tc.value, got, values, tc.want)
 		}
+	}
+}
+
+// TestComposeVolumeHomeLabelUsesTheProjectDirectory: the Compose runner sets HOME to the directory of each run, so a
+// label such as `location: "${HOME}/data"` renders under the staging directory in a plan and under the project's own
+// directory in up, where Docker got it. Two plans of the same file find the volume unchanged; another label that changed
+// is still a change.
+func TestComposeVolumeHomeLabelUsesTheProjectDirectory(t *testing.T) {
+	tier := "gold"
+	runner := &fakeCompose{hashes: hashOne, configIn: func(dir string) string {
+		labels, _ := json.Marshal(map[string]string{"location": filepath.Join(dir, "data"), "note": "kept in " + dir, "tier": tier}) //nolint:errcheck // A string map always marshals as JSON.
+		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"shop-test-db_data","labels":` + string(labels) + `}}}`
+	}}
+	docker := newComposeDocker()
+	c, _ := composeController(t, runner, docker)
+	home := c.composeDir("shop-test-db")
+	docker.volumeInfo = map[string]engine.VolumeInfo{"shop-test-db_data": {Driver: "local",
+		Labels: composeOwned(map[string]string{"location": filepath.Join(home, "data"), "note": "kept in " + home, "tier": "gold"})}}
+	for i := range 2 {
+		plan, err := c.Plan(context.Background(), Actor{ID: "ci"}, composeReq("same", composeFileOne, composeApp(false)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Compose.Blockers) != 0 {
+			t.Fatalf("unchanged ${HOME} label, plan %d: blockers %q", i+1, plan.Compose.Blockers)
+		}
+	}
+	runner.mu.Lock()
+	tier = "silver"
+	runner.mu.Unlock()
+	plan, err := c.Plan(context.Background(), Actor{ID: "ci"}, composeReq("tier", composeFileOne, composeApp(false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Compose.Blockers) != 1 || plan.Compose.Blockers[0] != composeVolumeBlocker("data") {
+		t.Fatalf("changed label beside a ${HOME} label: blockers %q", plan.Compose.Blockers)
 	}
 }

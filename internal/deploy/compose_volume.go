@@ -52,22 +52,50 @@ func unescapeConfig(m map[string]string) map[string]string {
 	return out
 }
 
-// composeDeviceAt returns opts with a device inside stage moved to the same place inside dir. `compose config` resolves
-// a relative bind device (device: ./x) against --project-directory, which for a plan is a new staging directory, while
-// up runs in the project's own directory dir and passes the device resolved there to Docker. Only the device option is
-// rewritten, and only when it is stage or lies under it; opts is not changed.
-func composeDeviceAt(opts map[string]string, stage, dir string) map[string]string {
-	device, ok := opts["device"]
-	if !ok || stage == "" {
-		return opts
+// composeStagedAt returns values with the staging directory stage replaced by dir wherever it appears as a path: at the
+// end of a value or before a path separator. The Compose runner gives each run its own directory as
+// --project-directory and as HOME, so `compose config` in a plan's staging directory renders a relative bind device
+// (device: ./x) and any ${HOME} in a label or driver option under stage, while up runs in the project's own directory
+// dir and passes those values resolved there to Docker. Keys are not interpolated and are left alone; values is not
+// changed.
+func composeStagedAt(values map[string]string, stage, dir string) map[string]string {
+	if stage == "" {
+		return values
 	}
-	rest, found := strings.CutPrefix(device, stage)
-	if !found || rest != "" && rest[0] != '/' && rest[0] != filepath.Separator {
-		return opts
+	var out map[string]string
+	for k, v := range values {
+		if moved := replaceStaged(v, stage, dir); moved != v {
+			if out == nil {
+				out = maps.Clone(values)
+			}
+			out[k] = moved
+		}
 	}
-	out := maps.Clone(opts)
-	out["device"] = dir + rest
+	if out == nil {
+		return values
+	}
 	return out
+}
+
+// replaceStaged replaces each occurrence of stage in v that ends the value or is followed by a path separator, so a
+// sibling such as stage+"0" is left alone.
+func replaceStaged(v, stage, dir string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(v, stage)
+		if i < 0 {
+			b.WriteString(v)
+			return b.String()
+		}
+		end := i + len(stage)
+		b.WriteString(v[:i])
+		if end == len(v) || v[end] == '/' || v[end] == filepath.Separator {
+			b.WriteString(dir)
+		} else {
+			b.WriteString(stage)
+		}
+		v = v[end:]
+	}
 }
 
 // volumeDriver is a volume's driver, local when none is named, as Docker and Compose's hash both take it.

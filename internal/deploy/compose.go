@@ -815,8 +815,9 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		if found {
 			live[v.Name] = info
 		}
-		// up runs in the project's directory, not in dir, and resolves a relative device there.
-		v.DriverOpts = composeDeviceAt(v.DriverOpts, dir, c.composeDir(project))
+		// up runs in the project's directory, not in dir, and renders a relative device and ${HOME} there.
+		v.DriverOpts = composeStagedAt(v.DriverOpts, dir, c.composeDir(project))
+		v.Labels = composeStagedAt(v.Labels, dir, c.composeDir(project))
 		cfg.Volumes[key] = v
 	}
 	in := composeInputs{
