@@ -37,6 +37,9 @@ type fakeCompose struct {
 	mu     sync.Mutex
 	config string
 	hashes string
+	// configIn, when set, answers `config --format json` in place of config, given the run's project directory, as
+	// Compose resolves a relative path against it.
+	configIn func(dir string) string
 	// refHashes and refErr answer `config --hash` run with an extra Compose file, the reference override, whose content
 	// and mode refFile and refMode record. With neither set, that run fails.
 	refHashes  string
@@ -109,6 +112,9 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 		}
 		if len(r.Args) > 1 && r.Args[1] == "--hash" {
 			return []byte(f.hashes), nil, nil
+		}
+		if f.configIn != nil {
+			return []byte(f.configIn(r.Dir)), nil, nil
 		}
 		return []byte(f.config), nil, nil
 	case "up":

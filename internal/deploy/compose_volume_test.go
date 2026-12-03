@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"berthy/internal/engine"
@@ -187,5 +188,56 @@ func TestComposeVolumeConfigurationChangeRefusesDeploy(t *testing.T) {
 	after, err := s.Applied(ctx, "db")
 	if err != nil || after.ID != before.ID || after.Digest != digestOf(composeFileOne) {
 		t.Fatalf("applied release %+v (before %d): %v", after, before.ID, err)
+	}
+}
+
+// TestComposeVolumeRelativeDeviceUsesTheProjectDirectory: Compose resolves a relative bind device (driver local, o:
+// bind, device: ./x) against --project-directory. The plan renders the file in a new staging directory each time, but
+// up runs in the project's own directory, which is where the existing volume's device points. Two plans of the same
+// file, each in its own staging directory, find the volume unchanged; a device elsewhere is still a change.
+func TestComposeVolumeRelativeDeviceUsesTheProjectDirectory(t *testing.T) {
+	device := "x"
+	runner := &fakeCompose{hashes: hashOne, configIn: func(dir string) string {
+		resolved, _ := json.Marshal(filepath.Join(dir, device)) //nolint:errcheck // A string always marshals as JSON.
+		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"shop-test-db_data","driver":"local","driver_opts":{"type":"none","o":"bind","device":` + string(resolved) + `}}}}`
+	}}
+	docker := newComposeDocker()
+	c, _ := composeController(t, runner, docker)
+	docker.volumeInfo = map[string]engine.VolumeInfo{"shop-test-db_data": {Driver: "local",
+		Options: map[string]string{"type": "none", "o": "bind", "device": filepath.Join(c.composeDir("shop-test-db"), "x")}, Labels: composeOwned(nil)}}
+	admin := Actor{ID: "admin", Admin: true}
+	for i := range 2 {
+		plan, err := c.Plan(context.Background(), admin, composeReq("same", composeFileOne, composeApp(false)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Compose.Blockers) != 0 {
+			t.Fatalf("unchanged relative device, plan %d: blockers %q", i+1, plan.Compose.Blockers)
+		}
+	}
+	runner.mu.Lock()
+	device = "y"
+	runner.mu.Unlock()
+	plan, err := c.Plan(context.Background(), admin, composeReq("moved", composeFileOne, composeApp(false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Compose.Blockers) != 1 || plan.Compose.Blockers[0] != composeVolumeBlocker("data") {
+		t.Fatalf("changed relative device: blockers %q", plan.Compose.Blockers)
+	}
+}
+
+func TestComposeDeviceAtMovesOnlyADeviceInsideTheStagingDirectory(t *testing.T) {
+	for _, tc := range []struct{ device, want string }{
+		{"/srv/compose/.plan-1/x", "/srv/compose/shop-test-db/x"},
+		{"/srv/compose/.plan-1", "/srv/compose/shop-test-db"},
+		{"/srv/compose/.plan-10/x", "/srv/compose/.plan-10/x"},
+		{"/data/x", "/data/x"},
+	} {
+		opts := map[string]string{"type": "none", "o": "bind", "device": tc.device}
+		got := composeDeviceAt(opts, "/srv/compose/.plan-1", "/srv/compose/shop-test-db")
+		if got["device"] != tc.want || got["o"] != "bind" || opts["device"] != tc.device {
+			t.Errorf("device %q: got %v (input now %v), want device %q", tc.device, got, opts, tc.want)
+		}
 	}
 }

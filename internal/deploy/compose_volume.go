@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"maps"
+	"path/filepath"
 	"strings"
 
 	"berthy/internal/engine"
@@ -48,6 +49,24 @@ func unescapeConfig(m map[string]string) map[string]string {
 	for k, v := range m {
 		out[strings.ReplaceAll(k, "$$", "$")] = strings.ReplaceAll(v, "$$", "$")
 	}
+	return out
+}
+
+// composeDeviceAt returns opts with a device inside stage moved to the same place inside dir. `compose config` resolves
+// a relative bind device (device: ./x) against --project-directory, which for a plan is a new staging directory, while
+// up runs in the project's own directory dir and passes the device resolved there to Docker. Only the device option is
+// rewritten, and only when it is stage or lies under it; opts is not changed.
+func composeDeviceAt(opts map[string]string, stage, dir string) map[string]string {
+	device, ok := opts["device"]
+	if !ok || stage == "" {
+		return opts
+	}
+	rest, found := strings.CutPrefix(device, stage)
+	if !found || rest != "" && rest[0] != '/' && rest[0] != filepath.Separator {
+		return opts
+	}
+	out := maps.Clone(opts)
+	out["device"] = dir + rest
 	return out
 }
 
