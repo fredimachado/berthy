@@ -629,18 +629,18 @@ func TestSetupDryRunVerboseListsReleaseProbes(t *testing.T) {
 		t.Fatalf("dry run exit %d: %s", code, stderr)
 	}
 	log := parseVerboseLog(t, stderr)
-	for _, asset := range []string{"berthy-linux-amd64", "checksums.txt"} {
+	for _, asset := range []string{"berthy-linux-amd64", "checksums.txt", "checksums.txt.sig"} {
 		found := false
 		for i, sc := range log.all {
-			if strings.Contains(sc, "curl -fsSLI") && strings.Contains(sc, asset) {
+			if strings.Contains(sc, "curl -fsSL") && strings.Contains(sc, "/v1.2.3/"+asset+"'") {
 				found = true
 				if log.statuses[i] != "not run: dry run" {
 					t.Errorf("%s status = %q", asset, log.statuses[i])
 				}
 			}
 		}
-		if !found || dry.ran("curl -fsSLI") {
-			t.Errorf("release probe %s: logged=%v, sent=%v", asset, found, dry.ran("curl -fsSLI"))
+		if !found || dry.ran("/v1.2.3/") {
+			t.Errorf("release probe %s: logged=%v, sent=%v", asset, found, dry.ran("/v1.2.3/"))
 		}
 	}
 }
