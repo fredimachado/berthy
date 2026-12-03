@@ -163,6 +163,21 @@ expect_code "write the writable-layer marker" 0 "$code" "$out"
 [ "$E2E_FAILS" -eq 0 ] || finish
 echo "  db container before the edits: $id0"
 
+# 1b. vf's reader shares main's volumes through volumes_from, so Compose labels it with the hash of the service with that
+# reference resolved to main's container ID. The planner computes that hash too (#322): the unchanged file deploys again
+# under the guard, and neither container is replaced.
+main0=$(cid vf main)
+reader0=$(cid vf reader)
+if [[ $main0 =~ ^[0-9a-f]{12}$ && $reader0 =~ ^[0-9a-f]{12}$ ]]; then pass "vf runs one main and one reader"; else fail "vf runs one main and one reader" "main '$main0', reader '$reader0'"; fi
+out=$(adm deploy vf --manifest-dir "$MAN" --dry-run 2>&1); code=$?
+expect_code "dry run of the unchanged vf exits 0" 0 "$code" "$out"
+expect_not_contains "the dry run keeps reader" "$out" "recreate reader"
+out=$(adm deploy vf --manifest-dir "$MAN" 2>&1); code=$?
+expect_code "unchanged deploy of vf" 0 "$code" "$out"
+expect_not_contains "the unchanged deploy of vf is not refused for reader" "$out" "would recreate reader"
+expect_eq "vf keeps reader's container" "$reader0" "$(cid vf reader)"
+expect_eq "vf keeps main's container" "$main0" "$(cid vf main)"
+
 # 2. The designation outlives an agent restart.
 stop_agent
 if start_agent; then pass "the agent restarts"; else fail "the agent restarts" "see $LOG/agent.log"; finish; fi
