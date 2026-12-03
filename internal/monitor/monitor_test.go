@@ -22,7 +22,11 @@ import (
 // openStore returns an empty encrypted state store for environment lab.
 func openStore(t *testing.T) *state.Store {
 	t.Helper()
-	return openStoreAt(t, t.TempDir())
+	dir := t.TempDir()
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	return openStoreAt(t, dir)
 }
 
 func openStoreAt(t *testing.T, dir string) *state.Store {
@@ -54,6 +58,9 @@ func TestMonitorStateFailuresOmitDriverText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
 			s := openStoreAt(t, dir)
 			r := newRig(t, s)
 			r.m.Checks = func(context.Context) []Check { return []Check{tc.check} }

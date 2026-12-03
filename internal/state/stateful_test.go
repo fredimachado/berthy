@@ -164,7 +164,7 @@ func TestSchema24SeedsOnlyFromTheAppliedRelease(t *testing.T) {
 }
 
 func TestSchema24OnAFreshStore(t *testing.T) {
-	s, _, _ := testStore(t)
+	s, _, _ := testStoreWithSchema(t, "test", true)
 	var tables []string
 	rows, err := s.db.QueryContext(t.Context(), `SELECT name FROM sqlite_master WHERE type='table' AND name='stateful_apps'`)
 	if err != nil {

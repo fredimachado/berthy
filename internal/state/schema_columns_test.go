@@ -34,7 +34,7 @@ func stateColumns(t *testing.T, db *sql.DB) []string {
 }
 
 func TestFreshAndUpgradedStateHaveTheSameColumns(t *testing.T) {
-	fresh, _, _ := testStore(t)
+	fresh, _, _ := testStoreWithSchema(t, "test", true)
 	dir, keyFile := frozenState(t, "testdata/schema-v24.sql")
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
 	if err != nil {

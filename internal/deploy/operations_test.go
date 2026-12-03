@@ -408,6 +408,9 @@ func TestRestartJournalAndRecoveryLock(t *testing.T) {
 			os.Chmod(dir, 0700)
 			key := filepath.Join(dir, "key")
 			os.WriteFile(key, make([]byte, 32), 0600)
+			if err := state.CopyTestDatabase(dir); err != nil {
+				t.Fatal(err)
+			}
 			s, err := state.Open(dir, key, "stage")
 			if err != nil {
 				t.Fatal(err)
@@ -548,6 +551,9 @@ func TestExecStoresRedactedOutputPrivately(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)
@@ -813,6 +819,9 @@ func TestPruneRemovesOnlyJournaledStoppedHook(t *testing.T) {
 	os.Chmod(dir, 0700)
 	key := filepath.Join(dir, "key")
 	os.WriteFile(key, make([]byte, 32), 0600)
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)

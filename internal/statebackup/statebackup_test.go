@@ -90,6 +90,8 @@ func newRigOwned(t *testing.T, keep int, owner string) *rig {
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The snapshot test searches its raw bytes for this random key.
+	state.AllowFreshDatabase(t, stateDir)
 	store, err := state.Open(stateDir, keyPath, "prod")
 	if err != nil {
 		t.Fatal(err)
@@ -693,6 +695,8 @@ func TestTwoEnvironmentsWithOnePrefixNeverWriteOneSnapshotKey(t *testing.T) {
 	if err := os.WriteFile(stageKey, g.key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Keep the same encryption key in both environments so only their scopes differ.
+	state.AllowFreshDatabase(t, stageDir)
 	bStore, err := state.Open(stageDir, stageKey, "stage")
 	if err != nil {
 		t.Fatal(err)

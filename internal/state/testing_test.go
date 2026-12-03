@@ -68,6 +68,8 @@ func TestOpenSynchronous(t *testing.T) {
 			if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 				t.Fatal(err)
 			}
+			// Exercise both durability modes on their first open.
+			AllowFreshDatabase(t, dir)
 			s, err := tc.open(dir, key, "test")
 			if err != nil {
 				t.Fatal(err)

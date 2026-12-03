@@ -7,12 +7,37 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"testing"
 )
 
 // OpenForTest opens a disposable state store without durable SQLite flushes.
 // It is for tests only.
 func OpenForTest(stateDir, keyFile, environment string) (*Store, error) {
-	return open(stateDir, keyFile, environment, "OFF")
+	return open(stateDir, keyFile, environment, "OFF", false)
+}
+
+var freshTestDatabases sync.Map
+
+// AllowFreshDatabase permits Open to initialize a database in dir for this test.
+// The test must own dir.
+func AllowFreshDatabase(t testing.TB, dir string) {
+	t.Helper()
+	dir = filepath.Clean(dir)
+	if _, loaded := freshTestDatabases.LoadOrStore(dir, struct{}{}); loaded {
+		t.Fatal("fresh database already allowed for this directory")
+	}
+	t.Cleanup(func() { freshTestDatabases.Delete(dir) })
+}
+
+func checkFreshTestDatabase(dir string) error {
+	if testing.Testing() {
+		if _, err := os.Lstat(filepath.Join(dir, "state.db")); errors.Is(err, os.ErrNotExist) {
+			if _, allowed := freshTestDatabases.Load(filepath.Clean(dir)); !allowed {
+				return errors.New("test opens a fresh state database: use state.CopyTestDatabase")
+			}
+		}
+	}
+	return nil
 }
 
 // FailRotationCommitForTest makes the store's key rotations report err after their transaction committed, as a commit whose
@@ -52,7 +77,7 @@ func buildTestDatabase() (_ []byte, err error) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		return nil, err
 	}
-	store, err := Open(dir, key, "test")
+	store, err := open(dir, key, "test", "FULL", false)
 	if err != nil {
 		return nil, err
 	}

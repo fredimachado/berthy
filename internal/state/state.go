@@ -180,14 +180,14 @@ type IngressRoute struct {
 }
 
 func Open(stateDir, keyFile, environment string) (*Store, error) {
-	return open(stateDir, keyFile, environment, "FULL")
+	return open(stateDir, keyFile, environment, "FULL", true)
 }
 
 func stateDSN(path, synchronous string) string {
 	return path + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(" + synchronous + ")"
 }
 
-func open(stateDir, keyFile, environment, synchronous string) (*Store, error) {
+func open(stateDir, keyFile, environment, synchronous string, guardFresh bool) (*Store, error) {
 	if environment == "" || stateDir == "" || keyFile == "" {
 		return nil, errors.New("state directory, key file and environment required")
 	}
@@ -207,6 +207,12 @@ func open(stateDir, keyFile, environment, synchronous string) (*Store, error) {
 	owner, err := lockOwner(filepath.Join(stateDir, "owner.lock"))
 	if err != nil {
 		return nil, err
+	}
+	if guardFresh {
+		if err := checkFreshTestDatabase(stateDir); err != nil {
+			owner.Close() //nolint:errcheck // The test guard determines the result; close releases the lock.
+			return nil, err
+		}
 	}
 	fresh, err := prepareDatabase(stateDir)
 	if err != nil {

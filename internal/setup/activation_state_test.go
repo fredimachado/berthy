@@ -34,12 +34,11 @@ func newStateActivationFixture(t *testing.T) *stateActivationFixture {
 	f := &stateActivationFixture{t: t, dir: dir, tools: tools, bin: filepath.Join(dir, "berthy"), cfg: filepath.Join(dir, "agent.json"), guard: filepath.Join(dir, "guard"), calls: filepath.Join(dir, "calls")}
 	f.dirs = []string{filepath.Join(dir, "cluster"), filepath.Join(dir, "hosted one's state"), filepath.Join(dir, "other")}
 	for _, d := range f.dirs {
-		f.write(d+".key", strings.Repeat("k", 32))
-		s, err := state.Open(d, d+".key", "fixture")
-		if err != nil {
+		f.write(d+".key", strings.Repeat("\x00", 32))
+		if err := os.Mkdir(d, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Close(); err != nil {
+		if err := state.CopyTestDatabase(d); err != nil {
 			t.Fatal(err)
 		}
 		activationSQL(t, d, "CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES ('original')")

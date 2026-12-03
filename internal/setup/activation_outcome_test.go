@@ -15,6 +15,7 @@ import (
 
 	"berthy/internal/agent"
 	"berthy/internal/credstore/credtest"
+	"berthy/internal/state"
 )
 
 type outcomeRunner struct {
@@ -83,6 +84,11 @@ func TestJournalTailOfStartupStateFailures(t *testing.T) {
 				clusterKey, appKey := filepath.Join(root, "cluster-key"), filepath.Join(root, "app-key")
 				for _, dir := range []string{clusterDir, appDir} {
 					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.name == "hosted database" {
+					if err := state.CopyTestDatabase(clusterDir); err != nil {
 						t.Fatal(err)
 					}
 				}

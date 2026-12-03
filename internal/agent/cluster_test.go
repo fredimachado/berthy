@@ -102,6 +102,9 @@ func TestClusterAndManifestUseTheSameChannelRules(t *testing.T) {
 
 func TestOpenClaimsClusterStateBeforeOpeningEnvironments(t *testing.T) {
 	sh, f := hostedFile(t, scope.ID{Project: "shop", Environment: "prod"})
+	if err := os.Remove(filepath.Join(f.Environments[0].StateDir, "state.db")); err != nil {
+		t.Fatal(err)
+	}
 	dir, key := f.Cluster.StateDir, f.Cluster.KeyFile
 	ctx := context.Background()
 	s, err := state.Open(dir, key, "prod")

@@ -151,6 +151,9 @@ func TestRecoveryCleansObservedCreate(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -428,6 +431,9 @@ func TestRecoveryKeepsLockOnForeignUpdate(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -506,6 +512,9 @@ func TestRecoveryCleansExactUnacknowledgedCreate(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -558,6 +567,9 @@ func TestRecoveryPreservesVerifiedReleaseAfterPostHookInterruption(t *testing.T)
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.Open(dir, key, "test")
@@ -756,7 +768,7 @@ func openDurableStore(t *testing.T) *state.Store {
 
 func openStoreAt(t testing.TB, dir string) *state.Store {
 	t.Helper()
-	return openStoreWithOpener(t, dir, state.Open, false)
+	return openStoreWithOpener(t, dir, state.Open, true)
 }
 
 func openStoreWithOpener(t testing.TB, dir string, open func(string, string, string) (*state.Store, error), copyTemplate bool) *state.Store {
