@@ -126,13 +126,13 @@ expect_contains "WEB_DB is still stored after the restarts" "$out" "WEB_DB"
 # the key in key.next. Another rotation, a dry run included, is refused and leaves key.next as it was. A restart settles it.
 incomplete="the state key files are not settled"
 settled_sum=$(key_sum)
-mkdir "$key.prev.tmp" && touch "$key.prev.tmp/obstacle"
+mkdir "$key.prev.tmp" && (set -C; : >"$key.prev.tmp/obstacle") || { fail "create the key.prev.tmp fixture" "it exists or cannot be created"; finish; }
 out=$(adm key rotate 2>&1); code=$?
 expect_code "a rotation whose key files cannot be renamed fails" 1 "$code" "$out"
 expect_contains "it says the key files are not in place" "$out" "$incomplete"
 expect_eq "the key file still holds the settled key" "$settled_sum" "$(key_sum)"
 if [ -f "$key.next" ]; then pass "the new key is in key.next"; else fail "the new key is in key.next" "it is missing"; fi
-rm -rf "$key.prev.tmp"
+rm -- "$key.prev.tmp/obstacle" && rmdir -- "$key.prev.tmp" || { fail "remove the key.prev.tmp fixture" "it holds more than the marker"; finish; }
 next_sum=$(sha256sum "$key.next" | cut -d' ' -f1)
 out=$(adm key rotate 2>&1); code=$?
 expect_code "a rotation while key.next exists is refused" 1 "$code" "$out"
