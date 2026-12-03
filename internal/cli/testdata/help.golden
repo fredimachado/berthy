@@ -2,6 +2,7 @@ usage: berthy <command> [arguments]
   help           List commands and their summaries
   version        Print the CLI version and platform
   docs           Print the manifest reference
+  skill          Print or install the Berthy skill
   mcp            Run the MCP server on standard input and output
   ui             Open the terminal UI
   setup          Prepare a server and install or upgrade the agent

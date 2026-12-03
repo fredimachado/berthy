@@ -1,0 +1,151 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"berthy/internal/version"
+	berthyskill "berthy/skills/berthy"
+)
+
+const (
+	skillUsage        = "usage: berthy skill <print|install> [flags]"
+	skillPrintUsage   = "usage: berthy skill print"
+	skillInstallUsage = "usage: berthy skill install [--dir DIR | --user]"
+	skillFrontmatter  = "\n---\n"
+	skillStampPrefix  = "<!-- berthy skill, written by berthy "
+	skillStampSuffix  = "; berthy skill install replaces this file -->"
+)
+
+func runSkill(args []string, out, errout io.Writer) int {
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		fmt.Fprintln(out, skillUsage)
+		fmt.Fprintln(out, skillPrintUsage)
+		fmt.Fprintln(out, skillInstallUsage)
+		printHelpFlags(out, nil, nil)
+		return 0
+	}
+	if len(args) != 0 {
+		switch args[0] {
+		case "print":
+			return runSkillPrint(args[1:], out, errout)
+		case "install":
+			return runSkillInstall(args[1:], out, errout)
+		}
+	}
+	fmt.Fprintln(errout, skillUsage)
+	return 2
+}
+
+func stampedSkill() string {
+	// A Windows checkout may have CRLF even though the source in Git uses LF.
+	text := strings.ReplaceAll(berthyskill.Text, "\r\n", "\n")
+	return strings.Replace(text, skillFrontmatter, skillFrontmatter+skillStampPrefix+version.String()+skillStampSuffix+"\n", 1)
+}
+
+func runSkillPrint(args []string, out, errout io.Writer) int {
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		printCommandHelp(out, "skill print", nil, nil)
+		return 0
+	}
+	if len(args) != 0 {
+		fmt.Fprintln(errout, skillPrintUsage)
+		return 2
+	}
+	if _, err := io.WriteString(out, stampedSkill()); err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	return 0
+}
+
+func runSkillInstall(args []string, out, errout io.Writer) int {
+	dir := filepath.Join(".agents", "skills")
+	dirGiven := false
+	fs := flag.NewFlagSet("skill install", flag.ContinueOnError)
+	fs.SetOutput(errout)
+	fs.Usage = func() { fmt.Fprintln(errout, skillInstallUsage) }
+	fs.Func("dir", "skills directory", func(value string) error {
+		dir, dirGiven = value, true
+		return nil
+	})
+	user := fs.Bool("user", false, "install under the user's home folder")
+	helpArgs := flagSetHelpArgs(fs, args)
+	if helpArgs != nil {
+		args = helpArgs
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || (*user && dirGiven) || dir == "" {
+		fs.Usage()
+		return 2
+	}
+	if helpArgs != nil {
+		printFlagSetHelp(fs, out, skillInstallUsage)
+		return 0
+	}
+	if *user {
+		home, err := KeyHome()
+		if err != nil || !filepath.IsAbs(home) {
+			fmt.Fprintln(errout, "cannot find the user's home folder")
+			return 1
+		}
+		dir = filepath.Join(home, dir)
+	}
+
+	path := filepath.Join(dir, "berthy", "SKILL.md")
+	existing, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if !hasSkillStamp(string(existing)) {
+			fmt.Fprintf(errout, "refusing to replace %s because it was not written by berthy skill install\n", path)
+			return 1
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	if err := writeSkill(path, stampedSkill()); err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	fmt.Fprintf(out, "Installed Berthy skill at %s\n", path)
+	fmt.Fprintln(out, "For Claude Code, use --dir .claude/skills.")
+	return 0
+}
+
+func hasSkillStamp(text string) bool {
+	frontmatter, body, found := strings.Cut(strings.ReplaceAll(text, "\r\n", "\n"), skillFrontmatter)
+	line, _, _ := strings.Cut(body, "\n")
+	return found && strings.HasPrefix(frontmatter, "---\n") &&
+		strings.HasPrefix(line, skillStampPrefix) && strings.HasSuffix(line, skillStampSuffix) &&
+		len(line) > len(skillStampPrefix)+len(skillStampSuffix)
+}
+
+func writeSkill(path, text string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".SKILL.md.*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() {
+		_ = os.Remove(name) //nolint:errcheck // The write or rename decides the result; remove any temporary file left behind.
+	}()
+	_, writeErr := tmp.WriteString(text)
+	chmodErr := tmp.Chmod(0644)
+	closeErr := tmp.Close()
+	if err := errors.Join(writeErr, chmodErr, closeErr); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}

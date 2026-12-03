@@ -71,6 +71,8 @@ func TestCLIOutput(t *testing.T) {
 		"setup-summary.golden":          goldenSetup,
 		"doctor.golden":                 goldenDoctor,
 		"held-deploy.golden":            goldenHeldDeploy,
+		"skill-install.golden":          func(t *testing.T) string { return goldenSkillInstall(t, false) },
+		"skill-install-refusal.golden":  func(t *testing.T) string { return goldenSkillInstall(t, true) },
 		"compose-version.golden":        func(t *testing.T) string { return goldenVersionRefusal(t, true) },
 		"image-version-required.golden": func(t *testing.T) string { return goldenVersionRefusal(t, false) },
 		"help.golden": func(t *testing.T) string {

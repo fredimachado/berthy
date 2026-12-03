@@ -24,6 +24,8 @@ func runNamedHelp(args []string, out, errout io.Writer, dir string) int {
 
 func hasHelpSubcommand(cmd, sub string) bool {
 	switch cmd {
+	case "skill":
+		return sub == "print" || sub == "install"
 	case "context":
 		_, ok := contextCommands[sub]
 		return ok
@@ -181,6 +183,23 @@ func (flags localFlags) parse(args []string) (string, bool) {
 // flagSetHelp follows flag.FlagSet's token boundaries, including its first positional argument and inline values.
 // The FlagSet still validates the other options when help is present.
 func flagSetHelp(fs *flag.FlagSet, args []string, out io.Writer, usage string) (int, bool) {
+	helpArgs := flagSetHelpArgs(fs, args)
+	if helpArgs == nil {
+		return 0, false
+	}
+	if fs.Parse(helpArgs) != nil {
+		return 2, true
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(fs.Output(), usage)
+		return 2, true
+	}
+	printFlagSetHelp(fs, out, usage)
+	return 0, true
+}
+
+// flagSetHelpArgs returns the arguments with the help flag removed, or nil when help was not requested.
+func flagSetHelpArgs(fs *flag.FlagSet, args []string) []string {
 	var helpArgs []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -205,16 +224,10 @@ func flagSetHelp(fs *flag.FlagSet, args []string, out io.Writer, usage string) (
 			helpArgs = append(helpArgs, args[start:i+1]...)
 		}
 	}
-	if helpArgs == nil {
-		return 0, false
-	}
-	if fs.Parse(helpArgs) != nil {
-		return 2, true
-	}
-	if fs.NArg() != 0 {
-		fmt.Fprintln(fs.Output(), usage)
-		return 2, true
-	}
+	return helpArgs
+}
+
+func printFlagSetHelp(fs *flag.FlagSet, out io.Writer, usage string) {
 	var flags []string
 	fs.VisitAll(func(f *flag.Flag) {
 		if len(f.Name) == 1 {
@@ -225,7 +238,6 @@ func flagSetHelp(fs *flag.FlagSet, args []string, out io.Writer, usage string) (
 	})
 	fmt.Fprintln(out, usage)
 	printHelpFlags(out, flags, func(name string) bool { return flagTakesValue(fs.Lookup(strings.TrimLeft(name, "-"))) })
-	return 0, true
 }
 
 func flagTakesValue(f *flag.Flag) bool {
