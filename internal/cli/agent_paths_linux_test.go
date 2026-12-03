@@ -14,6 +14,7 @@ import (
 
 	"berthy/internal/agent"
 	"berthy/internal/scope"
+	"berthy/internal/state"
 )
 
 // aliasFixture is an agent.json of two environments in a temp directory, run by the agent command.
@@ -189,6 +190,9 @@ func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	a, data := dotDotFixture(t)
 	a.add(t, "shop", filepath.Join(data, "hosted")+"/../envs/state", filepath.Join(data, "keys", "shop"))
 	a.key(t, a.file.Environments[0].KeyFile)
+	// The opener must create the database at the accepted path.
+	state.AllowFreshDatabase(t, a.file.Cluster.StateDir)
+	state.AllowFreshDatabase(t, a.file.Environments[0].StateDir)
 	_, errout := a.run(t)
 	if strings.Contains(errout, "follows a symlink") {
 		t.Fatalf("refused: %s", errout)
