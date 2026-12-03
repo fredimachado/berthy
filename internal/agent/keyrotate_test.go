@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -145,6 +146,20 @@ func TestRotateKeyIsRefusedWhileItsKeyFilesAreUnsettled(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.dir, "key.prev")); !os.IsNotExist(err) {
 		t.Fatalf("the refused rotation wrote a previous key: %v", err)
+	}
+}
+
+// A commit that reports an error may have applied, so the rotation keeps <key>.next, which can hold the only copy of the key
+// in use. The answer is key_rotation_incomplete, which tells the operator to keep it, not the generic failure.
+func TestRotateKeyWithAFailedCommitAnswersKeyRotationIncomplete(t *testing.T) {
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+	f.s.FailRotationCommitForTest(errors.New("the answer to the commit was lost"))
+	w := f.call("POST", "/key/rotate", apAdminToken, `{}`)
+	if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != keyRotationIncomplete {
+		t.Fatalf("rotate with a failed commit: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "key"+state.KeyNextSuffix)); err != nil {
+		t.Fatalf("the next key was not kept: %v", err)
 	}
 }
 

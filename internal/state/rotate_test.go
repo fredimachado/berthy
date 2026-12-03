@@ -3,7 +3,6 @@ package state
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -458,20 +457,17 @@ func TestRotateKeyIsRefusedWithAnUnreadableKeyFileBesideANextKey(t *testing.T) {
 }
 
 // A Commit that reports an error may still have applied the transaction, so the rotation keeps <key>.next, as a crash at that
-// point would, and Open settles the key files by the key check.
+// point would, and Open settles the key files by the key check. Since <key>.next can hold the only copy of the key in use, the
+// error is ErrKeyFiles, whose answer tells the operator to keep it.
 func TestRotateKeyKeepsTheNextKeyWhenItsCommitReportsAnError(t *testing.T) {
 	s, dir, keyFile, oldKey := templateStore(t)
 	ctx := context.Background()
 	opID := fillState(t, s)
-	s.commitRotation = func(tx *sql.Tx) error {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		return errors.New("the answer to the commit was lost")
-	}
+	lost := errors.New("the answer to the commit was lost")
+	s.FailRotationCommitForTest(lost)
 	rep, err := s.RotateKey(ctx, rotator, false)
-	if err == nil || errors.Is(err, ErrKeyFiles) {
-		t.Fatalf("rotate with a failing commit: %v", err)
+	if !errors.Is(err, ErrKeyFiles) || !errors.Is(err, lost) {
+		t.Fatalf("rotate with a failing commit: %v, want ErrKeyFiles wrapping the commit error", err)
 	}
 	next, err := os.ReadFile(keyFile + ".next")
 	if err != nil || keyIDOf(next).String() != rep.NewKeyID {

@@ -93,8 +93,9 @@ func (c sealedColumn) values(ctx context.Context, tx *sql.Tx) ([]sealedValue, er
 }
 
 // ErrKeyFiles means the key files do not settle the key the store seals with: a rotation committed and could not rename them,
-// so the new key is only in <key>.next, or RotateKey refused because <key>.next exists or a key file it would keep aside
-// cannot be. The agent shows its text, so it holds in every one of those cases.
+// so the new key is only in <key>.next; its commit reported an error, so <key>.next stays and may hold the key in use; or
+// RotateKey refused because <key>.next exists or a key file it would keep aside cannot be. The agent shows its text, so it
+// holds in every one of those cases.
 var ErrKeyFiles = errors.New("the state key files are not settled; keep the key file and any .next file beside it as they are, and check which key the state is sealed with before restarting the agent")
 
 // RotateReport says what a rotation did, or with a dry run what it would do. The key IDs name keys and never reveal them.
@@ -249,10 +250,10 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		commit = func() error { return s.commitRotation(tx) }
 	}
 	// A Commit that reports an error may still have applied the transaction, so the next key stays from here on. Open settles
-	// the key files by the key check, as after a crash.
+	// the key files by the key check, as after a crash. It can be the only copy of the key in use, so the error is ErrKeyFiles.
 	commitAttempted = true
 	if err = commit(); err != nil {
-		return rep, err
+		return rep, fmt.Errorf("%w: %w", ErrKeyFiles, err)
 	}
 	s.keys = keyring{current: next, others: []stateKey{old.current}}
 	unlock()
