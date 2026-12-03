@@ -72,8 +72,8 @@ conversation.
 
 **Look before you change.** When the command supports `--dry-run`, run it
 first, read the plan, and show the person what it will do. A dry run changes
-nothing and is never held for approval. Add `--diff` to a deploy dry run for
-a field by field comparison with what runs now.
+nothing and is never held for approval. Add `--diff` to a `berthy deploy` dry
+run to compare the proposed deployment with the last applied release.
 
 **Read the exit code.** This table covers Berthy's own codes. Interactive
 `berthy exec` and `berthy run` can return the remote program's code.
@@ -88,10 +88,16 @@ a field by field comparison with what runs now.
 | `5` | A `--dry-run --detailed-exitcode` preview found changes | Deploy if that is what was asked. |
 | `130` | Interrupted locally | The operation may continue on the agent. Treat it like `4`. |
 
-If the CLI says "the agent may have admitted this change", use
-`berthy follow REQUEST_ID -e ENV` with the request ID it prints or the one
-you supplied. Use the same environment and token. Follow the request before
-any retry or rollback. In a script, check the code before rolling back.
+A lost reply can leave admission uncertain for live changes via `berthy deploy`,
+`berthy promote` (text mode), `berthy rollback`, `berthy restart`, `berthy scale`,
+`berthy prune`, `berthy remove`, `berthy destroy`, `berthy restore`,
+`berthy ingress apply`, and noninteractive `berthy exec` or `berthy run`.
+In text mode, look for "the agent may have admitted this change". In JSON,
+look for `"code":"agent_connection_failed"` (in the app's `result` for a
+project deploy). If admission is uncertain, run
+`berthy follow REQUEST_ID -e ENV` with the same environment and token before
+retrying or rolling back. Use the printed ID or the JSON `request_id`. If
+the output omits it, use the ID you supplied with `--request-id`.
 
 **A held change is working as designed.** On a protected environment, a change
 asked for with an agent token waits until a person approves it. Only a person
@@ -269,7 +275,8 @@ What a first run leaves behind, and what you do about each:
   no store, or the save is not confirmed, setup prints the new token once.
   Give the person the token and the variable name once. Tell them to store
   it and set that variable. Do not write the token to a file. If it is lost,
-  `berthy setup --new-token` adds another admin token.
+  rerun the setup command that succeeded for the same environment and server,
+  adding `--new-token`.
 - **The encryption key.** If `cli_key` says `saved a copy of the encryption key in`
   or `the copy of the encryption key is in`, report that path and ask the
   person to keep a second copy in a password manager. Do not open the copy.

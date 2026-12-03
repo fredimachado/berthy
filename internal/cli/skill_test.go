@@ -47,22 +47,60 @@ func TestSkillDrift(t *testing.T) {
 
 func skillCommandProblems(skill string) []string {
 	var problems []string
-	start := regexp.MustCompile(`(?:^|[^a-zA-Z0-9_.-])berthy[ \t]+([a-z][a-z0-9_-]*)`)
-	for n, line := range strings.Split(skill, "\n") {
-		for _, segment := range strings.Split(line, "`") {
-			matches := start.FindAllStringSubmatchIndex(segment, -1)
-			for i, match := range matches {
-				end := len(segment)
-				if i+1 < len(matches) {
-					end = matches[i+1][0]
-				}
-				cmd := segment[match[2]:match[3]]
-				args := strings.Fields(segment[match[1]:end])
-				if err := checkSkillCommand(cmd, args); err != nil {
-					problems = append(problems, fmt.Sprintf("SKILL.md:%d: berthy %s: %v", n+1, cmd, err))
-				}
+	check := func(line int, code string) {
+		words := strings.Fields(code)
+		if len(words) >= 2 && words[0] == "berthy" {
+			cmd := words[1]
+			if err := checkSkillCommand(cmd, words[2:]); err != nil {
+				problems = append(problems, fmt.Sprintf("SKILL.md:%d: berthy %s: %v", line, cmd, err))
 			}
 		}
+	}
+	fenceLine := regexp.MustCompile("^(`{3,}|~{3,})(.*)$")
+	backticks := regexp.MustCompile("`+")
+	lines := strings.Split(skill, "\n")
+	var fence, continued string
+	var firstLine int
+	for n, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if marker := fenceLine.FindStringSubmatch(line); marker != nil {
+			if fence == "" {
+				fence = marker[1]
+				continue
+			}
+			if strings.HasPrefix(marker[1], fence) && strings.TrimSpace(marker[2]) == "" {
+				fence, continued = "", ""
+				continue
+			}
+		}
+		if fence == "" {
+			markers := backticks.FindAllStringIndex(line, -1)
+			for i := 0; i < len(markers); i++ {
+				start, end := markers[i][0], markers[i][1]
+				before := line[:start]
+				if (len(before)-len(strings.TrimRight(before, `\`)))%2 != 0 {
+					continue
+				}
+				next := slices.IndexFunc(markers[i+1:], func(marker []int) bool {
+					return marker[1]-marker[0] == end-start
+				})
+				if next >= 0 {
+					i += next + 1
+					check(n+1, line[end:markers[i][0]])
+				}
+			}
+			continue
+		}
+		if continued == "" {
+			firstLine = n + 1
+		}
+		line = continued + line
+		if prefix, ok := strings.CutSuffix(line, `\`); ok {
+			continued = prefix + " "
+			continue
+		}
+		check(firstLine, line)
+		continued = ""
 	}
 	return problems
 }
@@ -70,11 +108,6 @@ func skillCommandProblems(skill string) []string {
 func checkSkillCommand(cmd string, args []string) error {
 	if !slices.Contains(publicCommands, cmd) {
 		return fmt.Errorf("unknown command %q", cmd)
-	}
-	for i, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			args[i] = strings.TrimRight(arg, ".,;:!?)]")
-		}
 	}
 	if slices.Contains(readCommandNames, cmd) {
 		return checkSkillReadFlags(cmd, args)
@@ -86,19 +119,13 @@ func checkSkillCommand(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
-	// A plain-text invocation may have prose after its last argument.
-	for {
-		if _, ok := changeKey(cmd, flags.pos); ok {
-			if flag, key := refusedFlag(cmd, flags); flag != "" {
-				return fmt.Errorf("%s is not a flag of %s", flag, key)
-			}
-			return nil
-		}
-		if len(flags.pos) <= 1 {
-			return fmt.Errorf("unknown subcommand in %q", strings.Join(args, " "))
-		}
-		flags.pos = flags.pos[:len(flags.pos)-1]
+	if _, ok := changeKey(cmd, flags.pos); !ok {
+		return fmt.Errorf("unknown subcommand in %q", strings.Join(args, " "))
 	}
+	if flag, key := refusedFlag(cmd, flags); flag != "" {
+		return fmt.Errorf("%s is not a flag of %s", flag, key)
+	}
+	return nil
 }
 
 func checkSkillReadFlags(cmd string, args []string) error {
@@ -123,9 +150,11 @@ func TestSkillCommandDrift(t *testing.T) {
 		name, text, want string
 	}{
 		{"fenced command", "```sh\nberthy frobnicate\n```", "unknown command \"frobnicate\""},
-		{"plain change flag", "Run berthy deploy APP --bogus.", "unknown flag --bogus"},
+		{"continued change flag", "```sh\nberthy deploy APP \\\n  --bogus\n```", "unknown flag --bogus"},
+		{"inline change flag", "Run `berthy deploy APP --bogus`.", "unknown flag --bogus"},
 		{"inline logs flag", "Read `berthy logs APP -e ENV --tails 500`.", "--tails"},
-		{"manifest directory", "Use the .berthy directory.", ""},
+		{"ignore prose", "Run berthy logs APP, then pass --dry-run to the deploy command", ""},
+		{"ignore prose between spans", "Read ``logs`` berthy logs APP --bogus with `help`", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			problems := skillCommandProblems(tc.text)
