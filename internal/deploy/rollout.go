@@ -219,11 +219,13 @@ func compensate(ctx context.Context, e serviceMutator, i state.Intent, auth *eng
 	if (i.Kind == "update" && live.ID != i.ServiceID) || !matchesStoredSpec(i.Desired, live.Spec) {
 		return errors.New("service changed outside operation")
 	}
+	if i.Kind != "create" && i.Kind != "update" {
+		return errors.New("invalid service intent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, serviceCleanupAllowance)
+	defer cancel()
 	if i.Kind == "create" {
 		return e.DeleteService(ctx, live.ID)
-	}
-	if i.Kind != "update" {
-		return errors.New("invalid service intent")
 	}
 	return e.UpdateService(ctx, live.ID, live.Version, i.Before, auth)
 }

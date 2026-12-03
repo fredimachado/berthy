@@ -15,6 +15,86 @@ import (
 )
 
 func TestServiceUpdateRequestDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		e.client.Timeout = 5 * time.Second
+		const budget = 8 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		defer cancel()
+		started := time.Now()
+		err := e.UpdateService(ctx, "service1", 42, json.RawMessage(`{"Name":"web"}`), nil)
+		var requestErr *RequestError
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &requestErr) || requestErr.RequestDeadline() != budget {
+			t.Fatalf("UpdateService error = %v, want context deadline with recorded budget %v", err, budget)
+		}
+		if elapsed := time.Since(started); elapsed != budget {
+			t.Fatalf("UpdateService elapsed = %v, want %v", elapsed, budget)
+		}
+	})
+}
+
+func TestServiceMutationsUseCallerDeadline(t *testing.T) {
+	const spec = `{"Name":"web"}`
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, *Engine) error
+	}{
+		{"create", func(ctx context.Context, e *Engine) error {
+			_, err := e.CreateService(ctx, json.RawMessage(spec), nil)
+			return err
+		}},
+		{"update", func(ctx context.Context, e *Engine) error {
+			return e.UpdateService(ctx, "service1", 42, json.RawMessage(spec), nil)
+		}},
+		{"delete", func(ctx context.Context, e *Engine) error {
+			return e.DeleteService(ctx, "service1")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("slow reply", func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const replyAfter = 6 * time.Second
+					e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+						select {
+						case <-time.After(replyAfter):
+							return response(200, `{"ID":"service1"}`), nil
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						}
+					})
+					e.client.Timeout = 5 * time.Second
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+					started := time.Now()
+					if err := tc.call(ctx, e); err != nil {
+						t.Fatalf("mutation with 10s deadline failed after %v: %v", time.Since(started), err)
+					}
+					if elapsed := time.Since(started); elapsed != replyAfter {
+						t.Fatalf("mutation elapsed = %v, want %v", elapsed, replyAfter)
+					}
+				})
+			})
+			t.Run("missing deadline", func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					called := false
+					e := fakeEngine(func(*http.Request) (*http.Response, error) {
+						called = true
+						return response(200, `{"ID":"service1"}`), nil
+					})
+					err := tc.call(context.Background(), e)
+					if called || err == nil || err.Error() != "Docker service mutation requires a deadline" {
+						t.Fatalf("transport called = %t, error = %v, want deadline refusal before request", called, err)
+					}
+				})
+			})
+		})
+	}
+}
+
+func TestServiceInspectRequestDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		contextTimeout time.Duration
@@ -33,17 +113,17 @@ func TestServiceUpdateRequestDeadline(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), tc.contextTimeout)
 				defer cancel()
 				started := time.Now()
-				err := e.UpdateService(ctx, "service1", 42, json.RawMessage(`{"Name":"web"}`), nil)
+				_, err := e.InspectService(ctx, "service1")
 				if !errors.Is(err, context.DeadlineExceeded) || err.Error() != tc.wantText {
-					t.Fatalf("UpdateService error = %v, want deadline error with text %q", err, tc.wantText)
+					t.Fatalf("InspectService error = %v, want deadline error with text %q", err, tc.wantText)
 				}
 				want := min(e.client.Timeout, tc.contextTimeout)
 				var requestErr interface{ RequestDeadline() time.Duration }
 				if !errors.As(err, &requestErr) || requestErr.RequestDeadline() != want {
-					t.Fatalf("UpdateService error = %v, want recorded deadline %v", err, want)
+					t.Fatalf("InspectService error = %v, want recorded deadline %v", err, want)
 				}
 				if elapsed := time.Since(started); elapsed != want {
-					t.Fatalf("UpdateService elapsed = %v, want %v", elapsed, want)
+					t.Fatalf("InspectService elapsed = %v, want %v", elapsed, want)
 				}
 			})
 		})
@@ -69,7 +149,9 @@ func TestServiceUpdateUsesVersionAndAuth(t *testing.T) {
 		}
 		return response(200, `{}`), nil
 	})
-	if err := e.UpdateService(context.Background(), "service1", 42, json.RawMessage(`{"Name":"web"}`), &RegistryAuth{Username: "u", Password: "secret"}); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := e.UpdateService(ctx, "service1", 42, json.RawMessage(`{"Name":"web"}`), &RegistryAuth{Username: "u", Password: "secret"}); err != nil {
 		t.Fatal(err)
 	}
 }

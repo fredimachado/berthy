@@ -57,7 +57,7 @@ func (e *Engine) InspectImageContent(ctx context.Context, ref string) (ImageCont
 	if cmp >= 0 {
 		version, path = "v"+manifestsAPI, path+"?manifests=1"
 	}
-	if err = e.jsonRequestAt(ctx, version, "GET", path, nil, nil, &x); err != nil {
+	if err = e.jsonRequestAt(ctx, version, "GET", path, nil, nil, &x, clientDeadline); err != nil {
 		return ImageContent{}, err
 	}
 	out := ImageContent{ID: x.Id, OS: x.Os, Architecture: x.Architecture, Variant: x.Variant}

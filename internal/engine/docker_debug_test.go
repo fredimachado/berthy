@@ -219,7 +219,7 @@ func TestDockerDebugOmitsWireData(t *testing.T) {
 	var output bytes.Buffer
 	ctx := dockerDebugContext(t.Context(), &output, slog.LevelDebug)
 	resp, err := e.request(ctx, "POST", "/services/"+url.PathEscape(pathData)+"/update?secret="+url.QueryEscape(query),
-		[]byte(requestBody), &RegistryAuth{Password: credential}, false)
+		[]byte(requestBody), &RegistryAuth{Password: credential}, clientDeadline)
 	if err != nil {
 		t.Fatal(err)
 	}

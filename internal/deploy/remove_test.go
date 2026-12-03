@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -18,6 +19,33 @@ import (
 	"berthy/internal/manifest"
 	"berthy/internal/state"
 )
+
+type serviceDeleteDeadlineEngine struct {
+	*positiveEngine
+	deadline time.Time
+}
+
+func (e *serviceDeleteDeadlineEngine) DeleteService(ctx context.Context, id string) error {
+	e.deadline, _ = ctx.Deadline()
+	return e.positiveEngine.DeleteService(ctx, id)
+}
+
+func TestDeleteBoundServiceSetsCommitDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &serviceDeleteDeadlineEngine{positiveEngine: &positiveEngine{spec: json.RawMessage(`{"Name":"svc"}`)}}
+		c := Controller{Store: openStore(t), Engine: e}
+		started := time.Now()
+		if err := c.deleteBoundService(t.Context(), state.Intent{Name: "svc", ServiceID: "id"}); err != nil {
+			t.Fatal(err)
+		}
+		if e.deadline.IsZero() {
+			t.Fatal("service delete has no deadline")
+		}
+		if budget := e.deadline.Sub(started); budget != 30*time.Second {
+			t.Fatalf("service delete budget = %v, want 30s", budget)
+		}
+	})
+}
 
 // volumeDocker is the Docker fake of a removal test: the services of the ingress fixture, plus named volumes. A volume
 // whose state is "busy" is held by a container, so Docker refuses to remove it.
