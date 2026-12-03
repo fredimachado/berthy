@@ -569,6 +569,7 @@ service_gone() {
 # delete another fixture's workloads in the same project/environment scope).
 purge_fixture() {
   local i v f project env state kind name lock tmp owner listing labels escaped id network_name deadline status lookup_error failed=0
+  local out last_rm_error
   local -a ids owners
   local volumes="" projects="" networks="" services=""
   stop_agent
@@ -593,7 +594,7 @@ purge_fixture() {
         compose) projects+=$'\n'"$name" ;;
         network) networks+=$'\n'"$name" ;;
         service) services+=$'\n'"$name" ;;
-        *) failed=1 ;;
+        *) printf 'cleanup: unknown ledger kind %q in fixture-objects entry %q\n' "$kind" "$kind"$'\t'"$name" >&2; failed=1 ;;
       esac
     done < "$E2E_ROOT/fixture-objects"
   fi
@@ -601,10 +602,16 @@ purge_fixture() {
     [ -n "$name" ] || continue
     service_gone "$name" "$tmp"
     status=$?
+    last_rm_error=
     if [ "$status" -eq 1 ]; then
-      d service rm "$name" >/dev/null || failed=1
+      if ! out=$(d service rm "$name" 2>&1 >/dev/null); then
+        last_rm_error=${out//$'\n'/ }
+        echo "cleanup: could not remove service $name: $last_rm_error" >&2
+        failed=1
+      fi
     elif [ "$status" -eq 2 ]; then
-      echo "service $name lookup failed: $(cat "$tmp")" >&2
+      lookup_error=$(cat "$tmp")
+      echo "service $name lookup failed: ${lookup_error//$'\n'/ }" >&2
       failed=1
       continue
     fi
@@ -615,7 +622,8 @@ purge_fixture() {
         break
       fi
       if [ "$status" -eq 2 ]; then
-        echo "service $name lookup failed: $(cat "$tmp")" >&2
+        lookup_error=$(cat "$tmp")
+        echo "service $name lookup failed: ${lookup_error//$'\n'/ }" >&2
         failed=1
         break
       fi
@@ -624,34 +632,60 @@ purge_fixture() {
     service_gone "$name" "$tmp"
     status=$?
     if [ "$status" -eq 1 ]; then
+      echo "cleanup: service $name still present (last removal error: ${last_rm_error:-none})" >&2
       failed=1
     elif [ "$status" -eq 2 ]; then
-      echo "service $name lookup failed: $(cat "$tmp")" >&2
+      lookup_error=$(cat "$tmp")
+      echo "service $name lookup failed: ${lookup_error//$'\n'/ }" >&2
       failed=1
     fi
   done <<< "$services"
   for owner in "${owners[@]}"; do
     IFS=$'\t' read -r project env <<< "$owner"
-    listing=$(d service ls -q --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env") || { failed=1; continue; }
-    ids=(); [ -z "$listing" ] || mapfile -t ids <<< "$listing"
-    if [ ${#ids[@]} -gt 0 ]; then
-      d service rm "${ids[@]}" >/dev/null || failed=1
+    if ! listing=$(d service ls -q --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env" 2>"$tmp"); then
+      lookup_error=$(cat "$tmp")
+      echo "cleanup: could not list services of $project/$env: ${lookup_error//$'\n'/ }" >&2
+      failed=1
+      continue
     fi
-    for i in $(seq 1 60); do
-      listing=$(d service ls -q --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env") || { failed=1; break; }
-      ids=(); [ -z "$listing" ] || mapfile -t ids <<< "$listing"
-      [ ${#ids[@]} -eq 0 ] && break
+    ids=(); [ -z "$listing" ] || mapfile -t ids <<< "$listing"
+    last_rm_error=
+    if [ ${#ids[@]} -gt 0 ]; then
+      out=$(d service rm "${ids[@]}" 2>&1 >/dev/null) || last_rm_error=${out//$'\n'/ }
+    fi
+    for i in {0..60}; do
+      if ! listing=$(d service ls -q --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env" 2>"$tmp"); then
+        lookup_error=$(cat "$tmp")
+        echo "cleanup: could not list services of $project/$env: ${lookup_error//$'\n'/ }" >&2
+        failed=1
+        break
+      fi
+      [ -z "$listing" ] && break
+      if [ "$i" -eq 60 ]; then
+        echo "cleanup: services of $project/$env still present: ${listing//$'\n'/ } (last removal error: ${last_rm_error:-none})" >&2
+        failed=1
+        break
+      fi
       sleep 0.5
     done
-    [ ${#ids[@]} -eq 0 ] || failed=1
-    for i in $(seq 1 60); do
-      listing=$(d ps -aq --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env") || { failed=1; break; }
-      ids=(); [ -z "$listing" ] || mapfile -t ids <<< "$listing"
-      [ ${#ids[@]} -eq 0 ] && break
-      d rm -f "${ids[@]}" >/dev/null 2>&1 || failed=1
+    last_rm_error=
+    for i in {0..60}; do
+      if ! listing=$(d ps -aq --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env" 2>"$tmp"); then
+        lookup_error=$(cat "$tmp")
+        echo "cleanup: could not list containers of $project/$env: ${lookup_error//$'\n'/ }" >&2
+        failed=1
+        break
+      fi
+      [ -z "$listing" ] && break
+      if [ "$i" -eq 60 ]; then
+        echo "cleanup: containers of $project/$env still present: ${listing//$'\n'/ } (last removal error: ${last_rm_error:-none})" >&2
+        failed=1
+        break
+      fi
+      mapfile -t ids <<< "$listing"
+      out=$(d rm -f "${ids[@]}" 2>&1 >/dev/null) || last_rm_error=${out//$'\n'/ }
       sleep 0.5
     done
-    [ ${#ids[@]} -eq 0 ] || failed=1
   done
 
   d rm -fv "$REG_NAME" >/dev/null 2>&1
@@ -665,49 +699,81 @@ purge_fixture() {
   # The ledger survives a removed Compose working directory and failed cleanup.
   while IFS= read -r project; do
     [ -n "$project" ] || continue
-    if ! d ps -aq --filter "label=com.docker.compose.project=$project" > "$tmp"; then
+    if ! listing=$(d ps -aq --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
+      lookup_error=$(cat "$tmp")
+      echo "cleanup: could not list containers of Compose project $project: ${lookup_error//$'\n'/ }" >&2
       failed=1
-    else
-      while read -r v; do d rm -f "$v" >/dev/null 2>&1 || failed=1; done < "$tmp"
-    fi
-    if ! d network ls -q --filter "label=com.docker.compose.project=$project" > "$tmp"; then
-      failed=1
-    else
+    elif [ -n "$listing" ]; then
+      last_rm_error=
       while read -r v; do
-        if ! d network rm "$v" >/dev/null 2>&1; then
-          listing=$(d network ls -q --filter "label=com.docker.compose.project=$project") || { failed=1; continue; }
-          if printf '%s\n' "$listing" | grep -Fxq -- "$v"; then failed=1; fi
+        out=$(d rm -f "$v" 2>&1 >/dev/null) || last_rm_error=${out//$'\n'/ }
+      done <<< "$listing"
+      if ! listing=$(d ps -aq --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
+        lookup_error=$(cat "$tmp")
+        echo "cleanup: could not confirm container removal for Compose project $project: ${lookup_error//$'\n'/ }" >&2
+        failed=1
+      elif [ -n "$listing" ]; then
+        echo "cleanup: containers of Compose project $project still present: ${listing//$'\n'/ } (last removal error: ${last_rm_error:-none})" >&2
+        failed=1
+      fi
+    fi
+    if ! listing=$(d network ls -q --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
+      lookup_error=$(cat "$tmp")
+      echo "cleanup: could not list networks of Compose project $project: ${lookup_error//$'\n'/ }" >&2
+      failed=1
+    elif [ -n "$listing" ]; then
+      while read -r v; do
+        if ! out=$(d network rm "$v" 2>&1 >/dev/null); then
+          if ! listing=$(d network ls -q --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
+            lookup_error=$(cat "$tmp")
+            echo "cleanup: could not confirm removal of Compose network $v in $project: ${lookup_error//$'\n'/ }" >&2
+            failed=1
+          elif printf '%s\n' "$listing" | grep -Fxq -- "$v"; then
+            echo "cleanup: Compose network $v in $project still present (removal error: ${out//$'\n'/ })" >&2
+            failed=1
+          fi
         fi
-      done < "$tmp"
+      done <<< "$listing"
     fi
-    if ! d volume ls -q --filter "label=com.docker.compose.project=$project" > "$tmp"; then
+    if ! listing=$(d volume ls -q --filter "label=com.docker.compose.project=$project" 2>"$tmp"); then
+      lookup_error=$(cat "$tmp")
+      echo "cleanup: could not list volumes of Compose project $project: ${lookup_error//$'\n'/ }" >&2
       failed=1
-    else
+    elif [ -n "$listing" ]; then
       while read -r v; do
-        d volume rm "$v" >/dev/null 2>&1 || { echo "volume $v is still in use and was kept" >&2; failed=1; }
-      done < "$tmp"
+        if ! out=$(d volume rm "$v" 2>&1 >/dev/null); then
+          echo "cleanup: could not remove Compose volume $v in $project: ${out//$'\n'/ }" >&2
+          failed=1
+        fi
+      done <<< "$listing"
     fi
   done <<< "$projects"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     escaped=${name//./\\.}
-    if ! d volume ls --filter "name=^${escaped}$" --format '{{.Name}} {{.Labels}}' > "$tmp"; then
+    if ! listing=$(d volume ls --filter "name=^${escaped}$" --format '{{.Name}} {{.Labels}}' 2>"$tmp"); then
+      lookup_error=$(cat "$tmp")
+      echo "cleanup: could not list volume $name: ${lookup_error//$'\n'/ }" >&2
       failed=1
-    else
+    elif [ -n "$listing" ]; then
       while read -r v labels; do
         [ "$v" = "$name" ] || continue
         project=$(printf '%s\n' "$labels" | tr ',' '\n' | sed -n 's/^com.docker.compose.project=//p')
         if [ -z "$project" ]; then
-          d volume rm "$v" >/dev/null 2>&1 || { echo "volume $v is still in use and was kept" >&2; failed=1; }
+          if ! out=$(d volume rm "$v" 2>&1 >/dev/null); then
+            echo "cleanup: could not remove volume $v: ${out//$'\n'/ }" >&2
+            failed=1
+          fi
         fi
-      done < "$tmp"
+      done <<< "$listing"
     fi
   done <<< "$volumes"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     deadline=$((SECONDS + ${1:-120}))
     if listing=$(network_call "$deadline" network ls --no-trunc --format '{{.ID}} {{.Name}}' 2>"$tmp"); then :; else
-      echo "network $name lookup failed: $(cat "$tmp")" >&2; failed=1; continue
+      lookup_error=$(cat "$tmp")
+      echo "network $name lookup failed: ${lookup_error//$'\n'/ }" >&2; failed=1; continue
     fi
     while read -r id network_name; do
       [ "$network_name" = "$name" ] || continue
@@ -715,18 +781,22 @@ purge_fixture() {
         status=$?
         lookup_error=$(cat "$tmp")
         if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-          echo "network $id lookup timed out: $lookup_error" >&2; failed=1; continue
+          echo "network $id lookup timed out: ${lookup_error//$'\n'/ }" >&2; failed=1; continue
         fi
         if listing=$(network_call "$deadline" network ls --no-trunc --format '{{.ID}}' 2>"$tmp"); then :; else
-          echo "network $id lookup failed: $(cat "$tmp")" >&2; failed=1; continue
+          lookup_error=$(cat "$tmp")
+          echo "network $id lookup failed: ${lookup_error//$'\n'/ }" >&2; failed=1; continue
         fi
         if printf '%s\n' "$listing" | grep -Fxq -- "$id"; then
-          echo "network $id inspection failed: $lookup_error" >&2; failed=1
+          echo "network $id inspection failed: ${lookup_error//$'\n'/ }" >&2; failed=1
         fi
         continue
       fi
       [ "$labels" = "$FIXTURE_ID" ] || continue
-      remove_environment_network "$id" "${1:-120}" "$deadline" || failed=1
+      if ! out=$(remove_environment_network "$id" "${1:-120}" "$deadline" 2>&1); then
+        echo "cleanup: could not remove network $name ($id): ${out//$'\n'/ }" >&2
+        failed=1
+      fi
     done <<< "$listing"
   done <<< "$networks"
   rm -f "$tmp"

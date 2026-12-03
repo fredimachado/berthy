@@ -141,7 +141,15 @@ d() {
       if [ "${VANISH_OWN_NETWORK:-}" = 1 ]; then touch "$E2E_ROOT/network-gone"; return 1; fi ;;
     'ps -aq')
       if [[ $* == *'label=com.docker.compose.project=shop-prod-foreign-db'* ]]; then echo other-container
-      elif [[ $* == *'label=com.docker.compose.project=shop-prod-db'* ]]; then echo own-container; fi ;;
+      elif [[ $* == *'label=com.docker.compose.project=shop-prod-db'* ]]; then
+        if [ ! -e "$E2E_ROOT/own-container-gone" ]; then echo own-container; fi
+      elif [[ $* == *'label=berthy.project=shop'* && $* == *'label=berthy.environment=prod' ]]; then
+        case ${TASK_CONTAINER:-} in
+          disappearing) if [ ! -e "$E2E_ROOT/task-container-gone" ]; then echo swarm-task-id; fi ;;
+          stuck) echo swarm-task-id ;;
+          list-error) echo 'fake Docker could not list task containers' >&2; return 1 ;;
+        esac
+      fi ;;
     'ps -a') printf '%s\n' 'own-container shop-prod-db' 'other-container shop-two-lab-db' 'similar-container shop-prod-foreign-db' ;;
     'volume ls')
       if [ "${3:-}" = --format ] && [ "${4:-}" = '{{.Name}}' ]; then
@@ -162,7 +170,15 @@ d() {
           'shop-prod_data2 com.docker.compose.project=shop-two-lab-db'
       fi ;;
     'volume rm') printf '%s\n' "$3" >> "$E2E_ROOT/removed-volumes"; [ "${FAIL_VOLUME:-}" != "$3" ] ;;
-    'rm -f') printf '%s\n' "$3" >> "$E2E_ROOT/removed-containers" ;;
+    'rm -f')
+      printf '%s\n' "$3" >> "$E2E_ROOT/removed-containers"
+      case $3 in
+        own-container) touch "$E2E_ROOT/own-container-gone" ;;
+        swarm-task-id)
+          if [ "$TASK_CONTAINER" = disappearing ]; then touch "$E2E_ROOT/task-container-gone"; fi
+          echo 'fake Docker reports removal already in progress' >&2
+          return 1 ;;
+      esac ;;
     'rm -fv') ;;
     *) printf 'unexpected docker command: %s\n' "$*" >&2; return 1 ;;
   esac
@@ -387,3 +403,57 @@ fi
 unset INSPECT_ERROR
 rm -f "$E2E_ROOT/fixture-objects"
 echo 'PASS purge_fixture keeps other projects and removes owned environment volumes'
+
+# The default owner already covers shop/prod.
+rm -f "$RUN/environments.d/one.json"
+regression_failed=0
+(
+  TASK_CONTAINER=disappearing
+  printf 'service\tshop-prodc-web-main\n' > "$E2E_ROOT/fixture-objects"
+  if ! out=$(purge_fixture 2>&1 >/dev/null); then
+    echo "FAIL disappearing task container: cleanup returned failure: $out" >&2
+    exit 1
+  fi
+  if [ ! -e "$E2E_ROOT/task-container-gone" ] || [ -e "$E2E_ROOT/fixture-objects" ]; then
+    echo 'FAIL disappearing task container: cleanup missed removal or kept the ledger' >&2
+    exit 1
+  fi
+  echo 'PASS disappearing task container clears the ledger'
+) || regression_failed=1
+(
+  TASK_CONTAINER=stuck
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL stuck task container: cleanup returned success' >&2
+    exit 1
+  fi
+  if [[ $out != *swarm-task-id* || $out != *'fake Docker reports removal already in progress'* ]]; then
+    echo "FAIL stuck task container: missing ID or Docker removal error: $out" >&2
+    exit 1
+  fi
+  echo "PASS stuck task container reports its ID and removal error: $out"
+) || regression_failed=1
+(
+  TASK_CONTAINER=list-error
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL task container listing: cleanup returned success' >&2
+    exit 1
+  fi
+  if ! grep -Eq 'shop/prod.*fake Docker could not list task containers' <<< "$out"; then
+    echo "FAIL task container listing: missing owner or Docker listing error: $out" >&2
+    exit 1
+  fi
+  echo "PASS task container listing reports the Docker error: $out"
+) || regression_failed=1
+(
+  printf 'unknown-kind\tshop-prod-object\n' > "$E2E_ROOT/fixture-objects"
+  if out=$(purge_fixture 2>&1 >/dev/null); then
+    echo 'FAIL unknown ledger kind: cleanup returned success' >&2
+    exit 1
+  fi
+  if [[ $out != *unknown-kind* ]]; then
+    echo "FAIL unknown ledger kind: missing kind in diagnostic: $out" >&2
+    exit 1
+  fi
+  echo "PASS unknown ledger kind is reported: $out"
+) || regression_failed=1
+exit "$regression_failed"
