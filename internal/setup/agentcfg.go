@@ -642,9 +642,17 @@ const (
 
 // checkResolvedPaths refuses a configuration whose environments, or the cluster and an environment, overlap on the server
 // once symlinks are resolved: the agent would refuse to start with it. realpath -m answers for paths that do not exist yet.
+// A relative path is refused: the agent opens it from its working directory, which the unit setup installs does not set, and
+// realpath would resolve it from the SSH session's.
 func (s *Session) checkResolvedPaths(ctx context.Context, cfg agent.File) error {
+	if !path.IsAbs(cfg.Cluster.StateDir) || !path.IsAbs(cfg.Cluster.KeyFile) {
+		return fmt.Errorf("the cluster has a relative state_dir or key_file in %s: make it absolute", configPath)
+	}
 	paths := []string{cfg.Cluster.StateDir, cfg.Cluster.KeyFile}
 	for _, h := range cfg.Environments {
+		if !path.IsAbs(h.StateDir) || !path.IsAbs(h.KeyFile) {
+			return fmt.Errorf("%s/%s has a relative state_dir or key_file in %s: make it absolute", h.Project, h.Environment, configPath)
+		}
 		paths = append(paths, h.StateDir, h.KeyFile)
 	}
 	script := resolvePathsMarker + "set -eu\n"

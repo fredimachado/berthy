@@ -143,3 +143,30 @@ func TestSetupRefusesAnIncompleteResolveAnswer(t *testing.T) {
 		})
 	}
 }
+
+// The agent service sets no working directory, so setup cannot tell where a relative path points. Here realpath answers from
+// the SSH user's home, while from / shop/p5's key srv/hosted/shop/p6/key.next would be shop/p6's key.next through the
+// symlink. Setup refuses the relative path before any write.
+func TestSetupRefusesARelativeAgentPathBeforeAnyWrite(t *testing.T) {
+	fromHome := func(p string) string {
+		if !strings.HasPrefix(p, "/") {
+			return "/home/ops/" + p
+		}
+		return srvHostedServer(p)
+	}
+	for _, dry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "real", true: "dry run"}[dry], func(t *testing.T) {
+			s, f := aliasedSession(t, dry)
+			f.config, _ = existingConfig(t, func(c *agent.Config) { c.KeyFile = "srv/hosted/shop/p6/key.next" })
+			s.R = &resolveRunner{Runner: f, answer: func(script string) (Result, error) { return realpathAnswer(script, fromHome), nil }}
+			got, ok := runSteps(s)
+			var writes []string
+			for _, c := range f.calls {
+				if agentChange(c.script) {
+					writes = append(writes, c.script)
+				}
+			}
+			checkRefusedBeforeAnyWrite(t, got, ok, writes, "shop/p5 has a relative state_dir or key_file in /etc/berthy/agent.json: make it absolute")
+		})
+	}
+}
