@@ -61,17 +61,12 @@ func TestRunIncludesDirectCommits(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 
-	notes := stdout.String()
-	if !strings.HasPrefix(notes, "## Other changes\n") {
-		t.Errorf("expected Other changes, got %q", notes)
-	}
-	for _, want := range []string{
-		"- Fix a redraw ([#11](https://github.com/fredimachado/berthy/pull/11))",
-		"- Update the examples ([commit](https://github.com/fredimachado/berthy/commit/2222222222222222222222222222222222222222))",
-	} {
-		if n := strings.Count(notes, want); n != 1 {
-			t.Errorf("got %d occurrences of %q, want 1, in:\n%s", n, want, notes)
-		}
+	got, _, _ := strings.Cut(stdout.String(), "\n\n**Full Changelog**")
+	const want = "## Other changes\n\n" +
+		"- Fix a redraw ([#11](https://github.com/fredimachado/berthy/pull/11))\n" +
+		"- Update the examples ([commit](https://github.com/fredimachado/berthy/commit/2222222222222222222222222222222222222222))"
+	if got != want {
+		t.Errorf("Other changes mismatch\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
 
