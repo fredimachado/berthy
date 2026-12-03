@@ -96,3 +96,4 @@
 88-authorization-query 165
 92-resend-lost-answer 240
 93-stateful-protection 300
+94-release-skew 120
