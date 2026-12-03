@@ -37,26 +37,26 @@ func runDocs(args []string, out, errout io.Writer) int {
 }
 
 const configSchemaSubcommand = "schema"
-const configSchemaOverlayFlag = "--overlay"
+
+func configSchemaFlags(overlay *bool) localFlags {
+	return localFlags{localBoolFlag("--overlay", overlay)}
+}
 
 // runConfigSchema prints the JSON Schema of the manifest, or with --overlay of an overlay. It is local, like docs, and takes
 // no -e: the schema is the same for every environment.
 func runConfigSchema(args []string, out, errout io.Writer) int {
-	if code, ok := manualHelp(args, out, errout, "config schema [flags]", []string{configSchemaOverlayFlag}, nil); ok {
+	var overlay bool
+	flags := configSchemaFlags(&overlay)
+	if code, ok := flags.help(args, out, errout, "config schema [flags]"); ok {
 		return code
 	}
-	overlay := false
-	for _, a := range args {
-		switch {
-		case a == configSchemaOverlayFlag:
-			overlay = true
-		case strings.HasPrefix(a, "-"):
-			fmt.Fprintf(errout, "%s is not a flag of config schema\n", a)
-			return 2
-		default:
+	if arg, ok := flags.parse(args); !ok {
+		if strings.HasPrefix(arg, "-") {
+			fmt.Fprintf(errout, "%s is not a flag of config schema\n", arg)
+		} else {
 			fmt.Fprintln(errout, "config schema takes no argument")
-			return 2
 		}
+		return 2
 	}
 	schema, err := manifest.JSONSchema(overlay)
 	if err != nil {

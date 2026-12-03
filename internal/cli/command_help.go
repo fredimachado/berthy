@@ -57,27 +57,45 @@ func printHelpFlags(out io.Writer, flags []string, takesValue func(string) bool)
 	fmt.Fprintln(out, "  -h, --help  Show this help")
 }
 
-func readFlags(cmd string) map[string]bool {
-	flags := map[string]bool{
-		"-e": true, "--project": true, "--config": true,
-		"--tail": true, "--grep": true, "--role": true, "--replica": true, "--since": true,
-		"--follow": false, "-f": false, "--watch": false, "--json": false,
-	}
-	switch cmd {
-	case "ps":
-		flags["--all"] = false
-	case "checks":
-		flags["--cluster"] = false
-	}
-	return flags
+type readFlag struct {
+	takesValue bool
+	commands   []string
+	shared     bool // The read parser also accepts this flag for commands that do not apply it.
 }
 
-func printReadHelp(out io.Writer, cmd string, flags map[string]bool) {
+var readFlags = map[string]readFlag{
+	"--config":  {takesValue: true},
+	"-e":        {takesValue: true, commands: readCommandNames, shared: true},
+	"--project": {takesValue: true, commands: readCommandNames, shared: true},
+	"--json":    {commands: readCommandNames, shared: true},
+	"--tail":    {takesValue: true, commands: []string{"logs"}, shared: true},
+	"--grep":    {takesValue: true, commands: []string{"logs"}, shared: true},
+	"--role":    {takesValue: true, commands: []string{"logs"}, shared: true},
+	"--replica": {takesValue: true, commands: []string{"logs"}, shared: true},
+	"--since":   {takesValue: true, commands: []string{"logs", "stats"}, shared: true},
+	"--follow":  {commands: []string{"logs"}, shared: true},
+	"-f":        {commands: []string{"logs"}, shared: true},
+	"--watch":   {commands: []string{"stats"}, shared: true},
+	"--all":     {commands: []string{"ps"}},
+	"--cluster": {commands: []string{"checks"}},
+}
+
+func (f readFlag) appliesTo(cmd string) bool {
+	return f.commands == nil || slices.Contains(f.commands, cmd)
+}
+
+func printReadHelp(out io.Writer, cmd string) {
 	usage := cmd + " [flags]"
 	if cmd == "describe" || cmd == "logs" {
 		usage = cmd + " APP [flags]"
 	}
-	printCommandHelp(out, usage, slices.Sorted(maps.Keys(flags)), func(name string) bool { return flags[name] })
+	var flags []string
+	for _, name := range slices.Sorted(maps.Keys(readFlags)) {
+		if readFlags[name].appliesTo(cmd) {
+			flags = append(flags, name)
+		}
+	}
+	printCommandHelp(out, usage, flags, func(name string) bool { return readFlags[name].takesValue })
 	if cmd == "ps" {
 		fmt.Fprintln(out, "Lists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
 	}
@@ -109,6 +127,55 @@ func manualHelp(args []string, out, errout io.Writer, usage string, flags, value
 	}
 	printCommandHelp(out, usage, slices.Concat(flags, values), func(name string) bool { return slices.Contains(values, name) })
 	return 0, true
+}
+
+type localFlag struct {
+	name       string
+	takesValue bool
+	set        func(string)
+}
+
+type localFlags []localFlag
+
+func localBoolFlag(name string, target *bool) localFlag {
+	return localFlag{name: name, set: func(string) { *target = true }}
+}
+
+func localStringFlag(name string, target *string) localFlag {
+	return localFlag{name: name, takesValue: true, set: func(value string) { *target = value }}
+}
+
+func (flags localFlags) help(args []string, out, errout io.Writer, usage string) (int, bool) {
+	var switches, values []string
+	for _, option := range flags {
+		if option.takesValue {
+			values = append(values, option.name)
+		} else {
+			switches = append(switches, option.name)
+		}
+	}
+	return manualHelp(args, out, errout, usage, switches, values)
+}
+
+func (flags localFlags) parse(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		name := args[i]
+		index := slices.IndexFunc(flags, func(option localFlag) bool { return option.name == name })
+		if index == -1 {
+			return name, false
+		}
+		option := flags[index]
+		var value string
+		if option.takesValue {
+			i++
+			if i == len(args) {
+				return name, false
+			}
+			value = args[i]
+		}
+		option.set(value)
+	}
+	return "", true
 }
 
 // flagSetHelp follows flag.FlagSet's token boundaries, including its first positional argument and inline values.
@@ -216,7 +283,7 @@ func printChangeHelp(cmd string, f commandFlags, out, errout io.Writer) int {
 		printCommandHelp(out, changeHelpUsage(key), flags, func(name string) bool { return deploymentFlagTakesValue(cmd, name) })
 	}
 	if cmd == "config" && len(f.pos) == 0 {
-		printCommandHelp(out, "config schema [flags]", []string{configSchemaOverlayFlag}, nil)
+		return runConfigSchema([]string{"--help"}, out, errout)
 	}
 	return 0
 }
@@ -226,12 +293,14 @@ func changeHelpUsage(command string) string {
 	switch command {
 	case "deploy":
 		args = " [APP]"
-	case "versions", "promote", "rollback", "restart", "scale", "remove", "wait", "history", "stateful clear":
+	case "versions", "promote", "rollback", "restart", "scale", "remove", "wait", "stateful clear":
 		args = " APP"
+	case "history":
+		return "history APP [flags] | " + strings.TrimPrefix(historyDiffUsage, "usage: ")
 	case "exec", "run":
 		return command + " APP [flags] -- COMMAND..."
 	case "restore":
-		return "restore KEY [flags] [-- COMMAND...]"
+		return strings.TrimPrefix(restoreUsage, "usage: ")
 	case "diagnostics", "cancel", "recovery resolve":
 		args = " OPERATION_ID"
 	case "follow":

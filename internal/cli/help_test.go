@@ -79,16 +79,15 @@ func TestReadAndLocalHelpListsParserFlags(t *testing.T) {
 	}
 	for _, command := range append(slices.Clone(readCommandNames), "agent") {
 		var flags []string
-		for name := range readFlags(command) {
-			flags = append(flags, name)
+		for name, option := range readFlags {
+			if option.appliesTo(command) {
+				flags = append(flags, name)
+			}
 		}
 		check([]string{command}, flags)
 	}
 	check([]string{"mcp"}, mcp.ValueFlags())
 	check([]string{"ui"}, tui.ValueFlags())
-	check([]string{"agent", agentTokenSubcommand}, append(slices.Clone(agentTokenValueFlags), agentTokenAgentFlag))
-	check([]string{"config", configSchemaSubcommand}, []string{configSchemaOverlayFlag})
-	check([]string{"version"}, []string{versionJSONFlag})
 	sets := []*flag.FlagSet{
 		setupFlagSet(&setupCLIFlags{}, io.Discard),
 		stateRestoreFlagSet(&stateRestoreCLIFlags{}, io.Discard),
@@ -106,6 +105,81 @@ func TestReadAndLocalHelpListsParserFlags(t *testing.T) {
 			}
 		})
 		check(strings.Fields(set.Name()), flags)
+	}
+}
+
+func TestLocalHelpListsDeclaredFlags(t *testing.T) {
+	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
+	for _, tc := range []struct {
+		command []string
+		options localFlags
+	}{
+		{[]string{"version"}, versionFlags(new(bool))},
+		{[]string{"config", configSchemaSubcommand}, configSchemaFlags(new(bool))},
+		{[]string{"agent", agentTokenSubcommand}, agentTokenFlags(&agentTokenOptions{})},
+	} {
+		code, out, errs := runCLI(append([]string{"help"}, tc.command...)...)
+		if code != 0 || errs != "" {
+			t.Fatalf("help %v: exit %d, stderr %q", tc.command, code, errs)
+		}
+		_, list, _ := strings.Cut(out, "\nFlags:\n")
+		for _, option := range tc.options {
+			if !slices.Contains(strings.Fields(list), option.name) {
+				t.Errorf("%v help is missing declared %s", tc.command, option.name)
+			}
+		}
+	}
+}
+
+func TestReadHelpListsAppliedFlags(t *testing.T) {
+	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
+	for _, tc := range []struct {
+		command string
+		want    []string
+	}{
+		{"logs", []string{"--grep", "--tail", "--replica", "--role", "--since", "--follow", "-f"}},
+		{"ps", []string{"--all"}},
+		{"agent", []string{"--config"}},
+	} {
+		code, out, errs := runCLI("help", tc.command)
+		if code != 0 || errs != "" {
+			t.Fatalf("help %s: exit %d, stderr %q", tc.command, code, errs)
+		}
+		for _, name := range tc.want {
+			if !slices.Contains(strings.Fields(out), name) {
+				t.Errorf("%s help is missing %s", tc.command, name)
+			}
+		}
+		if tc.command == "logs" {
+			continue
+		}
+		for _, name := range []string{"--grep", "--tail", "--replica", "--watch", "--since"} {
+			if slices.Contains(strings.Fields(out), name) {
+				t.Errorf("%s help lists unused %s", tc.command, name)
+			}
+		}
+	}
+}
+
+func TestChangeHelpShowsAlternateUsage(t *testing.T) {
+	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
+	for _, tc := range []struct {
+		command string
+		want    []string
+	}{
+		{"history", []string{"history APP [flags]", "history APP --diff RELEASE [BASE]"}},
+		{"restore", []string{"restore KEY --into VOLUME [--dry-run] | restore KEY --exec APP", "[--timeout 1h] [--dry-run] -- COMMAND..."}},
+	} {
+		code, out, errs := runCLI("help", tc.command)
+		if code != 0 || errs != "" {
+			t.Fatalf("help %s: exit %d, stderr %q", tc.command, code, errs)
+		}
+		usage, _, _ := strings.Cut(out, "\n")
+		for _, want := range tc.want {
+			if !strings.Contains(usage, want) {
+				t.Errorf("%s usage %q is missing %q", tc.command, usage, want)
+			}
+		}
 	}
 }
 

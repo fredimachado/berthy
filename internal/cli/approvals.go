@@ -28,73 +28,60 @@ const exitHeld = 3
 var approvalsNow = time.Now
 
 const agentTokenSubcommand = "token"
-const agentTokenAgentFlag = "--agent"
 
-var agentTokenValueFlags = []string{"-e", "--project", "--name", "--scope", "--config"}
+type agentTokenOptions struct {
+	project, env, name, config, tokenScope string
+	isAgent                                bool
+}
+
+func agentTokenFlags(opts *agentTokenOptions) localFlags {
+	return localFlags{
+		localBoolFlag("--agent", &opts.isAgent),
+		localStringFlag("-e", &opts.env),
+		localStringFlag("--project", &opts.project),
+		localStringFlag("--name", &opts.name),
+		localStringFlag("--scope", &opts.tokenScope),
+		localStringFlag("--config", &opts.config),
+	}
+}
 
 // runAgentToken runs "agent token --project P -e ENV [--agent] [--name NAME] [--scope read|deploy|admin] [--config FILE]": it
 // makes a token, prints it once with its digest and the object that goes into the agent's configuration, and a line that adds
 // the environment to another machine's CLI configuration. The line never holds the token.
 func runAgentToken(args []string, out, errout io.Writer) int {
-	if code, ok := manualHelp(args, out, errout, "agent token [flags]", []string{agentTokenAgentFlag}, agentTokenValueFlags); ok {
+	opts := agentTokenOptions{tokenScope: "read"}
+	flags := agentTokenFlags(&opts)
+	if code, ok := flags.help(args, out, errout, "agent token [flags]"); ok {
 		return code
 	}
-	usage := func() int {
+	if _, ok := flags.parse(args); !ok {
 		fmt.Fprintln(errout, "usage: agent token --project PROJECT -e ENV [--agent] [--name NAME] [--scope read|deploy|admin] [--config FILE]")
 		return 2
 	}
-	var project, env, name, config string
-	tokenScope := "read"
-	isAgent := false
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == agentTokenAgentFlag:
-			isAgent = true
-		case slices.Contains(agentTokenValueFlags, args[i]):
-			if i+1 == len(args) {
-				return usage()
-			}
-			i++
-			switch args[i-1] {
-			case "-e":
-				env = args[i]
-			case "--project":
-				project = args[i]
-			case "--name":
-				name = args[i]
-			case "--config":
-				config = args[i]
-			default:
-				tokenScope = args[i]
-			}
-		default:
-			return usage()
-		}
-	}
-	if !scope.ValidProject(project) {
+	if !scope.ValidProject(opts.project) {
 		fmt.Fprintln(errout, "invalid project")
 		return 2
 	}
-	if !scope.ValidEnvironment(env) {
+	if !scope.ValidEnvironment(opts.env) {
 		fmt.Fprintln(errout, "invalid environment")
 		return 2
 	}
-	id := scope.ID{Project: project, Environment: env}
+	id := scope.ID{Project: opts.project, Environment: opts.env}
 	if err := id.CheckLength(); err != nil {
 		fmt.Fprintln(errout, err)
 		return 2
 	}
-	if tokenScope != "read" && tokenScope != "deploy" && tokenScope != "admin" {
+	if opts.tokenScope != "read" && opts.tokenScope != "deploy" && opts.tokenScope != "admin" {
 		fmt.Fprintln(errout, "invalid scope: use read, deploy or admin")
 		return 2
 	}
-	if name != "" && !agent.ValidTokenName(name) {
+	if opts.name != "" && !agent.ValidTokenName(opts.name) {
 		fmt.Fprintln(errout, "invalid name: use letters, digits, dots, dashes and underscores")
 		return 2
 	}
 	urlHint := "http://ADDRESS:PORT"
-	if config != "" {
-		f, err := agent.LoadFileForCLI(config)
+	if opts.config != "" {
+		f, err := agent.LoadFileForCLI(opts.config)
 		if err != nil {
 			fmt.Fprintln(errout, err)
 			return 1
@@ -106,13 +93,13 @@ func runAgentToken(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	entry, err := json.Marshal(agent.Token{Name: name, Digest: digest, Scope: tokenScope, Agent: isAgent})
+	entry, err := json.Marshal(agent.Token{Name: opts.name, Digest: digest, Scope: opts.tokenScope, Agent: opts.isAgent})
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
 	fmt.Fprintf(out, "token: %s\nsha256: %s\n%s\non the machine that will use it: berthy context add --project %s -e %s --url %s --token-env %s\n",
-		token, digest, entry, project, env, shellDoubleQuote(urlHint), setup.DefaultTokenEnv(project, env))
+		token, digest, entry, opts.project, opts.env, shellDoubleQuote(urlHint), setup.DefaultTokenEnv(opts.project, opts.env))
 	return 0
 }
 

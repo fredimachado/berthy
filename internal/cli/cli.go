@@ -160,15 +160,14 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	var follow, cluster, all bool
 	var positional []string
 	var help bool
-	flags := readFlags(cmd)
 	for i := 0; i < len(args); i++ {
 		name := args[i]
 		if isHelpFlag(name) && slices.Contains(publicCommands, cmd) {
 			help = true
 			continue
 		}
-		takesValue, known := flags[name]
-		if !known {
+		option, known := readFlags[name]
+		if !known || (!option.shared && !option.appliesTo(cmd)) {
 			if strings.HasPrefix(name, "-") {
 				fmt.Fprintf(errout, "unknown flag %s\n", name)
 				return 2
@@ -177,7 +176,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			continue
 		}
 		var value string
-		if takesValue {
+		if option.takesValue {
 			if i+1 == len(args) {
 				if name == "--since" {
 					fmt.Fprintln(errout, "missing since duration")
@@ -219,7 +218,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 	}
 	if help {
-		printReadHelp(out, cmd, flags)
+		printReadHelp(out, cmd)
 		return 0
 	}
 	if cmd == "agent" {

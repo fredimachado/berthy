@@ -3161,7 +3161,7 @@ usage: berthy <command> [arguments]
   docs           Print the manifest reference
 ```
 
-Use `berthy help <command> [subcommand]` or add `--help` or `-h` to the command line to see its usage and flags without running it.
+Use `berthy help <command> [subcommand]` to see its usage and flags without running it. `-h` and `--help` request help only in a Berthy flag position before `--`. For example, `berthy help run` shows help for `run`.
 
 <!-- berthy-output: help-deploy.golden lines=1-8 -->
 ```text
