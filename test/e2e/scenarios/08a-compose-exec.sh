@@ -21,6 +21,18 @@ volumes:
   pgdata: {}
 YML
 
+# Postgres must write only into a pgdata volume this run creates. The harness checks Compose resources by project label, so
+# refuse a volume of that exact name, labelled or not, before the first deploy; listing must succeed to prove it is absent.
+pgdata="$PROJECT-$ENVN-db_pgdata"
+if ! volumes=$(d volume ls -q); then
+  fail "the fixture can list Docker volumes" "docker volume ls failed"
+  finish
+fi
+if grep -Fxq -- "$pgdata" <<<"$volumes"; then
+  fail "the fixture starts without volume $pgdata" "$pgdata already exists and this run did not create it"
+  finish
+fi
+
 # The manifest has the image app web (from base_manifest) and the Compose app db. POSTGRES_PASSWORD reaches the project's
 # .env through env.plain, and the Compose file reads it as ${POSTGRES_PASSWORD}.
 {
