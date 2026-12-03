@@ -14,6 +14,7 @@ import (
 	"berthy/internal/monitor"
 	"berthy/internal/probehelper"
 	"berthy/internal/scope"
+	"berthy/internal/strictjson"
 	"berthy/internal/telemetry"
 	"berthy/internal/tui"
 	"berthy/internal/version"
@@ -441,9 +442,24 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	}
 	var report api.DoctorReport
 	if cmd == "doctor" {
-		if json.Unmarshal(body, &report) != nil || !validDoctorKeyID(report.KeyID) {
+		var members map[string]json.RawMessage
+		if strictjson.Unmarshal(body, &members) != nil {
 			fmt.Fprintln(errout, "invalid agent response")
 			return 1
+		}
+		if raw, ok := members[api.JSONField[api.DoctorReport]("Checks")]; ok {
+			if json.Unmarshal(raw, &report.Checks) != nil {
+				fmt.Fprintln(errout, "invalid agent response")
+				return 1
+			}
+		}
+		if raw, ok := members[api.JSONField[api.DoctorReport]("KeyID")]; ok {
+			var keyID *string
+			if json.Unmarshal(raw, &keyID) != nil || keyID == nil || !validDoctorKeyID(*keyID) {
+				fmt.Fprintln(errout, "invalid agent response")
+				return 1
+			}
+			report.KeyID = *keyID
 		}
 	}
 	if jsonOutput {
