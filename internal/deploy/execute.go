@@ -334,14 +334,24 @@ func (c *Controller) compensateRollout(ctx context.Context, app string, intents 
 	}
 	return combined
 }
+
+func (c *Controller) inspectCompensationService(ctx context.Context, name, message string) (engine.ServiceSnapshot, error) {
+	deadline := compensationDeadline(ctx)
+	live, err := c.Engine.InspectService(ctx, name)
+	if err != nil {
+		return live, &compensationStepError{message: message, cause: err, deadline: deadline}
+	}
+	return live, nil
+}
+
 func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
-	live, e := c.Engine.InspectService(ctx, i.Name)
+	live, e := c.inspectCompensationService(ctx, i.Name, compensationRemove)
 	if e != nil {
 		var status *engine.StatusError
 		if errors.As(e, &status) && status.Code == 404 {
 			return nil
 		}
-		return errors.New(compensationRemove)
+		return e
 	}
 	var receipt struct {
 		ID   string          `json:"id"`
@@ -372,17 +382,20 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 	if e = c.Engine.DeleteService(ctx, live.ID); e != nil {
 		return &compensationStepError{message: compensationRemove, cause: e, deadline: deadline}
 	}
-	_, e = c.Engine.InspectService(ctx, i.Name)
-	var status *engine.StatusError
-	if !errors.As(e, &status) || status.Code != 404 {
+	_, e = c.inspectCompensationService(ctx, i.Name, compensationRemove)
+	if e == nil {
 		return errors.New(compensationRemove)
 	}
-	return nil
+	var status *engine.StatusError
+	if errors.As(e, &status) && status.Code == 404 {
+		return nil
+	}
+	return e
 }
 func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Intent) error {
-	live, err := c.Engine.InspectService(ctx, i.Name)
+	live, err := c.inspectCompensationService(ctx, i.Name, "bound service recovery inspection failed")
 	if err != nil {
-		return errors.New("bound service recovery inspection failed")
+		return err
 	}
 	if live.ID != i.ServiceID {
 		return errors.New(compensationChanged)
@@ -399,9 +412,13 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		if err = c.Engine.UpdateService(ctx, live.ID, live.Version, i.Before, auth); err != nil {
 			return &compensationStepError{message: compensationUpdate, cause: err, deadline: deadline}
 		}
-		live, err = c.Engine.InspectService(ctx, i.Name)
-		if err != nil || live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
-			return errors.New("service restoration unconfirmed")
+		const unconfirmed = "service restoration unconfirmed"
+		live, err = c.inspectCompensationService(ctx, i.Name, unconfirmed)
+		if err != nil {
+			return err
+		}
+		if live.ID != i.ServiceID || !sameSpec(live.Spec, i.Before) {
+			return errors.New(unconfirmed)
 		}
 	}
 	var before struct {

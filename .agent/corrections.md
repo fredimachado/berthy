@@ -349,3 +349,10 @@
 - Proven: Reusing the expired context failed startup and left the operation running.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-03: Preserve compensation inspection failures
+- Rule: In rollout compensation, keep the cause and deadline of a failed Docker inspection because the journal needs the same fixed category and status it records for a failed mutation.
+- Level: 2. `TestFailedCompensationInspectionRecordsCategory` covers the initial and confirming inspections for restore and removal.
+- Proven: Dropping the inspection wrapper removed the failure fields from all four journal records.
+- Existing violations: 4 fixed, 0 baselined.
+- Follow-up: none.
