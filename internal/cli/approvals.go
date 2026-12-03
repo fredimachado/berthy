@@ -285,7 +285,7 @@ func runApproveResult(ctx context.Context, call func(method, endpoint, query str
 // missing id it prints why the approval was not sent and returns ok false.
 func pendingApproval(call func(method, endpoint, query string, body []byte) (agentclient.Result, error), id string, out, errout io.Writer, asJSON bool, base *url.URL, token string) (approvalRow, int, bool) {
 	const readFailed = "approval not sent: the pending approvals could not be read"
-	result, err := call("GET", "approvals", "", nil)
+	result, err := call("GET", "approvals", "status=pending", nil)
 	if err != nil {
 		printAgentRequestError(out, errout, agentclient.Target{Base: base, Token: token}, err, asJSON)
 		fmt.Fprintln(errout, readFailed)

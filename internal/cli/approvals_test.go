@@ -403,6 +403,46 @@ func TestApproveRefusesWhenItCannotShowThePlan(t *testing.T) {
 	})
 }
 
+func TestApproveRefusesAHistoricalApprovalWithoutPendingQuery(t *testing.T) {
+	const missingID = "approval not sent: no pending approval with this id"
+	historical := `[{"id":"ap1","actor":"claude","kind":"deploy","summary":"deploy api","plan":{"app":"api"},"created":"2026-11-16T11:00:00Z","expires":"2026-11-16T11:15:00Z","status":"approved","decided_by":"alice"}]`
+	for _, asJSON := range []bool{false, true} {
+		mode := "human"
+		if asJSON {
+			mode = "json"
+		}
+		t.Run(mode, func(t *testing.T) {
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") {
+					posts.Add(1)
+					fmt.Fprint(w, `{"ok":true}`)
+					return
+				}
+				if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/approvals") {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+					return
+				}
+				if r.URL.Query().Get("status") == "pending" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				fmt.Fprint(w, historical)
+			}))
+			defer server.Close()
+			args := []string{"approve", "ap1", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			var out, errout bytes.Buffer
+			code := Run(args, &out, &errout)
+			if code != 1 || posts.Load() != 0 || !strings.Contains(errout.String(), missingID) {
+				t.Fatalf("exit %d posts %d stdout %q stderr %q", code, posts.Load(), out.String(), errout.String())
+			}
+		})
+	}
+}
+
 func TestRejectSendsTheReasonAndReportsIt(t *testing.T) {
 	h := &heldAgent{approve: func(w http.ResponseWriter, r *http.Request) {}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
