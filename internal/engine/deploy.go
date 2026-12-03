@@ -140,6 +140,7 @@ const (
 	clientDeadline          requestDeadline = ""
 	streamDeadline          requestDeadline = "Docker stream requires a deadline"
 	serviceMutationDeadline requestDeadline = "Docker service mutation requires a deadline"
+	registryDeadline        requestDeadline = "Docker registry request requires a deadline"
 )
 
 func (e *Engine) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, error) {
@@ -321,7 +322,7 @@ func (e *Engine) ResolveImage(ctx context.Context, ref string, auth *RegistryAut
 		return "", err
 	}
 	var x struct{ Descriptor struct{ Digest string } }
-	if err = e.jsonRequest(ctx, "GET", "/distribution/"+p+"/json", nil, auth, &x); err != nil {
+	if err = e.jsonRequestAt(ctx, dockerAPI, "GET", "/distribution/"+p+"/json", nil, auth, &x, registryDeadline); err != nil {
 		return "", err
 	}
 	if x.Descriptor.Digest == "" {

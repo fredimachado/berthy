@@ -145,6 +145,53 @@ func TestServiceMutationsUseCallerDeadline(t *testing.T) {
 	}
 }
 
+func TestResolveImageUsesCallerDeadline(t *testing.T) {
+	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	t.Run("slow reply", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const replyAfter = 6 * time.Second
+			e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" || !strings.HasPrefix(r.URL.Path, "/v1.44/distribution/") || !strings.HasSuffix(r.URL.Path, "/json") {
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+				}
+				select {
+				case <-time.After(replyAfter):
+					return response(200, `{"Descriptor":{"Digest":"`+digest+`"}}`), nil
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			})
+			e.client.Timeout = 5 * time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			started := time.Now()
+			got, err := e.ResolveImage(ctx, "example/web:v1", nil)
+			if err != nil {
+				t.Fatalf("ResolveImage with 15s deadline failed after %v: %v", time.Since(started), err)
+			}
+			if got != digest {
+				t.Fatalf("digest = %q, want %q", got, digest)
+			}
+			if elapsed := time.Since(started); elapsed != replyAfter {
+				t.Fatalf("ResolveImage elapsed = %v, want %v", elapsed, replyAfter)
+			}
+		})
+	})
+	t.Run("missing deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			called := false
+			e := fakeEngine(func(*http.Request) (*http.Response, error) {
+				called = true
+				return response(200, `{"Descriptor":{"Digest":"`+digest+`"}}`), nil
+			})
+			_, err := e.ResolveImage(context.Background(), "example/web:v1", nil)
+			if called || err == nil || err.Error() != "Docker registry request requires a deadline" {
+				t.Fatalf("transport called = %t, error = %v, want deadline refusal before request", called, err)
+			}
+		})
+	})
+}
+
 func TestServiceInspectRequestDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
