@@ -374,6 +374,30 @@ func TestRotateKeyIsRefusedWhenTheKeyFileDoesNotHoldTheKeyInUse(t *testing.T) {
 	}
 }
 
+// A <key>.next beside a key file that cannot be read still marks an unsettled rotation: the refusal names the key files, not a
+// read failure.
+func TestRotateKeyIsRefusedWithAnUnreadableKeyFileBesideANextKey(t *testing.T) {
+	s, _, keyFile := keyedStore(t, randomKey(t))
+	before := s.KeyID()
+	next := writeKey(t, keyFile+".next", randomKey(t))
+	staged, err := os.ReadFile(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(keyFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RotateKey(context.Background(), rotator, false); !errors.Is(err, ErrKeyFiles) {
+		t.Fatalf("rotate with an unreadable key file beside a next key: %v, want ErrKeyFiles", err)
+	}
+	if got, err := os.ReadFile(next); err != nil || !bytes.Equal(got, staged) || s.KeyID() != before {
+		t.Fatalf("the refused rotation changed the next key or the key in use: %v", err)
+	}
+}
+
 // A Commit that reports an error may still have applied the transaction, so the rotation keeps <key>.next, as a crash at that
 // point would, and Open settles the key files by the key check.
 func TestRotateKeyKeepsTheNextKeyWhenItsCommitReportsAnError(t *testing.T) {

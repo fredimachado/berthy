@@ -251,10 +251,11 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 // replaces or removes it. A key file with another key was replaced under the running store, and a rotation would drop it.
 func (s *Store) keyFilesSettled() error {
 	raw, err := ReadSettledKey(s.keyFile)
-	if errors.Is(err, ErrRotationUnsettled) {
-		return fmt.Errorf("%w: %w", ErrKeyFiles, err)
-	}
 	if err != nil {
+		// ReadSettledKey reads the key file before it looks for <key>.next, so a read failure is checked for one too.
+		if errors.Is(err, ErrRotationUnsettled) || nextKeyMayExist(s.keyFile) {
+			return fmt.Errorf("%w: %w", ErrKeyFiles, err)
+		}
 		return fmt.Errorf("cannot read the key file: %w", err)
 	}
 	defer clear(raw)
