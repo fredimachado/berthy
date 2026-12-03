@@ -204,6 +204,7 @@ func TestDeployReportsRetryDelivery(t *testing.T) {
 		webhook        bool
 		firstStatus    int
 		retryAfter     string
+		shutdown       bool
 		wantAttempts   []time.Duration
 		wantDeliveries int
 		wantLog        string
@@ -213,6 +214,7 @@ func TestDeployReportsRetryDelivery(t *testing.T) {
 		{name: "first attempt succeeds", firstStatus: 200, wantAttempts: []time.Duration{0}, wantDeliveries: 1},
 		{name: "webhook Retry-After is capped", webhook: true, firstStatus: 429, retryAfter: "60", wantAttempts: []time.Duration{0, 30 * time.Second}, wantDeliveries: 1},
 		{name: "HTTP-date uses backoff", firstStatus: 429, retryAfter: "Fri, 01 Jan 2100 00:00:00 GMT", wantAttempts: []time.Duration{0, 2 * time.Second}, wantDeliveries: 1},
+		{name: "shutdown interrupts Retry-After", firstStatus: 429, retryAfter: "30", shutdown: true, wantAttempts: []time.Duration{0}, wantLog: "deploy alert not sent: telegram: telegram returned HTTP 429"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := alertStore(t, "")
@@ -271,7 +273,18 @@ func TestDeployReportsRetryDelivery(t *testing.T) {
 				var logged []string
 				r := NewReports(cfg, s, testMessageLogger(func(line string) { logged = append(logged, line) }))
 				r.OperationEnded(t.Context(), event)
-				r.Wait()
+				if tc.shutdown {
+					synctest.Wait()
+					rt := &Runtime{reports: r}
+					rt.startContext(t.Context())
+					started := time.Now()
+					rt.Close()
+					if elapsed := time.Since(started); elapsed != 0 {
+						t.Errorf("shutdown took %s of virtual time, want 0s", elapsed)
+					}
+				} else {
+					r.Wait()
+				}
 				servers.Wait()
 				var elapsed []time.Duration
 				for _, at := range attempts {

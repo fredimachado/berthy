@@ -261,6 +261,9 @@ func (r *Runtime) Close() {
 }
 
 func (r *Runtime) stop() {
+	if r.reports != nil {
+		r.reports.stopRetries()
+	}
 	if r.cancel != nil {
 		r.cancel()
 	}
@@ -281,7 +284,7 @@ func (r *Runtime) wait() {
 		r.opsEnded = r.deployment.Drain(waitCtx) == nil
 		cancelWait()
 	}
-	// The queued records and messages are sent before the store closes.
+	// Flush queued records and join alert sends before closing the store.
 	r.waitReports()
 }
 

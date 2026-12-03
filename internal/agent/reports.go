@@ -30,16 +30,21 @@ type Reports struct {
 	log   *slog.Logger
 	wg    sync.WaitGroup
 
+	retryCtx      context.Context
+	stopRetries   context.CancelFunc
 	wakeAppChecks func()
 }
 
 // NewReports returns the observer of an agent with state. log receives operational messages, which never contain a secret; it
 // may be nil.
 func NewReports(c Config, s *state.Store, log *slog.Logger) *Reports {
+	retryCtx, stopRetries := context.WithCancel(context.Background())
 	return &Reports{
-		cfg:   c,
-		store: s,
-		log:   log,
+		cfg:         c,
+		store:       s,
+		log:         log,
+		retryCtx:    retryCtx,
+		stopRetries: stopRetries,
 		logs: &telemetry.Logs{
 			Project: c.Project,
 			Env:     c.Environment,
@@ -115,14 +120,21 @@ func (r *Reports) alert(ctx context.Context, e deploy.OperationEvent) {
 			return
 		}
 		var partial *monitor.DeliveryError
-		if attempt == attempts || errors.As(err, &partial) {
-			// The failure names the channel, never its URL or token.
-			logger.InfoContext(ctx, "deploy alert not sent: "+err.Error())
-			return
+		if attempt < attempts && !errors.As(err, &partial) {
+			timer := time.NewTimer(deployAlertRetryDelay(err, backoff))
+			select {
+			case <-timer.C:
+			case <-r.retryCtx.Done():
+			}
+			timer.Stop()
+			if r.retryCtx.Err() == nil {
+				backoff *= 2
+				continue
+			}
 		}
-		timer := time.NewTimer(deployAlertRetryDelay(err, backoff))
-		<-timer.C
-		backoff *= 2
+		// The failure names the channel, never its URL or token.
+		logger.InfoContext(ctx, "deploy alert not sent: "+err.Error())
+		return
 	}
 }
 

@@ -270,7 +270,9 @@ func schema25(tx *sql.Tx) error {
 			ALTER TABLE checks ADD COLUMN summary_state TEXT NOT NULL DEFAULT '';
 			ALTER TABLE checks ADD COLUMN summary_started INTEGER NOT NULL DEFAULT 0;
 			ALTER TABLE checks ADD COLUMN summary_ended INTEGER NOT NULL DEFAULT 0;
-			ALTER TABLE checks ADD COLUMN summary_count INTEGER NOT NULL DEFAULT 0;`)
+			ALTER TABLE checks ADD COLUMN summary_count INTEGER NOT NULL DEFAULT 0;
+			UPDATE checks SET incident_state=state,incident_started=since
+				WHERE state IN ('warning','critical') AND notified_state NOT IN ('warning','critical') AND since<>0;`)
 	}
 	return err
 }

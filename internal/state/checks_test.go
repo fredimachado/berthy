@@ -107,7 +107,12 @@ func TestSchema25PreservesExistingCheckStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	_, err = db.ExecContext(ctx, `INSERT INTO checks VALUES('test','probe:site','critical','HTTP 503',5000,'critical',6000)`)
+	_, err = db.ExecContext(ctx, `INSERT INTO checks VALUES
+		('test','probe:site','critical','HTTP 503',5000,'critical',6000),
+		('test','probe:critical','critical','HTTP 503',7000,'ok',6000),
+		('test','probe:warning','warning','HTTP 429',8000,'',0),
+		('test','probe:unknown-start','critical','HTTP 503',0,'',0),
+		('test','probe:ok','ok','HTTP 200',9000,'',0)`)
 	if closeErr := db.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
@@ -119,17 +124,25 @@ func TestSchema25PreservesExistingCheckStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var incident, summary string
-	var started, delivered, summaryStarted, summaryEnded, summaryCount int64
-	err = s.db.QueryRowContext(ctx, `SELECT incident_state,incident_started,incident_delivered,summary_state,summary_started,summary_ended,summary_count FROM checks WHERE name='probe:site'`).
-		Scan(&incident, &started, &delivered, &summary, &summaryStarted, &summaryEnded, &summaryCount)
-	if err != nil || incident != "" || started != 0 || delivered != 0 || summary != "" || summaryStarted != 0 || summaryEnded != 0 || summaryCount != 0 {
-		t.Fatalf("upgraded row incident = (%q, %d, %d), summary = (%q, %d, %d, %d), error %v", incident, started, delivered, summary, summaryStarted, summaryEnded, summaryCount, err)
+	want := map[string]CheckIncident{
+		"probe:site":          {},
+		"probe:critical":      {State: "critical", Started: time.UnixMilli(7000).UTC()},
+		"probe:warning":       {State: "warning", Started: time.UnixMilli(8000).UTC()},
+		"probe:unknown-start": {},
+		"probe:ok":            {},
 	}
 	checks, err := s.Checks(ctx)
-	if err != nil || len(checks) != 1 || checks[0].State != "critical" || checks[0].Detail != "HTTP 503" || checks[0].Since.UnixMilli() != 5000 ||
-		checks[0].NotifiedState != "critical" || checks[0].Notified.UnixMilli() != 6000 {
+	if err != nil || len(checks) != len(want) {
 		t.Fatalf("check after upgrade: %+v, error %v", checks, err)
+	}
+	for _, c := range checks {
+		if incident, ok := want[c.Name]; !ok || c.Incident != incident || c.Summary != (CheckSummary{}) {
+			t.Errorf("%s after upgrade: incident %+v, summary %+v, want incident %+v and empty summary", c.Name, c.Incident, c.Summary, incident)
+		}
+		if c.Name == "probe:site" && (c.State != "critical" || c.Detail != "HTTP 503" || c.Since.UnixMilli() != 5000 ||
+			c.NotifiedState != "critical" || c.Notified.UnixMilli() != 6000) {
+			t.Errorf("delivered check changed on upgrade: %+v", c)
+		}
 	}
 }
 

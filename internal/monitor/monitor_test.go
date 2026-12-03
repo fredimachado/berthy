@@ -513,6 +513,37 @@ func TestRecoveryAfterAnAlertOutage(t *testing.T) {
 	}
 }
 
+func TestRecoveryFromAnUndeliveredV24Failure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 16, 9, 59, 0, 0, time.UTC)
+	_, err = db.ExecContext(t.Context(), `DROP TABLE checks;
+		CREATE TABLE checks (environment TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL,
+			since INTEGER NOT NULL, notified_state TEXT NOT NULL, notified INTEGER NOT NULL, PRIMARY KEY(environment, name));
+		PRAGMA user_version=24;
+		INSERT INTO checks VALUES('lab','probe:site','critical','HTTP 503',?,'ok',0);`, start.UnixMilli())
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	s := openStoreAt(t, dir)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, s)
+		r.checks = []Check{&scripted{name: "probe:site", interval: time.Second, failures: 1, res: Result{State: OK, Detail: "HTTP 200"}}}
+		r.step(0)
+		r.step(time.Second)
+		expectMessages(t, r.notifier.messages(), "✅ demo/lab probe:site was critical from 2026-11-16T09:59:00Z to 2026-11-16T10:00:00Z")
+	})
+}
+
 func TestAlertTextNamesProjectAndEnvironment(t *testing.T) {
 	r := newRig(t, openStore(t))
 	r.reminder = time.Hour
