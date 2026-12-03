@@ -36,6 +36,10 @@ func newCancelFake() *cancelFake {
 	return &cancelFake{diagFake: newDiagFake(), pulling: make(chan struct{}), waiting: make(chan string, 16), release: make(chan struct{})}
 }
 func (f *cancelFake) releaseCommands() { f.releaseOnce.Do(func() { close(f.release) }) }
+func (f *cancelFake) RemoveContainer(_ context.Context, id string) error {
+	f.record("RemoveContainer:" + id)
+	return nil
+}
 func (f *cancelFake) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
 	if f.pullBlocks {
 		return engine.Image{}, &engine.StatusError{Code: 404}
@@ -144,7 +148,7 @@ func TestCancelWhilePullingStopsAndChangesNothing(t *testing.T) {
 	requireNothingDeployed(t, f, s)
 }
 
-func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
+func TestCancelDuringAPreDeployCommandRemovesItsContainer(t *testing.T) {
 	f := newCancelFake()
 	c, s := cancelControllerWithStore(f, openDurableStore(t))
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
@@ -155,8 +159,9 @@ func TestCancelDuringAPreDeployCommandStopsItsContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCancelled(t, waitOperation(t, c, op.ID), "failed")
-	if f.callIndex("StopContainer:"+name) < 0 {
-		t.Errorf("the command's container %s was not stopped: %v", name, f.calls)
+	stop, remove := f.callIndex("StopContainer:"+name), f.callIndex("RemoveContainer:"+name)
+	if stop < 0 || remove <= stop {
+		t.Errorf("the command's container %s was not stopped and then removed: %v", name, f.calls)
 	}
 	requireNothingDeployed(t, f, s)
 }

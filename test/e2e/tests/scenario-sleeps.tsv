@@ -63,12 +63,12 @@ test/e2e/scenarios/32-command-backup.sh	305	    sleep 0.25	Poll until S3 reports
 test/e2e/scenarios/33-cancel.sh	48	    command: ["sh", "-c", "echo working; sleep 60"]	Keep the job running until it is cancelled.
 test/e2e/scenarios/33-cancel.sh	63	    sleep 0.5	Space attempts in the condition polling helper.
 test/e2e/scenarios/33-cancel.sh	81	manifest true 1s '["sleep","60"]' "" | write_manifest	Keep the pre-deploy hook running for cancellation.
-test/e2e/scenarios/33-cancel.sh	115	sleep 3	Allow the deployment to remain in its health window.
-test/e2e/scenarios/33-cancel.sh	128	manifest true 1s "" '["sleep","8"]' | write_manifest	Keep the post-deploy hook running for the cancellation refusal.
-test/e2e/scenarios/33-cancel.sh	151	adm run web -- sleep 60 > "$LOG/cancel-run.out" 2>&1 &	Keep the run command active for cancellation.
-test/e2e/scenarios/33-cancel.sh	188	manifest true 1s '["sleep","60"]' "" protected | write_manifest	Keep the protected pre-deploy hook active for cancellation.
-test/e2e/scenarios/33-cancel.sh	197	  {"sleep": "2s"},	Allow the terminal cancellation flow to start.
-test/e2e/scenarios/33-cancel.sh	212	  {"sleep": "500ms"},	Allow the terminal cancellation result to settle.
+test/e2e/scenarios/33-cancel.sh	147	sleep 3	Allow the deployment to remain in its health window.
+test/e2e/scenarios/33-cancel.sh	160	manifest true 1s "" '["sleep","8"]' | write_manifest	Keep the post-deploy hook running for the cancellation refusal.
+test/e2e/scenarios/33-cancel.sh	183	adm run web -- sleep 60 > "$LOG/cancel-run.out" 2>&1 &	Keep the run command active for cancellation.
+test/e2e/scenarios/33-cancel.sh	220	manifest true 1s '["sleep","60"]' "" protected | write_manifest	Keep the protected pre-deploy hook active for cancellation.
+test/e2e/scenarios/33-cancel.sh	229	  {"sleep": "2s"},	Allow the terminal cancellation flow to start.
+test/e2e/scenarios/33-cancel.sh	244	  {"sleep": "500ms"},	Allow the terminal cancellation result to settle.
 test/e2e/scenarios/34-events.sh	39	    sleep 0.5	Space attempts while observing an event.
 test/e2e/scenarios/34-events.sh	77	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/34-events.sh	85	    entrypoint: ["sh", "-c", "sleep 3; exit 3"]	Delay the container crash to exercise restart alerts.

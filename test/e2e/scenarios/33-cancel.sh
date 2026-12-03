@@ -1,6 +1,6 @@
 #!/bin/bash
 # 33-cancel proves `berthy cancel` on the real Swarm. A deploy with a long pre-deploy command is cancelled: the command's
-# container is stopped, the old version still serves and the lock is free. A deploy whose new version never becomes healthy is
+# container is removed, the old version still serves and the lock is free. A deploy whose new version never becomes healthy is
 # cancelled during the health wait: it ends rolled back and the previous version runs. A deploy that has switched traffic (its
 # post-deploy command runs) refuses a cancel with the reason and carries on to succeed; the dry run says so first. A cancel of an
 # operation that has ended is refused. A run is cancelled and its container is gone. A job run is cancelled with `job cancel`
@@ -104,6 +104,38 @@ if lock_free; then pass "the lock is free"; else fail "the lock is free" "$(lock
 out=$(adm cancel "$id_pre" 2>&1); code=$?
 expect_code "a cancel of an operation that ended is refused" 1 "$code" "$out"
 expect_contains "the refusal says it ended" "$out" "already ended: failed"
+
+# 1b. Cancel the same deploy as soon as admission confirms it holds the lock.
+scope_url="http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN"
+manifest_json=$("$BIN" config show -e "$ENVN" --manifest-dir "$MAN" --json) || exit 1
+body=$(jq -cn --arg version "$WEB_V2_DIGEST" --arg id "$PROJECT-$ENVN-33-early-cancel" --argjson manifest "$manifest_json" \
+  '{app:"web", version:$version, request_id:$id, manifest:$manifest}') || exit 1
+reply=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  curl_local --max-time 60 --header @- -H 'Content-Type: application/json' --data-binary "$body" -w '\n%{http_code}' "$scope_url/deploys") || exit 1
+status=${reply##*$'\n'}
+expect_eq "the early-cancel deploy acquires the lock" 202 "$status"
+[ "$status" = 202 ] || finish
+id_early=$(jq -er '.operation_id | strings | select(test("^[0-9a-f]{32}$"))' <<<"${reply%$'\n'*}") || exit 1
+out=$(adm cancel "$id_early" 2>&1); code=$?
+expect_code "cancel as soon as the deploy holds the lock" 0 "$code" "$out"
+
+events=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  curl_local --fail --max-time 60 --header @- "$scope_url/operations/$id_early/events") || exit 1
+terminal=$(awk '/^event: terminal$/ { terminal=1; next } terminal && /^data: / { print substr($0, 7); terminal=0 }' <<<"$events")
+terminal_failed=$(jq -cs --arg id "$id_early" 'length == 1 and (.[0] | .status == "failed" and .operation.id == $id and .operation.state == "failed" and .operation.error == "operation cancelled")' <<<"$terminal") || exit 1
+expect_eq "the early-cancel deploy ends as failed" true "$terminal_failed"
+[ "$terminal_failed" = true ] || finish
+if lock_free; then pass "the lock is free after the early cancel"; else fail "the lock is free after the early cancel" "$(lock_json)"; fi
+hook_name="berthy-pre_hook-$PROJECT.$ENVN-$id_early-10000"
+if names=$(d ps -a --format '{{.Names}}' 2>"$LOG/cancel-early-ps.err") && [ ! -s "$LOG/cancel-early-ps.err" ]; then
+  if grep -Fxq -- "$hook_name" <<<"$names"; then
+    fail "the early-cancel hook container is gone" "$hook_name still exists"
+  else
+    pass "the early-cancel hook container is gone"
+  fi
+else
+  fail "list containers after the early cancel" "$(cat "$LOG/cancel-early-ps.err")"
+fi
 
 # 2. A new version that never becomes healthy (failures do not count for five minutes). A cancel during the wait puts v1 back.
 manifest false 300s "" "" | write_manifest

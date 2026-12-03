@@ -184,9 +184,8 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 	return v, err
 }
 
-// settleCancelled stops the container of a command a cancel interrupted and journals that it is over, so nothing is left running
-// under the lock the operation is about to release. It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain
-// when cleanup or its journal write cannot be confirmed.
+// settleCancelled stops the interrupted command, removes a pre-deploy hook's container, and journals the step as finished.
+// It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain when cleanup or its journal write cannot be confirmed.
 func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error) error {
 	steps, err := c.Store.Intents(ctx, opID)
 	if err != nil {
@@ -209,7 +208,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	}
 	container := receipt.ID
 	if container == "" {
-		// A container that was never confirmed is stopped by its name.
+		// Without a receipt, address the container by the name reserved in this step's intent.
 		container = step.Name
 	}
 	e, ok := c.Engine.(oneOffEngine)
@@ -219,8 +218,8 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 	stopCtx, done := captureContext(ctx)
 	defer done()
 	err = e.StopContainer(stopCtx, container, runStopGrace)
-	if step.Role == "pre_hook" && step.Phase == "start_pending" && statusIs(err, http.StatusNotModified) {
-		// Docker can report the container stopped before handling the interrupted start. Remove it so it cannot start later.
+	if step.Role == "pre_hook" && (err == nil || statusIs(err, http.StatusNotModified)) {
+		// Remove even a stopped container: Docker can report 304 before handling an interrupted start.
 		remover, ok := e.(runEngine)
 		if !ok {
 			return ErrOneOffUncertain
