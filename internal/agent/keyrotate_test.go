@@ -117,6 +117,31 @@ func TestRotateKeyIsRefusedWhileTheEnvironmentIsLocked(t *testing.T) {
 	}
 }
 
+// A <key>.next beside the key file belongs to a rotation the agent has not settled. The rotation and its dry run are refused
+// with the fixed key_rotation_incomplete answer, which says the agent settles the key files when it starts, and the file stays.
+func TestRotateKeyIsRefusedWhileAnEarlierRotationIsUnsettled(t *testing.T) {
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+	next := filepath.Join(f.dir, "key"+state.KeyNextSuffix)
+	staged := bytes.Repeat([]byte{7}, 32)
+	if err := os.WriteFile(next, staged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, id := f.keyBytes(), f.s.KeyID()
+	want := `{"code":"key_rotation_incomplete","message":"` + state.ErrKeyFiles.Error() + `"}`
+	for _, body := range []string{`{}`, `{"dry_run":true}`} {
+		w := f.call("POST", "/key/rotate", apAdminToken, body)
+		if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != want {
+			t.Fatalf("rotate %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if got, err := os.ReadFile(next); err != nil || !bytes.Equal(got, staged) {
+		t.Fatalf("the refused rotation changed the next key: %v", err)
+	}
+	if f.s.KeyID() != id || !bytes.Equal(f.keyBytes(), before) {
+		t.Fatal("the refused rotation changed the key")
+	}
+}
+
 func TestDoctorReportsTheActiveKeyIDAcrossRotation(t *testing.T) {
 	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	doctor := func() string {
