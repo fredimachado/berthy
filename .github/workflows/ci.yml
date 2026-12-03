@@ -165,7 +165,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Check shell scripts
-        run: shellcheck test/phase1/*.sh test/e2e/shard.sh test/e2e/tests/shard.sh test/e2e/ci-prepare.sh test/e2e/tests/ci-prepare.sh test/e2e/ci-images.sh test/e2e/tests/ci-images.sh test/e2e/changes.sh test/e2e/tests/changes.sh
+        run: shellcheck test/phase1/*.sh test/e2e/shard.sh test/e2e/tests/shard.sh test/e2e/ci-prepare.sh test/e2e/tests/ci-prepare.sh test/e2e/ci-images.sh test/e2e/tests/ci-images.sh test/e2e/changes.sh test/e2e/tests/changes.sh test/e2e/redact-journal.sh test/e2e/tests/swarm-probe.sh
 
       - name: Check change classification
         run: bash test/e2e/tests/changes.sh
@@ -208,7 +208,7 @@ jobs:
       ENVN: stage
     name: ${{ format('End-to-end ({0}/{1})', matrix.shard, strategy.job-total) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -244,23 +244,35 @@ jobs:
           DOCKER_BIN=$(command -v docker) SOCK=/var/run/docker.sock bash test/e2e/ci-prepare.sh "${scenarios[@]}"
 
       - name: Run shard
-        # Leave time to collect and upload logs before the job deadline.
+        # The 50-minute job budget includes image pulls, fixture setup and log upload.
         timeout-minutes: 40
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
+          shard_started=$(date +%s)
+          echo "E2E_SHARD_STARTED=$shard_started" >> "$GITHUB_ENV"
           mapfile -t scenarios < <(bash test/e2e/shard.sh "$SHARD" "$SHARDS")
           test "${#scenarios[@]}" -gt 0
           bash test/e2e/run.sh "${scenarios[@]}"
 
-      - name: Collect the Docker daemon journal
+      - name: Collect in-progress agent logs and Docker journal
         if: failure() || cancelled()
         run: |
-          mkdir -p ~/berthy-e2e/harness/runs
-          # A missing journal must not prevent the scenario logs from being uploaded.
-          timeout --kill-after=1s 20s sudo journalctl --boot --unit=docker.service --lines=2000 --no-pager \
-            > ~/berthy-e2e/harness/runs/docker-journal.log 2>&1 || true
+          root=~/berthy-e2e/harness
+          mkdir -p "$root/runs/in-progress"
+          # Other files in logs/ can contain secrets entered by scenarios.
+          for log in agent.log agent2.log; do
+            if [ -f "$root/logs/$log" ]; then
+              cp -- "$root/logs/$log" "$root/runs/in-progress/"
+            fi
+          done
+          if [ -n "${E2E_SHARD_STARTED:-}" ]; then
+            # A missing journal must not prevent the scenario logs from being uploaded.
+            timeout --kill-after=1s 20s sudo journalctl --boot --unit=docker.service \
+              --since "@$E2E_SHARD_STARTED" --lines=2000 --no-pager 2>&1 |
+              bash test/e2e/redact-journal.sh > "$root/runs/docker-journal.log" || true
+          fi
 
       - name: Keep the scenario logs
         if: failure() || cancelled()

@@ -64,3 +64,11 @@ check_stall() {
 
 check_stall swarm 'Docker Swarm' 'node ls' 'rpc error: code = DeadlineExceeded'
 check_stall daemon Docker info 'Cannot connect to the Docker daemon'
+
+redacted=$(printf '%s\n' 'pull failed for "https://example.invalid/blob?X-Amz-Signature=secret" after retry' |
+  bash "$dir/redact-journal.sh")
+if [ "$redacted" != 'pull failed for "https://example.invalid/blob?REDACTED" after retry' ]; then
+  echo 'journal redaction failed to replace the URL query' >&2
+  exit 1
+fi
+printf 'journal redaction passed: %s\n' "$redacted"
