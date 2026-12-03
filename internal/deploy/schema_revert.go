@@ -23,6 +23,7 @@ const (
 	errSourceNotPinned  Refusal = "source image is not pinned"
 	errTargetMissing    Refusal = "schema revert target unavailable"
 	errNoEarlierRelease Refusal = "rollback release unavailable"
+	errRevertCompose    Refusal = "schema revert cannot roll back to a Compose release"
 	errReleaseRetired   Refusal = "rollback release is outside retained history; choose a release from berthy history"
 	errNewerRelease     Refusal = "a newer release followed the migration; use --to"
 	errBadRevertCommand Refusal = "invalid schema revert command"
@@ -60,7 +61,7 @@ var sharedComposeProjectMessage = regexp.MustCompile(`^Compose project [a-z0-9][
 // PublicMessage reports whether s is a refusal text that may be shown to clients.
 func PublicMessage(s string) bool {
 	switch Refusal(s) {
-	case compensationIntents, compensationChanged, compensationUpdate, compensationHealth, compensationRemove, compensationFailed, "invalid project or network", errNoMigration, errSourceMissing, errNoRevertCommand, errSourceImage, errSourceNotPinned, errTargetMissing, errNoEarlierRelease, errReleaseRetired, errNewerRelease, errBadRevertCommand, errAdminRequired, errNotRecovering, errResolveAdmin,
+	case compensationIntents, compensationChanged, compensationUpdate, compensationHealth, compensationRemove, compensationFailed, "invalid project or network", errNoMigration, errSourceMissing, errNoRevertCommand, errSourceImage, errSourceNotPinned, errTargetMissing, errNoEarlierRelease, errRevertCompose, errReleaseRetired, errNewerRelease, errBadRevertCommand, errAdminRequired, errNotRecovering, errResolveAdmin,
 		errReplaceAdmin, errCloudflareSecret, errCloudflareToken, errCloudflareUnavailable, errTunnelNotRemote, errTunnelForeign, errIngressConflict, errIngressPublish, errIngressNotConfigured, errTunnelToken, errTunnelTokenRemoval, errConnectorRemoval, errIngressState,
 		errIngressNotApplied, errIngressChanged,
 		errRunCommand, errRunTimeout, errRunCompose, errRunRoles, errRunRoleUnknown, errRunNonzero, errRuntimePreviousUpdateUnsettled,

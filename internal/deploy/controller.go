@@ -1153,21 +1153,19 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 		return schemaRevert{}, err
 	}
 	var target string
-	var image *state.Release
+	var image, explicit *state.Release
 	if req.TargetRelease != 0 {
-		var rel *state.Release
 		for i := range history {
 			if history[i].ID == req.TargetRelease {
-				rel = &history[i]
+				explicit = &history[i]
 				break
 			}
 		}
-		if rel == nil || rel.SchemaAfter == "" || !rel.Created.Before(src.Started) {
+		if explicit == nil {
 			return schemaRevert{}, errTargetMissing
 		}
-		target = rel.SchemaAfter
-		if !hasCurrent || current.ID != rel.ID {
-			image = rel
+		if !hasCurrent || current.ID != explicit.ID {
+			image = explicit
 		}
 	} else {
 		target = src.SchemaBefore
@@ -1190,6 +1188,18 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 		case hasCurrent && current.Created.After(src.Started):
 			return schemaRevert{}, errNewerRelease
 		}
+	}
+	if image != nil {
+		var m manifest.Manifest
+		if json.Unmarshal(image.Manifest, &m) == nil && m.Apps[req.App].Kind == "compose" {
+			return schemaRevert{}, errRevertCompose
+		}
+	}
+	if explicit != nil {
+		if explicit.SchemaAfter == "" || !explicit.Created.Before(src.Started) {
+			return schemaRevert{}, errTargetMissing
+		}
+		target = explicit.SchemaAfter
 	}
 	args := append([]string(nil), app.Migrations.Revert...)
 	count := 0
