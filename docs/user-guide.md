@@ -1270,6 +1270,14 @@ state: succeeded
 4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`. For a `stateful` app without `--allow-recreate`, it runs `docker compose up -d --no-recreate --remove-orphans=false` instead, then checks that every container is still there and matches the file. If not, the deploy fails and records no release.
 5. Waits for five seconds of ready observations, then confirms readiness with a fresh poll before recording the release and releasing the lock.
 
+Compose creates a named volume once and never changes it afterwards. If you change an existing volume's `labels`, `driver` or `driver_opts` in the Compose file but keep its name, Compose would leave the volume as it is, so the deploy stops at step 2, before anything changes, whatever the token:
+
+```text
+volume db-dumps keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name
+```
+
+Put the volume's previous settings back in the file, or give the volume a new name, which creates a new, empty volume (move the data into it with a backup and `berthy restore`). Only volumes Compose created for the app are compared; a volume `berthy restore` or you created by hand is not.
+
 A container is ready when it runs and is healthy if it has a health check, or when Berthy observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Berthy reports `Compose project did not stay ready long enough`.
 
 The deploy fails as soon as Berthy observes a container exit with a nonzero code, turn unhealthy, or restart during this deploy. The message names the service, for example `service worker exited with code 3` or `service web is unhealthy`. A confirmed restart fails even when its last exit code was 0. If Berthy cannot recover that code from Docker, it reports `service worker restarted (last exit code unavailable)`.
