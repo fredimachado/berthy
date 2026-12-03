@@ -244,6 +244,8 @@ jobs:
           DOCKER_BIN=$(command -v docker) SOCK=/var/run/docker.sock bash test/e2e/ci-prepare.sh "${scenarios[@]}"
 
       - name: Run shard
+        # Leave time to collect and upload logs before the job deadline.
+        timeout-minutes: 40
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
@@ -252,8 +254,16 @@ jobs:
           test "${#scenarios[@]}" -gt 0
           bash test/e2e/run.sh "${scenarios[@]}"
 
+      - name: Collect the Docker daemon journal
+        if: failure() || cancelled()
+        run: |
+          mkdir -p ~/berthy-e2e/harness/runs
+          # A missing journal must not prevent the scenario logs from being uploaded.
+          timeout --kill-after=1s 20s sudo journalctl --boot --unit=docker.service --lines=2000 --no-pager \
+            > ~/berthy-e2e/harness/runs/docker-journal.log 2>&1 || true
+
       - name: Keep the scenario logs
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-logs-${{ matrix.shard }}
