@@ -79,7 +79,7 @@ refuse_existing_fixture_name() {
     return 1
   fi
   rm -f "$errors"
-  if printf '%s\n' "$listing" | grep -Fxq -- "$name"; then
+  if grep -Fxq -- "$name" <<< "$listing"; then
     echo "fixture refuses existing unrecorded $kind $name" >&2
     return 1
   fi

@@ -12,6 +12,11 @@ d() {
     printf 'unexpected Docker call: %s\n' "$*" >&2
     return 1
   fi
+  if [ "$fixture_reply" = large ]; then
+    printf '%s\n' pgdata
+    seq -f 'fixture-volume-%05g' 49999
+    return
+  fi
   printf '%s\n' pgdata2
   case $fixture_reply in
     exists) printf '%s\n' pgdata ;;
@@ -27,12 +32,13 @@ if ! out=$(refuse_existing_volume pgdata 2>&1); then
 fi
 echo 'free pgdata passed with pgdata2 present'
 
-fixture_reply=exists
-if out=$(refuse_existing_volume pgdata 2>&1) || [ "$out" != 'fixture refuses existing unrecorded volume pgdata' ]; then
-  printf 'expected exact-name refusal for pgdata, got: %s\n' "$out" >&2
-  exit 1
-fi
-echo "$out"
+for fixture_reply in exists large; do
+  if out=$(refuse_existing_volume pgdata 2>&1) || [ "$out" != 'fixture refuses existing unrecorded volume pgdata' ]; then
+    printf 'expected exact-name refusal for pgdata in %s listing, got: %s\n' "$fixture_reply" "$out" >&2
+    exit 1
+  fi
+  printf '%s listing: %s\n' "$fixture_reply" "$out"
+done
 
 for fixture_reply in failed warning; do
   if out=$(refuse_existing_volume pgdata 2>&1) || [[ $out != *'list Docker volumes'* || $out != *'fake Docker'* ]]; then
@@ -57,10 +63,29 @@ volumes:
   pgdata: {}
 YML
 SH
-if out=$(python3 "$fixture/tests/scenarios.py" 2>&1) || [[ $out != *'01-planted-volume.sh'* || $out != *'refuse_existing_volume'* ]]; then
-  printf 'expected the checker to refuse the unguarded Compose volume, got: %s\n' "$out" >&2
-  exit 1
-fi
-echo "$out"
+expect_unguarded_refusal() {
+  local style=$1 out
+  if out=$(python3 "$fixture/tests/scenarios.py" 2>&1) || [[ $out != *'01-planted-volume.sh'* || $out != *'refuse_existing_volume'* ]]; then
+    printf 'expected the checker to refuse the %s Compose volume, got: %s\n' "$style" "$out" >&2
+    exit 1
+  fi
+  printf '%s Compose volume: %s\n' "$style" "$out"
+}
+
+expect_unguarded_refusal flush-left
+sed -i '2,/^YML$/{ /^YML$/!s/^/  /; }' "$scenario"
+expect_unguarded_refusal indented
 echo 'refuse_existing_volume shop-stage-db_pgdata || exit 1' >>"$scenario"
+python3 "$fixture/tests/scenarios.py"
+
+cat >"$scenario" <<'SH'
+cat > "$MAN/compose.yml" <<YML
+  services:
+    db:
+      image: postgres
+      volumes:
+        - ./data:/data
+YML
+SH
+echo 'nested service volumes'
 python3 "$fixture/tests/scenarios.py"
