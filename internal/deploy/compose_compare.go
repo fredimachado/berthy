@@ -301,7 +301,7 @@ type composeChecked struct {
 	Plan       ComposePlan
 	Guarded    bool                      // composeInputs.guarded() && !Adopt: up must not replace or remove a container
 	Config     composeConfigFile         // the staged file's configuration, to read the expectations again after up
-	Hashes     map[string]string         // service -> config hash the staged file asks for
+	Hashes     map[string]string         // service -> config hash the staged file asks for, references resolved by composeRefHashes when it could
 	Containers []engine.ComposeContainer // the project's containers when it was planned
 }
 

@@ -37,6 +37,13 @@ type fakeCompose struct {
 	mu         sync.Mutex
 	config     string
 	hashes     string
+	// refHashes and refErr answer `config --hash` run with an extra Compose file, the reference override, whose content
+	// and mode refFile and refMode record. With neither set, that run fails.
+	refHashes  string
+	refErr     error
+	refFile    string
+	refMode    os.FileMode
+	refPath    string
 	upErr      error
 	upStderr   string
 	onUp       func(context.Context)
@@ -88,6 +95,18 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 	f.runs = append(f.runs, r)
 	switch r.Args[0] {
 	case "config":
+		if len(r.Files) > 0 {
+			f.refPath = r.Files[0]
+			b, _ := os.ReadFile(r.Files[0])
+			f.refFile = string(b)
+			if info, err := os.Stat(r.Files[0]); err == nil {
+				f.refMode = info.Mode().Perm()
+			}
+			if f.refHashes == "" && f.refErr == nil {
+				return nil, nil, errors.New("compose exited with status 1")
+			}
+			return []byte(f.refHashes), nil, f.refErr
+		}
 		if len(r.Args) > 1 && r.Args[1] == "--hash" {
 			return []byte(f.hashes), nil, nil
 		}

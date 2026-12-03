@@ -426,13 +426,13 @@ func TestGuardAcceptsAFirstApplyWithVolumesFrom(t *testing.T) {
 	if _, err := s.Applied(context.Background(), "db"); err != nil {
 		t.Fatalf("first apply recorded no release: %v", err)
 	}
-	// The planner still compares sidecar's plain hash, so an unchanged redeploy is refused before up (R5, #322). When
-	// #322 gives such services a real change check, this leg becomes a success.
-	got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("again", composeFileOne, composeApp(true)))
-	if want := statefulBlocker("db", "sidecar", "recreate"); got.State != "failed" || got.Err != want {
-		t.Fatalf("redeploy %s %q, want %q", got.State, got.Err, want)
+	// The planner compares sidecar's label with the hash Compose computes with the reference resolved (#322), so an
+	// unchanged redeploy is accepted and keeps both containers.
+	runner.refHashes = "sidecar resolved-hash-000000\n"
+	if got := deployCompose(t, c, Actor{ID: "ci"}, composeReq("again", composeFileOne, composeApp(true))); got.State != "succeeded" {
+		t.Fatalf("unchanged redeploy %s: %s", got.State, got.Err)
 	}
-	if runner.upRuns() != 1 || docker.containers[0].ID != "c1" || docker.containers[1].ID != "s1" {
+	if runner.upRuns() != 2 || docker.containers[0].ID != "c1" || docker.containers[1].ID != "s1" {
 		t.Fatalf("redeploy changed the project: %d up runs, containers %+v", runner.upRuns(), docker.containers)
 	}
 }

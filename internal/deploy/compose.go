@@ -439,6 +439,7 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		}
 	}
 	var blockers []string
+	actions := map[string]string{}
 	root := filepath.Clean(in.Root) + string(filepath.Separator)
 	for _, name := range sortedKeys(in.Config.Services) {
 		svc := in.Config.Services[name]
@@ -462,14 +463,30 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		if containers := byService[name]; len(containers) > 0 {
 			action = "keep"
 			for _, ctr := range containers {
-				// The plain hash comparison stays for every service, also one with service references (R5).
+				// For a service with references, in.Hashes holds the hash with them resolved when Compose could give it
+				// (composeRefHashes); otherwise the plain hash, which never matches such a service.
 				if ctr.ConfigHash != in.Hashes[name] || in.Expected != nil && composeDiverged(ctr, in.Hashes[name], in.Expected[name]) {
 					action = "recreate"
 					break
 				}
 			}
 		}
-		plan.Services = append(plan.Services, ComposeService{Name: name, Action: action})
+		actions[name] = action
+	}
+	// Compose recreates a service when it creates or recreates a service it references, though its own hash, resolved
+	// against the current container, still matches. Repeat until nothing changes, so a chain of references follows.
+	for changed := true; changed; {
+		changed = false
+		for name, svc := range in.Config.Services {
+			for _, ref := range referencedServices(svc) {
+				if a := actions[ref]; actions[name] == "keep" && (a == "create" || a == "recreate") {
+					actions[name], changed = "recreate", true
+				}
+			}
+		}
+	}
+	for _, name := range sortedKeys(in.Config.Services) {
+		plan.Services = append(plan.Services, ComposeService{Name: name, Action: actions[name]})
 	}
 	// --remove-orphans removes the containers of services the file no longer defines.
 	for _, name := range sortedKeys(orphans) {
@@ -703,6 +720,10 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
 		return composeChecked{}, errComposePlan
+	}
+	// From here on, a service with references has the hash Compose writes for it when that could be read.
+	for name, hash := range c.composeRefHashes(ctx, project, dir, cfg, containers) {
+		hashes[name] = hash
 	}
 	var expected map[string]composeExpected
 	if app.Stateful {

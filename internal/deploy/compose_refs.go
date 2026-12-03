@@ -1,0 +1,155 @@
+package deploy
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"berthy/internal/engine"
+	"berthy/internal/logctx"
+)
+
+// Compose writes a container's config-hash label from its service with the references resolved: a volumes_from entry
+// becomes a bare container ID or name (svc[:mode] the ID of svc's first container, container:X[:mode] the name X; the
+// mode is dropped), and service:svc in network_mode, ipc or pid becomes container:<ID> (Compose v5.5.1
+// resolveServiceReferences, the same in v2.39.4). `compose config --hash` hashes the unresolved service, so its value
+// never matches such a container. composeRefHashes asks Compose for the resolved hash instead, through an override file
+// that writes the references in their resolved form.
+
+// referencedServices returns the services of the project that svc references: each volumes_from entry without
+// container: (its :mode dropped), and service: in network_mode, ipc or pid.
+func referencedServices(svc composeConfigService) []string {
+	var out []string
+	for _, ref := range svc.VolumesFrom {
+		if _, ok := sharedContainer(ref); !ok {
+			name, _, _ := strings.Cut(ref, ":")
+			out = append(out, name)
+		}
+	}
+	for _, mode := range []string{svc.NetworkMode, svc.Ipc, svc.Pid} {
+		if name, ok := strings.CutPrefix(mode, "service:"); ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// resolvedHash reports whether Compose hashes svc with its references resolved: it has a volumes_from entry (container:
+// included, whose prefix Compose drops) or service: in network_mode, ipc or pid.
+func resolvedHash(svc composeConfigService) bool {
+	return len(svc.VolumesFrom) > 0 || len(referencedServices(svc)) > 0
+}
+
+// composeRefsOverride returns a Compose override file that writes the references of each service Compose hashes resolved
+// (resolvedHash) in their resolved form, and the names of those services, sorted. A service reference resolves to the
+// ID of the referenced service's container whose canonical name sorts first, among its non-one-off containers in any
+// state, as Compose picks it. A service that references a service with no container is left out: the plan's cascade
+// recreates it. A bare volumes_from target that is not a service of the project gets a placeholder service, without
+// which Compose refuses the reference; `config --hash` hashes only the services it is asked for.
+func composeRefsOverride(cfg composeConfigFile, containers []engine.ComposeContainer) ([]byte, []string) {
+	first := map[string]engine.ComposeContainer{}
+	for _, ctr := range containers {
+		if have, ok := first[ctr.Service]; !ctr.OneOff && (!ok || ctr.Name < have.Name) {
+			first[ctr.Service] = ctr
+		}
+	}
+	var services strings.Builder
+	var names []string
+	placeholders := map[string]bool{}
+	for _, name := range sortedKeys(cfg.Services) {
+		svc := cfg.Services[name]
+		if !resolvedHash(svc) {
+			continue
+		}
+		var lines strings.Builder
+		resolved := true
+		// resolve is the container ID a service reference stands for in the hash.
+		resolve := func(service string) string {
+			ctr, ok := first[service]
+			resolved = resolved && ok
+			return ctr.ID
+		}
+		var targets, quoted []string
+		for _, ref := range svc.VolumesFrom {
+			target, ok := sharedContainer(ref)
+			if !ok {
+				service, _, _ := strings.Cut(ref, ":")
+				target = resolve(service)
+			}
+			targets = append(targets, target)
+			quoted = append(quoted, strconv.Quote(target))
+		}
+		if len(quoted) > 0 {
+			lines.WriteString("    volumes_from: !override [" + strings.Join(quoted, ", ") + "]\n")
+		}
+		for _, mode := range []struct{ key, value string }{{"network_mode", svc.NetworkMode}, {"ipc", svc.Ipc}, {"pid", svc.Pid}} {
+			if service, ok := strings.CutPrefix(mode.value, "service:"); ok {
+				lines.WriteString("    " + mode.key + ": " + strconv.Quote("container:"+resolve(service)) + "\n")
+			}
+		}
+		if !resolved {
+			continue
+		}
+		for _, target := range targets {
+			if _, ok := cfg.Services[target]; !ok {
+				placeholders[target] = true
+			}
+		}
+		names = append(names, name)
+		services.WriteString("  " + strconv.Quote(name) + ":\n" + lines.String())
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	for _, target := range sortedKeys(placeholders) {
+		services.WriteString("  " + strconv.Quote(target) + ":\n    image: \"berthy-placeholder\"\n")
+	}
+	return []byte("services:\n" + services.String()), names
+}
+
+// composeRefHashes returns, by service, the hash Compose writes for each service composeRefsOverride covers, read with
+// one `compose config --hash` run over the staged files and the override. It returns nil when no service needs it, and
+// when the run fails or its output is not exactly one valid hash for each of those services: the plan then compares
+// the plain hash, which never matches such a service, so the service is recreated rather than kept on a guess.
+func (c *Controller) composeRefHashes(ctx context.Context, project, dir string, cfg composeConfigFile, containers []engine.ComposeContainer) map[string]string {
+	override, names := composeRefsOverride(cfg, containers)
+	if len(names) == 0 {
+		return nil
+	}
+	hashes, ok := c.readRefHashes(ctx, project, dir, override, names)
+	if !ok {
+		logctx.From(ctx, c.Log).WarnContext(ctx, "compose reference hashes unavailable; services with references are compared by their plain hash")
+		return nil
+	}
+	return hashes
+}
+
+// readRefHashes writes override into a private temporary directory, which it removes after the run, and reads the
+// hashes of names with it.
+func (c *Controller) readRefHashes(ctx context.Context, project, dir string, override []byte, names []string) (map[string]string, bool) {
+	tmp, err := c.newComposeDir(".refs-")
+	if err != nil {
+		return nil, false
+	}
+	defer c.cleanupCompose(ctx, tmp)
+	file := filepath.Join(tmp, "refs.yaml")
+	if os.WriteFile(file, override, 0600) != nil {
+		return nil, false
+	}
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: []string{file}, Args: []string{"config", "--hash", strings.Join(names, ",")}})
+	if err != nil {
+		return nil, false
+	}
+	hashes, err := composeHashes(out)
+	if err != nil || len(hashes) != len(names) {
+		return nil, false
+	}
+	for _, name := range names {
+		if hashes[name] == "" {
+			return nil, false
+		}
+	}
+	return hashes, true
+}
