@@ -17,7 +17,7 @@ import (
 func TestCancelDuringPreHookCreateRemovesLateContainer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newPreHookCancelFake("create")
-		got, lock := cancelPreHookAtDockerCall(t, f, "intent")
+		got, lock, _ := cancelPreHookAtDockerCall(t, f, "intent")
 		requirePreHookCancelled(t, f, got, lock)
 	})
 }
@@ -57,7 +57,7 @@ func TestCancelBeforePreHookStartRemovesCreatedContainer(t *testing.T) {
 func TestCancelDuringPreHookStartRemovesStoppedContainer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newPreHookCancelFake("start")
-		got, lock := cancelPreHookAtDockerCall(t, f, "start_pending")
+		got, lock, _ := cancelPreHookAtDockerCall(t, f, "start_pending")
 		requirePreHookCancelled(t, f, got, lock)
 	})
 }

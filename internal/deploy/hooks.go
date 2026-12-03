@@ -29,6 +29,8 @@ type oneOffEngine interface {
 
 var ErrOneOffUncertain = errors.New("one-off outcome uncertain")
 
+var errPreHookCreateUnconfirmed = fmt.Errorf("pre-deploy container create unconfirmed: %w", ErrOneOffUncertain)
+
 // oneOffRetryDelay is the wait between an attempt that exited non-zero and the next one.
 var oneOffRetryDelay = 5 * time.Second
 
@@ -176,7 +178,7 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 	v, err := c.runOneOffUntilDone(parent, opID, p, o)
 	if err != nil {
 		if cancel := cancelledBy(parent); cancel != nil {
-			return "", c.settleCancelled(parent, opID, o.Ordinal, cancel)
+			return "", c.settleCancelled(parent, opID, o.Ordinal, cancel, errors.Is(err, errPreHookCreateUnconfirmed))
 		}
 	}
 	return v, err
@@ -184,7 +186,7 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 
 // settleCancelled stops the interrupted command, removes a pre-deploy hook's container, and journals the step as finished.
 // It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain when cleanup or its journal write cannot be confirmed.
-func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error) error {
+func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error, createUnconfirmed bool) error {
 	steps, err := c.Store.Intents(ctx, opID)
 	if err != nil {
 		return ErrOneOffUncertain
@@ -224,7 +226,8 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 		}
 		err = remover.RemoveContainer(stopCtx, container)
 	}
-	if err != nil && !statusIs(err, http.StatusNotFound) {
+	// After a lost create reply, Docker can return 404 while it is still creating the container.
+	if err != nil && (createUnconfirmed || !statusIs(err, http.StatusNotFound)) {
 		return ErrOneOffUncertain
 	}
 	if step.Phase != "finished" {
@@ -294,6 +297,10 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	id, err := e.CreateContainer(createCtx, name, spec)
 	endCreate()
 	if err != nil || id == "" {
+		var refusal *engine.StatusError
+		if kind == "pre_hook" && !errors.As(err, &refusal) {
+			return "", errPreHookCreateUnconfirmed
+		}
 		return "", ErrOneOffUncertain
 	}
 	receipt, _ := json.Marshal(struct { //nolint:errcheck // The receipt contains only a container ID string.
