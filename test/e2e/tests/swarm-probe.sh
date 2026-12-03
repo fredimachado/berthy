@@ -80,3 +80,16 @@ if [ "$redacted" != 'msg="Get \"https://h.invalid/blob?REDACTED\": EOF"' ]; then
   exit 1
 fi
 printf 'escaped journal redaction passed: %s\n' "$redacted"
+
+redacted=$(printf '%s\n' 'https://h.invalid/blob?x=a\u0026sig=SENTINEL' \
+  'https://h.invalid/a\u002fb?sig=SENTINEL' | bash "$dir/redact-journal.sh")
+if grep -Fq 'SENTINEL' <<< "$redacted"; then
+  printf 'journal redaction leaked the sentinel:\n%s\n' "$redacted" >&2
+  exit 1
+fi
+expected=$(printf '%s\n' 'https://h.invalid/blob?REDACTED' 'https://h.invalid/a\u002fb?REDACTED')
+if [ "$redacted" != "$expected" ]; then
+  printf 'journal redaction changed the escaped URLs:\n%s\n' "$redacted" >&2
+  exit 1
+fi
+printf 'escaped URL redaction passed:\n%s\n' "$redacted"
