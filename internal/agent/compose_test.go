@@ -8,40 +8,55 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"berthy/internal/api"
 	"berthy/internal/deploy"
 	"berthy/internal/engine"
+	"berthy/internal/state"
 )
 
-type taggedPostgresCompose struct{}
+type taggedPostgresCompose struct{ generateComposeEngine }
 
-func (taggedPostgresCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+func (*taggedPostgresCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
 	switch strings.Join(r.Args, " ") {
 	case "config --format json --no-env-resolution":
 		return []byte(`{"services":{"postgres":{"image":"postgres:17.2-alpine"}}}`), nil, nil
 	case "config --hash *":
 		return []byte("postgres hash-postgres\n"), nil, nil
+	case "up -d --remove-orphans":
+		return nil, nil, nil
+	case "ps --all --no-trunc --format json":
+		return []byte(`{"ID":"postgres-1","ExitCode":0,"Service":"postgres","State":"running"}`), nil, nil
 	default:
 		return nil, nil, fmt.Errorf("unexpected Compose arguments: %v", r.Args)
 	}
 }
 
-func TestProtectedComposePlanAcceptsTaggedImageWithDeployToken(t *testing.T) {
-	f := newApprovalFixture(t, true, nil)
+func (*taggedPostgresCompose) InspectContainer(_ context.Context, id string) (engine.ContainerSnapshot, error) {
+	zero := 0
+	return engine.ContainerSnapshot{ID: id, State: "running", Running: true, Health: "none", RestartCount: &zero}, nil
+}
+
+func TestProtectedComposeDeployAcceptsTaggedImageWithDeployToken(t *testing.T) {
+	f := newApprovalFixtureWithOpener(t, true, nil, state.Open)
 	f.ctrl.StateDir = f.dir
-	f.ctrl.Engine = &generateComposeEngine{}
-	f.ctrl.Compose = taggedPostgresCompose{}
-	body := `{"app":"db","dry_run":true,"compose_file":"services:\n  postgres:\n    image: postgres:17.2-alpine\n","manifest":{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}}`
-	w := f.call(http.MethodPost, "/deploys", apDeployToken, body)
-	var plan api.DeployPlan
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Compose == nil {
-		t.Fatalf("deploy plan: %d %s", w.Code, w.Body.String())
-	}
-	want := api.ComposeService{Name: "postgres", Action: "create"}
-	if services := plan.Compose.Services; len(services) != 1 || services[0] != want || len(plan.Compose.Blockers) != 0 {
-		t.Fatalf("postgres should be ready to create: %+v", plan.Compose)
-	}
+	compose := &taggedPostgresCompose{}
+	f.ctrl.Engine, f.ctrl.Compose = compose, compose
+	body := `{"app":"db","request_id":"deploy-tagged-postgres","compose_file":"services:\n  postgres:\n    image: postgres:17.2-alpine\n","manifest":{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}}`
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
+		w := f.callWithContext(t.Context(), http.MethodPost, "/deploys", apDeployToken, body)
+		var accepted api.OperationAccepted
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.OperationID == "" {
+			t.Fatalf("deploy admission: %d %s", w.Code, w.Body.String())
+		}
+		drainApprovalController(t, f.ctrl)
+		op, err := f.s.Operation(t.Context(), accepted.OperationID)
+		if err != nil || op.State != "succeeded" {
+			t.Fatalf("deploy state %q: %s (%v)", op.State, op.Err, err)
+		}
+	})
 }
 
 func TestComposeCommandConfig(t *testing.T) {

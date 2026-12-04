@@ -180,8 +180,9 @@ apps:
 
 This shows the shape only. Take every other key from `berthy docs`.
 
-`health.test` runs inside the container, so use a command the image has, such
-as `curl` if it is installed.
+Slim and Alpine images often lack `curl` (for example, `node:22-alpine`), so
+check what the image provides for `health.test`, which runs inside the
+container, and use a command it has, such as `wget` or the runtime itself.
 
 What trips people up:
 
@@ -201,10 +202,15 @@ What trips people up:
   `berthy secret set NAME --registry HOST -e ENV`. A secret listed under
   `env.secret` must not have `--registry`.
 - **`protected: true` usually goes in the prod overlay.**
-- A successful `berthy deploy APP -e ENV` registers new jobs under `jobs` for
-  that app. `berthy apply -e ENV` changes environment settings only.
+- Deploy the app to register its new entries under `jobs`. For an image app,
+  supply the required version with `berthy deploy APP -e ENV --version DIGEST`.
+  An unprotected environment also accepts a tag. For a Compose app, run
+  `berthy deploy APP -e ENV`. `berthy apply -e ENV` changes environment
+  settings only.
 - Berthy does not publish a role's `port` on the host. For public traffic,
-  set up managed ingress with `berthy docs ingress` as your reference.
+  set the role's `hostnames` and `port` for managed ingress. See
+  `berthy docs ingress` and run `berthy ingress apply -e ENV` to set up the
+  environment's connector.
 - **A new key needs `min_version`.** When the manifest uses a key that only a
   recent release knows, set `min_version` so an older CLI or agent says so
   plainly.
@@ -237,7 +243,7 @@ prints `manifest valid`.
 3. Set up the server. See "Setting up a server" below.
 4. Settle the secrets. `berthy secret list -e ENV --manifest-dir DIR` shows
    unmet secret requirements for the manifest in `DIR`. It needs a context
-   and token, so run it after setup. Generate the ones declared under
+   and an admin token, so run it after setup. Generate the ones declared under
    `secrets` with `berthy secret generate -e ENV`. The person sets the rest.
 5. Deploy. `berthy deploy -e ENV --version api=REF --dry-run` plans every app in
    `depends_on` order, and the same command without `--dry-run` runs it. A
