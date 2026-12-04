@@ -442,7 +442,13 @@ type Telemetry struct {
 
 var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 var hostnamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// envName is a name that ${NAME} can refer to, either a secret or a variable a Compose file reads.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// imageVarName also admits the hyphens in Aspire service discovery names and the dots in settings like discovery.type.
+var imageVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+
 var digest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 // bucketName is an S3 bucket name: 3 to 63 characters of lower-case letters, digits, dots and hyphens, starting and

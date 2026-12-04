@@ -209,28 +209,54 @@ func composeFileOK(file string) bool {
 	return true
 }
 
+const (
+	composeVarNameProblem = "a Compose app's variable names use only letters, digits and _, because its Compose file reads them as ${NAME}"
+	invalidEnvNameOrValue = "invalid environment name or value"
+)
+
+// varNameProblem returns the problem with a variable name, or an empty string if its spelling is valid for the app kind.
+// checkEnv handles reserved names first.
+func varNameProblem(kind, name string) string {
+	switch {
+	case envName.MatchString(name), kind == "image" && imageVarName.MatchString(name):
+		return ""
+	case kind == "compose" && imageVarName.MatchString(name):
+		return composeVarNameProblem
+	default:
+		return invalidEnvNameOrValue
+	}
+}
+
 func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 	path := join("apps", name) + ".env"
 	for _, k := range sortedKeys(a.Env.Plain) {
 		kp := path + ".plain." + k
+		problem := varNameProblem(a.Kind, k)
 		switch {
 		case k == TunnelTokenSecret:
 			p.add(kp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
 		case strings.HasPrefix(k, berthyEnvPrefix):
 			p.add(kp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)
-		case !envName.MatchString(k) || strings.ContainsRune(a.Env.Plain[k], 0):
-			p.add(kp, "app %s: invalid environment name or value", name)
+		case problem == composeVarNameProblem:
+			p.add(kp, "app %s: %s", name, problem)
+		case problem != "" || strings.ContainsRune(a.Env.Plain[k], 0):
+			p.add(kp, "app %s: %s", name, invalidEnvNameOrValue)
 		}
 	}
 	seen := map[string]bool{}
 	for i, s := range a.Env.Secret {
 		sp := path + ".secret." + strconv.Itoa(i)
+		problem := varNameProblem(a.Kind, s.Var)
 		switch {
 		case (s.Var == TunnelTokenSecret || s.Secret == TunnelTokenSecret) && (!m.Connector || name != ConnectorAppName):
 			p.add(sp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
 		case strings.HasPrefix(s.Var, berthyEnvPrefix):
 			p.add(sp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)
-		case !envName.MatchString(s.Var) || !envName.MatchString(s.Secret):
+		case !envName.MatchString(s.Secret):
+			p.add(sp, "app %s: invalid secret", name)
+		case problem == composeVarNameProblem:
+			p.add(sp, "app %s: %s", name, problem)
+		case problem != "":
 			p.add(sp, "app %s: invalid secret", name)
 		case seen[s.Var]:
 			p.add(sp, "app %s: variable %s is listed twice", name, s.Var)
@@ -246,13 +272,16 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 		t := a.Env.Template[k]
 		refs, err := TemplateRefs(t)
 		_, inPlain := a.Env.Plain[k]
+		problem := varNameProblem(a.Kind, k)
 		switch {
 		case k == TunnelTokenSecret:
 			p.add(kp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
 		case strings.HasPrefix(k, berthyEnvPrefix):
 			p.add(kp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)
-		case !envName.MatchString(k) || strings.ContainsRune(t, 0):
-			p.add(kp, "app %s: invalid environment name or value", name)
+		case problem == composeVarNameProblem:
+			p.add(kp, "app %s: %s", name, problem)
+		case problem != "" || strings.ContainsRune(t, 0):
+			p.add(kp, "app %s: %s", name, invalidEnvNameOrValue)
 		case seen[k] || inPlain:
 			p.add(kp, "app %s: duplicate environment name", name)
 		case err != nil:
