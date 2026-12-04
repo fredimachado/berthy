@@ -200,7 +200,7 @@ func selectEntry(path string, sel Selector) (selectedEntry, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return selectedEntry{}, missingContext(path, sel)
 		}
-		return selectedEntry{}, fmt.Errorf("%w %s", ErrUnreadable, path)
+		return selectedEntry{}, fmt.Errorf("%w %s", ErrUnreadable, TerminalSafe(path))
 	}
 	c, err := ParseConfig(b)
 	if err != nil {
@@ -264,21 +264,20 @@ func resolveSelectorProject(sel Selector) (project, env, projectFrom string, err
 }
 
 // missingContext is the refusal when a command needs a context and the CLI configuration file is absent.
-// It names only the project and environment already known from the selector (a bad manifest is not reported here).
+// It reuses resolveSelectorProject; a manifest read error is ignored so the message still names the missing config.
 func missingContext(path string, sel Selector) error {
-	project, env := sel.Project, sel.Environment
-	if project == "" && sel.ManifestDir != "" {
-		if name, ok, err := manifest.ProjectName(sel.ManifestDir); err == nil && ok {
-			project = name
-		}
+	project, env, _, err := resolveSelectorProject(sel)
+	if err != nil {
+		project, env = sel.Project, sel.Environment
 	}
+	shown := TerminalSafe(path)
 	switch {
 	case project != "" && env != "":
-		return fmt.Errorf("no context for %s/%s in %s: berthy setup writes one, or add it with berthy context add", project, env, path)
+		return fmt.Errorf("no context for %s/%s in %s: berthy setup writes one, or add it with berthy context add", project, env, shown)
 	case env != "":
-		return fmt.Errorf("no context for %s in %s: berthy setup writes one, or add it with berthy context add", env, path)
+		return fmt.Errorf("no context for %s in %s: berthy setup writes one, or add it with berthy context add", env, shown)
 	default:
-		return fmt.Errorf("no context in %s: berthy setup writes one, or add it with berthy context add", path)
+		return fmt.Errorf("no context in %s: berthy setup writes one, or add it with berthy context add", shown)
 	}
 }
 

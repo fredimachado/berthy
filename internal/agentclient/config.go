@@ -61,7 +61,7 @@ func (c *Config) Put(project, env string, e Environment) (changed bool, err erro
 		return false, errors.New("invalid token environment variable")
 	}
 	if e.Host != "" && !ValidHostLabel(e.Host) {
-		return false, errors.New("invalid host label: a label is a name for the server, 1 to 63 letters, digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER")
+		return false, errors.New("invalid host label: a label is a name for the server, 1 to 63 ASCII letters and digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER")
 	}
 	for otherProject, p := range c.Projects {
 		for otherEnv, other := range p.Environments {

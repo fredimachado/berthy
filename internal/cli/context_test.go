@@ -80,7 +80,7 @@ func TestContextAddKeepsTheHostLabelUnlessGiven(t *testing.T) {
 	}
 }
 
-const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 letters, digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
+const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 ASCII letters and digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
 
 func TestContextAddHostRefusalNamesWhatALabelIs(t *testing.T) {
 	isolatedUserConfig(t)

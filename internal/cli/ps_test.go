@@ -3,9 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -203,6 +206,53 @@ func TestPSWithAnUnreadableConfigKeepsCannotRead(t *testing.T) {
 	code, out, errs := runCLI("ps", "-e", "prod", "--project", "notes")
 	want := "cannot read config " + dir + "\n"
 	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, out, errs, want)
+	}
+}
+
+func TestPSWithAMissingConfigEscapesThePath(t *testing.T) {
+	isolatedUserConfig(t)
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing\n\x1b[31m.json")
+	if _, err := os.ReadFile(missing); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Skip("OS refuses this file name as invalid rather than missing")
+	}
+	t.Setenv("BERTHY_CONFIG", missing)
+	code, out, errs := runCLI("ps", "-e", "prod", "--project", "notes")
+	want := "no context for notes/prod in " + filepath.Join(dir, "missing") + ` \x1b[31m.json` + ": berthy setup writes one, or add it with berthy context add\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, out, errs, want)
+	}
+}
+
+func TestPSWithAMissingConfigNamesTheManifestProject(t *testing.T) {
+	isolatedUserConfig(t)
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	t.Setenv("BERTHY_CONFIG", missing)
+	manifestDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(manifestDir, "berthy.yml"), []byte("project: notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(manifestDir)
+	code, out, errs := runCLI("ps", "-e", "prod")
+	want := "no context for notes/prod in " + missing + ": berthy setup writes one, or add it with berthy context add\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, out, errs, want)
+	}
+}
+
+func TestPSWithAMissingConfigIgnoresABadManifest(t *testing.T) {
+	isolatedUserConfig(t)
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	t.Setenv("BERTHY_CONFIG", missing)
+	manifestDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(manifestDir, "berthy.yml"), []byte("network: demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(manifestDir)
+	code, out, errs := runCLI("ps", "-e", "prod")
+	want := "no context for prod in " + missing + ": berthy setup writes one, or add it with berthy context add\n"
+	if code != 1 || out != "" || errs != want || strings.Contains(errs, "cannot read the project") {
 		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, out, errs, want)
 	}
 }

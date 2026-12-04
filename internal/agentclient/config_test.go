@@ -30,7 +30,7 @@ func TestPutRefuses(t *testing.T) {
 	good := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
 	longHost := strings.Repeat("a", 64)
 	const spacedHost, escapeHost = "bad label", "rack\x1b"
-	const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 letters, digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
+	const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 ASCII letters and digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
 	for _, tc := range []struct {
 		name, project, env string
 		e                  Environment
@@ -49,6 +49,7 @@ func TestPutRefuses(t *testing.T) {
 		{"host too long", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: longHost}, hostLabelRefusal},
 		{"host with an escape", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: escapeHost}, hostLabelRefusal},
 		{"host looks like USER@SERVER", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: "ops@192.0.2.10"}, hostLabelRefusal},
+		{"host with a non-ASCII letter", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: "café"}, hostLabelRefusal},
 	} {
 		c := Config{}
 		changed, err := c.Put(tc.project, tc.env, tc.e)
@@ -59,7 +60,7 @@ func TestPutRefuses(t *testing.T) {
 		if tc.want != "" && err.Error() != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, err, tc.want)
 		}
-		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b", "ops@192.0.2.10"} {
+		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b", "ops@192.0.2.10", "café"} {
 			if strings.Contains(err.Error(), leaked) {
 				t.Errorf("%s: the refusal repeats %q: %v", tc.name, leaked, err)
 			}
