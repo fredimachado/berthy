@@ -79,7 +79,7 @@ var flagHelp = map[string]string{
 	"--user":              "Install the skill under ~/.agents/skills",
 	"--verbose":           "Print setup commands and exit statuses to stderr",
 	"--version":           "Image tag, digest, or full ref. Repeat APP=REF for a batch",
-	"--volumes":           "Image app named volumes. Compose non-external named and attached anonymous.",
+	"--volumes":           "Also delete the app's volumes; for Compose, non-external and anonymous ones",
 	"--watch":             "Stream live metrics until interrupted",
 
 	"agent --config":                          "Agent configuration file (agent.json)",

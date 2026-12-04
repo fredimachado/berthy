@@ -48,7 +48,7 @@ func TestPublicFlagHelpDescriptions(t *testing.T) {
 				}
 			}
 			if key == "remove" || key == "destroy" {
-				want := "Image app named volumes. Compose non-external named and attached anonymous."
+				want := "Also delete the app's volumes; for Compose, non-external and anonymous ones"
 				if got := descriptions["--volumes"]; got != want {
 					t.Errorf("%s: --volumes description %q, want %q", key, got, want)
 				}
