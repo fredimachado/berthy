@@ -14,6 +14,7 @@ import (
 
 	"berthy/internal/agent"
 	"berthy/internal/scope"
+	"berthy/internal/state"
 )
 
 // aliasFixture is an agent.json of two environments in a temp directory, run by the agent command.
@@ -74,7 +75,9 @@ func (a *aliasFixture) symlink(t *testing.T, target, link string) {
 // run writes agent.json and runs the agent command with it. It returns the exit code and standard error.
 func (a *aliasFixture) run(t *testing.T) (int, string) {
 	t.Helper()
-	a.key(t, a.file.Cluster.KeyFile)
+	if err := os.WriteFile(a.file.Cluster.KeyFile, make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := json.Marshal(a.file)
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +192,14 @@ func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	a, data := dotDotFixture(t)
 	a.add(t, "shop", filepath.Join(data, "hosted")+"/../envs/state", filepath.Join(data, "keys", "shop"))
 	a.key(t, a.file.Environments[0].KeyFile)
+	if err := os.Mkdir(a.file.Cluster.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(a.file.Cluster.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	// The opener must create the database at the accepted path.
+	state.AllowFreshDatabase(t, a.file.Environments[0].StateDir)
 	_, errout := a.run(t)
 	if strings.Contains(errout, "follows a symlink") {
 		t.Fatalf("refused: %s", errout)

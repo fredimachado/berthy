@@ -50,10 +50,7 @@ trap cleanup_ext EXIT
 
 # create_owned_ext: create EXT_VOL for this run, or exit before touching a colliding name.
 create_owned_ext() {
-  if d volume inspect "$EXT_VOL" >/dev/null 2>&1; then
-    fail "the fixture volume name is free before create" "$EXT_VOL exists"
-    exit 1
-  fi
+  refuse_existing_volume "$EXT_VOL" || exit 1
   if ! d volume create --label "berthy.e2e.fixture=$EXT_OWNER" "$EXT_VOL" >/dev/null; then
     fail "create the fixture-owned external volume" "docker volume create failed"
     exit 1
@@ -117,6 +114,7 @@ YML
 }
 
 write_base_manifest
+refuse_existing_volume "$PROJECT-$ENVN-db_data" || exit 1
 
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "the declared-secrets manifest validates" 0 "$code" "$out"

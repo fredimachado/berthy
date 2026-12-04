@@ -25,8 +25,7 @@ func TestRotateRejectsMalformedRecordNumbers(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			for _, dryRun := range []bool{true, false} {
 				t.Run(strconv.FormatBool(dryRun), func(t *testing.T) {
-					s, _, _ := keyedStore(t, randomKey(t))
-					defer s.Close()
+					s, _, _ := testStoreEnv(t, "prod")
 					opID := fillState(t, s)
 					column := "ordinal"
 					if table == "diagnostics" {
@@ -827,7 +826,7 @@ func TestSnapshotNamesTheKeyThatSealedIt(t *testing.T) {
 // TestEverySealedColumnIsRotated reads the schema and fails for a column that can hold a sealed value and is missing from
 // sealedColumns: one named sealed, ending in _sealed or named receipt, and any BLOB column that is not listed as plain.
 func TestEverySealedColumnIsRotated(t *testing.T) {
-	s, _, _ := keyedStore(t, randomKey(t))
+	s, _, _ := testStoreEnv(t, "prod")
 	// BLOB columns that hold plain data. A new BLOB column is either one of these or a sealed column in sealedColumns.
 	plain := map[string]bool{
 		"operations.request_hash": true, "operations.public_request": true, "audit.retired_request_hash": true,

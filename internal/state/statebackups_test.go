@@ -20,6 +20,8 @@ func openKeyed(t *testing.T, dir string, key []byte) *Store {
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Snapshot tests search for their random key in the raw database.
+	AllowFreshDatabase(t, dir)
 	s, err := Open(dir, keyPath, "prod")
 	if err != nil {
 		t.Fatal(err)

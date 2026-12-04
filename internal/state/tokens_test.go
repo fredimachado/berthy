@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"os"
@@ -148,15 +147,7 @@ func TestTouchTokensKeepsTheLatestUse(t *testing.T) {
 
 func TestTokensAreInTheSnapshot(t *testing.T) {
 	ctx := context.Background()
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	s := openKeyed(t, dir, key)
+	s, _, keyPath := testStoreEnv(t, "prod")
 	ci := tokenRow("ci", 0)
 	if err := s.CreateToken(ctx, tokenActorOne, ci); err != nil {
 		t.Fatal(err)
@@ -170,10 +161,6 @@ func TestTokensAreInTheSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.Snapshot(ctx, filepath.Join(copyDir, "state.db")); err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
 	copied, err := Open(copyDir, keyPath, "prod")

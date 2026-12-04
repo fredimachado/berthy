@@ -21,12 +21,23 @@ func testStore(t testing.TB) (*Store, string, string) {
 
 func testStoreEnv(t testing.TB, env string) (*Store, string, string) {
 	t.Helper()
+	return testStoreWithSchema(t, env, false)
+}
+
+func testStoreWithSchema(t testing.TB, env string, fresh bool) (*Store, string, string) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if fresh {
+		// Schema tests exercise the bootstrap path.
+		AllowFreshDatabase(t, dir)
+	} else if err := CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := Open(dir, key, env)

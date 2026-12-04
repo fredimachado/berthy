@@ -71,7 +71,8 @@ func TestRestoreWithAnotherKeyNamesBothKeysBeforeItDownloadsAnything(t *testing.
 	g := newRig(t, 14)
 	run := g.run("manual")
 	other := filepath.Join(t.TempDir(), "other.key")
-	if err := os.WriteFile(other, make([]byte, 32), 0600); err != nil {
+	otherKey := [32]byte{1}
+	if err := os.WriteFile(other, otherKey[:], 0600); err != nil {
 		t.Fatal(err)
 	}
 	seen := &requests{}

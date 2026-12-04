@@ -3,7 +3,7 @@ test/e2e/scenarios/03b-compose-log-limit.sh	19	    entrypoint: ["sleep", "3600"]
 test/e2e/scenarios/04-identity-env.sh	116	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/07-min-version.sh	36	    sleep 0.25	Poll for the previous agent process to exit.
 test/e2e/scenarios/08a-compose-exec.sh	19	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/08a-compose-exec.sh	60	  sleep 1	Poll until the compose service accepts exec.
+test/e2e/scenarios/08a-compose-exec.sh	52	  sleep 1	Poll until the compose service accepts exec.
 test/e2e/scenarios/08b-run.sh	58	out=$(adm run web --timeout 2s -- sleep 30 2>&1); code=$?	Keep the run command alive past its timeout.
 test/e2e/scenarios/08c-interactive.sh	46	    sleep 0.25	Poll for a running session container.
 test/e2e/scenarios/08c-interactive.sh	48	  sleep 1	Allow the session to settle after its container appears.
@@ -77,18 +77,18 @@ test/e2e/scenarios/35-compose-one-shot.sh	31	    entrypoint: ["sleep", "3600"]	K
 test/e2e/scenarios/35-compose-one-shot.sh	89	    entrypoint: ["sh", "-c", "sleep 2"]	Delay the one-shot migration so deploy must wait for it.
 test/e2e/scenarios/35-compose-one-shot.sh	92	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/36a-workload-names.sh	45	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/36b-retained-compose-volume.sh	26	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/36b-retained-compose-volume.sh	23	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/37-projects.sh	50	    command: ["sh", "-c", "trap 'exit 1' TERM; touch /data/ready; while [ ! -e /data/go ]; do sleep 1 & wait \$!; done"]	Space file checks while the held job waits for release.
 test/e2e/scenarios/37-projects.sh	71	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/37-projects.sh	158	    sleep 0.5	Poll for project statistics.
-test/e2e/scenarios/37-projects.sh	290	  sleep 0.5	Poll until the first project job is ready.
-test/e2e/scenarios/37-projects.sh	326	  sleep 0.5	Poll until the second project job is ready.
-test/e2e/scenarios/41-secret-generate-declared.sh	111	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	277	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	287	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	306	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	322	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	389	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/37-projects.sh	159	    sleep 0.5	Poll for project statistics.
+test/e2e/scenarios/37-projects.sh	291	  sleep 0.5	Poll until the first project job is ready.
+test/e2e/scenarios/37-projects.sh	327	  sleep 0.5	Poll until the second project job is ready.
+test/e2e/scenarios/41-secret-generate-declared.sh	108	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	275	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	285	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	304	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	320	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	387	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/46-protected-tag.sh	170	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/49-approval-gate.sh	54	    sleep 0.5	Space attempts in the approval condition polling helper.
 test/e2e/scenarios/49-approval-gate.sh	124	        - run: ["sleep", "60"]	Keep the pre-deploy hook active for approval checks.
@@ -103,4 +103,4 @@ test/e2e/scenarios/71-cluster-alerts.sh	166	  -p '0.0.0.0::80' --entrypoint slee
 test/e2e/scenarios/77-disk-inodes.sh	75	for i in $(seq 1 180); do ready && break; sleep 1; done	Space attempts while waiting for inode check discovery.
 test/e2e/scenarios/77-disk-inodes.sh	111	for i in $(seq 1 180); do inode_metrics_exported && break; sleep 1; done	Space attempts while waiting for inode metrics export.
 test/e2e/scenarios/93-stateful-protection.sh	8	keep='["sleep", "3600"]'	Keep the compose fixture containers running for the scenario.
-test/e2e/scenarios/95-compose-volume-config.sh	38	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/95-compose-volume-config.sh	29	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.

@@ -28,6 +28,10 @@ func TestDatabaseRejectsRedirects(t *testing.T) {
 			if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
 				t.Fatal(err)
 			}
+			if name != "state.db" {
+				// The sidecar check must run even when state.db is absent.
+				AllowFreshDatabase(t, dir)
+			}
 			if s, err := Open(dir, key, "test"); err == nil {
 				s.Close()
 				t.Fatal("accepted symlink")

@@ -36,6 +36,9 @@ func TestAdmitCreatesHealthyFirstRelease(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	store, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +154,9 @@ func TestRecoveryCleansObservedCreate(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +191,9 @@ func TestManagedReleaseUpdatesBoundService(t *testing.T) {
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.OpenForTest(dir, key, "test")
@@ -224,6 +233,9 @@ func TestDeployRestoresManifestReplicasAfterScaleToZero(t *testing.T) {
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.OpenForTest(dir, key, "test")
@@ -338,6 +350,9 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -428,6 +443,9 @@ func TestRecoveryKeepsLockOnForeignUpdate(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -462,6 +480,9 @@ func TestRollbackSelectsPriorSuccessfulRelease(t *testing.T) {
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.OpenForTest(dir, key, "test")
@@ -504,6 +525,9 @@ func TestRecoveryCleansExactUnacknowledgedCreate(t *testing.T) {
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.Open(dir, key, "test")
@@ -560,6 +584,9 @@ func TestRecoveryPreservesVerifiedReleaseAfterPostHookInterruption(t *testing.T)
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -607,6 +634,9 @@ func TestAdoptionPersistsBindingWithoutServiceWrite(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -652,6 +682,9 @@ func TestDeployUpdatesUnlabeledAdoptedService(t *testing.T) {
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.OpenForTest(dir, key, "test")
@@ -702,6 +735,9 @@ func TestSchemaRevertRequiresKnownTargetBeforeRollout(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -746,28 +782,26 @@ func admit(t *testing.T, c *Controller, ctx context.Context, actor Actor, req Re
 
 func openStore(t *testing.T) *state.Store {
 	t.Helper()
-	return openStoreWithOpener(t, t.TempDir(), state.OpenForTest, true)
+	return openStoreWithOpener(t, t.TempDir(), state.OpenForTest)
 }
 
 func openDurableStore(t *testing.T) *state.Store {
 	t.Helper()
-	return openStoreWithOpener(t, t.TempDir(), state.Open, true)
+	return openStoreWithOpener(t, t.TempDir(), state.Open)
 }
 
 func openStoreAt(t testing.TB, dir string) *state.Store {
 	t.Helper()
-	return openStoreWithOpener(t, dir, state.Open, false)
+	return openStoreWithOpener(t, dir, state.Open)
 }
 
-func openStoreWithOpener(t testing.TB, dir string, open func(string, string, string) (*state.Store, error), copyTemplate bool) *state.Store {
+func openStoreWithOpener(t testing.TB, dir string, open func(string, string, string) (*state.Store, error)) *state.Store {
 	t.Helper()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if copyTemplate {
-		if err := state.CopyTestDatabase(dir); err != nil {
-			t.Fatal(err)
-		}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {

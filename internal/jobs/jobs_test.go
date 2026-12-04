@@ -30,6 +30,9 @@ func openTestStore(t *testing.T) (*state.Store, string, string) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.Open(dir, key, "test")
 	if err != nil {
 		t.Fatal(err)

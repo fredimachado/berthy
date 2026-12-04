@@ -336,8 +336,16 @@ func TestSetupClusterSecretWritesOnlyTheClaimedStore(t *testing.T) {
 	root := t.TempDir()
 	cluster := agent.ClusterConfig{StateDir: filepath.Join(root, "cluster-state"), KeyFile: filepath.Join(root, "cluster-key")}
 	env := agent.Hosted{Project: "shop", Environment: "prod", StateDir: filepath.Join(root, "env-state"), KeyFile: filepath.Join(root, "env-key")}
-	for i, path := range []string{cluster.KeyFile, env.KeyFile} {
-		if err := os.WriteFile(path, bytes.Repeat([]byte{byte(i)}, 32), 0600); err != nil {
+	for _, dir := range []string{cluster.StateDir, env.StateDir} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.CopyTestDatabase(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{cluster.KeyFile, env.KeyFile} {
+		if err := os.WriteFile(path, make([]byte, 32), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -406,6 +414,12 @@ func TestSetupClusterSecretWriterRequiresCompleteInput(t *testing.T) {
 	dir := t.TempDir()
 	cluster := agent.ClusterConfig{StateDir: filepath.Join(dir, "state"), KeyFile: filepath.Join(dir, "key")}
 	if err := os.WriteFile(cluster.KeyFile, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cluster.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(cluster.StateDir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := state.Open(cluster.StateDir, cluster.KeyFile, agent.ClusterEnvironment)

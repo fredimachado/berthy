@@ -87,6 +87,9 @@ func newRefreshFixtureWithOpener(t *testing.T, open func(string, string, string)
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := open(dir, key, "stage")
 	if err != nil {
 		t.Fatal(err)

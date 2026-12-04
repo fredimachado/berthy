@@ -70,6 +70,9 @@ func TestHistoryShowsRecordedSchemaStates(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +135,9 @@ func TestRecoveryResolveScopesValidationAndResult(t *testing.T) {
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.Open(dir, key, "lab")
@@ -234,6 +240,9 @@ func TestHistoryShowsTheTagOfAReleaseOnlyWhenThereIsOne(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
@@ -293,6 +302,9 @@ func TestAppliedShowsTheReleaseAnAppRunsNow(t *testing.T) {
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := state.OpenForTest(dir, key, "lab")
 	if err != nil {
 		t.Fatal(err)
@@ -344,6 +356,9 @@ func TestKeepVersionDeployOfAnAppNeverDeployedIsRefusedWithItsMessage(t *testing
 	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	s, err := state.OpenForTest(dir, key, "lab")

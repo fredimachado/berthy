@@ -6,11 +6,8 @@ set -uo pipefail
 project="$PROJECT-$ENVN-db"
 volume="${project}_data"
 
-if d volume inspect "$volume" >/dev/null 2>&1; then
-  fail "the fixture starts without the prior volume" "$volume exists"
-else
-  pass "the fixture starts without the prior volume"
-fi
+refuse_existing_volume "$volume" || exit 1
+pass "the fixture starts without the prior volume"
 write_manifest <<YML
 project: $PROJECT
 network: $NETWORK
@@ -37,5 +34,9 @@ expect_code "remove the Compose app without --volumes" 0 "$code" "$out"
 if d volume inspect "$volume" >/dev/null 2>&1; then pass "remove keeps the volume"; else fail "remove keeps the volume" "$volume is missing"; fi
 if [ ! -d "$RUN/state/compose/$project" ]; then pass "remove deleted the Compose directory"; else fail "remove deleted the Compose directory" "directory remains"; fi
 if purge_fixture; then pass "fixture cleanup succeeds"; else fail "fixture cleanup succeeds" "cleanup failed"; fi
-if d volume inspect "$volume" >/dev/null 2>&1; then fail "cleanup removed the retained volume" "$volume remains"; else pass "cleanup removed the retained volume"; fi
+if out=$(refuse_existing_volume "$volume" 2>&1); then
+  pass "cleanup removed the retained volume"
+else
+  fail "cleanup removed the retained volume" "$out"
+fi
 finish

@@ -39,6 +39,8 @@ func keyedStore(t *testing.T, key []byte) (s *Store, dir, keyFile string) {
 		t.Fatal(err)
 	}
 	keyFile = writeKey(t, filepath.Join(t.TempDir(), "key"), key)
+	// These key tests supply their own encryption key.
+	AllowFreshDatabase(t, dir)
 	s, err := Open(dir, keyFile, "prod")
 	if err != nil {
 		t.Fatal(err)

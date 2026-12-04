@@ -120,8 +120,8 @@ func TestOpenClaimsClusterStateBeforeOpeningEnvironments(t *testing.T) {
 	if !errors.As(err, &owner) || owner.Have != "shop/prod" || owner.Want != "(cluster)/cluster" {
 		t.Errorf("Open = %v, want a cluster ownership refusal", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.Environments[0].StateDir, "state.db")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("environment state was touched: %v", err)
+	if _, err := os.Lstat(filepath.Join(f.Environments[0].StateDir, "owner.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("environment owner.lock after cluster refusal = %v, want it absent", err)
 	}
 	s, err = state.Open(dir, key, "prod")
 	if err != nil {

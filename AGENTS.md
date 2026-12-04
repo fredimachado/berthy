@@ -90,7 +90,8 @@
   tests with `-race` in WSL, because some races only show there.
 - A test that needs an empty state store copies the migrated template with
   `state.CopyTestDatabase`. Only schema, migration and opener tests initialise
-  a fresh database. Each package's race run stays under 300 s, half the CI
+  a fresh database. The `state.Open` test guard requires an explicit opt-in
+  for a fresh database. Each package's race run stays under 300 s, half the CI
   timeout; profile before raising it.
 - Register SQLite test hooks once per process and remove each fixture's
   subscriptions in cleanup. The pinned driver installs every registered
@@ -162,6 +163,8 @@
   never reaches `failureText` or a step detail.
 - While `<key>.next` exists the key file may be stale. Code that takes a key off the server reads it with `state.ReadSettledKey`.
 - A file that holds a secret on the operator’s machine is written through `internal/keycopy`: pinned directories, checks on the opened handle, never replaced.
+- A repair copies a secret file aside with `O_EXCL` and syncs the copy before
+  replacing the original atomically. The original stays in place until replacement.
 
 - The CLI runs on Windows, macOS and Linux, and the agent runs on Linux.
   Anything passed between them, such as a manifest path, must mean the same on
@@ -182,6 +185,9 @@
   the agent restart policy, keep the activation guard deciding candidate health
   over its observation window. With `Restart=always` and no start limit,
   systemd may never reach a terminal state.
+- Prefer Compose or Docker's own output when predicting what it will do.
+  When a prediction is unsure, treat it as unchanged so an unchanged deploy
+  can proceed. Put this rule in the design before the first review.
 - A plan must come out byte-identical when it is re-planned at approval time.
   Name services and image digests, never container ids.
   The gate asks a route for its plan out of band (`asPlan`), never by rewriting
@@ -199,6 +205,9 @@
   `go generate`, and a test fails if they drift.
 - A Docker call that waits on the server, such as a stop with a grace period,
   needs a deadline longer than that wait, not the client's short default.
+- Code that holds the deploy lock, or that a deploy waits on, fails at once
+  with a fixed reason if it would wait without bound on a process Berthy
+  cannot stop, such as a Docker exec.
 - Require a complete, valid response before treating a resource or secret as
   absent. A Docker volume list with warnings cannot establish absence. The
   secret guide needs one decision per declared secret and a valid inventory

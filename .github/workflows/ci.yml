@@ -165,7 +165,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Check shell scripts
-        run: shellcheck test/phase1/*.sh test/e2e/shard.sh test/e2e/tests/shard.sh test/e2e/ci-prepare.sh test/e2e/tests/ci-prepare.sh test/e2e/ci-images.sh test/e2e/tests/ci-images.sh test/e2e/changes.sh test/e2e/tests/changes.sh test/e2e/redact-journal.sh test/e2e/tests/swarm-probe.sh
+        run: shellcheck test/phase1/*.sh test/e2e/shard.sh test/e2e/tests/shard.sh test/e2e/ci-prepare.sh test/e2e/tests/ci-prepare.sh test/e2e/ci-images.sh test/e2e/tests/ci-images.sh test/e2e/changes.sh test/e2e/tests/changes.sh test/e2e/redact-journal.sh test/e2e/tests/swarm-probe.sh test/e2e/tests/volume-fixtures.sh
 
       - name: Check change classification
         run: bash test/e2e/tests/changes.sh
@@ -183,6 +183,7 @@ jobs:
         run: |
           bash test/e2e/test-purge-fixture.sh
           python3 test/e2e/tests/scenarios.py
+          bash test/e2e/tests/volume-fixtures.sh
           bash test/e2e/tests/lock-wait-names.sh
           bash test/e2e/tests/managed-inventory-cleanup.sh
           bash test/e2e/tests/diagnostics.sh

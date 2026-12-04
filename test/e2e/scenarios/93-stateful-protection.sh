@@ -128,6 +128,8 @@ drop='must stay a stateful Compose app'
 # 1. Deploy the three apps and write both markers in db.
 manifest '    stateful: true'
 db_file one
+refuse_existing_volume "$PROJECT-$ENVN-db_data" || exit 1
+refuse_existing_volume "$PROJECT-$ENVN-vf_vfdata" || exit 1
 cat > "$MAN/cache.yml" <<YML
 services:
   cache:
@@ -258,18 +260,17 @@ commit_manifest 'scale sidecar back to 2'
 
 # 9. Renaming the volume db mounts is refused, and the renamed volume is never created.
 renamed=$PROJECT-$ENVN-db-data-renamed
+refuse_existing_volume "$renamed" || exit 1
 db_file one 2 "$renamed"
 commit_manifest 'rename the data volume'
 blocked "renaming the volume" "would recreate db"
 same_db "db keeps its container when the volume is renamed"
 markers_kept "db keeps both markers when the volume is renamed"
 # A failed inspect proves nothing; a successful listing without the exact name proves absence.
-if ! volumes=$(d volume ls --format '{{.Name}}' 2>&1); then
-  fail "list volumes after the rename" "$volumes"
-elif grep -Fxq -- "$renamed" <<<"$volumes"; then
-  fail "the renamed volume is never created" "$renamed exists"
-else
+if out=$(refuse_existing_volume "$renamed" 2>&1); then
   pass "the renamed volume is never created"
+else
+  fail "the renamed volume is never created" "$out"
 fi
 db_file one 2
 commit_manifest 'restore the volume name'

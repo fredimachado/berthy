@@ -33,7 +33,13 @@ func TestAgentPublishesEveryStartupResultBeforeServing(t *testing.T) {
 	defer listener.Close()
 	f := agent.File{Listen: listener.Addr().String(), DockerSocket: filepath.Join(root, "no-docker"),
 		Cluster: agent.ClusterConfig{StateDir: filepath.Join(root, "cluster-state"), KeyFile: filepath.Join(root, "cluster-key")}}
-	if err := os.WriteFile(f.Cluster.KeyFile, bytes.Repeat([]byte{2}, 32), 0600); err != nil {
+	if err := os.Mkdir(f.Cluster.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(f.Cluster.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.Cluster.KeyFile, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ids := []scope.ID{{Project: "shop", Environment: "dev"}, {Project: "demo", Environment: "dev"}, {Project: "tools", Environment: "dev"}}
@@ -49,13 +55,14 @@ func TestAgentPublishesEveryStartupResultBeforeServing(t *testing.T) {
 		if err := os.WriteFile(entry.KeyFile, make([]byte, 32), 0600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Mkdir(entry.StateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.CopyTestDatabase(entry.StateDir); err != nil {
+			t.Fatal(err)
+		}
 		if i == 1 {
 			failedToken = token
-			store, err := state.Open(entry.StateDir, entry.KeyFile, entry.Environment)
-			if err != nil {
-				t.Fatal(err)
-			}
-			store.Close()
 			if err := os.WriteFile(entry.KeyFile, bytes.Repeat([]byte{1}, 32), 0600); err != nil {
 				t.Fatal(err)
 			}

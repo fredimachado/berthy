@@ -34,6 +34,9 @@ func runtimeConfig(t *testing.T) (Shared, Config) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
 	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
@@ -434,9 +437,6 @@ func (f *stalledStartupService) waitForDeadline(ctx context.Context) error {
 
 func TestStartupRecordsRecoveryRequiredAfterRestoreDeadline(t *testing.T) {
 	sh, cfg := runtimeConfig(t)
-	if err := state.CopyTestDatabase(cfg.StateDir); err != nil {
-		t.Fatal(err)
-	}
 	synctest.Test(t, func(t *testing.T) {
 		rt, err := OpenRuntime(sh, cfg)
 		if err != nil {
@@ -479,9 +479,6 @@ func TestStartupRecordsInterruptedAfterServiceDeleteDeadline(t *testing.T) {
 	for _, kind := range []string{"remove", "destroy"} {
 		t.Run(kind, func(t *testing.T) {
 			sh, cfg := runtimeConfig(t)
-			if err := state.CopyTestDatabase(cfg.StateDir); err != nil {
-				t.Fatal(err)
-			}
 			synctest.Test(t, func(t *testing.T) {
 				rt, err := OpenRuntime(sh, cfg)
 				if err != nil {

@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,15 +101,15 @@ func snapshotInBucketFor(t *testing.T, project string) (endpoint, object, keyPat
 	t.Helper()
 	ctx := context.Background()
 	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	keyPath = filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
 	}
 	store, err := state.Open(dir, keyPath, "prod")
