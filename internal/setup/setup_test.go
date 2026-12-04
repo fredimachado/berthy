@@ -768,30 +768,30 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestRemoteCommandAndSSHArgs(t *testing.T) {
-	if got := remoteCommand(false, "echo 'hi'"); got != `sh -c 'echo '\''hi'\'''` {
+	if got := remoteCommand(false, false, "echo 'hi'"); got != `sh -c 'echo '\''hi'\'''` {
 		t.Errorf("remoteCommand = %q", got)
 	}
-	if got := remoteCommand(true, "id"); got != `sudo -n sh -c 'id'` {
+	if got := remoteCommand(true, false, "id"); got != `sudo -n sh -c 'id'` {
 		t.Errorf("remoteCommand = %q", got)
 	}
-	args := sshArgs("ops@s1", true, "id -u")
+	args := sshArgs("ops@s1", true, false, "id -u")
 	want := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-T", "--", "ops@s1", `sudo -n sh -c 'id -u'`}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("sshArgs = %q", args)
 	}
 	// The destination is always after "--", and the script never becomes an argument of its own.
-	args = sshArgs("s1", false, "x; --version")
+	args = sshArgs("s1", false, false, "x; --version")
 	if len(args) != 12 || args[9] != "--" || args[10] != "s1" {
 		t.Errorf("sshArgs = %q", args)
 	}
 }
 
 func TestLocalArgs(t *testing.T) {
-	name, args := localArgs(false, "id")
+	name, args := localArgs(false, false, "id")
 	if name != "sh" || !reflect.DeepEqual(args, []string{"-c", "id"}) {
 		t.Errorf("root: %s %q", name, args)
 	}
-	name, args = localArgs(true, "id")
+	name, args = localArgs(true, false, "id")
 	if name != "sudo" || !reflect.DeepEqual(args, []string{"-n", "sh", "-c", "id"}) {
 		t.Errorf("sudo: %s %q", name, args)
 	}
