@@ -303,7 +303,9 @@ func secretValue(ctx context.Context, f commandFlags, errout io.Writer, stored f
 		if ctx.Err() != nil {
 			return "", "", 1
 		}
-		if e != nil {
+		if e != nil || len(data) == api.MaxSecretValue+3 {
+			// A full buffer is too large even after stripping at most a CRLF; refuse before oneLine so a cut CR is
+			// not reported as a one-line rule failure.
 			fmt.Fprintln(errout, "secret input unavailable or too large")
 			return "", "", 1
 		}

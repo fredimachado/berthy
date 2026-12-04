@@ -411,6 +411,8 @@ func TestSecretSetFromAPipeRefusesAValueOverTheMaximum(t *testing.T) {
 		{"no terminator", over},
 		{"trailing LF", over + "\n"},
 		{"PowerShell CRLF", over + "\r\n"},
+		// MaxSecretValue+2 + CRLF fills the MaxSecretValue+3 read and ends on CR; refuse as too large, not one-line.
+		{"full buffer ends on CR", strings.Repeat("x", api.MaxSecretValue+2) + "\r\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var bodies []string
