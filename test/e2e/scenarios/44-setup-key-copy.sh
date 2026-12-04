@@ -116,7 +116,7 @@ record > "$private/current"
 check cmp -s "$private/one" "$private/current"
 cluster_value="cluster-credential-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 printf '%s\n' "$cluster_value" > "$private/cluster-value"
-"$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server_a" --manifest-dir "$RUN/key-copy-empty" --config "$cfg" --json --cluster-secret SERVER_TG <"$private/cluster-value" >"$private/cluster-out" 2>/dev/null; code=$?
+"$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server_a" --manifest-dir "$RUN/key-copy-empty" --json --cluster-secret SERVER_TG <"$private/cluster-value" >"$private/cluster-out" 2>/dev/null; code=$?
 label="cluster credential setup"
 check test "$code" -eq 0
 check jq -e '[.steps[] | select(.step == "cluster_secret" and .status == "changed")] | length == 1' "$private/cluster-out"
