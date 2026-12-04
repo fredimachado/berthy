@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"berthy/internal/api"
 	"berthy/internal/cloudflare/cftest"
 	"berthy/internal/dialtest"
 	"berthy/internal/manifest"
@@ -351,6 +352,87 @@ func TestSecretSetFromAPipeAcceptsOneTrailingLineEnd(t *testing.T) {
 			}
 			if req.Value != "postgres://db" {
 				t.Fatalf("value %q, want %q", req.Value, "postgres://db")
+			}
+		})
+	}
+}
+
+// TestSecretSetFromAPipeAcceptsAMaximumSizeValueWithALineEnd checks that a piped value of exactly MaxSecretValue bytes may
+// end with one LF or CRLF: the size check runs after that terminator is stripped, so PowerShell's trailing CRLF does not
+// make a maximum-size value look too large.
+func TestSecretSetFromAPipeAcceptsAMaximumSizeValueWithALineEnd(t *testing.T) {
+	want := strings.Repeat("x", api.MaxSecretValue)
+	for _, tc := range []struct {
+		name  string
+		stdin string
+	}{
+		{"trailing LF", want + "\n"},
+		{"PowerShell CRLF", want + "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []string
+			server := recordingAgent(&bodies)
+			defer server.Close()
+			cfg := ingressCLIConfig(t, server.URL)
+			withStdinFile(t, tc.stdin)
+			var out, errout bytes.Buffer
+			if code := Run([]string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg}, &out, &errout); code != 0 {
+				t.Fatalf("exit %d: %s", code, errout.String())
+			}
+			if len(bodies) != 1 {
+				t.Fatalf("requests %d, want 1: %q", len(bodies), bodies)
+			}
+			i := strings.Index(bodies[0], "{")
+			if i < 0 {
+				t.Fatalf("no JSON body in %q", bodies[0])
+			}
+			var req struct {
+				Value string `json:"value"`
+			}
+			if err := json.Unmarshal([]byte(bodies[0][i:]), &req); err != nil {
+				t.Fatalf("decode %q: %v", bodies[0][i:], err)
+			}
+			if req.Value != want {
+				t.Fatalf("value length %d, want %d without the line end", len(req.Value), len(want))
+			}
+		})
+	}
+}
+
+// TestSecretSetFromAPipeRefusesAValueOverTheMaximum checks that a piped value longer than MaxSecretValue is refused as too
+// large after one trailing line end is stripped — including a bare oversize payload with no terminator, so the refusal is
+// not the one-line rule.
+func TestSecretSetFromAPipeRefusesAValueOverTheMaximum(t *testing.T) {
+	over := strings.Repeat("x", api.MaxSecretValue+1)
+	for _, tc := range []struct {
+		name  string
+		stdin string
+	}{
+		{"no terminator", over},
+		{"trailing LF", over + "\n"},
+		{"PowerShell CRLF", over + "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []string
+			server := recordingAgent(&bodies)
+			defer server.Close()
+			cfg := ingressCLIConfig(t, server.URL)
+			withStdinFile(t, tc.stdin)
+			var out, errout bytes.Buffer
+			if code := Run([]string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg}, &out, &errout); code != 1 {
+				t.Fatalf("exit %d, want 1: %s", code, errout.String())
+			}
+			if len(bodies) != 0 {
+				t.Fatalf("requests %q, want none", bodies)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("stdout %q, want empty", out.String())
+			}
+			if !strings.Contains(errout.String(), "secret input unavailable or too large") {
+				t.Fatalf("stderr %q, want secret input unavailable or too large", errout.String())
+			}
+			if strings.Contains(errout.String(), "must be one line") {
+				t.Fatalf("stderr %q, must refuse as too large, not as one line", errout.String())
 			}
 		})
 	}
