@@ -13,6 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// effectiveUID is the uid readKey expects on the key file. Tests replace it.
+var effectiveUID = os.Geteuid
+
 func checkDir(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -39,8 +42,13 @@ func readKey(path string) ([]byte, error) {
 		return nil, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || st.Uid != uint32(os.Geteuid()) {
-		return nil, errors.New("key must be an owned regular 0600 file")
+	switch {
+	case !ok || !info.Mode().IsRegular():
+		return nil, errors.New("key file must be a regular file")
+	case st.Uid != uint32(effectiveUID()):
+		return nil, fmt.Errorf("key file must belong to the user running this command (uid %d); it belongs to uid %d", effectiveUID(), st.Uid)
+	case info.Mode().Perm() != 0600:
+		return nil, fmt.Errorf("key file must have mode 0600; it has %04o", info.Mode().Perm())
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 33))
 	if err != nil {
