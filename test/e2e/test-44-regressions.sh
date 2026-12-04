@@ -18,6 +18,16 @@ absent "$encoded" "$private/input" || { echo "safe scan failed" >&2; exit 1; }
 printf '%s\n' "$encoded" > "$private/input"
 if absent "$encoded" "$private/input"; then echo "safe scan missed a match" >&2; exit 1; fi
 if absent "$encoded" "$private/missing"; then echo "safe scan accepted an error" >&2; exit 1; fi
+# The searched value is a secret: it must not appear in grep's arguments, which ps shows.
+real_grep=$(command -v grep)
+mkdir "$private/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$GREP_ARGS"\nexec %s "$@"\n' "$real_grep" > "$private/bin/grep"
+chmod 700 "$private/bin/grep"
+: > "$private/grep-args"
+if GREP_ARGS="$private/grep-args" PATH="$private/bin:$PATH" absent "$encoded" "$private/input"; then echo "safe scan missed a match through stdin" >&2; exit 1; fi
+GREP_ARGS="$private/grep-args" PATH="$private/bin:$PATH" absent "not-$encoded" "$private/input" || { echo "safe scan through stdin failed" >&2; exit 1; }
+[ "$(wc -l < "$private/grep-args")" -eq 2 ] || { echo "safe scan did not run grep" >&2; exit 1; }
+case "$(cat "$private/grep-args")" in *"$encoded"*) echo "safe scan put the value on grep's command line" >&2; exit 1;; esac
 keys="$private/keys"
 mkdir "$keys"
 head -c 32 /dev/zero | tr '\000' '\001' > "$keys/a"
