@@ -3119,10 +3119,10 @@ berthy remove redis -e prod
 
 1. **Routes and DNS records** for the app are removed. Ones Berthy *adopted* are released, not deleted.
 2. **Services.** An image app's services are deleted one by one. A Compose app is brought down (`compose down --remove-orphans`) and its project directory deleted.
-3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes. A volume another container still uses is kept and reported.
+3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes and attached anonymous volumes. A volume another container still uses is kept and reported.
 4. **State.** The app's bindings and release are forgotten.
 
-It **keeps** volumes (unless `--volumes`), the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
+It **keeps** volumes by default. It also keeps the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
 
 An app that you delete from the manifest keeps running. `doctor` lists it as `orphan_apps`, and `remove` is how you take it down.
 
@@ -3138,12 +3138,12 @@ berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate
 | Flag | Meaning |
 | --- | --- |
 | `--confirm <project/environment>` | Required. Must equal the hosted environment. |
-| `--volumes` | Also delete volumes. Without it, volumes stay. |
+| `--volumes` | Apply the [volume removal rules](#remove-one-app) to every app in the environment. |
 | `--allow-recreate` | Required if a `stateful` app is among them. |
 | `--tunnel` | Also delete the Cloudflare tunnel, but only when nothing else uses it (no hostname rules, no DNS record pointing at it, no active connection). The result names each reason it was kept. |
 | `--dry-run` | Print the whole plan. Change nothing. |
 
-**What it keeps:** every secret (including the Cloudflare token), the state database and history, the shared network, Docker objects Berthy did not create, routes and records that are not Berthy's, and volumes unless `--volumes`. It does not remove the agent or Docker: stop and remove those yourself.
+**What it keeps:** every secret (including the Cloudflare token), the state database and history, the shared network, Docker objects Berthy did not create, routes and records that are not Berthy's, and volumes by default. It does not remove the agent or Docker: stop and remove those yourself.
 
 ---
 

@@ -41,9 +41,16 @@ func TestPublicFlagHelpDescriptions(t *testing.T) {
 	commands := commandHelpArgs()
 	for _, key := range slices.Sorted(maps.Keys(commands)) {
 		t.Run(key, func(t *testing.T) {
-			for name, description := range commandFlagDescriptions(t, commands[key]) {
+			descriptions := commandFlagDescriptions(t, commands[key])
+			for name, description := range descriptions {
 				if description == "" {
 					t.Errorf("%s: %s has no description", key, name)
+				}
+			}
+			if key == "remove" || key == "destroy" {
+				want := "Image app named volumes. Compose non-external named and attached anonymous."
+				if got := descriptions["--volumes"]; got != want {
+					t.Errorf("%s: --volumes description %q, want %q", key, got, want)
 				}
 			}
 		})

@@ -110,7 +110,8 @@ func withRemoteFlags(extra ...string) []string {
 // differ. A flag that is not in its command's list is refused before anything is sent: a command given a flag it does not
 // read would otherwise run as if the flag were not there, so --dry-run on approve would approve for real. The lists were
 // taken from the code: the flags the handler reads, and for the deploy requests the fields the agent acts on for that kind.
-// scale accepts --manifest-dir and does not read it: a scale needs no checkout, and TestScaleDoesNotLoadCheckoutManifest relies on that.
+// scale uses --manifest-dir only for project lookup when --project is omitted.
+// TestScaleDoesNotLoadCheckoutManifest covers scaling without a deployment manifest.
 var changeFlags = map[string][]string{
 	"versions":                 withRemoteFlags("--manifest-dir"),
 	"promote":                  withRemoteFlags("--manifest-dir", "--from", "--dry-run", "--request-id", "--commit"),

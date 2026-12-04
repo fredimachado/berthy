@@ -79,7 +79,7 @@ var flagHelp = map[string]string{
 	"--user":              "Install the skill under ~/.agents/skills",
 	"--verbose":           "Print setup commands and exit statuses to stderr",
 	"--version":           "Image tag, digest, or full ref. Repeat APP=REF for a batch",
-	"--volumes":           "Also remove the app's named volumes (non-external for Compose)",
+	"--volumes":           "Image app named volumes. Compose non-external named and attached anonymous.",
 	"--watch":             "Stream live metrics until interrupted",
 
 	"agent --config":                          "Agent configuration file (agent.json)",
@@ -96,7 +96,6 @@ var flagHelp = map[string]string{
 	"context remove -e":                       "Environment of the context to remove (required)",
 	"context remove --config":                 "Update this CLI configuration file",
 	"destroy --allow-recreate":                "Allow removal of stateful apps (admin)",
-	"destroy --volumes":                       "Also remove named volumes of apps (non-external for Compose)",
 	"exec --json":                             "Print JSON for plans and non-interactive runs",
 	"exec --request-id":                       "Retry key for the non-interactive operation",
 	"history --diff":                          "Compare a release ID with another release",
