@@ -3743,8 +3743,8 @@ Berthy's own tests and the phase verification records (`docs/phase-*-verificatio
 
 On 2026-12-04 the owner ran v1.0.0-rc.1 (main at `79f12488`) on two Ubuntu VMs on a LAN with Cloudflare R2 as the S3 destination:
 
-- Both servers ran an encrypted `pg_dump` command backup (`encrypt: true`) to R2 and restored it with `berthy restore --exec`. The backup made on the first server also restored on the second.
-- The first server wrote a state snapshot to R2 with `state_backup` and `berthy state-backup`. On the fresh second server, `berthy state-restore` followed by `berthy setup --key-file` completed the step 15 rebuild and recovered the same key ID, secrets, tokens and history.
+- Only the first server ran the encrypted `pg_dump` backup (`encrypt: true`) to R2 with `berthy backup run`. It restored the backup into a scratch database with `berthy restore --exec`. The rebuilt second server used `berthy restore --exec` to restore the first server's backup from R2 into its real database, confirming that the backup key came over in the state snapshot.
+- The owner ran `berthy state-backup` by hand on the first server to write a state snapshot to the `state_backup` destination in R2. On the fresh second server, `berthy state-restore` followed by `berthy setup --key-file` completed the step 15 rebuild and recovered the same key ID, secrets, tokens and history.
 - Managed ingress was reapplied on the rebuilt server and reused the existing Cloudflare tunnel.
 - Telegram and webhooks delivered test alerts and alerts for drift, a tunnel going down, an unreachable probe, a failed deploy and a missed job run. The rebuilt agent also delivered alerts through both channels.
 
