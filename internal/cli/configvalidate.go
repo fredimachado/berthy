@@ -65,7 +65,6 @@ func checkComposeFile(dir, app, file, network string) (manifest.Problems, manife
 		var doc yaml.Node
 		err := dec.Decode(&doc)
 		if err == io.EOF {
-			markComposeBareTags(content, roots)
 			return composeYAMLDiagnostics(roots, network, problem)
 		}
 		if err != nil {

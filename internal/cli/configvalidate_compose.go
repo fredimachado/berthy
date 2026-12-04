@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"berthy/internal/deploy"
 	"berthy/internal/manifest"
@@ -152,52 +150,6 @@ func literalComposeYAML(node *yaml.Node) bool {
 		}
 	}
 	return true
-}
-
-// yaml.v3 omits TaggedStyle for the bare ! tag. Recover the marker from the node's source position.
-func markComposeBareTags(content string, roots []*yaml.Node) {
-	if !strings.Contains(content, "!") {
-		return
-	}
-	content = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(strings.TrimPrefix(content, "\ufeff"))
-	rawLines := strings.Split(content, "\n")
-	lines := make([][]rune, len(rawLines))
-	for i, line := range rawLines {
-		lines[i] = []rune(line)
-	}
-	var visit func(*yaml.Node)
-	visit = func(node *yaml.Node) {
-		row, col := node.Line-1, node.Column-1
-		if row >= 0 && row < len(lines) && col >= 0 && col < len(lines[row]) && node.Style&yaml.TaggedStyle == 0 {
-			tail := lines[row][col:]
-			if tail[0] == '&' && node.Anchor != "" {
-				afterAnchor := 1 + utf8.RuneCountInString(node.Anchor)
-				if afterAnchor <= len(tail) {
-					tail = tail[afterAnchor:]
-					for ; row < len(lines); row++ {
-						i := slices.IndexFunc(tail, func(r rune) bool { return !unicode.IsSpace(r) })
-						if i >= 0 && tail[i] != '#' {
-							tail = tail[i:]
-							break
-						}
-						tail = nil
-						if row+1 < len(lines) {
-							tail = lines[row+1]
-						}
-					}
-				}
-			}
-			if len(tail) > 0 && tail[0] == '!' {
-				node.Style |= yaml.TaggedStyle
-			}
-		}
-		for _, child := range node.Content {
-			visit(child)
-		}
-	}
-	for _, root := range roots {
-		visit(root)
-	}
 }
 
 var composePublishedPort = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)

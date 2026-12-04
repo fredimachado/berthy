@@ -68,7 +68,6 @@ func TestConfigValidateComposeDefersNonLiteralServices(t *testing.T) {
 		{"aliased port defers build and port", "x-port: &port '5432:5432'\n", "{image: postgres:16, build: ., ports: [*port]}"},
 		{"tagged build defers build and port", "", "{image: postgres:16, build: !override ., ports: ['5432:5432']}"},
 		{"explicit scalar tag defers service", "", "{image: postgres:16, build: !!str ., ports: ['5432:5432']}"},
-		{"bare tag defers service", "", "{image: postgres:16, build: &path ! ., ports: ['5432:5432']}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := tc.definitions + "services:\n  db: " + tc.service + "\n  web: {image: nginx}\n" + validateComposeNetwork
