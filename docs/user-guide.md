@@ -947,7 +947,7 @@ berthy config validate -e dev
 manifest valid
 ```
 
-Validation reads the files and checks the merged result. It checks that each Compose app's file can be sent to the agent and parses as YAML. It reports builds and ports published on all interfaces when the file gives enough information, and warns when the file declares no network named `${BERTHY_NETWORK}`. Validation needs no agent and no `--config`. Add `--manifest-dir <dir>` to read another directory. It exits `1` with the reason when something is wrong.
+Validation reads the files and checks the merged result. It checks that each Compose app's file can be sent to the agent and parses as YAML. For a single-document file, it reports builds and ports published on all interfaces when the file gives enough information. It warns when a Compose file declares no network named `${BERTHY_NETWORK}`. Validation needs no agent and no `--config`. Add `--manifest-dir <dir>` to read another directory. It exits `1` with the reason when something is wrong.
 
 It reports every problem it can find, not only the first, and says where each one is: the file (`berthy.yml` for the base manifest, `berthy.prod.yml` for the overlay), the line and column, the path in the manifest, and what is wrong. Where an overlay sets a key, the problem is placed in the overlay.
 

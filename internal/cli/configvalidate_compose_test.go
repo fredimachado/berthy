@@ -42,6 +42,47 @@ func TestConfigValidateComposeBuild(t *testing.T) {
 	}
 }
 
+func TestConfigValidateComposeExtends(t *testing.T) {
+	for _, extends := range []string{"base", "{service: base}", "{service: base, file: base.yml}"} {
+		t.Run(extends, func(t *testing.T) {
+			file := "services:\n  base:\n    image: postgres:16\n    profiles: [dev]\n" +
+				"  db:\n    extends: " + extends + "\n    build: .\n    ports: ['5432:5432']\n" +
+				"  web:\n    image: nginx\n" + validateComposeNetwork
+			code, out, errs := runComposeValidation(t, file)
+			if code != 0 || out != "manifest valid\n" || errs != "" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+			}
+		})
+	}
+}
+
+func TestConfigValidateComposeMergedServices(t *testing.T) {
+	for _, tc := range []struct {
+		name, defaults, db, location string
+	}{
+		{"explicit build over merge", "{image: postgres:16}", "{<<: *defaults, build: .}", "3:23"},
+		{"inherited build", "{image: postgres:16, build: .}", "{<<: *defaults}", "3:3"},
+		{"explicit null overrides build", "{image: postgres:16, build: .}", "{build: null, <<: *defaults}", ""},
+		{"inherited inactive profile", "{image: postgres:16, profiles: [dev]}", "{<<: *defaults, build: .}", ""},
+		{"explicit empty profiles override merge", "{image: postgres:16, profiles: [dev]}", "{<<: *defaults, profiles: [], build: .}", "3:37"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := "x-defaults: &defaults " + tc.defaults + "\nservices:\n  db: " + tc.db + "\n" + validateComposeNetwork
+			code, out, errs := runComposeValidation(t, file)
+			if tc.location == "" {
+				if code != 0 || out != "manifest valid\n" || errs != "" {
+					t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+				}
+				return
+			}
+			want := "compose.yaml:" + tc.location + ": apps.db.file: service db builds an image; Compose apps deploy images only\n1 problem\n"
+			if code != 1 || out != "" || errs != want {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
+			}
+		})
+	}
+}
+
 func TestConfigValidateComposePorts(t *testing.T) {
 	for _, tc := range []struct {
 		name, entry, published string
@@ -60,6 +101,9 @@ func TestConfigValidateComposePorts(t *testing.T) {
 		{"long all IPv6", `{target: 5432, published: 5432, host_ip: "::"}`, "5432"},
 		{"long private IP", "{target: 5432, published: 5432, host_ip: 127.0.0.1}", ""},
 		{"long merged private IP", "{target: 5432, published: 5432, <<: {host_ip: 127.0.0.1}}", ""},
+		{"long merged public IP", "{target: 5432, published: 5432, <<: {host_ip: 0.0.0.0}}", "5432"},
+		{"long explicit IP overrides private", "{host_ip: 0.0.0.0, <<: {host_ip: 127.0.0.1, target: 5432, published: 5432}}", "5432"},
+		{"long explicit IP overrides public", "{host_ip: 127.0.0.1, <<: {host_ip: 0.0.0.0, target: 5432, published: 5432}}", ""},
 		{"long container only", "{target: 5432}", ""},
 		{"interpolated port", `"${PORT}:5432"`, ""},
 		{"interpolated host", `"${HOST_IP}:5432:5432"`, ""},
@@ -81,6 +125,15 @@ func TestConfigValidateComposePorts(t *testing.T) {
 				t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
 			}
 		})
+	}
+}
+
+func TestConfigValidateComposeMergedNetwork(t *testing.T) {
+	file := "x-network: &net {external: true, name: '${BERTHY_NETWORK}'}\n" +
+		"services:\n  database:\n    image: postgres:16\nnetworks:\n  default: {<<: *net}\n"
+	code, out, errs := runComposeValidation(t, file)
+	if code != 0 || out != "manifest valid\n" || errs != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
 

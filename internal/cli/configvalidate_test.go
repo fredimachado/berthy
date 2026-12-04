@@ -80,12 +80,12 @@ apps:
 	for _, tc := range []struct {
 		name, content, problem string
 	}{
-		{name: "missing", problem: ": apps.postgres.file: compose file not found"},
-		{name: "invalid YAML", content: "services: [\n  bad: : yaml\n", problem: ":1: apps.postgres.file: compose file is not valid YAML"},
-		{name: "outside", content: "services: {}\n", problem: ": apps.postgres.file: compose file must be inside the manifest directory"},
-		{name: "directory", problem: ": apps.postgres.file: compose file unavailable"},
-		{name: "oversized", content: strings.Repeat("#", manifest.MaxComposeFile+1), problem: ": apps.postgres.file: compose file exceeds 512 KiB"},
-		{name: "not sendable", content: "services:\x00\n", problem: ": apps.postgres.file: " + manifest.ErrComposeFile.Error()},
+		{name: "missing", problem: "compose file not found"},
+		{name: "invalid YAML", content: "services: [\n  bad: : yaml\n", problem: "compose file is not valid YAML"},
+		{name: "outside", content: "services: {}\n", problem: "compose file must be inside the manifest directory"},
+		{name: "directory", problem: "compose file unavailable"},
+		{name: "oversized", content: strings.Repeat("#", manifest.MaxComposeFile+1), problem: "compose file exceeds 512 KiB"},
+		{name: "not sendable", content: "services:\x00\n", problem: manifest.ErrComposeFile.Error()},
 		{name: "valid", content: "x-db: &db\n  image: postgres:16\nservices:\n  postgres:\n    <<: *db\n" + validateComposeNetwork},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +121,10 @@ apps:
 			args := []string{"config", "validate", "-e", "prod", "--manifest-dir", dir}
 			code := Run(args, &out, &errs)
 			if tc.problem != "" {
-				want := "deploy/postgres.yml" + tc.problem + "\n1 problem\n"
+				want := "berthy.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml\n1 problem\n"
+				if tc.name == "invalid YAML" {
+					want = "deploy/postgres.yml:1: apps.postgres.file: " + tc.problem + "\n1 problem\n"
+				}
 				if code != 1 || out.Len() != 0 || errs.String() != want {
 					t.Errorf("exit %d, stdout %q, stderr %q, want stderr %q", code, out.String(), errs.String(), want)
 				}
@@ -140,6 +143,17 @@ apps:
 				t.Fatalf("JSON exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 			}
 		})
+	}
+}
+
+func TestConfigValidateComposeFileUsesOverlayOrigin(t *testing.T) {
+	const base = "project: demo\nnetwork: demo\napps:\n  postgres:\n    kind: compose\n    file: compose.yml\n"
+	dir := validateDir(t, base, "apps:\n  postgres:\n    file: deploy/missing.yml\n")
+	t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+	code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
+	want := "berthy.prod.yml:3:5: apps.postgres.file: compose file not found: deploy/missing.yml\n1 problem\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
 	}
 }
 

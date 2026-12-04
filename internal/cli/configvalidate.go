@@ -20,6 +20,7 @@ func validateConfig(out, errout io.Writer, dir string, asJSON bool, loaded *mani
 	}
 	problems, composeWarnings := composeFileDiagnostics(dir, loaded.Manifest)
 	if len(problems) > 0 {
+		loaded.PlaceProblems(problems)
 		printProblems(errout, problems, !asJSON)
 		return 1
 	}
@@ -54,7 +55,8 @@ func checkComposeFile(dir, app, file string) (manifest.Problems, manifest.Proble
 	problem := manifest.Problem{File: file, Path: "apps." + app + ".file"}
 	content, err := agentclient.ReadComposeFile(dir, file)
 	if err != nil {
-		problem.Message = err.Error()
+		problem.File = ""
+		problem.Message = err.Error() + ": " + file
 		return manifest.Problems{problem}, nil
 	}
 	dec := yaml.NewDecoder(strings.NewReader(content))

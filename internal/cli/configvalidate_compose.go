@@ -4,6 +4,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"berthy/internal/deploy"
@@ -14,18 +15,26 @@ import (
 
 const composeNetworkWarning = "compose file joins no network named ${BERTHY_NETWORK}: its services cannot reach the environment's other apps by name"
 
+type composeYAML struct {
+	Services map[string]map[string]any `yaml:"services"`
+	Networks map[string]struct {
+		Name string `yaml:"name"`
+	} `yaml:"networks"`
+}
+
 func composeYAMLDiagnostics(roots []*yaml.Node, location manifest.Problem) (problems, warnings manifest.Problems) {
-	// Compose merges documents in order. A later document can reset build or ports from an earlier one.
-	if len(roots) == 1 {
-		problems = composeServiceProblems(roots[0], location)
-	}
 	for _, root := range roots {
-		fields, _ := composeFields(root)
-		networks, _ := composeFields(fields["networks"].value)
-		for _, network := range networks {
-			fields, _ := composeFields(network.value)
-			if name := composeAliasValue(fields["name"].value); name != nil && name.ShortTag() == "!!str" &&
-				(name.Value == "${BERTHY_NETWORK}" || name.Value == "$BERTHY_NETWORK") {
+		normalizeComposeResets(root)
+		var file composeYAML
+		if err := root.Decode(&file); err != nil {
+			return nil, nil
+		}
+		// A later document can reset build or ports from an earlier one.
+		if len(roots) == 1 {
+			problems = composeServiceProblems(root, file.Services, location)
+		}
+		for _, network := range file.Networks {
+			if network.Name == "${BERTHY_NETWORK}" || network.Name == "$BERTHY_NETWORK" {
 				return problems, nil
 			}
 		}
@@ -37,39 +46,32 @@ func composeYAMLDiagnostics(roots []*yaml.Node, location manifest.Problem) (prob
 	return problems, manifest.Problems{location}
 }
 
-func composeServiceProblems(root *yaml.Node, location manifest.Problem) manifest.Problems {
-	fields, known := composeFields(root)
-	if !known {
-		return nil
-	}
-	services, known := composeFields(fields["services"].value)
-	if !known {
-		return nil
-	}
+func composeServiceProblems(root *yaml.Node, services map[string]map[string]any, location manifest.Problem) manifest.Problems {
+	servicesKey, serviceNodes := composeYAMLField(root, "services")
 	var problems manifest.Problems
 	for _, name := range slices.Sorted(maps.Keys(services)) {
-		fields, known := composeFields(services[name].value)
-		// A profiled service may be absent from the agent's resolved configuration.
-		profiles := composeAliasValue(fields["profiles"].value)
-		if !known || profiles != nil && profiles.ShortTag() != "!!null" && profiles.Tag != "!reset" &&
-			(profiles.Kind != yaml.SequenceNode || len(profiles.Content) > 0) {
+		service := services[name]
+		_, extends := service["extends"]
+		profiles, profileList := service["profiles"].([]any)
+		// An extending service can inherit a profile and disappear from the agent's configuration.
+		if extends || service["profiles"] != nil && (!profileList || len(profiles) > 0) {
 			continue
 		}
-		build := fields["build"]
-		if value := composeAliasValue(build.value); value != nil && value.ShortTag() != "!!null" && value.Tag != "!reset" {
-			location.Line, location.Column = build.key.Line, build.key.Column
-			location.Message = deploy.BuildBlocker(name)
-			problems = append(problems, location)
+		serviceKey, serviceNode := composeYAMLField(serviceNodes, name)
+		serviceAt := firstComposeNode(serviceKey, servicesKey, root)
+		if service["build"] != nil {
+			buildKey, _ := composeYAMLField(serviceNode, "build")
+			problems = append(problems, composeProblemAt(location, firstComposeNode(buildKey, serviceAt), deploy.BuildBlocker(name)))
 		}
-		ports := composeAliasValue(fields["ports"].value)
-		if ports == nil || ports.Kind != yaml.SequenceNode || ports.Tag == "!reset" {
-			continue
-		}
-		for _, entry := range ports.Content {
+		ports, _ := service["ports"].([]any)
+		portsKey, portsNode := composeYAMLField(serviceNode, "ports")
+		for i, entry := range ports {
 			if published := publicComposePort(entry); published != "" {
-				location.Line, location.Column = entry.Line, entry.Column
-				location.Message = deploy.PortBlocker(name, published)
-				problems = append(problems, location)
+				at := firstComposeNode(portsKey, serviceAt)
+				if portsNode != nil && portsNode.Kind == yaml.SequenceNode && i < len(portsNode.Content) {
+					at = portsNode.Content[i]
+				}
+				problems = append(problems, composeProblemAt(location, at, deploy.PortBlocker(name, published)))
 				break
 			}
 		}
@@ -77,46 +79,55 @@ func composeServiceProblems(root *yaml.Node, location manifest.Problem) manifest
 	return problems
 }
 
-type composeField struct {
-	key, value *yaml.Node
+func composeProblemAt(problem manifest.Problem, at *yaml.Node, message string) manifest.Problem {
+	problem.Line, problem.Column = at.Line, at.Column
+	problem.Message = message
+	return problem
 }
 
-// composeFields returns the fields declared directly and whether they describe the whole mapping.
-func composeFields(node *yaml.Node) (map[string]composeField, bool) {
-	node = composeAliasValue(node)
-	if node == nil || node.Kind != yaml.MappingNode || node.Tag == "!reset" {
-		return nil, false
+// composeYAMLField finds the source of a directly written field.
+func composeYAMLField(node *yaml.Node, name string) (key, value *yaml.Node) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, nil
 	}
-	fields := make(map[string]composeField)
-	known := true
 	for i := 0; i < len(node.Content); i += 2 {
-		key := node.Content[i]
-		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || fields[key.Value].key != nil {
-			known = false
-			continue
+		if node.Content[i].Kind == yaml.ScalarNode && node.Content[i].Value == name {
+			return node.Content[i], node.Content[i+1]
 		}
-		fields[key.Value] = composeField{key, node.Content[i+1]}
 	}
-	return fields, known
+	return nil, nil
 }
 
-func composeAliasValue(node *yaml.Node) *yaml.Node {
-	if node != nil && node.Kind == yaml.AliasNode {
-		return node.Alias
+func firstComposeNode(nodes ...*yaml.Node) *yaml.Node {
+	for _, node := range nodes {
+		if node != nil {
+			return node
+		}
 	}
-	return node
+	return nil
+}
+
+// yaml.v3 resolves YAML merges but does not implement Compose's reset tag.
+func normalizeComposeResets(node *yaml.Node) {
+	if node.Tag == "!reset" {
+		node.Kind, node.Tag, node.Value, node.Content = yaml.ScalarNode, "!!null", "", nil
+		return
+	}
+	for _, child := range node.Content {
+		normalizeComposeResets(child)
+	}
 }
 
 var composePublishedPort = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)
 
-func publicComposePort(entry *yaml.Node) string {
+func publicComposePort(entry any) string {
 	if unresolvedComposePort(entry) {
 		return ""
 	}
 	var host, published string
-	switch entry.Kind {
-	case yaml.ScalarNode:
-		spec, _, _ := strings.Cut(entry.Value, "/")
+	switch entry := entry.(type) {
+	case string:
+		spec, _, _ := strings.Cut(entry, "/")
 		end := strings.LastIndexByte(spec, ':')
 		if end < 0 {
 			return ""
@@ -128,18 +139,18 @@ func publicComposePort(entry *yaml.Node) string {
 				host = host[1 : len(host)-1]
 			}
 		}
-	case yaml.MappingNode:
-		fields, known := composeFields(entry)
-		port := fields["published"].value
-		if !known || port == nil || port.Kind != yaml.ScalarNode || (port.ShortTag() != "!!str" && port.ShortTag() != "!!int") {
-			return ""
+	case map[string]any:
+		switch port := entry["published"].(type) {
+		case int:
+			published = strconv.Itoa(port)
+		case string:
+			published = port
 		}
-		published = port.Value
-		if ip := fields["host_ip"].value; ip != nil && ip.ShortTag() != "!!null" {
-			if ip.ShortTag() != "!!str" {
+		if ip := entry["host_ip"]; ip != nil {
+			var ok bool
+			if host, ok = ip.(string); !ok {
 				return ""
 			}
-			host = ip.Value
 		}
 	}
 	if (host == "" || host == "0.0.0.0" || host == "::") && composePublishedPort.MatchString(published) {
@@ -148,14 +159,24 @@ func publicComposePort(entry *yaml.Node) string {
 	return ""
 }
 
-func unresolvedComposePort(node *yaml.Node) bool {
-	if node.Kind == yaml.AliasNode || node.Tag == "!reset" || strings.Contains(node.Value, "$") {
-		return true
-	}
-	for _, child := range node.Content {
-		if unresolvedComposePort(child) {
-			return true
+func unresolvedComposePort(value any) bool {
+	switch value := value.(type) {
+	case string:
+		return strings.Contains(value, "$")
+	case map[string]any:
+		for key, child := range value {
+			if strings.Contains(key, "$") || unresolvedComposePort(child) {
+				return true
+			}
 		}
+	case []any:
+		for _, child := range value {
+			if unresolvedComposePort(child) {
+				return true
+			}
+		}
+	case map[any]any:
+		return true
 	}
 	return false
 }

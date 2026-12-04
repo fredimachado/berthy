@@ -89,9 +89,6 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/secretset.go:cloudflarePermission:tag:type":           1,
 		"cli/secretimport.go:runSecretList:tag:secrets":            1,
 		"cli/secretimport.go:runSecretList:tag:missing":            1,
-		// Keys in the user's Compose YAML.
-		"cli/configvalidate_compose.go:composeYAMLDiagnostics:index:name":     1,
-		"cli/configvalidate_compose.go:composeServiceProblems:index:services": 1,
 		// Top-level CLI command names used in help output.
 		"cli/alias.go:commandSummaries:map key:agent":       1,
 		"cli/alias.go:commandSummaries:map key:backup":      1,
