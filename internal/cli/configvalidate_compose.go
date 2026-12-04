@@ -47,12 +47,17 @@ func composeNetworkMayBeDeclared(root *yaml.Node, network string) bool {
 		return networks.ShortTag() != "!!null"
 	}
 	for i := 1; i < len(networks.Content); i += 2 {
-		_, name := composeYAMLField(networks.Content[i], "name")
-		if name != nil && name.ShortTag() == "!!str" {
-			switch name.Value {
-			case network, "${BERTHY_NETWORK}", "$BERTHY_NETWORK":
+		key, declaration := networks.Content[i-1], networks.Content[i]
+		_, name := composeYAMLField(declaration, "name")
+		if name != nil {
+			if name.ShortTag() == "!!str" && (name.Value == network || strings.Contains(name.Value, "$")) {
 				return true
 			}
+			continue
+		}
+		_, external := composeYAMLField(declaration, "external")
+		if key.Value == network && external != nil && external.ShortTag() == "!!bool" && strings.EqualFold(external.Value, "true") {
+			return true
 		}
 	}
 	return false

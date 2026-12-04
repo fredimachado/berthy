@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -150,6 +151,46 @@ func TestConfigValidateComposeLiteralNetwork(t *testing.T) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 			}
 		})
+	}
+}
+
+func TestConfigValidateComposeNetworkNameFallbacks(t *testing.T) {
+	const warning = "warning: compose.yaml:1:1: apps.db.file: compose file joins no network named ${BERTHY_NETWORK}: its services cannot reach the environment's other apps by name\n"
+	project := strings.Replace(composeManifest, "network: demo", "network: shared-prod", 1)
+	for _, tc := range []struct{ name, key, declaration, stderr string }{
+		{"external key", "shared-prod", "{external: true}", ""},
+		{"interpolated fallback", "shared", "{external: true, name: '${BERTHY_NETWORK:-fallback}'}", ""},
+		{"other dollar spelling", "shared", "{external: true, name: 'prefix-$$suffix'}", ""},
+		{"nonexternal key", "shared-prod", "{external: false}", warning},
+		{"explicit different name", "shared-prod", "{external: true, name: other}", warning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := "services:\n  database: {image: postgres:16, networks: [" + tc.key + "]}\n" +
+				"networks:\n  " + tc.key + ": " + tc.declaration + "\n"
+			dir := writeComposeProject(t, project, file)
+			t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+			code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
+			if code != 0 || out != "manifest valid\n" || errs != tc.stderr {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, tc.stderr)
+			}
+		})
+	}
+}
+
+func TestConfigValidateComposeGuideDistinguishesBareTag(t *testing.T) {
+	file := "services:\n  database:\n    build: ! .\n    ports: [! \"5432:5432\"]\n" + validateComposeNetwork
+	code, out, errs := runComposeValidation(t, file)
+	want := "compose.yaml:3:5: apps.db.file: service database builds an image; Compose apps deploy images only\n" +
+		"compose.yaml:4:13: apps.db.file: service database publishes port 5432 on all interfaces; bind it to a private address\n2 problems\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
+	}
+	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "user-guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(guide), "a named YAML tag such as `!reset` or `!override`") {
+		t.Fatalf("guide must distinguish named tags from bare !, for which config validate exits %d with stderr %q", code, errs)
 	}
 }
 
