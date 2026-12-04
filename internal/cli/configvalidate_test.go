@@ -80,7 +80,7 @@ apps:
 	for _, tc := range []struct {
 		name, content, problem string
 	}{
-		{name: "missing", problem: ": apps.postgres.file: compose file must be inside the manifest directory"},
+		{name: "missing", problem: ": apps.postgres.file: compose file not found"},
 		{name: "invalid YAML", content: "services: [\n  bad: : yaml\n", problem: ":1: apps.postgres.file: compose file is not valid YAML"},
 		{name: "outside", content: "services: {}\n", problem: ": apps.postgres.file: compose file must be inside the manifest directory"},
 		{name: "directory", problem: ": apps.postgres.file: compose file unavailable"},
