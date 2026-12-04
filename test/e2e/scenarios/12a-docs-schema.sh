@@ -247,8 +247,18 @@ aliases:
   shell: exec web -- sh
 YML
 accepts "a manifest with Compose, aliases, logging, secret mapping, alerts and telemetry is valid by the schema" schema.json rich.yml
-mkdir -p rich
+mkdir -p "$WORK/rich/deploy"
 cp rich.yml rich/berthy.yml
+cat > "$WORK/rich/deploy/db.yml" <<'YML'
+services:
+  postgres:
+    image: postgres:17-alpine
+    networks: [environment]
+networks:
+  environment:
+    external: true
+    name: ${BERTHY_NETWORK}
+YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/rich" 2>&1); code=$?
 expect_code "config validate accepts the same manifest" 0 "$code" "$out"
 

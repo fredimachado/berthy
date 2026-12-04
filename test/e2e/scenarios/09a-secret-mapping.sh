@@ -64,6 +64,11 @@ services:
     image: $REG/e2e/web@$WEB_V1_DIGEST
     entrypoint: ["sleep", "3600"]
     environment: ["DB_PASS=\${DB_PASS}"]
+    networks: [environment]
+networks:
+  environment:
+    external: true
+    name: \${BERTHY_NETWORK}
 YML
 
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?

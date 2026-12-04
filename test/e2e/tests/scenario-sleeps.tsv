@@ -84,11 +84,11 @@ test/e2e/scenarios/37-projects.sh	159	    sleep 0.5	Poll for project statistics.
 test/e2e/scenarios/37-projects.sh	291	  sleep 0.5	Poll until the first project job is ready.
 test/e2e/scenarios/37-projects.sh	327	  sleep 0.5	Poll until the second project job is ready.
 test/e2e/scenarios/41-secret-generate-declared.sh	108	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	275	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	285	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	304	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	320	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/41-secret-generate-declared.sh	387	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	280	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	290	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	309	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	325	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/41-secret-generate-declared.sh	392	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/46-protected-tag.sh	170	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/49-approval-gate.sh	54	    sleep 0.5	Space attempts in the approval condition polling helper.
 test/e2e/scenarios/49-approval-gate.sh	124	        - run: ["sleep", "60"]	Keep the pre-deploy hook active for approval checks.

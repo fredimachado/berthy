@@ -108,8 +108,13 @@ services:
     entrypoint: ["sleep", "3600"]
     environment: ["DB_PASS=\${DB_PASS}"]
     volumes: ["data:/data"]
+    networks: [environment]
 volumes:
   data: {}
+networks:
+  environment:
+    external: true
+    name: \${BERTHY_NETWORK}
 YML
 }
 
