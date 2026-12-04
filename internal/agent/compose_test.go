@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,7 +11,38 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/deploy"
+	"berthy/internal/engine"
 )
+
+type taggedPostgresCompose struct{}
+
+func (taggedPostgresCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	switch strings.Join(r.Args, " ") {
+	case "config --format json --no-env-resolution":
+		return []byte(`{"services":{"postgres":{"image":"postgres:17.2-alpine"}}}`), nil, nil
+	case "config --hash *":
+		return []byte("postgres hash-postgres\n"), nil, nil
+	default:
+		return nil, nil, fmt.Errorf("unexpected Compose arguments: %v", r.Args)
+	}
+}
+
+func TestProtectedComposePlanAcceptsTaggedImageWithDeployToken(t *testing.T) {
+	f := newApprovalFixture(t, true, nil)
+	f.ctrl.StateDir = f.dir
+	f.ctrl.Engine = &generateComposeEngine{}
+	f.ctrl.Compose = taggedPostgresCompose{}
+	body := `{"app":"db","dry_run":true,"compose_file":"services:\n  postgres:\n    image: postgres:17.2-alpine\n","manifest":{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}}`
+	w := f.call(http.MethodPost, "/deploys", apDeployToken, body)
+	var plan api.DeployPlan
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Compose == nil {
+		t.Fatalf("deploy plan: %d %s", w.Code, w.Body.String())
+	}
+	want := api.ComposeService{Name: "postgres", Action: "create"}
+	if services := plan.Compose.Services; len(services) != 1 || services[0] != want || len(plan.Compose.Blockers) != 0 {
+		t.Fatalf("postgres should be ready to create: %+v", plan.Compose)
+	}
+}
 
 func TestComposeCommandConfig(t *testing.T) {
 	if got := strings.Join((Config{}).composeCommand(), " "); got != "docker compose" {
