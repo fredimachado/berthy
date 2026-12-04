@@ -38,10 +38,10 @@ Berthy makes choices so that you do not have to. If you disagree with several of
 
 You need a Linux server with systemd (amd64 or arm64), a private address on it, and an account that is `root` or has passwordless `sudo`. Setup does not create the server, its firewall or your VPN. Read the [user guide](docs/user-guide.md#step-1-prepare-a-server-and-set-it-up) before you point it at a server you care about.
 
-**1. Install the CLI** from the [release](https://github.com/fredimachado/berthy/releases/tag/v0.9.1). The files are named `berthy-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `berthy-windows-amd64.exe` and `checksums.txt`.
+**1. Install the CLI** from the [release](https://github.com/fredimachado/berthy/releases/tag/v1.0.0). The files are named `berthy-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `berthy-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
 
 ```bash
-VERSION=v0.9.1 OS=linux ARCH=amd64     # OS: linux or darwin. ARCH: amd64 or arm64.
+VERSION=v1.0.0 OS=linux ARCH=amd64     # OS: linux or darwin. ARCH: amd64 or arm64.
 curl -fsSLO https://github.com/fredimachado/berthy/releases/download/$VERSION/berthy-$OS-$ARCH
 curl -fsSLO https://github.com/fredimachado/berthy/releases/download/$VERSION/checksums.txt
 sha256sum --ignore-missing -c checksums.txt    # on macOS, compare the hash with shasum -a 256
@@ -49,7 +49,9 @@ chmod +x berthy-$OS-$ARCH && sudo mv berthy-$OS-$ARCH /usr/local/bin/berthy
 berthy version
 ```
 
-With the GitHub CLI: `gh release download v0.9.1 -R fredimachado/berthy -p 'berthy-linux-amd64' -p checksums.txt`.
+With the GitHub CLI: `gh release download v1.0.0 -R fredimachado/berthy -p 'berthy-linux-amd64' -p checksums.txt`.
+
+See [Verifying a release](docs/user-guide.md#verifying-a-release) for how setup checks the signature and how to verify a download yourself.
 
 To try a development build instead, clone this repository and run `go build -o berthy ./cmd/berthy`. Pass `--binary` to setup when that CLI is not a Linux build of the server's architecture.
 
@@ -169,7 +171,7 @@ Main documentation and sources:
 
 ### Which one to choose
 
-- **Choose Berthy when** CI already builds your images, you run your own servers behind a VPN (one agent can host several projects or environments), and you want digest-pinned, health-gated deploys, backups, scheduled jobs and AI-agent approvals driven from a CLI and a terminal UI, in one small binary. Berthy is young: this is v0.9.1.
+- **Choose Berthy when** CI already builds your images, you run your own servers behind a VPN (one agent can host several projects or environments), and you want digest-pinned, health-gated deploys, backups, scheduled jobs and AI-agent approvals driven from a CLI and a terminal UI, in one small binary. Berthy has reached v1.0.0 and has seen limited use on real servers.
 - **Do not choose Berthy when** you want a web dashboard, builds on the server (buildpacks, Nixpacks, `git push`), users and roles for a team beyond token scopes, one-click templates, a multi-server cluster set up and shown for you, or an alert channel other than Telegram or an HTTP webhook. It also needs a private network to reach the agent.
 - **Choose Kamal when** you want deploys over plain SSH with nothing but Docker on the servers, builds in your own pipeline, and several hosts in one config file. It runs from your machine over SSH, with no agent of its own on the server.
 - **Choose Dokploy when** you want a web UI with builds on the server, managed databases with backups, templates, notifications, and Swarm or remote servers.
@@ -187,9 +189,9 @@ Main documentation and sources:
 
 ## Status
 
-The latest release is [v0.9.1](https://github.com/fredimachado/berthy/releases/tag/v0.9.1). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `berthy setup`. This release makes the terminal UI Logs app picker share the Apps tab scope, with `a` toggling between managed apps and all visible workloads. Filtering the Logs picker now opens the app shown by the filter.
+The latest release is [v1.0.0](https://github.com/fredimachado/berthy/releases/tag/v1.0.0). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `berthy setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. Before upgrading from v0.9.1, run `berthy state-backup` for each environment because an older agent cannot read state that a v1.0.0 agent has opened, and review the other upgrade actions in the [release notes](https://github.com/fredimachado/berthy/releases/tag/v1.0.0).
 
-Berthy's tests run against a real Docker Swarm, a real registry and fakes for the rest. On 2026-11-17 it was also run against a real Ubuntu server, real Cloudflare and GHCR. Telegram alerts, OpenTelemetry backends and S3 backups have not yet been run against the real services. The user guide lists the rest under "Not verified against real services". Expect to find edge cases, and try a non-production environment first.
+Berthy's tests run against a real Docker Swarm, a real registry and fixtures. On 2026-11-17 the owner ran Berthy on an Ubuntu server with Cloudflare and GHCR. On 2026-12-04 the owner ran v1.0.0-rc.1 on two Ubuntu VMs on a LAN, restored encrypted PostgreSQL backups from Cloudflare R2, and rebuilt the second server from an R2 state snapshot. The rebuilt agent reused the existing Cloudflare tunnel and delivered Telegram and webhook alerts. See the [real-service verification record](docs/user-guide.md#not-verified-against-real-services) for the full run and remaining gaps. Try a non-production environment first.
 
 ## License
 

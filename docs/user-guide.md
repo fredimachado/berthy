@@ -3760,14 +3760,21 @@ Berthy's own tests and the phase verification records (`docs/phase-*-verificatio
 - Compose deploys of PostgreSQL and Redis.
 - Image deploys by tag, an update to a newer tag, and a rollback.
 
+On 2026-12-04 the owner ran v1.0.0-rc.1 (main at `79f12488`) on two Ubuntu VMs on a LAN with Cloudflare R2 as the S3 destination:
+
+- Only the first server ran the encrypted `pg_dump` backup (`encrypt: true`) to R2 with `berthy backup run`. It restored the backup into a scratch database with `berthy restore --exec`. The rebuilt second server used `berthy restore --exec` to restore the first server's backup from R2 into its real database, confirming that the backup key came over in the state snapshot.
+- The owner ran `berthy state-backup` by hand on the first server to write a state snapshot to the `state_backup` destination in R2. On the fresh second server, `berthy state-restore` followed by `berthy setup --key-file` completed the step 15 rebuild and recovered the same key ID, secrets, tokens and history.
+- Managed ingress was reapplied on the rebuilt server and reused the existing Cloudflare tunnel.
+- Telegram and webhooks delivered test alerts and alerts for drift, a tunnel going down, an unreachable probe, a failed deploy and a missed job run. The rebuilt agent also delivered alerts through both channels.
+
 The items below were **not** run against real services. Expect to find your own edge cases the first time:
 
-- **Cloudflare:** token scopes, error codes, rate limits, `--replace-existing` and DNS conflict handling, a connector update, more than one connector, traffic to several replicas through the tunnel, and the unhealthy-tunnel alert. The tests used a fake Cloudflare API for these. The readiness command of the pinned connector image was not confirmed against a running, ready connector. Try managed ingress on a non-production tunnel first.
-- **Telegram and webhooks:** real delivery of alerts. The tests used a fake Bot API and a fake webhook.
+- **Cloudflare:** token scopes, error codes, rate limits, `--replace-existing` and DNS conflict handling, a connector update, more than one connector, and traffic to several replicas through the tunnel. The tests used a fake Cloudflare API for these. The readiness command of the pinned connector image was not confirmed against a running, ready connector. Try managed ingress on a non-production tunnel first.
 - **OpenTelemetry backends:** a real collector over `https`, and a backend's own authorization.
-- **S3:** a real provider. The backup, restore and state-snapshot code ran against an in-memory fake S3, so a `kill -9` during a snapshot, big states and provider quirks are untested.
+- **S3:** providers other than Cloudflare R2, a `kill -9` during a snapshot, and large state databases.
+- **Scheduled runs on a rebuilt server:** scheduled backups and state snapshots. The run used manual commands.
+- **Setup:** downloading and verifying a signed published release, since no signed release was available during the run, and sudo `log_input` on real hardware.
 - **Other hosts:** arm64 servers, SSH through jump hosts, and a server reboot.
-- **Rebuilding a second host** with `state-restore` and `setup --key-file`, end to end (step 15).
 - **A real MCP client** (Claude Code, Claude Desktop) over standard input and output, and the TUI on real terminals other than a terminal emulator (Windows Terminal, macOS Terminal, iTerm2), light backgrounds and `NO_COLOR` by eye.
 - **The default 15-minute approval expiry** (the tests shortened it), and an agent restart while an approval is pending.
 - **Agent memory** against the 30 MB target with telemetry on.
