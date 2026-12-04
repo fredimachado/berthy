@@ -124,6 +124,52 @@ func TestStagingFailureIsRefused(t *testing.T) {
 	}
 }
 
+// Another user must not be able to replace the private folder in the parent, because the root shell opens the staged input
+// by path: a parent writable by others needs the sticky bit.
+func TestStagingChecksTheParent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+		ok   bool
+	}{
+		{"private", 0o700, true},
+		{"sticky", 0o777 | os.ModeSticky, true},
+		{"world-writable", 0o777, false},
+		{"group-writable", 0o770, false},
+	} {
+		for name, run := range stagedRuns() {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				_, parent := stagingFixture(t)
+				if err := os.Chmod(parent, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+				marker := filepath.Join(t.TempDir(), "ran")
+				res, err := run(context.Background(), "cat >/dev/null; touch "+shellQuote(marker), []byte("secret"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, statErr := os.Stat(marker)
+				if tc.ok {
+					if res.Code != 0 || statErr != nil {
+						t.Fatalf("code %d, stderr %q, script ran: %v", res.Code, res.Stderr, statErr)
+					}
+					return
+				}
+				if res.Code != stageFailed {
+					t.Errorf("code %d, want %d", res.Code, stageFailed)
+				}
+				want := "setup will not stage its input in " + parent + ": it must belong to root or the login user, and be sticky or writable only by its owner"
+				if got := failureText(res); got != want {
+					t.Errorf("failure text %q", got)
+				}
+				if !os.IsNotExist(statErr) {
+					t.Errorf("the script ran in an unsafe parent: %v", statErr)
+				}
+			})
+		}
+	}
+}
+
 // A signal to the stager while the script runs ends the command with 129 once the script finishes, and the trap still removes
 // the staged input.
 func TestStagerSignalStillRemovesTheInput(t *testing.T) {

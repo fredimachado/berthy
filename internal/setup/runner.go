@@ -65,8 +65,18 @@ const stageFailed = 125
 //
 // The stager and the script are separate arguments, each quoted once, so the login shell parses only single-quoted words.
 // The umask applies only to staging: sudo would apply the union of the caller's umask and its own to the script.
+//
+// The root shell opens the staged file by path, so no other user may be able to rename the private folder away and put their
+// own in its place: the parent must belong to root or the login user, and be sticky or writable only by its owner. The
+// checks use find, not stat, because GNU and BSD stat differ.
 func stagedCommand(script string) string {
-	stager := "d=$(umask 077 && mktemp -d " + shellQuote(stageParent+"/berthy-in.XXXXXXXX") + " 2>/dev/null) || " +
+	stager := "p=" + shellQuote(stageParent) + "\n" +
+		"if [ -d \"$p\" ] && [ -z \"$(find -H \"$p\" -maxdepth 0 \\( -user 0 -o -user \"$(id -u)\" \\) " +
+		"\\( -perm -1000 -o \\( ! -perm -020 ! -perm -002 \\) \\) -print 2>/dev/null)\" ]; then\n" +
+		"  echo " + shellQuote("setup will not stage its input in "+stageParent+": it must belong to root or the login user, and be sticky or writable only by its owner") + " >&2\n" +
+		"  exit " + strconv.Itoa(stageFailed) + "\n" +
+		"fi\n" +
+		"d=$(umask 077 && mktemp -d \"$p/berthy-in.XXXXXXXX\" 2>/dev/null) || " +
 		"{ echo " + shellQuote("setup could not stage its input in "+stageParent) + " >&2; exit " + strconv.Itoa(stageFailed) + "; }\n" +
 		"trap 'rm -rf \"$d\"' EXIT\n" +
 		"trap 'exit 129' HUP INT TERM\n" +
