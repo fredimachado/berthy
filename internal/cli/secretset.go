@@ -296,18 +296,26 @@ func secretValue(ctx context.Context, f commandFlags, errout io.Writer, stored f
 	read, interactive := hiddenInput()
 	if !interactive {
 		stop := exitOnPipeSignal(ctx)
-		data, e := io.ReadAll(io.LimitReader(os.Stdin, api.MaxSecretValue+1))
+		// Read value + CRLF + one byte so a maximum-size PowerShell pipe (CRLF) is not cut short, and an oversize
+		// payload is still detected after oneLine strips the terminator.
+		data, e := io.ReadAll(io.LimitReader(os.Stdin, api.MaxSecretValue+3))
 		stop()
 		if ctx.Err() != nil {
 			return "", "", 1
 		}
-		if e != nil || len(data) > api.MaxSecretValue {
+		if e != nil || len(data) == api.MaxSecretValue+3 {
+			// A full buffer is too large even after stripping at most a CRLF; refuse before oneLine so a cut CR is
+			// not reported as a one-line rule failure.
 			fmt.Fprintln(errout, "secret input unavailable or too large")
 			return "", "", 1
 		}
 		value, ok := oneLine(data)
 		if !ok {
 			fmt.Fprintln(errout, "the secret must be one line: a piped value may end with one LF or CRLF")
+			return "", "", 1
+		}
+		if len(value) > api.MaxSecretValue {
+			fmt.Fprintln(errout, "secret input unavailable or too large")
 			return "", "", 1
 		}
 		if len(value) == 0 {
