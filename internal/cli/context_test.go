@@ -75,8 +75,20 @@ func TestContextAddKeepsTheHostLabelUnlessGiven(t *testing.T) {
 		}
 	}
 	code, _, errs := runCLI("context", "add", "--project", "demo", "-e", "dev", "--url", "http://127.0.0.1:9001", "--token-env", "CTX_HOST_TOKEN", "--config", cfg, "--host", "bad label")
-	if code != 2 || !strings.Contains(errs, "invalid host label") || strings.Contains(errs, "bad label") {
+	if code != 2 || !strings.Contains(errs, hostLabelRefusal) || strings.Contains(errs, "bad label") || !strings.Contains(errs, "--host LABEL") {
 		t.Fatalf("invalid host: exit %d stderr %q", code, errs)
+	}
+}
+
+const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 letters, digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
+
+func TestContextAddHostRefusalNamesWhatALabelIs(t *testing.T) {
+	isolatedUserConfig(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("CTX_HOST_TOKEN", "test-token")
+	code, out, errs := runCLI("context", "add", "--project", "notes", "-e", "prod", "--url", "http://192.0.2.10:7710", "--token-env", "CTX_HOST_TOKEN", "--config", cfg, "--host", "ops@192.0.2.10")
+	if code != 2 || out != "" || !strings.Contains(errs, hostLabelRefusal) || !strings.Contains(errs, "--host LABEL") || strings.Contains(errs, "ops@192.0.2.10") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, errs)
 	}
 }
 
