@@ -178,7 +178,7 @@ You could put all three in one Compose file. Berthy keeps them apart on purpose:
 You need:
 
 - A Linux server with **systemd**, on a supported CPU architecture (amd64 or arm64). Docker Engine 25 or newer is fine; if Docker is missing, setup installs it.
-- A **private address** on that server. This guide uses `192.168.50.5`. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
+- A **private address** on that server that stays the same. Use a static address or a DHCP reservation because the agent and Docker's Swarm both bind to it. This guide uses `192.168.50.5`. See [The server's address changed](#the-servers-address-changed) if the server loses that address. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
 - An account that is `root` or can run `sudo` **without a password prompt**. Setup runs `sudo -n` and never asks for a password.
 - If that account is not `root`, a writable `/dev/shm` (tmpfs). Setup stages there what it sends to `sudo`, such as the agent binary and the encryption key.
 - Over SSH, a working `ssh` on your laptop. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key.
@@ -579,6 +579,24 @@ A backup, a credential, an alert or a host warning in trouble does not make `doc
 `doctor` evaluates public ports and reboot status live. It also checks whether the server's configured alert credentials are usable, or tells you to run `berthy setup --cluster-alerts FILE` if the server has no destinations. `checks --cluster` shows the last stored results of the monitor.
 
 `berthy agent-info` prints the environment, the host name, whether the agent is protected, and its version. A capable agent also reports `effective_protected` (configured or sticky protection). A legacy agent omits that field.
+
+#### The server's address changed
+
+When the server comes back without its old private address, look for the bind error in `journalctl -u berthy`.
+
+```text
+level=ERROR msg="cannot listen on 192.168.50.5:7710: this server does not have that address; if its address changed, give it back (see \"The server's address changed\" in the user guide)"
+```
+
+Systemd retries the agent every five seconds. Docker's Swarm manager also binds to the old address. If the manager cannot start after a reboot, the single-server Swarm cannot start services, so the apps' containers stay stopped.
+
+Restore the server's old address with a static address or a DHCP reservation. Then restart Docker and the agent.
+
+```bash
+sudo systemctl restart docker berthy
+```
+
+Berthy cannot move an existing agent to a new address yet.
 
 ---
 
