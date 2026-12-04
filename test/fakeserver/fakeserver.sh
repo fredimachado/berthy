@@ -157,8 +157,9 @@ cmd_start() {
       d volume create --label "$LABEL" "${owner_args[@]}" "$name-$v" >/dev/null
       volume_labelled "$name-$v" || die "volume $name-$v belongs to another fixture"
     done
+    # Non-root setup stages what it sends to sudo, the uploaded binary included, in /dev/shm; Docker's default is 64 MB.
     d run -d --name "$name" --hostname "$name" --label "$LABEL" "${owner_args[@]}" \
-      --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
+      --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --shm-size=256m \
       --network "$NETWORK" --ip "$ip" \
       -v "$name-docker:/var/lib/docker" -v "$name-containerd:/var/lib/containerd" --label "berthy.fakeserver.name=$name" \
       "$IMAGE" >/dev/null
