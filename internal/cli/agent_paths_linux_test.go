@@ -18,24 +18,28 @@ import (
 	"berthy/internal/state"
 )
 
-// aliasFixture is an agent.json of two environments in a temp directory, run by the agent command.
+// aliasFixture holds an agent config and its state paths in a temp directory.
 type aliasFixture struct {
 	root string
 	file agent.File
-	busy net.Listener
 }
 
 func newAliasFixture(t *testing.T) *aliasFixture {
 	t.Helper()
 	root := t.TempDir()
+	return &aliasFixture{root: root, file: agent.File{Listen: "127.0.0.1:7710", DockerSocket: filepath.Join(root, "no-docker"),
+		Cluster: agent.ClusterConfig{StateDir: filepath.Join(root, "cluster-state"), KeyFile: filepath.Join(root, "cluster-key")}}}
+}
+
+func (a *aliasFixture) holdListenAddress(t *testing.T) {
+	t.Helper()
 	// A busy address makes an agent that got past the check stop instead of serving.
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { busy.Close() })
-	return &aliasFixture{root: root, busy: busy, file: agent.File{Listen: busy.Addr().String(), DockerSocket: filepath.Join(root, "no-docker"),
-		Cluster: agent.ClusterConfig{StateDir: filepath.Join(root, "cluster-state"), KeyFile: filepath.Join(root, "cluster-key")}}}
+	a.file.Listen = busy.Addr().String()
 }
 
 // add adds an environment with a read token and stateDir and keyFile as given.
@@ -97,6 +101,7 @@ func (a *aliasFixture) run(t *testing.T) (int, string) {
 // did not exist still does not, and one that did is still empty. Each file of survive must still be there.
 func (a *aliasFixture) refused(t *testing.T, want string, survive ...string) {
 	t.Helper()
+	a.holdListenAddress(t)
 	dirs := []string{a.file.Cluster.StateDir}
 	for _, h := range a.file.Environments {
 		dirs = append(dirs, h.StateDir)
@@ -192,8 +197,6 @@ func TestAgentRefusesAStateDirWhoseDotDotFollowsASymlink(t *testing.T) {
 // A .. that follows no symlink means the same directory either way, so the agent opens the store there.
 func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	a, data := dotDotFixture(t)
-	// Stop after startup without serving so this test only exercises path resolution and state opening.
-	t.Setenv("BERTHY_STARTUP_RESULT", filepath.Join(a.root, "no-startup-directory", "result"))
 	a.add(t, "shop", filepath.Join(data, "hosted")+"/../envs/state", filepath.Join(data, "keys", "shop"))
 	a.key(t, a.file.Environments[0].KeyFile)
 	if err := os.Mkdir(a.file.Cluster.StateDir, 0o700); err != nil {
@@ -202,17 +205,24 @@ func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	if err := state.CopyTestDatabase(a.file.Cluster.StateDir); err != nil {
 		t.Fatal(err)
 	}
-	// The opener must create the database at the accepted path.
-	state.AllowFreshDatabase(t, a.file.Environments[0].StateDir)
-	if err := a.busy.Close(); err != nil {
+	if err := os.WriteFile(a.file.Cluster.KeyFile, make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, errout := a.run(t)
-	if strings.Contains(errout, "follows a symlink") {
-		t.Fatalf("refused: %s", errout)
+	if err := a.file.Validate(); err != nil {
+		t.Fatal(err)
 	}
+	if err := a.file.ValidateResolved(agent.ResolveLocal); err != nil {
+		t.Fatal(err)
+	}
+	// The opener must create the database at the accepted path.
+	state.AllowFreshDatabase(t, a.file.Environments[0].StateDir)
+	host, err := agent.Open(agent.Shared{Log: a.file.NewLogger(t.Output())}, a.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
 	if _, err := os.Stat(filepath.Join(data, "envs", "state", "state.db")); err != nil {
-		t.Fatalf("the store did not open in data/envs/state: %v; stderr %s", err, errout)
+		t.Fatalf("the store did not open in data/envs/state: %v", err)
 	}
 }
 
@@ -231,6 +241,8 @@ func TestAgentBindFailure(t *testing.T) {
 				if !errors.Is(err, syscall.EADDRNOTAVAIL) {
 					t.Skipf("test requires an unavailable local address, got %v", err)
 				}
+			} else {
+				a.holdListenAddress(t)
 			}
 			stateDir := filepath.Join(a.root, "env-state")
 			keyFile := filepath.Join(a.root, "env-key")
