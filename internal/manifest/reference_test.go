@@ -1,11 +1,60 @@
 package manifest
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestReadinessReferenceNamesItsRelease(t *testing.T) {
+	const path = "apps.<name>.roles.<role>.readiness"
+	key, ok := keyAt(path)
+	if !ok {
+		t.Fatalf("Keys lacks %s", path)
+	}
+	want := "Not in a release yet: min_version can name the release that ships it once it is out."
+	if key.Since != "unreleased" {
+		want = fmt.Sprintf("Needs %s or later: set min_version to at least %s.", key.Since, key.Since)
+	}
+	_, tail, _ := strings.Cut(ReferenceMarkdown(), "| `readiness` |")
+	row, _, _ := strings.Cut(tail, "\n")
+	if !strings.Contains(strings.ReplaceAll(row, "`", ""), want) {
+		t.Errorf("readiness reference row lacks %q", want)
+	}
+	docs, err := ReferenceText("roles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tail, _ = strings.Cut(docs, "\n  readiness ")
+	entry, _, _ := strings.Cut(tail, "\n  readiness.")
+	if !strings.Contains(strings.Join(strings.Fields(entry), " "), want) {
+		t.Errorf("berthy docs roles readiness entry lacks %q", want)
+	}
+	node := at(t, schemaOf(t, false), "apps", "*", "roles", "*", "readiness")
+	description, _ := node["description"].(string)
+	if !strings.Contains(description, want) {
+		t.Errorf("readiness schema description lacks %q", want)
+	}
+}
+
+func TestReferenceNamesPublishedRelease(t *testing.T) {
+	reference := ReferenceMarkdown()
+	for key, release := range map[string]string{"secrets": "0.4.0", "depends_on": "0.2.0", "health.uptime": "0.9.0"} {
+		_, tail, _ := strings.Cut(reference, "| `"+key+"` |")
+		row, _, _ := strings.Cut(tail, "\n")
+		want := fmt.Sprintf("Needs %s or later: set min_version to at least %s.", release, release)
+		if !strings.Contains(strings.ReplaceAll(row, "`", ""), want) {
+			t.Errorf("%s reference row lacks %q", key, want)
+		}
+	}
+	_, tail, found := strings.Cut(reference, "| `project` |")
+	row, _, _ := strings.Cut(tail, "\n")
+	if !found || strings.Contains(row, "min_version") {
+		t.Errorf("project should have a reference row without a release clause, got %q", row)
+	}
+}
 
 func TestReferenceTextOfOneSection(t *testing.T) {
 	got, err := ReferenceText("backups")

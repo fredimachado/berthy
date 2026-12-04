@@ -378,7 +378,7 @@ During an upgrade from the previous release to the next, either CLI can use `ber
 
 Before swapping the binary on an upgrade, setup stops the agent and saves its cluster and hosted databases, including their WAL files. Setup keeps one generation of the previous binary, configuration, and saved state. **If the new agent does not answer, setup restores the saved state and previous files** before restarting the previous agent. The error includes the agent's last log lines when available. If state restoration fails, the service stays stopped. On a first install setup stops the service and leaves it stopped. If the SSH connection is lost after the swap, setup reports the connection failure and leaves recovery to the server. A transient server-side timer checks the agent and performs the same recovery if it does not answer. Setup and the timer coordinate their recovery on the server, so setup can report the timer’s result if it finishes first. The timer does not survive a reboot.
 
-Put the server name, its SSH destination and its private address in the environment's overlay. `address` needs the release that ships it: set `min_version: 0.8.0` so an older CLI or agent is refused before the request. For example, in `berthy.prod.yml`:
+Put the server name, its SSH destination and its private address in the environment's overlay. See [Manifest keys](#manifest-keys) for the minimum version that accepts `address`. For example, in `berthy.prod.yml`:
 
 ```yaml
 servers:
@@ -1521,7 +1521,7 @@ A role that is not ready fails the deploy before the switch, and the previous ve
 - `role web: not ready: port 8080 did not answer HTTP`: nothing answered on the port.
 - `role web: readiness could not be checked on the network`: the helper could not run. A check that cannot run never counts as ready.
 
-The plan and the dry run list the check, such as `role web: readiness GET /healthz wants 200 within 30s`. Plans and events show the path, so it must not hold a secret. `readiness` needs the release that ships it: set `min_version` to that release, so an older CLI or agent is refused before the request.
+The plan and the dry run list the check, such as `role web: readiness GET /healthz wants 200 within 30s`. Plans and events show the path, so it must not hold a secret. See [Manifest keys](#manifest-keys) for the release status of `readiness`.
 
 To turn the network and outside checks off for an app, set `deploy.verify: false`. It does not turn off `readiness`.
 
@@ -2658,7 +2658,7 @@ Because the command's output is the backup, `restore --exec` also takes the plac
 
 #### Encrypted backups
 
-Set `encrypt: true` on a backup, and the agent encrypts the volume's archive or the command's output on the server, before any of it leaves for the bucket. Whoever can read the bucket sees only ciphertext. The setting needs the release that ships it; set `min_version` to that release.
+Set `encrypt: true` on a backup, and the agent encrypts the volume's archive or the command's output on the server, before any of it leaves for the bucket. Whoever can read the bucket sees only ciphertext. See [Manifest keys](#manifest-keys) for the release status of `encrypt`.
 
 ```yaml
 backups:
@@ -3372,12 +3372,12 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | --- | --- | --- | --- |
 | `project` | name | required | The project's name, which prefixes service and Compose project names. Lowercase letters, digits, `_` and `-`, at most 63 characters, starting with a letter or digit. |
 | `network` | name | `<project>-<environment>` | Override the environment network to adopt an existing overlay network. `berthy setup` creates it when it does not exist. |
-| `servers` | map | none | Servers by name. Define them in the environment overlay when environments use different servers. |
-| `servers.<name>.ssh` | string | required | The SSH destination `berthy setup` connects to, such as `ops@10.0.0.5` or an alias from your SSH config. Setup uses it when the manifest names only this server, or with `--server <name>`. |
-| `servers.<name>.address` | string | none | The server's private or VPN IP address. When setup picks this server from the manifest (no `--host`, no `--local`), a first install listens on `<address>:7710` unless `--listen` says otherwise; `--host` and `--local` still need `--listen`. A later run refuses when the agent listens on another address. |
+| `servers` | map | none | Servers by name. Define them in the environment overlay when environments use different servers. Needs 0.7.0 or later: set `min_version` to at least 0.7.0. |
+| `servers.<name>.ssh` | string | required | The SSH destination `berthy setup` connects to, such as `ops@10.0.0.5` or an alias from your SSH config. Setup uses it when the manifest names only this server, or with `--server <name>`. Needs 0.7.0 or later: set `min_version` to at least 0.7.0. |
+| `servers.<name>.address` | string | none | The server's private or VPN IP address. When setup picks this server from the manifest (no `--host`, no `--local`), a first install listens on `<address>:7710` unless `--listen` says otherwise; `--host` and `--local` still need `--listen`. A later run refuses when the agent listens on another address. Needs 0.8.0 or later: set `min_version` to at least 0.8.0. |
 | `protected` | boolean | `false` | Protect the environment: digest-only deploys, and changes that an AI agent's token asks for are held for approval. |
 | `registries` | map | none | Registry credentials, by registry host. |
-| `secrets` | map | none | Secrets Berthy may generate, by name. Each must be read by an app. |
+| `secrets` | map | none | Secrets Berthy may generate, by name. Each must be read by an app. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
 | `apps` | map | required | The apps, by name. At least one. |
 | `jobs` | map | none | Scheduled or on-demand commands, by name. |
 | `backups` | map | none | Volume backups, by name. |
@@ -3388,10 +3388,10 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `peers` | map | none | Other agents to watch, by name. |
 | `alerts` | map | none | Where alerts go. |
 | `ingress` | map | none | Managed Cloudflare Tunnel. |
-| `aliases` | map | none | Short names for command lines, for people at a terminal. At most 64. The MCP server does not offer them. See [Aliases](#aliases). |
-| `aliases.<alias>` | string | none | The command line the alias stands for: a command that talks to an agent, then its arguments, separated by spaces. Quotes are not interpreted, and `-e` and `--config` are not allowed. |
-| `min_version` | version | none | The oldest Berthy release the manifest works with, such as `0.9.0`. The CLI and the agent refuse a manifest that needs a newer release. See [the top of `berthy.yml`](#the-top-of-berthyyml). |
-| `timezone` | string | `UTC` | The time zone every `schedule` is read in, as an IANA name such as `Europe/Lisbon`. A time that does not exist on a day, because the clocks go forward, is skipped. A time that happens twice, because they go back, runs once, the first time. See [Scheduled commands](#step-9-scheduled-commands). |
+| `aliases` | map | none | Short names for command lines, for people at a terminal. At most 64. The MCP server does not offer them. See [Aliases](#aliases). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `aliases.<alias>` | string | none | The command line the alias stands for: a command that talks to an agent, then its arguments, separated by spaces. Quotes are not interpreted, and `-e` and `--config` are not allowed. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `min_version` | version | none | The oldest Berthy release the manifest works with, such as `0.9.0`. The CLI and the agent refuse a manifest that needs a newer release. See [the top of `berthy.yml`](#the-top-of-berthyyml). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `timezone` | string | `UTC` | The time zone every `schedule` is read in, as an IANA name such as `Europe/Lisbon`. A time that does not exist on a day, because the clocks go forward, is skipped. A time that happens twice, because they go back, runs once, the first time. See [Scheduled commands](#step-9-scheduled-commands). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 
 #### `registries.<host>`
 
@@ -3404,9 +3404,9 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `generate` | map | required | Generated by `berthy setup` at a terminal and by `berthy secret generate` without a name, only while the secret is not stored and no app that reads it was ever deployed. |
-| `generate.format` | string | required | How the value is encoded: `hex`, URL-safe `base64` without padding, or `alnum`. One of `hex`, `base64`, `alnum`. |
-| `generate.bytes` | integer | `32` | How many random bytes (for hex and base64) or characters (for alnum), from 16 to 256. |
+| `generate` | map | required | Generated by `berthy setup` at a terminal and by `berthy secret generate` without a name, only while the secret is not stored and no app that reads it was ever deployed. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
+| `generate.format` | string | required | How the value is encoded: `hex`, URL-safe `base64` without padding, or `alnum`. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. One of `hex`, `base64`, `alnum`. |
+| `generate.bytes` | integer | `32` | How many random bytes (for hex and base64) or characters (for alnum), from 16 to 256. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
 
 #### `apps.<name>`
 
@@ -3418,19 +3418,19 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `file` | compose | string | required | The Compose file's path, relative to the manifest directory. No `..`. |
 | `project_name` | compose | name | `<project>-<environment>-<app>` | The Compose project name. Never change it once the app holds data. |
 | `stateful` | compose | boolean | `false` | Recreating, removing or scaling down the app's containers needs `--allow-recreate` and an `admin` token. Once a release with `stateful: true` is applied, a deploy, rollback or adoption that drops it or changes the app's kind is refused until an admin runs `berthy stateful clear APP`. |
-| `depends_on` | both | list | none | The apps that `berthy deploy` without an app deploys before this one. Each must be another app of the manifest, listed once, with no cycle. It orders nothing else. |
+| `depends_on` | both | list | none | The apps that `berthy deploy` without an app deploys before this one. Each must be another app of the manifest, listed once, with no cycle. It orders nothing else. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `env` | both | map | none | The environment of the app's containers. |
 | `env.plain` | both | map | none | Variables with a value written in the manifest, which is reviewed like code. Names that start with `BERTHY_` are reserved. |
 | `env.plain.<VAR>` | both | string | none | The variable's value. |
 | `env.secret` | both | list | none | Secrets whose values the containers get, kept in the agent. An entry is a secret's name, which is also the variable's name, or a one-key map from a variable to a secret's name, such as `DATABASE_URL: API_DATABASE_URL`. No variable twice, and none that is also in `plain`. |
-| `env.template` | both | map | none | Variables whose value is built from secrets. The agent fills a template in when it deploys. The manifest and the release keep the template, and the filled value is a secret: it is redacted like one. A variable is in one of `plain`, `secret` and `template`. Names that start with `BERTHY_` are reserved. |
-| `env.template.<VAR>` | both | string | none | The variable's template: text with `${NAME}` where the value of the secret NAME goes, such as `postgres://app:${DB_PASSWORD}@db:5432/app`. `$$` writes one `$`, and any other `$` is an error. There are no defaults, no nesting and no references to variables. A reference cannot ask for URL encoding: the hex value `berthy secret generate` makes by default needs none, but a password with `@` or `/` does, so use one that has none. |
+| `env.template` | both | map | none | Variables whose value is built from secrets. The agent fills a template in when it deploys. The manifest and the release keep the template, and the filled value is a secret: it is redacted like one. A variable is in one of `plain`, `secret` and `template`. Names that start with `BERTHY_` are reserved. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `env.template.<VAR>` | both | string | none | The variable's template: text with `${NAME}` where the value of the secret NAME goes, such as `postgres://app:${DB_PASSWORD}@db:5432/app`. `$$` writes one `$`, and any other `$` is an error. There are no defaults, no nesting and no references to variables. A reference cannot ask for URL encoding: the hex value `berthy secret generate` makes by default needs none, but a password with `@` or `/` does, so use one that has none. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `deploy` | image | map | none | How a rollout of a new version runs. |
 | `deploy.deploy_timeout` | image | duration | `120s` | Maximum time an image rollout waits for another replica of the new version to become healthy. Each increase in healthy replicas and each verified role starts a fresh window. Only a new high count of distinct healthy replicas renews the current role's window. |
 | `deploy.drain_timeout` | image | duration | `30s` | Time the old version gets to finish its requests. Once Berthy confirms the new replicas are healthy, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. |
 | `deploy.start_attempts` | image | integer | `3` | Failed task starts that a rollout tolerates before it gives up, from 1 to 10. |
-| `deploy.order` | image | string | none | How an update replaces each role's old version. `start-first` starts the new one beside the old one. `stop-first` stops the old one before the new one starts, so two versions never write a volume at once. Empty: `stop-first` for a role that mounts a read-write volume, and `start-first` for any other role. `config validate` warns about `start-first` on a role with a read-write volume, and about more than one replica of one. One of `start-first`, `stop-first`. |
-| `deploy.verify` | image | boolean | `true` | Whether a deploy checks, once the new version serves, that each role with a `port` answers on the shared network and that each of its `hostnames` answers from outside. A check that fails only warns: the deploy still succeeds. `false` turns both off. It does not turn off a role's `readiness`. |
+| `deploy.order` | image | string | none | How an update replaces each role's old version. `start-first` starts the new one beside the old one. `stop-first` stops the old one before the new one starts, so two versions never write a volume at once. Empty: `stop-first` for a role that mounts a read-write volume, and `start-first` for any other role. `config validate` warns about `start-first` on a role with a read-write volume, and about more than one replica of one. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. One of `start-first`, `stop-first`. |
+| `deploy.verify` | image | boolean | `true` | Whether a deploy checks, once the new version serves, that each role with a `port` answers on the shared network and that each of its `hostnames` answers from outside. A check that fails only warns: the deploy still succeeds. `false` turns both off. It does not turn off a role's `readiness`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `deploy.retain` | both | integer | `5` | The number of recent releases and, separately, terminal operation journals kept per app, at least 1. The applied release is kept as well. A value of 1 leaves no previous release for an ordinary rollback. |
 | `hooks` | image | map | none | Steps that run around a deploy. An overlay's list replaces the base manifest's. |
 | `hooks.pre_deploy` | image | list | none | Steps that run in order before the new version starts. A failed step stops the deploy. |
@@ -3445,31 +3445,31 @@ Roles belong to image apps.
 | --- | --- | --- | --- |
 | `service` | name | `<project>-<environment>-<app>-<role>` | The name of the role's Swarm service. Set it to adopt an existing service. |
 | `command` | list | the image's | The container's command, as a list. |
-| `entrypoint` | list | the image's | The container's entrypoint, as a list. `command` is passed to it as arguments. |
-| `user` | string | the image's | The user the container runs as: a name or a number, with a group after a colon, such as `1000:1000`. |
+| `entrypoint` | list | the image's | The container's entrypoint, as a list. `command` is passed to it as arguments. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `user` | string | the image's | The user the container runs as: a name or a number, with a group after a colon, such as `1000:1000`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `replicas` | integer | `1` | The number of replicas, at least 1. |
 | `port` | integer | none | The port the role listens on, from 0 to 65535. Needed for `hostnames`. |
 | `health` | map | the image's | Readiness for a Swarm image role. Set exactly one of `test` and `uptime`. |
 | `health.test` | list | none | The command, as a list that starts with `CMD` or `CMD-SHELL`. Exit code 0 means healthy. The image must contain the command. |
-| `health.uptime` | duration | none | How long each Swarm task must stay running before Berthy counts it as ready. Use a positive duration shorter than `deploy.deploy_timeout`, such as `20s`. Set uptime alone. Berthy disables Docker health checks for the role. |
+| `health.uptime` | duration | none | How long each Swarm task must stay running before Berthy counts it as ready. Use a positive duration shorter than `deploy.deploy_timeout`, such as `20s`. Set uptime alone. Berthy disables Docker health checks for the role. Needs 0.9.0 or later: set `min_version` to at least 0.9.0. |
 | `health.interval` | duration | 30s for test | Time between Docker command checks. |
 | `health.timeout` | duration | 30s for test | The longest one Docker command check may take. |
 | `health.start_period` | duration | 0s for test | Grace time after the container starts. Docker ignores command check failures during this time. |
 | `health.start_interval` | duration | Docker's for test | Time between command checks during the start period. Confirm Swarm support in your Docker version. |
 | `health.retries` | integer | 3 for test | Failed command checks in a row before Docker marks the container unhealthy, at least 1. |
-| `readiness` | map | none | Opt-in readiness for a Swarm image role on the shared network. Before a deploy records the new release, the overlay helper sends `GET path` to the role's `port` until it answers `status`. A role that is not ready within `timeout`, or before the deploy deadline, fails the deploy, and the previous version is restored. Needs `port`. `deploy.verify: false` does not turn it off. `readiness` needs the release that ships it: set `min_version` to that release. |
-| `readiness.path` | string | required | The path to request. It starts with `/`, uses URL characters, and must not hold a secret: plans and events show it. |
-| `readiness.status` | integer | `200` | The status that counts as ready, from 100 to 599. Redirects are not followed. |
-| `readiness.timeout` | duration | `30s` | How long the deploy waits for the role to be ready, from `1s` to `deploy.deploy_timeout`. The deploy deadline also bounds it. Left out, it is 30s, or `deploy.deploy_timeout` when that is shorter. |
+| `readiness` | map | none | Opt-in readiness for a Swarm image role on the shared network. Before a deploy records the new release, the overlay helper sends `GET path` to the role's `port` until it answers `status`. A role that is not ready within `timeout`, or before the deploy deadline, fails the deploy, and the previous version is restored. Needs `port`. `deploy.verify: false` does not turn it off. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `readiness.path` | string | required | The path to request. It starts with `/`, uses URL characters, and must not hold a secret: plans and events show it. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `readiness.status` | integer | `200` | The status that counts as ready, from 100 to 599. Redirects are not followed. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `readiness.timeout` | duration | `30s` | How long the deploy waits for the role to be ready, from `1s` to `deploy.deploy_timeout`. The deploy deadline also bounds it. Left out, it is 30s, or `deploy.deploy_timeout` when that is shorter. Not in a release yet: `min_version` can name the release that ships it once it is out. |
 | `volumes` | list | none | Named volumes to mount, each `name:/absolute/path`, with `:ro` or `:rw` at the end. A named volume, never a host path. |
 | `resources` | map | none | Resource limits of each container. |
 | `resources.cpu` | string | no limit | Cores, as a string such as `"0.5"`. |
 | `resources.memory` | string | no limit | Memory, such as `512M`, `1G` or `256MiB`. |
 | `hostnames` | list | none | Public hostnames of the role. They need `ingress` and `port`. A hostname belongs to one role. |
-| `logging` | map | none | The log driver and options of the role's containers. They replace Berthy's default log rotation, which is `max-size: 10m` and `max-file: 3` on `json-file` or `local`; any other driver gets nothing from Berthy unless the role sets `logging`. |
-| `logging.driver` | string | required | The Docker log driver, such as `json-file`, `local` or `journald`, or a plugin image. |
-| `logging.options` | map | none | Driver options, as strings, such as `max-size: 50m` and `max-file: "5"`. The role gets exactly these options. Quote a number. |
-| `logging.options.<option>` | string | none | The option's value, at most 1024 bytes. |
+| `logging` | map | none | The log driver and options of the role's containers. They replace Berthy's default log rotation, which is `max-size: 10m` and `max-file: 3` on `json-file` or `local`; any other driver gets nothing from Berthy unless the role sets `logging`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `logging.driver` | string | required | The Docker log driver, such as `json-file`, `local` or `journald`, or a plugin image. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `logging.options` | map | none | Driver options, as strings, such as `max-size: 50m` and `max-file: "5"`. The role gets exactly these options. Quote a number. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `logging.options.<option>` | string | none | The option's value, at most 1024 bytes. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 
 #### Hooks and migrations
 
@@ -3508,14 +3508,14 @@ Hooks and migrations belong to image apps. A step is either `backup` or `run`, n
 | --- | --- | --- | --- |
 | `app` | name | required | The app that mounts the volume, or that the command runs in. |
 | `volume` | string | none | What to back up: a volume, archived whole. For a Compose app, the key in the Compose file's top-level `volumes`; Berthy works out the real Docker name. For an image app, the name of a volume one of its roles mounts. A backup has exactly one of `volume` and `command`. |
-| `command` | list | none | What to back up instead of a volume: a command whose standard output is the backup, such as a database dump. The output is compressed and sent to the destination as it is produced, with nothing written to the server's disk. A command that exits non-zero, or writes nothing, fails the backup and nothing is kept. Restore it with `berthy restore KEY --exec`. |
-| `service` | name | none | For a command backup of a Compose app: the service whose running container runs the command. Not with `role`. |
-| `role` | name | none | For a command backup of an image app: the role whose environment, limits and named volumes the command's new container takes. Needed when the app has several roles. Not with `service`. |
-| `timeout` | duration | `1h` | For a command backup: the time limit of the command, from `1s` to `24h`. A command past it is stopped and the backup fails. |
+| `command` | list | none | What to back up instead of a volume: a command whose standard output is the backup, such as a database dump. The output is compressed and sent to the destination as it is produced, with nothing written to the server's disk. A command that exits non-zero, or writes nothing, fails the backup and nothing is kept. Restore it with `berthy restore KEY --exec`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `service` | name | none | For a command backup of a Compose app: the service whose running container runs the command. Not with `role`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `role` | name | none | For a command backup of an image app: the role whose environment, limits and named volumes the command's new container takes. Needed when the app has several roles. Not with `service`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `timeout` | duration | `1h` | For a command backup: the time limit of the command, from `1s` to `24h`. A command past it is stopped and the backup fails. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `schedule` | string | on demand | A five-field cron expression, read in the manifest's `timezone`, UTC by default. Without it the backup runs only on demand or from a deploy hook. |
 | `destination` | name | required | A key of `destinations`. |
 | `prefix` | string | `<app>/<volume>` | Where the backup's objects sit in the bucket, under `<project>/<environment>/`. A command backup has `<app>/command` in place of `<app>/<volume>`. |
-| `encrypt` | boolean | `false` | Encrypt the backup, the volume archive or the command's output, on the server before it is uploaded, with a key derived from the environment's state key. Restoring the stored object needs that key. Needs the release that ships it; set `min_version` to that release. |
+| `encrypt` | boolean | `false` | Encrypt the backup, the volume archive or the command's output, on the server before it is uploaded, with a key derived from the environment's state key. Restoring the stored object needs that key. Not in a release yet: `min_version` can name the release that ships it once it is out. |
 | `before` | name | none | For a volume backup: a job to run first, such as one that dumps a database. If it fails, the backup fails and nothing is uploaded. A command backup needs no such job. |
 | `retention` | map | none | How many backups to keep. |
 | `retention.keep` | integer or all | `all` | `all`, or a whole number of at least 1: keep that many of the newest successful backups. |
@@ -3568,17 +3568,17 @@ A probe has exactly one of `http`, `tcp` and `service`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `reminder` | duration | `4h` | How often to repeat an alert while its check keeps failing, on every channel. `0s` turns reminders off. |
-| `deploys` | string | `failed` | Which deploys and rollbacks send a message when they end, on every channel. One of `failed`, `all`, `none`. |
+| `reminder` | duration | `4h` | How often to repeat an alert while its check keeps failing, on every channel. `0s` turns reminders off. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `deploys` | string | `failed` | Which deploys and rollbacks send a message when they end, on every channel. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. One of `failed`, `all`, `none`. |
 | `telegram` | map | none | Alerts to one Telegram chat. |
 | `telegram.bot_token_secret` | secret name | required | The secret that holds the bot token. |
 | `telegram.chat_id` | string | required | A numeric chat ID, or `@channel_name`. Quote it. |
-| `webhook` | map | none | Alerts as an HTTP POST of a small JSON document: `project`, `environment`, `kind` (`check`, `deploy` or `test`), `name`, `state`, `detail`, `since` and `text`, the line Telegram would get. It holds no application output and no secret value. |
-| `webhook.url_secret` | secret name | required | The secret that holds the URL, an `http` or `https` URL with a host. The URL is often the credential, so it is never in the manifest. |
-| `heartbeat` | map | none | Dead man's switch: the agent sends one `GET` to a URL every `interval` while it runs and Docker answers, with a 5-second timeout and no retries. A service that watches for the pings raises the alarm when they stop. `berthy checks` and `doctor` show a `heartbeat` entry with the time of the last accepted ping. It is `unknown` when the URL cannot be reached, and it never alerts. |
-| `heartbeat.url_secret` | secret name | required | The secret that holds the URL, an `http` or `https` URL with a host. A 2xx answer counts as accepted. |
-| `heartbeat.interval` | duration | `1m` | Time between pings. At least `10s`. A change applies within a minute. |
-| `webhook.headers_secret` | secret name | none | The secret that holds request headers, `name=value,name=value`, for example an `Authorization` header. |
+| `webhook` | map | none | Alerts as an HTTP POST of a small JSON document: `project`, `environment`, `kind` (`check`, `deploy` or `test`), `name`, `state`, `detail`, `since` and `text`, the line Telegram would get. It holds no application output and no secret value. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `webhook.url_secret` | secret name | required | The secret that holds the URL, an `http` or `https` URL with a host. The URL is often the credential, so it is never in the manifest. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `heartbeat` | map | none | Dead man's switch: the agent sends one `GET` to a URL every `interval` while it runs and Docker answers, with a 5-second timeout and no retries. A service that watches for the pings raises the alarm when they stop. `berthy checks` and `doctor` show a `heartbeat` entry with the time of the last accepted ping. It is `unknown` when the URL cannot be reached, and it never alerts. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `heartbeat.url_secret` | secret name | required | The secret that holds the URL, an `http` or `https` URL with a host. A 2xx answer counts as accepted. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `heartbeat.interval` | duration | `1m` | Time between pings. At least `10s`. A change applies within a minute. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `webhook.headers_secret` | secret name | none | The secret that holds request headers, `name=value,name=value`, for example an `Authorization` header. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 
 #### `telemetry`
 

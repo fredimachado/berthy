@@ -181,7 +181,7 @@ func decorate(node map[string]any, path string) {
 	if !ok {
 		return
 	}
-	text := plain(k.Description)
+	text := plain(k.descriptionWithRelease())
 	switch k.Applies {
 	case "image":
 		text += " For image apps."
