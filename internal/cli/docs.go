@@ -11,7 +11,7 @@ import (
 // runDocs prints the manifest reference, or one section of it. It is local: it reads the reference built into this binary,
 // so it needs no agent, no manifest and no CLI configuration.
 func runDocs(args []string, out, errout io.Writer) int {
-	if code, ok := manualHelp(args, out, errout, "docs [SECTION]", nil, nil); ok {
+	if code, ok := manualHelp(args, out, errout, "docs", " [SECTION]", nil, nil); ok {
 		return code
 	}
 	var section string
@@ -47,7 +47,7 @@ func configSchemaFlags(overlay *bool) localFlags {
 func runConfigSchema(args []string, out, errout io.Writer) int {
 	var overlay bool
 	flags := configSchemaFlags(&overlay)
-	if code, ok := flags.help(args, out, errout, "config schema [flags]"); ok {
+	if code, ok := flags.help(args, out, errout, "config schema"); ok {
 		return code
 	}
 	if arg, ok := flags.parse(args); !ok {

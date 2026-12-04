@@ -31,14 +31,15 @@ type stateRestoreCLIFlags struct {
 func stateRestoreFlagSet(opts *stateRestoreCLIFlags, errout io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("state-restore", flag.ContinueOnError)
 	fs.SetOutput(errout)
-	fs.StringVar(&opts.projectFlag, "project", "", "project the snapshot belongs to")
-	fs.StringVar(&opts.manifestDir, "manifest-dir", manifest.DefaultDir(), "directory of the manifest, used when --project is omitted")
-	fs.StringVar(&opts.endpoint, "endpoint", "", "S3-compatible endpoint URL")
-	fs.StringVar(&opts.region, "region", "", "bucket region, when the storage needs one")
-	fs.StringVar(&opts.bucket, "bucket", "", "bucket name")
-	fs.StringVar(&opts.object, "object", "", "key of the snapshot, which ends in .db")
-	fs.StringVar(&opts.dir, "out", "", "directory to write the state into: created when missing, otherwise empty")
-	fs.StringVar(&opts.keyFile, "key-file", "", "the saved encryption key")
+	fs.Usage = func() { printFlagSetHelp(fs, errout, stateRestoreUsage) }
+	fs.StringVar(&opts.projectFlag, "project", "", "")
+	fs.StringVar(&opts.manifestDir, "manifest-dir", manifest.DefaultDir(), "")
+	fs.StringVar(&opts.endpoint, "endpoint", "", "")
+	fs.StringVar(&opts.region, "region", "", "")
+	fs.StringVar(&opts.bucket, "bucket", "", "")
+	fs.StringVar(&opts.object, "object", "", "")
+	fs.StringVar(&opts.dir, "out", "", "")
+	fs.StringVar(&opts.keyFile, "key-file", "", "")
 	return fs
 }
 

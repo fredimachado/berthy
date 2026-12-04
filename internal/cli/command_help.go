@@ -42,21 +42,28 @@ func hasHelpSubcommand(cmd, sub string) bool {
 	}) && len(strings.Fields(sub)) == 1
 }
 
-func printCommandHelp(out io.Writer, usage string, flags []string, takesValue func(string) bool) {
+func printCommandHelp(out io.Writer, command, usage string, flags []string, takesValue func(string) bool) {
 	fmt.Fprintln(out, "usage: berthy "+usage)
-	printHelpFlags(out, flags, takesValue)
+	printHelpFlags(out, command, flags, takesValue)
 }
 
-func printHelpFlags(out io.Writer, flags []string, takesValue func(string) bool) {
-	fmt.Fprintln(out, "Flags:")
-	for _, name := range flags {
+func printHelpFlags(out io.Writer, command string, flags []string, takesValue func(string) bool) {
+	const help = "-h, --help"
+	labels := make([]string, len(flags))
+	width := len(help)
+	for i, name := range flags {
+		label := name
 		if takesValue != nil && takesValue(name) {
-			fmt.Fprintf(out, "  %s VALUE\n", name)
-		} else {
-			fmt.Fprintln(out, "  "+name)
+			label += " VALUE"
 		}
+		labels[i] = label
+		width = max(width, len(label))
 	}
-	fmt.Fprintln(out, "  -h, --help  Show this help")
+	fmt.Fprintln(out, "Flags:")
+	for i, name := range flags {
+		fmt.Fprintf(out, "  %-*s  %s\n", width, labels[i], flagDescription(command, name))
+	}
+	fmt.Fprintf(out, "  %-*s  %s\n", width, help, flagDescription(command, help))
 }
 
 type readFlag struct {
@@ -97,14 +104,14 @@ func printReadHelp(out io.Writer, cmd string) {
 			flags = append(flags, name)
 		}
 	}
-	printCommandHelp(out, usage, flags, func(name string) bool { return readFlags[name].takesValue })
+	printCommandHelp(out, cmd, usage, flags, func(name string) bool { return readFlags[name].takesValue })
 	if cmd == "ps" {
 		fmt.Fprintln(out, "Lists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
 	}
 }
 
 // manualHelp uses the same value flags as the command's parser. It only interprets help in flag position.
-func manualHelp(args []string, out, errout io.Writer, usage string, flags, values []string) (int, bool) {
+func manualHelp(args []string, out, errout io.Writer, command, arguments string, flags, values []string) (int, bool) {
 	found, unknown := false, ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -127,7 +134,7 @@ func manualHelp(args []string, out, errout io.Writer, usage string, flags, value
 		fmt.Fprintf(errout, "unknown flag %s\n", unknown)
 		return 2, true
 	}
-	printCommandHelp(out, usage, slices.Concat(flags, values), func(name string) bool { return slices.Contains(values, name) })
+	printCommandHelp(out, command, command+arguments, slices.Concat(flags, values), func(name string) bool { return slices.Contains(values, name) })
 	return 0, true
 }
 
@@ -147,7 +154,7 @@ func localStringFlag(name string, target *string) localFlag {
 	return localFlag{name: name, takesValue: true, set: func(value string) { *target = value }}
 }
 
-func (flags localFlags) help(args []string, out, errout io.Writer, usage string) (int, bool) {
+func (flags localFlags) help(args []string, out, errout io.Writer, command string) (int, bool) {
 	var switches, values []string
 	for _, option := range flags {
 		if option.takesValue {
@@ -156,7 +163,7 @@ func (flags localFlags) help(args []string, out, errout io.Writer, usage string)
 			switches = append(switches, option.name)
 		}
 	}
-	return manualHelp(args, out, errout, usage, switches, values)
+	return manualHelp(args, out, errout, command, " [flags]", switches, values)
 }
 
 func (flags localFlags) parse(args []string) (string, bool) {
@@ -237,7 +244,7 @@ func printFlagSetHelp(fs *flag.FlagSet, out io.Writer, usage string) {
 		}
 	})
 	fmt.Fprintln(out, usage)
-	printHelpFlags(out, flags, func(name string) bool { return flagTakesValue(fs.Lookup(strings.TrimLeft(name, "-"))) })
+	printHelpFlags(out, fs.Name(), flags, func(name string) bool { return flagTakesValue(fs.Lookup(strings.TrimLeft(name, "-"))) })
 }
 
 func flagTakesValue(f *flag.Flag) bool {
@@ -292,7 +299,7 @@ func printChangeHelp(cmd string, f commandFlags, out, errout io.Writer) int {
 				flags = append(slices.Clone(flags), short)
 			}
 		}
-		printCommandHelp(out, changeHelpUsage(key), flags, func(name string) bool { return deploymentFlagTakesValue(cmd, name) })
+		printCommandHelp(out, key, changeHelpUsage(key), flags, func(name string) bool { return deploymentFlagTakesValue(cmd, name) })
 	}
 	if cmd == "config" && len(f.pos) == 0 {
 		return runConfigSchema([]string{"--help"}, out, errout)

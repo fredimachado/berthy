@@ -51,7 +51,7 @@ func agentTokenFlags(opts *agentTokenOptions) localFlags {
 func runAgentToken(args []string, out, errout io.Writer) int {
 	opts := agentTokenOptions{tokenScope: "read"}
 	flags := agentTokenFlags(&opts)
-	if code, ok := flags.help(args, out, errout, "agent token [flags]"); ok {
+	if code, ok := flags.help(args, out, errout, "agent "+agentTokenSubcommand); ok {
 		return code
 	}
 	if _, ok := flags.parse(args); !ok {

@@ -77,25 +77,25 @@ func contextFlagSet(subcommand string, opts *contextCLIFlags, errout io.Writer) 
 	fset := flag.NewFlagSet("context "+subcommand, flag.ContinueOnError)
 	fset.SetOutput(errout)
 	fset.Usage = func() { fmt.Fprintln(errout, contextUsage) }
-	fset.StringVar(&opts.config, "config", "", "CLI configuration file")
+	fset.StringVar(&opts.config, "config", "", "")
 	if subcommand != "list" {
-		fset.StringVar(&opts.env, "e", "", "environment")
-		fset.StringVar(&opts.project, "project", "", "project")
+		fset.StringVar(&opts.env, "e", "", "")
+		fset.StringVar(&opts.project, "project", "", "")
 	}
 	switch subcommand {
 	case "current":
-		fset.StringVar(&opts.dir, "manifest-dir", manifest.DefaultDir(), "manifest directory")
-		fset.BoolVar(&opts.asJSON, "json", false, "print JSON")
+		fset.StringVar(&opts.dir, "manifest-dir", manifest.DefaultDir(), "")
+		fset.BoolVar(&opts.asJSON, "json", false, "")
 	case "add":
-		fset.StringVar(&opts.rawURL, "url", "", "agent URL")
-		fset.StringVar(&opts.tokenEnv, "token-env", "", "environment variable that holds the token")
-		fset.StringVar(&opts.host, "host", "", "label that groups this entry in berthy ui")
-		fset.BoolVar(&opts.saveToken, "save-token", false, "save the token in the credential store")
+		fset.StringVar(&opts.rawURL, "url", "", "")
+		fset.StringVar(&opts.tokenEnv, "token-env", "", "")
+		fset.StringVar(&opts.host, "host", "", "")
+		fset.BoolVar(&opts.saveToken, "save-token", false, "")
 	case "list":
-		fset.BoolVar(&opts.asJSON, "json", false, "print JSON")
-		fset.BoolVar(&opts.check, "check", false, "check each agent")
+		fset.BoolVar(&opts.asJSON, "json", false, "")
+		fset.BoolVar(&opts.check, "check", false, "")
 	case "remove":
-		fset.BoolVar(&opts.deleteToken, "delete-token", false, "delete the stored token")
+		fset.BoolVar(&opts.deleteToken, "delete-token", false, "")
 	}
 	return fset
 }

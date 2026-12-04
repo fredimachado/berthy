@@ -27,7 +27,7 @@ func runSkill(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(out, skillUsage)
 		fmt.Fprintln(out, skillPrintUsage)
 		fmt.Fprintln(out, skillInstallUsage)
-		printHelpFlags(out, nil, nil)
+		printHelpFlags(out, "skill", nil, nil)
 		return 0
 	}
 	if len(args) != 0 {
@@ -50,7 +50,7 @@ func stampedSkill() string {
 
 func runSkillPrint(args []string, out, errout io.Writer) int {
 	if len(args) == 1 && isHelpFlag(args[0]) {
-		printCommandHelp(out, "skill print", nil, nil)
+		printCommandHelp(out, "skill print", "skill print", nil, nil)
 		return 0
 	}
 	if len(args) != 0 {
@@ -70,11 +70,11 @@ func runSkillInstall(args []string, out, errout io.Writer) int {
 	fs := flag.NewFlagSet("skill install", flag.ContinueOnError)
 	fs.SetOutput(errout)
 	fs.Usage = func() { fmt.Fprintln(errout, skillInstallUsage) }
-	fs.Func("dir", "skills directory", func(value string) error {
+	fs.Func("dir", "", func(value string) error {
 		dir, dirGiven = value, true
 		return nil
 	})
-	user := fs.Bool("user", false, "install under the user's home folder")
+	user := fs.Bool("user", false, "")
 	helpArgs := flagSetHelpArgs(fs, args)
 	if helpArgs != nil {
 		args = helpArgs

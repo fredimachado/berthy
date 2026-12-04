@@ -1,18 +1,18 @@
 usage: berthy deploy [APP] [flags]
 Flags:
-  -e VALUE
-  --project VALUE
-  --config VALUE
-  --json
-  --lock-wait VALUE
-  --dry-run
-  --diff
-  --detailed-exitcode
-  --request-id VALUE
-  --manifest-dir VALUE
-  --version VALUE
-  --commit VALUE
-  --adopt
-  --replace-existing
-  --allow-recreate
-  -h, --help  Show this help
+  -e VALUE              Select the environment (defaults to BERTHY_ENV)
+  --project VALUE       Select the project
+  --config VALUE        Use this CLI configuration file
+  --json                Print output as JSON
+  --lock-wait VALUE     Time to wait for a deploy lock held by an operation or run
+  --dry-run             Preview what would happen without making changes
+  --diff                Compare the applied and planned fields
+  --detailed-exitcode   With --dry-run, exit 5 for changes, 0 for none, or 1 on failure
+  --request-id VALUE    Use this request ID to retry without repeating the change
+  --manifest-dir VALUE  Read the manifest from this directory
+  --version VALUE       Image tag, digest, or full ref. Repeat APP=REF for a batch
+  --commit VALUE        Git commit to record for the change
+  --adopt               Take over an existing service or Compose project (admin)
+  --replace-existing    Take over an existing ingress route or DNS record (admin)
+  --allow-recreate      Allow changes that would recreate a stateful app (admin)
+  -h, --help            Show this help

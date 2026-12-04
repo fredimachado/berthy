@@ -56,7 +56,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		if cmd == "help" && len(args) != 0 {
 			if len(args) == 1 && isHelpFlag(args[0]) {
 				fmt.Fprintln(out, commandHelpUsage)
-				printHelpFlags(out, nil, nil)
+				printHelpFlags(out, "help", nil, nil)
 				return 0
 			}
 			return runNamedHelp(args, out, errout, dir)
@@ -117,7 +117,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		if cmd == "mcp" {
 			flags = mcp.ValueFlags()
 		}
-		if code, ok := manualHelp(args, out, errout, cmd+" [flags]", nil, flags); ok {
+		if code, ok := manualHelp(args, out, errout, cmd, " [flags]", nil, flags); ok {
 			return code
 		}
 		ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
