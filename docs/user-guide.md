@@ -180,6 +180,7 @@ You need:
 - A Linux server with **systemd**, on a supported CPU architecture (amd64 or arm64). Docker Engine 25 or newer is fine; if Docker is missing, setup installs it.
 - A **private address** on that server. This guide uses `192.168.50.5`. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
 - An account that is `root` or can run `sudo` **without a password prompt**. Setup runs `sudo -n` and never asks for a password.
+- If that account is not `root`, a writable `/dev/shm` (tmpfs). Setup stages there what it sends to `sudo`, such as the agent binary and the encryption key.
 - Over SSH, a working `ssh` on your laptop. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key.
 - The repository checked out, so setup can read `network`, `protected` and the server's SSH destination (`servers`) from the manifest. Run it from the repository root.
 
@@ -3190,7 +3191,7 @@ The order:
      --key-file ~/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key --config ~/.config/berthy/config.json
    ```
 
-   Automatic remote setup wraps the key for the `cli_key` download. This rebuild's `--key-file` path is different: setup sends the key bytes themselves over SSH. On the server your login user stages them in a private folder in `/dev/shm`, which is kept in memory, and setup removes the folder when the step ends. sudo never receives the key on its input, so a sudo that records input (`log_input`) does not record it.
+   Automatic remote setup wraps the key for the `cli_key` download. This rebuild's `--key-file` path is different: setup sends the key bytes themselves over SSH. On the server your login user stages them in a private folder in the memory-backed `/dev/shm`, and setup removes the folder when the step ends. sudo never receives the key on its input, so a sudo that records input (`log_input`) does not record it.
 
    Setup makes the managed parent directories traversable by the `berthy` user, installs your key instead of making one, gives the restored state to that user, installs the agent and starts it on that state. Secrets, history and the audit log are back. If a state directory exists but no key, setup stops and tells you to pass `--key-file`; it never replaces a key that is there.
 

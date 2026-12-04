@@ -51,7 +51,8 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// stageParent is where a sudo script's standard input is staged: tmpfs, so the value never reaches a disk.
+// stageParent is where a sudo script's standard input is staged: memory-backed /dev/shm, in a private folder removed when the
+// command ends.
 var stageParent = "/dev/shm"
 
 // stageFailed is the exit code of a run whose input could not be staged. The setup scripts use no 125, and 255 is ssh's own.
