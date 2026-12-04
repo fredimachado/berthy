@@ -13,7 +13,10 @@ import (
 
 func TestReadKeyRefusesWrongMode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(path, bytes.Repeat([]byte{7}, 32), 0644); err != nil {
+	if err := os.WriteFile(path, bytes.Repeat([]byte{7}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := readKey(path)
