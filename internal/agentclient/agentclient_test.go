@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -109,8 +110,57 @@ func TestResolveRefusesWithoutEchoingValues(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(t.TempDir(), "missing.json")
-	if _, err := Resolve(missing, Selector{Environment: "dev"}); err == nil || err.Error() != "cannot read config "+missing {
+	wantMissing := "no context for demo/dev in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	if _, err := Resolve(missing, Selector{Project: "demo", Environment: "dev"}); err == nil || err.Error() != wantMissing {
 		t.Errorf("missing file: %v", err)
+	}
+	if _, err := Resolve(missing, Selector{Environment: "prod"}); err == nil || err.Error() != "no context for prod in "+missing+": berthy setup writes one, or add it with berthy context add" {
+		t.Errorf("missing file without a project: %v", err)
+	}
+	dir := t.TempDir()
+	if _, err := Resolve(dir, Selector{Project: "demo", Environment: "dev"}); err == nil || err.Error() != "cannot read config "+dir {
+		t.Errorf("unreadable path: %v", err)
+	}
+}
+
+func TestMissingContextEscapesThePath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing\n\x1b[31m.json")
+	err := missingContext(path, Selector{Project: "notes", Environment: "prod"})
+	want := "no context for notes/prod in " + filepath.Join(dir, "missing") + ` \x1b[31m.json` + ": berthy setup writes one, or add it with berthy context add"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestResolveEscapesAnUnreadableControlPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing\n\x1b[31m.json")
+	if _, err := os.ReadFile(path); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("OS treats this name as missing rather than unreadable")
+	}
+	_, err := Resolve(path, Selector{Project: "notes", Environment: "prod"})
+	want := "cannot read config " + filepath.Join(dir, "missing") + ` \x1b[31m.json`
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestResolveMissingConfigUsesManifestProject(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	dir := writeComposeProject(t, strings.Replace(imageManifest, "project: demo", "project: notes", 1), "")
+	want := "no context for notes/prod in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	if _, err := Resolve(missing, Selector{Environment: "prod", ManifestDir: dir}); err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestResolveMissingConfigIgnoresABadManifest(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	bad := writeComposeProject(t, "network: demo\n", "")
+	want := "no context for prod in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	if _, err := Resolve(missing, Selector{Environment: "prod", ManifestDir: bad}); err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
 	}
 }
 

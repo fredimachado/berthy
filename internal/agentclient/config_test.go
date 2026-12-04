@@ -30,22 +30,26 @@ func TestPutRefuses(t *testing.T) {
 	good := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
 	longHost := strings.Repeat("a", 64)
 	const spacedHost, escapeHost = "bad label", "rack\x1b"
+	const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 ASCII letters and digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
 	for _, tc := range []struct {
 		name, project, env string
 		e                  Environment
+		want               string
 	}{
-		{"invalid project", "Bad Project", "dev", good},
-		{"invalid environment", "demo", "Prod", good},
-		{"project and environment too long together", strings.Repeat("p", 30), strings.Repeat("e", 30), good},
-		{"URL with a user", "demo", "dev", Environment{URL: "http://user:pw@127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}},
-		{"URL with a query", "demo", "dev", Environment{URL: "http://127.0.0.1:9000?x=1", TokenEnv: "BERTHY_TEST_TOKEN"}},
-		{"https", "demo", "dev", Environment{URL: "https://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}},
-		{"URL without a host", "demo", "dev", Environment{URL: "http://", TokenEnv: "BERTHY_TEST_TOKEN"}},
-		{"variable with a dash", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY-TEST"}},
-		{"variable with a leading digit", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "1TOKEN"}},
-		{"host with a space", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: spacedHost}},
-		{"host too long", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: longHost}},
-		{"host with an escape", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: escapeHost}},
+		{"invalid project", "Bad Project", "dev", good, ""},
+		{"invalid environment", "demo", "Prod", good, ""},
+		{"project and environment too long together", strings.Repeat("p", 30), strings.Repeat("e", 30), good, ""},
+		{"URL with a user", "demo", "dev", Environment{URL: "http://user:pw@127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
+		{"URL with a query", "demo", "dev", Environment{URL: "http://127.0.0.1:9000?x=1", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
+		{"https", "demo", "dev", Environment{URL: "https://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
+		{"URL without a host", "demo", "dev", Environment{URL: "http://", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
+		{"variable with a dash", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY-TEST"}, ""},
+		{"variable with a leading digit", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "1TOKEN"}, ""},
+		{"host with a space", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: spacedHost}, hostLabelRefusal},
+		{"host too long", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: longHost}, hostLabelRefusal},
+		{"host with an escape", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: escapeHost}, hostLabelRefusal},
+		{"host looks like USER@SERVER", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: "ops@192.0.2.10"}, hostLabelRefusal},
+		{"host with a non-ASCII letter", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: "café"}, hostLabelRefusal},
 	} {
 		c := Config{}
 		changed, err := c.Put(tc.project, tc.env, tc.e)
@@ -53,7 +57,10 @@ func TestPutRefuses(t *testing.T) {
 			t.Errorf("%s: changed=%v err=%v", tc.name, changed, err)
 			continue
 		}
-		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b"} {
+		if tc.want != "" && err.Error() != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, err, tc.want)
+		}
+		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b", "ops@192.0.2.10", "café"} {
 			if strings.Contains(err.Error(), leaked) {
 				t.Errorf("%s: the refusal repeats %q: %v", tc.name, leaked, err)
 			}
