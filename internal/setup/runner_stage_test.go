@@ -11,8 +11,8 @@ import (
 )
 
 // stagingFixture puts a fake sudo first on PATH that records its standard input, as sudo's log_input does, and passes it on
-// to the command it runs. Staging goes to a temporary parent folder, because macOS has no /dev/shm. It returns the recorded
-// input's path and the staging parent.
+// to the command it runs, with STAGER_PID set to the shell that ran it. Staging goes to a temporary parent folder, because
+// macOS has no /dev/shm. It returns the recorded input's path and the staging parent.
 func stagingFixture(t *testing.T) (string, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -20,7 +20,7 @@ func stagingFixture(t *testing.T) (string, string) {
 	}
 	bin := t.TempDir()
 	record := filepath.Join(t.TempDir(), "sudo-input")
-	fake := "#!/bin/sh\n[ \"$1\" = -n ] || exit 99\nshift\ntee \"$SUDO_INPUT_RECORD\" | \"$@\"\n"
+	fake := "#!/bin/sh\n[ \"$1\" = -n ] || exit 99\nshift\nSTAGER_PID=$PPID\nexport STAGER_PID\ntee \"$SUDO_INPUT_RECORD\" | \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +119,30 @@ func TestStagingFailureIsRefused(t *testing.T) {
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Errorf("the script ran after staging failed: %v", err)
+			}
+		})
+	}
+}
+
+// A signal to the stager while the script runs ends the command with 129 once the script finishes, and the trap still removes
+// the staged input.
+func TestStagerSignalStillRemovesTheInput(t *testing.T) {
+	for name, run := range stagedRuns() {
+		t.Run(name, func(t *testing.T) {
+			_, parent := stagingFixture(t)
+			res, err := run(context.Background(), `cat >/dev/null; kill -TERM "$STAGER_PID"`, []byte("secret"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Code != 129 {
+				t.Errorf("code %d, want 129; stderr %q", res.Code, res.Stderr)
+			}
+			left, err := os.ReadDir(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(left) != 0 {
+				t.Errorf("the signal left %d entries in the staging folder", len(left))
 			}
 		})
 	}
