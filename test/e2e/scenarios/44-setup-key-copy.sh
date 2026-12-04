@@ -41,7 +41,18 @@ started_a=1
 bash "$fixture" start "$server_a" >/dev/null 2>&1 || { echo "could not start fixture A" >&2; exit 1; }
 ip_a=$(bash "$fixture" ip "$server_a") || exit 1
 remote() { bash "$fixture" exec "$server_a" "$@"; }
-remote sh -c 'printf "%s\n" "Defaults log_output" "Defaults !compress_io" "Defaults iolog_dir=/var/log/sudo-io" > /etc/sudoers.d/key-copy && chmod 0440 /etc/sudoers.d/key-copy && visudo -cf /etc/sudoers.d/key-copy' >/dev/null 2>&1 || { echo "could not enable sudo recording" >&2; exit 1; }
+# sudo records what it relays in both directions, so setup's secrets must never pass through sudo's own input.
+record_sudo() {
+  bash "$fixture" exec "$1" sh -c 'printf "%s\n" "Defaults log_input" "Defaults log_output" "Defaults !compress_io" "Defaults iolog_dir=/var/log/sudo-io" > /etc/sudoers.d/key-copy && chmod 0440 /etc/sudoers.d/key-copy && visudo -cf /etc/sudoers.d/key-copy' >/dev/null 2>&1
+}
+# sudo_io SERVER FILE writes everything sudo recorded on SERVER to FILE, as hex.
+sudo_io() {
+  bash "$fixture" exec "$1" sh -c 'find /var/log/sudo-io -type f -exec cat {} +' 2>/dev/null | od -An -v -tx1 | tr -d ' \n' > "$2"
+}
+# A control value sudo relays on its input over setup's own SSH path proves the recording holds input.
+stdin_control="berthy-stdin-control-$nonce"
+sudo_input_control() { printf '%s' "$stdin_control" | ssh -o BatchMode=yes -T -- "ops@$1" "sudo -n sh -c 'cat >/dev/null'"; }
+record_sudo "$server_a" || { echo "could not enable sudo recording" >&2; exit 1; }
 key="/var/lib/berthy/environments/$PROJECT/$ENVN/key"
 cfg="$RUN/key-copy-cli.json"
 setup=("$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server_a" --listen "$ip_a:7710" --network "$NETWORK" --binary "$BIN" --manifest-dir "$RUN/key-copy-empty" --config "$cfg" --json)
@@ -103,13 +114,27 @@ check test "$code" -eq 0
 check jq -e --arg path "$first" '.key_copy == $path and ([.steps[] | select(.step == "cli_key" and .status == "ok")] | length == 1)' <<<"$out" >/dev/null
 record > "$private/current"
 check cmp -s "$private/one" "$private/current"
+cluster_value="cluster-credential-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+printf '%s\n' "$cluster_value" > "$private/cluster-value"
+"$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server_a" --manifest-dir "$RUN/key-copy-empty" --config "$cfg" --json --cluster-secret SERVER_TG <"$private/cluster-value" >"$private/cluster-out" 2>/dev/null; code=$?
+label="cluster credential setup"
+check test "$code" -eq 0
+check jq -e '[.steps[] | select(.step == "cluster_secret" and .status == "changed")] | length == 1' "$private/cluster-out"
+label="sudo input control on A"
+check sudo_input_control "$server_a"
 # Search the recorded bytes without printing the key or matching output.
-if ! remote sh -c 'find /var/log/sudo-io -type f -exec cat {} +' 2>/dev/null | od -An -v -tx1 | tr -d ' \n' > "$private/io"; then
+if ! sudo_io "$server_a" "$private/io"; then
   echo "setup key copy check failed: sudo recording capture" >&2; exit 1
 fi
 label="sudo recording control"
 control=$(printf 'berthy-key-wrap/1 ok' | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
 check grep -Fq -- "$control" "$private/io"
+label="sudo input recording control on A"
+control=$(printf '%s' "$stdin_control" | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
+check grep -Fq -- "$control" "$private/io"
+label="sudo recording contains the cluster credential"
+encoded=$(printf '%s' "$cluster_value" | hex) 2>/dev/null || { echo "setup key copy check failed: credential encoding" >&2; exit 1; }
+if ! absent "$encoded" "$private/io"; then echo "setup key copy check failed: sudo recording scan for the cluster credential" >&2; exit 1; fi
 # Raw bytes and textual encodings are checked independently, as hex.
 label="sudo recording contains key material"
 key_forms "$first" 2>/dev/null || { echo "setup key copy check failed: key encoding" >&2; exit 1; }
@@ -230,12 +255,43 @@ record > "$private/three"
 started_b=1
 bash "$fixture" start "$server_b" >/dev/null 2>&1 || { echo "could not start fixture B" >&2; exit 1; }
 ip_b=$(bash "$fixture" ip "$server_b") || exit 1
+record_sudo "$server_b" || { echo "could not enable sudo recording on B" >&2; exit 1; }
+# Without HTTP from this machine, verify sends the new admin token to the doctor probe on B.
+operator_ip=$(ip -4 route get "$ip_b" | awk '{for (i=1; i<NF; i++) if ($i=="src") print $(i+1)}') || { echo "operator route unavailable" >&2; exit 1; }
+iface=$(bash "$fixture" exec "$server_b" ip -o -4 addr show to "$ip_b/32" | awk '{print $2}') || { echo "fixture B interface unavailable" >&2; exit 1; }
+[[ $operator_ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && $iface =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "could not identify the operator route to B" >&2; exit 1; }
+bash "$fixture" exec "$server_b" iptables -w -I INPUT -i "$iface" -s "$operator_ip/32" -d "$ip_b/32" -p tcp --dport 7710 -j REJECT --reject-with tcp-reset || { echo "could not block operator HTTP to B" >&2; exit 1; }
 out=$("$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server_b" --listen "$ip_b:7710" --network "$NETWORK" --binary "$BIN" --manifest-dir "$RUN/key-copy-empty" --config "$RUN/key-copy-b.json" --key-file "$third" --json </dev/null 2>/dev/null); code=$?
 label="rebuilt server"
 check test "$code" -eq 0
 check jq -e '[.steps[] | select(.step == "cli_key" and .status == "ok")] | length == 1' <<<"$out" >/dev/null
 b_sum=$(bash "$fixture" exec "$server_b" sha256sum "$key" | cut -d' ' -f1)
 check test "$b_sum" = "$(sum "$third")"
+label="rebuilt server verified on the server"
+check jq -e 'any(.steps[]; .step == "verify" and .status == "ok" and (.detail | contains("checked on the server")))' <<<"$out"
+b_token=$(jq -er '.token | select(startswith("bty."))' <<<"$out") || { echo "rebuild did not return a token" >&2; exit 1; }
+label="sudo input control on B"
+check sudo_input_control "$server_b"
+if ! sudo_io "$server_b" "$private/io-b"; then
+  echo "setup key copy check failed: sudo recording capture on B" >&2; exit 1
+fi
+label="sudo recording control on B"
+control=$(printf '%s' "$stdin_control" | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
+check grep -Fq -- "$control" "$private/io-b"
+# The key step prints the uploaded key's SHA-256, so B's recording holds the step that received the key.
+control=$(sum "$third" | tr -d '\n' | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
+check grep -Fq -- "$control" "$private/io-b"
+label="sudo recording on B contains the admin token"
+encoded=$(printf '%s' "$b_token" | hex) 2>/dev/null || { echo "setup key copy check failed: token encoding" >&2; exit 1; }
+if ! absent "$encoded" "$private/io-b"; then echo "setup key copy check failed: sudo recording scan on B for the admin token" >&2; exit 1; fi
+label="sudo recording on B contains key material"
+key_forms "$third" 2>/dev/null || { echo "setup key copy check failed: key encoding" >&2; exit 1; }
+if ! absent "$raw" "$private/io-b"; then echo "setup key copy check failed: sudo recording scan on B for the key" >&2; exit 1; fi
+for form in "${forms[@]}"; do
+  encoded=$(printf %s "$form" | hex) 2>/dev/null || { echo "setup key copy check failed: key encoding" >&2; exit 1; }
+  if ! absent "$encoded" "$private/io-b"; then echo "setup key copy check failed: sudo recording scan on B for the key" >&2; exit 1; fi
+done
+unset b_token
 record > "$private/current"
 check cmp -s "$private/three" "$private/current"
 out=$("${setup[@]}" --verbose </dev/null 2>"$private/verbose"); code=$?
