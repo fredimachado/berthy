@@ -1533,7 +1533,7 @@ To turn the network and outside checks off for an app, set `deploy.verify: false
 | `--commit <sha>` | The commit the manifest and the image come from. Recorded with the release. Default: `HEAD` of the manifest directory's git checkout, when there is one. |
 | `--manifest-dir <dir>` | Where `berthy.yml`, the overlay and the Compose files are. Defaults to manifest discovery. |
 | `--dry-run` | Print the plan. Change nothing. |
-| `--allow-recreate` | Allow a `stateful` Compose app's services to be recreated. Needs an `admin` token. |
+| `--allow-recreate` | Allow recreating, removing or scaling down a `stateful` Compose app's containers. Needs an `admin` token. |
 | `--adopt` | Take over a service or Compose project that already runs, instead of creating one. Needs an `admin` token. |
 | `--replace-existing` | With managed ingress, take over a route or DNS record that Berthy did not create. Needs an `admin` token. |
 | `--request-id <id>` | A retry key: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit; any other value is refused with exit `2`. The CLI makes a random one. If every answer is lost, it prints the id; `berthy follow <id>` then follows the operation it admitted instead of starting another. Passing the same id again also retries the same request safely. |
@@ -1608,7 +1608,7 @@ Each line is the time in UTC, the source and the message. The source is the role
 | `--tail <n>` | Last `n` lines first. Default 100, at most 1000. |
 | `--since <when>` | A duration (`10m`, `2h`) or an RFC 3339 time. |
 | `--grep <regex>` | Only lines that match this regular expression. |
-| `--role <name>` | Only one role of an image app. |
+| `--role <name>` | Show logs for one image app role, Compose service, or Swarm service. |
 | `--replica <id>` | Only one replica. Use the task id or the container id that `describe` shows, or a prefix of at least 6 characters of either, such as the 12 characters a log line shows. A prefix that matches more than one replica is refused: give more characters. |
 
 Berthy reads logs straight from Docker and stores none. Anything that looks like a managed secret value is shown as `[redacted]`. For history and search, send logs to a log backend from your apps.
@@ -3283,7 +3283,7 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | `apply` | deploy | `--dry-run`, `--manifest-dir`, `--commit` | Apply the environment settings of the manifest (probes, peers, alerts, destinations, telemetry and the rest) without deploying an app. Prints the changes, or `no changes`. Refused while the lock is held. |
 | `rollback <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--to`, `--revert-schema`, `--adopt`, `--replace-existing`, `--allow-recreate` | Return to the previous release, or the one named by `--to`. The environment's settings stay as they are. |
 | `restart <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role` | Restart an app's tasks or containers. |
-| `scale <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role`, `--replicas` (required) | Change the replica count of an image app. (`--manifest-dir` is accepted and not read.) |
+| `scale <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role`, `--replicas` (required) | Change the replica count of an image app. `--manifest-dir` is used for project selection when `--project` is omitted. |
 | `diagnostics <operation id>` | deploy | none | Evidence of a failed operation. |
 | `follow <request id>` | deploy | none | Find the operation this token admitted under a request id and follow it to its end, as the command that sent it would have. It admits nothing again. |
 | `lock acquire` | deploy | `--dry-run`, `-m`/`--message` (required) | Freeze deploys. |

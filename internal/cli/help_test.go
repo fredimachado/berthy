@@ -64,6 +64,30 @@ func TestHostFlagHelpUsesCommandMeaning(t *testing.T) {
 	}
 }
 
+func TestMCPHelpRequiresExplicitEnvironment(t *testing.T) {
+	got := commandFlagDescriptions(t, []string{"help", "mcp"})["-e"]
+	if !strings.Contains(got, "Required explicitly") || strings.Contains(got, "BERTHY_ENV") {
+		t.Errorf("help mcp: -e description %q should require an explicit environment", got)
+	}
+}
+
+func TestStateRestoreParseErrorPrintsFlagHelp(t *testing.T) {
+	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
+	code, out, errs := runCLI("state-restore", "--bogus")
+	if code != 2 || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	for _, want := range []string{
+		"flag provided but not defined: -bogus\n",
+		stateRestoreUsage + "\n",
+		"Saved encryption key for opening the snapshot",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr %q is missing %q", errs, want)
+		}
+	}
+}
+
 func TestFlagHelpTableHasNoUnusedEntries(t *testing.T) {
 	printed := make(map[string]bool)
 	for key, args := range commandHelpArgs() {

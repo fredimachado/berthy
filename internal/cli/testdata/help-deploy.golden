@@ -14,5 +14,5 @@ Flags:
   --commit VALUE        Git commit to record for the change
   --adopt               Take over an existing service or Compose project (admin)
   --replace-existing    Take over an existing ingress route or DNS record (admin)
-  --allow-recreate      Allow changes that would recreate a stateful app (admin)
+  --allow-recreate      Allow recreating, removing or scaling down stateful app containers (admin)
   -h, --help            Show this help
