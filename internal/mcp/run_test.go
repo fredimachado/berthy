@@ -53,7 +53,7 @@ func TestRunRefusesBadArguments(t *testing.T) {
 		{"unknown flag", []string{"-e", "dev", "--config", good, "--follow"}, 2, "unknown argument --follow"},
 		{"missing value", []string{"-e", "dev", "--config"}, 2, "missing value for --config"},
 		{"unknown environment", []string{"-e", "prod", "--config", good}, 1, "unknown environment"},
-		{"missing config file", []string{"-e", "dev", "--config", filepath.Join(t.TempDir(), "none.json")}, 1, "cannot read config"},
+		{"missing config file", []string{"-e", "dev", "--config", filepath.Join(t.TempDir(), "none.json")}, 1, "no context for"},
 	} {
 		var out, errs bytes.Buffer
 		if code := Run(t.Context(), tc.args, strings.NewReader(""), &out, &errs); code != tc.code || !strings.Contains(errs.String(), tc.want) || out.Len() != 0 || strings.Contains(errs.String(), testToken) {

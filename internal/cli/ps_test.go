@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -180,6 +181,29 @@ func TestPSRejectsInventoryWithoutReference(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPSWithAMissingConfigSaysNoContextYet(t *testing.T) {
+	isolatedUserConfig(t)
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	t.Setenv("BERTHY_CONFIG", missing)
+	code, out, errs := runCLI("ps", "-e", "prod", "--project", "notes")
+	want := "no context for notes/prod in " + missing + ": berthy setup writes one, or add it with berthy context add\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, out, errs, want)
+	}
+}
+
+func TestPSWithAnUnreadableConfigKeepsCannotRead(t *testing.T) {
+	isolatedUserConfig(t)
+	// A directory at the configuration path exists but cannot be read as the file.
+	dir := t.TempDir()
+	t.Setenv("BERTHY_CONFIG", dir)
+	code, out, errs := runCLI("ps", "-e", "prod", "--project", "notes")
+	want := "cannot read config " + dir + "\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d stdout %q stderr %q, want %q", code, out, errs, want)
 	}
 }
 

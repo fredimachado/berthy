@@ -5,7 +5,9 @@ import (
 	"berthy/internal/credstore/credtest"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -159,6 +161,13 @@ func TestContextCurrentRefusesInvalidEnvironmentVariable(t *testing.T) {
 func TestContextCurrentMakesResolutionErrorsTerminalSafe(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "missing\n\x1b[31m.json")
+	_, readErr := os.ReadFile(path)
+	safePath := agentclient.TerminalSafe(path)
+	want := "cannot read config " + safePath + "\n"
+	if errors.Is(readErr, fs.ErrNotExist) {
+		// A missing file (Linux and macOS accept this name) says there is no context yet.
+		want = "no context for prod in " + safePath + ": berthy setup writes one, or add it with berthy context add\n"
+	}
 	for _, json := range []bool{false, true} {
 		args := []string{"context", "current", "--config", path, "-e", "prod"}
 		if json {
@@ -166,7 +175,6 @@ func TestContextCurrentMakesResolutionErrorsTerminalSafe(t *testing.T) {
 		}
 		var out, errs bytes.Buffer
 		code := Run(args, &out, &errs)
-		want := "cannot read config " + filepath.Join(dir, "missing") + ` \x1b[31m.json` + "\n"
 		if code != 1 || out.Len() != 0 || errs.String() != want {
 			t.Errorf("json %t: code %d stdout %q stderr %q, want %q", json, code, out.String(), errs.String(), want)
 		}

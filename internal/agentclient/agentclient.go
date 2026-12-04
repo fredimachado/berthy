@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -196,23 +197,18 @@ type selectedEntry struct {
 func selectEntry(path string, sel Selector) (selectedEntry, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return selectedEntry{}, fmt.Errorf("cannot read config %s", path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return selectedEntry{}, missingContext(path, sel)
+		}
+		return selectedEntry{}, fmt.Errorf("%w %s", ErrUnreadable, path)
 	}
 	c, err := ParseConfig(b)
 	if err != nil {
 		return selectedEntry{}, err
 	}
-	project, env := sel.Project, sel.Environment
-	projectFrom := "--project"
-	if project == "" && sel.ManifestDir != "" {
-		name, ok, err := manifest.ProjectName(sel.ManifestDir)
-		if err != nil {
-			return selectedEntry{}, fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(sel.ManifestDir, "berthy.yml"))
-		}
-		if ok {
-			project = name
-			projectFrom = filepath.Join(sel.ManifestDir, "berthy.yml") + "#project"
-		}
+	project, env, projectFrom, err := resolveSelectorProject(sel)
+	if err != nil {
+		return selectedEntry{}, err
 	}
 	var entry Environment
 	switch {
@@ -247,6 +243,43 @@ func selectEntry(path string, sel Selector) (selectedEntry, error) {
 		return selectedEntry{}, err
 	}
 	return selectedEntry{scope.ID{Project: project, Environment: env}, entry, projectFrom}, nil
+}
+
+// resolveSelectorProject returns the project and environment the selector names, and where the project came from.
+// An empty project means the caller must pick one from the configuration.
+func resolveSelectorProject(sel Selector) (project, env, projectFrom string, err error) {
+	project, env = sel.Project, sel.Environment
+	projectFrom = "--project"
+	if project == "" && sel.ManifestDir != "" {
+		name, ok, err := manifest.ProjectName(sel.ManifestDir)
+		if err != nil {
+			return "", "", "", fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(sel.ManifestDir, "berthy.yml"))
+		}
+		if ok {
+			project = name
+			projectFrom = filepath.Join(sel.ManifestDir, "berthy.yml") + "#project"
+		}
+	}
+	return project, env, projectFrom, nil
+}
+
+// missingContext is the refusal when a command needs a context and the CLI configuration file is absent.
+// It names only the project and environment already known from the selector (a bad manifest is not reported here).
+func missingContext(path string, sel Selector) error {
+	project, env := sel.Project, sel.Environment
+	if project == "" && sel.ManifestDir != "" {
+		if name, ok, err := manifest.ProjectName(sel.ManifestDir); err == nil && ok {
+			project = name
+		}
+	}
+	switch {
+	case project != "" && env != "":
+		return fmt.Errorf("no context for %s/%s in %s: berthy setup writes one, or add it with berthy context add", project, env, path)
+	case env != "":
+		return fmt.Errorf("no context for %s in %s: berthy setup writes one, or add it with berthy context add", env, path)
+	default:
+		return fmt.Errorf("no context in %s: berthy setup writes one, or add it with berthy context add", path)
+	}
 }
 
 // InspectTarget selects a target without reading credentials or contacting the agent.

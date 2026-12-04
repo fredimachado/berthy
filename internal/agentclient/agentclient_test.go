@@ -109,8 +109,16 @@ func TestResolveRefusesWithoutEchoingValues(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(t.TempDir(), "missing.json")
-	if _, err := Resolve(missing, Selector{Environment: "dev"}); err == nil || err.Error() != "cannot read config "+missing {
+	wantMissing := "no context for demo/dev in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	if _, err := Resolve(missing, Selector{Project: "demo", Environment: "dev"}); err == nil || err.Error() != wantMissing {
 		t.Errorf("missing file: %v", err)
+	}
+	if _, err := Resolve(missing, Selector{Environment: "prod"}); err == nil || err.Error() != "no context for prod in "+missing+": berthy setup writes one, or add it with berthy context add" {
+		t.Errorf("missing file without a project: %v", err)
+	}
+	dir := t.TempDir()
+	if _, err := Resolve(dir, Selector{Project: "demo", Environment: "dev"}); err == nil || err.Error() != "cannot read config "+dir {
+		t.Errorf("unreadable path: %v", err)
 	}
 }
 
