@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"berthy/internal/agent"
@@ -21,6 +22,7 @@ import (
 type aliasFixture struct {
 	root string
 	file agent.File
+	busy net.Listener
 }
 
 func newAliasFixture(t *testing.T) *aliasFixture {
@@ -32,7 +34,7 @@ func newAliasFixture(t *testing.T) *aliasFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { busy.Close() })
-	return &aliasFixture{root: root, file: agent.File{Listen: busy.Addr().String(), DockerSocket: filepath.Join(root, "no-docker"),
+	return &aliasFixture{root: root, busy: busy, file: agent.File{Listen: busy.Addr().String(), DockerSocket: filepath.Join(root, "no-docker"),
 		Cluster: agent.ClusterConfig{StateDir: filepath.Join(root, "cluster-state"), KeyFile: filepath.Join(root, "cluster-key")}}}
 }
 
@@ -190,6 +192,8 @@ func TestAgentRefusesAStateDirWhoseDotDotFollowsASymlink(t *testing.T) {
 // A .. that follows no symlink means the same directory either way, so the agent opens the store there.
 func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	a, data := dotDotFixture(t)
+	// Stop after startup without serving so this test only exercises path resolution and state opening.
+	t.Setenv("BERTHY_STARTUP_RESULT", filepath.Join(a.root, "no-startup-directory", "result"))
 	a.add(t, "shop", filepath.Join(data, "hosted")+"/../envs/state", filepath.Join(data, "keys", "shop"))
 	a.key(t, a.file.Environments[0].KeyFile)
 	if err := os.Mkdir(a.file.Cluster.StateDir, 0o700); err != nil {
@@ -200,11 +204,60 @@ func TestAgentAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	}
 	// The opener must create the database at the accepted path.
 	state.AllowFreshDatabase(t, a.file.Environments[0].StateDir)
+	if err := a.busy.Close(); err != nil {
+		t.Fatal(err)
+	}
 	_, errout := a.run(t)
 	if strings.Contains(errout, "follows a symlink") {
 		t.Fatalf("refused: %s", errout)
 	}
 	if _, err := os.Stat(filepath.Join(data, "envs", "state", "state.db")); err != nil {
 		t.Fatalf("the store did not open in data/envs/state: %v; stderr %s", err, errout)
+	}
+}
+
+func TestAgentBindFailure(t *testing.T) {
+	for _, name := range []string{"address unavailable", "address in use"} {
+		t.Run(name, func(t *testing.T) {
+			a := newAliasFixture(t)
+			a.file.LogFormat = "json"
+			if name == "address unavailable" {
+				// Agent config requires a private, loopback or VPN address.
+				a.file.Listen = "192.168.255.254:7710"
+				probe, err := net.Listen("tcp", a.file.Listen)
+				if err == nil {
+					probe.Close()
+				}
+				if !errors.Is(err, syscall.EADDRNOTAVAIL) {
+					t.Skipf("test requires an unavailable local address, got %v", err)
+				}
+			}
+			stateDir := filepath.Join(a.root, "env-state")
+			keyFile := filepath.Join(a.root, "env-key")
+			a.add(t, "shop", stateDir, keyFile)
+			a.key(t, keyFile)
+			if err := os.Mkdir(a.file.Cluster.StateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.CopyTestDatabase(a.file.Cluster.StateDir); err != nil {
+				t.Fatal(err)
+			}
+
+			want := "cannot listen on " + a.file.Listen + ": another process is using it"
+			if name == "address unavailable" {
+				want = `cannot listen on 192.168.255.254:7710: this server does not have that address; if its address changed, give it back (see "The server's address changed" in the user guide)`
+			}
+			code, logs := a.run(t)
+			if code != 1 {
+				t.Errorf("exit = %d, want 1", code)
+			}
+			var record map[string]any
+			if err := json.Unmarshal([]byte(logs), &record); err != nil || len(record) != 3 || record["level"] != "ERROR" || record["msg"] != want {
+				t.Errorf("want one ERROR record with message %q, got:\n%s", want, logs)
+			}
+			if _, err := os.Stat(stateDir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("environment state directory should be absent after bind failure: stat = %v", err)
+			}
+		})
 	}
 }

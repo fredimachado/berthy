@@ -69,6 +69,19 @@ func TestJournalTailReturnsOnlyPublicMessages(t *testing.T) {
 	}
 }
 
+func TestJournalTailOfBindFailure(t *testing.T) {
+	const message = `cannot listen on 192.168.255.254:7710: this server does not have that address; if its address changed, give it back (see "The server's address changed" in the user guide)`
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			var journal bytes.Buffer
+			agent.File{LogFormat: format}.NewLogger(&journal).Error(message)
+			if got, err := journalTail(t.Context(), &agentFake{journal: journal.String()}); err != nil || got != message {
+				t.Fatalf("journal tail = %q, %v, want %q", got, err, message)
+			}
+		})
+	}
+}
+
 func TestJournalTailOfStartupStateFailures(t *testing.T) {
 	for _, format := range []string{"text", "json"} {
 		for _, tc := range []struct {

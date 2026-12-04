@@ -242,6 +242,12 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 1
 		}
 		logger := f.NewLogger(errout)
+		ln, err := net.Listen("tcp", f.Listen)
+		if err != nil {
+			logger.Error(listenFailure(f.Listen, err))
+			return 1
+		}
+		defer ln.Close() //nolint:errcheck // The startup or Serve result determines the exit code.
 		log := func(msg string) { logger.Info(msg) }
 		telemetry.InstallSDKLogging(log)
 		ctx, cancel := commandContext()
@@ -257,7 +263,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}()
 		defer func() { cancel(); <-eventsDone }()
 		collector := metrics.New(metrics.NewHostReader(), eng)
-		// The server listens after the startup result for every hosted environment is settled.
+		// Connections wait in the listener backlog until the startup result for every hosted environment is settled.
 		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: logger}, f)
 		if err != nil {
 			log(err.Error())
@@ -290,10 +296,10 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			// http.Server.Shutdown does not track a connection a handler took over, so close sessions and force-remove their run
 			// containers before the agent exits.
 			host.CloseSessions(shutdownCtx)
-			_ = server.Shutdown(shutdownCtx) //nolint:errcheck // ListenAndServe determines the agent's exit; the shutdown deadline bounds handler cleanup.
+			_ = server.Shutdown(shutdownCtx) //nolint:errcheck // Serve determines the agent's exit; the shutdown deadline bounds handler cleanup.
 		}()
 		log(fmt.Sprintf("berthy agent %s listening on %s", version.String(), f.Listen))
-		if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err = server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log(err.Error())
 			return 1
 		}
@@ -403,6 +409,18 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		u.RawQuery = q.Encode()
 	}
 	return runReadRequest(ctx, newReadClient(cmd, watch || follow), &u, token, cmd, scope.ID{Project: target.Project, Environment: target.Env}, watch || follow, jsonOutput, cluster, all, out, errout)
+}
+
+func listenFailure(addr string, err error) string {
+	msg := "cannot listen on " + addr
+	switch {
+	case errors.Is(err, syscall.EADDRNOTAVAIL):
+		return msg + `: this server does not have that address; if its address changed, give it back (see "The server's address changed" in the user guide)`
+	case errors.Is(err, syscall.EADDRINUSE):
+		return msg + ": another process is using it"
+	default:
+		return msg
+	}
 }
 
 // newReadClient is the HTTP client for a read command. Doctor uses the agent's check budget; streaming reads keep headers
