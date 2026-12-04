@@ -99,6 +99,33 @@ for query in 'n=100' 'n=100&last=tag100'; do
   if grep -qi '^link:' "$RUN/private-headers"; then fail "pagination query $query has no continuation" "unexpected Link"; else pass "pagination query $query has no continuation"; fi
 done
 
+write_manifest <<YML
+project: $PROJECT
+network: $NETWORK
+registries:
+  "$PRIVATE_REG":
+    username: $PRIVATE_USER
+    password_secret: REG_PASS
+apps:
+  web:
+    kind: image
+    image: $PRIVATE_REG/$PRIVATE_IMAGE_REPO
+    roles:
+      main: {}
+YML
+
+out=$(printf 'wrong' | adm secret set REG_PASS --registry "$PRIVATE_REG" --manifest-dir "$MAN" 2>&1); code=$?
+expect_code 'store the wrong registry password' 0 "$code" "$out"
+[ "$code" -eq 0 ] || finish
+
+out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
+expect_code 'tag deploy with the wrong registry password fails' 1 "$code" "$out"
+expect_contains 'tag deploy prints the preflight error' $'\n'"$out"$'\n' $'\nerror: deployment preflight failed\n'
+id=$(sed -nE 's/^diagnostics: berthy diagnostics ([0-9a-f]{32}) .*/\1/p' <<< "$out")
+diag=$(adm diagnostics "$id" --project "$PROJECT" 2>&1); code=$?
+expect_code 'open diagnostics for the failed tag deploy' 0 "$code" "$diag"
+expect_contains 'diagnostics name the failed image resolution check' "$diag" $'preflight deployment image resolution\n    error: check failed'
+
 owner=$PRIVATE_OWNER
 PRIVATE_OWNER=foreign
 if stop_private_registry; then fail "foreign ownership refuses cleanup" "cleanup succeeded"; else pass "foreign ownership refuses cleanup"; fi

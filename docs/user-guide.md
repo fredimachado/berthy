@@ -1181,7 +1181,7 @@ Rotate a secret by running `berthy secret set` again with the new value. At a te
 
 Berthy tells you first when a credential is refused or about to expire. `berthy doctor` and a Telegram alert name the check, such as `registry:ghcr.io` or `cloudflare_token`, and the command that replaces the value. The checks and their messages are explained in [step 8](#step-8-keep-it-healthy). After you run `secret set` with a working value, `doctor` shows `accepted` at once, and the recovery alert follows within 10 minutes. The failures below are what happens when a check is missed.
 
-**A registry password.** Replace the token when `berthy doctor` or an alert reports `registry:ghcr.io` as refused. If you miss that, a deploy fails with `image resolution failed` or `image pull failed`, or the service's tasks are rejected, which the restart-loop check of `berthy doctor` reports. Then run the command again. You do not need `--registry`: Berthy keeps `ghcr.io`. The command in the alert names it, which does the same.
+**A registry password.** Replace the token when `berthy doctor` or an alert reports `registry:ghcr.io` as refused. If the registry refuses the password during a tag deploy, the deploy prints `error: deployment preflight failed`. Run the `berthy diagnostics` command printed by the deploy to see the `deployment image resolution` check and its `error: check failed` detail. If the service's tasks are rejected, the restart-loop check of `berthy doctor` reports it. Run `berthy secret set` again with the new value. You do not need `--registry`: Berthy keeps `ghcr.io`. The command in the alert names it, which does the same.
 
 ```bash
 berthy secret set GHCR_TOKEN -e prod
