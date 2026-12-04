@@ -51,9 +51,20 @@ func (s Section) hasApplies() bool {
 	return false
 }
 
+func (k Key) descriptionWithRelease() string {
+	switch k.Since {
+	case "":
+		return k.Description
+	case "unreleased":
+		return k.Description + " Not in a release yet: `min_version` can name the release that ships it once it is out."
+	default:
+		return fmt.Sprintf("%s Needs %s or later: set `min_version` to at least %s.", k.Description, k.Since, k.Since)
+	}
+}
+
 // meaning is the key's description, with its allowed values when it has a fixed set.
 func (k Key) meaning() string {
-	text := k.Description
+	text := k.descriptionWithRelease()
 	if len(k.Enum) > 0 {
 		quoted := make([]string, len(k.Enum))
 		for i, v := range k.Enum {

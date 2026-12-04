@@ -116,6 +116,9 @@ func TestKeysAreWellFormed(t *testing.T) {
 		if k.Type == "" || k.Description == "" {
 			t.Errorf("%s: a type and a description are required", k.Path)
 		}
+		if k.Since != "" && k.Since != "unreleased" && !minVersionPattern.MatchString(k.Since) {
+			t.Errorf("%s: invalid Since %q", k.Path, k.Since)
+		}
 		if !slices.Contains([]string{"", "image", "compose"}, k.Applies) {
 			t.Errorf("%s: Applies is %q", k.Path, k.Applies)
 		}

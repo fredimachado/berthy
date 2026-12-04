@@ -1,11 +1,51 @@
 package manifest
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestReadinessReferenceNamesItsRelease(t *testing.T) {
+	const path = "apps.<name>.roles.<role>.readiness"
+	key, ok := keyAt(path)
+	if !ok {
+		t.Fatalf("Keys lacks %s", path)
+	}
+	want := "Not in a release yet: min_version can name the release that ships it once it is out."
+	if key.Since != "unreleased" {
+		want = fmt.Sprintf("Needs %s or later: set min_version to at least %s.", key.Since, key.Since)
+	}
+	_, tail, _ := strings.Cut(ReferenceMarkdown(), "| `readiness` |")
+	row, _, _ := strings.Cut(tail, "\n")
+	if !strings.Contains(strings.ReplaceAll(row, "`", ""), want) {
+		t.Errorf("readiness reference row lacks %q", want)
+	}
+	docs, err := ReferenceText("roles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tail, _ = strings.Cut(docs, "\n  readiness ")
+	entry, _, _ := strings.Cut(tail, "\n  readiness.")
+	if !strings.Contains(strings.Join(strings.Fields(entry), " "), want) {
+		t.Errorf("berthy docs roles readiness entry lacks %q", want)
+	}
+	node := at(t, schemaOf(t, false), "apps", "*", "roles", "*", "readiness")
+	description, _ := node["description"].(string)
+	if !strings.Contains(description, want) {
+		t.Errorf("readiness schema description lacks %q", want)
+	}
+}
+
+func TestReferenceNamesPublishedRelease(t *testing.T) {
+	_, tail, _ := strings.Cut(ReferenceMarkdown(), "| `health.uptime` |")
+	row, _, _ := strings.Cut(tail, "\n")
+	if want := "Needs 0.9.0 or later: set min_version to at least 0.9.0."; !strings.Contains(strings.ReplaceAll(row, "`", ""), want) {
+		t.Errorf("health.uptime reference row lacks %q", want)
+	}
+}
 
 func TestReferenceTextOfOneSection(t *testing.T) {
 	got, err := ReferenceText("backups")
