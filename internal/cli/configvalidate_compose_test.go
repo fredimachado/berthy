@@ -56,30 +56,37 @@ func TestConfigValidateComposeExtends(t *testing.T) {
 	}
 }
 
-func TestConfigValidateComposeMergedServices(t *testing.T) {
+func TestConfigValidateComposeDefersNonLiteralServices(t *testing.T) {
 	for _, tc := range []struct {
-		name, defaults, db, location string
+		name, definitions, service string
 	}{
-		{"explicit build over merge", "{image: postgres:16}", "{<<: *defaults, build: .}", "3:23"},
-		{"inherited build", "{image: postgres:16, build: .}", "{<<: *defaults}", "3:3"},
-		{"explicit null overrides build", "{image: postgres:16, build: .}", "{build: null, <<: *defaults}", ""},
-		{"inherited inactive profile", "{image: postgres:16, profiles: [dev]}", "{<<: *defaults, build: .}", ""},
-		{"explicit empty profiles override merge", "{image: postgres:16, profiles: [dev]}", "{<<: *defaults, profiles: [], build: .}", "3:37"},
+		{"reset merged profiles", "x-base: &base {profiles: [hidden]}\n", "{<<: *base, profiles: !reset [], image: postgres:16, build: .}"},
+		{"reset merged loopback", "x-port: &port {host_ip: 127.0.0.1}\n", "{image: postgres:16, ports: [{<<: *port, host_ip: !reset null, published: 5432, target: 5432}]}"},
+		{"accepted miss for build alongside merge", "x-defaults: &defaults {image: postgres:16}\n", "{<<: *defaults, build: .}"},
+		{"accepted miss for inherited build", "x-defaults: &defaults {image: postgres:16, build: .}\n", "{<<: *defaults}"},
+		{"aliased service", "x-db: &db {image: postgres:16, build: .}\n", "*db"},
+		{"aliased port defers build and port", "x-port: &port '5432:5432'\n", "{image: postgres:16, build: ., ports: [*port]}"},
+		{"tagged build defers build and port", "", "{image: postgres:16, build: !override ., ports: ['5432:5432']}"},
+		{"explicit scalar tag defers service", "", "{image: postgres:16, build: !!str ., ports: ['5432:5432']}"},
+		{"bare tag defers service", "", "{image: postgres:16, build: &path ! ., ports: ['5432:5432']}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := "x-defaults: &defaults " + tc.defaults + "\nservices:\n  db: " + tc.db + "\n" + validateComposeNetwork
+			file := tc.definitions + "services:\n  db: " + tc.service + "\n  web: {image: nginx}\n" + validateComposeNetwork
 			code, out, errs := runComposeValidation(t, file)
-			if tc.location == "" {
-				if code != 0 || out != "manifest valid\n" || errs != "" {
-					t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
-				}
-				return
-			}
-			want := "compose.yaml:" + tc.location + ": apps.db.file: service db builds an image; Compose apps deploy images only\n1 problem\n"
-			if code != 1 || out != "" || errs != want {
-				t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
+			if code != 0 || out != "manifest valid\n" || errs != "" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 			}
 		})
+	}
+}
+
+func TestConfigValidateComposeReportsBothLiteralRules(t *testing.T) {
+	file := "services:\n  database:\n    image: postgres:16\n    build: .\n    ports: [\"5432:5432\"]\n" + validateComposeNetwork
+	code, out, errs := runComposeValidation(t, file)
+	want := "compose.yaml:4:5: apps.db.file: service database builds an image; Compose apps deploy images only\n" +
+		"compose.yaml:5:13: apps.db.file: service database publishes port 5432 on all interfaces; bind it to a private address\n2 problems\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
 	}
 }
 
@@ -101,8 +108,8 @@ func TestConfigValidateComposePorts(t *testing.T) {
 		{"long all IPv6", `{target: 5432, published: 5432, host_ip: "::"}`, "5432"},
 		{"long private IP", "{target: 5432, published: 5432, host_ip: 127.0.0.1}", ""},
 		{"long merged private IP", "{target: 5432, published: 5432, <<: {host_ip: 127.0.0.1}}", ""},
-		{"long merged public IP", "{target: 5432, published: 5432, <<: {host_ip: 0.0.0.0}}", "5432"},
-		{"long explicit IP overrides private", "{host_ip: 0.0.0.0, <<: {host_ip: 127.0.0.1, target: 5432, published: 5432}}", "5432"},
+		{"accepted miss for long merged public IP", "{target: 5432, published: 5432, <<: {host_ip: 0.0.0.0}}", ""},
+		{"accepted miss for long public IP with merge", "{host_ip: 0.0.0.0, <<: {host_ip: 127.0.0.1, target: 5432, published: 5432}}", ""},
 		{"long explicit IP overrides public", "{host_ip: 127.0.0.1, <<: {host_ip: 0.0.0.0, target: 5432, published: 5432}}", ""},
 		{"long container only", "{target: 5432}", ""},
 		{"interpolated port", `"${PORT}:5432"`, ""},
@@ -123,6 +130,41 @@ func TestConfigValidateComposePorts(t *testing.T) {
 				" on all interfaces; bind it to a private address\n1 problem\n"
 			if code != 1 || out != "" || errs != want {
 				t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
+			}
+		})
+	}
+}
+
+func TestConfigValidateComposeLiteralNetwork(t *testing.T) {
+	for _, tc := range []struct{ name, manifest, network, attachment string }{
+		{"explicit attached", strings.Replace(composeManifest, "network: demo", "network: shared-prod", 1), "shared-prod", ", networks: [shared]"},
+		{"default name", strings.Replace(composeManifest, "network: demo\n", "", 1), "demo-prod", ", networks: [shared]"},
+		{"accepted miss for unused declaration", composeManifest, "demo", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := "services:\n  database: {image: postgres:16" + tc.attachment + "}\n" +
+				"networks:\n  shared: {external: true, name: " + tc.network + "}\n"
+			dir := writeComposeProject(t, tc.manifest, file)
+			t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+			code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
+			if code != 0 || out != "manifest valid\n" || errs != "" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+			}
+		})
+	}
+}
+
+func TestConfigValidateComposeDefersNonLiteralNetwork(t *testing.T) {
+	const services = "services:\n  database: {image: postgres:16}\n"
+	for _, tc := range []struct{ name, definitions, network string }{
+		{"merge", "x-net: &net {name: unrelated}\n", "networks: {default: {<<: *net}}\n"},
+		{"alias", "x-net: &net {name: unrelated}\n", "networks: {default: *net}\n"},
+		{"tag", "", "networks: !override {default: {name: unrelated}}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errs := runComposeValidation(t, tc.definitions+services+tc.network)
+			if code != 0 || out != "manifest valid\n" || errs != "" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 			}
 		})
 	}

@@ -13,12 +13,12 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-func validateConfig(out, errout io.Writer, dir string, asJSON bool, loaded *manifest.Loaded) int {
+func validateConfig(out, errout io.Writer, dir, env string, asJSON bool, loaded *manifest.Loaded) int {
 	if err := checkAliases(loaded.Manifest.Aliases); err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	problems, composeWarnings := composeFileDiagnostics(dir, loaded.Manifest)
+	problems, composeWarnings := composeFileDiagnostics(dir, loaded.Manifest.NetworkName(env), loaded.Manifest)
 	if len(problems) > 0 {
 		loaded.PlaceProblems(problems)
 		printProblems(errout, problems, !asJSON)
@@ -39,11 +39,11 @@ func validateConfig(out, errout io.Writer, dir string, asJSON bool, loaded *mani
 	return 0
 }
 
-func composeFileDiagnostics(dir string, m *manifest.Manifest) (problems, warnings manifest.Problems) {
+func composeFileDiagnostics(dir, network string, m *manifest.Manifest) (problems, warnings manifest.Problems) {
 	for _, name := range sortedAppNames(m) {
 		app := m.Apps[name]
 		if app.Kind == "compose" {
-			appProblems, appWarnings := checkComposeFile(dir, name, app.File)
+			appProblems, appWarnings := checkComposeFile(dir, name, app.File, network)
 			problems = append(problems, appProblems...)
 			warnings = append(warnings, appWarnings...)
 		}
@@ -51,7 +51,7 @@ func composeFileDiagnostics(dir string, m *manifest.Manifest) (problems, warning
 	return problems, warnings
 }
 
-func checkComposeFile(dir, app, file string) (manifest.Problems, manifest.Problems) {
+func checkComposeFile(dir, app, file, network string) (manifest.Problems, manifest.Problems) {
 	problem := manifest.Problem{File: file, Path: "apps." + app + ".file"}
 	content, err := agentclient.ReadComposeFile(dir, file)
 	if err != nil {
@@ -65,14 +65,18 @@ func checkComposeFile(dir, app, file string) (manifest.Problems, manifest.Proble
 		var doc yaml.Node
 		err := dec.Decode(&doc)
 		if err == io.EOF {
-			return composeYAMLDiagnostics(roots, problem)
+			markComposeBareTags(content, roots)
+			return composeYAMLDiagnostics(roots, network, problem)
 		}
 		if err != nil {
-			problem.Message = "compose file is not valid YAML"
+			problem.File = ""
+			problem.Message = "compose file is not valid YAML: " + file
 			// The parser exposes a line only in its error text, which can also contain file data.
 			if location, ok := strings.CutPrefix(err.Error(), "yaml: line "); ok {
 				line, _, _ := strings.Cut(location, ":")
-				problem.Line, _ = strconv.Atoi(line) //nolint:errcheck // The location is optional if the parser's format changes.
+				if n, err := strconv.Atoi(line); err == nil && n > 0 {
+					problem.Message += ":" + strconv.Itoa(n)
+				}
 			}
 			return manifest.Problems{problem}, nil
 		}

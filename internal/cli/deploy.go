@@ -601,7 +601,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			return 1
 		}
 		if f.pos[0] == "validate" {
-			return validateConfig(out, errout, f.dir, f.json, loaded)
+			return validateConfig(out, errout, f.dir, f.env, f.json, loaded)
 		}
 		if f.origin {
 			origins, err := loaded.Origins()

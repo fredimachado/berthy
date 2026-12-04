@@ -123,7 +123,7 @@ apps:
 			if tc.problem != "" {
 				want := "berthy.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml\n1 problem\n"
 				if tc.name == "invalid YAML" {
-					want = "deploy/postgres.yml:1: apps.postgres.file: " + tc.problem + "\n1 problem\n"
+					want = "berthy.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml:1\n1 problem\n"
 				}
 				if code != 1 || out.Len() != 0 || errs.String() != want {
 					t.Errorf("exit %d, stdout %q, stderr %q, want stderr %q", code, out.String(), errs.String(), want)
@@ -143,6 +143,19 @@ apps:
 				t.Fatalf("JSON exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 			}
 		})
+	}
+}
+
+func TestConfigValidateMalformedComposeUsesOverlayOrigin(t *testing.T) {
+	dir := validateDir(t, composeManifest, "apps:\n  db:\n    file: malformed.yml\n")
+	t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+	if err := os.WriteFile(filepath.Join(dir, "malformed.yml"), []byte("services: [\n  bad: : yaml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
+	want := "berthy.prod.yml:3:5: apps.db.file: compose file is not valid YAML: malformed.yml:1\n1 problem\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
 	}
 }
 
