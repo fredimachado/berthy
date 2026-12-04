@@ -601,23 +601,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			return 1
 		}
 		if f.pos[0] == "validate" {
-			if err := checkAliases(loaded.Manifest.Aliases); err != nil {
-				fmt.Fprintln(errout, err)
-				return 1
-			}
-			warnings := loaded.Warnings
-			if f.json {
-				if warnings == nil {
-					warnings = manifest.Problems{}
-				}
-				b, _ := json.Marshal(struct { //nolint:errcheck // Problems contain only strings and integers.
-					Warnings manifest.Problems `json:"warnings"`
-				}{warnings})
-				return printResponse(out, errout, b, true)
-			}
-			printWarnings(errout, warnings)
-			fmt.Fprintln(out, styleFor(out, true).paint(toneOK, "manifest valid"))
-			return 0
+			return validateConfig(out, errout, f.dir, f.json, loaded)
 		}
 		if f.origin {
 			origins, err := loaded.Origins()

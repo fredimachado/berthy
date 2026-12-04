@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"berthy/internal/manifest"
 )
 
 const validateBase = `project: demo
@@ -63,6 +66,80 @@ func TestConfigValidateCountsOneProblem(t *testing.T) {
 	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", dir}, &out, &errs)
 	if code != 1 || !strings.HasSuffix(errs.String(), "\n1 problem\n") {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
+	}
+}
+
+func TestConfigValidateComposeFile(t *testing.T) {
+	const base = `project: demo
+network: demo
+apps:
+  postgres:
+    kind: compose
+    file: deploy/postgres.yml
+`
+	for _, tc := range []struct {
+		name, content, problem string
+	}{
+		{name: "missing", problem: ": apps.postgres.file: compose file must be inside the manifest directory"},
+		{name: "invalid YAML", content: "services: [\n  bad: : yaml\n", problem: ":1: apps.postgres.file: compose file is not valid YAML"},
+		{name: "outside", content: "services: {}\n", problem: ": apps.postgres.file: compose file must be inside the manifest directory"},
+		{name: "directory", problem: ": apps.postgres.file: compose file unavailable"},
+		{name: "oversized", content: strings.Repeat("#", manifest.MaxComposeFile+1), problem: ": apps.postgres.file: compose file exceeds 512 KiB"},
+		{name: "not sendable", content: "services:\x00\n", problem: ": apps.postgres.file: " + manifest.ErrComposeFile.Error()},
+		{name: "valid", content: "x-db: &db\n  image: postgres:16\nservices:\n  postgres:\n    <<: *db\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := validateDir(t, base, "")
+			t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+			file := filepath.Join(dir, "deploy", "postgres.yml")
+			if err := os.Mkdir(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "missing":
+			case "directory":
+				if err := os.Mkdir(file, 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "outside":
+				outside := filepath.Join(t.TempDir(), "postgres.yml")
+				if err := os.WriteFile(outside, []byte(tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, file); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("cannot create a symlink on Windows: %v", err)
+					}
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(file, []byte(tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out, errs bytes.Buffer
+			args := []string{"config", "validate", "-e", "prod", "--manifest-dir", dir}
+			code := Run(args, &out, &errs)
+			if tc.problem != "" {
+				want := "deploy/postgres.yml" + tc.problem + "\n1 problem\n"
+				if code != 1 || out.Len() != 0 || errs.String() != want {
+					t.Errorf("exit %d, stdout %q, stderr %q, want stderr %q", code, out.String(), errs.String(), want)
+				}
+				out.Reset()
+				errs.Reset()
+				if code := Run(append(args, "--json"), &out, &errs); code != 1 || out.Len() != 0 || errs.String() != want {
+					t.Errorf("JSON exit %d, stdout %q, stderr %q, want stderr %q", code, out.String(), errs.String(), want)
+				}
+				return
+			}
+			if code != 0 || out.String() != "manifest valid\n" || errs.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+			}
+			out.Reset()
+			if code := Run(append(args, "--json"), &out, &errs); code != 0 || out.String() != "{\n  \"warnings\": []\n}\n" || errs.Len() != 0 {
+				t.Fatalf("JSON exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+			}
+		})
 	}
 }
 
