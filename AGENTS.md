@@ -278,6 +278,7 @@
 
 ## Docs
 
+- Mark new manifest keys `Since: "unreleased"` in `internal/manifest/keys.go`. Before making a release, stamp them with its version and regenerate the reference.
 
 - `docs/user-guide.md` repeats exact CLI output, such as the next steps that
   `berthy setup` prints. When a message changes, search `docs/` for its old

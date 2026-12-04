@@ -105,6 +105,10 @@ jobs:
             exit 1
           fi
 
+      - name: Check manifest key releases
+        if: github.event_name == 'push'
+        run: BERTHY_RELEASE_VERSION="$VERSION" go test ./internal/manifest -run '^TestReleaseKeyVersions$'
+
       # Static binary, stamped with the version: berthy version reports it and setup compares it.
       - name: Build
         env:
