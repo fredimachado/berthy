@@ -17,7 +17,6 @@ func checkReleaseKeyVersions(keys []Key, release string) error {
 	var problems []error
 	for _, key := range keys {
 		switch key.Since {
-		case "":
 		case "unreleased":
 			problems = append(problems, fmt.Errorf("%s: Since must name the release being made (%s)", key.Path, release))
 		default:
@@ -45,7 +44,7 @@ func TestReleaseKeyVersions(t *testing.T) {
 func TestCheckReleaseKeyVersions(t *testing.T) {
 	t.Setenv("BERTHY_RELEASE_VERSION", "v0.9.0")
 	keys := []Key{
-		{Path: "project"},
+		{Path: "project", Since: "0.1.0"},
 		{Path: "servers", Since: "0.7.0"},
 		{Path: "readiness", Since: "0.9.0"},
 	}
@@ -53,6 +52,12 @@ func TestCheckReleaseKeyVersions(t *testing.T) {
 	if err := checkReleaseKeyVersions(keys, release); err != nil {
 		t.Fatalf("stamped keys were refused: %v", err)
 	}
+	t.Run("missing Since", func(t *testing.T) {
+		err := checkReleaseKeyVersions([]Key{{Path: "project"}}, release)
+		if err == nil || !strings.Contains(err.Error(), `project: invalid Since ""`) {
+			t.Errorf("release check returned %v for a key without Since", err)
+		}
+	})
 	keys[2].Since = "unreleased"
 	keys = append(keys, Key{Path: "encrypt", Since: "0.9.1"})
 	err := checkReleaseKeyVersions(keys, release)

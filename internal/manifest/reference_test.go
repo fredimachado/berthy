@@ -40,10 +40,19 @@ func TestReadinessReferenceNamesItsRelease(t *testing.T) {
 }
 
 func TestReferenceNamesPublishedRelease(t *testing.T) {
-	_, tail, _ := strings.Cut(ReferenceMarkdown(), "| `health.uptime` |")
+	reference := ReferenceMarkdown()
+	for key, release := range map[string]string{"secrets": "0.4.0", "depends_on": "0.2.0", "health.uptime": "0.9.0"} {
+		_, tail, _ := strings.Cut(reference, "| `"+key+"` |")
+		row, _, _ := strings.Cut(tail, "\n")
+		want := fmt.Sprintf("Needs %s or later: set min_version to at least %s.", release, release)
+		if !strings.Contains(strings.ReplaceAll(row, "`", ""), want) {
+			t.Errorf("%s reference row lacks %q", key, want)
+		}
+	}
+	_, tail, found := strings.Cut(reference, "| `project` |")
 	row, _, _ := strings.Cut(tail, "\n")
-	if want := "Needs 0.9.0 or later: set min_version to at least 0.9.0."; !strings.Contains(strings.ReplaceAll(row, "`", ""), want) {
-		t.Errorf("health.uptime reference row lacks %q", want)
+	if !found || strings.Contains(row, "min_version") {
+		t.Errorf("project should have a reference row without a release clause, got %q", row)
 	}
 }
 

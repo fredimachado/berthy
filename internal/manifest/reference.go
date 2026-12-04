@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"berthy/internal/version"
 )
 
 // GuideBegin and GuideEnd mark the block of the user guide that holds the generated reference. UpdateGuide rewrites it.
@@ -52,14 +54,13 @@ func (s Section) hasApplies() bool {
 }
 
 func (k Key) descriptionWithRelease() string {
-	switch k.Since {
-	case "":
-		return k.Description
-	case "unreleased":
+	if k.Since == "unreleased" {
 		return k.Description + " Not in a release yet: `min_version` can name the release that ships it once it is out."
-	default:
+	}
+	if cmp, ok := version.Compare(k.Since, "0.1.0"); ok && cmp > 0 {
 		return fmt.Sprintf("%s Needs %s or later: set `min_version` to at least %s.", k.Description, k.Since, k.Since)
 	}
+	return k.Description
 }
 
 // meaning is the key's description, with its allowed values when it has a fixed set.
