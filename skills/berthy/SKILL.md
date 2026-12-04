@@ -105,11 +105,11 @@ with an admin token can approve. You cannot, and trying other commands to get
 the same effect defeats the review. Report it and wait. An approval expires
 after 15 minutes by default, so say so.
 
-**Protected environments require an image digest at admission.** Agents and
-CI give `--version sha256:<64 hex>` from the image build. A human administrator
-can choose a tag interactively. The CLI resolves it to a digest, previews the
-deploy, and asks for confirmation. Commit the manifest, overlay, and app's
-Compose file before deploying.
+**Protected environments require a digest for image apps at admission.** Agents
+and CI give `--version sha256:<64 hex>` from the image build. A human
+administrator can choose a tag interactively. The CLI resolves it to a digest,
+previews the deploy, and asks for confirmation. Commit the manifest, overlay,
+and app's Compose file before deploying.
 
 **Do not reach for the flags that override a safety check.** `--allow-recreate`,
 `--adopt`, `--replace-existing`, `--revert-schema` and `--volumes`, and the
@@ -180,6 +180,9 @@ apps:
 
 This shows the shape only. Take every other key from `berthy docs`.
 
+`health.test` runs inside the container, so use a command the image has, such
+as `curl` if it is installed.
+
 What trips people up:
 
 - **Unknown keys, duplicate keys, YAML anchors and aliases are errors.** A typo
@@ -198,12 +201,18 @@ What trips people up:
   `berthy secret set NAME --registry HOST -e ENV`. A secret listed under
   `env.secret` must not have `--registry`.
 - **`protected: true` usually goes in the prod overlay.**
+- A successful `berthy deploy APP -e ENV` registers new jobs under `jobs` for
+  that app. `berthy apply -e ENV` changes environment settings only.
+- Berthy does not publish a role's `port` on the host. For public traffic,
+  set up managed ingress with `berthy docs ingress` as your reference.
 - **A new key needs `min_version`.** When the manifest uses a key that only a
   recent release knows, set `min_version` so an older CLI or agent says so
   plainly.
 
 For a Compose app's file:
 
+- A protected environment accepts image tags in this file. The digest rule
+  applies to an image app's `--version`.
 - Join the environment network yourself. Declare it as external with
   `name: ${BERTHY_NETWORK}` and give the service the alias other apps use.
   Berthy does not add it.
@@ -227,9 +236,9 @@ prints `manifest valid`.
 2. Write `berthy.yml` and the overlays. Validate each environment.
 3. Set up the server. See "Setting up a server" below.
 4. Settle the secrets. `berthy secret list -e ENV --manifest-dir DIR` shows
-   unmet secret requirements for the manifest in `DIR`. Generate the ones
-   declared under `secrets` with `berthy secret generate -e ENV`. The person
-   sets the rest.
+   unmet secret requirements for the manifest in `DIR`. It needs a context
+   and token, so run it after setup. Generate the ones declared under
+   `secrets` with `berthy secret generate -e ENV`. The person sets the rest.
 5. Deploy. `berthy deploy -e ENV --version api=REF --dry-run` plans every app in
    `depends_on` order, and the same command without `--dry-run` runs it. A
    Compose app takes no `--version`. Give a version for each image app on its
@@ -265,8 +274,16 @@ so it reads the project, the network and `protected` from the manifest.
    step fails, fix the reported cause before running setup again. Run one
    setup at a time against a server.
 
-`--listen` is needed on the first run only. A later run with a different
-address is refused.
+`dev` and `prod` can share a server and agent port. Setup adds each hosted
+environment with its own state, key, admin token and network.
+`--listen` is needed only on the first run for that server. A later run with
+a different address is refused.
+
+With one server in the manifest (see `berthy docs top`), `berthy setup -e ENV`
+uses its `servers.<name>.ssh` and defaults to `<address>:7710` on first
+install when `servers.<name>.address` is set. Use
+`berthy setup -e ENV --server NAME` to pick one of several servers, and pass
+`--listen` if you use `--host` on a first install.
 
 What a first run leaves behind, and what you do about each:
 
@@ -282,8 +299,9 @@ What a first run leaves behind, and what you do about each:
   person to keep a second copy in a password manager. Do not open the copy.
   Otherwise, relay the step's recovery instruction, including any next steps
   it points to.
-- **A context in the CLI configuration**, written by the `cli_config` step. If
-  that step reports `skipped`, do what its hint says.
+- **A context in the CLI configuration**, written by the `cli_config` step.
+  Skip `berthy context add` for a server setup will prepare. If that step
+  reports `skipped`, do what its hint says.
 - **Verification.** A failed critical doctor check fails the `verify` step.
   If the step only confirms reachability, relay its instruction to run
   `berthy doctor -e ENV` with an admin token.
