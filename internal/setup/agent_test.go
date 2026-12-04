@@ -1507,13 +1507,13 @@ func TestActivateWithNothingStagedOnlyRestarts(t *testing.T) {
 }
 
 func TestActivateRollsBackWhenTheAgentDoesNotAnswer(t *testing.T) {
-	f := &agentFake{prevBin: true, prevCfg: true, waits: []int{1, 0}, journal: "key must be an owned regular 0600 file\nberthy.service: Failed with result 'exit-code'.\n"}
+	f := &agentFake{prevBin: true, prevCfg: true, waits: []int{1, 0}, journal: "key file must belong to the user running this command (uid 0); it belongs to uid 1000\nberthy.service: Failed with result 'exit-code'.\n"}
 	err := activate(t, f, Staged{Binary: true, Config: true})
 	var ae *ActivateError
 	if !errors.As(err, &ae) {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.HasPrefix(ae.Message, "the new agent did not come up; the previous one was put back: ") || !strings.Contains(ae.Message, "key must be an owned regular 0600 file") || !strings.Contains(ae.Message, " | ") {
+	if !strings.HasPrefix(ae.Message, "the new agent did not come up; the previous one was put back: ") || !strings.Contains(ae.Message, "key file must belong to the user running this command (uid 0); it belongs to uid 1000") || !strings.Contains(ae.Message, " | ") {
 		t.Errorf("message = %q", ae.Message)
 	}
 	// The log lines come without the timestamp and host: -o cat.

@@ -203,9 +203,12 @@ Keep `prod.key` in a password manager or your provisioning vault. A snapshot of 
 In this order, as in `docs/user-guide.md` Step 15:
 
 1. Provision the server, with the same private address if you can.
-2. Put the binary and the key on the new server (mode 600) and, as root, `install -d -m 0700 /var/lib/berthy`, then run
+2. Put the binary and the key on the new server and, as root, `install -d -m 0700 /var/lib/berthy`,
+   `chown root:root ./prod.key`, `chmod 600 ./prod.key`, then run
    `berthy state-restore --endpoint … --bucket … --object berthy-state/prod/<time>.db --out /var/lib/berthy/state
-   --key-file ./prod.key` with `BERTHY_S3_ACCESS_KEY` and `BERTHY_S3_SECRET_KEY` in the environment, never as flags. It prints the
+   --key-file ./prod.key` with `BERTHY_S3_ACCESS_KEY` and `BERTHY_S3_SECRET_KEY` in the environment, never as flags.
+   The key must belong to the user who runs `state-restore` (root here); otherwise it exits with
+   `key file must belong to the user running this command (uid 0); it belongs to uid <owner>`. It prints the
    secret names, not their values. A wrong key leaves nothing behind.
 3. From your machine: `berthy setup -e prod --host ops@10.0.0.5 --listen 10.0.0.5:7710 --key-file ./prod.key --config $CFG`.
    Do not run setup before step 2: it would start an agent on an empty state.
