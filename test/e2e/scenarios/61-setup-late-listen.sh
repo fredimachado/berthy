@@ -64,7 +64,7 @@ wait_failures() {
     trap '\''kill "$follower" 2>/dev/null; wait "$follower" 2>/dev/null; rm -rf "$dir"'\'' EXIT
     awk -v address="$2" -v limit="$3" '\''
       /[Ss]tart request repeated too quickly/ { print "unexpected start limit"; exit 1 }
-      index($0, address) && /cannot assign requested address/ { n++; print "bind failure " n; fflush(); if (n >= limit) exit 0 }
+      index($0, address) && /this server does not have that address;/ { n++; print "bind failure " n; fflush(); if (n >= limit) exit 0 }
       END { if (n < limit) exit 1 }
     '\'' <"$dir/journal"
   ' sh "$after" "$late:7710" "$limit"
