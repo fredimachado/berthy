@@ -1090,9 +1090,9 @@ func TestSharedContainerReferences(t *testing.T) {
 
 func TestComposeTextsAreTheOnlyDynamicPublicMessages(t *testing.T) {
 	for _, text := range []string{
-		portBlocker("database", "8080"),
-		portBlocker("database", "8000-8010"),
-		buildBlocker("worker-1"),
+		PortBlocker("database", "8080"),
+		PortBlocker("database", "8000-8010"),
+		BuildBlocker("worker-1"),
 		bindBlocker("binder"),
 		statefulBlocker("db", "database", "recreate"),
 		statefulBlocker("db", "retired", "remove"),

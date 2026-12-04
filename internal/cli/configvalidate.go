@@ -18,11 +18,12 @@ func validateConfig(out, errout io.Writer, dir string, asJSON bool, loaded *mani
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	if problems := composeFileProblems(dir, loaded.Manifest); len(problems) > 0 {
+	problems, composeWarnings := composeFileDiagnostics(dir, loaded.Manifest)
+	if len(problems) > 0 {
 		printProblems(errout, problems, !asJSON)
 		return 1
 	}
-	warnings := loaded.Warnings
+	warnings := append(loaded.Warnings, composeWarnings...)
 	if asJSON {
 		if warnings == nil {
 			warnings = manifest.Problems{}
@@ -37,32 +38,32 @@ func validateConfig(out, errout io.Writer, dir string, asJSON bool, loaded *mani
 	return 0
 }
 
-func composeFileProblems(dir string, m *manifest.Manifest) manifest.Problems {
-	var problems manifest.Problems
+func composeFileDiagnostics(dir string, m *manifest.Manifest) (problems, warnings manifest.Problems) {
 	for _, name := range sortedAppNames(m) {
 		app := m.Apps[name]
 		if app.Kind == "compose" {
-			if problem := composeFileProblem(dir, name, app.File); problem.Message != "" {
-				problems = append(problems, problem)
-			}
+			appProblems, appWarnings := checkComposeFile(dir, name, app.File)
+			problems = append(problems, appProblems...)
+			warnings = append(warnings, appWarnings...)
 		}
 	}
-	return problems
+	return problems, warnings
 }
 
-func composeFileProblem(dir, app, file string) manifest.Problem {
+func checkComposeFile(dir, app, file string) (manifest.Problems, manifest.Problems) {
 	problem := manifest.Problem{File: file, Path: "apps." + app + ".file"}
 	content, err := agentclient.ReadComposeFile(dir, file)
 	if err != nil {
 		problem.Message = err.Error()
-		return problem
+		return manifest.Problems{problem}, nil
 	}
 	dec := yaml.NewDecoder(strings.NewReader(content))
+	var roots []*yaml.Node
 	for {
 		var doc yaml.Node
 		err := dec.Decode(&doc)
 		if err == io.EOF {
-			return manifest.Problem{}
+			return composeYAMLDiagnostics(roots, problem)
 		}
 		if err != nil {
 			problem.Message = "compose file is not valid YAML"
@@ -71,7 +72,8 @@ func composeFileProblem(dir, app, file string) manifest.Problem {
 				line, _, _ := strings.Cut(location, ":")
 				problem.Line, _ = strconv.Atoi(line) //nolint:errcheck // The location is optional if the parser's format changes.
 			}
-			return problem
+			return manifest.Problems{problem}, nil
 		}
+		roots = append(roots, doc.Content...)
 	}
 }

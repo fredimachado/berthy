@@ -86,7 +86,7 @@ apps:
 		{name: "directory", problem: ": apps.postgres.file: compose file unavailable"},
 		{name: "oversized", content: strings.Repeat("#", manifest.MaxComposeFile+1), problem: ": apps.postgres.file: compose file exceeds 512 KiB"},
 		{name: "not sendable", content: "services:\x00\n", problem: ": apps.postgres.file: " + manifest.ErrComposeFile.Error()},
-		{name: "valid", content: "x-db: &db\n  image: postgres:16\nservices:\n  postgres:\n    <<: *db\n"},
+		{name: "valid", content: "x-db: &db\n  image: postgres:16\nservices:\n  postgres:\n    <<: *db\n" + validateComposeNetwork},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := validateDir(t, base, "")
