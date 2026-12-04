@@ -3767,14 +3767,19 @@ On 2026-12-04 the owner ran v1.0.0-rc.1 (main at `79f12488`) on two Ubuntu VMs o
 - Managed ingress was reapplied on the rebuilt server and reused the existing Cloudflare tunnel.
 - Telegram and webhooks delivered test alerts and alerts for drift, a tunnel going down, an unreachable probe, a failed deploy and a missed job run. The rebuilt agent also delivered alerts through both channels.
 
+On 2026-12-05 the owner ran the released v1.0.0 on the first of those VMs. Its DHCP address had changed while it was off, so it was set up again from scratch:
+
+- `berthy setup` from the Windows v1.0.0 CLI fetched `checksums.txt` and `checksums.txt.sig` from the GitHub release, verified the signature with the release key built into the CLI, then downloaded `berthy-linux-amd64` and checked it against the signed checksum. A second run changed only `cli_key`.
+- Compose deploys of PostgreSQL and Redis whose Compose files set json-file log limits, and an image deploy of the API that ran its migrations on an empty database. `doctor` reported no `compose_log_limit` warning, and `docker inspect` showed `max-size` and `max-file` on both containers.
+
 The items below were **not** run against real services. Expect to find your own edge cases the first time:
 
 - **Cloudflare:** token scopes, error codes, rate limits, `--replace-existing` and DNS conflict handling, a connector update, more than one connector, and traffic to several replicas through the tunnel. The tests used a fake Cloudflare API for these. The readiness command of the pinned connector image was not confirmed against a running, ready connector. Try managed ingress on a non-production tunnel first.
 - **OpenTelemetry backends:** a real collector over `https`, and a backend's own authorization.
 - **S3:** providers other than Cloudflare R2, a `kill -9` during a snapshot, and large state databases.
 - **Scheduled runs on a rebuilt server:** scheduled backups and state snapshots. The run used manual commands.
-- **Setup:** downloading and verifying a signed published release, since no signed release was available during the run, and sudo `log_input` on real hardware.
-- **Other hosts:** arm64 servers, SSH through jump hosts, and a server reboot.
+- **Setup:** sudo `log_input` on real hardware.
+- **Other hosts:** arm64 servers, SSH through jump hosts, a server reboot that keeps its address, and an address change under a v1.0.0 agent: its ERROR line and the recovery in "The server's address changed". The address change above happened under an earlier agent.
 - **A real MCP client** (Claude Code, Claude Desktop) over standard input and output, and the TUI on real terminals other than a terminal emulator (Windows Terminal, macOS Terminal, iTerm2), light backgrounds and `NO_COLOR` by eye.
 - **The default 15-minute approval expiry** (the tests shortened it), and an agent restart while an approval is pending.
 - **Agent memory** against the 30 MB target with telemetry on.
