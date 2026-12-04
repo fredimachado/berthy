@@ -408,11 +408,13 @@ func (in composeInputs) guarded() bool {
 	return in.Stateful && !in.AllowRecreate
 }
 
-func portBlocker(service, port string) string {
+// PortBlocker describes an explicitly published port bound to all interfaces.
+func PortBlocker(service, port string) string {
 	return fmt.Sprintf("service %s publishes port %s on all interfaces; bind it to a private address", service, port)
 }
 
-func buildBlocker(service string) string {
+// BuildBlocker describes a service that builds an image.
+func BuildBlocker(service string) string {
 	return fmt.Sprintf("service %s builds an image; Compose apps deploy images only", service)
 }
 
@@ -450,11 +452,11 @@ func buildComposePlan(in composeInputs) ComposePlan {
 	for _, name := range sortedKeys(in.Config.Services) {
 		svc := in.Config.Services[name]
 		if len(svc.Build) > 0 && string(svc.Build) != "null" {
-			blockers = append(blockers, buildBlocker(name))
+			blockers = append(blockers, BuildBlocker(name))
 		}
 		for _, p := range svc.Ports {
 			if p.Published != "" && (p.HostIP == "" || p.HostIP == "0.0.0.0" || p.HostIP == "::") {
-				blockers = append(blockers, portBlocker(name, p.Published))
+				blockers = append(blockers, PortBlocker(name, p.Published))
 				break
 			}
 		}

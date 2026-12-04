@@ -384,3 +384,10 @@
 - Proven: Printing each PR as it was read leaked the first PR's title in both cases.
 - Existing violations: 0 fixed, 0 baselined. The tests cover existing behavior.
 - Follow-up: none.
+
+## 2026-12-04: Keep missing Compose files distinct from path escapes
+- Rule: In the shared Compose file reader, report a missing path inside the manifest directory as missing so validate and deploy point to the missing file.
+- Level: 2. `TestConfigValidateComposeFile` checks both missing files and symlinks that resolve outside the directory.
+- Proven: Returning the path escape error for `fs.ErrNotExist` failed the missing-file case.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.

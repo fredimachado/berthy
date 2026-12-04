@@ -56,6 +56,11 @@ services:
     image: $REG/e2e/web@$WEB_V1_DIGEST
     entrypoint: ["sleep", "3600"]
     environment: ["DB_URL=\${DB_URL}"]
+    networks: [environment]
+networks:
+  environment:
+    external: true
+    name: \${BERTHY_NETWORK}
 YML
 
 TEMPLATE='postgres://u:${TPL_PASS}@db:5432/x'

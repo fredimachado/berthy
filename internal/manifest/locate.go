@@ -148,6 +148,11 @@ type Origin struct {
 	Line  int    `json:"line,omitempty"`
 }
 
+// PlaceProblems fills missing problem locations from the base manifest and its overlay.
+func (l *Loaded) PlaceProblems(problems Problems) {
+	l.where.place(problems)
+}
+
 // Origins returns every value of the merged manifest, sorted by path, with the place that writes it. The values are the ones
 // config show prints: a map is walked key by key, and anything else, a list included, is a single value.
 func (l *Loaded) Origins() ([]Origin, error) {

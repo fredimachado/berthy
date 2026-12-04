@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -226,6 +227,9 @@ func ReadComposeFile(dir, file string) (string, error) {
 		return "", outside
 	}
 	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", errors.New("compose file not found")
+	}
 	if err != nil || !inside(resolved) {
 		return "", outside
 	}

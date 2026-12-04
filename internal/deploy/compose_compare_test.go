@@ -223,7 +223,7 @@ func TestBuildComposePlanSeesWhatComposeRecreatesFor(t *testing.T) {
 			if recreating := contains(plan.Blockers, statefulBlocker("db", "database", "recreate")); recreating != (tc.want == "recreate") {
 				t.Fatalf("blockers %q", plan.Blockers)
 			}
-			if tc.config == buildOnlyConfig && !contains(plan.Blockers, buildBlocker("database")) {
+			if tc.config == buildOnlyConfig && !contains(plan.Blockers, BuildBlocker("database")) {
 				t.Fatalf("a build-only service lost its build blocker: %q", plan.Blockers)
 			}
 		})
