@@ -1533,7 +1533,7 @@ To turn the network and outside checks off for an app, set `deploy.verify: false
 | `--commit <sha>` | The commit the manifest and the image come from. Recorded with the release. Default: `HEAD` of the manifest directory's git checkout, when there is one. |
 | `--manifest-dir <dir>` | Where `berthy.yml`, the overlay and the Compose files are. Defaults to manifest discovery. |
 | `--dry-run` | Print the plan. Change nothing. |
-| `--allow-recreate` | Allow a `stateful` Compose app's services to be recreated. Needs an `admin` token. |
+| `--allow-recreate` | Allow recreating, removing or scaling down a `stateful` Compose app's containers. Needs an `admin` token. |
 | `--adopt` | Take over a service or Compose project that already runs, instead of creating one. Needs an `admin` token. |
 | `--replace-existing` | With managed ingress, take over a route or DNS record that Berthy did not create. Needs an `admin` token. |
 | `--request-id <id>` | A retry key: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit; any other value is refused with exit `2`. The CLI makes a random one. If every answer is lost, it prints the id; `berthy follow <id>` then follows the operation it admitted instead of starting another. Passing the same id again also retries the same request safely. |
@@ -1608,7 +1608,7 @@ Each line is the time in UTC, the source and the message. The source is the role
 | `--tail <n>` | Last `n` lines first. Default 100, at most 1000. |
 | `--since <when>` | A duration (`10m`, `2h`) or an RFC 3339 time. |
 | `--grep <regex>` | Only lines that match this regular expression. |
-| `--role <name>` | Only one role of an image app. |
+| `--role <name>` | Show logs for one image app role, Compose service, or Swarm service. |
 | `--replica <id>` | Only one replica. Use the task id or the container id that `describe` shows, or a prefix of at least 6 characters of either, such as the 12 characters a log line shows. A prefix that matches more than one replica is refused: give more characters. |
 
 Berthy reads logs straight from Docker and stores none. Anything that looks like a managed secret value is shown as `[redacted]`. For history and search, send logs to a log backend from your apps.
@@ -3119,10 +3119,10 @@ berthy remove redis -e prod
 
 1. **Routes and DNS records** for the app are removed. Ones Berthy *adopted* are released, not deleted.
 2. **Services.** An image app's services are deleted one by one. A Compose app is brought down (`compose down --remove-orphans`) and its project directory deleted.
-3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes. A volume another container still uses is kept and reported.
+3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes and attached anonymous volumes. A volume another container still uses is kept and reported.
 4. **State.** The app's bindings and release are forgotten.
 
-It **keeps** volumes (unless `--volumes`), the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
+It **keeps** volumes by default. It also keeps the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
 
 An app that you delete from the manifest keeps running. `doctor` lists it as `orphan_apps`, and `remove` is how you take it down.
 
@@ -3138,12 +3138,12 @@ berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate
 | Flag | Meaning |
 | --- | --- |
 | `--confirm <project/environment>` | Required. Must equal the hosted environment. |
-| `--volumes` | Also delete volumes. Without it, volumes stay. |
+| `--volumes` | Apply the [volume removal rules](#remove-one-app) to every app in the environment. |
 | `--allow-recreate` | Required if a `stateful` app is among them. |
 | `--tunnel` | Also delete the Cloudflare tunnel, but only when nothing else uses it (no hostname rules, no DNS record pointing at it, no active connection). The result names each reason it was kept. |
 | `--dry-run` | Print the whole plan. Change nothing. |
 
-**What it keeps:** every secret (including the Cloudflare token), the state database and history, the shared network, Docker objects Berthy did not create, routes and records that are not Berthy's, and volumes unless `--volumes`. It does not remove the agent or Docker: stop and remove those yourself.
+**What it keeps:** every secret (including the Cloudflare token), the state database and history, the shared network, Docker objects Berthy did not create, routes and records that are not Berthy's, and volumes by default. It does not remove the agent or Docker: stop and remove those yourself.
 
 ---
 
@@ -3235,12 +3235,12 @@ Use `berthy help <command> [subcommand]` to see its usage and flags without runn
 ```text
 usage: berthy deploy [APP] [flags]
 Flags:
-  -e VALUE
-  --project VALUE
-  --config VALUE
-  --json
-  --lock-wait VALUE
-  --dry-run
+  -e VALUE              Select the environment (defaults to BERTHY_ENV)
+  --project VALUE       Select the project
+  --config VALUE        Use this CLI configuration file
+  --json                Print output as JSON
+  --lock-wait VALUE     Time to wait for a deploy lock held by an operation or run
+  --dry-run             Preview what would happen without making changes
 ```
 
 Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given; `ui` can also choose a configured context at startup. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
@@ -3283,7 +3283,7 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | `apply` | deploy | `--dry-run`, `--manifest-dir`, `--commit` | Apply the environment settings of the manifest (probes, peers, alerts, destinations, telemetry and the rest) without deploying an app. Prints the changes, or `no changes`. Refused while the lock is held. |
 | `rollback <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--to`, `--revert-schema`, `--adopt`, `--replace-existing`, `--allow-recreate` | Return to the previous release, or the one named by `--to`. The environment's settings stay as they are. |
 | `restart <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role` | Restart an app's tasks or containers. |
-| `scale <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role`, `--replicas` (required) | Change the replica count of an image app. (`--manifest-dir` is accepted and not read.) |
+| `scale <app>` | deploy | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--role`, `--replicas` (required) | Change the replica count of an image app. `--manifest-dir` is used for project selection when `--project` is omitted. |
 | `diagnostics <operation id>` | deploy | none | Evidence of a failed operation. |
 | `follow <request id>` | deploy | none | Find the operation this token admitted under a request id and follow it to its end, as the command that sent it would have. It admits nothing again. |
 | `lock acquire` | deploy | `--dry-run`, `-m`/`--message` (required) | Freeze deploys. |

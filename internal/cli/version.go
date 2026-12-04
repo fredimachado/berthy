@@ -20,7 +20,7 @@ func versionFlags(jsonOutput *bool) localFlags {
 func runVersion(args []string, out, errout io.Writer) int {
 	var jsonOutput bool
 	flags := versionFlags(&jsonOutput)
-	if code, ok := flags.help(args, out, errout, "version [flags]"); ok {
+	if code, ok := flags.help(args, out, errout, "version"); ok {
 		return code
 	}
 	if arg, ok := flags.parse(args); !ok {

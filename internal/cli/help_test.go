@@ -3,6 +3,7 @@ package cli
 import (
 	"flag"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,6 +35,146 @@ func TestPublicCommandHelp(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Errorf("help sent %d requests", n)
 	}
+}
+
+func TestPublicFlagHelpDescriptions(t *testing.T) {
+	commands := commandHelpArgs()
+	for _, key := range slices.Sorted(maps.Keys(commands)) {
+		t.Run(key, func(t *testing.T) {
+			descriptions := commandFlagDescriptions(t, commands[key])
+			for name, description := range descriptions {
+				if description == "" {
+					t.Errorf("%s: %s has no description", key, name)
+				}
+			}
+			if key == "remove" || key == "destroy" {
+				want := "Also delete the app's volumes; for Compose, non-external and anonymous ones"
+				if got := descriptions["--volumes"]; got != want {
+					t.Errorf("%s: --volumes description %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestHostFlagHelpUsesCommandMeaning(t *testing.T) {
+	for _, tc := range []struct {
+		command []string
+		want    string
+	}{
+		{[]string{"help", "setup"}, "SSH destination"},
+		{[]string{"help", "context", "add"}, "Display label"},
+	} {
+		if got := commandFlagDescriptions(t, tc.command)["--host"]; !strings.Contains(got, tc.want) {
+			t.Errorf("%v: --host description %q does not contain %q", tc.command, got, tc.want)
+		}
+	}
+}
+
+func TestMCPHelpRequiresExplicitEnvironment(t *testing.T) {
+	got := commandFlagDescriptions(t, []string{"help", "mcp"})["-e"]
+	if !strings.Contains(got, "Required explicitly") || strings.Contains(got, "BERTHY_ENV") {
+		t.Errorf("help mcp: -e description %q should require an explicit environment", got)
+	}
+}
+
+func TestStateRestoreParseErrorPrintsFlagHelp(t *testing.T) {
+	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
+	code, out, errs := runCLI("state-restore", "--bogus")
+	if code != 2 || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	for _, want := range []string{
+		"flag provided but not defined: -bogus\n",
+		stateRestoreUsage + "\n",
+		"Saved encryption key for opening the snapshot",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr %q is missing %q", errs, want)
+		}
+	}
+}
+
+func TestFlagHelpTableHasNoUnusedEntries(t *testing.T) {
+	printed := make(map[string]bool)
+	for key, args := range commandHelpArgs() {
+		flags, change := changeFlags[key]
+		for name := range commandFlagDescriptions(t, args) {
+			if canonicalFlag(name) != name || name == "-f" {
+				continue
+			}
+			printed[name] = true
+			// Parent help can print several subcommands, including both forms of secret set and generate.
+			if key == "context" || (!change && len(changeHelpKeys(key, nil)) > 0) {
+				continue
+			}
+			if !change || name == "-h, --help" || slices.Contains(flags, name) {
+				printed[key+" "+name] = true
+			}
+		}
+	}
+	for key := range flagHelp {
+		if !printed[key] {
+			t.Errorf("unused flag help entry %q", key)
+		}
+	}
+}
+
+func commandHelpArgs() map[string][]string {
+	commands := make(map[string][]string)
+	for _, name := range publicCommands {
+		commands[name] = []string{"help", name}
+	}
+	for key := range changeFlags {
+		words := strings.Fields(key)
+		switch key {
+		case "secret set", "secret generate":
+			commands[key] = append(words, "NAME", "--help")
+		case "secret set missing", "secret generate declared":
+			commands[key] = append(words[:2], "--help")
+		default:
+			commands[key] = append([]string{"help"}, words...)
+		}
+	}
+	for name := range contextCommands {
+		commands["context "+name] = []string{"help", "context", name}
+	}
+	commands["config "+configSchemaSubcommand] = []string{"help", "config", configSchemaSubcommand}
+	commands["agent "+agentTokenSubcommand] = []string{"help", "agent", agentTokenSubcommand}
+	commands["skill print"] = []string{"help", "skill", "print"}
+	commands["skill install"] = []string{"help", "skill", "install"}
+	return commands
+}
+
+func commandFlagDescriptions(t *testing.T, args []string) map[string]string {
+	t.Helper()
+	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
+	code, out, errs := runCLI(args...)
+	if code != 0 || errs != "" || !strings.Contains(out, "\nFlags:\n") {
+		t.Fatalf("%v: exit %d, stdout %q, stderr %q", args, code, out, errs)
+	}
+	descriptions := make(map[string]string)
+	for _, section := range strings.Split(out, "\nFlags:\n")[1:] {
+		for line := range strings.SplitSeq(section, "\n") {
+			if !strings.HasPrefix(line, "  -") {
+				break
+			}
+			name, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+			description := strings.TrimSpace(rest)
+			if name == "-h," {
+				name = "-h, --help"
+				description = strings.TrimSpace(strings.TrimPrefix(description, "--help"))
+			}
+			description = strings.TrimSpace(strings.TrimPrefix(description, "VALUE"))
+			if previous, exists := descriptions[name]; !exists || previous != "" {
+				descriptions[name] = description
+			}
+		}
+	}
+	if _, ok := descriptions["-h, --help"]; !ok {
+		t.Fatalf("%v: no help flag in %q", args, out)
+	}
+	return descriptions
 }
 
 func TestChangeHelpListsParserFlags(t *testing.T) {
