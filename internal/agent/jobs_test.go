@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"berthy/internal/api"
@@ -33,6 +34,50 @@ const jobsManifest = `{"project":"demo","network":"demo",
 		"tick":{"app":"api","role":"web","schedule":"* * * * *","command":["date"],"timeout":"30s"},
 		"dump":{"app":"db","service":"postgres","schedule":"30 2 * * *","command":["pg_dump"]},
 		"manual":{"app":"api","command":["true"]}}}`
+
+func TestDeployRegistersNewAppJob(t *testing.T) {
+	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
+	const before = `{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{"health":{"test":["CMD","true"]}}}}}}`
+	withJob := strings.TrimSuffix(before, "}") + `,"jobs":{"cleanup":{"app":"api","role":"web","schedule":"30 2 * * *","command":["true"]}}}`
+	recordRelease(t, f.s, "before-job", before)
+	listJobs := func(t *testing.T) []api.JobStatus {
+		t.Helper()
+		w := f.call(http.MethodGet, "/jobs", apReadToken, "")
+		var list []api.JobStatus
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+			t.Fatalf("job list: %d %s", w.Code, w.Body.String())
+		}
+		return list
+	}
+	if list := listJobs(t); len(list) != 0 {
+		t.Fatalf("jobs before apply and deploy: %+v", list)
+	}
+	applyChanges(t, f, apDeployToken, applyBody(t, withJob, false))
+	if list := listJobs(t); len(list) != 0 {
+		t.Fatalf("jobs after apply: %+v", list)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		finish := make(chan struct{})
+		close(finish)
+		f.ctrl.Engine = &monitorDeployEngine{created: make(chan struct{}), finish: finish}
+		t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
+		body := `{"app":"api","version":"` + apDigest + `","request_id":"deploy-new-job","manifest":` + withJob + `}`
+		w := f.callWithContext(t.Context(), http.MethodPost, "/deploys", apDeployToken, body)
+		var accepted api.OperationAccepted
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &accepted) != nil || accepted.OperationID == "" {
+			t.Fatalf("deploy admission: %d %s", w.Code, w.Body.String())
+		}
+		drainApprovalController(t, f.ctrl)
+		op, err := f.s.Operation(t.Context(), accepted.OperationID)
+		if err != nil || op.State != "succeeded" {
+			t.Fatalf("deploy state %q: %s (%v)", op.State, op.Err, err)
+		}
+		if list := listJobs(t); len(list) != 1 || list[0].Name != "cleanup" || list[0].App != "api" || list[0].Schedule != "30 2 * * *" || list[0].Next == nil {
+			t.Fatalf("jobs after deploy: %+v", list)
+		}
+	})
+}
 
 type blockingExec struct {
 	mu      sync.Mutex
