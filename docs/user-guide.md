@@ -3159,10 +3159,11 @@ The order:
 
 1. **Provision** a new server with the same private address (or a new one, and change `--listen` and the CLI configuration). Berthy does not do this part: the server, its users, its firewall and its VPN are yours.
 
-2. **Restore the agent's state.** It needs neither an agent nor the old server. Put the Berthy binary and your saved key (`berthy.todo.prod.91c0aa11bb22cc33.key`, from `~/.berthy/keys` in step 1) on the new server (mode `0600`), find a snapshot (`todo/prod/berthy-state/<time>.db` in the bucket), and run, as root:
+2. **Restore the agent's state.** It needs neither an agent nor the old server. Put the Berthy binary and your saved key (`berthy.todo.prod.91c0aa11bb22cc33.key`, from `~/.berthy/keys` in step 1) on the new server, find a snapshot (`todo/prod/berthy-state/<time>.db` in the bucket), and run, as root. The key must belong to the user who runs `state-restore` (root here); otherwise it exits with `key file must belong to the user running this command (uid 0); it belongs to uid <owner>`:
 
    ```bash
    install -d -m 0700 /var/lib/berthy
+   chown root:root berthy.todo.prod.91c0aa11bb22cc33.key
    chmod 600 berthy.todo.prod.91c0aa11bb22cc33.key
    BERTHY_S3_ACCESS_KEY=<access key> BERTHY_S3_SECRET_KEY=<secret key> \
      berthy state-restore --project todo \
