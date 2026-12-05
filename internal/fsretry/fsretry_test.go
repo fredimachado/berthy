@@ -2,22 +2,23 @@ package fsretry
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
 func TestRetryStopsOnceTheCallSucceeds(t *testing.T) {
-	checkRetry(t, 3, nil, nil, 4, 7*time.Millisecond)
+	checkRetry(t, 3, nil, isHeld, 4, 7*time.Millisecond)
 }
 
 func TestRetryReportsARefusalThatOutlastsTheBudget(t *testing.T) {
-	checkRetry(t, 10000, nil, errHeld, 27, 2*time.Second)
+	checkRetry(t, 10000, nil, isHeld, 27, 2*time.Second)
 }
 
 func TestRetryReturnsOtherErrorsAtOnce(t *testing.T) {
 	err := errors.New("other failure")
-	checkRetry(t, 0, err, err, 1, 0)
+	checkRetry(t, 0, err, isHeld, 1, 0)
 }
 
 var (
@@ -25,27 +26,33 @@ var (
 	errRunaway = errors.New("retry exceeded 10000 calls")
 )
 
-func checkRetry(t *testing.T, refusals int, result, want error, wantCalls int, wantElapsed time.Duration) {
+func isHeld(err error) bool {
+	return errors.Is(err, errHeld)
+}
+
+func checkRetry(t *testing.T, refusals int, result error, isRefused func(error) bool, wantCalls int, wantElapsed time.Duration) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		calls := 0
+		var lastErr error
 		op := func() error {
 			calls++
 			switch {
 			case calls > 10000:
-				return errRunaway
+				lastErr = errRunaway
 			case calls <= refusals:
-				return errHeld
+				lastErr = fmt.Errorf("attempt %d: %w", calls, errHeld)
 			default:
-				return result
+				lastErr = result
 			}
+			return lastErr
 		}
 		start := time.Now()
-		got := retry(op, func(err error) bool { return errors.Is(err, errHeld) })
+		got := retry(op, isRefused)
 		elapsed := time.Since(start)
-		if got != want || calls != wantCalls || elapsed != wantElapsed {
+		if got != lastErr || calls != wantCalls || elapsed != wantElapsed {
 			t.Errorf("retry = (%v, %d calls, %s), want (%v, %d calls, %s)",
-				got, calls, elapsed, want, wantCalls, wantElapsed)
+				got, calls, elapsed, lastErr, wantCalls, wantElapsed)
 		}
 	})
 }
