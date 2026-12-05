@@ -616,7 +616,8 @@ The agent never reads your repository. Instead, the CLI **reads the files from t
 - In an overlay, **`null` removes the key**, so this environment does not have it. `LEGACY_MODE: null` under `env.plain` takes that variable out of the manifest of the environment, and the other environments keep it. A `null` for a key that the base does not set does nothing, and `config validate` warns about it. Write `null` or `~`: an empty value is refused, so a key is never removed by mistake.
 - The file must be one YAML document. **Anchors and aliases are refused**, and so is `null` in `berthy.yml` or in a list. So are duplicate keys, and keys Berthy does not know (a typo is an error, not a silent no-op). A file is at most 1 MiB.
 - **Quote numbers and booleans that you mean as text.** `DB_PORT: "5432"` is right. `DB_PORT: 5432` is refused, because environment values are strings.
-- Names of apps, roles, jobs, backups and so on use lowercase letters, digits, `-` and `_` (up to 63 characters, starting with a letter or digit). Environment variable and secret names use letters, digits and `_`.
+- Names of apps, roles, jobs, backups and so on use lowercase letters, digits, `-` and `_` (up to 63 characters, starting with a letter or digit).
+- Environment variable and secret names start with a letter or `_`. Secret names use letters, digits and `_`. An image app's variable names may also contain `-` and `.` after the first character, as in `discovery.type`. A Compose app's variable names use only letters, digits and `_` because its Compose file reads them as `${NAME}`.
 - Durations are Go-style: `15s`, `2m`, `1h30m`. There is no `d` for days.
 
 #### The top of `berthy.yml`
@@ -3438,7 +3439,7 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `project_name` | compose | name | `<project>-<environment>-<app>` | The Compose project name. Never change it once the app holds data. |
 | `stateful` | compose | boolean | `false` | Recreating, removing or scaling down the app's containers needs `--allow-recreate` and an `admin` token. Once a release with `stateful: true` is applied, a deploy, rollback or adoption that drops it or changes the app's kind is refused until an admin runs `berthy stateful clear APP`. |
 | `depends_on` | both | list | none | The apps that `berthy deploy` without an app deploys before this one. Each must be another app of the manifest, listed once, with no cycle. It orders nothing else. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
-| `env` | both | map | none | The environment of the app's containers. |
+| `env` | both | map | none | The environment of the app's containers. A variable's name starts with a letter or `_` and holds letters, digits and `_`. An image app's names may also hold hyphens and dots, as in `services__product-api__http__0` or `discovery.type`. A Compose app's may not, because its Compose file reads them as `${NAME}`. A secret's name holds only letters, digits and `_`. |
 | `env.plain` | both | map | none | Variables with a value written in the manifest, which is reviewed like code. Names that start with `BERTHY_` are reserved. |
 | `env.plain.<VAR>` | both | string | none | The variable's value. |
 | `env.secret` | both | list | none | Secrets whose values the containers get, kept in the agent. An entry is a secret's name, which is also the variable's name, or a one-key map from a variable to a secret's name, such as `DATABASE_URL: API_DATABASE_URL`. No variable twice, and none that is also in `plain`. |
