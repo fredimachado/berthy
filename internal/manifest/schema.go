@@ -45,7 +45,7 @@ func (b schemaBuilder) node(t reflect.Type, path string) (map[string]any, error)
 		t = t.Elem()
 	}
 	if t == secretVarType {
-		return secretEntry(), nil
+		return secretEntry(imageVarName.String()), nil
 	}
 	switch t.Kind() {
 	case reflect.Struct:
@@ -94,7 +94,7 @@ func (b schemaBuilder) node(t reflect.Type, path string) (map[string]any, error)
 
 // secretEntry is an entry of env.secret: a secret's name, or an object of exactly one key, a variable, whose value is the
 // name of the secret it takes.
-func secretEntry() map[string]any {
+func secretEntry(varPattern string) map[string]any {
 	name := map[string]any{"type": "string", "pattern": envName.String()}
 	return map[string]any{"oneOf": []any{
 		name,
@@ -102,7 +102,7 @@ func secretEntry() map[string]any {
 			"type":                 "object",
 			"minProperties":        1,
 			"maxProperties":        1,
-			"propertyNames":        map[string]any{"pattern": envName.String()},
+			"propertyNames":        map[string]any{"pattern": varPattern},
 			"additionalProperties": name,
 		},
 	}}
@@ -165,9 +165,18 @@ func (b schemaBuilder) object(t reflect.Type, path string) (map[string]any, erro
 		}
 		var all []any
 		for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+			then := map[string]any{"required": byKind[kind]}
+			if t == reflect.TypeOf(App{}) && kind == "compose" {
+				variableNames := map[string]any{"propertyNames": map[string]any{"pattern": envName.String()}}
+				then["properties"] = map[string]any{"env": map[string]any{"properties": map[string]any{
+					"plain":    variableNames,
+					"template": variableNames,
+					"secret":   map[string]any{"items": secretEntry(envName.String())},
+				}}}
+			}
 			all = append(all, map[string]any{
 				"if":   map[string]any{"properties": map[string]any{"kind": map[string]any{"const": kind}}, "required": []string{"kind"}},
-				"then": map[string]any{"required": byKind[kind]},
+				"then": then,
 			})
 		}
 		node["allOf"] = all

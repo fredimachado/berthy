@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -92,25 +93,24 @@ func TestJSONSchemaIsDraft07WithTheRequiredKeys(t *testing.T) {
 }
 
 func TestJSONSchemaClosesEveryObjectOfKeys(t *testing.T) {
-	var walk func(path string, node any)
-	walk = func(path string, node any) {
+	var walk func(path string, node any, conditional bool)
+	walk = func(path string, node any, conditional bool) {
 		switch n := node.(type) {
 		case map[string]any:
-			if _, hasProps := n["properties"]; hasProps && n["additionalProperties"] != false {
+			if _, hasProps := n["properties"]; hasProps && !conditional && n["additionalProperties"] != false {
 				t.Errorf("%s: an object of known keys lets any other key through", path)
 			}
+			// Conditions and their consequences constrain a subset of an already closed object's keys.
 			for k, v := range n {
-				if k != "if" { // a condition names the keys it tests, and lets the rest pass
-					walk(path+"/"+k, v)
-				}
+				walk(path+"/"+k, v, conditional || k == "if" || k == "then")
 			}
 		case []any:
 			for _, v := range n {
-				walk(path+"/[]", v)
+				walk(path+"/[]", v, conditional)
 			}
 		}
 	}
-	walk("", schemaOf(t, false))
+	walk("", schemaOf(t, false), false)
 }
 
 func TestJSONSchemaDescribesKeys(t *testing.T) {
@@ -166,6 +166,91 @@ func TestJSONSchemaSecretEntries(t *testing.T) {
 	if v, _ := mapping["additionalProperties"].(map[string]any); v["type"] != "string" {
 		t.Errorf("the value of the one key is not a string: %v", mapping)
 	}
+}
+
+func TestJSONSchemaVariableNames(t *testing.T) {
+	checkPattern := func(t *testing.T, label string, raw any, accept, refuse []string) {
+		t.Helper()
+		pattern, _ := raw.(string)
+		if pattern == "" {
+			t.Fatalf("%s has no pattern", label)
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		for _, name := range accept {
+			if !re.MatchString(name) {
+				t.Errorf("%s: %q does not match %q", label, name, pattern)
+			}
+		}
+		for _, name := range refuse {
+			if re.MatchString(name) {
+				t.Errorf("%s: %q matches %q", label, name, pattern)
+			}
+		}
+	}
+	propertyPattern := func(node map[string]any) any {
+		props, _ := node["propertyNames"].(map[string]any)
+		return props["pattern"]
+	}
+	secretShapes := func(t *testing.T, env map[string]any) (name, mapping map[string]any) {
+		t.Helper()
+		shapes, _ := at(t, env, "secret", "[]")["oneOf"].([]any)
+		if len(shapes) != 2 {
+			t.Fatalf("env.secret entry has %d shapes, want 2", len(shapes))
+		}
+		name, _ = shapes[0].(map[string]any)
+		mapping, _ = shapes[1].(map[string]any)
+		return name, mapping
+	}
+	base := schemaOf(t, false)
+	app := at(t, base, "apps", "*")
+	wide := []string{"services__api-x__http__0", "discovery.type", "API_KEY"}
+	invalid := []string{"-x", ".x", "1x", "a b"}
+	strict := []string{"API_KEY"}
+
+	t.Run("base", func(t *testing.T) {
+		env := at(t, app, "env")
+		name, mapping := secretShapes(t, env)
+		checkPattern(t, "env.plain", propertyPattern(at(t, env, "plain")), wide, invalid)
+		checkPattern(t, "env.template", propertyPattern(at(t, env, "template")), wide, invalid)
+		checkPattern(t, "env.secret mapping key", propertyPattern(mapping), wide, invalid)
+		invalidSecrets := []string{"api-key", "a.b"}
+		checkPattern(t, "env.secret string", name["pattern"], strict, invalidSecrets)
+		checkPattern(t, "env.secret mapping value", at(t, mapping, "*")["pattern"], strict, invalidSecrets)
+		checkPattern(t, "secrets", propertyPattern(at(t, base, "secrets")), strict, invalidSecrets)
+	})
+
+	branches := map[string]map[string]any{}
+	all, _ := app["allOf"].([]any)
+	for _, entry := range all {
+		branch := entry.(map[string]any)
+		condition := branch["if"].(map[string]any)
+		kind := at(t, condition, "kind")["const"].(string)
+		branches[kind], _ = branch["then"].(map[string]any)
+	}
+	t.Run("compose", func(t *testing.T) {
+		env := at(t, branches["compose"], "env")
+		_, mapping := secretShapes(t, env)
+		invalid := []string{"discovery.type", "services__api-x__http__0"}
+		checkPattern(t, "env.plain", propertyPattern(at(t, env, "plain")), strict, invalid)
+		checkPattern(t, "env.template", propertyPattern(at(t, env, "template")), strict, invalid)
+		checkPattern(t, "env.secret mapping key", propertyPattern(mapping), strict, invalid)
+	})
+	t.Run("image", func(t *testing.T) {
+		if branches["image"] == nil {
+			t.Fatal("the schema has no image branch")
+		}
+		props, _ := branches["image"]["properties"].(map[string]any)
+		if _, ok := props["env"]; ok {
+			t.Error("the image branch constrains env")
+		}
+	})
+	t.Run("overlay", func(t *testing.T) {
+		plain := withoutNull(at(t, schemaOf(t, true), "apps", "*", "env", "plain"))
+		checkPattern(t, "env.plain", propertyPattern(plain), []string{"discovery.type"}, nil)
+	})
 }
 
 func TestJSONSchemaRetentionKeep(t *testing.T) {
