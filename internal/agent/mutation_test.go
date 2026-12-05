@@ -51,13 +51,22 @@ func TestSafeOperationErrorPublishesKnownTextOnly(t *testing.T) {
 		"image provenance recording failed",
 		"adoption preflight failed",
 		"migration source journal failed",
+		"role api/worker has no health check; set health on the role or add a HEALTHCHECK to its image",
 	} {
 		if got := safeOperationError(state.Operation{Err: text}); got != text {
 			t.Fatalf("%q hidden: %q", text, got)
 		}
 	}
-	if got := safeOperationError(state.Operation{Err: "workload secret unavailable"}); got != "operation failed" {
-		t.Fatalf("generic error shown: %q", got)
+	for _, text := range []string{
+		"workload secret unavailable",
+		"role API/worker has no health check; set health on the role or add a HEALTHCHECK to its image",
+		"role api/" + strings.Repeat("a", 64) + " has no health check; set health on the role or add a HEALTHCHECK to its image",
+		"role api/worker has no health check; set health on the role or add a HEALTHCHECK to its image\n",
+		"role api/a/b has no health check; set health on the role or add a HEALTHCHECK to its image",
+	} {
+		if got := safeOperationError(state.Operation{Err: text}); got != "operation failed" {
+			t.Fatalf("%q shown: %q", text, got)
+		}
 	}
 }
 
