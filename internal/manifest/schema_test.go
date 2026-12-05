@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -165,6 +166,48 @@ func TestJSONSchemaSecretEntries(t *testing.T) {
 	}
 	if v, _ := mapping["additionalProperties"].(map[string]any); v["type"] != "string" {
 		t.Errorf("the value of the one key is not a string: %v", mapping)
+	}
+}
+
+func TestJSONSchemaSecretNameKeys(t *testing.T) {
+	// Every scalar key whose Keys type is "secret name", as at() follows it.
+	keys := [][]string{
+		{"registries", "*", "password_secret"},
+		{"destinations", "*", "access_key_secret"},
+		{"destinations", "*", "secret_key_secret"},
+		{"alerts", "telegram", "bot_token_secret"},
+		{"alerts", "webhook", "url_secret"},
+		{"alerts", "webhook", "headers_secret"},
+		{"alerts", "heartbeat", "url_secret"},
+		{"telemetry", "headers_secret"},
+		{"ingress", "cloudflare", "api_token_secret"},
+	}
+	for _, overlay := range []bool{false, true} {
+		s := schemaOf(t, overlay)
+		for _, path := range keys {
+			t.Run(fmt.Sprintf("overlay=%v/%s", overlay, strings.Join(path, ".")), func(t *testing.T) {
+				node := at(t, s, path...)
+				if overlay && !acceptsNull(node) {
+					t.Errorf("the overlay refuses null")
+				}
+				pattern, _ := withoutNull(node)["pattern"].(string)
+				if pattern == "" {
+					t.Fatal("has no pattern")
+				}
+				re, err := regexp.Compile(pattern)
+				if err != nil {
+					t.Fatalf("pattern %q: %v", pattern, err)
+				}
+				if !re.MatchString("API_KEY") {
+					t.Errorf("%q does not match %q", "API_KEY", pattern)
+				}
+				for _, name := range []string{"a-b", "a.b", "1x"} {
+					if re.MatchString(name) {
+						t.Errorf("%q matches %q", name, pattern)
+					}
+				}
+			})
+		}
 	}
 }
 
