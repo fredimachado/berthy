@@ -160,6 +160,9 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 	spec, e := c.releaseRoleSpec(d.prepared, img, role, d.opID)
 	if e != nil {
 		d.outcome.Err = "role preflight failed"
+		if errors.Is(e, errRoleHealthcheck) {
+			d.outcome.Err = roleHealthcheckMessage(req.App, role)
+		}
 		return false
 	}
 	name := req.Manifest.ServiceName(c.Environment, req.App, role)

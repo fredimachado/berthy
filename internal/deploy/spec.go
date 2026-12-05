@@ -4,12 +4,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"berthy/internal/manifest"
 )
+
+// errRoleHealthcheck: the role sets no health and its image has no usable HEALTHCHECK (absent, empty or NONE).
+// planRoleWork turns it into roleHealthcheckMessage.
+var errRoleHealthcheck = errors.New("role healthcheck required")
+
+const roleHealthcheckFix = " has no health check; set health on the role or add a HEALTHCHECK to its image"
+
+// roleHealthcheckMessage is the public text of errRoleHealthcheck for one role. app and role are manifest
+// identifiers, so the text matches roleHealthcheckPattern.
+func roleHealthcheckMessage(app, role string) string {
+	return "role " + app + "/" + role + roleHealthcheckFix
+}
+
+// Same identifier grammar as manifest's app and role keys (manifest.go:443) and networkNameMessage.
+var roleHealthcheckPattern = regexp.MustCompile(`^role [a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62}` + regexp.QuoteMeta(roleHealthcheckFix) + `$`)
 
 // defaultLogOptions is the rotation Berthy gives a role that sets no logging, when the daemon's driver accepts it.
 var defaultLogOptions = map[string]string{"max-size": "10m", "max-file": "3"}
@@ -81,11 +97,11 @@ func serviceSpec(env, project, app, role, name, operation, network, image string
 	health := map[string]any{}
 	if r.Health == nil {
 		if json.Unmarshal(imageHealth, &health) != nil {
-			return nil, errors.New("role healthcheck required")
+			return nil, errRoleHealthcheck
 		}
 		test, ok := health["Test"].([]any)
 		if !ok || len(test) == 0 || test[0] == "NONE" {
-			return nil, errors.New("role healthcheck required")
+			return nil, errRoleHealthcheck
 		}
 	} else if r.Health.Uptime != nil {
 		health["Test"] = []string{"NONE"}

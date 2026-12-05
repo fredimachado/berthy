@@ -737,7 +737,7 @@ Berthy names the Swarm service `<project>-<environment>-<app>-<role>`. The API's
 
 Quote the number in `max-file`, as the example does. A role with `logging` gets exactly those options, and no default is added to them. Any other driver, such as `journald`, gets nothing from Berthy unless the role sets `logging`. Compose apps keep their own logging settings: set `logging` in the Compose file. Berthy does not rewrite that file, so `doctor` warns (`compose_log_limit`) about each service of a deployed Compose app that logs as json-file with no `max-size`. When the service's driver is the server's default driver, the server's `log-opts` `max-size` counts too, even if the service sets other options.
 
-**The health check** for a Swarm image role takes one of `test` and `uptime`. Omit `health` to inherit the image's check.
+**The health check** for a Swarm image role takes one of `test` and `uptime`. Omit `health` to inherit the image's check. A role with neither its own `health` nor a `HEALTHCHECK` in its image cannot deploy, and the deploy fails with `role api/web has no health check; set health on the role or add a HEALTHCHECK to its image`.
 
 - Use `test` for a command that runs inside the container and returns exit 0 when healthy. Start the list with `CMD` or `CMD-SHELL`. The image must contain the command (`curl` here).
 - Use `health: {uptime: 20s}` to require each worker's Swarm task to stay running for at least 20 seconds. Berthy reads task state from outside the container and disables Docker's check for that role, including any check in the image. Set `uptime` alone to a positive duration shorter than `deploy.deploy_timeout` (120 seconds by default).
@@ -1580,7 +1580,7 @@ The spec's [adoption checklist](spec-v1.md#adopting-an-existing-deployment) list
 
 #### If the deploy fails
 
-Read [Step 6](#step-6-ship-a-new-version-of-the-api): `history` and `diagnostics` tell you why. The usual first-deploy causes are a missing secret (`workload secret unavailable`), a wrong registry credential (`registry credential unavailable for image host`), a missing shared network (`overlay network unavailable`), and a health check command that is not in the image.
+Read [Step 6](#step-6-ship-a-new-version-of-the-api): `history` and `diagnostics` tell you why. The usual first-deploy causes are a missing secret (`workload secret unavailable`), a wrong registry credential (`registry credential unavailable for image host`), a missing shared network (`overlay network unavailable`), a health check command that is not in the image, and a role with neither its own `health` nor an image `HEALTHCHECK` (`role api/web has no health check; set health on the role or add a HEALTHCHECK to its image`).
 
 ---
 
