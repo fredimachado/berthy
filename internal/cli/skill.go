@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"berthy/internal/fsretry"
 	"berthy/internal/version"
 	berthyskill "berthy/skills/berthy"
 )
@@ -147,5 +148,5 @@ func writeSkill(path, text string) error {
 	if err := errors.Join(writeErr, chmodErr, closeErr); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	return fsretry.Rename(name, path)
 }

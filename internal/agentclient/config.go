@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"berthy/internal/fsretry"
 	"berthy/internal/scope"
 )
 
@@ -138,7 +139,7 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := fsretry.Rename(name, path); err != nil {
 		return err
 	}
 	ok = true
