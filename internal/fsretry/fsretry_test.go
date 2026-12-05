@@ -42,7 +42,7 @@ func checkRetry(t *testing.T, refusals int, result, want error, wantCalls int, w
 		}
 		start := time.Now()
 		got := retry(op, func(err error) bool { return errors.Is(err, errHeld) })
-		elapsed := time.Now().Sub(start)
+		elapsed := time.Since(start)
 		if got != want || calls != wantCalls || elapsed != wantElapsed {
 			t.Errorf("retry = (%v, %d calls, %s), want (%v, %d calls, %s)",
 				got, calls, elapsed, want, wantCalls, wantElapsed)

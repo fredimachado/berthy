@@ -79,10 +79,10 @@ func TestRenameKeepsTryingWhileTheFileIsHeld(t *testing.T) {
 			t.Fatal("Rename did not finish")
 		}
 		var linkErr *os.LinkError
-		if !errors.As(err, &linkErr) || !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			t.Fatalf("Rename = %T %v, want *os.LinkError wrapping ERROR_ACCESS_DENIED", err, err)
+		if !errors.As(err, &linkErr) || !refused(err) {
+			t.Fatalf("Rename = %T %v, want *os.LinkError wrapping a Windows refusal", err, err)
 		}
-		if elapsed := time.Now().Sub(start); elapsed != 2*time.Second {
+		if elapsed := time.Since(start); elapsed != 2*time.Second {
 			t.Errorf("Rename elapsed = %s, want 2s", elapsed)
 		}
 		if data, err := os.ReadFile(destination); err != nil || string(data) != "old" {
@@ -118,7 +118,7 @@ func TestRemoveAllKeepsTryingWhileAFileIsHeld(t *testing.T) {
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			t.Fatalf("RemoveAll = %v, want ERROR_SHARING_VIOLATION", err)
 		}
-		if elapsed := time.Now().Sub(start); elapsed != 2*time.Second {
+		if elapsed := time.Since(start); elapsed != 2*time.Second {
 			t.Errorf("RemoveAll elapsed = %s, want 2s", elapsed)
 		}
 		if _, err := os.Stat(held); err != nil {

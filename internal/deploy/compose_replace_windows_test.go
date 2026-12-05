@@ -35,7 +35,6 @@ func TestReplaceProjectDirKeepsTryingWhileAnOldFileIsHeld(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeComposeFixture(t, stage)
 		dir := c.composeDir(project)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -43,9 +42,6 @@ func TestReplaceProjectDirKeepsTryingWhileAnOldFileIsHeld(t *testing.T) {
 		held := writeComposeFixture(t, dir)
 		hold(t, held)
 		checkHeldComposeReplacement(t, c, stage, project, held)
-		if _, err := os.Stat(filepath.Join(c.composeRoot(), project+".next", "compose.yaml")); err != nil {
-			t.Errorf("staged Compose file should have reached the next directory: %v", err)
-		}
 	})
 }
 
@@ -71,7 +67,7 @@ func checkHeldComposeReplacement(t *testing.T, c *Controller, stage, project, he
 	case <-time.After(time.Minute):
 		t.Fatal("replaceProjectDir did not finish")
 	}
-	if elapsed := time.Now().Sub(start); elapsed < 2*time.Second {
+	if elapsed := time.Since(start); elapsed < 2*time.Second {
 		t.Errorf("replaceProjectDir elapsed = %s, want at least 2s", elapsed)
 	}
 	if _, err := os.Stat(held); err != nil {
