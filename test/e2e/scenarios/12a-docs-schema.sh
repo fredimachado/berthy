@@ -3,8 +3,9 @@
 # `berthy docs` prints the reference with no agent, no manifest and no -e. `berthy config schema` prints a draft-07 schema, and
 # `--overlay` one for an overlay. With python3, jsonschema (draft 7) and pyyaml, the schema accepts the manifests the harness
 # and the examples use, including Compose, aliases, logging, env.secret mapping, alerts with deploys and telemetry.
-# It accepts image variable names with hyphens and dots. It rejects a typo, a value outside an enum and a Compose variable
-# name with a dot, as does `config validate`. An editor completing keys cannot be driven here: the schema check stands in for it.
+# It accepts image variable names with hyphens and dots. It rejects a typo, a value outside an enum, a Compose variable
+# name with a dot and a secret name with a hyphen, as does `config validate`. An editor completing keys cannot be
+# driven here: the schema check stands in for it.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
@@ -294,6 +295,24 @@ rejects "the schema refuses a Compose variable name with a dot" schema.json comp
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/compose-variable-names" 2>&1); code=$?
 expect_code "config validate refuses a Compose variable name with a dot" 1 "$code" "$out"
 expect_contains "config validate points to discovery.type" "$out" 'apps.shop.env.plain.discovery.type'
+
+# Secret-name keys use the envName pattern in the schema and in config validate.
+mkdir -p secret-name
+{
+  cat base.yml
+  cat <<YML
+telemetry:
+  otlp_endpoint: http://10.0.0.6:4318
+  headers_secret: a-b
+YML
+} > secret-name/berthy.yml
+out=$(check secret-name/berthy.yml schema.json); code=$?
+expect_code "the schema refuses telemetry.headers_secret: a-b" 1 "$code" "$out"
+expect_contains "the schema names telemetry/headers_secret" "$out" 'telemetry/headers_secret'
+expect_contains "the schema says the value does not match" "$out" 'does not match'
+out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/secret-name" 2>&1); code=$?
+expect_code "config validate refuses telemetry.headers_secret: a-b" 1 "$code" "$out"
+expect_contains "config validate points to telemetry.headers_secret" "$out" 'telemetry.headers_secret'
 
 # The examples. The overlays are partial manifests: they are valid by the overlay schema, and not by the manifest schema.
 EX=$REPO/examples/todo
