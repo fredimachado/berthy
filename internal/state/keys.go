@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"berthy/internal/fsretry"
 )
 
 // A state key lives in one file, and a rotation uses two more beside it: <key>.next while it runs and <key>.prev after it.
@@ -117,7 +119,7 @@ func finishRotation(keyFile string, old stateKey) error {
 	if _, err := writeKeyFile(keyFile+KeyPrevSuffix, old.raw); err != nil {
 		return err
 	}
-	if err := os.Rename(keyFile+KeyNextSuffix, keyFile); err != nil {
+	if err := fsretry.Rename(keyFile+KeyNextSuffix, keyFile); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(keyFile))
@@ -142,7 +144,7 @@ func writeKeyFile(path string, key []byte) (renamed bool, err error) {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = fsretry.Rename(tmp, path)
 	}
 	if err != nil {
 		os.Remove(tmp) //nolint:errcheck // The write, sync, close or rename error determines the result.

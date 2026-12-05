@@ -21,6 +21,7 @@ import (
 
 	"berthy/internal/api"
 	"berthy/internal/engine"
+	"berthy/internal/fsretry"
 	"berthy/internal/logctx"
 	"berthy/internal/manifest"
 	"berthy/internal/state"
@@ -1374,16 +1375,16 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 func (c *Controller) replaceProjectDir(stage, project string) (string, error) {
 	next := filepath.Join(c.composeRoot(), project+".next")
 	dir := c.composeDir(project)
-	if err := os.RemoveAll(next); err != nil {
+	if err := fsretry.RemoveAll(next); err != nil {
 		return "", errComposeFiles
 	}
-	if err := os.Rename(stage, next); err != nil {
+	if err := fsretry.Rename(stage, next); err != nil {
 		return "", errComposeFiles
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := fsretry.RemoveAll(dir); err != nil {
 		return "", errComposeFiles
 	}
-	if err := os.Rename(next, dir); err != nil {
+	if err := fsretry.Rename(next, dir); err != nil {
 		return "", errComposeFiles
 	}
 	return dir, nil

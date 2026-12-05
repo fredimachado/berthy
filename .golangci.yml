@@ -40,6 +40,9 @@ linters:
         - pattern: '^time\.Sleep$'
           pkg: '^time$'
           msg: Test sleeps must use an event or a fake clock.
+        - pattern: '^os\.Rename$'
+          pkg: '^os$'
+          msg: Rename through fsretry.Rename, which waits while a Windows antivirus scan holds the file.
         - pattern: '^state\.OpenForTest$'
           pkg: '^berthy/internal/state$'
           msg: Use state.Open for production state stores.
@@ -58,6 +61,9 @@ linters:
       - linters: [forbidigo]
         text: 'Test sleeps must use an event or a fake clock\.'
         path-except: '_test\.go$'
+      - linters: [forbidigo]
+        text: 'Rename through fsretry\.Rename'
+        path: '(_test\.go$|^test/|^internal/fsretry/)'
       - linters: [forbidigo]
         text: 'Use state\.Open for production state stores\.'
         path: '_test\.go$'

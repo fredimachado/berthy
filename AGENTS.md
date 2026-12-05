@@ -146,6 +146,10 @@
 
 ## Design rules
 
+- On Windows an antivirus scan holds a just-written file for a moment.
+  Rename, and replace a directory, through `internal/fsretry`; blocking
+  forbidigo refuses `os.Rename` in production code.
+
 - UI text gives fixed guidance, not a generated, copyable shell command. Shells
   quote differently, trailing text breaks a copy, and a generated command can
   replace a working entry.
