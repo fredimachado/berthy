@@ -99,3 +99,4 @@
 94-release-skew 120
 96-rebuild-rehearsal 300
 95-compose-volume-config 60
+97-variable-names 36

@@ -2,9 +2,9 @@
 # 12a-docs-schema proves the generated manifest reference and the JSON Schema, the way a person and an editor use them.
 # `berthy docs` prints the reference with no agent, no manifest and no -e. `berthy config schema` prints a draft-07 schema, and
 # `--overlay` one for an overlay. With python3, jsonschema (draft 7) and pyyaml, the schema accepts the manifests the harness
-# and the examples use, including one that sets Compose, aliases, logging, env.secret mapping, alerts with deploys and
-# telemetry, and it refuses a typo and a value outside an enum. `config validate` refuses the same two, so the schema and the
-# validator agree. An editor completing keys cannot be driven here: the schema check stands in for it.
+# and the examples use, including Compose, aliases, logging, env.secret mapping, alerts with deploys and telemetry.
+# It accepts image variable names with hyphens and dots. It rejects a typo, a value outside an enum and a Compose variable
+# name with a dot, as does `config validate`. An editor completing keys cannot be driven here: the schema check stands in for it.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
@@ -261,6 +261,39 @@ networks:
 YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/rich" 2>&1); code=$?
 expect_code "config validate accepts the same manifest" 0 "$code" "$out"
+
+# Image app variable names can include hyphens and dots, including the variable side of a secret mapping.
+{
+  base_manifest
+  cat <<'YML'
+    env:
+      plain:
+        discovery.type: single-node
+        services__web-api__http__0: http://web-api-main:8080
+      secret:
+        - services__web-api__key: API_KEY
+YML
+} > image-variable-names.yml
+accepts "the schema accepts image variable names with hyphens and dots" schema.json image-variable-names.yml
+
+# Compose uses the strict variable grammar in the schema and in config validate.
+mkdir -p compose-variable-names
+cat > compose-variable-names/berthy.yml <<YML
+project: $PROJECT
+network: $NETWORK
+apps:
+  shop:
+    kind: compose
+    file: compose.yml
+    env:
+      plain:
+        discovery.type: single-node
+YML
+cp rich/deploy/db.yml compose-variable-names/compose.yml
+rejects "the schema refuses a Compose variable name with a dot" schema.json compose-variable-names/berthy.yml
+out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/compose-variable-names" 2>&1); code=$?
+expect_code "config validate refuses a Compose variable name with a dot" 1 "$code" "$out"
+expect_contains "config validate points to discovery.type" "$out" 'apps.shop.env.plain.discovery.type'
 
 # The examples. The overlays are partial manifests: they are valid by the overlay schema, and not by the manifest schema.
 EX=$REPO/examples/todo
