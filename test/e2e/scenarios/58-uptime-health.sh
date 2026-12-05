@@ -163,7 +163,7 @@ code=0
 out=$(adm deploy "$app" --version "$good" --manifest-dir "$MAN" 2>&1) || code=$?
 printf '%s\n' "$out" >"$LOG/uptime-no-health.txt"
 expect_code 'imported shell-free image without a check cannot deploy' 1 "$code" "$out"
-expect_contains 'missing check fails role preflight' "$out" 'role preflight failed'
+expect_contains 'missing check names the role and both fixes' "$out" "role $app/worker has no health check; set health on the role or add a HEALTHCHECK to its image"
 
 manifest '{uptime: 20s}' | write_manifest
 code=0
