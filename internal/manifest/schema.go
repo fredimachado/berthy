@@ -204,6 +204,9 @@ func decorate(node map[string]any, path string) {
 	if d, ok := k.literalDefault(); ok {
 		node["default"] = d
 	}
+	if k.Type == "secret name" {
+		node["pattern"] = envName.String()
+	}
 }
 
 // literalDefault is the default as a JSON value, when it is one: a boolean, an integer or a duration that the key's type
