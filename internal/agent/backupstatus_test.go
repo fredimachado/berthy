@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // statusManifest has an image app with a scheduled backup and one that only runs on demand, and a Compose app with a backup.
@@ -154,7 +154,7 @@ func TestTheAgentsSchedulerRunsADueBackupAsTheBackup(t *testing.T) {
 	scheduled := strings.Replace(backupManifest(g.url), `"uploads":{"app":"api","volume":"uploads","destination":"offsite"}`, `"uploads":{"app":"api","volume":"uploads","destination":"offsite","schedule":"0 10 16 11 *"}`, 1)
 	recordAppRelease(t, g.store, "r-sched-api", "api", scheduled)
 	// The rig's own scheduler runs on the real clock, so the test drives a second set of backups on a clock of its own.
-	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "berthy-helper:aabbccddeeff", nil }, Env: "lab"}
+	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:aabbccddeeff", nil }, Env: "lab"}
 	b := newBackups("lab", g.ctrl, arch, nil, nil)
 	b.Scheduler.Now = func() time.Time { return time.Date(2026, 11, 16, 10, 0, 30, 0, time.UTC) }
 	b.Scheduler.Step(ctx)

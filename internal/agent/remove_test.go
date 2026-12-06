@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/state"
 )
 
-// forgetApp removes an app's applied release, as berthy remove does.
+// forgetApp removes an app's applied release, as kedgr remove does.
 func forgetApp(t *testing.T, s *state.Store, app string) {
 	t.Helper()
 	ctx := context.Background()

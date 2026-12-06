@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/schedule"
-	"berthy/internal/scope"
-	"berthy/internal/sshhost"
+	"kedgr/internal/schedule"
+	"kedgr/internal/scope"
+	"kedgr/internal/sshhost"
 
 	"github.com/distribution/reference"
 )
@@ -235,8 +235,8 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 		switch {
 		case k == TunnelTokenSecret:
 			p.add(kp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
-		case strings.HasPrefix(k, berthyEnvPrefix):
-			p.add(kp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)
+		case strings.HasPrefix(k, kedgrEnvPrefix):
+			p.add(kp, "app %s: names starting with KEDGR_ are reserved for Kedgr", name)
 		case problem == composeVarNameProblem:
 			p.add(kp, "app %s: %s", name, problem)
 		case problem != "" || strings.ContainsRune(a.Env.Plain[k], 0):
@@ -250,8 +250,8 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 		switch {
 		case (s.Var == TunnelTokenSecret || s.Secret == TunnelTokenSecret) && (!m.Connector || name != ConnectorAppName):
 			p.add(sp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
-		case strings.HasPrefix(s.Var, berthyEnvPrefix):
-			p.add(sp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)
+		case strings.HasPrefix(s.Var, kedgrEnvPrefix):
+			p.add(sp, "app %s: names starting with KEDGR_ are reserved for Kedgr", name)
 		case !envName.MatchString(s.Secret):
 			p.add(sp, "app %s: invalid secret", name)
 		case problem == composeVarNameProblem:
@@ -276,8 +276,8 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 		switch {
 		case k == TunnelTokenSecret:
 			p.add(kp, "app %s: %s is reserved for managed ingress", name, TunnelTokenSecret)
-		case strings.HasPrefix(k, berthyEnvPrefix):
-			p.add(kp, "app %s: names starting with BERTHY_ are reserved for Berthy", name)
+		case strings.HasPrefix(k, kedgrEnvPrefix):
+			p.add(kp, "app %s: names starting with KEDGR_ are reserved for Kedgr", name)
 		case problem == composeVarNameProblem:
 			p.add(kp, "app %s: %s", name, problem)
 		case problem != "" || strings.ContainsRune(t, 0):

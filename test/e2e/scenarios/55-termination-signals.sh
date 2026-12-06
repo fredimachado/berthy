@@ -3,7 +3,7 @@ set -uo pipefail
 umask 077
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
-unset BERTHY_CONFIG
+unset KEDGR_CONFIG
 export HOME="$RUN/signal-home"
 mkdir -p "$HOME" || exit 1
 record_deploy "$PROJECT" "$ENVN" web --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" || exit 1
@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 binary, run, project, environment, origin, manifest, digest, progress_driver = sys.argv[1:]
 run = Path(run)
 prefix = f'/v1/projects/{project}/environments/{environment}/'
-token = os.environ['BERTHY_ADMIN_TOKEN']
+token = os.environ['KEDGR_ADMIN_TOKEN']
 watchdog = 120
 
 
@@ -226,8 +226,8 @@ def watched_deploy():
     suffix = f'{operation} -e {environment} --project {project} --config {shlex.quote(str(config))}'
     expected = [
         f'watch interrupted; operation {operation} may continue',
-        f'inspect: berthy diagnostics {suffix}',
-        f'cancel: berthy cancel {suffix}',
+        f'inspect: kedgr diagnostics {suffix}',
+        f'cancel: kedgr cancel {suffix}',
     ]
     lines = re.sub(rb'\x1b\[[0-9;]*[A-Za-z]', b'', stderr).decode(errors='replace').splitlines()
     ordered_hints = any(lines[i:i + len(expected)] == expected for i in range(len(lines)))

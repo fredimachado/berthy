@@ -64,7 +64,7 @@ func TestFullDeployRequestWire(t *testing.T) {
 			case "deploys":
 				args = append(args, "--manifest-dir", secretManifestDir(t, "project: demo\nnetwork: overlay\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"))
 			case "ingress/apply":
-				args = append(args, "--manifest-dir", secretManifestDir(t, strings.Replace(ingressBerthyYML, ":2026.11.0", "@sha256:"+strings.Repeat("c", 64), 1)))
+				args = append(args, "--manifest-dir", secretManifestDir(t, strings.Replace(ingressKedgrYML, ":2026.11.0", "@sha256:"+strings.Repeat("c", 64), 1)))
 			}
 			args = append(append([]string{tc.args[0]}, args...), tc.args[1:]...)
 			var out, errout bytes.Buffer

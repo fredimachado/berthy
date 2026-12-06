@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -21,16 +21,16 @@ var stderrTerminal = func(w io.Writer) bool {
 	return ok && term.IsTerminal(f.Fd())
 }
 
-// printBanner prints "berthy: <id> <where>" to errout when errout is a terminal, with the BERTHY_ENV note when
+// printBanner prints "kedgr: <id> <where>" to errout when errout is a terminal, with the KEDGR_ENV note when
 // fromVariable. where is "at <agent URL>" for a remote command and "on <target>" for setup.
 func printBanner(errout io.Writer, id scope.ID, where string, fromVariable, human bool) {
 	if !stderrTerminal(errout) {
 		return
 	}
 	s := styleFor(errout, human)
-	line := s.paint(toneAccent, "berthy:") + " " + s.paint(toneBold, terminalSafe(id.String())) + " " + s.paint(toneMuted, terminalSafe(where))
+	line := s.paint(toneAccent, "kedgr:") + " " + s.paint(toneBold, terminalSafe(id.String())) + " " + s.paint(toneMuted, terminalSafe(where))
 	if fromVariable {
-		line += " (environment from BERTHY_ENV)"
+		line += " (environment from KEDGR_ENV)"
 	}
 	fmt.Fprintln(errout, line)
 }

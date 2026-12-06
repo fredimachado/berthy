@@ -152,8 +152,8 @@ func TestSecretGenerateWithoutANamePrintsEachOutcome(t *testing.T) {
 	code := Run([]string{"secret", "generate", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
 	want := "generated A (32 bytes, hex)\n" +
 		"kept B: it is already stored\n" +
-		"not generated C: app db was deployed here and may hold the old value; set the current one with berthy secret set C\n" +
-		"not generated D: the volume ext of app cache exists and may hold the old value; set the current one with berthy secret set D\n"
+		"not generated C: app db was deployed here and may hold the old value; set the current one with kedgr secret set C\n" +
+		"not generated D: the volume ext of app cache exists and may hold the old value; set the current one with kedgr secret set D\n"
 	if code != 1 || out.String() != want {
 		t.Fatalf("exit %d stdout %q stderr %q, want exit 1 and %q", code, out.String(), errout.String(), want)
 	}
@@ -207,7 +207,7 @@ func TestSecretGenerateWithoutANameOnAnOlderAgentSaysToUpgrade(t *testing.T) {
 	dir := declaredManifestDir(t)
 	var out, errout bytes.Buffer
 	code := Run([]string{"secret", "generate", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
-	if code != 1 || out.Len() != 0 || strings.TrimSpace(errout.String()) != "the agent does not know this command: upgrade it with berthy setup" {
+	if code != 1 || out.Len() != 0 || strings.TrimSpace(errout.String()) != "the agent does not know this command: upgrade it with kedgr setup" {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out.String(), errout.String())
 	}
 }
@@ -332,11 +332,11 @@ func TestSecretGuideRedactsBearerFromOldAgentVersion(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
-	t.Setenv("BERTHY_TEST_TOKEN", bearer)
+	t.Setenv("KEDGR_TEST_TOKEN", bearer)
 	dir := secretManifestDir(t, "min_version: 0.9.0\n"+declaredManifest)
 	var out, errout bytes.Buffer
 	code := Run([]string{"secret", "set", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
-	if code != 1 || requests.Load() != 1 || unexpected.Load() || reads.Load() != 0 || !strings.Contains(errout.String(), "agent of dev runs v0.1.0-") || !strings.Contains(errout.String(), "upgrade it with berthy setup") || strings.Contains(out.String()+errout.String(), bearer) {
-		t.Fatalf("exit %d requests %d unexpected %t reads %d retained version %t retained hint %t bearer leaked %t", code, requests.Load(), unexpected.Load(), reads.Load(), strings.Contains(errout.String(), "agent of dev runs v0.1.0-"), strings.Contains(errout.String(), "upgrade it with berthy setup"), strings.Contains(out.String()+errout.String(), bearer))
+	if code != 1 || requests.Load() != 1 || unexpected.Load() || reads.Load() != 0 || !strings.Contains(errout.String(), "agent of dev runs v0.1.0-") || !strings.Contains(errout.String(), "upgrade it with kedgr setup") || strings.Contains(out.String()+errout.String(), bearer) {
+		t.Fatalf("exit %d requests %d unexpected %t reads %d retained version %t retained hint %t bearer leaked %t", code, requests.Load(), unexpected.Load(), reads.Load(), strings.Contains(errout.String(), "agent of dev runs v0.1.0-"), strings.Contains(errout.String(), "upgrade it with kedgr setup"), strings.Contains(out.String()+errout.String(), bearer))
 	}
 }

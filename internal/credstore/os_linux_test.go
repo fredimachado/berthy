@@ -29,8 +29,8 @@ func TestOSStoreWithoutASessionBusIsUnavailable(t *testing.T) {
 	if got := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); got != "" {
 		t.Fatalf("DBUS_SESSION_BUS_ADDRESS = %q, want unset", got)
 	}
-	s := OS("berthy-test-nosession")
-	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	s := OS("kedgr-test-nosession")
+	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	if err := s.Set(key, "secret"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Set: %v", err)
 	}

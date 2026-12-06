@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sort"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // Submitted holds the manifest and the Compose files supplied for its readers.

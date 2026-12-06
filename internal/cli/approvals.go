@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/scope"
-	"berthy/internal/setup"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
 )
 
 // exitHeld is the exit code of a command whose change an AI agent's token asked for on a protected environment: the agent held
@@ -98,7 +98,7 @@ func runAgentToken(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	fmt.Fprintf(out, "token: %s\nsha256: %s\n%s\non the machine that will use it: berthy context add --project %s -e %s --url %s --token-env %s\n",
+	fmt.Fprintf(out, "token: %s\nsha256: %s\n%s\non the machine that will use it: kedgr context add --project %s -e %s --url %s --token-env %s\n",
 		token, digest, entry, opts.project, opts.env, shellDoubleQuote(urlHint), setup.DefaultTokenEnv(opts.project, opts.env))
 	return 0
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # 00-smoke proves the harness itself. It deploys the pinned v1 image, runs a command inside it, lists the history,
-# deploys v2 and rolls back to v1. Every scenario follows this shape: source lib.sh, drive the real berthy binary through
+# deploys v2 and rolls back to v1. Every scenario follows this shape: source lib.sh, drive the real kedgr binary through
 # adm or ci, assert what the user would see, and end with finish.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"

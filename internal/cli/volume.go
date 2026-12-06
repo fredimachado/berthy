@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/volarchive"
+	"kedgr/internal/volarchive"
 )
 
 // The volume helper commands run in the throwaway containers that back up and restore a volume. They are not in the usage.

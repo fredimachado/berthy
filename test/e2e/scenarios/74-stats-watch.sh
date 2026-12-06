@@ -1,5 +1,5 @@
 #!/bin/bash
-# 74-stats-watch proves that berthy stats --watch puts exactly one blank line between successive
+# 74-stats-watch proves that kedgr stats --watch puts exactly one blank line between successive
 # human samples. It reads the live stream until the second top-level time: line, then checks that
 # the first time: line and the next containers: line are separated by one empty line.
 set -uo pipefail

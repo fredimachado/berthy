@@ -1,4 +1,4 @@
-# Contributing to Berthy
+# Contributing to Kedgr
 
 Agents and people changing the code follow [AGENTS.md](AGENTS.md): how to test, commit and push.
 
@@ -12,7 +12,7 @@ Release notes show upgrade actions first. A PR with no completed, nonempty block
 
 ## Release signing key (maintainers)
 
-`berthy setup` installs a downloaded agent only when the release's `checksums.txt.sig` signs its `checksums.txt` for that
+`kedgr setup` installs a downloaded agent only when the release's `checksums.txt.sig` signs its `checksums.txt` for that
 version with a public key built into the CLI (`internal/releasesig`). The release workflow's publish job signs with the
 Ed25519 seed in `RELEASE_SIGNING_KEY`, a secret of the `release` environment. A tag push fails before publishing when the
 secret is missing, or when the keys the tagged code embeds do not verify the signature.

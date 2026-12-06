@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // mappedManifest is the test app web with a plain MODE and the given env.secret entries.
@@ -98,7 +98,7 @@ func TestComposeEnvFileGivesTheMappedVariableTheSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(raw)
-	want := "BERTHY_APP='db'\nBERTHY_ENVIRONMENT='test'\nBERTHY_NETWORK='berthy'\nBERTHY_PROJECT='shop'\nDB_PASS='postgres://web'\n"
+	want := "KEDGR_APP='db'\nKEDGR_ENVIRONMENT='test'\nKEDGR_NETWORK='kedgr'\nKEDGR_PROJECT='shop'\nDB_PASS='postgres://web'\n"
 	if got != want {
 		t.Fatalf("environment file %q, want %q", got, want)
 	}

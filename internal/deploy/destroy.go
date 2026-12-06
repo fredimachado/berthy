@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type TunnelPlan = api.TunnelPlan
@@ -102,12 +102,12 @@ func (c *Controller) destroyable(ctr engine.InventoryContainer) (string, bool) {
 	if !c.id().Owns(ctr.Labels) {
 		return "", false
 	}
-	switch kind := ctr.Labels["berthy.helper"]; {
+	switch kind := ctr.Labels["kedgr.helper"]; {
 	case kind == "probe":
 		return "helper", true
 	case kind == "archive" || kind == "restore":
 		return "helper", idle(ctr)
-	case ctr.Labels["berthy.oneoff"] != "":
+	case ctr.Labels["kedgr.oneoff"] != "":
 		return "oneoff", idle(ctr)
 	}
 	return "", false
@@ -246,7 +246,7 @@ func noteRemoved(ch IngressChange, routes, records map[string]bool) {
 
 // tunnelPlan says whether the tunnel would be deleted, and if not, why. The rules and records that the destroy itself
 // removes do not count. Whether the tunnel still has connections can be known only once the connector is gone, so it is
-// checked then, unless Berthy has no connector for it.
+// checked then, unless Kedgr has no connector for it.
 func (c *Controller) tunnelPlan(ctx context.Context, st *state.IngressState, hasIngress bool, routes, records map[string]bool) (*TunnelPlan, error) {
 	if st == nil {
 		return &TunnelPlan{Reasons: []string{"no managed tunnel"}}, nil
@@ -337,7 +337,7 @@ func tunnelReasons(ctx context.Context, cf *cloudflare.Client, st state.IngressS
 	return reasons, nil
 }
 
-// runDestroy removes everything Berthy made in the environment. Nothing changes when the plan has a blocker. Every step
+// runDestroy removes everything Kedgr made in the environment. Nothing changes when the plan has a blocker. Every step
 // can be repeated, so an interrupted destroy is finished by running it again.
 func (c *Controller) runDestroy(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
 	ctx, pending, owner := removalContext(ctx)
@@ -430,7 +430,7 @@ func (c *Controller) sweepClaims(ctx context.Context) error {
 }
 
 // removeContainersAndImages removes the helper and one-off containers and the images
-// Berthy acquired that nothing uses. It reports what it keeps.
+// Kedgr acquired that nothing uses. It reports what it keeps.
 func (c *Controller) removeContainersAndImages(ctx context.Context, d *destruction, step func(string)) state.Outcome {
 	de, ok := c.Engine.(destroyEngine)
 	if !ok {

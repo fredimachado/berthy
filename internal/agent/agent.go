@@ -1,16 +1,16 @@
 package agent
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/metrics"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/metrics"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
+	"kedgr/internal/version"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -44,7 +44,7 @@ type Config struct {
 	StateDir     string `json:"state_dir,omitempty"`
 	KeyFile      string `json:"key_file,omitempty"`
 	Protected    bool   `json:"protected,omitempty"`
-	// Network is the shared overlay network the apps join; berthy setup writes it. When it is empty, the network of the
+	// Network is the shared overlay network the apps join; kedgr setup writes it. When it is empty, the network of the
 	// running manifest is used, and with neither, the network check is left out.
 	Network string `json:"network,omitempty"`
 	// CloudflareAPIURL overrides the Cloudflare API base URL. https is required, except for a loopback host, which tests use.

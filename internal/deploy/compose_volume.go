@@ -9,7 +9,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 // Compose (v5.5.1 reconcileVolumes, v2.38.2 ensureVolume) records the hash of a volume's configuration (name, driver,
@@ -33,7 +33,7 @@ type composeVolumeSource struct {
 
 // composeVolumeDiverged reports whether Compose would keep an existing volume whose configuration differs from want.
 // Compose compares only a volume that carries its config-hash label and, in v5.5.1, belongs to this project: never one
-// berthy restore, a person or another tool created. The values are compared instead of Compose's hash: the driver ("" is
+// kedgr restore, a person or another tool created. The values are compared instead of Compose's hash: the driver ("" is
 // local), the driver options and the labels other than Compose's own, except the values src says the file interpolates.
 // A volume with the same values matches whatever its hash label says, since its configuration is the file's.
 func composeVolumeDiverged(project string, want composeConfigVolume, live engine.VolumeInfo, src composeVolumeSource) bool {

@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 	"github.com/creack/pty"
 )
 
@@ -77,7 +77,7 @@ func TestPromoteWatchesProgressOnRealTerminal(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	dst, err := agentclient.Resolve(cfg, agentclient.Selector{Project: "demo", Environment: "prod"})

@@ -1,6 +1,6 @@
 #!/bin/bash
 # 12a-docs-schema proves the generated manifest reference and the JSON Schema, the way a person and an editor use them.
-# `berthy docs` prints the reference with no agent, no manifest and no -e. `berthy config schema` prints a draft-07 schema, and
+# `kedgr docs` prints the reference with no agent, no manifest and no -e. `kedgr config schema` prints a draft-07 schema, and
 # `--overlay` one for an overlay. With python3, jsonschema (draft 7) and pyyaml, the schema accepts the manifests the harness
 # and the examples use, including Compose, aliases, logging, env.secret mapping, alerts with deploys and telemetry.
 # It accepts image variable names with hyphens and dots. It rejects a typo, a value outside an enum, a Compose variable
@@ -249,7 +249,7 @@ aliases:
 YML
 accepts "a manifest with Compose, aliases, logging, secret mapping, alerts and telemetry is valid by the schema" schema.json rich.yml
 mkdir -p "$WORK/rich/deploy"
-cp rich.yml rich/berthy.yml
+cp rich.yml rich/kedgr.yml
 cat > "$WORK/rich/deploy/db.yml" <<'YML'
 services:
   postgres:
@@ -258,7 +258,7 @@ services:
 networks:
   environment:
     external: true
-    name: ${BERTHY_NETWORK}
+    name: ${KEDGR_NETWORK}
 YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/rich" 2>&1); code=$?
 expect_code "config validate accepts the same manifest" 0 "$code" "$out"
@@ -279,7 +279,7 @@ accepts "the schema accepts image variable names with hyphens and dots" schema.j
 
 # Compose uses the strict variable grammar in the schema and in config validate.
 mkdir -p compose-variable-names
-cat > compose-variable-names/berthy.yml <<YML
+cat > compose-variable-names/kedgr.yml <<YML
 project: $PROJECT
 network: $NETWORK
 apps:
@@ -291,7 +291,7 @@ apps:
         discovery.type: single-node
 YML
 cp rich/deploy/db.yml compose-variable-names/compose.yml
-rejects "the schema refuses a Compose variable name with a dot" schema.json compose-variable-names/berthy.yml
+rejects "the schema refuses a Compose variable name with a dot" schema.json compose-variable-names/kedgr.yml
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/compose-variable-names" 2>&1); code=$?
 expect_code "config validate refuses a Compose variable name with a dot" 1 "$code" "$out"
 expect_contains "config validate points to discovery.type" "$out" 'apps.shop.env.plain.discovery.type'
@@ -305,8 +305,8 @@ telemetry:
   otlp_endpoint: http://10.0.0.6:4318
   headers_secret: a-b
 YML
-} > secret-name/berthy.yml
-out=$(check secret-name/berthy.yml schema.json); code=$?
+} > secret-name/kedgr.yml
+out=$(check secret-name/kedgr.yml schema.json); code=$?
 expect_code "the schema refuses telemetry.headers_secret: a-b" 1 "$code" "$out"
 expect_contains "the schema names telemetry/headers_secret" "$out" 'telemetry/headers_secret'
 expect_contains "the schema says the value does not match" "$out" 'does not match'
@@ -316,8 +316,8 @@ expect_contains "config validate points to telemetry.headers_secret" "$out" 'tel
 
 # The examples. The overlays are partial manifests: they are valid by the overlay schema, and not by the manifest schema.
 EX=$REPO/examples/todo
-accepts "examples/todo/berthy.yml is valid by the schema" schema.json "$EX/berthy.yml"
-for overlay in "$EX"/berthy.*.yml; do
+accepts "examples/todo/kedgr.yml is valid by the schema" schema.json "$EX/kedgr.yml"
+for overlay in "$EX"/kedgr.*.yml; do
   accepts "$(basename "$overlay") is valid by the overlay schema" overlay.json "$overlay"
   rejects "$(basename "$overlay") is not a whole manifest" schema.json "$overlay"
 done
@@ -328,8 +328,8 @@ done
 
 # A typo of a key: apps.web.rolez.
 mkdir -p typo
-sed 's/^    roles:/    rolez:/' base.yml > typo/berthy.yml
-rejects "the schema refuses apps.web.rolez" schema.json typo/berthy.yml
+sed 's/^    roles:/    rolez:/' base.yml > typo/kedgr.yml
+rejects "the schema refuses apps.web.rolez" schema.json typo/kedgr.yml
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/typo" 2>&1); code=$?
 expect_code "config validate refuses apps.web.rolez" 1 "$code" "$out"
 
@@ -344,12 +344,12 @@ alerts:
     bot_token_secret: TG_TOKEN
     chat_id: "1"
 YML
-} > enum/berthy.yml
-rejects "the schema refuses alerts.deploys: sometimes" schema.json enum/berthy.yml
+} > enum/kedgr.yml
+rejects "the schema refuses alerts.deploys: sometimes" schema.json enum/kedgr.yml
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/enum" 2>&1); code=$?
 expect_code "config validate refuses alerts.deploys: sometimes" 1 "$code" "$out"
-sed -i 's/sometimes/all/' enum/berthy.yml
-accepts "the schema accepts alerts.deploys: all" schema.json enum/berthy.yml
+sed -i 's/sometimes/all/' enum/kedgr.yml
+accepts "the schema accepts alerts.deploys: all" schema.json enum/kedgr.yml
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$WORK/enum" 2>&1); code=$?
 expect_code "config validate accepts alerts.deploys: all" 0 "$code" "$out"
 

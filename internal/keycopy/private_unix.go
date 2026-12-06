@@ -21,7 +21,7 @@ func createFile(parent *os.File, name string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), name), nil
 }
 
-// A fresh private directory keeps other Berthy invocations from sharing a staging name.
+// A fresh private directory keeps other Kedgr invocations from sharing a staging name.
 func createStage(parent *os.File, name string) (*staging, *os.File, error) {
 	if err := makeDir(parent, name); err != nil {
 		return nil, nil, err

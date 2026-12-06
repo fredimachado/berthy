@@ -72,7 +72,7 @@ func TestKeyedTextStylesOnlySemanticFields(t *testing.T) {
 	// A real manifest remains generic even when an environment variable is named status.
 	dir := t.TempDir()
 	manifest := "project: demo\nnetwork: demo\napps:\n  web:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n    env:\n      plain:\n        status: failed\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()

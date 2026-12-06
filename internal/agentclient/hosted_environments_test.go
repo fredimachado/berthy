@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestHostedEnvironmentsDistinguishesMissingDeniedAndInvalid(t *testing.T) {

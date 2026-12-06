@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // errRoleHealthcheck: the role sets no health and its image has no usable HEALTHCHECK (absent, empty or NONE).
@@ -27,7 +27,7 @@ func roleHealthcheckMessage(app, role string) string {
 // Same identifier grammar as manifest's app and role keys (manifest.go:443) and networkNameMessage.
 var roleHealthcheckPattern = regexp.MustCompile(`^role [a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62}` + regexp.QuoteMeta(roleHealthcheckFix) + `$`)
 
-// defaultLogOptions is the rotation Berthy gives a role that sets no logging, when the daemon's driver accepts it.
+// defaultLogOptions is the rotation Kedgr gives a role that sets no logging, when the daemon's driver accepts it.
 var defaultLogOptions = map[string]string{"max-size": "10m", "max-file": "3"}
 
 // roleLogDriver is the Swarm TaskTemplate.LogDriver of a role: the role's own logging when it has one; otherwise the
@@ -93,7 +93,7 @@ func serviceSpec(env, project, app, role, name, operation, network, image string
 	if err != nil {
 		return nil, errors.New("invalid drain timeout")
 	}
-	labels := map[string]string{"berthy.environment": env, "berthy.project": project, "berthy.app": app, "berthy.role": role, "berthy.operation": operation}
+	labels := map[string]string{"kedgr.environment": env, "kedgr.project": project, "kedgr.app": app, "kedgr.role": role, "kedgr.operation": operation}
 	health := map[string]any{}
 	if r.Health == nil {
 		if json.Unmarshal(imageHealth, &health) != nil {
@@ -149,8 +149,8 @@ func serviceSpec(env, project, app, role, name, operation, network, image string
 	if r.User != "" {
 		container["User"] = r.User
 	}
-	// A rollout gives the new version a bounded number of failed starts, and Berthy, not Swarm, decides when that is used
-	// up: "continue" keeps Swarm replacing a failing new task under the restart policy while Berthy counts the failures
+	// A rollout gives the new version a bounded number of failed starts, and Kedgr, not Swarm, decides when that is used
+	// up: "continue" keeps Swarm replacing a failing new task under the restart policy while Kedgr counts the failures
 	// and restores the previous spec itself. Swarm's own "rollback" would give up after the first failure.
 	update := map[string]any{"Parallelism": 1, "FailureAction": "continue", "Order": order, "MaxFailureRatio": 0, "Monitor": int64(rolloutMonitor)}
 	rollback := map[string]any{"Parallelism": 1, "FailureAction": "rollback", "Order": order, "MaxFailureRatio": 0, "Monitor": int64(rolloutMonitor)}

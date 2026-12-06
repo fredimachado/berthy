@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/setup"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/setup"
 )
 
 func TestRunSetupSignalReportsRetainedToken(t *testing.T) {
-	const childMode = "BERTHY_TEST_SETUP_SIGNAL"
+	const childMode = "KEDGR_TEST_SETUP_SIGNAL"
 	mode := os.Getenv(childMode)
 	if mode == "" {
 		for _, name := range []string{"TERM", "INT"} {

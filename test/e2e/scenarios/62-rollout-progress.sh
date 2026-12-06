@@ -12,7 +12,7 @@ cleanup() {
   local code=$? service owned
   for service in "${!attempted[@]}"; do
     owned=$(d service inspect "$service" 2>/dev/null | jq -r --arg project "$PROJECT" --arg env "$ENVN" --arg app "${attempted[$service]}" --arg repo "$repo@" \
-      '.[0] | select(.Spec.Labels["berthy.project"] == $project and .Spec.Labels["berthy.environment"] == $env and .Spec.Labels["berthy.app"] == $app and (.Spec.TaskTemplate.ContainerSpec.Image | startswith($repo))) | .ID')
+      '.[0] | select(.Spec.Labels["kedgr.project"] == $project and .Spec.Labels["kedgr.environment"] == $env and .Spec.Labels["kedgr.app"] == $app and (.Spec.TaskTemplate.ContainerSpec.Image | startswith($repo))) | .ID')
     if [ -n "$owned" ]; then d service rm "$owned" >/dev/null || code=1; fi
   done
   exit "$code"
@@ -186,7 +186,7 @@ run_drain() {
 }
 
 live_generation() {
-  d service inspect --format '{{index .Spec.TaskTemplate.ContainerSpec.Labels "berthy.operation"}}' "$1"
+  d service inspect --format '{{index .Spec.TaskTemplate.ContainerSpec.Labels "kedgr.operation"}}' "$1"
 }
 
 assert_image_slots() {
@@ -197,7 +197,7 @@ assert_image_slots() {
   running=$(d ps -q --filter "label=com.docker.swarm.service.name=$service")
   if [ -n "$running" ] && [ -n "$generation" ]; then
     slots=$(d inspect $running | jq -r --arg image "$repo@$digest" --arg gen "$generation" \
-      '.[] | select(.Config.Image == $image and .Config.Labels["berthy.operation"] == $gen and .State.Running and .State.Health.Status == "healthy") | .Config.Labels["com.docker.swarm.task.name"] | split(".")[1]' | sort -u)
+      '.[] | select(.Config.Image == $image and .Config.Labels["kedgr.operation"] == $gen and .State.Running and .State.Health.Status == "healthy") | .Config.Labels["com.docker.swarm.task.name"] | split(".")[1]' | sort -u)
   fi
   expect_eq "$name running healthy slots of the applied generation" "$count" "$(grep -cE '^[1-9][0-9]*$' <<<"$slots")"
 }
@@ -271,13 +271,13 @@ run_compensation() {
   assert_image_slots sentinel "$WEB_V1_DIGEST" 1
 }
 
-case ${BERTHY_E2E_ROLLOUT_CASE:-all} in
+case ${KEDGR_E2E_ROLLOUT_CASE:-all} in
   all) run_progress; run_drain; run_runtime restart scale; run_compensation ;;
   progress) run_progress ;;
   drain) run_drain ;;
   restart) run_runtime restart ;;
   scale) run_runtime scale ;;
   compensation) run_compensation ;;
-  *) fail 'choose rollout case' "$BERTHY_E2E_ROLLOUT_CASE" ;;
+  *) fail 'choose rollout case' "$KEDGR_E2E_ROLLOUT_CASE" ;;
 esac
 finish

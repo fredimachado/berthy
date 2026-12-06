@@ -8,16 +8,16 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // imageDB is a manifest in which app db is an image app that also carries stateful: true, which validation accepts.
 func imageDB() manifest.Manifest {
 	one := 1
-	return manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"db": {Kind: "image", Image: "example/web", Stateful: true,
+	return manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"db": {Kind: "image", Image: "example/web", Stateful: true,
 		Deploy: manifest.Deploy{DeployTimeout: testDeployTimeout, DrainTimeout: "1s"},
 		Roles:  map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
 }
@@ -385,7 +385,7 @@ func TestDesignatedAppCannotMoveItsComposeProject(t *testing.T) {
 	// The original project stays db's, so another app cannot claim it.
 	cache := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: original, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
 	other := Request{DeployRequest: api.DeployRequest{RequestID: "cache", Kind: "deploy", App: "cache", ComposeFile: composeFileOne, DryRun: true,
-		Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"cache": cache}}}}
+		Manifest: manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"cache": cache}}}}
 	shared := "Compose project " + original + " is shared by apps cache and db"
 	if _, err := c.Plan(ctx, admin, other); err == nil || err.Error() != shared {
 		t.Fatalf("another app on the original project: %v, want %q", err, shared)

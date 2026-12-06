@@ -77,7 +77,7 @@ services:
     entrypoint: ["sleep", "3600"]
 YML
 # crash dies three seconds after it starts, and Docker starts it again each time. It is a service of its own file, started in
-# the project by hand after the deploy: Berthy's deploy runs compose up --wait, which refuses a restarting container.
+# the project by hand after the deploy: Kedgr's deploy runs compose up --wait, which refuses a restarting container.
 cat > "$MAN/crash.yml" <<YML
 services:
   crash:
@@ -147,7 +147,7 @@ expect_code "the agent restarts while the crash loop continues" 0 "$code"
 took=$(wait_check "$loop" detail "watching restarts since agent start" 45); code=$?
 if [ "$code" -eq 0 ]; then pass "the restart check warmed up as unknown $took s after the agent restart"; else fail "the restart check warmed up as unknown within 45s of the agent restart" "$(adm checks 2>&1)"; fi
 expect_eq "the restart check is unknown during warm-up" "unknown" "$(check_field "$loop" state)"
-# Restart-loop conditions show in berthy checks (doctor does not list them).
+# Restart-loop conditions show in kedgr checks (doctor does not list them).
 out=$(adm checks 2>&1)
 expect_contains "checks shows the warm-up detail" "$out" "watching restarts since agent start"
 # Wait for the still-crashing service to warn again after warm-up, then assert no recovery for this check only.

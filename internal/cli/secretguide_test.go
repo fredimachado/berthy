@@ -323,7 +323,7 @@ func TestGuideInventoryFailureAndNothingMissingAskNothing(t *testing.T) {
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
 			var out, errout bytes.Buffer
-			code := Run([]string{"secret", "set", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}, &out, &errout)
+			code := Run([]string{"secret", "set", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}, &out, &errout)
 			if code != tc.want || reads.Load() != 0 || len(paths) != 1 || paths[0] != "GET" || (code == 0 && !strings.Contains(out.String(), "every secret the manifest needs is stored")) {
 				t.Fatalf("exit %d reads %d paths %v stdout %q stderr %q", code, reads.Load(), paths, out.String(), errout.String())
 			}
@@ -339,7 +339,7 @@ func TestGuideRetriesARefusedCloudflareToken(t *testing.T) {
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	var out, errout bytes.Buffer
-	code := Run([]string{"secret", "set", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}, &out, &errout)
+	code := Run([]string{"secret", "set", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}, &out, &errout)
 	if code != 0 || reads.Load() != 2 || len(bodies) != 2 || !strings.Contains(errout.String(), "not stored: Cloudflare does not accept this token") || !strings.Contains(errout.String(), "checked: Cloudflare accepts the token") || !strings.Contains(out.String(), "stored CF_TOKEN") {
 		t.Fatalf("exit %d reads %d request count %d stdout %q stderr %q", code, reads.Load(), len(bodies), out.String(), errout.String())
 	}
@@ -373,7 +373,7 @@ func TestGuideChecksRegistryAcknowledgementAndShowsRefreshWarnings(t *testing.T)
 			if code != tc.code || reads.Load() != 1 || len(bodies) != 2 || !strings.Contains(out.String()+errout.String(), tc.want) {
 				t.Fatalf("exit %d reads %d calls %d stdout %q stderr %q", code, reads.Load(), len(bodies), out.String(), errout.String())
 			}
-			if code == 0 && !strings.Contains(out.String(), "berthy secret set NAME --registry HOST") {
+			if code == 0 && !strings.Contains(out.String(), "kedgr secret set NAME --registry HOST") {
 				t.Fatalf("missing retry advice: %q", out.String())
 			}
 		})
@@ -503,7 +503,7 @@ func TestGuideRedactsRegistryServicesErrorAndShowsTarget(t *testing.T) {
 	dir := secretManifestDir(t, registryManifest(host, host+"/acme/api"))
 	var out, errout bytes.Buffer
 	code := Run([]string{"secret", "set", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
-	if code != 0 || strings.Contains(out.String()+errout.String(), "right") || !strings.Contains(out.String(), "services not updated: [redacted] unavailable") || !strings.Contains(out.String(), "berthy secret set NAME --registry HOST") || !strings.Contains(out.String(), "same targeting flags") {
+	if code != 0 || strings.Contains(out.String()+errout.String(), "right") || !strings.Contains(out.String(), "services not updated: [redacted] unavailable") || !strings.Contains(out.String(), "kedgr secret set NAME --registry HOST") || !strings.Contains(out.String(), "same targeting flags") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out.String(), errout.String())
 	}
 }
@@ -522,7 +522,7 @@ func TestGuideRetryUsesTemplateWithShellMetacharactersInConfig(t *testing.T) {
 	dir := secretManifestDir(t, registryManifest(host, host+"/acme/api"))
 	var out, errout bytes.Buffer
 	code := Run([]string{"secret", "set", "-e", "dev", "--config", special, "--manifest-dir", dir}, &out, &errout)
-	if code != 0 || !strings.Contains(out.String(), "berthy secret set NAME --registry HOST") || !strings.Contains(out.String(), "same targeting flags") || strings.Contains(out.String(), "$INERT") {
+	if code != 0 || !strings.Contains(out.String(), "kedgr secret set NAME --registry HOST") || !strings.Contains(out.String(), "same targeting flags") || strings.Contains(out.String(), "$INERT") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out.String(), errout.String())
 	}
 }

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/logs"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
+	"kedgr/internal/state"
 )
 
 // TestManagedLogSecretsRedactAFilledTemplate: the filled value of a template variable is redacted from the logs of its

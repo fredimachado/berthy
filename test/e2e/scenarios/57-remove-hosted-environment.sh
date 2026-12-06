@@ -4,10 +4,10 @@ set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
 umask 077
-private=$(mktemp -d /dev/shm/berthy-removal.XXXXXXXX)
+private=$(mktemp -d /dev/shm/kedgr-removal.XXXXXXXX)
 export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
 export HOME="$FS_HOME"
-export BERTHY_TOKEN_STORE=none
+export KEDGR_TOKEN_STORE=none
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
 fixture="$REPO/test/fakeserver/fakeserver.sh"
 scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
@@ -66,8 +66,8 @@ peer="$PROJECT-peer"
 network="$PROJECT-$ENVN"
 peer_network="$peer-$ENVN"
 cfg="$private/config.json"
-base_manifest > "$private/target/berthy.yml"
-sed "s/^project: $PROJECT\$/project: $peer/" "$private/target/berthy.yml" > "$private/peer/berthy.yml"
+base_manifest > "$private/target/kedgr.yml"
+sed "s/^project: $PROJECT\$/project: $peer/" "$private/target/kedgr.yml" > "$private/peer/kedgr.yml"
 setup_pair() {
   local project=$1 dir=$2 token variable
   if ! "$BIN" setup --project "$project" -e "$ENVN" --host "ops@$server" --listen "$ip:7710" \
@@ -122,9 +122,9 @@ cli "$PROJECT" deploy web --version v1 --manifest-dir "$private/target" >/dev/nu
 cli "$peer" deploy web --version v1 --manifest-dir "$private/peer" >/dev/null
 cli "$peer" history web --json > "$private/peer-history"
 cp -- "$cfg" "$private/original-cli"
-inside cat /etc/berthy/agent.json > "$private/original-agent"
+inside cat /etc/kedgr/agent.json > "$private/original-agent"
 config_unchanged() {
-  cmp -s "$cfg" "$private/original-cli" && inside cat /etc/berthy/agent.json | cmp -s "$private/original-agent" -
+  cmp -s "$cfg" "$private/original-cli" && inside cat /etc/kedgr/agent.json | cmp -s "$private/original-agent" -
 }
 for preview in --dry-run ''; do
   args=()
@@ -133,7 +133,7 @@ for preview in --dry-run ''; do
   remove --json "${args[@]}" > "$private/blocked.json" || code=$?
   label="applied releases block removal ${preview:-execution}"
   check test "$code" -eq 1
-  check jq -e --arg want "berthy destroy --project $PROJECT -e $ENVN --confirm $PROJECT/$ENVN --allow-recreate" \
+  check jq -e --arg want "kedgr destroy --project $PROJECT -e $ENVN --confirm $PROJECT/$ENVN --allow-recreate" \
     '.remove and (any(.steps[]; .status == "failed" and (.detail | contains($want))))' "$private/blocked.json"
   check config_unchanged
   pass "$label"
@@ -144,11 +144,11 @@ cli "$PROJECT" history web --json > "$private/target-history"
 check jq -e --arg digest "$WEB_V1_DIGEST" 'any(.[]; .app == "web" and (.digest? // "" | endswith($digest)))' "$private/target-history"
 pass "$label"
 
-state="/var/lib/berthy/environments/$PROJECT/$ENVN/state"
-key="/var/lib/berthy/environments/$PROJECT/$ENVN/key"
-peer_state="/var/lib/berthy/environments/$peer/$ENVN/state"
-peer_key="/var/lib/berthy/environments/$peer/$ENVN/key"
-record="/etc/berthy/remove-$PROJECT.$ENVN.json"
+state="/var/lib/kedgr/environments/$PROJECT/$ENVN/state"
+key="/var/lib/kedgr/environments/$PROJECT/$ENVN/key"
+peer_state="/var/lib/kedgr/environments/$peer/$ENVN/state"
+peer_key="/var/lib/kedgr/environments/$peer/$ENVN/key"
+record="/etc/kedgr/remove-$PROJECT.$ENVN.json"
 inside mkdir -p "$state/nested"
 inside sh -c 'printf "archive marker\n" > "$1/nested/marker"; printf "peer marker\n" > "$2/peer-marker"' sh "$state" "$peer_state"
 inside cp -p -- "$peer_key" /root/removal-peer-key
@@ -156,7 +156,7 @@ inside cp -p -- "$peer_state/peer-marker" /root/removal-peer-marker
 net_id=$(inside docker network inspect --format '{{.Id}}' "$network")
 peer_net_id=$(inside docker network inspect --format '{{.Id}}' "$peer_network")
 target_stat=$(inside stat -c %d:%i:%u:%a -- "$state" "$key")
-service_invocation=$(inside systemctl show -p InvocationID --value berthy)
+service_invocation=$(inside systemctl show -p InvocationID --value kedgr)
 peer_bytes() {
   python3 -c '
 import json, re, sys
@@ -183,18 +183,18 @@ check config_unchanged
 check inside test ! -e "$record"
 check test "$(inside stat -c %d:%i:%u:%a -- "$state" "$key")" = "$target_stat"
 check test "$(inside docker network inspect --format '{{.Id}}' "$network")" = "$net_id"
-check test "$(inside systemctl show -p InvocationID --value berthy)" = "$service_invocation"
+check test "$(inside systemctl show -p InvocationID --value kedgr)" = "$service_invocation"
 pass "$label"
 
 export REMOVAL_TEST_STATE="$private/restart"
 cat > "$FS_HOME/bin/ssh" <<'SH'
 #!/bin/sh
 case "$*" in
-  *'mv -f /etc/berthy/agent.json.new /etc/berthy/agent.json'*)
+  *'mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json'*)
     /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"; rc=$?
     [ "$rc" -ne 0 ] || touch "$REMOVAL_TEST_STATE.swapped"
     exit "$rc";;
-  *'systemctl restart berthy'*)
+  *'systemctl restart kedgr'*)
     if [ -f "$REMOVAL_TEST_STATE.swapped" ] && [ ! -f "$REMOVAL_TEST_STATE.failed" ]; then
       touch "$REMOVAL_TEST_STATE.failed"
       exit 1
@@ -236,7 +236,7 @@ code=$(printf 'Authorization: Bearer %s\n' "${!target_env}" |
 check test "$code" = 401
 pass "$label"
 label="survivor keeps its exact config, state, key, network, local context and history"
-inside cat /etc/berthy/agent.json | peer_bytes | cmp -s "$private/peer-object" -
+inside cat /etc/kedgr/agent.json | peer_bytes | cmp -s "$private/peer-object" -
 check inside cmp -s "$peer_key" /root/removal-peer-key
 check inside cmp -s "$peer_state/peer-marker" /root/removal-peer-marker
 check test "$(inside docker network inspect --format '{{.Id}}' "$peer_network")" = "$peer_net_id"

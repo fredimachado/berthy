@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func readRolloutStatuses(s *state.Store, opID string) ([][2]string, error) {

@@ -13,7 +13,7 @@ managed_project="$PROJECT-$ENVN-customdb"
 # Labels permit cleanup even when a create succeeds but its command fails.
 cleanup_inventory() {
   local status=$? failed=0 ids id
-  if ids=$(d service ls -q --filter "label=berthy.e2e.fixture=$owner"); then
+  if ids=$(d service ls -q --filter "label=kedgr.e2e.fixture=$owner"); then
     for id in $ids; do
       if ! d service rm "$id" >/dev/null; then
         echo "failed to remove fixture service $id" >&2
@@ -24,7 +24,7 @@ cleanup_inventory() {
     echo "failed to list fixture services" >&2
     failed=1
   fi
-  if ids=$(d ps -aq --filter "label=berthy.e2e.fixture=$owner"); then
+  if ids=$(d ps -aq --filter "label=kedgr.e2e.fixture=$owner"); then
     for id in $ids; do
       if ! d rm -f "$id" >/dev/null; then
         echo "failed to remove fixture container $id" >&2
@@ -102,7 +102,7 @@ services:
     image: $REG/e2e/web@$WEB_V1_DIGEST
     network_mode: none
     labels:
-      berthy.e2e.fixture: $owner
+      kedgr.e2e.fixture: $owner
 YML
 
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
@@ -112,7 +112,7 @@ out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy custom Compose project" 0 "$code" "$out"
 [ "$code" -eq 0 ] || exit 1
 for name in "$foreign" "$similar"; do
-  out=$(d service create --name "$name" --label "berthy.e2e.fixture=$owner" "$REG/e2e/web@$WEB_V1_DIGEST" 2>&1); code=$?
+  out=$(d service create --name "$name" --label "kedgr.e2e.fixture=$owner" "$REG/e2e/web@$WEB_V1_DIGEST" 2>&1); code=$?
   expect_code "create unmanaged service $name" 0 "$code" "$out"
   [ "$code" -eq 0 ] || exit 1
 done

@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +11,7 @@ import (
 )
 
 // connectionFailure is the JSON output of an agent request that got no answer. RequestID is set only for a change the agent may
-// have admitted, when berthy follow can take the id as printed.
+// have admitted, when kedgr follow can take the id as printed.
 type connectionFailure struct {
 	Code      string `json:"code"`
 	Reason    string `json:"reason"`
@@ -39,21 +39,21 @@ func printChangeSendError(out, errout io.Writer, target agentclient.Target, err 
 }
 
 // printLostAnswer prints the connection diagnostic of a change admitted, perhaps, under id, and how to follow it. The id is
-// printed only when berthy follow can take it as printed.
+// printed only when kedgr follow can take it as printed.
 func printLostAnswer(out, errout io.Writer, target agentclient.Target, id string, err error, asJSON bool, extra ...string) {
 	redact := requestErrorRedactor(target, extra)
 	failure := connectionFailure{Code: "agent_connection_failed", Reason: agentclient.ConnectionMessage(target.Base, err, redact)}
 	if !reusableRequestID(id, redact) {
 		printConnectionFailure(out, errout, failure, asJSON, failure.Reason,
-			"the agent may have admitted this change under the --request-id you gave: run berthy follow with that --request-id in the same environment to follow it instead of starting another")
+			"the agent may have admitted this change under the --request-id you gave: run kedgr follow with that --request-id in the same environment to follow it instead of starting another")
 		return
 	}
 	failure.RequestID = id
 	printConnectionFailure(out, errout, failure, asJSON, failure.Reason, "request id: "+id,
-		"the agent may have admitted this change: run berthy follow with this request id in the same environment to follow it instead of starting another")
+		"the agent may have admitted this change: run kedgr follow with this request id in the same environment to follow it instead of starting another")
 }
 
-// reusableRequestID reports whether id reaches the terminal unchanged, so a person can copy it to berthy follow.
+// reusableRequestID reports whether id reaches the terminal unchanged, so a person can copy it to kedgr follow.
 // api.ValidRequestID excludes every character that terminal escaping changes; only redaction is left to check.
 func reusableRequestID(id string, redact func(string) string) bool {
 	return api.ValidRequestID(id) && redact(id) == id

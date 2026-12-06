@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 func TestARunWithItsCommandSentTwiceIsRefusedForEveryToken(t *testing.T) {

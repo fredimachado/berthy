@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/dialtest"
+	"kedgr/internal/dialtest"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

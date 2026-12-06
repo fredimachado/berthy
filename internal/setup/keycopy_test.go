@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/keywrap"
+	"kedgr/internal/keywrap"
 )
 
 type copyRunner struct {
@@ -139,7 +139,7 @@ func TestKeyCopyVerboseDoesNotExposeRunnerError(t *testing.T) {
 
 func TestKeyWrapScriptOnlyReads(t *testing.T) {
 	script := keyWrapScript("/a key/it's")
-	for _, want := range []string{"# key copy", "--reuid=berthy", "--regid=berthy", "--clear-groups", "agent key-wrap", shellQuote("/a key/it's")} {
+	for _, want := range []string{"# key copy", "--reuid=kedgr", "--regid=kedgr", "--clear-groups", "agent key-wrap", shellQuote("/a key/it's")} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script missing %q", want)
 		}

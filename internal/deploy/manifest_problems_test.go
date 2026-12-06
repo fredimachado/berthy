@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 // A manifest with several problems is refused with the first of them, in the words the agent has always used.

@@ -30,8 +30,8 @@ check() {
     printf 'cleanup %s after exit %s: got %s, want %s\n' "$failure" "$prior" "$status" "$expected" >&2
     return 1
   fi
-  if ! grep -Fxq "service ls -q --filter label=berthy.e2e.fixture=$owner" "$tmp/calls" ||
-     ! grep -Fxq "ps -aq --filter label=berthy.e2e.fixture=$owner" "$tmp/calls"; then
+  if ! grep -Fxq "service ls -q --filter label=kedgr.e2e.fixture=$owner" "$tmp/calls" ||
+     ! grep -Fxq "ps -aq --filter label=kedgr.e2e.fixture=$owner" "$tmp/calls"; then
     echo 'cleanup did not list both fixture types by run label' >&2
     return 1
   fi

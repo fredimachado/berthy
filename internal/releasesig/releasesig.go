@@ -1,5 +1,5 @@
-// Package releasesig signs and verifies the checksums.txt of a Berthy release. The release workflow signs, with the
-// Ed25519 key it holds, the line "berthy release <version>" followed by the exact bytes of checksums.txt, and publishes the
+// Package releasesig signs and verifies the checksums.txt of a Kedgr release. The release workflow signs, with the
+// Ed25519 key it holds, the line "kedgr release <version>" followed by the exact bytes of checksums.txt, and publishes the
 // signature as checksums.txt.sig: one line of standard base64. A CLI trusts a release only when one of Keys verifies it for
 // the version it asked for, so a signature cannot be moved to another release.
 package releasesig
@@ -19,7 +19,7 @@ var (
 	ErrSignature = errors.New("the signature does not match")
 )
 
-// Keys are the public keys of Berthy's release signing keys. The repository owner adds each one, as the pub:<base64> line
+// Keys are the public keys of Kedgr's release signing keys. The repository owner adds each one, as the pub:<base64> line
 // keygen prints, as a string argument of parseKeys when the release workflow gets its RELEASE_SIGNING_KEY (CONTRIBUTING.md).
 // While it is empty, no download can be verified. A value that is not a labelled public key panics when the package loads.
 var Keys = mustKeys(parseKeys(
@@ -98,7 +98,7 @@ func mustKeys(keys []ed25519.PublicKey, err error) []ed25519.PublicKey {
 
 // message is what a release signature covers: the version binds the signature to one release.
 func message(version string, checksums []byte) []byte {
-	return append([]byte("berthy release "+version+"\n"), checksums...)
+	return append([]byte("kedgr release "+version+"\n"), checksums...)
 }
 
 // Sign returns the checksums.txt.sig of a release. seed is an Ed25519 seed of ed25519.SeedSize bytes; Sign panics on any

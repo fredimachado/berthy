@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/session"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/session"
 )
 
 const (
@@ -32,7 +32,7 @@ const (
 // errAgentStopping is what a session still open at the agent's shutdown is told.
 const errAgentStopping = "the agent is stopping"
 
-// serveSession is POST sessions: an interactive exec or run. The request asks to switch to the berthy-session protocol; once
+// serveSession is POST sessions: an interactive exec or run. The request asks to switch to the kedgr-session protocol; once
 // the session has started the agent answers 101 and takes the connection over, and the two sides exchange session frames
 // until the command ends (see package session). A session is not an operation: it takes no lock and is not journaled, and an
 // agent token on a protected environment is refused because a session cannot wait for an approval.

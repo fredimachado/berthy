@@ -1,7 +1,7 @@
 #!/bin/bash
 # 30-drift proves the drift check on the real Swarm and Compose. A deployed image app matches its release. A service changed by
 # hand with docker (replicas, a variable) shows as a warning that names the field and never a value, in doctor, in describe and,
-# once the agent runs its checks, in berthy checks. A deploy clears it. A role scaled with berthy scale is reported as scaled,
+# once the agent runs its checks, in kedgr checks. A deploy clears it. A role scaled with kedgr scale is reported as scaled,
 # not as drift. A Compose project recreated by hand with another environment shows the service as one a deploy would recreate,
 # and a deploy clears that too. A Compose app is described under its project name.
 set -uo pipefail
@@ -69,7 +69,7 @@ for _ in $(seq 1 90); do
   if printf '%s\n' "$out" | grep -E '^drift:web +warning' | grep -q 'replicas 2, release says 1'; then found=0; break; fi
   sleep 1
 done
-expect_code "berthy checks shows drift:web as a warning" 0 "$found" "$out"
+expect_code "kedgr checks shows drift:web as a warning" 0 "$found" "$out"
 expect_contains "the check names the variable" "$out" "env DRIFT_X differs"
 expect_not_contains "the check never shows the value" "$out" "hand-secret-value"
 
@@ -81,15 +81,15 @@ expect_contains "the deploy clears the drift" "$out" "matches release"
 out=$(adm describe web 2>&1)
 expect_not_contains "describe shows no drift after the deploy" "$out" "release says"
 
-# 5. A role scaled with berthy scale is scaled, not drifted.
+# 5. A role scaled with kedgr scale is scaled, not drifted.
 out=$(adm scale web --replicas 2 2>&1); code=$?
 expect_code "scale web to 2" 0 "$code" "$out"
 out=$(drift_entry web)
-expect_contains "doctor says the role is scaled" "$out" "web/main: scaled to 2 with berthy scale"
+expect_contains "doctor says the role is scaled" "$out" "web/main: scaled to 2 with kedgr scale"
 expect_contains "the scaled app is ok" "$out" "ok: true"
 expect_not_contains "a scale is not drift" "$out" "release says"
 out=$(adm describe web 2>&1)
-expect_contains "describe says the role is scaled" "$out" "web/main: scaled to 2 with berthy scale"
+expect_contains "describe says the role is scaled" "$out" "web/main: scaled to 2 with kedgr scale"
 expect_not_contains "describe shows no drift for a scaled role" "$out" "release says"
 
 # 6. A Compose project recreated by hand with another environment is drift: a deploy would recreate the service.

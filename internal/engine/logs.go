@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"berthy/internal/logs"
+	"kedgr/internal/logs"
 	"context"
 	"fmt"
 	"io"

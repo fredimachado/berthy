@@ -16,14 +16,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/metrics"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/metrics"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 func OpenDeployment(c Config, e *engine.Engine) (*deploy.Controller, error) {
@@ -680,7 +680,7 @@ func (rt *routeRuntime) handleWait(call routeCall) {
 func (rt *routeRuntime) handleApplied(call routeCall) {
 	w, ctx, app := call.w, call.r.Context(), call.rest[1]
 	d := rt.d
-	// The release the app runs now: berthy deploy asks before it deploys an app that keeps its version.
+	// The release the app runs now: kedgr deploy asks before it deploys an app that keeps its version.
 	release, err := d.Store.Applied(ctx, app)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A distinct code, so a client never takes the 404 of an agent without this route for an app that was never deployed.

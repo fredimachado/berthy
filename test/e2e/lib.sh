@@ -1,11 +1,11 @@
-# Shared settings and helpers for the Berthy e2e harness. Source it from a script; never run it.
+# Shared settings and helpers for the Kedgr e2e harness. Source it from a script; never run it.
 #
 # The harness runs in WSL (distro Ubuntu) against an isolated single-node Swarm daemon. It creates only what carries the
 # e2e labels or names below, and it writes only under $E2E_ROOT.
 
 export PATH=/usr/bin:/bin
-export BERTHY_TOKEN_STORE=none
-unset BERTHY_ENV
+export KEDGR_TOKEN_STORE=none
+unset KEDGR_ENV
 
 GO=${GO:-/var/tmp/berthy-phase1/go/bin/go}
 DOCKER_BIN=${DOCKER_BIN:-/var/tmp/berthy-phase1/bin/docker}
@@ -16,7 +16,7 @@ COMPOSE_BIN=${COMPOSE_BIN:-/var/tmp/berthy-phase1/cli-plugins/docker-compose}
 E2E_ROOT=${E2E_ROOT:-$HOME/berthy-e2e/harness}
 FIXTURE_ID=$(printf '%s' "$(realpath -m "$E2E_ROOT")" | sha256sum | cut -d' ' -f1)
 SRC=$E2E_ROOT/src            # rsynced copy of the repo (native fs)
-BIN=$E2E_ROOT/bin/berthy
+BIN=$E2E_ROOT/bin/kedgr
 TG_BIN=$E2E_ROOT/bin/faketelegram
 OTLP_BIN=$E2E_ROOT/bin/fakeotlp
 HOOK_BIN=$E2E_ROOT/bin/fakewebhook
@@ -92,8 +92,8 @@ record_deploy() (
   local project=$1 env=$2 dir=. app= arg kind name tmp pending combined lock existing
   shift 2
   for arg in "$@"; do [ "$arg" = --dry-run ] && return 0; done
-  # Mirror the CLI lookup so the journal includes resources deployed from .berthy.
-  if [ ! -e berthy.yml ] && [ ! -L berthy.yml ] && [ -f .berthy/berthy.yml ]; then dir=.berthy; fi
+  # Mirror the CLI lookup so the journal includes resources deployed from .kedgr.
+  if [ ! -e kedgr.yml ] && [ ! -L kedgr.yml ] && [ -f .kedgr/kedgr.yml ]; then dir=.kedgr; fi
   while [ $# -gt 0 ]; do
     case $1 in
       --manifest-dir) shift; [ $# -gt 0 ] || return 0; dir=$1 ;;
@@ -140,11 +140,11 @@ record_deploy() (
   exec {lock}>&-
 )
 
-# adm CMD [ARGS]: berthy as the admin token. Flags go right after the command name, so a "-- cmd" tail stays last. It names only
+# adm CMD [ARGS]: kedgr as the admin token. Flags go right after the command name, so a "-- cmd" tail stays last. It names only
 # the environment, so it is right while one project has $ENVN; with a second project that has it, use env_cmd.
 adm() { local c=$1; shift; [ "$c" != deploy ] || record_deploy "$PROJECT" "$ENVN" "$@" || return 1; "$BIN" "$c" -e "$ENVN" --config "$RUN/admin.json" "$@"; }
 
-# ci CMD [ARGS]: berthy as the agent token "ci" (scope deploy, agent: true), for approval scenarios. setup.sh makes it
+# ci CMD [ARGS]: kedgr as the agent token "ci" (scope deploy, agent: true), for approval scenarios. setup.sh makes it
 # through the API.
 ci() { local c=$1; shift; [ "$c" != deploy ] || record_deploy "$PROJECT" "$ENVN" "$@" || return 1; "$BIN" "$c" -e "$ENVN" --config "$RUN/ci.json" "$@"; }
 
@@ -157,24 +157,24 @@ api_token() {
 }
 
 # make_ciadmin: makes the agent admin token "ci-admin" through the API, writes its CLI configuration ciadmin.json and its
-# environment variable, and defines cia: berthy as that token. It needs no restart of the agent.
+# environment variable, and defines cia: kedgr as that token. It needs no restart of the agent.
 make_ciadmin() {
   local t
   t=$(api_token ci-admin --scope admin --agent) || return 1
   case $t in bty.$PROJECT.$ENVN.*) ;; *) return 1 ;; esac
-  printf "export BERTHY_CIADMIN_TOKEN='%s'\n" "$t" >> "$RUN/env.sh" || return 1
-  export BERTHY_CIADMIN_TOKEN=$t
-  printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"BERTHY_CIADMIN_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/ciadmin.json" || return 1
+  printf "export KEDGR_CIADMIN_TOKEN='%s'\n" "$t" >> "$RUN/env.sh" || return 1
+  export KEDGR_CIADMIN_TOKEN=$t
+  printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"KEDGR_CIADMIN_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/ciadmin.json" || return 1
   cia() { local c=$1; shift; [ "$c" != deploy ] || record_deploy "$PROJECT" "$ENVN" "$@" || return 1; "$BIN" "$c" -e "$ENVN" --config "$RUN/ciadmin.json" "$@"; }
 }
 
 # curl_local ARGS: curl to the loopback fakes and the registry, never through a proxy.
 curl_local() { curl --noproxy '*' -sS "$@"; }
 
-# stamped OUT VERSION TREE: builds TREE's cmd/berthy stamped with VERSION, or fails and keeps no partial file.
+# stamped OUT VERSION TREE: builds TREE's cmd/kedgr stamped with VERSION, or fails and keeps no partial file.
 stamped() {
   local out=$1 version=$2 tree=$3
-  if (cd "$tree" && "$GO" build -buildvcs=false -ldflags "-X berthy/internal/version.Version=$version" -o "$out.new" ./cmd/berthy); then
+  if (cd "$tree" && "$GO" build -buildvcs=false -ldflags "-X kedgr/internal/version.Version=$version" -o "$out.new" ./cmd/kedgr); then
     mv -f "$out.new" "$out"
   else
     rm -f "$out.new"
@@ -281,7 +281,7 @@ create_environment_network() (
   flock -x "$lock" || return 1
   refuse_existing_fixture_name network "$name" || return 1
   printf 'network\t%s\n' "$name" >> "$E2E_ROOT/fixture-objects" || return 1
-  d network create --driver overlay --attachable --label "berthy-e2e.fixture=$FIXTURE_ID" "$name" >/dev/null || return 1
+  d network create --driver overlay --attachable --label "kedgr-e2e.fixture=$FIXTURE_ID" "$name" >/dev/null || return 1
 )
 
 # network_call bounds each Docker request by the same cleanup deadline.
@@ -366,7 +366,7 @@ env_dir() {
 }
 
 # env_var PROJECT ENV: the name of the variable that holds the admin token of a hosted environment that add_environment made.
-env_var() { printf 'BERTHY_ADMIN_TOKEN_%s' "$(printf '%s_%s' "$1" "$2" | tr 'a-z-' 'A-Z_')"; }
+env_var() { printf 'KEDGR_ADMIN_TOKEN_%s' "$(printf '%s_%s' "$1" "$2" | tr 'a-z-' 'A-Z_')"; }
 
 # add_environment PROJECT ENV: adds a hosted environment to the agent and restarts it. It makes a key, a state directory
 # $RUN/state-PROJECT-ENV, an admin token (as setup.sh does for the first), the fragment of agent.json, a manifest directory
@@ -386,14 +386,14 @@ add_environment() {
   (umask 077 && mkdir -p "$state" && head -c 32 /dev/urandom > "$RUN/key-$project-$env") || return 1
   create_environment_network "$project-$env" || return 1
   write_fragment "$project" "$env" "$state" "$RUN/key-$project-$env" "$entry" || return 1
-  mkdir -p "$(env_dir "$project" "$env")" && PROJECT=$project base_manifest > "$(env_dir "$project" "$env")/berthy.yml" || return 1
+  mkdir -p "$(env_dir "$project" "$env")" && PROJECT=$project base_manifest > "$(env_dir "$project" "$env")/kedgr.yml" || return 1
   "$BIN" context add --project "$project" -e "$env" --url "http://$AGENT_LISTEN" --token-env "$var" --config "$RUN/admin.json" >/dev/null || return 1
   stop_agent
   write_agent_config || return 1
   start_agent
 }
 
-# env_cmd PROJECT ENV CMD [ARGS]: berthy as the admin of that hosted environment, run from its manifest directory so the project
+# env_cmd PROJECT ENV CMD [ARGS]: kedgr as the admin of that hosted environment, run from its manifest directory so the project
 # is the manifest's and the command is never ambiguous. Flags go right after the command name, as adm does.
 env_cmd() {
   local project=$1 env=$2 c=$3
@@ -524,11 +524,11 @@ tg_reset() { curl_local -X POST "http://$TG_LISTEN/_fake/reset" >/dev/null; }
 # service_spec NAME: the Swarm service spec as JSON, for example service_spec "$PROJECT-$ENVN-web-main".
 service_spec() { d service inspect --format '{{json .Spec}}' "$1"; }
 
-# write_manifest: writes $MAN/berthy.yml from stdin and removes stale overlays (berthy.<env>.yml).
+# write_manifest: writes $MAN/kedgr.yml from stdin and removes stale overlays (kedgr.<env>.yml).
 write_manifest() {
   mkdir -p "$MAN"
-  rm -f "$MAN"/berthy.*.yml
-  cat > "$MAN/berthy.yml"
+  rm -f "$MAN"/kedgr.*.yml
+  cat > "$MAN/kedgr.yml"
 }
 
 # base_manifest: prints the default manifest with one image app "web" from the
@@ -640,7 +640,7 @@ purge_fixture() {
   done <<< "$services"
   for owner in "${owners[@]}"; do
     IFS=$'\t' read -r project env <<< "$owner"
-    if ! listing=$(d service ls -q --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env" 2>"$tmp"); then
+    if ! listing=$(d service ls -q --filter "label=kedgr.project=$project" --filter "label=kedgr.environment=$env" 2>"$tmp"); then
       lookup_error=$(cat "$tmp")
       echo "cleanup: could not list services of $project/$env: ${lookup_error//$'\n'/ }" >&2
       failed=1
@@ -652,7 +652,7 @@ purge_fixture() {
       out=$(d service rm "${ids[@]}" 2>&1 >/dev/null) || last_rm_error=${out//$'\n'/ }
     fi
     for i in {0..60}; do
-      if ! listing=$(d service ls -q --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env" 2>"$tmp"); then
+      if ! listing=$(d service ls -q --filter "label=kedgr.project=$project" --filter "label=kedgr.environment=$env" 2>"$tmp"); then
         lookup_error=$(cat "$tmp")
         echo "cleanup: could not list services of $project/$env: ${lookup_error//$'\n'/ }" >&2
         failed=1
@@ -668,7 +668,7 @@ purge_fixture() {
     done
     last_rm_error=
     for i in {0..60}; do
-      if ! listing=$(d ps -aq --filter "label=berthy.project=$project" --filter "label=berthy.environment=$env" 2>"$tmp"); then
+      if ! listing=$(d ps -aq --filter "label=kedgr.project=$project" --filter "label=kedgr.environment=$env" 2>"$tmp"); then
         lookup_error=$(cat "$tmp")
         echo "cleanup: could not list containers of $project/$env: ${lookup_error//$'\n'/ }" >&2
         failed=1
@@ -776,7 +776,7 @@ purge_fixture() {
     fi
     while read -r id network_name; do
       [ "$network_name" = "$name" ] || continue
-      if labels=$(network_call "$deadline" network inspect --format '{{index .Labels "berthy-e2e.fixture"}}' "$id" 2>"$tmp"); then :; else
+      if labels=$(network_call "$deadline" network inspect --format '{{index .Labels "kedgr-e2e.fixture"}}' "$id" 2>"$tmp"); then :; else
         status=$?
         lookup_error=$(cat "$tmp")
         if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
@@ -812,7 +812,7 @@ drive() {
   rm -rf "$dir"
   mkdir -p "$dir"
   cat > "$dir/script.json"
-  "$TUI_BIN" --command "$2" --size 120x40 --script "$dir/script.json" --out "$dir/out" --timeout 90s --redact-env BERTHY_ADMIN_TOKEN 2>&1
+  "$TUI_BIN" --command "$2" --size 120x40 --script "$dir/script.json" --out "$dir/out" --timeout 90s --redact-env KEDGR_ADMIN_TOKEN 2>&1
 }
 
 # Assertions. Each prints "  ok   NAME" or "  FAIL NAME: DETAIL" and counts the failures in E2E_FAILS.
@@ -824,7 +824,7 @@ capture_diagnostics() {
   local line id env project flag value i
   local -a words
   while IFS= read -r line; do
-    [[ $line =~ ^diagnostics:\ berthy\ diagnostics\ ([0-9a-f]{32})([[:space:]]|$) ]] || continue
+    [[ $line =~ ^diagnostics:\ kedgr\ diagnostics\ ([0-9a-f]{32})([[:space:]]|$) ]] || continue
     id=${BASH_REMATCH[1]}
     [[ ${captured_diagnostics[$id]+set} ]] && continue
     captured_diagnostics[$id]=1

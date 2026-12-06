@@ -21,7 +21,7 @@ destinations:
   backups:
     type: s3
     endpoint: https://s3.example.com
-    bucket: berthy-backups
+    bucket: kedgr-backups
     access_key_secret: S3_KEY
     secret_key_secret: S3_SECRET
 telemetry:
@@ -62,7 +62,7 @@ apps:
         - API_DB
 `
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte("services:\n  db:\n    image: postgres:16\n"), 0600); err != nil {

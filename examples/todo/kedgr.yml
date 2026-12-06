@@ -1,11 +1,11 @@
 # The todo app: one project, three apps. Each environment gets its own network
 # (default <project>-<environment>, for example todo-dev and todo-prod).
-# This is the base manifest. berthy.dev.yml and berthy.prod.yml change it per environment.
+# This is the base manifest. kedgr.dev.yml and kedgr.prod.yml change it per environment.
 project: todo
 
-# The credential Berthy uses to pull todo-api from the private registry.
+# The credential Kedgr uses to pull todo-api from the private registry.
 # Replace "acme" with your own GitHub user or organisation.
-# Store the token with: berthy secret set GHCR_TOKEN --registry ghcr.io -e ENV
+# Store the token with: kedgr secret set GHCR_TOKEN --registry ghcr.io -e ENV
 registries:
   ghcr.io:
     username: acme
@@ -17,7 +17,7 @@ apps:
   api:
     kind: image
     image: ghcr.io/acme/todo-api
-    # `berthy deploy` without an app deploys the database and the cache first, then this app.
+    # `kedgr deploy` without an app deploys the database and the cache first, then this app.
     depends_on: [postgres, redis]
     roles:
       web:
@@ -79,7 +79,7 @@ apps:
 
 jobs:
   # Runs in the postgres container. It has no schedule, so it runs on demand,
-  # and as the "before" step of the volume backup in berthy.prod.yml.
+  # and as the "before" step of the volume backup in kedgr.prod.yml.
   dump-db:
     app: postgres
     service: postgres

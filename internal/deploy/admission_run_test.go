@@ -5,7 +5,7 @@ import (
 	"context"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // The run is execution state: TestDeployRequestWrapperExportsOnlyWireRequest keeps it unexported, and this test keeps it out

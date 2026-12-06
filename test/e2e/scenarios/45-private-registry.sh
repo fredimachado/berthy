@@ -121,7 +121,7 @@ expect_code 'store the wrong registry password' 0 "$code" "$out"
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code 'tag deploy with the wrong registry password fails' 1 "$code" "$out"
 expect_contains 'tag deploy prints the preflight error' $'\n'"$out"$'\n' $'\nerror: deployment preflight failed\n'
-id=$(sed -nE 's/^diagnostics: berthy diagnostics ([0-9a-f]{32}) .*/\1/p' <<< "$out")
+id=$(sed -nE 's/^diagnostics: kedgr diagnostics ([0-9a-f]{32}) .*/\1/p' <<< "$out")
 diag=$(adm diagnostics "$id" --project "$PROJECT" 2>&1); code=$?
 expect_code 'open diagnostics for the failed tag deploy' 0 "$code" "$diag"
 expect_contains 'diagnostics name the failed image resolution check' "$diag" $'preflight deployment image resolution\n    error: check failed'

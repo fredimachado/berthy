@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 	"golang.org/x/sys/unix"
 )
 

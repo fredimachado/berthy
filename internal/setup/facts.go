@@ -40,14 +40,14 @@ type Facts struct {
 	NetworkError      string // why the network could not be inspected, when it could not and is not simply missing
 
 	// What the agent needs on the server. Hashes are SHA-256 in hex; an empty one means the file is not there.
-	BinSHA          string // /usr/local/bin/berthy
-	UserExists      bool   // the berthy system user
+	BinSHA          string // /usr/local/bin/kedgr
+	UserExists      bool   // the kedgr system user
 	UserGroups      []string
-	UnitSHA         string // /etc/systemd/system/berthy.service
+	UnitSHA         string // /etc/systemd/system/kedgr.service
 	ServiceActive   bool
 	ServiceEnabled  bool
-	DataDirStat     string // /var/lib/berthy: "OWNER:GROUP MODE"; empty when it does not exist
-	AgentConfig     bool   // /etc/berthy/agent.json exists
+	DataDirStat     string // /var/lib/kedgr: "OWNER:GROUP MODE"; empty when it does not exist
+	AgentConfig     bool   // /etc/kedgr/agent.json exists
 	AgentConfigStat string // "OWNER:GROUP MODE"
 }
 
@@ -79,12 +79,12 @@ if [ -n "$d" ]; then
     if [ "$swarm" = "active true" ]; then
       # Keep stdout and stderr separate without writing a file in a dry run.
       marker='
-berthy_ingress_result='
+kedgr_ingress_result='
       newline='
 '
       captured=$(
         { err=$($t docker network inspect -f '{{json .IPAM.Config}}' ingress 2>&1 1>&3); code=$?
-          printf '\nberthy_ingress_result=%%s\n%%s\n.' "$code" "$err"
+          printf '\nkedgr_ingress_result=%%s\n%%s\n.' "$code" "$err"
         } 3>&1
       )
       result=${captured#*"$marker"}
@@ -109,20 +109,20 @@ berthy_ingress_result='
     fi
   fi
 fi
-f=/etc/berthy/agent.json
+f=/etc/kedgr/agent.json
 if [ -f "$f" ]; then
   echo "agent_config=yes"
   echo "agent_config_stat=$(stat -c '%%U:%%G %%a' "$f" 2>/dev/null)"
 fi
-b=/usr/local/bin/berthy
+b=/usr/local/bin/kedgr
 [ -f "$b" ] && echo "bin_sha=$(sha256sum "$b" 2>/dev/null | cut -d' ' -f1)"
-echo "user=$(id -u berthy 2>/dev/null)"
-echo "user_groups=$(id -nG berthy 2>/dev/null)"
-u=/etc/systemd/system/berthy.service
+echo "user=$(id -u kedgr 2>/dev/null)"
+echo "user_groups=$(id -nG kedgr 2>/dev/null)"
+u=/etc/systemd/system/kedgr.service
 [ -f "$u" ] && echo "unit_sha=$(sha256sum "$u" 2>/dev/null | cut -d' ' -f1)"
-echo "service_active=$(systemctl is-active berthy 2>/dev/null)"
-echo "service_enabled=$(systemctl is-enabled berthy 2>/dev/null)"
-d=/var/lib/berthy
+echo "service_active=$(systemctl is-active kedgr 2>/dev/null)"
+echo "service_enabled=$(systemctl is-enabled kedgr 2>/dev/null)"
+d=/var/lib/kedgr
 [ -d "$d" ] && echo "data_dir_stat=$(stat -c '%%U:%%G %%a' "$d" 2>/dev/null)"
 exit 0
 `
@@ -276,7 +276,7 @@ k=%s
 [ -d "$s" ] && echo "state_dir_stat=$(stat -c '%%U:%%G %%a' "$s" 2>/dev/null)"
 [ -e "$s/state.db" ] && echo "state_db=yes"
 if [ -d "$s" ]; then
-  bu=$(id -u berthy 2>/dev/null)
+  bu=$(id -u kedgr 2>/dev/null)
   if [ -z "$bu" ]; then
     [ -n "$(find "$s" -mindepth 1 2>/dev/null | head -n 1)" ] && echo "state_foreign=yes"
   elif [ -n "$(find "$s" ! -uid "$bu" 2>/dev/null | head -n 1)" ]; then

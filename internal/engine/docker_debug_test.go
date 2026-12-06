@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/logctx"
-	"berthy/internal/logs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/logs"
 )
 
 type dockerDebugRecord struct {

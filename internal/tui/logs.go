@@ -13,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/logs"
+	"kedgr/internal/api"
+	"kedgr/internal/logs"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"

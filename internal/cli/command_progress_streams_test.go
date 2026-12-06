@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"berthy/internal/setup"
+	"kedgr/internal/setup"
 	"context"
 	"errors"
 	"io"
@@ -151,7 +151,7 @@ func TestSetupCommandProgressStreams(t *testing.T) {
 				synctest.Wait()
 				banner := ""
 				if mode != "stdout terminal" {
-					banner = "berthy: shop/p5 on ops@s1\n"
+					banner = "kedgr: shop/p5 on ops@s1\n"
 				}
 				wantErr := banner
 				if mode == "stderr terminal" {

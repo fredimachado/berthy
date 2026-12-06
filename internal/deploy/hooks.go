@@ -12,10 +12,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type oneOffEngine interface {
@@ -155,7 +155,7 @@ func (c *Controller) runRetrying(parent context.Context, opID string, p prepared
 // oneOff is one command run in a new container of the prepared image.
 type oneOff struct {
 	Ordinal int
-	// Kind is the berthy.oneoff label and the intent's role: pre_hook, post_hook, schema_before, migration_apply, schema_after,
+	// Kind is the kedgr.oneoff label and the intent's role: pre_hook, post_hook, schema_before, migration_apply, schema_after,
 	// the schema revert steps, or run.
 	Kind string
 	// Role is the role whose environment the container takes. It is empty for a hook or a migration, which belong to the app.
@@ -274,9 +274,9 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	defer stop()
 	ctx, cancel := context.WithTimeout(waitCtx, timeout)
 	defer cancel()
-	name := fmt.Sprintf("berthy-%s-%s-%s-%d", kind, c.id().Slug(), opID, ordinal)
+	name := fmt.Sprintf("kedgr-%s-%s-%s-%d", kind, c.id().Slug(), opID, ordinal)
 	labels := c.id().Labels()
-	labels["berthy.operation"], labels["berthy.oneoff"] = opID, kind
+	labels["kedgr.operation"], labels["kedgr.oneoff"] = opID, kind
 	spec, err := p.oneOffSpec(argv, o.Role, o.Resources, o.Volumes, labels, nil)
 	if err != nil {
 		return "", errors.New("one-off preparation failed")
@@ -481,7 +481,7 @@ func (c *Controller) recoverHooks(ctx context.Context, opID string) error {
 			}
 			return errors.New("one-off recovery inspection failed")
 		}
-		if !c.id().Owns(live.Labels) || live.Labels["berthy.operation"] != opID || live.Labels["berthy.oneoff"] != step.Role {
+		if !c.id().Owns(live.Labels) || live.Labels["kedgr.operation"] != opID || live.Labels["kedgr.oneoff"] != step.Role {
 			return errors.New("one-off recovery ownership mismatch")
 		}
 		if live.Running {

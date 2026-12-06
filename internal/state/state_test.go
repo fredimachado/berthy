@@ -467,7 +467,7 @@ func TestResolveRecoveryFinishesStuckOperation(t *testing.T) {
 	if err = s.ResolveRecovery(ctx, admin, op.ID, ""); err == nil {
 		t.Fatal("accepted resolve without a reason")
 	}
-	if err = s.ResolveRecovery(ctx, admin, op.ID, "service deleted outside berthy"); err != nil {
+	if err = s.ResolveRecovery(ctx, admin, op.ID, "service deleted outside kedgr"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Operation(ctx, op.ID)
@@ -487,7 +487,7 @@ func TestResolveRecoveryFinishesStuckOperation(t *testing.T) {
 	}
 	last := events[len(events)-1]
 	var data map[string]string
-	if last.Kind != "failed" || json.Unmarshal(last.Data, &data) != nil || data["reason"] != "service deleted outside berthy" || data["state"] != "failed" {
+	if last.Kind != "failed" || json.Unmarshal(last.Data, &data) != nil || data["reason"] != "service deleted outside kedgr" || data["state"] != "failed" {
 		t.Fatalf("last event %+v", last)
 	}
 	if err = s.ResolveRecovery(ctx, admin, op.ID, "again"); !errors.Is(err, ErrConflict) {

@@ -64,7 +64,7 @@ expect_not_contains "exec hides the secret value" "$web_env" 'k3y'
 
 compose_dir=$RUN/compose-variable-names
 mkdir -p "$compose_dir"
-cat > "$compose_dir/berthy.yml" <<YML
+cat > "$compose_dir/kedgr.yml" <<YML
 project: $PROJECT
 network: $NETWORK
 apps:
@@ -83,7 +83,7 @@ services:
 networks:
   environment:
     external: true
-    name: \${BERTHY_NETWORK}
+    name: \${KEDGR_NETWORK}
 YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$compose_dir" 2>&1); code=$?
 expect_code "config validate refuses the Compose variable name" 1 "$code" "$out"

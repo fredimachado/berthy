@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 var (
@@ -247,7 +247,7 @@ func runJobRun(ctx context.Context, client *http.Client, base *url.URL, prefix, 
 		}
 		if time.Now().After(deadline) {
 			progress.Close()
-			fmt.Fprintf(errout, "run %d did not finish in time; see berthy jobs\n", started.RunID)
+			fmt.Fprintf(errout, "run %d did not finish in time; see kedgr jobs\n", started.RunID)
 			return 1
 		}
 		select {
@@ -278,7 +278,7 @@ func printRun(out, errout io.Writer, run api.JobRun, asJSON bool) int {
 			fmt.Fprintf(out, "detail: %s\n", terminalSafe(run.Detail))
 		}
 		if run.HasOutput {
-			fmt.Fprintf(out, "output: berthy job logs %s\n", terminalSafe(run.Job))
+			fmt.Fprintf(out, "output: kedgr job logs %s\n", terminalSafe(run.Job))
 		}
 	}
 	if run.Status == "succeeded" {

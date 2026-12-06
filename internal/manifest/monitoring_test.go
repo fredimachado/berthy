@@ -52,7 +52,7 @@ func TestMonitoringValidation(t *testing.T) {
 		"heartbeat":               `,"alerts":{"heartbeat":{"url_secret":"HEARTBEAT_URL"}}`,
 		"heartbeat at the least":  `,"alerts":{"heartbeat":{"url_secret":"HEARTBEAT_URL","interval":"10s"}}`,
 		"heartbeat every hour":    `,"alerts":{"heartbeat":{"url_secret":"HEARTBEAT_URL","interval":"1h"}}`,
-		"telegram channel":        `,"alerts":{"telegram":{"bot_token_secret":"TELEGRAM_BOT_TOKEN","chat_id":"@berthy_alerts"}}`,
+		"telegram channel":        `,"alerts":{"telegram":{"bot_token_secret":"TELEGRAM_BOT_TOKEN","chat_id":"@kedgr_alerts"}}`,
 		"empty alerts":            `,"alerts":{}`,
 	}
 	for name, members := range valid {
@@ -145,7 +145,7 @@ func TestMonitoringRejectsUnknownFieldsInYAML(t *testing.T) {
 		"peers nested":   "peers:\n  prod:\n    url: http://h:8080\n",
 	} {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base+block), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base+block), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Load(dir, "dev"); err == nil {
@@ -154,7 +154,7 @@ func TestMonitoringRejectsUnknownFieldsInYAML(t *testing.T) {
 	}
 	dir := t.TempDir()
 	valid := base + "probes:\n  site:\n    http: https://app.example.com/health\n    expect_status: [200]\npeers:\n  prod: http://10.0.0.5:8080\nalerts:\n  telegram:\n    bot_token_secret: TELEGRAM_BOT_TOKEN\n    chat_id: \"-1001234567890\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(valid), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(valid), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "dev")

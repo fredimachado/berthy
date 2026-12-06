@@ -18,7 +18,7 @@ jq --arg p "$THIRD" 'del(.projects[$p])' "$RUN/admin.json" > "$RUN/picker.json" 
 base="http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN"
 peer="http://$AGENT_LISTEN/v1/projects/$SECOND/environments/$ENVN"
 body=$RUN/hosted-environments.json
-status=$(curl_local -o "$body" -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "$base/cluster/environments")
+status=$(curl_local -o "$body" -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "$base/cluster/environments")
 expect_eq "hosted listing status" 200 "$status"
 if jq -e -s --arg first "$PROJECT/$ENVN" --arg second "$SECOND/$ENVN" --arg third "$THIRD/$ENVN" \
   'length == 1 and .[0] == [$first, $third, $second]' "$body" >/dev/null; then
@@ -26,7 +26,7 @@ if jq -e -s --arg first "$PROJECT/$ENVN" --arg second "$SECOND/$ENVN" --arg thir
 else
   fail "hosted listing contains only the sorted pairs" "$(cat "$body")"
 fi
-status=$(curl_local -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "$peer/agent")
+status=$(curl_local -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "$peer/agent")
 expect_eq "the same token cannot read the peer agent" 401 "$status"
 
 tui_dir=$LOG/tui-hosted
@@ -44,10 +44,10 @@ cat > "$tui_dir/script.json" <<JSON
   {"keys": ["q"]}
 ]
 JSON
-out=$("$TUI_BIN" --command "$BIN ui --config $RUN/picker.json" --env BERTHY_ENV= --size 200x40 --script "$tui_dir/script.json" --out "$tui_dir/out" --timeout 60s --redact-env BERTHY_ADMIN_TOKEN --redact-env "$(env_var "$SECOND" "$ENVN")" --redact-env "$(env_var "$THIRD" "$ENVN")" 2>&1); code=$?
+out=$("$TUI_BIN" --command "$BIN ui --config $RUN/picker.json" --env KEDGR_ENV= --size 200x40 --script "$tui_dir/script.json" --out "$tui_dir/out" --timeout 60s --redact-env KEDGR_ADMIN_TOKEN --redact-env "$(env_var "$SECOND" "$ENVN")" --redact-env "$(env_var "$THIRD" "$ENVN")" 2>&1); code=$?
 expect_code "picker opens the selected dashboard" 0 "$code" "$out"
 screen=$(cat "$tui_dir"/out/*picker*.txt 2>/dev/null)
-expect_contains "picker explains remote setup" "$screen" "add it with berthy context add"
+expect_contains "picker explains remote setup" "$screen" "add it with kedgr context add"
 screen=$(cat "$tui_dir"/out/*dashboard*.txt 2>/dev/null)
 expect_contains "dashboard names the second pair" "$screen" "$SECOND/$ENVN"
 

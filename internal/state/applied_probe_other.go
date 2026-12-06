@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 // HasAppliedApps runs on the Linux server, where the SQLite probe has read-only WAL support.

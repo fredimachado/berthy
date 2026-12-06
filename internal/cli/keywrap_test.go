@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"berthy/internal/keywrap"
+	"kedgr/internal/keywrap"
 	"bytes"
 	"crypto/rsa"
 	"crypto/x509"
@@ -111,7 +111,7 @@ func TestAManifestAliasNamedKeyWrapStillWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv, requests := aliasAgent(t)
-	t.Setenv("BERTHY_CONFIG", ingressCLIConfig(t, srv.URL))
+	t.Setenv("KEDGR_CONFIG", ingressCLIConfig(t, srv.URL))
 	dir := writeAliasDir(t, aliasManifest+"  key-wrap: ps\n")
 	t.Chdir(dir)
 	var out, diag bytes.Buffer
@@ -146,7 +146,7 @@ func TestAgentKeyWrapDispatchWithSyntheticInput(t *testing.T) {
 	code := Run([]string{"agent", "key-wrap", filepath.Join(t.TempDir(), "key")}, &out, &diag)
 	want := "key-wrap runs on the server\n"
 	if runtime.GOOS == "linux" {
-		u, err := user.Lookup("berthy")
+		u, err := user.Lookup("kedgr")
 		if err == nil && u.Uid == strconv.Itoa(os.Geteuid()) {
 			t.Skip("test already runs as the agent user")
 		}
@@ -190,7 +190,7 @@ func TestRunKeyWrapAcceptsAbsolutePathWithDot(t *testing.T) {
 	want := "key-wrap runs on the server\n"
 	if runtime.GOOS == "linux" {
 		want = "key-wrap: must run as the agent user\n"
-		u, err := user.Lookup("berthy")
+		u, err := user.Lookup("kedgr")
 		if err == nil && u.Uid == strconv.Itoa(os.Geteuid()) {
 			want = "key-wrap: invalid wrapping key\n"
 		}

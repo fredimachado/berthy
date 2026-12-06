@@ -100,7 +100,7 @@ PY
 printf '%s\n' "$id" > "$LOG/stability-operation-id.txt"
 if [ -z "$id" ]; then fail 'identify candidate operation' 'no operation for request'; finish; fi
 pass 'identify candidate operation'
-curl --noproxy '*' --fail --silent --show-error --max-time 30 -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" \
+curl --noproxy '*' --fail --silent --show-error --max-time 30 -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" \
   "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/operations/$id/events?progress=1" > "$LOG/stability-events.sse"
 if python3 - "$LOG/stability-events.sse" <<'PY'
 import json, sys

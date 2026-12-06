@@ -1,7 +1,7 @@
 package deploy
 
 import (
-	"berthy/internal/api"
+	"kedgr/internal/api"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,9 +13,9 @@ import (
 	"sort"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type RemovePlan = api.RemovePlan
@@ -187,7 +187,7 @@ func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) 
 	for _, b := range bindings {
 		live, err := c.Engine.InspectService(ctx, b.Name)
 		if serviceMissing(err) {
-			// The name is free. The service is gone only if its ID is gone too; a service that was renamed is not Berthy's to delete.
+			// The name is free. The service is gone only if its ID is gone too; a service that was renamed is not Kedgr's to delete.
 			gone, e := c.boundServiceGone(ctx, b, err)
 			if e != nil {
 				return errors.New("bound service unavailable")
@@ -240,7 +240,7 @@ func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) 
 }
 
 // ownedBinding applies the deploy path's rule for a bound service: the name and ID already match the binding, and any
-// berthy.environment, berthy.app or berthy.role label the service carries, at the service or at its tasks, must name this
+// kedgr.environment, kedgr.app or kedgr.role label the service carries, at the service or at its tasks, must name this
 // environment, app and role. A label that is absent is fine, since a service adopted with --adopt has none until it is
 // deployed to.
 func ownedBinding(spec json.RawMessage, project, environment string, b state.Binding) bool {
@@ -253,7 +253,7 @@ func ownedBinding(spec json.RawMessage, project, environment string, b state.Bin
 	if json.Unmarshal(spec, &v) != nil {
 		return false
 	}
-	want := map[string]string{"berthy.project": project, "berthy.environment": environment, "berthy.app": b.App, "berthy.role": b.Role}
+	want := map[string]string{"kedgr.project": project, "kedgr.environment": environment, "kedgr.app": b.App, "kedgr.role": b.Role}
 	for _, labels := range []map[string]string{v.Labels, v.TaskTemplate.ContainerSpec.Labels} {
 		for key, value := range want {
 			if existing, ok := labels[key]; ok && existing != value {
@@ -353,7 +353,7 @@ func removeFailure(err error, fallback Refusal) state.Outcome {
 	return state.Outcome{State: "failed", Err: string(fallback)}
 }
 
-// runRemove deletes what Berthy created for an app. Its routes and records go first, so nothing is sent to services that
+// runRemove deletes what Kedgr created for an app. Its routes and records go first, so nothing is sent to services that
 // are about to disappear; then its services, or its Compose project; then its volumes when asked; and last the state that
 // says the app exists. Every step can be repeated, so an interrupted removal is finished by running it again.
 func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
@@ -533,7 +533,7 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 	return state.Outcome{State: "succeeded"}
 }
 
-// removeRoutes removes the routes and DNS records Berthy created for the app, and releases the ones it adopted.
+// removeRoutes removes the routes and DNS records Kedgr created for the app, and releases the ones it adopted.
 func (c *Controller) removeRoutes(ctx context.Context, opID, app string, step func(string)) error {
 	sy, err := c.publishSync(ctx, manifest.Manifest{}, opID, false)
 	if err != nil {

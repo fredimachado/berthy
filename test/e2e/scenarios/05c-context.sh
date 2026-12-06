@@ -1,7 +1,7 @@
 #!/bin/bash
-# 05c-context proves berthy context add, list and remove against a copy of the harness's CLI configuration. The three
+# 05c-context proves kedgr context add, list and remove against a copy of the harness's CLI configuration. The three
 # commands edit the file on this machine and never contact the agent. After a remove, ps cannot find the environment;
-# after an add, it can. add creates a missing file (mode 600) through BERTHY_CONFIG, and refuses https with exit 2.
+# after an add, it can. add creates a missing file (mode 600) through KEDGR_CONFIG, and refuses https with exit 2.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
@@ -29,9 +29,9 @@ expect_code "context list of the harness admin file" 0 "$code" "$out"
 expect_contains "list names the project" "$out" "$PROJECT"
 expect_contains "list names the environment" "$out" "$ENVN"
 expect_contains "list names the agent URL" "$out" "http://$AGENT_LISTEN"
-expect_contains "list names the token variable" "$out" "BERTHY_ADMIN_TOKEN"
+expect_contains "list names the token variable" "$out" "KEDGR_ADMIN_TOKEN"
 expect_contains "list says the variable is set" "$out" "yes"
-expect_not_contains "list does not print the token" "$out" "$BERTHY_ADMIN_TOKEN"
+expect_not_contains "list does not print the token" "$out" "$KEDGR_ADMIN_TOKEN"
 
 out=$("$BIN" context remove --project "$PROJECT" -e "$ENVN" --config "$RUN/ctx.json" 2>&1); code=$?
 expect_code "context remove" 0 "$code" "$out"
@@ -41,28 +41,28 @@ out=$("$BIN" ps -e "$ENVN" --config "$RUN/ctx.json" 2>&1); code=$?
 expect_code "ps after remove fails" 1 "$code" "$out"
 expect_contains "ps after remove: unknown environment" "$out" "unknown environment"
 
-out=$("$BIN" context add --project "$PROJECT" -e "$ENVN" --url "http://$AGENT_LISTEN" --token-env BERTHY_ADMIN_TOKEN --config "$RUN/ctx.json" 2>&1); code=$?
+out=$("$BIN" context add --project "$PROJECT" -e "$ENVN" --url "http://$AGENT_LISTEN" --token-env KEDGR_ADMIN_TOKEN --config "$RUN/ctx.json" 2>&1); code=$?
 expect_code "context add restores the entry" 0 "$code" "$out"
 
 out=$("$BIN" ps -e "$ENVN" --config "$RUN/ctx.json" 2>&1); code=$?
 expect_code "ps after add answers" 0 "$code" "$out"
 
 fresh="$RUN/fresh/config.json"
-out=$(BERTHY_CONFIG="$fresh" "$BIN" context add --project "$PROJECT" -e "$ENVN" --url "http://$AGENT_LISTEN" --token-env BERTHY_ADMIN_TOKEN 2>&1); code=$?
-expect_code "add through BERTHY_CONFIG creates a missing file" 0 "$code" "$out"
+out=$(KEDGR_CONFIG="$fresh" "$BIN" context add --project "$PROJECT" -e "$ENVN" --url "http://$AGENT_LISTEN" --token-env KEDGR_ADMIN_TOKEN 2>&1); code=$?
+expect_code "add through KEDGR_CONFIG creates a missing file" 0 "$code" "$out"
 expect_eq "the new file is private" "600" "$(stat -c '%a' "$fresh")"
-out=$(BERTHY_CONFIG="$fresh" "$BIN" agent-info -e "$ENVN" 2>&1); code=$?
+out=$(KEDGR_CONFIG="$fresh" "$BIN" agent-info -e "$ENVN" 2>&1); code=$?
 expect_code "agent-info through the new file" 0 "$code" "$out"
 
 sum=$(sha256sum "$RUN/ctx.json" | awk '{print $1}')
-out=$("$BIN" context add --project "$PROJECT" -e "$ENVN" --url https://example.com --token-env BERTHY_ADMIN_TOKEN --config "$RUN/ctx.json" 2>&1); code=$?
+out=$("$BIN" context add --project "$PROJECT" -e "$ENVN" --url https://example.com --token-env KEDGR_ADMIN_TOKEN --config "$RUN/ctx.json" 2>&1); code=$?
 expect_code "add with https is refused with exit 2" 2 "$code" "$out"
 expect_eq "https add leaves the file unchanged" "$sum" "$(sha256sum "$RUN/ctx.json" | awk '{print $1}')"
 
-# berthy agent token prints a context add line that another machine can run. Stdout must carry exactly
+# kedgr agent token prints a context add line that another machine can run. Stdout must carry exactly
 # one full expected line before anything is evaluated.
-tok_env=$(printf 'BERTHY_%s_TOKEN' "$(printf '%s_%s' "$PROJECT" "$ENVN" | sed 's/[^a-zA-Z0-9]/_/g' | tr 'a-z' 'A-Z')")
-want_add="berthy context add --project $PROJECT -e $ENVN --url \"http://$AGENT_LISTEN\" --token-env $tok_env"
+tok_env=$(printf 'KEDGR_%s_TOKEN' "$(printf '%s_%s' "$PROJECT" "$ENVN" | sed 's/[^a-zA-Z0-9]/_/g' | tr 'a-z' 'A-Z')")
+want_add="kedgr context add --project $PROJECT -e $ENVN --url \"http://$AGENT_LISTEN\" --token-env $tok_env"
 token_out=$("$BIN" agent token --project "$PROJECT" -e "$ENVN" --config "$RUN/agent.json" 2>"$RUN/agent-token.err"); code=$?
 expect_code "agent token with the fixture agent.json" 0 "$code" "$(cat "$RUN/agent-token.err")$token_out"
 add_matches=$(printf '%s\n' "$token_out" | grep -cFx "on the machine that will use it: $want_add" || true)
@@ -71,8 +71,8 @@ token_value=$(printf '%s\n' "$token_out" | sed -n 's/^token: //p')
 expect_not_contains "the context add line does not hold the token" "$want_add" "$token_value"
 if [ "$code" -eq 0 ] && [ "$add_matches" = 1 ]; then
   # The printed line quotes the URL for a paste into a shell. Eval it as a shell would, with the
-  # fixture binary in place of berthy, so the quotes are not literal characters.
-  out=$(eval "$(printf '%q' "$BIN") ${want_add#berthy } --config $(printf '%q' "$RUN/ctx2.json")" 2>&1); code=$?
+  # fixture binary in place of kedgr, so the quotes are not literal characters.
+  out=$(eval "$(printf '%q' "$BIN") ${want_add#kedgr } --config $(printf '%q' "$RUN/ctx2.json")" 2>&1); code=$?
   expect_code "running the printed context add line" 0 "$code" "$out"
   out=$("$BIN" context list --config "$RUN/ctx2.json" 2>&1); code=$?
   expect_code "context list of the file the printed line wrote" 0 "$code" "$out"

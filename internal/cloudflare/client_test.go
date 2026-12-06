@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/cloudflare"
-	"berthy/internal/cloudflare/cftest"
-	"berthy/internal/scope"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/cloudflare/cftest"
+	"kedgr/internal/scope"
 )
 
 // token is a test value, not a credential.

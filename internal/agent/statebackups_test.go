@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // stateBackupManifest returns the backup rig's manifest with a state_backup block that keeps two snapshots under state/lab.

@@ -6,10 +6,10 @@ import (
 	"slices"
 	"sort"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 func logicalInventory(apps []api.App, bindings []state.Binding, ids map[string]string, composeProjects map[string]string) []api.App {

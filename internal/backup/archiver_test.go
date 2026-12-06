@@ -17,8 +17,8 @@ import (
 	"testing/iotest"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/scope"
+	"kedgr/internal/engine"
+	"kedgr/internal/scope"
 )
 
 // fakeContainer is a container of the fake Docker.
@@ -67,9 +67,9 @@ func TestArchiverCleanupLeavesTheHelpersOfOtherEnvironments(t *testing.T) {
 	f.containers["other-project"] = &fakeContainer{}
 	f.containers["other-environment"] = &fakeContainer{}
 	f.inventory = []engine.InventoryContainer{
-		{ID: "mine", Labels: map[string]string{"berthy.environment": "prod", "berthy.helper": "archive"}},
-		{ID: "other-project", Labels: map[string]string{"berthy.project": "shop", "berthy.environment": "prod", "berthy.helper": "restore"}},
-		{ID: "other-environment", Labels: map[string]string{"berthy.environment": "dev", "berthy.helper": "archive"}},
+		{ID: "mine", Labels: map[string]string{"kedgr.environment": "prod", "kedgr.helper": "archive"}},
+		{ID: "other-project", Labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.helper": "restore"}},
+		{ID: "other-environment", Labels: map[string]string{"kedgr.environment": "dev", "kedgr.helper": "archive"}},
 	}
 	a := &Archiver{Engine: f, Env: "prod"}
 	if n, err := a.RemoveLeftovers(context.Background()); err != nil || n != 1 {
@@ -261,7 +261,7 @@ func newArchiver(f *fakeDocker) (*Archiver, *[]string) {
 	var logged []string
 	return &Archiver{
 		Engine: f,
-		Image:  func(context.Context) (string, error) { return "berthy-helper:0123456789ab", nil },
+		Image:  func(context.Context) (string, error) { return "kedgr-helper:0123456789ab", nil },
 		Env:    "prod",
 		Log:    testMessageLogger(func(s string) { logged = append(logged, s) }),
 	}, &logged
@@ -324,14 +324,14 @@ func TestArchiverHelperNameAndLabelsCarryTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := f.onlyContainer(t)
-	if !regexp.MustCompile(`^berthy-archive-shop\.prod-[0-9a-f]{8}$`).MatchString(c.name) {
+	if !regexp.MustCompile(`^kedgr-archive-shop\.prod-[0-9a-f]{8}$`).MatchString(c.name) {
 		t.Errorf("name %q", c.name)
 	}
 	var got struct{ Labels map[string]string }
 	if err := json.Unmarshal(c.spec, &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"berthy.project": "shop", "berthy.environment": "prod", "berthy.helper": "archive"}; !reflect.DeepEqual(got.Labels, want) {
+	if want := map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.helper": "archive"}; !reflect.DeepEqual(got.Labels, want) {
 		t.Errorf("labels %v, want %v", got.Labels, want)
 	}
 }
@@ -355,16 +355,16 @@ func TestArchiveStreamsTheVolumeThroughAHardenedContainer(t *testing.T) {
 		t.Errorf("attach %q", f.calls[2])
 	}
 	c := f.onlyContainer(t)
-	if !regexp.MustCompile(`^berthy-archive-\.prod-[0-9a-f]{8}$`).MatchString(c.name) || !c.started || !c.removed {
+	if !regexp.MustCompile(`^kedgr-archive-\.prod-[0-9a-f]{8}$`).MatchString(c.name) || !c.started || !c.removed {
 		t.Errorf("container %+v", c)
 	}
 	want2 := jsonOf(t, map[string]any{
-		"Image":        "berthy-helper:0123456789ab",
-		"Entrypoint":   []string{"/berthy", "volume-archive"},
+		"Image":        "kedgr-helper:0123456789ab",
+		"Entrypoint":   []string{"/kedgr", "volume-archive"},
 		"User":         "0:0",
 		"AttachStdout": true,
 		"AttachStderr": true,
-		"Labels":       map[string]string{"berthy.project": "", "berthy.environment": "prod", "berthy.helper": "archive"},
+		"Labels":       map[string]string{"kedgr.project": "", "kedgr.environment": "prod", "kedgr.helper": "archive"},
 		"HostConfig": map[string]any{
 			"NetworkMode":    "none",
 			"ReadonlyRootfs": true,
@@ -515,7 +515,7 @@ func TestRestoreExtractsIntoANewVolume(t *testing.T) {
 	f := newFakeDocker()
 	a, _ := newArchiver(f)
 	verified := 0
-	err := a.Restore(context.Background(), "copy", strings.NewReader("archive-bytes"), map[string]string{"berthy.backup": "b1"}, func() error {
+	err := a.Restore(context.Background(), "copy", strings.NewReader("archive-bytes"), map[string]string{"kedgr.backup": "b1"}, func() error {
 		verified++
 		// The checksum is only complete once everything was handed over, and the helper has finished and reported success.
 		if f.stdinSeen.String() != "archive-bytes" || !f.stdinClose || f.count("WaitContainer") != 1 {
@@ -533,23 +533,23 @@ func TestRestoreExtractsIntoANewVolume(t *testing.T) {
 	if f.calls[3] != "Attach stdin=true" {
 		t.Errorf("attach %q", f.calls[3])
 	}
-	if labels, ok := f.volumes["copy"]; !ok || labels["berthy.backup"] != "b1" {
+	if labels, ok := f.volumes["copy"]; !ok || labels["kedgr.backup"] != "b1" {
 		t.Fatalf("volumes %v", f.volumes)
 	}
 	c := f.onlyContainer(t)
-	if !regexp.MustCompile(`^berthy-restore-\.prod-[0-9a-f]{8}$`).MatchString(c.name) || !c.removed {
+	if !regexp.MustCompile(`^kedgr-restore-\.prod-[0-9a-f]{8}$`).MatchString(c.name) || !c.removed {
 		t.Errorf("container %+v", c)
 	}
 	want2 := jsonOf(t, map[string]any{
-		"Image":        "berthy-helper:0123456789ab",
-		"Entrypoint":   []string{"/berthy", "volume-extract"},
+		"Image":        "kedgr-helper:0123456789ab",
+		"Entrypoint":   []string{"/kedgr", "volume-extract"},
 		"User":         "0:0",
 		"AttachStdin":  true,
 		"AttachStdout": true,
 		"AttachStderr": true,
 		"OpenStdin":    true,
 		"StdinOnce":    true,
-		"Labels":       map[string]string{"berthy.project": "", "berthy.environment": "prod", "berthy.helper": "restore"},
+		"Labels":       map[string]string{"kedgr.project": "", "kedgr.environment": "prod", "kedgr.helper": "restore"},
 		"HostConfig": map[string]any{
 			"NetworkMode":    "none",
 			"ReadonlyRootfs": true,
@@ -716,7 +716,7 @@ func TestArchiverGivesEveryStreamADeadline(t *testing.T) {
 		if _, ok := ctx.Deadline(); !ok {
 			return "", errors.New("image import needs a deadline")
 		}
-		return "berthy-helper:0123456789ab", nil
+		return "kedgr-helper:0123456789ab", nil
 	}
 	if _, err := a.Archive(context.Background(), "data", io.Discard); err != nil {
 		t.Fatal(err)

@@ -18,23 +18,23 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/keywrap"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/setup"
-	"berthy/internal/sshhost"
-	"berthy/internal/version"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
+	"kedgr/internal/sshhost"
+	"kedgr/internal/version"
 )
 
-const setupUsage = "usage: berthy setup -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME] [--listen ADDRESS:PORT] [--network NAME] [--protected]\n" +
+const setupUsage = "usage: kedgr setup -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME] [--listen ADDRESS:PORT] [--network NAME] [--protected]\n" +
 	"                    [--manifest-dir DIR] [--binary PATH] [--key-file PATH] [--new-token] [--show-token] [--config PATH]\n" +
 	"                    [--no-install-docker] [--cluster-alerts FILE|none] [--dry-run] [--json] [--verbose]\n" +
-	"       berthy setup --cluster-secret NAME -e ENV [--host USER@SERVER | --server NAME | --local]\n" +
+	"       kedgr setup --cluster-secret NAME -e ENV [--host USER@SERVER | --server NAME | --local]\n" +
 	"                    [--project NAME] [--manifest-dir DIR] [--dry-run] [--json] [--verbose]\n" +
-	"       berthy setup --remove -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME]\n" +
+	"       kedgr setup --remove -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME]\n" +
 	"                    [--manifest-dir DIR] [--config PATH] [--purge] [--dry-run] [--json] [--verbose]"
 
 // newSetupRunner makes the runner that reaches the server: ssh to host, or this server for local. Tests replace it.
@@ -124,7 +124,7 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 		opts.ClusterAlertsGiven, opts.ClusterAlerts = f.clusterAlertsGiven, f.clusterAlerts
 		opts.ListenIP, opts.ListenPort, opts.DefaultListenIP = f.listenIP, f.listenPort, f.defaultListenIP
 		opts.Binary, opts.KeyFile, opts.NewToken, opts.NoInstallDocker = f.binary, f.keyFile, f.newToken, f.noInstall
-		opts.Build, opts.ReleaseURL, opts.Doctor = setupBuild(), os.Getenv("BERTHY_RELEASE_URL"), setupDoctor
+		opts.Build, opts.ReleaseURL, opts.Doctor = setupBuild(), os.Getenv("KEDGR_RELEASE_URL"), setupDoctor
 		opts.Tokens = agentclient.Tokens(ctx)
 	}
 
@@ -352,7 +352,7 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		return usage("setup needs -e ENV: lowercase letters, digits and dashes")
 	case !scope.ValidEnvironment(f.env):
 		if f.envFromVariable {
-			return usage("BERTHY_ENV is not a valid environment")
+			return usage("KEDGR_ENV is not a valid environment")
 		}
 		return usage("setup needs -e ENV: lowercase letters, digits and dashes")
 	case chosen > 1:
@@ -453,7 +453,7 @@ func setupSettings(dir, env, project, network string, protected bool, m *manifes
 		return setupFrom{manifest: m, project: m.Project, network: name, protected: m.Protected || protected, ingress: m.Ingress != nil}, nil
 	}
 	if project == "" {
-		return setupFrom{}, fmt.Errorf("there is no berthy.yml in %s: pass --project NAME", dir)
+		return setupFrom{}, fmt.Errorf("there is no kedgr.yml in %s: pass --project NAME", dir)
 	}
 	if err := (scope.ID{Project: project, Environment: env}).CheckLength(); err != nil {
 		return setupFrom{}, err
@@ -535,9 +535,9 @@ func setupNextSteps(n nextSteps) []string {
 	if n.manifestDir != "" {
 		config += " --manifest-dir " + shellWord(n.manifestDir)
 	}
-	retry := "run the same berthy setup command again, from this same directory and with the same environment"
+	retry := "run the same kedgr setup command again, from this same directory and with the same environment"
 	if n.envFromVariable {
-		retry += " (BERTHY_ENV=" + env + ")"
+		retry += " (KEDGR_ENV=" + env + ")"
 	}
 	if n.newToken {
 		retry += "; leave out --new-token, because this run already added that admin token"
@@ -552,7 +552,7 @@ func setupNextSteps(n nextSteps) []string {
 			first += "; leave out --key-file, because the saved key may be older than the key the agent puts in place"
 		}
 	case n.local:
-		first = "setup kept no copy of the encryption key of " + n.id.Project + "/" + env + ", because it ran on the server itself. To save one, run berthy setup for that same project and environment over SSH from your own machine, with --project " + n.id.Project + " and the same build that is installed on this server: the same released version of the CLI, or the same custom Linux binary given with --binary. First resolve any interrupted key rotation on this server. If you are not sure about the build or the rotation, check before you copy"
+		first = "setup kept no copy of the encryption key of " + n.id.Project + "/" + env + ", because it ran on the server itself. To save one, run kedgr setup for that same project and environment over SSH from your own machine, with --project " + n.id.Project + " and the same build that is installed on this server: the same released version of the CLI, or the same custom Linux binary given with --binary. First resolve any interrupted key rotation on this server. If you are not sure about the build or the rotation, check before you copy"
 		if n.inferProject {
 			first += "; run it from the directory of the " + n.id.Project + " manifest"
 		} else {
@@ -563,20 +563,20 @@ func setupNextSteps(n nextSteps) []string {
 	}
 	steps := []string{first}
 	if n.storeToken {
-		steps = append(steps, fmt.Sprintf("store the admin token above, and set it in $%s when you run berthy", n.tokenEnv))
+		steps = append(steps, fmt.Sprintf("store the admin token above, and set it in $%s when you run kedgr", n.tokenEnv))
 	}
 	if !n.secrets.guided {
 		if n.secrets.declared {
-			steps = append(steps, fmt.Sprintf("generate the secrets the manifest declares: berthy secret generate -e %s%s", env, config))
+			steps = append(steps, fmt.Sprintf("generate the secrets the manifest declares: kedgr secret generate -e %s%s", env, config))
 		}
-		steps = append(steps, fmt.Sprintf("set the secrets the manifest names: berthy secret set NAME -e %s%s", env, config))
+		steps = append(steps, fmt.Sprintf("set the secrets the manifest names: kedgr secret set NAME -e %s%s", env, config))
 	} else if len(n.secrets.unmet) > 0 {
-		steps = append(steps, fmt.Sprintf("set the secrets still missing (%s): berthy secret set -e %s%s", strings.Join(n.secrets.unmet, ", "), env, config))
+		steps = append(steps, fmt.Sprintf("set the secrets still missing (%s): kedgr secret set -e %s%s", strings.Join(n.secrets.unmet, ", "), env, config))
 	}
 	if n.ingress {
-		steps = append(steps, fmt.Sprintf("apply the managed ingress: berthy ingress apply -e %s%s", env, config))
+		steps = append(steps, fmt.Sprintf("apply the managed ingress: kedgr ingress apply -e %s%s", env, config))
 	}
-	steps = append(steps, fmt.Sprintf("deploy every app in depends_on order, with --version APP=REF for each image app: berthy deploy -e %s%s --version APP=REF (or one app: berthy deploy APP -e %s%s --version REF)", env, config, env, config))
+	steps = append(steps, fmt.Sprintf("deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e %s%s --version APP=REF (or one app: kedgr deploy APP -e %s%s --version REF)", env, config, env, config))
 	if n.clusterSetup != "" {
 		if len(n.clusterSecrets) == 0 {
 			steps = append(steps, "host problems alert nobody yet: run setup again with --cluster-alerts FILE")

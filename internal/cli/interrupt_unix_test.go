@@ -20,17 +20,17 @@ import (
 	"time"
 )
 
-const interruptChild = "BERTHY_TEST_INTERRUPT_CHILD"
+const interruptChild = "KEDGR_TEST_INTERRUPT_CHILD"
 
 func newInterruptChild(t *testing.T, test, server string, args ...string) *exec.Cmd {
 	t.Helper()
 	config := filepath.Join(t.TempDir(), "config.json")
-	data := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server)
+	data := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	child := exec.Command(os.Args[0], append([]string{"-test.run=^" + test + "$", "--"}, append(args, "-e", "dev", "--project", "demo", "--config", config)...)...)
-	child.Env = append(os.Environ(), interruptChild+"=1", "BERTHY_TEST_TOKEN=fixture-token", "BERTHY_TOKEN_STORE=none")
+	child.Env = append(os.Environ(), interruptChild+"=1", "KEDGR_TEST_TOKEN=fixture-token", "KEDGR_TOKEN_STORE=none")
 	return child
 }
 
@@ -177,7 +177,7 @@ func testMCPSignalExit(t *testing.T, sig syscall.Signal) {
 			t.Errorf("MCP wait status=%v exit=%d (%v), want termination by SIGHUP", status, child.ProcessState.ExitCode(), err)
 		}
 	}
-	want := "berthy mcp offers read tools only: cannot verify the token: agent connection failed at 127.0.0.1:1: connection refused\n"
+	want := "kedgr mcp offers read tools only: cannot verify the token: agent connection failed at 127.0.0.1:1: connection refused\n"
 	if errs.String() != want {
 		t.Errorf("interrupted MCP: stderr=%q, want %q", errs.String(), want)
 	}

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 const exitOutcomeUnknown = 4

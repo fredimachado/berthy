@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/manifest"
 	"bytes"
 	"context"
 	"encoding/json"

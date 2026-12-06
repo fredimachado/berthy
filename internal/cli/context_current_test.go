@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -38,7 +38,7 @@ func TestContextCurrentSelectsTheSameProdAsAgentInfo(t *testing.T) {
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_ENV", "prod")
+	t.Setenv("KEDGR_ENV", "prod")
 	t.Setenv("SHOP_TOKEN", "shop-token")
 	t.Setenv("TODO_TOKEN", "todo-token")
 	cwd, err := os.Getwd()
@@ -50,12 +50,12 @@ func TestContextCurrentSelectsTheSameProdAsAgentInfo(t *testing.T) {
 		dir := t.TempDir()
 		root := dir
 		if project == "todo" {
-			dir = filepath.Join(dir, ".berthy")
+			dir = filepath.Join(dir, ".kedgr")
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: "+project+"\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: "+project+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chdir(root); err != nil {
@@ -71,12 +71,12 @@ func TestContextCurrentSelectsTheSameProdAsAgentInfo(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &details); err != nil {
 			t.Fatal(err)
 		}
-		if details.Project.Value != project || details.Environment.Value != "prod" || details.URL.Value != server.URL || details.Environment.From != "BERTHY_ENV" || details.Project.From != filepath.Join(func() string {
+		if details.Project.Value != project || details.Environment.Value != "prod" || details.URL.Value != server.URL || details.Environment.From != "KEDGR_ENV" || details.Project.From != filepath.Join(func() string {
 			if project == "todo" {
-				return ".berthy"
+				return ".kedgr"
 			}
 			return "."
-		}(), "berthy.yml")+"#project" {
+		}(), "kedgr.yml")+"#project" {
 			t.Fatalf("details %+v", details)
 		}
 		out.Reset()
@@ -94,10 +94,10 @@ func TestContextCurrentSelectsTheSameProdAsAgentInfo(t *testing.T) {
 
 func TestContextCurrentReportsOverridesAndConfigSources(t *testing.T) {
 	config := currentFixture(t)
-	t.Setenv("BERTHY_ENV", "staging")
-	t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "other.json"))
+	t.Setenv("KEDGR_ENV", "staging")
+	t.Setenv("KEDGR_CONFIG", filepath.Join(t.TempDir(), "other.json"))
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: todo\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: todo\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
@@ -120,17 +120,17 @@ func TestContextCurrentReportsOverridesAndConfigSources(t *testing.T) {
 	if code != 0 || errs.Len() != 0 || out.String() != wantHuman {
 		t.Fatalf("code %d out %q err %q, want %q", code, out.String(), errs.String(), wantHuman)
 	}
-	t.Setenv("BERTHY_ENV", "prod")
+	t.Setenv("KEDGR_ENV", "prod")
 	out.Reset()
 	errs.Reset()
-	t.Setenv("BERTHY_CONFIG", config)
+	t.Setenv("KEDGR_CONFIG", config)
 	unique := filepath.Join(t.TempDir(), "unique.json")
 	if err := os.WriteFile(unique, []byte(`{"projects":{"shop":{"environments":{"prod":{"url":"http://localhost:1234","token_env":"SHOP_TOKEN"}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_CONFIG", unique)
+	t.Setenv("KEDGR_CONFIG", unique)
 	code = Run([]string{"context", "current", "--manifest-dir", t.TempDir(), "--json"}, &out, &errs)
-	if code != 0 || !strings.Contains(out.String(), `"from": "BERTHY_CONFIG"`) || !strings.Contains(out.String(), `projects.shop.environments.prod`) {
+	if code != 0 || !strings.Contains(out.String(), `"from": "KEDGR_CONFIG"`) || !strings.Contains(out.String(), `projects.shop.environments.prod`) {
 		t.Fatalf("code %d out %q err %q", code, out.String(), errs.String())
 	}
 	out.Reset()
@@ -150,10 +150,10 @@ func TestContextCurrentRefusesAmbiguousProd(t *testing.T) {
 }
 
 func TestContextCurrentRefusesInvalidEnvironmentVariable(t *testing.T) {
-	t.Setenv("BERTHY_ENV", "bad/name")
+	t.Setenv("KEDGR_ENV", "bad/name")
 	var out, errs bytes.Buffer
 	code := Run([]string{"context", "current"}, &out, &errs)
-	if code != 2 || out.Len() != 0 || errs.String() != "BERTHY_ENV is not a valid environment\n" {
+	if code != 2 || out.Len() != 0 || errs.String() != "KEDGR_ENV is not a valid environment\n" {
 		t.Fatalf("code %d stdout %q stderr %q", code, out.String(), errs.String())
 	}
 }
@@ -166,7 +166,7 @@ func TestContextCurrentMakesResolutionErrorsTerminalSafe(t *testing.T) {
 	want := "cannot read config " + safePath + "\n"
 	if errors.Is(readErr, fs.ErrNotExist) {
 		// A missing file (Linux and macOS accept this name) says there is no context yet.
-		want = "no context for prod in " + safePath + ": berthy setup writes one, or add it with berthy context add\n"
+		want = "no context for prod in " + safePath + ": kedgr setup writes one, or add it with kedgr context add\n"
 	}
 	for _, json := range []bool{false, true} {
 		args := []string{"context", "current", "--config", path, "-e", "prod"}

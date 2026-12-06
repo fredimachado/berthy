@@ -7,11 +7,11 @@ umask 077
 
 build_dir=$(mktemp -d "$RUN/state-rollback-build.XXXXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
-old="$build_dir/berthy-v080"
-upgrade="$build_dir/berthy-v090"
+old="$build_dir/kedgr-v080"
+upgrade="$build_dir/kedgr-v090"
 schema_query="$build_dir/schema-query"
-agent_config=/etc/berthy/agent.json
-agent_bin=/usr/local/bin/berthy
+agent_config=/etc/kedgr/agent.json
+agent_bin=/usr/local/bin/kedgr
 second="$PROJECT-two"
 
 # Read the committed schema even when the database is in WAL mode.
@@ -99,7 +99,7 @@ if phase == "current":
 (build / f"overlay-{phase}.json").write_text(json.dumps({"Replace": replace}), encoding="utf-8")
 PY
   (cd "$SRC" && CGO_ENABLED=0 "$GO" build -buildvcs=false -overlay "$build_dir/overlay-$phase.json" \
-    -ldflags "-X berthy/internal/version.Version=v0.9.0" -o "$build_dir/candidate-$phase" ./cmd/berthy)
+    -ldflags "-X kedgr/internal/version.Version=v0.9.0" -o "$build_dir/candidate-$phase" ./cmd/kedgr)
 }
 
 # Build before handing HOME to either disposable SSH fixture.
@@ -115,7 +115,7 @@ phase() {
   local phase=$1 installed=$2 installer=$3 migrated=$4 previous=$5
   local db_first db_second digest rc marker names secret
   local candidate="$build_dir/candidate-$phase"
-  private=$(mktemp -d "/dev/shm/berthy-state-rollback-$phase.XXXXXXXX")
+  private=$(mktemp -d "/dev/shm/kedgr-state-rollback-$phase.XXXXXXXX")
   trap 'build_dir=; cleanup' EXIT
   start_setup_fixture
   cfg="$private/cli.json"
@@ -136,13 +136,13 @@ phase() {
   if [ "$phase" = tagged ]; then
     check jq -e 'has("cluster") | not' "$private/original.json"
   fi
-  inside install -d /etc/systemd/system/berthy.service.d
+  inside install -d /etc/systemd/system/kedgr.service.d
   printf '[Service]\nRestartPreventExitStatus=79\n' |
-    inside tee /etc/systemd/system/berthy.service.d/fixture.conf >/dev/null
+    inside tee /etc/systemd/system/kedgr.service.d/fixture.conf >/dev/null
   inside systemctl daemon-reload
   inside sh -c 'cat > "$1" && chmod 0755 "$1"' sh /usr/local/bin/schema-query < "$schema_query"
-  check test "$(inside setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/schema-query "$db_first")" = "$previous"
-  check test "$(inside setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/schema-query "$db_second")" = "$previous"
+  check test "$(inside setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/schema-query "$db_first")" = "$previous"
+  check test "$(inside setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/schema-query "$db_second")" = "$previous"
   pass "$label"
 
   label="$phase: candidate commits schema $migrated and exits before listening"
@@ -151,7 +151,7 @@ phase() {
   setup_binary=$candidate setup_pair "$installer" "$private/upgrade.json" --new-token || rc=$?
   check test "$rc" -eq 1
   check jq -e 'any(.steps[]; .step == "service" and .status == "failed")' "$private/upgrade.json"
-  marker=$(inside journalctl -u berthy --no-pager -o cat | grep -F "state-rollback cluster=$migrated") || die "candidate migration marker missing"
+  marker=$(inside journalctl -u kedgr --no-pager -o cat | grep -F "state-rollback cluster=$migrated") || die "candidate migration marker missing"
   check test "$(wc -l <<< "$marker")" -eq 1
   for project in "$PROJECT" "$second"; do
     check grep -Fq " $project/$ENVN=$migrated" <<< "$marker"
@@ -161,8 +161,8 @@ phase() {
   label="$phase: previous binary, config and state are restored"
   check test "$(inside sha256sum "$agent_bin")" = "$digest"
   inside cat "$agent_config" | cmp -s "$private/original.json" - || die "configuration differs"
-  expect_eq "$phase: first store schema" "$previous" "$(inside setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/schema-query "$db_first")"
-  expect_eq "$phase: second store schema" "$previous" "$(inside setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/schema-query "$db_second")"
+  expect_eq "$phase: first store schema" "$previous" "$(inside setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/schema-query "$db_first")"
+  expect_eq "$phase: second store schema" "$previous" "$(inside setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/schema-query "$db_second")"
   expect_eq "$phase: previous agent answers health" 200 "$(curl_local -o /dev/null -w '%{http_code}' "http://$ip:7710/healthz")"
   for project in "$PROJECT" "$second"; do
     if cli "$installed" agent-info --json > "$private/info.json" 2> "$private/info.stderr"; then

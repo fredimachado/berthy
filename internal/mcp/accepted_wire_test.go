@@ -15,7 +15,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 	body := strings.ReplaceAll(string(b), "{{ID}}", "0123456789abcdef0123456789abcdef")
 	agent, u := newFakeAgent(t)
 	agent.onFunc("POST", "restart", func(request) reply {
-		return reply{Status: 202, Header: map[string]string{"Berthy-Approval": "pending"}, Body: body}
+		return reply{Status: 202, Header: map[string]string{"Kedgr-Approval": "pending"}, Body: body}
 	})
 	cs := connect(t, testConfig(u, t.TempDir()))
 	res := okResult(t, call(t, cs, "execute_resource_command", map[string]any{"command": "restart", "resource_name": "api"}))

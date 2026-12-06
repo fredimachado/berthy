@@ -1,7 +1,7 @@
 #!/bin/bash
-# 29-host-checks proves the doctor's host checks on the real host. A container that Berthy does not manage publishes a port on
+# 29-host-checks proves the doctor's host checks on the real host. A container that Kedgr does not manage publishes a port on
 # every address, so public_ports warns and names that port, and the doctor still exits 0 with the check not critical. The
-# port leaves the detail once the container is gone. berthy checks --cluster lists both host checks. reboot_required reports what the
+# port leaves the detail once the container is gone. kedgr checks --cluster lists both host checks. reboot_required reports what the
 # host's own reboot-required file says, and is left out on a host without the update notifier. Nothing is written on the host.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
@@ -10,7 +10,7 @@ set -uo pipefail
 name="$PROJECT-$ENVN-public-port"
 owner="$FIXTURE_ID.$(openssl rand -hex 8)"
 owned_container() {
-  d inspect --format '{{.Id}} {{index .Config.Labels "berthy.e2e.fixture"}}' "$name" 2>/dev/null |
+  d inspect --format '{{.Id}} {{index .Config.Labels "kedgr.e2e.fixture"}}' "$name" 2>/dev/null |
     awk -v owner="$owner" '$2 == owner { print $1 }'
 }
 cleanup() {
@@ -43,10 +43,10 @@ if [ -z "$port" ]; then
   finish
 fi
 
-# 1. A container outside Berthy publishes the port on every address. Its image is the e2e web image, already in the registry.
+# 1. A container outside Kedgr publishes the port on every address. Its image is the e2e web image, already in the registry.
 existing=$(d ps -aq --no-trunc --filter "name=^/${name}\$") || exit 1
 [ -z "$existing" ] || { fail "create the public port fixture" "container name already exists"; finish; }
-out=$(d run -d --name "$name" --label "berthy.e2e.fixture=$owner" -p "0.0.0.0:$port:80" \
+out=$(d run -d --name "$name" --label "kedgr.e2e.fixture=$owner" -p "0.0.0.0:$port:80" \
   --entrypoint sleep "$REG/e2e/web@$WEB_V1_DIGEST" 3600 2>&1); code=$?
 expect_code "start the container that publishes $port on every address" 0 "$code" "$out"
 [ "$code" -eq 0 ] || finish
@@ -75,11 +75,11 @@ else
   expect_not_contains "reboot_required is left out on a host without the update notifier" "$compact" '"name":"reboot_required"'
 fi
 
-# 4. berthy checks --cluster lists both host checks, since the monitor records them. The monitor lists a check after its first run, which
+# 4. kedgr checks --cluster lists both host checks, since the monitor records them. The monitor lists a check after its first run, which
 # follows its rebuild, so the scenario waits for the list as scenario 18 does.
 listed() { adm checks --cluster --json | jq -e --arg name "$1" 'any(.[]; .name == $name)' >/dev/null; }
 
-# wait_listed NAME SECONDS: waits until berthy checks lists NAME.
+# wait_listed NAME SECONDS: waits until kedgr checks lists NAME.
 wait_listed() {
   local i
   for i in $(seq 1 $(($2 / 3))); do

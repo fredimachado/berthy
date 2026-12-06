@@ -1,10 +1,10 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"context"
 	"encoding/json"
 	"errors"
@@ -277,7 +277,7 @@ func TestDeployRestoresManifestReplicasAfterScaleToZero(t *testing.T) {
 		}
 		return live.Mode.Replicated.Replicas, live.TaskTemplate.ContainerSpec.Image
 	}
-	// scaleToZero does what berthy scale --replicas 0 does to the service: it sets the replicas the engine holds to zero.
+	// scaleToZero does what kedgr scale --replicas 0 does to the service: it sets the replicas the engine holds to zero.
 	scaleToZero := func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -375,7 +375,7 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 			t.Fatalf("%s: %s %s", id, got.State, got.Err)
 		}
 	}
-	// scaleToZero does what berthy scale --replicas 0 does to the service: it sets the replicas the engine holds to zero.
+	// scaleToZero does what kedgr scale --replicas 0 does to the service: it sets the replicas the engine holds to zero.
 	scaleToZero := func() {
 		e.positiveEngine.mu.Lock()
 		defer e.positiveEngine.mu.Unlock()
@@ -415,8 +415,8 @@ func TestDeployOverStoppedRoleSucceeds(t *testing.T) {
 }
 
 func TestRecoverBarrierAcceptsStoppedServiceUpdate(t *testing.T) {
-	stopped := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"op"},"Mode":{"Replicated":{"Replicas":0}},"TaskTemplate":{"ContainerSpec":{"Image":"example/web"}}}`)
-	desired := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"op"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Image":"example/web"}}}`)
+	stopped := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"op"},"Mode":{"Replicated":{"Replicas":0}},"TaskTemplate":{"ContainerSpec":{"Image":"example/web"}}}`)
+	desired := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"op"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Image":"example/web"}}}`)
 	receipt, err := json.Marshal(struct {
 		ID   string          `json:"id"`
 		Spec json.RawMessage `json:"spec"`
@@ -539,7 +539,7 @@ func TestRecoveryCleansExactUnacknowledgedCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"owned"},"TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"owned"}}}}`)
+	spec := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"owned"},"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"owned"}}}}`)
 	if err = s.RecordIntent(context.Background(), op.ID, state.Intent{Kind: "create", Role: "web", Name: "svc", Generation: "owned", Desired: spec}); err != nil {
 		t.Fatal(err)
 	}
@@ -596,11 +596,11 @@ func TestRecoveryPreservesVerifiedReleaseAfterPostHookInterruption(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"owned"},"Mode":{"Replicated":{"Replicas":1}}}`)
+	spec := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"owned"},"Mode":{"Replicated":{"Replicas":1}}}`)
 	if err = s.RecordIntent(context.Background(), op.ID, state.Intent{Kind: "create", Role: "web", Name: "svc", Generation: "owned", Desired: spec}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.MarkStep(context.Background(), op.ID, 0, "verified", json.RawMessage(`{"id":"id","spec":{"Name":"svc","Labels":{"berthy.operation":"owned"},"Mode":{"Replicated":{"Replicas":1}}}}`)); err != nil {
+	if err = s.MarkStep(context.Background(), op.ID, 0, "verified", json.RawMessage(`{"id":"id","spec":{"Name":"svc","Labels":{"kedgr.operation":"owned"},"Mode":{"Replicated":{"Replicas":1}}}}`)); err != nil {
 		t.Fatal(err)
 	}
 	out := state.Outcome{State: "succeeded", Release: &state.Release{App: "web", Digest: "digest", Manifest: testReleaseManifest(t), Bindings: []state.Binding{{App: "web", Role: "web", Name: "svc", ServiceID: "id"}}}}
@@ -849,7 +849,7 @@ func TestRecoveryRestoresSchemaFromOneOffReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 10000, Kind: "oneoff", Role: "schema_before", Name: "berthy-probe", Desired: json.RawMessage(`{}`)}); err != nil {
+	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 10000, Kind: "oneoff", Role: "schema_before", Name: "kedgr-probe", Desired: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.MarkStep(ctx, op.ID, 10000, "finished", json.RawMessage(`{"id":"container","exit":0,"version":"v1"}`)); err != nil {
@@ -1072,7 +1072,7 @@ func TestBoundServiceGoneIsRecreatedUnderBoundName(t *testing.T) {
 	}
 }
 
-func TestBoundServiceRenamedOutsideBerthyIsRefused(t *testing.T) {
+func TestBoundServiceRenamedOutsideKedgrIsRefused(t *testing.T) {
 	s := openStore(t)
 	seedRelease(t, s, "prior", "sha256:"+strings.Repeat("a", 64), boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
@@ -1147,7 +1147,7 @@ func TestRecoveryRemovesUnobservedRecreateByBoundName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := json.RawMessage(`{"Name":"legacy-web","Labels":{"berthy.operation":"` + op.ID + `"},"TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"` + op.ID + `"}}}}`)
+	spec := json.RawMessage(`{"Name":"legacy-web","Labels":{"kedgr.operation":"` + op.ID + `"},"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"` + op.ID + `"}}}}`)
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Kind: "create", Role: "web", Name: "legacy-web", Generation: op.ID, Desired: spec}); err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/setuptest"
+	"kedgr/internal/setuptest"
 )
 
 func TestProbeFixtureIncludesEveryParsedKey(t *testing.T) {

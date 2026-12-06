@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
 )
 
 // downQuietKinds are the operations that change the containers of an app. Its down checks are not judged while one of them

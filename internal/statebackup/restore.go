@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"berthy/internal/objectstore"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // RestoreOptions names a snapshot in an S3-compatible bucket and the place to rebuild it. The credentials come from the caller,

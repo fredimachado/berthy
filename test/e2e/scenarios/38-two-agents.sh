@@ -8,7 +8,7 @@ set -uo pipefail
 
 EC=${ENVN}c
 
-# Drive berthy from the shared manifest directory with no --project: the manifest picks the project
+# Drive kedgr from the shared manifest directory with no --project: the manifest picks the project
 # and -e picks which agent's context in admin.json.
 from_man() {
   local e=$1 c=$2

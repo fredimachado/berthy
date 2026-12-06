@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 // serveKeyRotate replaces the key the state is sealed with, or with dry_run reports what it would do. The answer names the

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestDeployRequestWrapperExportsOnlyWireRequest(t *testing.T) {

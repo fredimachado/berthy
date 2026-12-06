@@ -1,14 +1,14 @@
 // Command mcpdriver drives an MCP server as a client would, for verification. It starts the server command, initializes, lists the
 // tools and prompts, makes the calls of a script in order and writes what came back.
 //
-//	mcpdriver --command "berthy mcp -e ENV --config CFG" --script calls.json --out results.json
+//	mcpdriver --command "kedgr mcp -e ENV --config CFG" --script calls.json --out results.json
 //
 // calls.json is [{"tool":"list_resources","args":{}}, {"prompt":"explain_failed_deploy","arguments":{"resource_name":"web"}}, ...].
 // results.json holds the server's name and version, the tool and prompt names, and one entry per call: a tool's structured
 // content, a prompt's text, and whether the server marked it as an error. A refused tool or prompt call is recorded with its
 // JSON-RPC error_code and the script continues. The results count the child's stdout lines that are not protocol frames.
 // The exit code is non-zero when the protocol fails, such as when the server cannot initialize or a request gets no answer.
-// The value of every environment variable whose name starts with BERTHY_ and contains TOKEN, and of those named by --redact-env,
+// The value of every environment variable whose name starts with KEDGR_ and contains TOKEN, and of those named by --redact-env,
 // is replaced by [redacted] in the results and in the server's stderr.
 package main
 
@@ -125,7 +125,7 @@ func secrets(extra string) []string {
 	var values []string
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
-		if value != "" && (names[name] || (strings.HasPrefix(name, "BERTHY_") && strings.Contains(name, "TOKEN"))) {
+		if value != "" && (names[name] || (strings.HasPrefix(name, "KEDGR_") && strings.Contains(name, "TOKEN"))) {
 			values = append(values, value)
 		}
 	}

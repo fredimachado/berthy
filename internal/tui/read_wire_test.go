@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestReadResponseWire(t *testing.T) {

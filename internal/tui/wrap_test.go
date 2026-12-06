@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/logs"
+	"kedgr/internal/logs"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -39,7 +39,7 @@ func borderIntact(t *testing.T, what, view string, w, h int) {
 	}
 }
 
-const longDigest = "127.0.0.1:15001/berthy-schema/app@sha256:dd3efc15a599e4fe866920fd6eae2d07567498f2f1794914c38eb868177378b0"
+const longDigest = "127.0.0.1:15001/kedgr-schema/app@sha256:dd3efc15a599e4fe866920fd6eae2d07567498f2f1794914c38eb868177378b0"
 
 func longPlanRows() []approvalRow {
 	rows := fixtureApprovals()

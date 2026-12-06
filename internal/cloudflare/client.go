@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 // DefaultBaseURL is the production Cloudflare API.
 const DefaultBaseURL = "https://api.cloudflare.com/client/v4"
 
-// ManagedComment marks the DNS records Berthy creates. RecordComment adds the hosted environment to it.
+// ManagedComment marks the DNS records Kedgr creates. RecordComment adds the hosted environment to it.
 const ManagedComment = "managed by berthy"
 
 // ErrZoneNotFound means no zone in the account holds the hostname.
@@ -210,12 +210,12 @@ func TunnelTarget(tunnelID string) string {
 	return tunnelID + ".cfargotunnel.com"
 }
 
-// RecordComment is the comment on a DNS record Berthy created for the hosted environment id.
+// RecordComment is the comment on a DNS record Kedgr created for the hosted environment id.
 func RecordComment(id scope.ID) string {
 	return ManagedComment + " (" + id.String() + ")"
 }
 
-// IsManaged reports whether r was created by Berthy for the hosted environment id.
+// IsManaged reports whether r was created by Kedgr for the hosted environment id.
 func IsManaged(r DNSRecord, id scope.ID) bool {
 	return r.Comment == RecordComment(id)
 }
@@ -279,7 +279,7 @@ func (c *Client) tokenStatus(ctx context.Context, path string) (TokenStatus, err
 		return TokenStatus{}, err
 	}
 	st := TokenStatus{Status: out.Status}
-	// An expiry Berthy cannot read is no expiry: a wrong claim is worse than none, and the check must not fail over it.
+	// An expiry Kedgr cannot read is no expiry: a wrong claim is worse than none, and the check must not fail over it.
 	if t, err := time.Parse(time.RFC3339, out.ExpiresOn); err == nil {
 		st.Expires = t
 	}

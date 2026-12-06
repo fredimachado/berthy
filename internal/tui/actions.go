@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/stopwatch"
@@ -831,7 +831,7 @@ func (o *actionOverlay) sent(m sentMsg) tea.Cmd {
 			text = "It expires in " + until(o.now(), m.expires) + "."
 		}
 		return o.finish(actionResult{kind: outHeld, title: "Held for approval " + sanitize(m.held) + " " + glyphArrow + " a person must approve it", text: text,
-			hint: "berthy approve " + sanitize(m.held) + " -e " + sanitize(o.env)})
+			hint: "kedgr approve " + sanitize(m.held) + " -e " + sanitize(o.env)})
 	case m.done:
 		switch o.kind {
 		case actReject:
@@ -877,7 +877,7 @@ func (o *actionOverlay) operationDone(m opDoneMsg) tea.Cmd {
 			state = "failed"
 		}
 		r = actionResult{kind: outFailed, title: o.failVerb() + " " + glyphDot + " " + state, text: m.reason, diag: o.app != "",
-			hint: "berthy diagnostics " + sanitize(o.opID) + " -e " + sanitize(o.env)}
+			hint: "kedgr diagnostics " + sanitize(o.opID) + " -e " + sanitize(o.env)}
 		if strings.HasPrefix(m.reason, "cancelled by") {
 			// A cancelled operation left no evidence to read: the reason says all there is.
 			r.title = strings.TrimSuffix(o.failVerb(), "did not succeed") + "was cancelled " + glyphDot + " " + state

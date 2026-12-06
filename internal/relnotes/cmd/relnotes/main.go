@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strings"
 
-	"berthy/internal/relnotes"
-	"berthy/internal/version"
+	"kedgr/internal/relnotes"
+	"kedgr/internal/version"
 )
 
 func main() {

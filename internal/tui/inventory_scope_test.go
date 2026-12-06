@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 	tea "charm.land/bubbletea/v2"
 )
 

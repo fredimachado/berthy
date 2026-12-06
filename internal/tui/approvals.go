@@ -121,7 +121,7 @@ func (d *approvalDetail) load(st styles) {
 	raw := bytes.TrimSpace(d.row.Plan)
 	if len(raw) == 0 || string(raw) == "null" {
 		d.note = []string{" " + st.muted.Render("The plan is not shown to this token: it needs the deploy scope."), "",
-			" " + st.faint.Render("Review it with a deploy-scope token, or with `berthy approvals`.")}
+			" " + st.faint.Render("Review it with a deploy-scope token, or with `kedgr approvals`.")}
 		return
 	}
 	var rest []byte

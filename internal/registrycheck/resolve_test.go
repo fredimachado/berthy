@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/registrycheck"
+	"kedgr/internal/registrycheck"
 )
 
 const testDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

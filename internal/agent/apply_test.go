@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // applyBody is the body of an apply of the manifest in JSON.

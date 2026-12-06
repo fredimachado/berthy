@@ -1,8 +1,8 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 	"testing"
 )
 

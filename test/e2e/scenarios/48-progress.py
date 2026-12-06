@@ -174,7 +174,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--interrupt-wrapper':
 def stderr_text(data):
     message = data.decode('utf-8', 'replace')
     for name, value in os.environ.items():
-        if name.startswith('BERTHY_') and 'TOKEN' in name and name != 'BERTHY_TOKEN_STORE' and value:
+        if name.startswith('KEDGR_') and 'TOKEN' in name and name != 'KEDGR_TOKEN_STORE' and value:
             message = message.replace(value, '[redacted]')
     return message.strip()
 
@@ -196,9 +196,9 @@ def retry_wrapper(args):
     docker_cmd = [docker, '--host', 'unix://' + socket]
     events = subprocess.Popen(docker_cmd + ['events', '--since', str(int(time.time())),
         '--filter', 'type=container', '--filter', 'event=start',
-        '--filter', 'label=berthy.project=' + project,
-        '--filter', 'label=berthy.environment=' + environment,
-        '--filter', 'label=berthy.oneoff=pre_hook', '--format', '{{json .Actor}}'],
+        '--filter', 'label=kedgr.project=' + project,
+        '--filter', 'label=kedgr.environment=' + environment,
+        '--filter', 'label=kedgr.oneoff=pre_hook', '--format', '{{json .Actor}}'],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=docker_env, start_new_session=True)
     event_queue = queue.Queue()
 
@@ -240,7 +240,7 @@ def retry_wrapper(args):
                 break
             assert isinstance(actor, dict), 'invalid Docker event'
             labels = actor.get('Attributes', {})
-            candidate = labels.get('berthy.operation', '')
+            candidate = labels.get('kedgr.operation', '')
             container = actor.get('ID', '')
             if not re.fullmatch(r'[0-9a-f]{32}', candidate) or not re.fullmatch(r'[0-9a-f]{64}', container):
                 continue
@@ -281,7 +281,7 @@ def retry_wrapper(args):
         deadline = time.monotonic() + 30
         try:
             result = subprocess.run(docker_cmd + ['exec', container, 'sh', '-c',
-                                    'printf "%s\\n" "$1" > /tmp/berthy-progress', 'sh', value],
+                                    'printf "%s\\n" "$1" > /tmp/kedgr-progress', 'sh', value],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                     env=docker_env, timeout=30)
             status, stderr = f'exit {result.returncode}', result.stderr
@@ -333,7 +333,7 @@ def retry_wrapper(args):
                 continue
             try:
                 subprocess.run(docker_cmd + ['exec', '--detach', container, 'sh', '-c',
-                               'printf "1\\n" > /tmp/berthy-progress'], stdout=subprocess.DEVNULL,
+                               'printf "1\\n" > /tmp/kedgr-progress'], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=docker_env, timeout=10)
             except subprocess.SubprocessError:
                 pass
@@ -380,7 +380,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--retry-screen':
         driven = subprocess.run([driver, '--command', ' '.join(shlex.quote(x) for x in wrapper),
                                  '--size', '200x60', '--script', steps_path, '--out', screen_dir,
                                  '--timeout', '360s', '--env', 'TERM=xterm', '--env', 'NO_COLOR=',
-                                 '--redact-env', 'BERTHY_ADMIN_TOKEN'],
+                                 '--redact-env', 'KEDGR_ADMIN_TOKEN'],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=380)
         if driven.returncode != 0:
             detail = driver_error(driven)
@@ -449,7 +449,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--retry-captures':
                 targets.append(slave)
             else:
                 targets.append(subprocess.PIPE)
-        env = dict(os.environ, TERM='xterm', NO_COLOR='', BERTHY_TOKEN_STORE='none')
+        env = dict(os.environ, TERM='xterm', NO_COLOR='', KEDGR_TOKEN_STORE='none')
         run_args = ([binary] + args[1:]) if binary else args
         child = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--retry-wrapper'] + run_args + [id_path, request_id],
                                  stdin=control_slave, stdout=targets[0], stderr=targets[1],
@@ -670,7 +670,7 @@ for _ in range(2):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 120, 0, 0))
     masters.append(master)
     slaves.append(slave)
-env = dict(os.environ, TERM='xterm', NO_COLOR='', BERTHY_TOKEN_STORE='none')
+env = dict(os.environ, TERM='xterm', NO_COLOR='', KEDGR_TOKEN_STORE='none')
 proc = subprocess.Popen([binary, 'wait', 'web', '--healthy', '-e', environment, '--config', config],
                         stdin=subprocess.DEVNULL, stdout=slaves[0], stderr=slaves[1], env=env,
                         start_new_session=True)
@@ -773,7 +773,7 @@ try:
                            stderr=subprocess.PIPE, env=env, timeout=120)
     assert piped.returncode == 0, 'piped healthy JSON command failed'
     for name, value in os.environ.items():
-        if name.startswith('BERTHY_') and 'TOKEN' in name and name != 'BERTHY_TOKEN_STORE' and value:
+        if name.startswith('KEDGR_') and 'TOKEN' in name and name != 'KEDGR_TOKEN_STORE' and value:
             assert value.encode() not in piped.stdout + piped.stderr, 'credential in healthy JSON capture'
     with tempfile.TemporaryDirectory(dir=run) as comparison:
         expected_path = os.path.join(comparison, 'expected')
@@ -853,7 +853,7 @@ try:
         driven = subprocess.run([driver, '--command', ' '.join(shlex.quote(x) for x in wrapper),
                                  '--size', '120x40', '--script', steps_path, '--out', screen_dir,
                                  '--timeout', '180s', '--env', 'TERM=xterm', '--env', 'NO_COLOR=',
-                                 '--redact-env', 'BERTHY_ADMIN_TOKEN'],
+                                 '--redact-env', 'KEDGR_ADMIN_TOKEN'],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, timeout=200)
         assert driven.returncode == 0 and reached.is_set() and driver_released.is_set() and not gate_timed_out.is_set(), 'combined wait driver failed: ' + driver_error(driven)
         with open(os.path.join(screen_dir, 'pending.txt')) as source:
@@ -945,7 +945,7 @@ try:
         driven = subprocess.run([driver, '--command', ' '.join(shlex.quote(x) for x in wrapper),
                                  '--size', '120x40', '--script', job_steps, '--out', job_dir,
                                  '--timeout', '180s', '--env', 'TERM=xterm', '--env', 'NO_COLOR=',
-                                 '--redact-env', 'BERTHY_ADMIN_TOKEN'],
+                                 '--redact-env', 'KEDGR_ADMIN_TOKEN'],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, timeout=200)
         assert driven.returncode == 0 and reached.is_set() and driver_released.is_set() and not gate_timed_out.is_set(), 'combined job driver failed: ' + driver_error(driven)
         assert len(run_ids) == 1, 'job admission ID missing or duplicated'

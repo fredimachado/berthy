@@ -1,10 +1,10 @@
 package agent
 
 import (
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"context"
 	"database/sql"
 	"encoding/json"

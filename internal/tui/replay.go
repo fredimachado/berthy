@@ -4,7 +4,7 @@ import (
 	"hash/fnv"
 	"time"
 
-	"berthy/internal/logs"
+	"kedgr/internal/logs"
 )
 
 // replayWindow is how far before its newest line a reconnection asks the agent to start again. Lines of different containers

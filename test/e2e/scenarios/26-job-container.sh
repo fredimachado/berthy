@@ -50,7 +50,7 @@ jobs:
     command: ["sh", "-c", "echo boom \$SECRET_VAR; exit 3"]
   volume:
     app: web
-    command: ["sh", "-c", "test \"\$(cat /data/marker)\" = hello && echo \$BERTHY_ROLE"]
+    command: ["sh", "-c", "test \"\$(cat /data/marker)\" = hello && echo \$KEDGR_ROLE"]
   long:
     app: web
     command: ["sh", "-c", "sleep 30; echo finished"]
@@ -58,7 +58,7 @@ YML
 }
 
 # job_containers JOB: the ids of the containers of JOB, running or not.
-job_containers() { d ps -aq --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff=job --filter label=berthy.job="$1"; }
+job_containers() { d ps -aq --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff=job --filter label=kedgr.job="$1"; }
 
 manifest | write_manifest
 printf 'hunter-2-secret' | adm secret set JOBSECRET >/dev/null 2>&1
@@ -91,7 +91,7 @@ expect_contains "the run is named" "$out" "timed out after 5s"
 out=$(adm job run failing 2>&1); code=$?
 expect_code "a failing job exits non-zero" 1 "$code" "$out"
 expect_contains "the failure has the exit status" "$out" "exit status 3"
-expect_contains "the run says where the output is" "$out" "berthy job logs failing"
+expect_contains "the run says where the output is" "$out" "kedgr job logs failing"
 out=$(adm job logs failing 2>&1); code=$?
 expect_code "job logs shows the failed run" 0 "$code" "$out"
 expect_contains "the output has the redacted secret" "$out" "boom [redacted]"
@@ -108,7 +108,7 @@ expect_contains "the refusal says so" "$out" "no output kept for volume"
 checked=""
 for _ in $(seq 1 25); do
   out=$(adm checks 2>&1)
-  if grep -qF "berthy job logs failing shows its output" <<<"$out"; then checked=yes; break; fi
+  if grep -qF "kedgr job logs failing shows its output" <<<"$out"; then checked=yes; break; fi
   sleep 3
 done
 if [ -n "$checked" ]; then pass "the job's check names the command that shows the output"; else fail "the job's check names the command that shows the output" "not seen in checks"; detail_block "$out"; fi
@@ -189,7 +189,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 if [ -n "$seen" ]; then pass "the long job runs in a container of its own"; else fail "the long job runs in a container of its own" "no container"; fi
-label=$(d inspect --format '{{index .Config.Labels "berthy.job"}}' "$(job_containers long | head -n 1)" 2>/dev/null)
+label=$(d inspect --format '{{index .Config.Labels "kedgr.job"}}' "$(job_containers long | head -n 1)" 2>/dev/null)
 expect_eq "the container carries the job's label" "long" "$label"
 out=$(adm deploy web --version v2 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy v2 during the job" 0 "$code" "$out"

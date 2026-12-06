@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"slices"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 const authorizationUsage = "usage: authorization deploy -e ENV [--manifest-dir DIR] [--adopt] [--replace-existing] [--allow-recreate] [--json]"

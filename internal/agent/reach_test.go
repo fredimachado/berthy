@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/monitor"
+	"kedgr/internal/deploy"
+	"kedgr/internal/monitor"
 )
 
 // reachHelper is a helper of the fake Docker whose published port is served by an httptest server that answers each probe

@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// MaxComposeFile is the largest Compose file Berthy stores or sends.
+// MaxComposeFile is the largest Compose file Kedgr stores or sends.
 const MaxComposeFile = 512 << 10
 
 // ErrComposeFile reports a Compose file that is empty, too large, not UTF-8, or contains NUL.

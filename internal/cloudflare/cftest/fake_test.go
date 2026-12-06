@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/cloudflare"
+	"kedgr/internal/cloudflare"
 )
 
 const testToken = "test-token-value"

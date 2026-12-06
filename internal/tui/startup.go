@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/scope"
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
@@ -123,7 +123,7 @@ func newStartupPicker(ctx context.Context, choices []targetChoice, notices []str
 		if url, found := configured[choice.id]; found {
 			notices = append(notices, fmt.Sprintf("%s at %s: not configured here; this config uses %s for it", choice.id, choice.url, url))
 		} else {
-			notices = append(notices, fmt.Sprintf("%s at %s: not configured; add it with berthy context add", choice.id, choice.url))
+			notices = append(notices, fmt.Sprintf("%s at %s: not configured; add it with kedgr context add", choice.id, choice.url))
 		}
 	}
 	if len(m.rows) == 0 {

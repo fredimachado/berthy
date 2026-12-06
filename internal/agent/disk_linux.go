@@ -2,6 +2,6 @@
 
 package agent
 
-import "berthy/internal/metrics"
+import "kedgr/internal/metrics"
 
 func hostDisk() ([]metrics.Mount, error) { return metrics.ReadMounts() }

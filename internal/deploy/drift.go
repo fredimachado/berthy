@@ -9,10 +9,10 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // DriftReport is what differs between what an app runs and what its applied release says it should run. It reports and
@@ -23,7 +23,7 @@ type DriftReport struct {
 	// Lines holds one line per difference, such as "api/web: replicas 3, release says 2". A line never holds the value of a
 	// variable.
 	Lines []string `json:"lines,omitempty"`
-	// Scaled holds one line per role that runs another number of replicas because berthy scale set it. That is not drift.
+	// Scaled holds one line per role that runs another number of replicas because kedgr scale set it. That is not drift.
 	Scaled []string `json:"scaled,omitempty"`
 }
 
@@ -117,7 +117,7 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 	return lines, scaled, nil
 }
 
-// scaledByOperation reports whether the operation that last edited the live service is a scale or a restart: its berthy.operation
+// scaledByOperation reports whether the operation that last edited the live service is a scale or a restart: its kedgr.operation
 // label names one. Both edit the live spec and carry its replica count forward, and a restart never changes the count, so a role
 // scaled and then restarted is still scaled.
 func (c *Controller) scaledByOperation(ctx context.Context, live json.RawMessage) bool {
@@ -129,7 +129,7 @@ func (c *Controller) scaledByOperation(ctx context.Context, live json.RawMessage
 	if json.Unmarshal(live, &spec) != nil {
 		return false
 	}
-	id := spec.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
+	id := spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 	if id == "" {
 		return false
 	}
@@ -141,8 +141,8 @@ func (c *Controller) scaledByOperation(ctx context.Context, live json.RawMessage
 const imagePath = "TaskTemplate.ContainerSpec.Image"
 
 // roleDrift lists, one line each, how the live spec of a role differs from the spec its release produces: a field that has
-// another value, one only the live service has and one only the release has. scaled says that berthy scale set the live replica
-// count; a count that differs then comes back as scaledLine and is not a difference. The name, the Berthy labels, what Docker
+// another value, one only the live service has and one only the release has. scaled says that kedgr scale set the live replica
+// count; a count that differs then comes back as scaledLine and is not a difference. The name, the Kedgr labels, what Docker
 // adds on its own and the force-update counter are set aside. A variable is named, and its value is never shown.
 func roleDrift(label string, live, desired json.RawMessage, scaled bool) (lines []string, scaledLine string) {
 	l, ok1 := comparableSpec(live)
@@ -176,7 +176,7 @@ func roleDrift(label string, live, desired json.RawMessage, scaled bool) (lines 
 			name = "image"
 		}
 		if scaled && p == "Mode.Replicated.Replicas" {
-			scaledLine = fmt.Sprintf("%s: scaled to %s with berthy scale", label, driftValue(path, h.value, hasLive))
+			scaledLine = fmt.Sprintf("%s: scaled to %s with kedgr scale", label, driftValue(path, h.value, hasLive))
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s %s, release says %s", label, name, driftValue(path, h.value, hasLive), driftValue(path, w.value, hasWant)))

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/logs"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
+	"kedgr/internal/state"
 )
 
 func seedArchivedReader(t *testing.T, f *approvalFixture) {

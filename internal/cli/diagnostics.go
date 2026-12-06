@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -87,5 +87,5 @@ func terminalSafe(s string) string { return agentclient.TerminalSafe(s) }
 // failureHint is the pointer a failed deploy leaves for the person or agent that must find out why. The operation's own
 // output already carries its reason.
 func failureHint(env, project, id string) string {
-	return fmt.Sprintf("diagnostics: berthy diagnostics %s -e %s --project %s", id, env, project)
+	return fmt.Sprintf("diagnostics: kedgr diagnostics %s -e %s --project %s", id, env, project)
 }

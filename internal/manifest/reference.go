@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"berthy/internal/version"
+	"kedgr/internal/version"
 )
 
 // GuideBegin and GuideEnd mark the block of the user guide that holds the generated reference. UpdateGuide rewrites it.
@@ -15,13 +15,13 @@ const (
 	GuideEnd   = "<!-- END GENERATED: manifest reference -->"
 )
 
-// textWidth is the width, in characters, that `berthy docs` wraps a description to.
+// textWidth is the width, in characters, that `kedgr docs` wraps a description to.
 const textWidth = 100
 
 // referenceIntro starts the reference of the whole manifest on a terminal. The user guide has its own sentence above its tables.
-const referenceIntro = `The manifest is berthy.yml plus berthy.<env>.yml. Unknown keys are errors. "Required" means the manifest is refused without the key, once the section that holds it is there.`
+const referenceIntro = `The manifest is kedgr.yml plus kedgr.<env>.yml. Unknown keys are errors. "Required" means the manifest is refused without the key, once the section that holds it is there.`
 
-// SectionNames are the names `berthy docs` takes, in reference order.
+// SectionNames are the names `kedgr docs` takes, in reference order.
 func SectionNames() []string {
 	names := make([]string, len(Sections))
 	for i, s := range Sections {
@@ -208,7 +208,7 @@ func ReferenceText(section string) (string, error) {
 		}
 		return "", fmt.Errorf("unknown section %q; the sections are %s", section, strings.Join(SectionNames(), ", "))
 	}
-	intro := referenceIntro + " Sections: " + strings.Join(SectionNames(), ", ") + ". Run berthy docs <section> for one."
+	intro := referenceIntro + " Sections: " + strings.Join(SectionNames(), ", ") + ". Run kedgr docs <section> for one."
 	parts := []string{strings.Join(wrap(intro, "", textWidth), "\n") + "\n"}
 	for _, s := range Sections {
 		parts = append(parts, sectionText(s))

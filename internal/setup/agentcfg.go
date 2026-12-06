@@ -15,14 +15,14 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
 )
 
 // agentWants are the owner and mode the agent insists on, as the probe's stat prints them.
 const (
-	wantPrivateDir = "berthy:berthy 700"
-	wantPrivate    = "berthy:berthy 600"
+	wantPrivateDir = "kedgr:kedgr 700"
+	wantPrivate    = "kedgr:kedgr 600"
 	dockerSocket   = "/var/run/docker.sock"
 )
 
@@ -31,7 +31,7 @@ const (
 func decodeAgentConfig(b []byte, allowClusterUpgrade bool) (agent.File, bool, error) {
 	c, hasCluster, err := agent.ParseFileWithClusterPresence(b)
 	if errors.Is(err, agent.ErrOldLayout) {
-		return c, false, errors.New("this server has the agent of an earlier Berthy release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop berthy && sudo mv /etc/berthy /etc/berthy.pre-projects && sudo mv /var/lib/berthy /var/lib/berthy.pre-projects && sudo chmod 0700 /var/lib/berthy.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/berthy.pre-projects.") //nolint:staticcheck // This operator-facing recovery instruction is a complete paragraph.
+		return c, false, errors.New("this server has the agent of an earlier Kedgr release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop kedgr && sudo mv /etc/kedgr /etc/kedgr.pre-projects && sudo mv /var/lib/kedgr /var/lib/kedgr.pre-projects && sudo chmod 0700 /var/lib/kedgr.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/kedgr.pre-projects.") //nolint:staticcheck // This operator-facing recovery instruction is a complete paragraph.
 	}
 	if err != nil {
 		return c, false, fmt.Errorf("%s cannot be read as an agent configuration", configPath)
@@ -123,26 +123,26 @@ func userStep(ctx context.Context, s *Session) (string, string, error) {
 	var script []string
 	var did []string
 	if !f.UserExists {
-		script = append(script, "useradd --system --user-group --home-dir "+dataDir+" --shell /usr/sbin/nologin berthy")
-		did = append(did, "created the berthy user")
+		script = append(script, "useradd --system --user-group --home-dir "+dataDir+" --shell /usr/sbin/nologin kedgr")
+		did = append(did, "created the kedgr user")
 	}
 	if !f.UserExists || !inGroup(f.UserGroups, "docker") {
-		script = append(script, "usermod -aG docker berthy")
+		script = append(script, "usermod -aG docker kedgr")
 		did = append(did, "added it to the docker group")
 	}
 	if len(script) == 0 {
-		return StatusOK, "berthy, in the docker group", nil
+		return StatusOK, "kedgr, in the docker group", nil
 	}
 	command := "set -e\n" + strings.Join(script, "\n") + "\n"
 	if s.DryRun {
 		s.Log.Would(command)
 		return StatusWouldChange, "would " + wouldText(did), nil
 	}
-	if _, err := s.change(ctx, "creating the berthy user", command); err != nil {
+	if _, err := s.change(ctx, "creating the kedgr user", command); err != nil {
 		return "", "", err
 	}
 	f.UserExists = true
-	f.UserGroups = append(f.UserGroups, "berthy", "docker")
+	f.UserGroups = append(f.UserGroups, "kedgr", "docker")
 	return StatusChanged, strings.Join(did, ", "), nil
 }
 
@@ -163,7 +163,7 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// rootNeedsRepair leaves non-root-owned directories alone and checks the access berthy needs.
+// rootNeedsRepair leaves non-root-owned directories alone and checks the access kedgr needs.
 func rootNeedsRepair(stat string, writable bool) bool {
 	if stat == "" {
 		return true
@@ -181,7 +181,7 @@ func rootNeedsRepair(stat string, writable bool) bool {
 		return false
 	}
 	bits := mode & 7
-	if group == "berthy" {
+	if group == "kedgr" {
 		bits = (mode >> 3) & 7
 	}
 	need := uint64(1)
@@ -231,7 +231,7 @@ func keyStep(ctx context.Context, s *Session) (string, string, error) {
 
 	fix, did := keyPreparation(pf, stateDir, keyPath, local != nil)
 	if rootNeedsRepair(f.DataDirStat, true) {
-		fix = append([]string{"install -d -o berthy -g berthy -m 0700 " + dataDir}, fix...)
+		fix = append([]string{"install -d -o kedgr -g kedgr -m 0700 " + dataDir}, fix...)
 		did = append([]string{"prepared " + dataDir}, did...)
 	}
 	clusterFix, clusterDid := keyPreparation(cf, cluster.StateDir, cluster.KeyFile, false)
@@ -267,24 +267,24 @@ func keyPreparation(pf PathFacts, stateDir, keyPath string, upload bool) (fix, d
 		if rootNeedsRepair(pf.ParentStats[dir], writable) {
 			owner, mode := "root", "0750"
 			if writable {
-				owner, mode = "berthy", "0700"
+				owner, mode = "kedgr", "0700"
 			}
-			fix = append(fix, "install -d -o "+owner+" -g berthy -m "+mode+" "+shellQuote(dir))
+			fix = append(fix, "install -d -o "+owner+" -g kedgr -m "+mode+" "+shellQuote(dir))
 			did = append(did, "prepared "+dir)
 		}
 	}
 	if rootNeedsRepair(pf.StateDirStat, true) {
-		fix = append(fix, "install -d -o berthy -g berthy -m 0700 "+shellQuote(stateDir))
+		fix = append(fix, "install -d -o kedgr -g kedgr -m 0700 "+shellQuote(stateDir))
 		did = append(did, "prepared "+stateDir)
 	}
 	if pf.StateForeign {
-		fix = append(fix, "find "+shellQuote(stateDir)+" -type f -user root -exec chown berthy:berthy {} +")
-		did = append(did, "gave the state to berthy")
+		fix = append(fix, "find "+shellQuote(stateDir)+" -type f -user root -exec chown kedgr:kedgr {} +")
+		did = append(did, "gave the state to kedgr")
 	}
 	switch {
 	case pf.KeyExists:
 		if !strings.HasSuffix(pf.KeyStat, " "+wantPrivate) {
-			fix = append(fix, "chown berthy:berthy "+shellQuote(keyPath), "chmod 0600 "+shellQuote(keyPath))
+			fix = append(fix, "chown kedgr:kedgr "+shellQuote(keyPath), "chmod 0600 "+shellQuote(keyPath))
 			did = append(did, "fixed the owner and mode of the key")
 		}
 	case upload:
@@ -364,12 +364,12 @@ func firstField(b []byte) string {
 // keyGenerateScript makes the key on the server from its random source. Only cli_key takes it off the server, wrapped for the operator's machine.
 func keyGenerateScript(keyPath string) string {
 	dir := shellQuote(path.Dir(keyPath))
-	return "if [ ! -d " + dir + " ]; then install -d -o berthy -g berthy -m 0700 " + dir + "; fi\n" +
+	return "if [ ! -d " + dir + " ]; then install -d -o kedgr -g kedgr -m 0700 " + dir + "; fi\n" +
 		"tmp=$(mktemp " + shellQuote(path.Dir(keyPath)+"/.key.XXXXXX") + ")\n" +
 		"trap 'rm -f \"$tmp\"' EXIT\n" +
 		"head -c 32 /dev/urandom > \"$tmp\"\n" +
 		"[ \"$(wc -c < \"$tmp\")\" -eq 32 ]\n" +
-		"chown berthy:berthy \"$tmp\"\n" +
+		"chown kedgr:kedgr \"$tmp\"\n" +
 		"chmod 0600 \"$tmp\"\n" +
 		"mv -f \"$tmp\" " + shellQuote(keyPath)
 }
@@ -377,11 +377,11 @@ func keyGenerateScript(keyPath string) string {
 // keyUploadScript installs the key from standard input and prints its SHA-256.
 func keyUploadScript(keyPath string) string {
 	dir := shellQuote(path.Dir(keyPath))
-	return "if [ ! -d " + dir + " ]; then install -d -o berthy -g berthy -m 0700 " + dir + "; fi\n" +
+	return "if [ ! -d " + dir + " ]; then install -d -o kedgr -g kedgr -m 0700 " + dir + "; fi\n" +
 		"tmp=$(mktemp " + shellQuote(path.Dir(keyPath)+"/.key.XXXXXX") + ")\n" +
 		"trap 'rm -f \"$tmp\"' EXIT\n" +
 		"cat > \"$tmp\"\n" +
-		"chown berthy:berthy \"$tmp\"\n" +
+		"chown kedgr:kedgr \"$tmp\"\n" +
 		"chmod 0600 \"$tmp\"\n" +
 		"mv -f \"$tmp\" " + shellQuote(keyPath) + "\n" +
 		"sha256sum " + shellQuote(keyPath)
@@ -620,19 +620,19 @@ func (s *Session) keepOtherEntries(want []byte) ([]byte, error) {
 	return want, nil
 }
 
-// configWriteScript writes the configuration that arrives on the script's standard input to agent.json.new: owned by berthy and
+// configWriteScript writes the configuration that arrives on the script's standard input to agent.json.new: owned by kedgr and
 // private, for the service step to put in place.
 func configWriteScript() string {
 	return "set -e\numask 077\n" +
-		"install -d -o root -g berthy -m 0750 " + agentConfigDir + "\n" +
+		"install -d -o root -g kedgr -m 0750 " + agentConfigDir + "\n" +
 		"cat > " + configPath + ".new\n" +
-		"chown berthy:berthy " + configPath + ".new\n" +
+		"chown kedgr:kedgr " + configPath + ".new\n" +
 		"chmod 0600 " + configPath + ".new\n"
 }
 
 // configFixScript gives the live configuration the owner and mode the agent insists on.
 func configFixScript() string {
-	return "chown berthy:berthy " + configPath + " && chmod 0600 " + configPath
+	return "chown kedgr:kedgr " + configPath + " && chmod 0600 " + configPath
 }
 
 const (

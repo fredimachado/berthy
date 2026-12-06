@@ -7,10 +7,10 @@ import (
 	"errors"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/state"
 )
 
 type journal interface {
@@ -598,7 +598,7 @@ func waitDrain(ctx context.Context, e healthReader, id, generation string) error
 		}
 		pending := false
 		for _, t := range tasks {
-			if t.ServiceID != id || t.Labels["berthy.operation"] == generation {
+			if t.ServiceID != id || t.Labels["kedgr.operation"] == generation {
 				continue
 			}
 			switch t.State {

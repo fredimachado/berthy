@@ -1,0 +1,24 @@
+[Unit]
+Description=Kedgr agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=kedgr
+Group=kedgr
+SupplementaryGroups=docker
+ExecStartPre=+/usr/bin/install -d -o root -g kedgr -m 0750 /run/kedgr-startup
+ExecStartPre=+/usr/bin/rm -f /run/kedgr-startup/result
+ExecStartPre=+/usr/bin/install -o root -g kedgr -m 0620 /dev/null /run/kedgr-startup/result
+Environment=KEDGR_STARTUP_RESULT=/run/kedgr-startup/result
+ExecStart=/usr/local/bin/kedgr agent --config /etc/kedgr/agent.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+StateDirectory=kedgr
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

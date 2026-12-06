@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // runDocs prints the manifest reference, or one section of it. It is local: it reads the reference built into this binary,

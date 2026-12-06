@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
 )
 
 func TestRemovalPreservesKeysAtActivationControlPaths(t *testing.T) {

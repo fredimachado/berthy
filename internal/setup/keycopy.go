@@ -7,15 +7,15 @@ import (
 	"fmt"
 	"time"
 
-	"berthy/internal/keycopy"
-	"berthy/internal/keywrap"
-	"berthy/internal/scope"
+	"kedgr/internal/keycopy"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/scope"
 )
 
 const keyCopyTimeout = 30 * time.Second
 
 func keyWrapScript(keyPath string) string {
-	return "# key copy\nexec setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/berthy agent key-wrap " + shellQuote(keyPath)
+	return "# key copy\nexec setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent key-wrap " + shellQuote(keyPath)
 }
 
 func keyCopyStep(ctx context.Context, s *Session) (string, string, error) {

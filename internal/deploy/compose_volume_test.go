@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 // composeOwned is the labels Compose v5.5.1 writes on a volume it creates for project shop-test-db (create.go
@@ -43,9 +43,9 @@ func TestComposeVolumeDiverged(t *testing.T) {
 		{"driver options added", composeConfigVolume{DriverOpts: map[string]string{"type": "tmpfs"}}, engine.VolumeInfo{Driver: "local", Labels: composeOwned(nil)}, true},
 		{"no options equals empty options", composeConfigVolume{DriverOpts: map[string]string{}}, engine.VolumeInfo{Driver: "local", Options: nil, Labels: composeOwned(nil)}, false},
 		{"Compose labels in the file are not compared", composeConfigVolume{Labels: map[string]string{"com.docker.compose.version": "2.38.2"}}, engine.VolumeInfo{Driver: "local", Labels: composeOwned(nil)}, false},
-		// A volume Compose did not create carries no config hash, and Compose never compares it: a volume berthy restore
+		// A volume Compose did not create carries no config hash, and Compose never compares it: a volume kedgr restore
 		// created, one made by hand, or one adopted.
-		{"restored volume", composeConfigVolume{Labels: weekly}, engine.VolumeInfo{Driver: "local", Labels: map[string]string{"berthy.project": "shop", "berthy.restored-from": "key"}}, false},
+		{"restored volume", composeConfigVolume{Labels: weekly}, engine.VolumeInfo{Driver: "local", Labels: map[string]string{"kedgr.project": "shop", "kedgr.restored-from": "key"}}, false},
 		{"volume without labels", composeConfigVolume{Labels: weekly}, engine.VolumeInfo{Driver: "local"}, false},
 		{"another project's volume", composeConfigVolume{Labels: map[string]string{"backup.retention": "daily"}}, engine.VolumeInfo{Driver: "local", Labels: func() map[string]string {
 			l := composeOwned(weekly)
@@ -296,7 +296,7 @@ volumes:
 }
 
 // TestComposeVolumeInterpolatedValuesCompareEqual: Compose interpolates the file in each run's own environment, which
-// Berthy does not reproduce: HOME and PWD are the run's directory, a staging directory in the plan and the project's
+// Kedgr does not reproduce: HOME and PWD are the run's directory, a staging directory in the plan and the project's
 // directory in up, and only up gets DOCKER_CONFIG. A label the source file writes with interpolation therefore compares
 // as equal whatever `compose config` rendered, while a literal label, including one with an escaped $$, still compares.
 func TestComposeVolumeInterpolatedValuesCompareEqual(t *testing.T) {

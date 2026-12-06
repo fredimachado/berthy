@@ -1,7 +1,7 @@
 #!/bin/bash
 # 03-log-rotation proves the default log rotation of image apps on the real Swarm. A role that sets no logging gets json-file
 # with max-size 10m and max-file 3 (the fixture daemon's default driver is json-file). A role whose manifest sets logging
-# gets those options instead. A service Berthy did not create shows the rotation its adoption would change in the plan, and
+# gets those options instead. A service Kedgr did not create shows the rotation its adoption would change in the plan, and
 # the dry run changes nothing.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
@@ -52,9 +52,9 @@ log=$(container_log_config "$PROJECT-$ENVN-web-main" 2>&1); code=$?
 expect_code "a running task container exists after the change" 0 "$code" "$log"
 expect_contains "container logs with the role's rotation" "$log" '{"Type":"json-file","Config":{"max-file":"5","max-size":"50m"}}'
 
-# Adoption: a service Berthy did not create has no log driver, so its plan names the rotation the next deploy will apply.
-out=$(d service create --name "$PROJECT-adopt" --label berthy.project=$PROJECT --label berthy.environment=$ENVN --network "$NETWORK" --health-cmd true --health-interval 2s "$REG/e2e/web@$WEB_V1_DIGEST" 2>&1); code=$?
-expect_code "create a service Berthy did not make" 0 "$code" "$out"
+# Adoption: a service Kedgr did not create has no log driver, so its plan names the rotation the next deploy will apply.
+out=$(d service create --name "$PROJECT-adopt" --label kedgr.project=$PROJECT --label kedgr.environment=$ENVN --network "$NETWORK" --health-cmd true --health-interval 2s "$REG/e2e/web@$WEB_V1_DIGEST" 2>&1); code=$?
+expect_code "create a service Kedgr did not make" 0 "$code" "$out"
 wait_for "the adopted service is healthy" adopt_healthy
 expect_code "the adopted service has a healthy task" 0 "$?"
 

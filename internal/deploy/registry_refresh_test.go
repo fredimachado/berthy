@@ -1,9 +1,9 @@
 package deploy
 
 import (
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"context"
 	"encoding/json"
 	"errors"

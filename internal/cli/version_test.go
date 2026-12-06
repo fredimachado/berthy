@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/version"
+	"kedgr/internal/version"
 )
 
 func TestVersionPrintsTheBuildAndThePlatform(t *testing.T) {
@@ -19,7 +19,7 @@ func TestVersionPrintsTheBuildAndThePlatform(t *testing.T) {
 	if code := Run([]string{"version"}, &out, &errout); code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())
 	}
-	if want := fmt.Sprintf("berthy v1.2.3 %s/%s\n", runtime.GOOS, runtime.GOARCH); out.String() != want {
+	if want := fmt.Sprintf("kedgr v1.2.3 %s/%s\n", runtime.GOOS, runtime.GOARCH); out.String() != want {
 		t.Fatalf("output %q, want %q", out.String(), want)
 	}
 }

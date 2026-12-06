@@ -1,7 +1,7 @@
 package deploy
 
 import (
-	"berthy/internal/api"
+	"kedgr/internal/api"
 	"bytes"
 	"context"
 	"database/sql"
@@ -12,10 +12,10 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/cloudflare"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // RouteWant is one hostname the environment's tunnel should route to a role's service.
@@ -25,7 +25,7 @@ type IngressChange = api.IngressChange
 type IngressPlan = api.IngressPlan
 
 // dnsStep is the DNS work for one hostname. A step with remove set deletes the record of a hostname that is leaving
-// the tunnel, or releases it when Berthy adopted it. The other steps belong to wanted hostnames.
+// the tunnel, or releases it when Kedgr adopted it. The other steps belong to wanted hostnames.
 type dnsStep struct {
 	Want    RouteWant
 	Action  string // add, change, adopt, keep, remove, release, or "" when DNS is off or nothing is to be done
@@ -46,8 +46,8 @@ type ingressSync struct {
 	base cloudflare.TunnelConfig // the configuration the last plan read; apply writes only when the new one differs
 }
 
-// mergeRoutes builds the tunnel's new rule list. Berthy's rules come first (sorted by hostname), every rule Berthy does
-// not own keeps its relative order, and the final catch-all stays last. owned maps hostnames Berthy owns to their state
+// mergeRoutes builds the tunnel's new rule list. Kedgr's rules come first (sorted by hostname), every rule Kedgr does
+// not own keeps its relative order, and the final catch-all stays last. owned maps hostnames Kedgr owns to their state
 // rows; removable is the set of owned hostnames this run may remove. When there are conflicts the configuration is
 // returned unchanged, so the caller writes nothing.
 func mergeRoutes(cfg cloudflare.TunnelConfig, wants []RouteWant, owned map[string]state.IngressRoute, removable map[string]bool, replace bool) (cloudflare.TunnelConfig, []IngressChange, []string) {
@@ -64,7 +64,7 @@ func mergeRoutes(cfg cloudflare.TunnelConfig, wants []RouteWant, owned map[strin
 	}
 	var changes []IngressChange
 	var conflicts []string
-	var berthy []cloudflare.Rule
+	var kedgr []cloudflare.Rule
 	resolved := map[string]bool{}
 	for _, w := range sorted {
 		existing := rulesFor(rules, w.Hostname)
@@ -75,7 +75,7 @@ func mergeRoutes(cfg cloudflare.TunnelConfig, wants []RouteWant, owned map[strin
 		rule := cloudflare.Rule{Hostname: w.Hostname, Service: w.Service}
 		switch {
 		case isOwned && owner.App != w.App && !replace && !exact:
-			// A route Berthy created for another app that differs from the want stops the run. One that matches is adopted,
+			// A route Kedgr created for another app that differs from the want stops the run. One that matches is adopted,
 			// and an admin's replace hands any of them over.
 			conflicts = append(conflicts, "route "+w.Hostname+" belongs to app "+owner.App)
 			continue
@@ -96,7 +96,7 @@ func mergeRoutes(cfg cloudflare.TunnelConfig, wants []RouteWant, owned map[strin
 		if ch.Route == "change" && single {
 			rule.Extra = existing[0].Extra
 		}
-		berthy = append(berthy, rule)
+		kedgr = append(kedgr, rule)
 		resolved[w.Hostname] = true
 		changes = append(changes, ch)
 	}
@@ -110,7 +110,7 @@ func mergeRoutes(cfg cloudflare.TunnelConfig, wants []RouteWant, owned map[strin
 		if row.RouteCreated {
 			removed[h] = true
 		} else {
-			// Berthy adopted this rule, so it was never Berthy's to delete. Berthy lets go of it and the rule stays.
+			// Kedgr adopted this rule, so it was never Kedgr's to delete. Kedgr lets go of it and the rule stays.
 			ch.Route = "release"
 		}
 		changes = append(changes, ch)
@@ -119,7 +119,7 @@ func mergeRoutes(cfg cloudflare.TunnelConfig, wants []RouteWant, owned map[strin
 	if len(conflicts) > 0 {
 		return cfg, changes, conflicts
 	}
-	out := berthy
+	out := kedgr
 	for _, r := range rules {
 		if r.Hostname != "" && (resolved[r.Hostname] || removed[r.Hostname]) {
 			continue
@@ -256,7 +256,7 @@ func (s *ingressSync) dnsFor(ctx context.Context, w RouteWant, prev *state.Ingre
 	return step, "", nil
 }
 
-// foreignManagedConflict reports a conflict when any of records carries Berthy's managed mark for a different hosted environment.
+// foreignManagedConflict reports a conflict when any of records carries Kedgr's managed mark for a different hosted environment.
 func foreignManagedConflict(hostname string, id scope.ID, records []cloudflare.DNSRecord) (string, bool) {
 	for _, r := range records {
 		other, ok := cloudflare.ManagedBy(r)
@@ -268,9 +268,9 @@ func foreignManagedConflict(hostname string, id scope.ID, records []cloudflare.D
 	return "", false
 }
 
-// dnsRemoval plans the end of the record Berthy keeps for a hostname that is leaving the tunnel: deleted when Berthy
-// created it, released when Berthy adopted it, which puts the old comment back and keeps the record. A record that is
-// missing, not marked as Berthy's, or not the one Berthy recorded is left alone.
+// dnsRemoval plans the end of the record Kedgr keeps for a hostname that is leaving the tunnel: deleted when Kedgr
+// created it, released when Kedgr adopted it, which puts the old comment back and keeps the record. A record that is
+// missing, not marked as Kedgr's, or not the one Kedgr recorded is left alone.
 func (s *ingressSync) dnsRemoval(ctx context.Context, row state.IngressRoute) (dnsStep, error) {
 	step := dnsStep{Want: RouteWant{Hostname: row.Hostname, App: row.App, Role: row.Role, Service: row.Service}, Zone: cloudflare.Zone{ID: row.ZoneID}, remove: true}
 	if row.DNSRecordID == "" || row.ZoneID == "" {
@@ -384,7 +384,7 @@ func (s *ingressSync) apply(ctx context.Context, plan IngressPlan, cfg cloudflar
 			}
 		}
 		if st.Action == "release" && st.Record != nil {
-			// The record goes back to what it was before Berthy marked it: same name, target and proxying, old comment.
+			// The record goes back to what it was before Kedgr marked it: same name, target and proxying, old comment.
 			released := *st.Record
 			released.Comment = st.prior
 			if _, err := s.cf.UpdateDNSRecord(ctx, st.Zone.ID, st.Record.ID, released); err != nil && !notFound(err) {
@@ -398,9 +398,9 @@ func (s *ingressSync) apply(ctx context.Context, plan IngressPlan, cfg cloudflar
 	return nil
 }
 
-// ownership decides what Berthy created for one wanted hostname: the rule, the record, and the comment the record had
-// before Berthy marked it. before is the row of an earlier run, if any; route is what the plan does to the rule. A rule
-// or record Berthy adopted stays adopted across later runs, and anything Berthy adds, changes or takes over counts as its
+// ownership decides what Kedgr created for one wanted hostname: the rule, the record, and the comment the record had
+// before Kedgr marked it. before is the row of an earlier run, if any; route is what the plan does to the rule. A rule
+// or record Kedgr adopted stays adopted across later runs, and anything Kedgr adds, changes or takes over counts as its
 // own.
 func ownership(before state.IngressRoute, route string, st dnsStep) (routeCreated, dnsCreated bool, prior string) {
 	routeCreated = true
@@ -423,7 +423,7 @@ func ownership(before state.IngressRoute, route string, st dnsStep) (routeCreate
 	return routeCreated, dnsCreated, prior
 }
 
-// record is the DNS record Berthy writes for a hostname: a proxied CNAME to the tunnel, marked as Berthy's.
+// record is the DNS record Kedgr writes for a hostname: a proxied CNAME to the tunnel, marked as Kedgr's.
 func (s *ingressSync) record(hostname, target string) cloudflare.DNSRecord {
 	return cloudflare.DNSRecord{Type: "CNAME", Name: hostname, Content: target, Proxied: true, TTL: 1, Comment: cloudflare.RecordComment(s.c.id())}
 }

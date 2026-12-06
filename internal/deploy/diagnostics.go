@@ -12,11 +12,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 const (
@@ -213,7 +213,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 	ready := make(map[uint64]bool)
 	now := time.Now()
 	for _, t := range tasks {
-		if t.ServiceID != serviceID || t.Labels["berthy.operation"] != opID {
+		if t.ServiceID != serviceID || t.Labels["kedgr.operation"] != opID {
 			continue
 		}
 		if uptime > 0 {

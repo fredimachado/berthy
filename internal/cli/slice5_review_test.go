@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
+	"kedgr/internal/deploy"
 )
 
 func TestSlice5ShapeBoundaries(t *testing.T) {

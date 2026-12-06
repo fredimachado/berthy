@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // ClusterSecretEnd terminates the private writer's input. A credential cannot contain NUL.
@@ -40,15 +40,15 @@ func SetClusterSecret(ctx context.Context, r Runner, name string, value []byte) 
 	case 0:
 		return nil
 	case 21:
-		return errors.New("could not stop berthy.service; the credential was not stored")
+		return errors.New("could not stop kedgr.service; the credential was not stored")
 	case 22:
-		return errors.New("the cluster credential was not stored; berthy.service is running")
+		return errors.New("the cluster credential was not stored; kedgr.service is running")
 	case 23:
-		return errors.New("the cluster credential was stored, but berthy.service did not come up")
+		return errors.New("the cluster credential was stored, but kedgr.service did not come up")
 	case 24:
-		return errors.New("the cluster credential was not stored and berthy.service did not come up")
+		return errors.New("the cluster credential was not stored and kedgr.service did not come up")
 	case 25:
-		return errors.New("berthy.service stopped before the cluster credential could be written")
+		return errors.New("kedgr.service stopped before the cluster credential could be written")
 	default:
 		return errors.New("could not confirm the cluster credential write or service startup")
 	}
@@ -61,9 +61,9 @@ func clusterSecretCommand(ctx context.Context, r Runner, name string) (string, e
 	if _, err := Connect(ctx, r); err != nil {
 		return "", err
 	}
-	const ready = "test -x " + binPath + " && systemctl is-active --quiet berthy </dev/null"
+	const ready = "test -x " + binPath + " && systemctl is-active --quiet kedgr </dev/null"
 	if res, err := r.Run(ctx, ready, nil); err != nil || res.Code != 0 {
-		return "", errors.New("cluster credentials require an installed and running berthy.service")
+		return "", errors.New("cluster credentials require an installed and running kedgr.service")
 	}
 	res, err := r.Run(ctx, "cat "+configPath, nil)
 	if err != nil || res.Code != 0 {
@@ -83,7 +83,7 @@ status=21
 restore_service() {
   trap - EXIT
   trap '' HUP INT TERM
-  if systemctl start berthy >/dev/null 2>&1 && (
+  if systemctl start kedgr >/dev/null 2>&1 && (
 ` + waitScriptOnSuccess(binPath, listen, wait, "exit 0") + `
   ); then exit "$status"; fi
   if [ "$status" -eq 0 ]; then exit 23; fi
@@ -91,7 +91,7 @@ restore_service() {
 }
 # The remote shell owns the service recovery even if the operator disconnects.
 trap 'restore_service </dev/null' EXIT HUP INT TERM
-if systemctl stop berthy </dev/null >/dev/null 2>&1; then
+if systemctl stop kedgr </dev/null >/dev/null 2>&1; then
   status=22
   if ` + probeAsAgent + binPath + " agent setup-cluster-secret " + shellQuote(name) + ` >/dev/null 2>&1; then
     status=0

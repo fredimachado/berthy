@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
 
 	"go.yaml.in/yaml/v3"
 )
 
-const composeNetworkWarning = "compose file joins no network named ${BERTHY_NETWORK}: its services cannot reach the environment's other apps by name"
+const composeNetworkWarning = "compose file joins no network named ${KEDGR_NETWORK}: its services cannot reach the environment's other apps by name"
 
 func composeYAMLDiagnostics(roots []*yaml.Node, network string, location manifest.Problem) (problems, warnings manifest.Problems) {
 	// A later document can reset build or ports from an earlier one.

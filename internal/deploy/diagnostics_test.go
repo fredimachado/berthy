@@ -16,10 +16,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // diagFake is positiveEngine with the tasks, containers and one-off commands of a failing deploy. Its tasks follow the
@@ -80,10 +80,10 @@ func (f *diagFake) ServiceTasks(context.Context, string) ([]engine.ServiceTask, 
 		}
 	}
 	_ = json.Unmarshal(spec, &s)
-	generation := s.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
+	generation := s.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 	f.record("ServiceTasks")
 	if f.tasksFor == nil {
-		return []engine.ServiceTask{{ID: "healthy", ServiceID: "id", ContainerID: "healthy-c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: s.TaskTemplate.ContainerSpec.Image}}, nil
+		return []engine.ServiceTask{{ID: "healthy", ServiceID: "id", ContainerID: "healthy-c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: s.TaskTemplate.ContainerSpec.Image}}, nil
 	}
 	tasks := f.tasksFor(generation, s.TaskTemplate.ContainerSpec.Image)
 	for i := range tasks {
@@ -165,10 +165,10 @@ func failedTasks(generation string, n int) []engine.ServiceTask {
 	var out []engine.ServiceTask
 	base := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 	for i := 1; i <= n; i++ {
-		out = append(out, engine.ServiceTask{ID: fmt.Sprintf("t%d", i), ContainerID: fmt.Sprintf("c%d", i), State: "failed", DesiredState: "shutdown", Slot: uint64(i), Version: uint64(i), Timestamp: base.Add(time.Duration(i) * time.Second), Err: "task: non-zero exit (1)", Message: "started", ExitCode: exitCode(1), Labels: map[string]string{"berthy.operation": generation}})
+		out = append(out, engine.ServiceTask{ID: fmt.Sprintf("t%d", i), ContainerID: fmt.Sprintf("c%d", i), State: "failed", DesiredState: "shutdown", Slot: uint64(i), Version: uint64(i), Timestamp: base.Add(time.Duration(i) * time.Second), Err: "task: non-zero exit (1)", Message: "started", ExitCode: exitCode(1), Labels: map[string]string{"kedgr.operation": generation}})
 	}
 	// A task of another generation is no evidence of this operation.
-	out = append(out, engine.ServiceTask{ID: "other", ContainerID: "c-other", State: "failed", Timestamp: base.Add(time.Hour), Labels: map[string]string{"berthy.operation": "someone-else"}})
+	out = append(out, engine.ServiceTask{ID: "other", ContainerID: "c-other", State: "failed", Timestamp: base.Add(time.Hour), Labels: map[string]string{"kedgr.operation": "someone-else"}})
 	return out
 }
 
@@ -313,7 +313,7 @@ func TestUpdatedRoleThatNeverBecameHealthyRecordsItsHealthLog(t *testing.T) {
 		observed := make(chan struct{}, 1)
 		f := newDiagFake()
 		f.tasksFor = func(generation, image string) []engine.ServiceTask {
-			labels := map[string]string{"berthy.operation": generation}
+			labels := map[string]string{"kedgr.operation": generation}
 			if strings.Contains(image, strings.Repeat("b", 64)) {
 				select {
 				case observed <- struct{}{}:
@@ -357,7 +357,7 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 	const secret = "hunter2-secret"
 	probe := engine.HealthProbe{Start: time.Unix(1, 0).UTC(), ExitCode: 1, Output: probeOutput + secret}
 	startingTasks := func(g string) []engine.ServiceTask {
-		return []engine.ServiceTask{{ID: "s1", ContainerID: "cs", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": g}}}
+		return []engine.ServiceTask{{ID: "s1", ContainerID: "cs", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": g}}}
 	}
 	for _, tc := range []struct {
 		name, timeout, reason string
@@ -368,7 +368,7 @@ func TestReasonForOutOfMemoryAndForATaskStillStarting(t *testing.T) {
 		{"starting", "200ms", "role web: deploy deadline exceeded before the task was healthy", startingTasks, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting"}}},
 		{"starting-with-probe", "200ms", "role web: container never became healthy (last check: exit 1)", startingTasks, map[string]engine.ContainerDiagnosis{"cs": {State: "running", Running: true, Health: "starting", HealthLog: []engine.HealthProbe{probe}}}},
 		{"rejected", "1m", "role web: task failed: No such image: example/web (gave up after 1 failed starts)", func(g string) []engine.ServiceTask {
-			return []engine.ServiceTask{{ID: "r1", State: "rejected", DesiredState: "shutdown", Slot: 1, Err: "No such image: example/web", Labels: map[string]string{"berthy.operation": g}}}
+			return []engine.ServiceTask{{ID: "r1", State: "rejected", DesiredState: "shutdown", Slot: 1, Err: "No such image: example/web", Labels: map[string]string{"kedgr.operation": g}}}
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -450,7 +450,7 @@ func TestDeployReasonAndNotesWhenContainerEvidenceIsUnreadable(t *testing.T) {
 					}
 					return []engine.ServiceTask{{
 						ID: "t2", State: tc.state, DesiredState: "running", Slot: 1, ContainerID: "c2", Err: tc.swarmError,
-						Labels: map[string]string{"berthy.operation": generation},
+						Labels: map[string]string{"kedgr.operation": generation},
 					}}
 				}
 				c, s := diagController(t, f)
@@ -588,7 +588,7 @@ func TestFailedHookDiagnosticCarriesExitCodeAndOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: webManifest(testDeployTimeout, nil)}}}
-	name := fmt.Sprintf("berthy-pre_hook-.test-%s-10000", op.ID)
+	name := fmt.Sprintf("kedgr-pre_hook-.test-%s-10000", op.ID)
 	f.diagnose = map[string]engine.ContainerDiagnosis{name: {State: "exited", ExitCode: 3}}
 	f.tails = map[string]string{name: "2026-11-16T10:00:01Z stderr migration 0042 failed: column exists\n"}
 	_, err = c.runOneOff(context.Background(), op.ID, p, oneOff{Ordinal: 10000, Kind: "pre_hook", Argv: []string{"migrate"}, Timeout: time.Minute})
@@ -633,7 +633,7 @@ func TestTimedOutOneOffKeepsItsOutputAndIsNotStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{DeployRequest: api.DeployRequest{App: "web", Manifest: webManifest(testDeployTimeout, nil)}}}
-	name := fmt.Sprintf("berthy-migration_apply-.test-%s-10001", op.ID)
+	name := fmt.Sprintf("kedgr-migration_apply-.test-%s-10001", op.ID)
 	f.diagnose = map[string]engine.ContainerDiagnosis{name: {State: "running"}}
 	f.tails = map[string]string{name: "2026-11-16T10:00:01Z stdout still migrating\n"}
 	_, err = c.runOneOff(context.Background(), op.ID, p, oneOff{Ordinal: 10001, Kind: "migration_apply", Argv: []string{"apply"}, Timeout: 5 * time.Minute})
@@ -660,7 +660,7 @@ func TestRecoveryCapturesEvidenceBeforeCompensating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := json.RawMessage(fmt.Sprintf(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"example/web","Labels":{"berthy.operation":%q}}}}`, op.ID))
+	spec := json.RawMessage(fmt.Sprintf(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"example/web","Labels":{"kedgr.operation":%q}}}}`, op.ID))
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Kind: "create", Role: "web", Name: "svc", Generation: op.ID, Desired: spec}); err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +694,7 @@ func TestRecoveryKeepsDiagnosticsAnOperationAlreadyHas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := json.RawMessage(fmt.Sprintf(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"example/web","Labels":{"berthy.operation":%q}}}}`, op.ID))
+	spec := json.RawMessage(fmt.Sprintf(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"example/web","Labels":{"kedgr.operation":%q}}}}`, op.ID))
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Kind: "create", Role: "web", Name: "svc", Generation: op.ID, Desired: spec}); err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +758,7 @@ type perContainerPrune struct {
 }
 
 func (p *perContainerPrune) InspectContainer(_ context.Context, id string) (engine.ContainerSnapshot, error) {
-	return engine.ContainerSnapshot{ID: id, Running: p.running[id], Labels: map[string]string{"berthy.environment": "stage", "berthy.operation": p.op, "berthy.oneoff": p.roles[id]}}, nil
+	return engine.ContainerSnapshot{ID: id, Running: p.running[id], Labels: map[string]string{"kedgr.environment": "stage", "kedgr.operation": p.op, "kedgr.oneoff": p.roles[id]}}, nil
 }
 func (p *perContainerPrune) RemoveContainer(context.Context, string) error { return nil }
 
@@ -795,7 +795,7 @@ func TestUpdatedRoleGivesUpAfterItsStartAttemptsAndKeepsThePreviousVersion(t *te
 		if strings.Contains(image, strings.Repeat("b", 64)) {
 			return failedTasks(generation, 2)
 		}
-		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
+		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: image}}
 	}
 	f.diagnose = exitedContainers(2, "starting")
 	f.tails = map[string]string{"c1": "boom\n", "c2": "boom\n"}
@@ -834,7 +834,7 @@ func TestRoleThatStartsOnItsLastAttemptSucceeds(t *testing.T) {
 						return failedTasks(generation, int(polls.Load()))
 					}
 					tasks := failedTasks(generation, 2)
-					return append(tasks, engine.ServiceTask{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image})
+					return append(tasks, engine.ServiceTask{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: image})
 				}
 				f.diagnose = exitedContainers(2, "starting")
 				c, s := diagController(t, f)
@@ -847,7 +847,7 @@ func TestRoleThatStartsOnItsLastAttemptSucceeds(t *testing.T) {
 	}
 }
 
-func TestRecoveryRestoresTheSpecOfAnUpdateThatBerthyWasWatching(t *testing.T) {
+func TestRecoveryRestoresTheSpecOfAnUpdateThatKedgrWasWatching(t *testing.T) {
 	s := openDurableStore(t)
 	ctx := context.Background()
 	prior, _, err := s.Admit(ctx, state.Admission{RequestID: "prior", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage(`{}`)})
@@ -861,12 +861,12 @@ func TestRecoveryRestoresTheSpecOfAnUpdateThatBerthyWasWatching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := withDockerDefaults(json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"old"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("a", 64) + `","Labels":{"berthy.operation":"old"}}},"Mode":{"Replicated":{"Replicas":1}},"UpdateConfig":{"FailureAction":"rollback","Order":"start-first"}}`))
-	desired := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("b", 64) + `","Labels":{"berthy.operation":"new"}},"RestartPolicy":{"Condition":"any","Delay":5000000000}},"Mode":{"Replicated":{"Replicas":1}},"UpdateConfig":{"FailureAction":"continue","Order":"start-first"}}`)
+	before := withDockerDefaults(json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"old"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("a", 64) + `","Labels":{"kedgr.operation":"old"}}},"Mode":{"Replicated":{"Replicas":1}},"UpdateConfig":{"FailureAction":"rollback","Order":"start-first"}}`))
+	desired := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("b", 64) + `","Labels":{"kedgr.operation":"new"}},"RestartPolicy":{"Condition":"any","Delay":5000000000}},"Mode":{"Replicated":{"Replicas":1}},"UpdateConfig":{"FailureAction":"continue","Order":"start-first"}}`)
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Generation: "new", Before: before, Desired: desired}); err != nil {
 		t.Fatal(err)
 	}
-	// The agent stopped while the update ran and Berthy was still waiting for the new version: Swarm keeps replacing its
+	// The agent stopped while the update ran and Kedgr was still waiting for the new version: Swarm keeps replacing its
 	// failing tasks, and the service carries the journaled target.
 	e := dockerSpecs{&positiveEngine{spec: withDockerDefaults(storedAsDocker(desired))}}
 	c := Controller{Engine: e, Store: s}
@@ -1026,7 +1026,7 @@ func assertFailedCompensation(t *testing.T, restore bool, inspect string, fail f
 		if strings.Contains(image, strings.Repeat("b", 64)) {
 			return failedTasks(generation, 2)
 		}
-		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
+		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: image}}
 	}
 	f.diagnose = exitedContainers(2, "starting")
 	c, s := diagControllerWithStore(f, openDurableStore(t))
@@ -1099,7 +1099,7 @@ func assertFailedCompensation(t *testing.T, restore bool, inspect string, fail f
 }
 
 func TestCompensationReportsPreviousHealthDeadline(t *testing.T) {
-	before := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"old"}}}}`)
+	before := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"old"}}}}`)
 	s := openStore(t)
 	seedUptimeRelease(t, s, dockerManifest(nil))
 	c := Controller{Engine: &positiveEngine{spec: before, unhealthy: true}, Store: s}
@@ -1118,7 +1118,7 @@ func TestCompensationReportsReplacedService(t *testing.T) {
 	e := &positiveEngine{spec: live}
 	c := Controller{Engine: e}
 	err := c.restoreUpdate(context.Background(), "web", state.Intent{Name: "svc", ServiceID: "old-id", Before: json.RawMessage(`{"Name":"svc","version":"old"}`)})
-	if got := compensationMessages(err); len(got) != 1 || got[0] != "compensation: service changed outside Berthy" {
+	if got := compensationMessages(err); len(got) != 1 || got[0] != "compensation: service changed outside Kedgr" {
 		t.Fatalf("category %v, error %v", got, err)
 	}
 	if attrs := compensationAttributes(err); len(attrs) != 0 {
@@ -1138,7 +1138,7 @@ func TestRolloutFailureOmitsReadyUptimeSibling(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.spec, err = json.Marshal(map[string]any{"TaskTemplate": map[string]any{"ContainerSpec": map[string]any{"Labels": map[string]string{"berthy.operation": op.ID}}}})
+		f.spec, err = json.Marshal(map[string]any{"TaskTemplate": map[string]any{"ContainerSpec": map[string]any{"Labels": map[string]string{"kedgr.operation": op.ID}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1246,7 +1246,7 @@ func TestRolloutDiagnosticsKeepExitedContainerWithRetainedHealth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.spec = json.RawMessage(fmt.Sprintf(`{"TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":%q}}}}`, op.ID))
+		f.spec = json.RawMessage(fmt.Sprintf(`{"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":%q}}}}`, op.ID))
 		task := runningTask("web", op.ID)
 		f.tasksFor = func(_, _ string) []engine.ServiceTask { return onService("id", task) }
 		f.diagnose = map[string]engine.ContainerDiagnosis{task.ContainerID: {State: "exited", Health: "healthy", ExitCode: 1}}
@@ -1283,7 +1283,7 @@ func TestRolloutFailureKeepsHistoryWithoutBlamingRecoveredRole(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				f.spec = json.RawMessage(fmt.Sprintf(`{"TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":%q}}}}`, op.ID))
+				f.spec = json.RawMessage(fmt.Sprintf(`{"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":%q}}}}`, op.ID))
 				const threshold = 20 * time.Second
 				first, second := runningTask("replacement", op.ID), runningTask("second", op.ID)
 				first.Slot, second.Slot = 2, tc.slot

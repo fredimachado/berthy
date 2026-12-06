@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 func printRefusal(errout io.Writer, safeMessage string, human bool) {

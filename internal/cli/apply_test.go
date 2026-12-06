@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const applyBerthyYML = `project: demo
+const applyKedgrYML = `project: demo
 network: demo
 peers:
   prod: https://prod.example.com:443
@@ -44,7 +44,7 @@ func TestApplySendsTheManifestAndPrintsTheChanges(t *testing.T) {
 	url, path, body := applyAgent(t, `{"changes":["probes: + site","alerts: changed"]}`)
 	cfg := ingressCLIConfig(t, url)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(applyBerthyYML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(applyKedgrYML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
@@ -79,7 +79,7 @@ func TestApplyWithNothingToChangePrintsNoChanges(t *testing.T) {
 	url, _, _ := applyAgent(t, `{"changes":[]}`)
 	cfg := ingressCLIConfig(t, url)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(applyBerthyYML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(applyKedgrYML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer

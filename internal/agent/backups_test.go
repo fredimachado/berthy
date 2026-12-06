@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
@@ -292,7 +292,7 @@ func newBackupRigWithOpener(t *testing.T, open func(string, string, string) (*st
 	recordAppRelease(t, s, "r-api", "api", backupManifest(srv.URL))
 	recordAppRelease(t, s, "r-files", "files", backupManifest(srv.URL))
 	g.ctrl = &deploy.Controller{Store: s, Project: "demo", Environment: "lab", Compose: g.compose, StateDir: t.TempDir()}
-	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "berthy-helper:aabbccddeeff", nil }, Project: "demo", Env: "lab"}
+	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:aabbccddeeff", nil }, Project: "demo", Env: "lab"}
 	g.backups = newBackups("lab", g.ctrl, arch, nil, nil)
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	// These fixtures start runs manually; stop the schedulers before waiting for runs.
@@ -705,7 +705,7 @@ func TestBackupsNeedStateAndDocker(t *testing.T) {
 	none.Wait()
 }
 
-// removeApps ends the deployed state of the named apps, as berthy remove does: no applied release and no bindings remain, and
+// removeApps ends the deployed state of the named apps, as kedgr remove does: no applied release and no bindings remain, and
 // the release history stays.
 func (g *backupRig) removeApps(apps ...string) {
 	g.t.Helper()
@@ -763,10 +763,10 @@ func TestListAndRestoreStillWorkAfterTheAppsAreRemoved(t *testing.T) {
 func TestStartRemovesTheHelperContainersAKilledAgentLeft(t *testing.T) {
 	g := newBackupRig(t)
 	g.docker.inventory = []engine.InventoryContainer{
-		{ID: "left-archive", State: "running", Labels: map[string]string{"berthy.project": "demo", "berthy.environment": "lab", "berthy.helper": "archive"}},
-		{ID: "left-restore", State: "exited", Labels: map[string]string{"berthy.project": "demo", "berthy.environment": "lab", "berthy.helper": "restore"}},
-		{ID: "other-env", State: "running", Labels: map[string]string{"berthy.project": "demo", "berthy.environment": "prod", "berthy.helper": "archive"}},
-		{ID: "probe", State: "running", Labels: map[string]string{"berthy.project": "demo", "berthy.environment": "lab", "berthy.helper": "probe"}},
+		{ID: "left-archive", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "archive"}},
+		{ID: "left-restore", State: "exited", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "restore"}},
+		{ID: "other-env", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "prod", "kedgr.helper": "archive"}},
+		{ID: "probe", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "probe"}},
 	}
 	g.backups.Start(context.Background())
 	if len(g.docker.removedC) != 2 || g.docker.removedC[0] != "left-archive" || g.docker.removedC[1] != "left-restore" {

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // BackupResult is the outcome of a backup that ran for a deploy hook.

@@ -3,7 +3,7 @@
 package agent
 
 import (
-	"berthy/internal/metrics"
+	"kedgr/internal/metrics"
 	"fmt"
 )
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 const followPrefix = "/v1/projects/demo/environments/dev/"
@@ -153,7 +153,7 @@ func TestFollowReportsAnUnknownRequest(t *testing.T) {
 }
 
 // lostThenFollowed checks that every admission lost its answer, that stderr names the request id of the admission body with the
-// follow guidance, and that berthy follow with that id then follows op1 to success without admitting or previewing again.
+// follow guidance, and that kedgr follow with that id then follows op1 to success without admitting or previewing again.
 func lostThenFollowed(t *testing.T, a *followAgent, cfg string, code int, errs *bytes.Buffer) {
 	t.Helper()
 	var sent api.DeployRequest

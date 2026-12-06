@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 // deployRun is the lock a deploy of every app holds across its apps. The agent names the lease in its first admission answer.

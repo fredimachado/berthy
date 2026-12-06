@@ -23,9 +23,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 
-	"berthy/internal/metrics"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/metrics"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 const (
@@ -37,14 +37,14 @@ const (
 	shutdownTimeout       = 5 * time.Second
 	configTimeout         = 10 * time.Second
 	checkTimeout          = 2 * time.Second
-	serviceName           = "berthy-agent"
-	meterName             = "berthy"
+	serviceName           = "kedgr-agent"
+	meterName             = "kedgr"
 )
 
 // Exporter sends the agent's samples and check states to an OpenTelemetry backend. Config returns the endpoint and headers
 // to export to, and a nil config turns the export off. Run applies the configuration and exports until its context ends.
 type Exporter struct {
-	// Project becomes the berthy.project resource attribute.
+	// Project becomes the kedgr.project resource attribute.
 	Project string
 	// Env is the environment name, which becomes the deployment.environment.name resource attribute.
 	Env string

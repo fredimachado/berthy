@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/setuptest"
+	"kedgr/internal/agent"
+	"kedgr/internal/setuptest"
 )
 
 // realpathAnswer is the server's answer to a resolve script when resolve stands for its symlinks.
@@ -29,7 +29,7 @@ func (r *resolveRunner) Run(ctx context.Context, script string, stdin io.Reader)
 	return r.Runner.Run(ctx, script, stdin)
 }
 
-// srvHostedServer is a server where /srv/hosted is a symlink to /var/lib/berthy/environments. Like the kernel, it follows
+// srvHostedServer is a server where /srv/hosted is a symlink to /var/lib/kedgr/environments. Like the kernel, it follows
 // the link before a .. that comes after it.
 func srvHostedServer(p string) string {
 	resolved := "/"
@@ -42,7 +42,7 @@ func srvHostedServer(p string) string {
 			continue
 		}
 		if resolved = path.Join(resolved, c); resolved == "/srv/hosted" {
-			resolved = "/var/lib/berthy/environments"
+			resolved = "/var/lib/kedgr/environments"
 		}
 	}
 	return resolved
@@ -178,12 +178,12 @@ func TestSetupRefusesARelativeAgentPathBeforeAnyWrite(t *testing.T) {
 					writes = append(writes, c.script)
 				}
 			}
-			checkRefusedBeforeAnyWrite(t, got, ok, writes, "shop/p5 has a relative state_dir or key_file in /etc/berthy/agent.json: make it absolute")
+			checkRefusedBeforeAnyWrite(t, got, ok, writes, "shop/p5 has a relative state_dir or key_file in /etc/kedgr/agent.json: make it absolute")
 		})
 	}
 }
 
-// shop/p5's state_dir /srv/hosted/../hosted/shop/p6/state is /var/lib/berthy/hosted/shop/p6/state to the kernel, apart from
+// shop/p5's state_dir /srv/hosted/../hosted/shop/p6/state is /var/lib/kedgr/hosted/shop/p6/state to the kernel, apart from
 // shop/p6's. The agent's store opens it cleaned, /srv/hosted/shop/p6/state, which is shop/p6's state. Setup refuses the
 // spelling before any write, from the same realpath answers.
 func TestSetupRefusesAStateDirWhoseDotDotFollowsASymlinkBeforeAnyWrite(t *testing.T) {
@@ -215,7 +215,7 @@ func TestSetupRefusesAStateDirWhoseDotDotFollowsASymlinkBeforeAnyWrite(t *testin
 func TestSetupAcceptsADotDotThatFollowsNoSymlink(t *testing.T) {
 	s, f := aliasedSession(t, false)
 	f.config, _ = existingConfig(t, func(c *agent.Config) {
-		c.StateDir = "/var/lib/berthy/environments/shop/x/../p5/state"
+		c.StateDir = "/var/lib/kedgr/environments/shop/x/../p5/state"
 		c.KeyFile = keyPath
 	})
 	s.R = &resolveRunner{Runner: f, answer: func(script string) (Result, error) { return realpathAnswer(script, srvHostedServer), nil }}

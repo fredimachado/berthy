@@ -55,9 +55,9 @@ var detectOnce sync.Once
 
 // detect chooses the copy and paste commands.
 //
-// Changed for Berthy: upstream does this in init, which searches every PATH directory for up to seven tool names in every
+// Changed for Kedgr: upstream does this in init, which searches every PATH directory for up to seven tool names in every
 // program that links the package, before main runs. On WSL, with a long PATH, that search took about 2 seconds before every
-// berthy command, including berthy version. It now runs at the first copy or paste.
+// kedgr command, including kedgr version. It now runs at the first copy or paste.
 func detect() {
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		pasteCmdArgs = wlpasteArgs

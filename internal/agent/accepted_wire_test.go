@@ -13,11 +13,11 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type acceptedWireRunner struct {
@@ -100,8 +100,8 @@ func TestAcceptedResponseWire(t *testing.T) {
 		}
 		validID(t, h.ID)
 		check(t, w, 202, "accepted-held.golden", h.ID)
-		if w.Header().Get("Berthy-Approval") != "pending" {
-			t.Fatalf("approval header %q", w.Header().Get("Berthy-Approval"))
+		if w.Header().Get("Kedgr-Approval") != "pending" {
+			t.Fatalf("approval header %q", w.Header().Get("Kedgr-Approval"))
 		}
 		for _, tc := range []struct{ token, fixture string }{{apReadToken, "approval-list-read.golden"}, {apDeployToken, "approval-list-deploy.golden"}} {
 			check(t, f.call("GET", "/approvals", tc.token, ""), 200, tc.fixture, h.ID)

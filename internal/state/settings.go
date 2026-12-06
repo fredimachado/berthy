@@ -9,10 +9,10 @@ import (
 	"slices"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
-// Settings are the environment's settings: the environment scope of the manifest that a deploy or berthy apply last applied.
+// Settings are the environment's settings: the environment scope of the manifest that a deploy or kedgr apply last applied.
 // The agent runs from them and from the app scope of each app's applied release, so a rollback of one app never changes them.
 type Settings struct {
 	// Project is the project of the manifest the settings came from. An environment runs one project.
@@ -20,7 +20,7 @@ type Settings struct {
 	// Commit and Modified are the commit the settings came from and whether that checkout had local changes.
 	Commit   string
 	Modified bool
-	// OperationID is the deploy that applied them, and empty for berthy apply.
+	// OperationID is the deploy that applied them, and empty for kedgr apply.
 	OperationID string
 	// Manifest is the environment scope of the manifest, as JSON.
 	Manifest json.RawMessage
@@ -70,7 +70,7 @@ func (s *Store) putSettings(ctx context.Context, tx *sql.Tx, st Settings, operat
 	return err
 }
 
-// ApplySettings makes st the environment's settings, as berthy apply does, and audits it as apply. It is refused with
+// ApplySettings makes st the environment's settings, as kedgr apply does, and audits it as apply. It is refused with
 // ErrConflict while anything holds the environment lock. protected makes the environment's protection permanent, as a deploy of a protected manifest does.
 func (s *Store) ApplySettings(ctx context.Context, actor Actor, st Settings, protected bool) error {
 	if actor.ID == "" {

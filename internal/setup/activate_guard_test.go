@@ -36,7 +36,7 @@ func (r *guardRunner) Run(_ context.Context, script string, stdin io.Reader) (Re
 			return Result{Stdout: []byte("guard=restored\n")}, nil
 		}
 		return Result{Stdout: []byte("guard=stopped\n")}, nil
-	case strings.Contains(script, "systemctl restart berthy"):
+	case strings.Contains(script, "systemctl restart kedgr"):
 		r.restarts++
 		if r.stage == "lost" {
 			return Result{}, errors.New("connection lost")
@@ -55,7 +55,7 @@ func TestSwapArmsTheGuardBeforeRenamingAnything(t *testing.T) {
 		r := &guardRunner{stage: "up"}
 		_ = Activate(context.Background(), r, "127.0.0.1:7710", staged, time.Second)
 		s := r.calls[0]
-		arm := strings.Index(s, "systemd-run --quiet --unit=berthy-activation-guard --on-active=62s")
+		arm := strings.Index(s, "systemd-run --quiet --unit=kedgr-activation-guard --on-active=62s")
 		if arm < 0 {
 			t.Errorf("guard not armed: %s", s)
 			continue
@@ -68,7 +68,7 @@ func TestSwapArmsTheGuardBeforeRenamingAnything(t *testing.T) {
 				t.Error("guard leaked into command")
 			}
 		}
-		if strings.Contains(s, "systemctl restart berthy") || !strings.Contains(r.input, "systemctl restart berthy") {
+		if strings.Contains(s, "systemctl restart kedgr") || !strings.Contains(r.input, "systemctl restart kedgr") {
 			t.Error("guard was not sent on stdin")
 		}
 	}
@@ -87,7 +87,7 @@ func TestActivateDisarmsTheGuardWhenTheNewAgentAnswers(t *testing.T) {
 	if err := Activate(context.Background(), r, "x", Staged{Config: true}, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 2 || !strings.Contains(r.calls[len(r.calls)-1], "systemctl stop berthy-activation-guard.timer") {
+	if len(r.calls) != 2 || !strings.Contains(r.calls[len(r.calls)-1], "systemctl stop kedgr-activation-guard.timer") {
 		t.Fatalf("no disarm: %q", r.calls)
 	}
 }
@@ -109,7 +109,7 @@ func TestLostConnectionAfterTheSwapLeavesTheGuardArmed(t *testing.T) {
 func TestDryRunListsTheGuard(t *testing.T) {
 	scripts := activateScripts(Staged{Config: true}, "x", time.Second)
 	joined := strings.Join(scripts, "\n")
-	if !strings.Contains(joined, "systemd-run") || !strings.Contains(joined, "systemctl stop berthy-activation-guard.timer") {
+	if !strings.Contains(joined, "systemd-run") || !strings.Contains(joined, "systemctl stop kedgr-activation-guard.timer") {
 		t.Fatal("dry run omits guard")
 	}
 }
@@ -127,7 +127,7 @@ type firstInstallGuardRunner struct{ calls []string }
 func (*firstInstallGuardRunner) Target() string { return "fixture" }
 func (r *firstInstallGuardRunner) Run(_ context.Context, s string, _ io.Reader) (Result, error) {
 	r.calls = append(r.calls, s)
-	if strings.Contains(s, "systemctl restart berthy") {
+	if strings.Contains(s, "systemctl restart kedgr") {
 		return Result{Code: 1}, nil
 	}
 	if s == "/bin/sh "+guardPath+" no no now" {
@@ -185,10 +185,10 @@ func TestTheGuardPutsThePreviousAgentBackWhenTheNewOneDoesNotAnswer(t *testing.T
 				}
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-			if tc.name == "first install" && !strings.Contains(string(calls), "stop berthy") {
+			if tc.name == "first install" && !strings.Contains(string(calls), "stop kedgr") {
 				t.Fatal("service not stopped")
 			}
-			if (tc.name == "rollback" || tc.name == "prev gone") && strings.Count(string(calls), "restart berthy") != 2 {
+			if (tc.name == "rollback" || tc.name == "prev gone") && strings.Count(string(calls), "restart kedgr") != 2 {
 				t.Fatal("second restart missing")
 			}
 		})

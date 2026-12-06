@@ -24,12 +24,12 @@ import (
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/protobuf/proto"
 
-	"berthy/internal/deploy"
-	"berthy/internal/dialtest"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 const reportsBotToken = "123456789:TEST-bot-token-not-real"
@@ -115,23 +115,23 @@ func TestADeployReportNamesTheProject(t *testing.T) {
 	}{
 		"success": {func(e *deploy.OperationEvent) { *e = succeededDeploy() }, "✅ demo/lab: api v1.4.2 deployed by ci in 48s"},
 		"rolled back": {func(*deploy.OperationEvent) {},
-			"🔴 demo/lab: api v1.4.3 rolled back: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 rolled back: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"failed": {func(e *deploy.OperationEvent) { e.State = "failed" },
-			"🔴 demo/lab: api v1.4.3 failed: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 failed: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"interrupted": {func(e *deploy.OperationEvent) { e.State = "interrupted" },
-			"🔴 demo/lab: api v1.4.3 interrupted: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 interrupted: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"recovery required": {func(e *deploy.OperationEvent) { e.State = "recovery_required" },
-			"🔴 demo/lab: api v1.4.3 needs recovery: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 needs recovery: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"no reason falls back to the public category": {func(e *deploy.OperationEvent) { e.State, e.Reason = "failed", "" },
-			"🔴 demo/lab: api v1.4.3 failed: rollout failed and was cleaned up\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 failed: rollout failed and was cleaned up\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"private category is not shown": {func(e *deploy.OperationEvent) {
 			e.State, e.Reason, e.Err = "failed", "", "dial tcp 10.0.0.9:5432: refused"
 		},
-			"🔴 demo/lab: api v1.4.3 failed: operation failed\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 failed: operation failed\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"reason with application output is dropped": {func(e *deploy.OperationEvent) { e.State, e.Reason, e.Err = "failed", "caf\u00e9\nsecret=1", "" },
-			"🔴 demo/lab: api v1.4.3 failed\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api v1.4.3 failed\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"no version": {func(e *deploy.OperationEvent) { e.Version = "" },
-			"🔴 demo/lab: api rolled back: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api rolled back: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"short digest": {func(e *deploy.OperationEvent) { *e = succeededDeploy(); e.Version = "sha256:0123456789ab" },
 			"✅ demo/lab: api sha256:0123456789ab deployed by ci in 48s"},
 		"minutes": {func(e *deploy.OperationEvent) { *e = succeededDeploy(); e.Ended = e.Started.Add(125 * time.Second) },
@@ -139,7 +139,7 @@ func TestADeployReportNamesTheProject(t *testing.T) {
 		"rollback success": {func(e *deploy.OperationEvent) { *e = succeededDeploy(); e.Kind = "rollback"; e.Version = "v1.0.1" },
 			"✅ demo/lab: api rolled back to v1.0.1 by ci in 48s"},
 		"rollback failure": {func(e *deploy.OperationEvent) { e.Kind = "rollback"; e.State = "failed"; e.Version = "v1.0.1" },
-			"🔴 demo/lab: api rollback to v1.0.1 failed: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nberthy diagnostics op123 -e lab --project demo"},
+			"🔴 demo/lab: api rollback to v1.0.1 failed: role web: container never became healthy (last check: exit 1)\nby ci in 48s\nkedgr diagnostics op123 -e lab --project demo"},
 		"control characters in the actor": {func(e *deploy.OperationEvent) { *e = succeededDeploy(); e.Actor = "ci\nbot" },
 			"✅ demo/lab: api v1.4.2 deployed by ci bot in 48s"},
 	} {
@@ -191,7 +191,7 @@ func TestDeployReportsSendOneMessageForAFailedDeployUnderTheDefaultPolicy(t *tes
 	if len(got) != 1 {
 		t.Fatalf("messages %q", got)
 	}
-	for _, want := range []string{"demo/lab", "api", "v1.4.3", "by ci", "container never became healthy (last check: exit 1)", "berthy diagnostics op123 -e lab --project demo", "48s"} {
+	for _, want := range []string{"demo/lab", "api", "v1.4.3", "by ci", "container never became healthy (last check: exit 1)", "kedgr diagnostics op123 -e lab --project demo", "48s"} {
 		if !strings.Contains(got[0], want) {
 			t.Errorf("message lacks %q: %q", want, got[0])
 		}
@@ -544,10 +544,10 @@ func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *test
 	byBody := map[string]*logspb.LogRecord{}
 	for _, rec := range recs {
 		attrs, _ := recordAttrs(rec)
-		if attrs["berthy.project"] != "demo" || attrs["berthy.environment"] != "lab" {
+		if attrs["kedgr.project"] != "demo" || attrs["kedgr.environment"] != "lab" {
 			t.Errorf("record identity %v", attrs)
 		}
-		byBody[rec.GetBody().GetStringValue()+"/"+attrStr(rec, "berthy.operation.id")] = rec
+		byBody[rec.GetBody().GetStringValue()+"/"+attrStr(rec, "kedgr.operation.id")] = rec
 	}
 	started := byBody["deploy started/op123"]
 	ended := byBody["deploy succeeded/op123"]
@@ -555,31 +555,31 @@ func TestReportsSendOneLogRecordAtTheStartAndOneAtTheEndOfEveryOperation(t *test
 		t.Fatalf("records %v", byBody)
 	}
 	str, num := recordAttrs(started)
-	for k, want := range map[string]string{"berthy.environment": "lab", "berthy.app": "api", "berthy.operation.id": "op123", "berthy.operation.kind": "deploy", "berthy.version": "v1.4.3", "berthy.operation.state": "running", "berthy.actor": "ci"} {
+	for k, want := range map[string]string{"kedgr.environment": "lab", "kedgr.app": "api", "kedgr.operation.id": "op123", "kedgr.operation.kind": "deploy", "kedgr.version": "v1.4.3", "kedgr.operation.state": "running", "kedgr.actor": "ci"} {
 		if str[k] != want {
 			t.Errorf("start %s = %q, want %q", k, str[k], want)
 		}
 	}
-	if _, has := num["berthy.operation.duration_ms"]; has {
+	if _, has := num["kedgr.operation.duration_ms"]; has {
 		t.Error("a start has a duration")
 	}
 	if started.GetSeverityNumber() != logspb.SeverityNumber_SEVERITY_NUMBER_INFO {
 		t.Errorf("start severity %v", started.GetSeverityNumber())
 	}
 	str, num = recordAttrs(ended)
-	if str["berthy.operation.state"] != "succeeded" || str["berthy.image.digest"] != "sha256:"+strings.Repeat("a", 64) || str["berthy.version"] != "v1.4.2" || num["berthy.operation.duration_ms"] != 48000 {
+	if str["kedgr.operation.state"] != "succeeded" || str["kedgr.image.digest"] != "sha256:"+strings.Repeat("a", 64) || str["kedgr.version"] != "v1.4.2" || num["kedgr.operation.duration_ms"] != 48000 {
 		t.Errorf("end attributes %v %v", str, num)
 	}
 	failedRestart := byBody["restart failed/op456"]
 	if failedRestart.GetSeverityNumber() != logspb.SeverityNumber_SEVERITY_NUMBER_WARN {
 		t.Errorf("failed severity %v", failedRestart.GetSeverityNumber())
 	}
-	if s, _ := recordAttrs(failedRestart); s["berthy.version"] != "" || s["berthy.image.digest"] != "" {
+	if s, _ := recordAttrs(failedRestart); s["kedgr.version"] != "" || s["kedgr.image.digest"] != "" {
 		t.Errorf("unknown version and digest are not left out: %v", s)
 	}
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	if rc.res["berthy.project"] != "demo" || rc.res["deployment.environment.name"] != "lab" || rc.res["service.name"] != "berthy-agent" {
+	if rc.res["kedgr.project"] != "demo" || rc.res["deployment.environment.name"] != "lab" || rc.res["service.name"] != "kedgr-agent" {
 		t.Errorf("resource %v", rc.res)
 	}
 }

@@ -20,9 +20,9 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 // SidecarFormat names the sidecar document and the snapshot it describes.

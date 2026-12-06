@@ -68,7 +68,7 @@ services:
 networks:
   environment:
     external: true
-    name: \${BERTHY_NETWORK}
+    name: \${KEDGR_NETWORK}
 YML
 
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
@@ -118,7 +118,7 @@ fi
 # A variable listed twice, once as a name and once as a mapping, is refused by config validate, which names it.
 dup=$RUN/dup-manifest
 mkdir -p "$dup"
-cat > "$dup/berthy.yml" <<YML
+cat > "$dup/kedgr.yml" <<YML
 project: $PROJECT
 network: $NETWORK
 apps:

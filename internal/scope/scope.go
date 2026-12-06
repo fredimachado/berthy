@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	LabelProject     = "berthy.project"
-	LabelEnvironment = "berthy.environment"
+	LabelProject     = "kedgr.project"
+	LabelEnvironment = "kedgr.environment"
 )
 
 // ID is the identity of a hosted environment.
@@ -31,7 +31,7 @@ func ValidProject(s string) bool { return projectName.MatchString(s) }
 func ValidEnvironment(s string) bool { return environmentName.MatchString(s) }
 
 // MaxIDLength is the longest <project>-<environment>. A role's Swarm service is named <project>-<environment>-<app>-<role> and
-// Docker allows 63 characters for it, so a longer pair could never deploy anything. It also keeps every name Berthy gives a
+// Docker allows 63 characters for it, so a longer pair could never deploy anything. It also keeps every name Kedgr gives a
 // container of its own, which carries the slug, within Docker's 128.
 const MaxIDLength = 59
 
@@ -55,7 +55,7 @@ func Parse(s string) (ID, error) {
 	return ID{Project: project, Environment: environment}, nil
 }
 
-// Slug is project.environment, for the names of Berthy's own containers. Neither part may contain a dot.
+// Slug is project.environment, for the names of Kedgr's own containers. Neither part may contain a dot.
 func (id ID) Slug() string { return id.Project + "." + id.Environment }
 
 const tokenHexDigits = "0123456789abcdef"

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 )
 
 // logLimitRunner answers every Compose call with one `compose config` output, or with err.

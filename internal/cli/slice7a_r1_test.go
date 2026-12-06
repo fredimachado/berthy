@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 func TestR1MalformedRegistrySubtree(t *testing.T) {

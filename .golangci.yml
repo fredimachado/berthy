@@ -35,7 +35,7 @@ linters:
           pkg: '^net/http$'
           msg: Agent routes must use the shared body decoder.
         - pattern: '^agent\.readBody$'
-          pkg: '^berthy/internal/agent$'
+          pkg: '^kedgr/internal/agent$'
           msg: Agent routes must use the shared body decoder instead of readBody.
         - pattern: '^time\.Sleep$'
           pkg: '^time$'
@@ -44,10 +44,10 @@ linters:
           pkg: '^os$'
           msg: Rename through fsretry.Rename, which waits while a Windows antivirus scan holds the file.
         - pattern: '^state\.OpenForTest$'
-          pkg: '^berthy/internal/state$'
+          pkg: '^kedgr/internal/state$'
           msg: Use state.Open for production state stores.
         - pattern: '^state\.Store\.FailRotationCommitForTest$'
-          pkg: '^berthy/internal/state$'
+          pkg: '^kedgr/internal/state$'
           msg: FailRotationCommitForTest makes every key rotation fail; only tests may call it.
     funlen:
       lines: 580

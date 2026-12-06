@@ -7,8 +7,8 @@ import (
 
 func TestProjectNameReadsTheBaseFileOnly(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      "project: demo\nnetwork: demo\napps: nonsense\n",
-		"berthy.prod.yml": "project: other\n",
+		"kedgr.yml":      "project: demo\nnetwork: demo\napps: nonsense\n",
+		"kedgr.prod.yml": "project: other\n",
 	})
 	name, ok, err := ProjectName(dir)
 	if name != "demo" || !ok || err != nil {
@@ -34,7 +34,7 @@ func TestProjectNameRefusesAnInvalidProject(t *testing.T) {
 		"not text":   "project: [a]\n",
 		"unreadable": "project: [\n",
 	} {
-		dir := writeFiles(t, map[string]string{"berthy.yml": body})
+		dir := writeFiles(t, map[string]string{"kedgr.yml": body})
 		got, ok, err := ProjectName(dir)
 		if err == nil || !ok || got != "" {
 			t.Errorf("%s: ProjectName = %q, %v, %v", name, got, ok, err)

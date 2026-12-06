@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/dialtest"
+	"kedgr/internal/dialtest"
 )
 
-func TestParseAcceptsBerthyInvocations(t *testing.T) {
+func TestParseAcceptsKedgrInvocations(t *testing.T) {
 	cases := []struct {
 		name string
 		args []string
@@ -58,7 +58,7 @@ func TestParseRefusesEveryOtherInvocation(t *testing.T) {
 	}
 	for name, args := range cases {
 		if _, err := parse(args); err == nil {
-			t.Errorf("%s: parse(%q) accepted an invocation Berthy does not make", name, args)
+			t.Errorf("%s: parse(%q) accepted an invocation Kedgr does not make", name, args)
 		}
 	}
 }

@@ -9,8 +9,8 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/session"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/session"
 )
 
 // exitProcess ends the process. It is a variable so a test can stand in for it.

@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare/cftest"
-	"berthy/internal/deploy"
-	"berthy/internal/dialtest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare/cftest"
+	"kedgr/internal/deploy"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // credentialRegistry is a registry that lets the user "puller" pull with one password, which a test can change.
@@ -102,8 +102,8 @@ func TestCredentialResultSaysWhatToDo(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	plain := credentialProbe{check: "cloudflare_token", secret: "CF_API_TOKEN"}
 	registry := credentialProbe{check: "registry:ghcr.io", secret: "REGISTRY_TOKEN", registry: "ghcr.io"}
-	plainCmd := "berthy secret set CF_API_TOKEN -e lab"
-	registryCmd := "berthy secret set REGISTRY_TOKEN --registry ghcr.io -e lab"
+	plainCmd := "kedgr secret set CF_API_TOKEN -e lab"
+	registryCmd := "kedgr secret set REGISTRY_TOKEN --registry ghcr.io -e lab"
 	for _, tc := range []struct {
 		name   string
 		probe  credentialProbe
@@ -150,7 +150,7 @@ func TestDoctorAsksTheRegistryAboutItsPassword(t *testing.T) {
 	reg.accept("pw-two")
 	checks, body := credentialDoctor(t, cfg, s)
 	c := checks["registry:"+host]
-	if c.OK || c.Critical || !strings.HasPrefix(c.Detail, "refused: ") || !strings.HasSuffix(c.Detail, "run berthy secret set REGISTRY_TOKEN --registry "+host+" -e lab") {
+	if c.OK || c.Critical || !strings.HasPrefix(c.Detail, "refused: ") || !strings.HasSuffix(c.Detail, "run kedgr secret set REGISTRY_TOKEN --registry "+host+" -e lab") {
 		t.Fatalf("changed password: %+v", c)
 	}
 	if strings.Contains(body, "pw-one") || strings.Contains(body, "pw-two") {
@@ -223,7 +223,7 @@ func TestRegistryPasswordThatIsNotStoredIsReported(t *testing.T) {
 	reg := newCredentialRegistry(t, "pw-one")
 	host := reg.host()
 	cfg := monitoringConfig("")
-	want := "secret REGISTRY_TOKEN is not stored: run berthy secret set REGISTRY_TOKEN --registry " + host + " -e lab"
+	want := "secret REGISTRY_TOKEN is not stored: run kedgr secret set REGISTRY_TOKEN --registry " + host + " -e lab"
 
 	s := openIngressStore(t)
 	recordRelease(t, s, "release-missing", registryManifest(host))
@@ -270,13 +270,13 @@ func TestDoctorAsksCloudflareAboutItsToken(t *testing.T) {
 
 	f.SetTokenExpiry(time.Now().Add(5 * 24 * time.Hour))
 	checks, _ = credentialDoctor(t, cfg, s)
-	if c := checks["cloudflare_token"]; c.OK || c.Critical || !strings.HasPrefix(c.Detail, "expires in ") || !strings.Contains(c.Detail, "berthy secret set CF_API_TOKEN -e lab") {
+	if c := checks["cloudflare_token"]; c.OK || c.Critical || !strings.HasPrefix(c.Detail, "expires in ") || !strings.Contains(c.Detail, "kedgr secret set CF_API_TOKEN -e lab") {
 		t.Fatalf("near expiry: %+v", c)
 	}
 
 	putPlainSecret(t, s, "CF_API_TOKEN", "cf-token-2")
 	checks, body := credentialDoctor(t, cfg, s)
-	if c := checks["cloudflare_token"]; c.OK || c.Critical || c.Detail != "refused: Cloudflare does not accept the token: it is wrong, expired or disabled: run berthy secret set CF_API_TOKEN -e lab" {
+	if c := checks["cloudflare_token"]; c.OK || c.Critical || c.Detail != "refused: Cloudflare does not accept the token: it is wrong, expired or disabled: run kedgr secret set CF_API_TOKEN -e lab" {
 		t.Fatalf("wrong token: %+v", c)
 	}
 	if strings.Contains(body, "cf-token-1") || strings.Contains(body, "cf-token-2") {
@@ -318,7 +318,7 @@ func TestCloudflareTokenThatIsNotStoredIsReported(t *testing.T) {
 	s := openIngressStore(t)
 	setIngress(t, s)
 	checks, _ := credentialDoctor(t, cfg, s)
-	if c := checks["cloudflare_token"]; c.OK || c.Critical || c.Detail != "secret CF_API_TOKEN is not stored: run berthy secret set CF_API_TOKEN -e lab" {
+	if c := checks["cloudflare_token"]; c.OK || c.Critical || c.Detail != "secret CF_API_TOKEN is not stored: run kedgr secret set CF_API_TOKEN -e lab" {
 		t.Fatalf("not stored: %+v", c)
 	}
 

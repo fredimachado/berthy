@@ -14,13 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 type jobScheduleSighting struct {
@@ -142,7 +142,7 @@ func (w *Monitoring) wakeChecks(prefixes ...string) {
 
 // eventPrefixes names the checks an event wakes, by the start of their names, or nil when the event wakes none. A container
 // that starts, restarts, dies, is killed for memory or changes health concerns its restart and down checks. A service that is updated or removed
-// may also be a change made outside Berthy, which the drift check reports. The resync, sent when the feed returns after a
+// may also be a change made outside Kedgr, which the drift check reports. The resync, sent when the feed returns after a
 // gap, wakes all of them.
 func eventPrefixes(ev engine.Event) []string {
 	switch {
@@ -395,7 +395,7 @@ func (w *Monitoring) projectServices(ctx context.Context, project string) ([]str
 	return slices.Sorted(maps.Keys(names)), nil
 }
 
-// appChecks returns the restart check of every role of the apps Berthy manages, and their down checks. Both are fed by the
+// appChecks returns the restart check of every role of the apps Kedgr manages, and their down checks. Both are fed by the
 // one inventory read here. While the inventory, the task list or the operation state cannot be read, the checks of the last
 // good read keep running, and their results turn unknown as they age.
 func (w *Monitoring) appChecks(ctx context.Context, m *manifest.Manifest) []monitor.Check {
@@ -473,7 +473,7 @@ func (w *Monitoring) previousAppChecks(ctx context.Context) []monitor.Check {
 	return w.staleAppChecks(ctx)
 }
 
-// managedRestartApps keeps the apps Berthy manages: image apps, which appear in the inventory only through their bindings
+// managedRestartApps keeps the apps Kedgr manages: image apps, which appear in the inventory only through their bindings
 // (the ingress connector among them), and Compose apps of the running manifest, matched by project name. Unmanaged
 // Swarm services and Compose projects that no manifest names are left out.
 func managedRestartApps(apps []api.App, m *manifest.Manifest, environment string) []api.App {
@@ -639,7 +639,7 @@ func monitoringChecks(ctx context.Context, c Config, s *state.Store, e *engine.E
 }
 
 // heartbeatDoctorCheck reports the heartbeat for the doctor: a secret that cannot be used is a failure, and otherwise the monitor's
-// stored state, which says when the last ping was accepted. It mirrors that state, so the doctor and `berthy checks` agree, and
+// stored state, which says when the last ping was accepted. It mirrors that state, so the doctor and `kedgr checks` agree, and
 // it is never critical: an unknown heartbeat is no failure of the agent.
 func heartbeatDoctorCheck(ctx context.Context, s *state.Store, h manifest.Heartbeat, states map[string]state.CheckState) api.Check {
 	c := api.Check{Name: "heartbeat", OK: true, Detail: "not checked yet"}

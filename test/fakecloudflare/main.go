@@ -25,8 +25,8 @@ import (
 	"syscall"
 	"time"
 
-	"berthy/internal/cloudflare"
-	"berthy/internal/cloudflare/cftest"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/cloudflare/cftest"
 )
 
 const maxControlBody = 1 << 20

@@ -11,13 +11,13 @@ import (
 	"syscall"
 	"testing"
 
-	"berthy/internal/dialtest"
-	"berthy/internal/registrycheck"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/registrycheck"
 )
 
 // Test values, not credentials.
 const (
-	user   = "berthy-check"
+	user   = "kedgr-check"
 	secret = "not-a-real-password"
 	issued = "issued-token-not-real"
 )
@@ -57,7 +57,7 @@ func basicRegistry(t *testing.T, rec *recorder) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.add(r)
 		if r.Header.Get("Authorization") != basicHeader {
-			w.Header().Set("WWW-Authenticate", `Basic realm="berthy-test"`)
+			w.Header().Set("WWW-Authenticate", `Basic realm="kedgr-test"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

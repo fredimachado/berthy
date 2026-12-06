@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func uptimeManifest(threshold, budget string) manifest.Manifest {
@@ -69,7 +69,7 @@ func TestUptimeRoleDisablesDockerHealthcheck(t *testing.T) {
 	}{
 		{name: "no image check"},
 		{name: "image check", imageHealth: json.RawMessage(`{"Test":["CMD","false"]}`)},
-		{name: "named volume", volumes: []string{"data:/.berthy"}, mounts: `[{"Type":"volume","Source":"data","Target":"/.berthy"}]`},
+		{name: "named volume", volumes: []string{"data:/.kedgr"}, mounts: `[{"Type":"volume","Source":"data","Target":"/.kedgr"}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			role.Volumes = tc.volumes

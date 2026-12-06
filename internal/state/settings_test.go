@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 func testSettings(t *testing.T, project, chat string) *Settings {

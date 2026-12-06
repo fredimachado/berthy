@@ -3,7 +3,7 @@ set -euo pipefail
 dir=$(mktemp -d)
 cleanup() {
   trace=$(sed -n 's/^trace=//p' "$dir/output" 2>/dev/null || true)
-  [[ $trace =~ ^/var/tmp/berthy-ingress-[0-9]+-[0-9]+$ ]] && rm -r -- "$trace"
+  [[ $trace =~ ^/var/tmp/kedgr-ingress-[0-9]+-[0-9]+$ ]] && rm -r -- "$trace"
   rm -r -- "$dir"
 }
 trap cleanup EXIT

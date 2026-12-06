@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/version"
+	"kedgr/internal/version"
 )
 
 // minVersionYAML is a manifest with one image app, with a min_version line for minVersion. An empty minVersion writes no line.
@@ -23,7 +23,7 @@ func minVersionYAML(minVersion string) string {
 func loadYAML(t *testing.T, content string) (*Manifest, error) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(content), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return Load(dir, "prod")
@@ -104,7 +104,7 @@ func TestCheckVersionRefusesAManifestAboveTheRunningRelease(t *testing.T) {
 func TestLoadRefusesAManifestTheCLIIsTooOldFor(t *testing.T) {
 	stampVersion(t, "v0.9.0")
 	_, err := loadYAML(t, minVersionYAML("99.0.0"))
-	want := "this manifest needs Berthy 99.0.0 or newer; this CLI is v0.9.0"
+	want := "this manifest needs Kedgr 99.0.0 or newer; this CLI is v0.9.0"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error %v, want %q", err, want)
 	}

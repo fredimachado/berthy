@@ -8,10 +8,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // writableWeb mounts a read-write volume on the web role of the test manifest.
@@ -76,7 +76,7 @@ func TestFailedStopFirstRolloutSaysTheRoleWasDown(t *testing.T) {
 		observed := make(chan struct{}, 1)
 		f := newDiagFake()
 		f.tasksFor = func(generation, image string) []engine.ServiceTask {
-			labels := map[string]string{"berthy.operation": generation}
+			labels := map[string]string{"kedgr.operation": generation}
 			if strings.Contains(image, strings.Repeat("b", 64)) {
 				select {
 				case observed <- struct{}{}:

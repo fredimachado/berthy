@@ -1,7 +1,7 @@
 package deploy
 
 import (
-	"berthy/internal/state"
+	"kedgr/internal/state"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -81,7 +81,7 @@ func TestResolveRecoveryReleasesLockForRecover(t *testing.T) {
 	op := stuckOperation(t, s)
 	c := Controller{Engine: &positiveEngine{}, Store: s}
 	ctx := context.Background()
-	report, err := c.ResolveRecovery(ctx, Actor{ID: "admin", Name: "admin", Remote: "10.0.0.2:4000", Admin: true}, op.ID, "service deleted outside berthy", false)
+	report, err := c.ResolveRecovery(ctx, Actor{ID: "admin", Name: "admin", Remote: "10.0.0.2:4000", Admin: true}, op.ID, "service deleted outside kedgr", false)
 	if err != nil || !report.Resolved {
 		t.Fatalf("resolve %+v: %v", report, err)
 	}

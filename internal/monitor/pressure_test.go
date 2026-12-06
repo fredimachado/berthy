@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/metrics"
+	"kedgr/internal/metrics"
 )
 
 func TestHostChecksRecoverAfterTenConsecutivePasses(t *testing.T) {

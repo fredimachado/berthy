@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/sshhost"
+	"kedgr/internal/sshhost"
 )
 
 // Runner runs shell scripts as root on the server being set up.
@@ -76,7 +76,7 @@ func stagedCommand(script string) string {
 		"  echo " + shellQuote("setup will not stage its input in "+stageParent+": it must belong to root or the login user, and be sticky or writable only by its owner") + " >&2\n" +
 		"  exit " + strconv.Itoa(stageFailed) + "\n" +
 		"fi\n" +
-		"d=$(umask 077 && mktemp -d \"$p/berthy-in.XXXXXXXX\" 2>/dev/null) || " +
+		"d=$(umask 077 && mktemp -d \"$p/kedgr-in.XXXXXXXX\" 2>/dev/null) || " +
 		"{ echo " + shellQuote("setup could not stage its input in "+stageParent) + " >&2; exit " + strconv.Itoa(stageFailed) + "; }\n" +
 		"trap 'rm -rf \"$d\"' EXIT\n" +
 		"trap 'exit 129' HUP INT TERM\n" +

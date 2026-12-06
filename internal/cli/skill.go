@@ -9,18 +9,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"berthy/internal/fsretry"
-	"berthy/internal/version"
-	berthyskill "berthy/skills/berthy"
+	"kedgr/internal/fsretry"
+	"kedgr/internal/version"
+	kedgrskill "kedgr/skills/kedgr"
 )
 
 const (
-	skillUsage        = "usage: berthy skill <print|install> [flags]"
-	skillPrintUsage   = "usage: berthy skill print"
-	skillInstallUsage = "usage: berthy skill install [--dir DIR | --user]"
+	skillUsage        = "usage: kedgr skill <print|install> [flags]"
+	skillPrintUsage   = "usage: kedgr skill print"
+	skillInstallUsage = "usage: kedgr skill install [--dir DIR | --user]"
 	skillFrontmatter  = "\n---\n"
-	skillStampPrefix  = "<!-- berthy skill, written by berthy "
-	skillStampSuffix  = "; berthy skill install replaces this file -->"
+	skillStampPrefix  = "<!-- kedgr skill, written by kedgr "
+	skillStampSuffix  = "; kedgr skill install replaces this file -->"
 )
 
 func runSkill(args []string, out, errout io.Writer) int {
@@ -45,7 +45,7 @@ func runSkill(args []string, out, errout io.Writer) int {
 
 func stampedSkill() string {
 	// A Windows checkout may have CRLF even though the source in Git uses LF.
-	text := strings.ReplaceAll(berthyskill.Text, "\r\n", "\n")
+	text := strings.ReplaceAll(kedgrskill.Text, "\r\n", "\n")
 	return strings.Replace(text, skillFrontmatter, skillFrontmatter+skillStampPrefix+version.String()+skillStampSuffix+"\n", 1)
 }
 
@@ -100,12 +100,12 @@ func runSkillInstall(args []string, out, errout io.Writer) int {
 		dir = filepath.Join(home, dir)
 	}
 
-	path := filepath.Join(dir, "berthy", "SKILL.md")
+	path := filepath.Join(dir, "kedgr", "SKILL.md")
 	existing, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 		if !hasSkillStamp(string(existing)) {
-			fmt.Fprintf(errout, "refusing to replace %s because it was not written by berthy skill install\n", path)
+			fmt.Fprintf(errout, "refusing to replace %s because it was not written by kedgr skill install\n", path)
 			return 1
 		}
 	case !errors.Is(err, os.ErrNotExist):
@@ -116,7 +116,7 @@ func runSkillInstall(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	fmt.Fprintf(out, "Installed Berthy skill at %s\n", path)
+	fmt.Fprintf(out, "Installed Kedgr skill at %s\n", path)
 	fmt.Fprintln(out, "For Claude Code, use --dir .claude/skills.")
 	return 0
 }

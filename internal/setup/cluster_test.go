@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 )
 
 type clusterSetupServer struct {
@@ -26,7 +26,7 @@ func (r clusterSetupServer) Run(ctx context.Context, script string, stdin io.Rea
 	return res, err
 }
 
-const missingClusterError = "/etc/berthy/agent.json is not a valid agent configuration: cluster needs state_dir and key_file"
+const missingClusterError = "/etc/kedgr/agent.json is not a valid agent configuration: cluster needs state_dir and key_file"
 
 func editConfigJSON(t *testing.T, raw string, edit func(map[string]json.RawMessage)) string {
 	t.Helper()
@@ -48,7 +48,7 @@ func configWithoutCluster(t *testing.T, raw string) string {
 }
 
 func TestSetupStagesMissingClusterOnce(t *testing.T) {
-	const clusterDir, clusterKey = "/var/lib/berthy/cluster/state", "/var/lib/berthy/cluster/key"
+	const clusterDir, clusterKey = "/var/lib/kedgr/cluster/state", "/var/lib/kedgr/cluster/key"
 	exe := elfFile(t, emX86)
 	fixture := setUpAgent(t, exe)
 	original := configWithoutCluster(t, fixture.config)
@@ -92,7 +92,7 @@ func TestSetupStagesMissingClusterOnce(t *testing.T) {
 		}
 		beforeUpload := server.calls[:upload]
 		if !slices.ContainsFunc(beforeUpload, func(c call) bool {
-			return strings.Contains(c.script, "install -d -o berthy -g berthy -m 0700 "+shellQuote(clusterDir))
+			return strings.Contains(c.script, "install -d -o kedgr -g kedgr -m 0700 "+shellQuote(clusterDir))
 		}) {
 			t.Error("setup did not create the cluster state directory before uploading the config")
 		}
@@ -134,13 +134,13 @@ func TestSetClusterSecretRefusesMissingCluster(t *testing.T) {
 	if err == nil || err.Error() != missingClusterError || !server.ran("cat "+configPath) {
 		t.Fatalf("credential write returned %v, want live config refusal", err)
 	}
-	if server.ran("systemctl stop berthy") {
+	if server.ran("systemctl stop kedgr") {
 		t.Fatal("credential write sent a service stop command")
 	}
 }
 
 func TestSetupKeepsOneIndependentClusterKey(t *testing.T) {
-	const clusterDir, clusterKey = "/var/lib/berthy/cluster/state", "/var/lib/berthy/cluster/key"
+	const clusterDir, clusterKey = "/var/lib/kedgr/cluster/state", "/var/lib/kedgr/cluster/key"
 	exe := elfFile(t, emX86)
 	server := clusterSetupServer{agentFake: freshAgentServer(t), stateDir: clusterDir}
 	local := keyBytes()
@@ -173,8 +173,8 @@ func TestSetupKeepsOneIndependentClusterKey(t *testing.T) {
 	}
 
 	installed := setUpAgent(t, exe)
-	installed.config = strings.ReplaceAll(string(cfg.stdin), "/var/lib/berthy/cluster/", "/var/lib/berthy/server-alerts/")
-	server = clusterSetupServer{agentFake: installed, stateDir: "/var/lib/berthy/server-alerts/state",
+	installed.config = strings.ReplaceAll(string(cfg.stdin), "/var/lib/kedgr/cluster/", "/var/lib/kedgr/server-alerts/")
+	server = clusterSetupServer{agentFake: installed, stateDir: "/var/lib/kedgr/server-alerts/state",
 		probe: "state_dir_stat=" + wantPrivateDir + "\nstate_db=yes\nkey_stat=32 " + wantPrivate + "\nparent_0=" + wantPrivateDir + "\n"}
 	s = agentSession(t, server, exe, false, nil)
 	got, ok = runSteps(s)
@@ -186,7 +186,7 @@ func TestSetupKeepsOneIndependentClusterKey(t *testing.T) {
 
 func TestSetupDoesNotCreateAKeyOverExistingClusterState(t *testing.T) {
 	exe := elfFile(t, emX86)
-	server := clusterSetupServer{agentFake: setUpAgent(t, exe), stateDir: "/var/lib/berthy/cluster/state", probe: "state_db=yes\n"}
+	server := clusterSetupServer{agentFake: setUpAgent(t, exe), stateDir: "/var/lib/kedgr/cluster/state", probe: "state_db=yes\n"}
 	s := agentSession(t, server, exe, false, nil)
 	got, ok := runSteps(s)
 	key := stepOf(t, got, "key")

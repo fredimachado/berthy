@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/session"
+	"kedgr/internal/api"
+	"kedgr/internal/session"
 )
 
 func TestDeepBodiesUseLinearMemory(t *testing.T) {

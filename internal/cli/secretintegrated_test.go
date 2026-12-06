@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 )
 
 func TestIntegratedDeclaredAnswerMustCoverManifest(t *testing.T) {
@@ -69,7 +69,7 @@ func TestIntegratedGuideHidesBearerInAgentErrors(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
-			dir := secretManifestDir(t, ingressBerthyYML)
+			dir := secretManifestDir(t, ingressKedgrYML)
 			if tc.declared {
 				dir = declaredManifestDir(t)
 			}
@@ -215,7 +215,7 @@ func TestIntegratedInventoryAcceptsValidRowsAndReservedTunnelName(t *testing.T) 
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
 			var out, errout bytes.Buffer
-			code := Run([]string{"secret", "list", "--json", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}, &out, &errout)
+			code := Run([]string{"secret", "list", "--json", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}, &out, &errout)
 			if code != 0 || len(requests) != 1 || !strings.Contains(out.String(), `"missing"`) {
 				t.Fatalf("exit %d calls %d stdout %q stderr %q", code, len(requests), out.String(), errout.String())
 			}
@@ -233,7 +233,7 @@ func TestIntegratedBadInventoryStopsNamedSetAndManifestList(t *testing.T) {
 			cfg := ingressCLIConfig(t, server.URL)
 			args := append([]string{}, cmd...)
 			if cmd[1] == "list" {
-				args = append(args, secretManifestDir(t, ingressBerthyYML))
+				args = append(args, secretManifestDir(t, ingressKedgrYML))
 			}
 			args = append(args, "-e", "dev", "--config", cfg)
 			var out, errout bytes.Buffer

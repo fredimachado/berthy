@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/dialtest"
+	"kedgr/internal/dialtest"
 )
 
 // secretURLPath stands for the credential that a webhook URL often holds.

@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
 )
 
 // handleAuthorization answers POST authorization: what admission would decide now for the change the body describes, made

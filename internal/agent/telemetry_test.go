@@ -16,12 +16,12 @@ import (
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/proto"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/metrics"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/metrics"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 // fakeTelemetry is a telemetryStatus with fixed answers.

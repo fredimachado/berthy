@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 type uptimeHealthSequence struct{ *seqHealth }
@@ -114,7 +114,7 @@ func TestUptimeWaitRequiresEveryReplicaToReachThreshold(t *testing.T) {
 		unidentified := older
 		unidentified.Slot, unidentified.ID = 7, ""
 		old := older
-		old.Slot, old.Labels = 7, map[string]string{"berthy.operation": "previous"}
+		old.Slot, old.Labels = 7, map[string]string{"kedgr.operation": "previous"}
 		probe := healthFake{tasks: []engine.ServiceTask{older, younger, unknown, unidentified, old}, status: "none"}
 		ctx, cancel := context.WithTimeout(context.Background(), threshold)
 		defer cancel()

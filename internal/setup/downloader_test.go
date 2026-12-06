@@ -41,7 +41,7 @@ func TestActivationScriptsContainNoDownloaders(t *testing.T) {
 			if tc.stage == "recover" {
 				want := "/bin/sh " + guardPath + " no yes now"
 				if !tc.staged.Config {
-					want = "systemctl stop berthy"
+					want = "systemctl stop kedgr"
 				}
 				found := false
 				for _, command := range r.calls {

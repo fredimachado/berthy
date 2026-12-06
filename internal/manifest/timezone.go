@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/schedule"
+	"kedgr/internal/schedule"
 )
 
 // zones holds the zones already loaded, by name, because the schedulers ask for one every second.

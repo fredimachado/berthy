@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/setup"
+	"kedgr/internal/setup"
 	"fmt"
 	"github.com/charmbracelet/x/ansi"
 )

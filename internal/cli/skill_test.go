@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
-	berthyskill "berthy/skills/berthy"
+	"kedgr/internal/manifest"
+	kedgrskill "kedgr/skills/kedgr"
 )
 
 func TestSkillDrift(t *testing.T) {
@@ -19,7 +19,7 @@ func TestSkillDrift(t *testing.T) {
 	if code != 0 || errs != "" {
 		t.Fatalf("skill print exit %d, stderr %q", code, errs)
 	}
-	for _, problem := range skillCommandProblems(berthyskill.Text) {
+	for _, problem := range skillCommandProblems(kedgrskill.Text) {
 		t.Error(problem)
 	}
 	sections := regexp.MustCompile(`\(sections: ([^)]+)\)`).FindStringSubmatch(skill)
@@ -37,7 +37,7 @@ func TestSkillDrift(t *testing.T) {
 		t.Fatal("skill example manifest fence is missing")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(example+"\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(example+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manifest.Load(dir, "dev"); err != nil {
@@ -49,10 +49,10 @@ func skillCommandProblems(skill string) []string {
 	var problems []string
 	check := func(line int, code string) {
 		words := strings.Fields(code)
-		if len(words) >= 2 && words[0] == "berthy" {
+		if len(words) >= 2 && words[0] == "kedgr" {
 			cmd := words[1]
 			if err := checkSkillCommand(cmd, words[2:]); err != nil {
-				problems = append(problems, fmt.Sprintf("SKILL.md:%d: berthy %s: %v", line, cmd, err))
+				problems = append(problems, fmt.Sprintf("SKILL.md:%d: kedgr %s: %v", line, cmd, err))
 			}
 		}
 	}
@@ -151,13 +151,13 @@ func TestSkillCommandDrift(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, want string
 	}{
-		{"fenced command", "```sh\nberthy frobnicate\n```", "unknown command \"frobnicate\""},
-		{"continued change flag", "```sh\nberthy deploy APP \\\n  --bogus\n```", "unknown flag --bogus"},
-		{"inline change flag", "Run `berthy deploy APP --bogus`.", "unknown flag --bogus"},
-		{"inline logs flag", "Read `berthy logs APP -e ENV --tails 500`.", "--tails"},
-		{"wrapped inline span", "Run `berthy logs APP --tails\n500`.", "SKILL.md:1: inline code must open and close on one line"},
-		{"ignore prose", "Run berthy logs APP, then pass --dry-run to the deploy command", ""},
-		{"ignore prose between spans", "Read ``logs`` berthy logs APP --bogus with `help`", ""},
+		{"fenced command", "```sh\nkedgr frobnicate\n```", "unknown command \"frobnicate\""},
+		{"continued change flag", "```sh\nkedgr deploy APP \\\n  --bogus\n```", "unknown flag --bogus"},
+		{"inline change flag", "Run `kedgr deploy APP --bogus`.", "unknown flag --bogus"},
+		{"inline logs flag", "Read `kedgr logs APP -e ENV --tails 500`.", "--tails"},
+		{"wrapped inline span", "Run `kedgr logs APP --tails\n500`.", "SKILL.md:1: inline code must open and close on one line"},
+		{"ignore prose", "Run kedgr logs APP, then pass --dry-run to the deploy command", ""},
+		{"ignore prose between spans", "Read ``logs`` kedgr logs APP --bogus with `help`", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			problems := skillCommandProblems(tc.text)
@@ -174,7 +174,7 @@ func TestSkillCommandDrift(t *testing.T) {
 	}
 }
 
-const testSkillStamp = "<!-- berthy skill, written by berthy v1.2.3; berthy skill install replaces this file -->"
+const testSkillStamp = "<!-- kedgr skill, written by kedgr v1.2.3; kedgr skill install replaces this file -->"
 
 func TestSkillPrint(t *testing.T) {
 	stampCLI(t, "v1.2.3")
@@ -182,8 +182,8 @@ func TestSkillPrint(t *testing.T) {
 	if code != 0 || errs != "" {
 		t.Fatalf("skill print exit %d, stderr %q", code, errs)
 	}
-	if _, body, ok := strings.Cut(out, "\n---\n"+testSkillStamp+"\n"); !strings.HasPrefix(out, "---\nname: berthy\n") || !ok ||
-		!strings.HasPrefix(body, "\n# Berthy\n") || strings.Count(out, testSkillStamp) != 1 {
+	if _, body, ok := strings.Cut(out, "\n---\n"+testSkillStamp+"\n"); !strings.HasPrefix(out, "---\nname: kedgr\n") || !ok ||
+		!strings.HasPrefix(body, "\n# Kedgr\n") || strings.Count(out, testSkillStamp) != 1 {
 		t.Fatalf("skill print needs one CLI version stamp after the frontmatter, got %.400q", out)
 	}
 }
@@ -192,7 +192,7 @@ func TestSkillInstall(t *testing.T) {
 	for _, where := range []string{"default", "dir", "user"} {
 		t.Run(where, func(t *testing.T) {
 			stampCLI(t, "v1.2.3")
-			t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+			t.Setenv("KEDGR_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
 			t.Chdir(t.TempDir())
 			args := []string{"skill", "install"}
 			dir := filepath.Join(".agents", "skills")
@@ -208,7 +208,7 @@ func TestSkillInstall(t *testing.T) {
 				dir = filepath.Join(home, dir)
 				args = append(args, "--user")
 			}
-			path := filepath.Join(dir, "berthy", "SKILL.md")
+			path := filepath.Join(dir, "kedgr", "SKILL.md")
 			code, out, errs := runCLI(args...)
 			if code != 0 || errs != "" || !strings.Contains(out, path) || !strings.Contains(out, "--dir .claude/skills") {
 				t.Fatalf("install exit %d, stdout %q, stderr %q, want path %s and Claude Code option", code, out, errs, path)
@@ -245,7 +245,7 @@ func TestSkillInstall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := strings.Replace(printed, "written by berthy v1.2.3", "written by berthy v2.0.0", 1); string(got) != want {
+			if want := strings.Replace(printed, "written by kedgr v1.2.3", "written by kedgr v2.0.0", 1); string(got) != want {
 				t.Fatal("reinstall did not replace the skill with the new stamped version")
 			}
 		})
@@ -264,16 +264,16 @@ func TestSkillInstallRefusesUnstampedFile(t *testing.T) {
 func checkSkillInstallRefusal(t *testing.T, body string) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	path := filepath.Join(".agents", "skills", "berthy", "SKILL.md")
+	path := filepath.Join(".agents", "skills", "kedgr", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
 	}
-	handWritten := "---\nname: berthy\n---\n\n" + body
+	handWritten := "---\nname: kedgr\n---\n\n" + body
 	if err := os.WriteFile(path, []byte(handWritten), 0644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs := runCLI("skill", "install")
-	if code != 1 || out != "" || !strings.Contains(errs, path) || !strings.Contains(errs, "was not written by berthy skill install") {
+	if code != 1 || out != "" || !strings.Contains(errs, path) || !strings.Contains(errs, "was not written by kedgr skill install") {
 		t.Errorf("refusal exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 	got, err := os.ReadFile(path)
@@ -299,7 +299,7 @@ func TestSkillUsage(t *testing.T) {
 		{"print", "--", "anything"},
 	} {
 		code, out, errs := runCLI(append([]string{"skill"}, args...)...)
-		if code != 2 || out != "" || !strings.Contains(errs, "usage: berthy skill "+args[0]) {
+		if code != 2 || out != "" || !strings.Contains(errs, "usage: kedgr skill "+args[0]) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q, want skill usage and exit 2", args, code, out, errs)
 		}
 	}

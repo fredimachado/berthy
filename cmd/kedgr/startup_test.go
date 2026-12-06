@@ -14,15 +14,15 @@ import (
 	"testing"
 )
 
-// buildBerthy builds the command into a temporary directory and returns the binary's path.
-func buildBerthy(t *testing.T) string {
+// buildKedgr builds the command into a temporary directory and returns the binary's path.
+func buildKedgr(t *testing.T) string {
 	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find go: %v", err)
 	}
-	bin := filepath.Join(t.TempDir(), "berthy")
-	cmd := exec.Command(goBin, "build", "-o", bin, "berthy/cmd/berthy")
+	bin := filepath.Join(t.TempDir(), "kedgr")
+	cmd := exec.Command(goBin, "build", "-o", bin, "kedgr/cmd/kedgr")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -32,7 +32,7 @@ func buildBerthy(t *testing.T) string {
 // initLine matches one line of GODEBUG=inittrace=1.
 var initLine = regexp.MustCompile(`^init (\S+) @[0-9.]+ ms, [0-9.]+ ms clock, [0-9]+ bytes, ([0-9]+) allocs$`)
 
-// initAllocs runs `berthy version` with the given PATH and returns how many allocations each package's init made.
+// initAllocs runs `kedgr version` with the given PATH and returns how many allocations each package's init made.
 // The child's environment is exactly PATH, GODEBUG=inittrace=1 and HOME, so nothing inherited can change the result.
 func initAllocs(t *testing.T, bin, path string) map[string]int {
 	t.Helper()
@@ -42,10 +42,10 @@ func initAllocs(t *testing.T, bin, path string) map[string]int {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("berthy version: %v\n%s", err, stderr.String())
+		t.Fatalf("kedgr version: %v\n%s", err, stderr.String())
 	}
-	if !strings.HasPrefix(stdout.String(), "berthy ") {
-		t.Fatalf("berthy version printed %q", stdout.String())
+	if !strings.HasPrefix(stdout.String(), "kedgr ") {
+		t.Fatalf("kedgr version printed %q", stdout.String())
 	}
 	allocs := make(map[string]int)
 	for _, line := range strings.Split(stderr.String(), "\n") {
@@ -64,7 +64,7 @@ func initAllocs(t *testing.T, bin, path string) map[string]int {
 
 // TestStartupDoesNotSearchPATH: a command that needs no external tool does the same work at start whatever the length of PATH.
 func TestStartupDoesNotSearchPATH(t *testing.T) {
-	bin := buildBerthy(t)
+	bin := buildKedgr(t)
 	dir := t.TempDir()
 	// The directories need not exist: a search looks in each entry either way.
 	entries := make([]string, 300)
@@ -86,7 +86,7 @@ func TestStartupDoesNotSearchPATH(t *testing.T) {
 }
 
 func TestProbeAlias(t *testing.T) {
-	bin := buildBerthy(t)
+	bin := buildKedgr(t)
 	dir := t.TempDir()
 	config := filepath.Join(dir, "config.json")
 	manifest := `project: demo
@@ -101,7 +101,7 @@ aliases:
   probe: config show --json
   validate: config validate
 `
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifest), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -116,7 +116,7 @@ aliases:
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(bin, tc.args...)
 			cmd.Dir = dir
-			cmd.Env = []string{"HOME=" + dir, "BERTHY_CONFIG=" + config, "BERTHY_TOKEN_STORE=" + tc.store, "BERTHY_ENV=dev"}
+			cmd.Env = []string{"HOME=" + dir, "KEDGR_CONFIG=" + config, "KEDGR_TOKEN_STORE=" + tc.store, "KEDGR_ENV=dev"}
 			out, err := cmd.CombinedOutput()
 			code := 0
 			if err != nil {

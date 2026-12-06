@@ -6,7 +6,7 @@ import (
 )
 
 func TestHubKeepsEventsOfEveryHostedEnvironment(t *testing.T) {
-	prod := `{"Type":"container","Action":"die","Actor":{"ID":"x","Attributes":{"berthy.environment":"prod"}},"time":1,"timeNano":1000000000}`
+	prod := `{"Type":"container","Action":"die","Actor":{"ID":"x","Attributes":{"kedgr.environment":"prod"}},"time":1,"timeNano":1000000000}`
 	compose := `{"Type":"container","Action":"die","Actor":{"ID":"k","Attributes":{"com.docker.compose.project":"shop-prod-db"}},"time":2,"timeNano":2000000000}`
 	stranger := `{"Type":"container","Action":"die","Actor":{"ID":"s","Attributes":{"name":"somebody-else"}},"time":3,"timeNano":3000000000}`
 	e, queries := eventsServer(t, []string{stranger, prod, dieLine, compose, updateLine}, true)

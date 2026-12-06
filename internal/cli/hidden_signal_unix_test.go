@@ -18,7 +18,7 @@ import (
 )
 
 func TestReadHiddenRestoresModeOnSignal(t *testing.T) {
-	const childMode = "BERTHY_TEST_HIDDEN_INPUT"
+	const childMode = "KEDGR_TEST_HIDDEN_INPUT"
 	if mode := os.Getenv(childMode); mode != "" {
 		ctx, stop := commandContext()
 		defer stop()

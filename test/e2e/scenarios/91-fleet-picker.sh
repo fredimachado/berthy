@@ -18,7 +18,7 @@ out=$(env_cmd "$SECOND" "$ENVN" deploy web --version v1 2>&1); code=$?
 expect_code "deploy v1 on $SECOND/$ENVN" 0 "$code" "$out"
 if [ "$code" -ne 0 ]; then finish; fi
 
-if ! sed -i 's/\["CMD", "true"\]/["CMD", "false"]/' "$(env_dir "$SECOND" "$ENVN")/berthy.yml"; then
+if ! sed -i 's/\["CMD", "true"\]/["CMD", "false"]/' "$(env_dir "$SECOND" "$ENVN")/kedgr.yml"; then
   fail "set the failing health check" "could not update the peer manifest"
   finish
 fi
@@ -90,8 +90,8 @@ cat > "$tui_dir/script.json" <<JSON
   {"expect_exit": 0}
 ]
 JSON
-out=$("$TUI_BIN" --command "\"$BIN\" ui --config \"$picker_config\"" --env BERTHY_ENV= --size 200x40 \
-  --script "$tui_dir/script.json" --out "$tui_dir/out" --timeout 90s --redact-env BERTHY_ADMIN_TOKEN \
+out=$("$TUI_BIN" --command "\"$BIN\" ui --config \"$picker_config\"" --env KEDGR_ENV= --size 200x40 \
+  --script "$tui_dir/script.json" --out "$tui_dir/out" --timeout 90s --redact-env KEDGR_ADMIN_TOKEN \
   --redact-env "$second_var" --redact-env "$(env_var "$THIRD" "$ENVN")" 2>&1); code=$?
 expect_code "picker opens the filtered dashboard" 0 "$code" "$out"
 if [ "$code" -ne 0 ]; then finish; fi
@@ -116,7 +116,7 @@ else
   fail "the two rows are adjacent under one host label" "expected $PROJECT/$ENVN then $SECOND/$ENVN under $label"
 fi
 expect_contains "the configured row with an unset token shows no token" "$(grep -F -- "$NOCRED/$ENVN" <<<"$screen")" "no token"
-expect_contains "picker explains remote setup" "$screen" "add it with berthy context add"
+expect_contains "picker explains remote setup" "$screen" "add it with kedgr context add"
 screen=$(cat "$tui_dir"/out/*dashboard*.txt 2>/dev/null)
 expect_contains "dashboard names the second pair" "$screen" "$SECOND/$ENVN"
 

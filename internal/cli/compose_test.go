@@ -32,17 +32,17 @@ func composeAgent(t *testing.T, bodies *[]map[string]any) string {
 	}))
 	t.Cleanup(server.Close)
 	cfg := t.TempDir() + "/config.json"
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 
 func writeComposeProject(t *testing.T, manifestText, file string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestText), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestText), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if file != "" {

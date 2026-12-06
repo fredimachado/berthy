@@ -8,7 +8,7 @@ ln -sf "$DOCKER_BIN" "$FS_HOME/bin/docker"
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
 export HOME="$FS_HOME"
 fixture="$REPO/test/fakeserver/fakeserver.sh"
-private=$(mktemp -d /dev/shm/berthy-key-copy.XXXXXXXX) || exit 1
+private=$(mktemp -d /dev/shm/kedgr-key-copy.XXXXXXXX) || exit 1
 chmod 700 "$private" || exit 1
 scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
 nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
@@ -50,24 +50,24 @@ sudo_io() {
   bash "$fixture" exec "$1" sh -c 'find /var/log/sudo-io -type f -exec cat {} +' 2>/dev/null | od -An -v -tx1 | tr -d ' \n' > "$2"
 }
 # A control value sudo relays on its input over setup's own SSH path proves the recording holds input.
-stdin_control="berthy-stdin-control-$nonce"
+stdin_control="kedgr-stdin-control-$nonce"
 sudo_input_control() { printf '%s' "$stdin_control" | ssh -o BatchMode=yes -T -- "ops@$1" "sudo -n sh -c 'cat >/dev/null'"; }
 record_sudo "$server_a" || { echo "could not enable sudo recording" >&2; exit 1; }
-key="/var/lib/berthy/environments/$PROJECT/$ENVN/key"
+key="/var/lib/kedgr/environments/$PROJECT/$ENVN/key"
 cfg="$RUN/key-copy-cli.json"
 setup=("$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server_a" --listen "$ip_a:7710" --network "$NETWORK" --binary "$BIN" --manifest-dir "$RUN/key-copy-empty" --config "$cfg" --json)
-mkdir -m 755 "$FS_HOME/.berthy" || exit 1
+mkdir -m 755 "$FS_HOME/.kedgr" || exit 1
 out=$("${setup[@]}" </dev/null 2>/dev/null); code=$?
 label="initial setup failed"
 check test "$code" -eq 0
 label="initial setup did not report skipped cli_key"
 check jq -e '.ok and ([.steps[] | select(.step == "cli_key" and .status == "skipped" and (.detail | contains("not saved")))] | length == 1)' <<<"$out" >/dev/null
 label="initial refusal advice"
-check jq -e '(.key_copy == null) and (.next_steps[0] | contains("run the same berthy setup command again")) and ([.next_steps[] | select(contains("sudo cat") or contains("berthy setup -e"))] | length == 0)' <<<"$out" >/dev/null
+check jq -e '(.key_copy == null) and (.next_steps[0] | contains("run the same kedgr setup command again")) and ([.next_steps[] | select(contains("sudo cat") or contains("kedgr setup -e"))] | length == 0)' <<<"$out" >/dev/null
 label="initial refusal wrote a key"
-check test -z "$(find "$FS_HOME/.berthy" -type f -print -quit)"
+check test -z "$(find "$FS_HOME/.kedgr" -type f -print -quit)"
 token=$(jq -er '.token | select(startswith("bty."))' <<<"$out") || { echo "setup did not return a token" >&2; exit 1; }
-chmod 700 "$FS_HOME/.berthy" || exit 1
+chmod 700 "$FS_HOME/.kedgr" || exit 1
 export KEY_COPY_DROP="$private/key-copy-drop"
 cat > "$FS_HOME/bin/ssh" <<'SH'
 #!/bin/sh
@@ -81,14 +81,14 @@ check test -f "$KEY_COPY_DROP"
 check test "$code" -eq 0
 jq -r '.steps[] | select(.step == "cli_key") | .detail' <<<"$out" >&2
 check jq -e --arg target "ops@$server_a" '(.key_copy == null) and any(.steps[]; .step == "cli_key" and .status == "skipped" and (.detail | contains("SSH connection to " + $target + " failed")))' <<<"$out"
-check test -z "$(find "$FS_HOME/.berthy" -type f -print -quit)"
+check test -z "$(find "$FS_HOME/.kedgr" -type f -print -quit)"
 out=$("${setup[@]}" </dev/null 2>/dev/null); code=$?
 label="repaired setup"
 check test "$code" -eq 0
 check jq -e '[.steps[] | select(.step == "cli_key" and .status == "changed")] | length == 1' <<<"$out" >/dev/null
 check jq -e '[.steps[] | select((.step == "binary" or .step == "config" or .step == "service") and .status == "ok")] | length == 3' <<<"$out" >/dev/null
 first=$(jq -er '.key_copy | strings' <<<"$out") || { echo "setup did not return a copy path" >&2; exit 1; }
-keys="$FS_HOME/.berthy/keys"
+keys="$FS_HOME/.kedgr/keys"
 record_files() { printf '%s\0' "$@" | sort -z | xargs -0 -r stat -c '%n %i %y'; printf '%s\0' "$@" | sort -z | xargs -0 -r sha256sum; }
 record() { local files=(); while IFS= read -r -d '' file; do files+=("$file"); done < <(find "$keys" -maxdepth 1 -type f -print0); record_files "${files[@]}"; }
 # The pattern reaches grep on stdin from the printf builtin, never on a command line. Only grep's 1, not found, passes.
@@ -128,7 +128,7 @@ if ! sudo_io "$server_a" "$private/io"; then
   echo "setup key copy check failed: sudo recording capture" >&2; exit 1
 fi
 label="sudo recording control"
-control=$(printf 'berthy-key-wrap/1 ok' | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
+control=$(printf 'kedgr-key-wrap/1 ok' | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
 check grep -Fq -- "$control" "$private/io"
 label="sudo input recording control on A"
 control=$(printf '%s' "$stdin_control" | hex) 2>/dev/null || { echo "setup key copy check failed: sudo recording control" >&2; exit 1; }
@@ -145,7 +145,7 @@ for form in "${forms[@]}"; do
   if ! absent "$encoded" "$private/io"; then echo "setup key copy check failed: sudo recording scan" >&2; exit 1; fi
 done
 token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env | strings' "$cfg") || exit 1
-expected_env=$(printf 'BERTHY_%s_%s_TOKEN' "$PROJECT" "$ENVN" | tr '[:lower:]-' '[:upper:]_')
+expected_env=$(printf 'KEDGR_%s_%s_TOKEN' "$PROJECT" "$ENVN" | tr '[:lower:]-' '[:upper:]_')
 label="token environment"
 check test "$token_env" = "$expected_env"
 export "$token_env=$token"
@@ -156,11 +156,11 @@ old_id=$(jq -er '.old_key_id | strings' "$private/rotate") || exit 1
 new_id=$(jq -er '.new_key_id | strings' "$private/rotate") || exit 1
 label="rotation key filenames"
 check test "$old_id" != "$new_id"
-check test "$first" = "$keys/berthy.$PROJECT.$ENVN.$old_id.key"
-check test ! -e "$keys/berthy.$PROJECT.$ENVN.$new_id.key"
+check test "$first" = "$keys/kedgr.$PROJECT.$ENVN.$old_id.key"
+check test ! -e "$keys/kedgr.$PROJECT.$ENVN.$new_id.key"
 "${doctor[@]}" >"$private/doctor-text" 2>"$private/doctor-text-err"; doctor_code=$?
 "${doctor[@]}" --json >"$private/doctor-after" 2>"$private/doctor-after-err"; doctor_json_code=$?
-warning="warning: this machine has no saved copy of the current state key $new_id. Run remote berthy setup for $PROJECT/$ENVN from this machine without --key-file to save a copy."
+warning="warning: this machine has no saved copy of the current state key $new_id. Run remote kedgr setup for $PROJECT/$ENVN from this machine without --key-file to save a copy."
 label="doctor key IDs"
 check jq -e --arg id "$old_id" '.key_id == $id' "$private/doctor-before"
 check jq -e --arg id "$new_id" '.key_id == $id' "$private/doctor-after"
@@ -174,7 +174,7 @@ label="rotated key copy"
 check test "$code" -eq 0
 check jq -e '[.steps[] | select(.step == "cli_key" and .status == "changed")] | length == 1' <<<"$out" >/dev/null
 second=$(jq -er '.key_copy | strings' <<<"$out") || exit 1
-check test "$second" = "$keys/berthy.$PROJECT.$ENVN.$new_id.key"
+check test "$second" = "$keys/kedgr.$PROJECT.$ENVN.$new_id.key"
 check test -f "$first"
 check test "$second" != "$first"
 check test "$(count)" -eq 2
@@ -192,7 +192,7 @@ sha256sum "$first" >> "$private/first"
 check cmp -s "$private/one" "$private/first"
 record > "$private/two"
 find "$keys" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > "$private/listing"
-remote sh -c 'mkdir "$1.prev.tmp" && touch "$1.prev.tmp/obstacle" && chown -R berthy:berthy "$1.prev.tmp"' sh "$key" >/dev/null 2>&1 || exit 1
+remote sh -c 'mkdir "$1.prev.tmp" && touch "$1.prev.tmp/obstacle" && chown -R kedgr:kedgr "$1.prev.tmp"' sh "$key" >/dev/null 2>&1 || exit 1
 if "$BIN" key rotate -e "$ENVN" --config "$cfg" --project "$PROJECT" >"$private/rotate" 2>&1; then echo "blocked rotation unexpectedly succeeded" >&2; exit 1; fi
 label="blocked rotation did not leave a pending key"
 check remote test -f "$key.next"
@@ -228,11 +228,11 @@ check jq -e '(.key_copy == null) and ([.steps[] | select(.step == "cli_key" and 
 check remote test -d "$key.prev.tmp"
 check remote test -f "$key.next"
 # Use the installed build and a separate home and config on the disposable server.
-out=$(remote env HOME=/tmp/key-copy-local BERTHY_TOKEN_STORE=none /usr/local/bin/berthy setup -e "$ENVN" --project "$PROJECT" --local --network "$NETWORK" --binary /usr/local/bin/berthy --manifest-dir /tmp --config /tmp/key-copy-local.json --json </dev/null 2>/dev/null); code=$?
+out=$(remote env HOME=/tmp/key-copy-local KEDGR_TOKEN_STORE=none /usr/local/bin/kedgr setup -e "$ENVN" --project "$PROJECT" --local --network "$NETWORK" --binary /usr/local/bin/kedgr --manifest-dir /tmp --config /tmp/key-copy-local.json --json </dev/null 2>/dev/null); code=$?
 label="local handoff during interrupted rotation"
 check test "$code" -eq 0
-local_step="setup kept no copy of the encryption key of $PROJECT/$ENVN, because it ran on the server itself. To save one, run berthy setup for that same project and environment over SSH from your own machine, with --project $PROJECT and the same build that is installed on this server: the same released version of the CLI, or the same custom Linux binary given with --binary. First resolve any interrupted key rotation on this server. If you are not sure about the build or the rotation, check before you copy; give the same --network and --protected settings as this run"
-check jq -e --arg step "$local_step" '(.key_copy == null) and ([.steps[] | select(.step == "cli_key" and .status == "skipped")] | length == 1) and ([.next_steps[] | select(. == $step)] | length == 1) and ([.next_steps[] | select(contains("sudo cat") or contains("berthy setup -e") or contains("--host"))] | length == 0)' <<<"$out"
+local_step="setup kept no copy of the encryption key of $PROJECT/$ENVN, because it ran on the server itself. To save one, run kedgr setup for that same project and environment over SSH from your own machine, with --project $PROJECT and the same build that is installed on this server: the same released version of the CLI, or the same custom Linux binary given with --binary. First resolve any interrupted key rotation on this server. If you are not sure about the build or the rotation, check before you copy; give the same --network and --protected settings as this run"
+check jq -e --arg step "$local_step" '(.key_copy == null) and ([.steps[] | select(.step == "cli_key" and .status == "skipped")] | length == 1) and ([.next_steps[] | select(. == $step)] | length == 1) and ([.next_steps[] | select(contains("sudo cat") or contains("kedgr setup -e") or contains("--host"))] | length == 0)' <<<"$out"
 check remote test -d "$key.prev.tmp"
 check remote test -f "$key.next"
 record > "$private/current"
@@ -240,7 +240,7 @@ check cmp -s "$private/two" "$private/current"
 find "$keys" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > "$private/current-listing"
 check cmp -s "$private/listing" "$private/current-listing"
 remote rm -rf -- "$key.prev.tmp" || exit 1
-remote systemctl restart berthy || { echo "fixture agent restart failed" >&2; exit 1; }
+remote systemctl restart kedgr || { echo "fixture agent restart failed" >&2; exit 1; }
 out=$("${setup[@]}" </dev/null 2>/dev/null); code=$?
 label="settled rotation copy"
 check test "$code" -eq 0

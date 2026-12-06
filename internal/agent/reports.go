@@ -11,12 +11,12 @@ import (
 	"time"
 	"unicode"
 
-	"berthy/internal/deploy"
-	"berthy/internal/logctx"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/deploy"
+	"kedgr/internal/logctx"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 // Reports tells the alert channel and the telemetry backend about operations. It is the deploy controller's observer. Every
@@ -252,7 +252,7 @@ func deployAlertText(id scope.ID, e deploy.OperationEvent) string {
 	if reason != "" {
 		line += ": " + reason
 	}
-	return fmt.Sprintf("%s\n%s\nberthy diagnostics %s -e %s --project %s", line, tail, oneLine(e.OperationID), oneLine(id.Environment), oneLine(id.Project))
+	return fmt.Sprintf("%s\n%s\nkedgr diagnostics %s -e %s --project %s", line, tail, oneLine(e.OperationID), oneLine(id.Environment), oneLine(id.Project))
 }
 
 // oneLine turns every control character into a space, so a name cannot add a line to a message.
@@ -275,20 +275,20 @@ func operationRecord(id scope.ID, e deploy.OperationEvent, at time.Time, body st
 	for _, a := range [][2]string{
 		{scope.LabelProject, id.Project},
 		{scope.LabelEnvironment, id.Environment},
-		{"berthy.app", e.App},
-		{"berthy.operation.id", e.OperationID},
-		{"berthy.operation.kind", e.Kind},
-		{"berthy.version", e.Version},
-		{"berthy.image.digest", e.Digest},
-		{"berthy.operation.state", e.State},
-		{"berthy.actor", e.Actor},
+		{"kedgr.app", e.App},
+		{"kedgr.operation.id", e.OperationID},
+		{"kedgr.operation.kind", e.Kind},
+		{"kedgr.version", e.Version},
+		{"kedgr.image.digest", e.Digest},
+		{"kedgr.operation.state", e.State},
+		{"kedgr.actor", e.Actor},
 	} {
 		if a[1] != "" {
 			rec.Attrs = append(rec.Attrs, telemetry.String(a[0], a[1]))
 		}
 	}
 	if !e.Ended.IsZero() {
-		rec.Attrs = append(rec.Attrs, telemetry.Int("berthy.operation.duration_ms", e.Ended.Sub(e.Started).Milliseconds()))
+		rec.Attrs = append(rec.Attrs, telemetry.Int("kedgr.operation.duration_ms", e.Ended.Sub(e.Started).Milliseconds()))
 	}
 	return rec
 }

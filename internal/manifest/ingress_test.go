@@ -71,7 +71,7 @@ func connectorManifest(t *testing.T, image, replicas string) *Manifest {
 	return m
 }
 
-// requireConnectorValid puts the connector app into a copy of m, as Berthy would, and validates the copy.
+// requireConnectorValid puts the connector app into a copy of m, as Kedgr would, and validates the copy.
 // The copy has no ingress block, so this checks the connector against the same per-app rules as user apps.
 func requireConnectorValid(t *testing.T, m *Manifest, app App) {
 	t.Helper()
@@ -116,7 +116,7 @@ func TestConnectorFlagIsNeverReadFromInput(t *testing.T) {
 	}
 	dir := t.TempDir()
 	yml := "project: demo\nnetwork: demo\nconnector: true\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(yml), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(yml), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(dir, "dev"); err == nil {

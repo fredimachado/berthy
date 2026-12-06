@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 var downT0 = time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)

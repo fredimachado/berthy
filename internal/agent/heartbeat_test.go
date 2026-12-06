@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/dialtest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // heartbeatStore returns a store whose manifest has a heartbeat every interval, and that holds the URL secret when url is not

@@ -11,14 +11,14 @@ import (
 	"time"
 )
 
-// These tests run the session primitives against a real Docker daemon. They are skipped unless BERTHY_DOCKER_SOCKET names its
-// socket (a path, or unix://path). They use the local image BERTHY_DOCKER_IMAGE, alpine:3.20 by default, and label what they
-// create berthy.environment=e2e-session-test.
+// These tests run the session primitives against a real Docker daemon. They are skipped unless KEDGR_DOCKER_SOCKET names its
+// socket (a path, or unix://path). They use the local image KEDGR_DOCKER_IMAGE, alpine:3.20 by default, and label what they
+// create kedgr.environment=e2e-session-test.
 
 func dockerSessionEngine(t *testing.T) (*Engine, context.Context) {
-	sock := strings.TrimPrefix(os.Getenv("BERTHY_DOCKER_SOCKET"), "unix://")
+	sock := strings.TrimPrefix(os.Getenv("KEDGR_DOCKER_SOCKET"), "unix://")
 	if sock == "" {
-		t.Skip("BERTHY_DOCKER_SOCKET is not set")
+		t.Skip("KEDGR_DOCKER_SOCKET is not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
@@ -29,11 +29,11 @@ func dockerSessionEngine(t *testing.T) (*Engine, context.Context) {
 // its input open until the client ends it.
 func sessionContainer(t *testing.T, e *Engine, name string, cmd []string, stdin bool) string {
 	t.Helper()
-	image := os.Getenv("BERTHY_DOCKER_IMAGE")
+	image := os.Getenv("KEDGR_DOCKER_IMAGE")
 	if image == "" {
 		image = "alpine:3.20"
 	}
-	spec := map[string]any{"Image": image, "Cmd": cmd, "Labels": map[string]string{"berthy.environment": "e2e-session-test"}}
+	spec := map[string]any{"Image": image, "Cmd": cmd, "Labels": map[string]string{"kedgr.environment": "e2e-session-test"}}
 	if stdin {
 		spec["Tty"], spec["OpenStdin"], spec["StdinOnce"] = true, true, true
 		spec["AttachStdin"], spec["AttachStdout"], spec["AttachStderr"] = true, true, true
@@ -55,7 +55,7 @@ func sessionContainer(t *testing.T, e *Engine, name string, cmd []string, stdin 
 
 func TestDockerExecSessionWithATerminal(t *testing.T) {
 	e, ctx := dockerSessionEngine(t)
-	id := sessionContainer(t, e, "berthy-session-test-a", []string{"sleep", "300"}, false)
+	id := sessionContainer(t, e, "kedgr-session-test-a", []string{"sleep", "300"}, false)
 	if err := e.StartContainer(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestDockerExecSessionWithATerminal(t *testing.T) {
 
 func TestDockerExecSessionWithoutATerminal(t *testing.T) {
 	e, ctx := dockerSessionEngine(t)
-	id := sessionContainer(t, e, "berthy-session-test-b", []string{"sleep", "300"}, false)
+	id := sessionContainer(t, e, "kedgr-session-test-b", []string{"sleep", "300"}, false)
 	if err := e.StartContainer(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestDockerExecSessionWithoutATerminal(t *testing.T) {
 
 func TestDockerResizeExec(t *testing.T) {
 	e, ctx := dockerSessionEngine(t)
-	id := sessionContainer(t, e, "berthy-session-test-c", []string{"sleep", "300"}, false)
+	id := sessionContainer(t, e, "kedgr-session-test-c", []string{"sleep", "300"}, false)
 	if err := e.StartContainer(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestDockerResizeExec(t *testing.T) {
 
 func TestDockerAttachSessionToACreatedContainer(t *testing.T) {
 	e, ctx := dockerSessionEngine(t)
-	id := sessionContainer(t, e, "berthy-session-test-d", []string{"sh"}, true)
+	id := sessionContainer(t, e, "kedgr-session-test-d", []string{"sh"}, true)
 	s, err := e.AttachSession(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestDockerAttachSessionToACreatedContainer(t *testing.T) {
 
 func TestDockerResizeContainer(t *testing.T) {
 	e, ctx := dockerSessionEngine(t)
-	id := sessionContainer(t, e, "berthy-session-test-e", []string{"sh", "-c", "sleep 1; stty size"}, true)
+	id := sessionContainer(t, e, "kedgr-session-test-e", []string{"sh", "-c", "sleep 1; stty size"}, true)
 	s, err := e.AttachSession(ctx, id)
 	if err != nil {
 		t.Fatal(err)

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // Production Open begins creating these tables when the numbered migration is registered.
@@ -65,7 +65,7 @@ func (e *archivedHookEngine) RemoveContainer(_ context.Context, id string) error
 func TestPruneUsesAnEvictedOneOffReceipt(t *testing.T) {
 	s := projectionStore(t, `CREATE TABLE IF NOT EXISTS prune_oneoffs (environment TEXT, operation_id TEXT, id TEXT, name TEXT, role TEXT, PRIMARY KEY(environment,id));
 		INSERT INTO prune_oneoffs VALUES ('test','evicted','hook','owned','pre_hook'), ('test','evicted','missing','missing','pre_hook')`)
-	labels := map[string]string{"berthy.environment": "test", "berthy.operation": "evicted", "berthy.oneoff": "pre_hook"}
+	labels := map[string]string{"kedgr.environment": "test", "kedgr.operation": "evicted", "kedgr.oneoff": "pre_hook"}
 	e := &archivedHookEngine{pruneEngine: &pruneEngine{runtimeEngine: &runtimeEngine{}}, containers: map[string]engine.ContainerSnapshot{
 		"hook": {ID: "hook", Labels: labels}, "foreign": {ID: "foreign", Labels: labels},
 	}}
@@ -117,7 +117,7 @@ func TestRemoveUsesEvictedComposeTargets(t *testing.T) {
 		return op
 	}
 	deploy := admitRemoval("deploy", "deploy")
-	m := []byte(`{"project":"shop","network":"berthy","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}`)
+	m := []byte(`{"project":"shop","network":"kedgr","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}`)
 	if err := s.Finish(ctx, deploy.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "db", Manifest: m}}); err != nil {
 		t.Fatal(err)
 	}

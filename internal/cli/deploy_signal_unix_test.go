@@ -16,11 +16,11 @@ import (
 	"syscall"
 	"testing"
 
-	"berthy/internal/gitcheck"
+	"kedgr/internal/gitcheck"
 )
 
 func TestMutableTagCaptureReceivesSIGTERM(t *testing.T) {
-	const childMode = "BERTHY_TEST_MUTABLE_TAG_SIGTERM"
+	const childMode = "KEDGR_TEST_MUTABLE_TAG_SIGTERM"
 	if os.Getenv(childMode) != "1" {
 		child := exec.Command(os.Args[0], "-test.run=^TestMutableTagCaptureReceivesSIGTERM$")
 		child.Env = append(os.Environ(), childMode+"=1", "TMPDIR="+t.TempDir())

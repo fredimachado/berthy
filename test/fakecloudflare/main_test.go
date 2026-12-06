@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/cloudflare/cftest"
+	"kedgr/internal/cloudflare/cftest"
 )
 
 func TestCheckLoopbackAcceptsOnlyLoopbackAddresses(t *testing.T) {

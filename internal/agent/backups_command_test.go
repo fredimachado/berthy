@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
 )
 
 // commandEngine is the Docker side of a Compose service's exec: it plays the dump and the restore commands.

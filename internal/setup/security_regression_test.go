@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/credstore/credtest"
 )
 
 type doctorErrorRunner struct {

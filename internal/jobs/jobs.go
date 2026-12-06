@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/schedule"
-	"berthy/internal/state"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/schedule"
+	"kedgr/internal/state"
 )
 
 var (

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // sideEffects returns the approvals of every status, the audit rows, and whether the deploy lock is free.

@@ -28,7 +28,7 @@ stop_events() {
 
 owned_tasks_gone() {
   local tasks
-  tasks=$(d ps -aq --filter "label=berthy.e2e.uptime=$owner") && [ -z "$tasks" ]
+  tasks=$(d ps -aq --filter "label=kedgr.e2e.uptime=$owner") && [ -z "$tasks" ]
 }
 
 cleanup() {
@@ -38,9 +38,9 @@ cleanup() {
     for name in "$service" "$sibling" "$adopted_service"; do
       current=$(d service inspect "$name" 2>/dev/null | jq -r --arg project "$PROJECT" --arg env "$ENVN" --arg app "$app" --arg adopted "$adopted_app" --arg owner "$owner" --arg repo "$repo@" \
         '.[0] | select(((.Spec.TaskTemplate.ContainerSpec.Image // "") | startswith($repo)) and
-          (.Spec.Labels["berthy.e2e.uptime"] == $owner or
-           (.Spec.Labels["berthy.project"] == $project and .Spec.Labels["berthy.environment"] == $env and
-            (.Spec.Labels["berthy.app"] == $app or .Spec.Labels["berthy.app"] == $adopted)))) | .ID' || true)
+          (.Spec.Labels["kedgr.e2e.uptime"] == $owner or
+           (.Spec.Labels["kedgr.project"] == $project and .Spec.Labels["kedgr.environment"] == $env and
+            (.Spec.Labels["kedgr.app"] == $app or .Spec.Labels["kedgr.app"] == $adopted)))) | .ID' || true)
       if [ -n "$current" ]; then
         d service rm "$current" >/dev/null || code=1
       fi
@@ -48,7 +48,7 @@ cleanup() {
     wait_for "uptime fixture containers removed" owned_tasks_gone || code=1
   fi
   for ref in "${refs[@]}"; do
-    label=$(d image inspect -f '{{index .Config.Labels "berthy.e2e.uptime"}}' "$ref" 2>/dev/null || true)
+    label=$(d image inspect -f '{{index .Config.Labels "kedgr.e2e.uptime"}}' "$ref" 2>/dev/null || true)
     if [ "$label" = "$owner" ]; then
       d image rm "$ref" >/dev/null || code=1
     fi
@@ -118,13 +118,13 @@ build_image() {
 FROM scratch
 COPY worker /worker
 COPY worker /usr/local/bin/true
-LABEL berthy.e2e.uptime=$owner berthy.e2e.version=$version
+LABEL kedgr.e2e.uptime=$owner kedgr.e2e.version=$version
 ENTRYPOINT ["/worker"]
 HEALTHCHECK --interval=1s --retries=1 CMD ["/worker","$check"]
 DOCKERFILE
   else
     d import --change 'ENTRYPOINT ["/worker"]' --change "ENV WORKER_EXIT=$behavior" \
-      --change "LABEL berthy.e2e.uptime=$owner berthy.e2e.version=$version" "$work/worker.tar" "$ref" >/dev/null
+      --change "LABEL kedgr.e2e.uptime=$owner kedgr.e2e.version=$version" "$work/worker.tar" "$ref" >/dev/null
   fi
   d push "$ref" >"$LOG/uptime-push-$version.log"
   pinned=$(d image inspect "$ref" | jq -er --arg prefix "$repo@" '.[0].RepoDigests[] | select(startswith($prefix))')
@@ -226,7 +226,7 @@ running_container() {
     inspect=$(d inspect "$id" 2>/dev/null) || continue
     if jq -e --arg img "$image" --arg gen "$generation" '.[0] |
       .Config.Image == $img and .State.Running and
-      ($gen == "" or .Config.Labels["berthy.operation"] == $gen)' <<<"$inspect" >/dev/null; then
+      ($gen == "" or .Config.Labels["kedgr.operation"] == $gen)' <<<"$inspect" >/dev/null; then
       printf '%s\n' "$id"
       return 0
     fi
@@ -265,7 +265,7 @@ print(f"{step}: start to ready {(ready*1_000_000-started)/1e9:.3f}s, start to su
 PYCODE
     die "$step readiness follows the threshold and precedes terminal success"
   fi
-  pass "$step task runs without Docker health and Berthy recorded readiness"
+  pass "$step task runs without Docker health and Kedgr recorded readiness"
 }
 
 manifest "$default" | write_manifest
@@ -371,7 +371,7 @@ check_runtime_slots() {
   expect_contains "$step succeeds" "$out" 'state: succeeded'
   generation=$(awk '/^id: / {print $2}' <<<"$out")
   [ -n "$generation" ] || die "$step records an operation"
-  ids=$(d ps -q --no-trunc --filter "label=com.docker.swarm.service.name=$service" --filter "label=berthy.operation=$generation")
+  ids=$(d ps -q --no-trunc --filter "label=com.docker.swarm.service.name=$service" --filter "label=kedgr.operation=$generation")
   [ -n "$ids" ] || die "$step has replacement containers"
   mapfile -t containers <<<"$ids"
   task_ids=$(d inspect "${containers[@]}" | jq -er '.[] | select(.State.Running and .Config.Healthcheck.Test == ["NONE"] and (.State | has("Health") | not)) | .Config.Labels["com.docker.swarm.task.id"]')
@@ -429,7 +429,7 @@ manifest "$default" 90s "$adopted_app" "$adopted_service" | write_manifest
 record_deploy "$PROJECT" "$ENVN" "$adopted_app" --manifest-dir "$MAN" ||
   die 'record the adoption fixture name before creating it'
 out=$(d service create --detach --no-resolve-image --name "$adopted_service" --network "$NETWORK" \
-  --label "berthy.e2e.uptime=$owner" "$repo@$adopted_digest" 2>&1) ||
+  --label "kedgr.e2e.uptime=$owner" "$repo@$adopted_digest" 2>&1) ||
   die 'create command-checked worker to adopt' "$out"
 adoptable_worker_healthy() {
   local replicas task_ids specs container_ids

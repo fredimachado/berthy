@@ -1,5 +1,5 @@
-// Package berthyskill carries the skill shipped with the Berthy CLI.
-package berthyskill
+// Package kedgrskill carries the skill shipped with the Kedgr CLI.
+package kedgrskill
 
 import _ "embed"
 

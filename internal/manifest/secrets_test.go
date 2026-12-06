@@ -113,7 +113,7 @@ secrets:
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := writeFiles(t, map[string]string{"berthy.yml": tc.body})
+			dir := writeFiles(t, map[string]string{"kedgr.yml": tc.body})
 			m, err := Load(dir, "dev")
 			if tc.want == nil {
 				if err != nil {

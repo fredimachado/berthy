@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 const terminalStates = `('succeeded','failed','rolled_back','interrupted')`

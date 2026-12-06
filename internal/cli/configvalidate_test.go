@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 const validateBase = `project: demo
@@ -37,11 +37,11 @@ backups:
 func validateDir(t *testing.T, base, overlay string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if overlay != "" {
-		if err := os.WriteFile(filepath.Join(dir, "berthy.prod.yml"), []byte(overlay), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.prod.yml"), []byte(overlay), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -52,8 +52,8 @@ func TestConfigValidateReportsEveryProblemWithItsPlace(t *testing.T) {
 	dir := validateDir(t, validateBase, "backups:\n  data:\n    destination: nope\n")
 	var out, errs bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", "prod", "--manifest-dir", dir}, &out, &errs)
-	want := "berthy.yml:9:9: apps.api.roles.web.port: app api role web: invalid settings\n" +
-		"berthy.prod.yml:3:5: backups.data.destination: backup data: unknown destination\n" +
+	want := "kedgr.yml:9:9: apps.api.roles.web.port: app api role web: invalid settings\n" +
+		"kedgr.prod.yml:3:5: backups.data.destination: backup data: unknown destination\n" +
 		"2 problems\n"
 	if code != 1 || out.Len() != 0 || errs.String() != want {
 		t.Fatalf("exit %d\nstdout %q\nstderr %q\nwant stderr %q", code, out.String(), errs.String(), want)
@@ -90,7 +90,7 @@ apps:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := validateDir(t, base, "")
-			t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+			t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 			file := filepath.Join(dir, "deploy", "postgres.yml")
 			if err := os.Mkdir(filepath.Dir(file), 0700); err != nil {
 				t.Fatal(err)
@@ -121,9 +121,9 @@ apps:
 			args := []string{"config", "validate", "-e", "prod", "--manifest-dir", dir}
 			code := Run(args, &out, &errs)
 			if tc.problem != "" {
-				want := "berthy.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml\n1 problem\n"
+				want := "kedgr.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml\n1 problem\n"
 				if tc.name == "invalid YAML" {
-					want = "berthy.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml:1\n1 problem\n"
+					want = "kedgr.yml:6:5: apps.postgres.file: " + tc.problem + ": deploy/postgres.yml:1\n1 problem\n"
 				}
 				if code != 1 || out.Len() != 0 || errs.String() != want {
 					t.Errorf("exit %d, stdout %q, stderr %q, want stderr %q", code, out.String(), errs.String(), want)
@@ -148,12 +148,12 @@ apps:
 
 func TestConfigValidateMalformedComposeUsesOverlayOrigin(t *testing.T) {
 	dir := validateDir(t, composeManifest, "apps:\n  db:\n    file: malformed.yml\n")
-	t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+	t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 	if err := os.WriteFile(filepath.Join(dir, "malformed.yml"), []byte("services: [\n  bad: : yaml\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
-	want := "berthy.prod.yml:3:5: apps.db.file: compose file is not valid YAML: malformed.yml:1\n1 problem\n"
+	want := "kedgr.prod.yml:3:5: apps.db.file: compose file is not valid YAML: malformed.yml:1\n1 problem\n"
 	if code != 1 || out != "" || errs != want {
 		t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
 	}
@@ -162,9 +162,9 @@ func TestConfigValidateMalformedComposeUsesOverlayOrigin(t *testing.T) {
 func TestConfigValidateComposeFileUsesOverlayOrigin(t *testing.T) {
 	const base = "project: demo\nnetwork: demo\napps:\n  postgres:\n    kind: compose\n    file: compose.yml\n"
 	dir := validateDir(t, base, "apps:\n  postgres:\n    file: deploy/missing.yml\n")
-	t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+	t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 	code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
-	want := "berthy.prod.yml:3:5: apps.postgres.file: compose file not found: deploy/missing.yml\n1 problem\n"
+	want := "kedgr.prod.yml:3:5: apps.postgres.file: compose file not found: deploy/missing.yml\n1 problem\n"
 	if code != 1 || out != "" || errs != want {
 		t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, want)
 	}
@@ -187,7 +187,7 @@ const longPairMessage = "<project>-<environment> is longer than 59 characters; s
 func TestConfigValidateRefusesAPairOverTheLengthBound(t *testing.T) {
 	env := strings.Repeat("e", 30)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(longPairManifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(longPairManifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer

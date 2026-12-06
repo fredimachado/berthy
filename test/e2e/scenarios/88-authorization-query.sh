@@ -1,5 +1,5 @@
 #!/bin/bash
-# 88-authorization-query checks that berthy authorization deploy answers what admission then does, and changes nothing.
+# 88-authorization-query checks that kedgr authorization deploy answers what admission then does, and changes nothing.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -11,7 +11,7 @@ token_config() {
   printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"%s"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" "$2" > "$1"
 }
 
-# as CONFIG CMD ARGS: berthy as the token CONFIG names, journaling deploys as adm does.
+# as CONFIG CMD ARGS: kedgr as the token CONFIG names, journaling deploys as adm does.
 as() {
   local cfg=$1 c=$2
   shift 2
@@ -49,7 +49,7 @@ digest() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
 # it marks an update completed.
 world() {
   {
-    python3 - "$RUN/state/state.db" "$ENVN" "$(digest "$BERTHY_READER_TOKEN")" "$(digest "$BERTHY_PEOPLE_TOKEN")" "$(digest "$BERTHY_CI_TOKEN")" <<'PY' || return 1
+    python3 - "$RUN/state/state.db" "$ENVN" "$(digest "$KEDGR_READER_TOKEN")" "$(digest "$KEDGR_PEOPLE_TOKEN")" "$(digest "$KEDGR_CI_TOKEN")" <<'PY' || return 1
 import sqlite3, sys
 db_path, env, *digests = sys.argv[1:]
 with sqlite3.connect("file:" + db_path + "?mode=ro", uri=True) as db:
@@ -64,12 +64,12 @@ with sqlite3.connect("file:" + db_path + "?mode=ro", uri=True) as db:
 PY
     adm lock status --json || return 1
     local ids id spec
-    ids=$(d service ls -q --filter "label=berthy.project=$PROJECT" --filter "label=berthy.environment=$ENVN") || return 1
+    ids=$(d service ls -q --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN") || return 1
     for id in $(printf '%s\n' "$ids" | sort); do
       spec=$(d service inspect --format '{{.ID}} {{json .Spec}}' "$id") || return 1
       printf 'service %s\n' "$(printf '%s' "$spec" | sha256sum | cut -d' ' -f1)"
     done
-    ids=$(d ps -aq --no-trunc --filter "label=berthy.project=$PROJECT" --filter "label=berthy.environment=$ENVN") || return 1
+    ids=$(d ps -aq --no-trunc --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN") || return 1
     printf '%s\n' "$ids" | sort
   } > "$1"
 }
@@ -77,7 +77,7 @@ PY
 # pending_ids: the ids of the pending approvals, one per line, sorted.
 pending_ids() {
   local status
-  status=$(curl_local -o "$RUN/pending.body" -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "$URL/approvals?status=pending") || return 1
+  status=$(curl_local -o "$RUN/pending.body" -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "$URL/approvals?status=pending") || return 1
   [ "$status" = 200 ] || return 1
   jq -e 'type == "array" and all(.[]; type == "object" and (.id | type == "string"))' "$RUN/pending.body" >/dev/null || return 1
   jq -r '.[] | "\"id\":" + (.id | tojson)' "$RUN/pending.body" | tr -d '\r' | sort
@@ -106,15 +106,15 @@ admitted_forbidden() {
 reader=$(api_token reader --scope read) || { fail "make the reader token" "token create failed"; finish; }
 people=$(api_token people --scope deploy) || { fail "make the people token" "token create failed"; finish; }
 case $reader$people in "bty.$PROJECT.$ENVN."*"bty.$PROJECT.$ENVN."*) ;; *) fail "the new tokens" "unexpected shape"; finish ;; esac
-export BERTHY_READER_TOKEN=$reader BERTHY_PEOPLE_TOKEN=$people
-token_config "$RUN/reader.json" BERTHY_READER_TOKEN
-token_config "$RUN/people.json" BERTHY_PEOPLE_TOKEN
+export KEDGR_READER_TOKEN=$reader KEDGR_PEOPLE_TOKEN=$people
+token_config "$RUN/reader.json" KEDGR_READER_TOKEN
+token_config "$RUN/people.json" KEDGR_PEOPLE_TOKEN
 READER=$RUN/reader.json PEOPLE=$RUN/people.json CI=$RUN/ci.json ADMIN=$RUN/admin.json
 
 base_manifest | write_manifest
 PROTMAN=$RUN/protman
 mkdir -p "$PROTMAN"
-{ echo "protected: true"; base_manifest; } > "$PROTMAN/berthy.yml"
+{ echo "protected: true"; base_manifest; } > "$PROTMAN/kedgr.yml"
 
 # Round 1: the environment is not protected yet.
 if ! world "$RUN/round1.before"; then fail "round 1 state before the queries" "a read failed"; finish; fi

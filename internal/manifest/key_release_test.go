@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/version"
+	"kedgr/internal/version"
 )
 
 func checkReleaseKeyVersions(keys []Key, release string) error {
 	if _, ok := version.Compare(release, release); !ok {
-		return fmt.Errorf("invalid BERTHY_RELEASE_VERSION %q", release)
+		return fmt.Errorf("invalid KEDGR_RELEASE_VERSION %q", release)
 	}
 	var problems []error
 	for _, key := range keys {
@@ -32,9 +32,9 @@ func checkReleaseKeyVersions(keys []Key, release string) error {
 }
 
 func TestReleaseKeyVersions(t *testing.T) {
-	release := os.Getenv("BERTHY_RELEASE_VERSION")
+	release := os.Getenv("KEDGR_RELEASE_VERSION")
 	if release == "" {
-		t.Skip("BERTHY_RELEASE_VERSION is empty")
+		t.Skip("KEDGR_RELEASE_VERSION is empty")
 	}
 	if err := checkReleaseKeyVersions(Keys, release); err != nil {
 		t.Fatal(err)
@@ -42,13 +42,13 @@ func TestReleaseKeyVersions(t *testing.T) {
 }
 
 func TestCheckReleaseKeyVersions(t *testing.T) {
-	t.Setenv("BERTHY_RELEASE_VERSION", "v0.9.0")
+	t.Setenv("KEDGR_RELEASE_VERSION", "v0.9.0")
 	keys := []Key{
 		{Path: "project", Since: "0.1.0"},
 		{Path: "servers", Since: "0.7.0"},
 		{Path: "readiness", Since: "0.9.0"},
 	}
-	release := os.Getenv("BERTHY_RELEASE_VERSION")
+	release := os.Getenv("KEDGR_RELEASE_VERSION")
 	if err := checkReleaseKeyVersions(keys, release); err != nil {
 		t.Fatalf("stamped keys were refused: %v", err)
 	}

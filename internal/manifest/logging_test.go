@@ -28,7 +28,7 @@ func TestLoggingBlockLoadsFromManifest(t *testing.T) {
             max-size: 50m
             max-file: "5"
 `)
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "dev")
@@ -47,7 +47,7 @@ func TestLoggingWithoutOptionsAndPluginDriverAreValid(t *testing.T) {
 		"        logging:\n          driver: grafana/loki-docker-driver:latest\n          options: {}\n",
 	} {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(loggingManifest(logging)), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(loggingManifest(logging)), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Load(dir, "dev"); err != nil {
@@ -59,7 +59,7 @@ func TestLoggingWithoutOptionsAndPluginDriverAreValid(t *testing.T) {
 func TestUnquotedLoggingOptionNumberIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	input := loggingManifest("        logging:\n          driver: json-file\n          options:\n            max-file: 5\n")
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(dir, "dev"); err == nil {

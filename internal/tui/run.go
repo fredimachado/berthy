@@ -1,4 +1,4 @@
-// Package tui is "berthy ui": a full-screen terminal interface over the agent API. It reads what the CLI reads, with the CLI's
+// Package tui is "kedgr ui": a full-screen terminal interface over the agent API. It reads what the CLI reads, with the CLI's
 // configuration and token, and shows apps, logs, server meters and the changes AI agents have asked for.
 package tui
 
@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
@@ -23,7 +23,7 @@ const usage = "usage: ui [-e ENV] [--project NAME] [--config CONFIG]"
 // ValueFlags lists the options understood by Run. Each consumes the following argument.
 func ValueFlags() []string { return []string{"-e", "--config", "--project"} }
 
-// Run is "berthy ui [-e ENV] [--project NAME] [--config CONFIG]": it opens the interface on the terminal and returns when the
+// Run is "kedgr ui [-e ENV] [--project NAME] [--config CONFIG]": it opens the interface on the terminal and returns when the
 // person quits. It reads the configuration before checking for a terminal. No line it prints holds the token.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return runWithUI(ctx, args, stdin, stdout, stderr, isTerminal, chooseFilteredContext, runDashboard)
@@ -58,7 +58,7 @@ func runWithUI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	env, envFromVariable := agentclient.EnvironmentName(env, envGiven)
 	if (envGiven || envFromVariable) && !scope.ValidEnvironment(env) {
 		if envFromVariable {
-			fmt.Fprintln(stderr, "BERTHY_ENV is not a valid environment")
+			fmt.Fprintln(stderr, "KEDGR_ENV is not a valid environment")
 			return 2
 		}
 		fmt.Fprintln(stderr, "valid -e environment required")
@@ -101,7 +101,7 @@ func runWithUI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		id := choices[0].id
 		if len(choices) > 1 {
 			if !terminal(stdin) || !terminal(stdout) {
-				fmt.Fprintln(stderr, "berthy ui needs a terminal")
+				fmt.Fprintln(stderr, "kedgr ui needs a terminal")
 				return 1
 			}
 			var selected bool
@@ -125,7 +125,7 @@ func runWithUI(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return 1
 	}
 	if !terminal(stdin) || !terminal(stdout) {
-		fmt.Fprintln(stderr, "berthy ui needs a terminal")
+		fmt.Fprintln(stderr, "kedgr ui needs a terminal")
 		return 1
 	}
 	return dashboard(ctx, target, stdin, stdout, stderr)

@@ -8,15 +8,15 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/logctx"
-	"berthy/internal/metrics"
-	"berthy/internal/session"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/metrics"
+	"kedgr/internal/session"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 type envRoute struct {

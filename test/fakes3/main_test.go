@@ -13,13 +13,13 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/objectstore"
+	"kedgr/internal/objectstore"
 )
 
 const (
-	testBucket    = "berthy-test"
-	testAccessKey = "BERTHYTESTACCESS"
-	testSecretKey = "berthy-test-secret-key-7f3a9c"
+	testBucket    = "kedgr-test"
+	testAccessKey = "KEDGRTESTACCESS"
+	testSecretKey = "kedgr-test-secret-key-7f3a9c"
 )
 
 // startFake serves a fresh fake on loopback. The control plane is reached from the test's own loopback address.

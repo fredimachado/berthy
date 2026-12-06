@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/credstore"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/credstore"
+	"kedgr/internal/credstore/credtest"
 )
 
 func TestBoundedGivesUpWhenTheContextEnds(t *testing.T) {
@@ -18,7 +18,7 @@ func TestBoundedGivesUpWhenTheContextEnds(t *testing.T) {
 	m.Block = block
 	m.OnCall = cancel
 	s := credstore.Bounded(ctx, m, time.Hour)
-	key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	err := s.Set(key, "secret")
 	if !errors.Is(err, credstore.ErrGivenUp) || !errors.Is(err, credstore.ErrUnavailable) {
 		t.Fatalf("Set: %v", err)
@@ -37,7 +37,7 @@ func TestBoundedGivesUpAfterTheWait(t *testing.T) {
 	// OnCall runs after inflight is counted, so Wait in cleanup cannot return before the blocked call exists.
 	m.OnCall = func() { close(started) }
 	s := credstore.Bounded(context.Background(), m, time.Millisecond)
-	key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	errc := make(chan error, 1)
 	go func() { errc <- s.Set(key, "secret") }()
 	<-started
@@ -54,7 +54,7 @@ func TestBoundedGivesUpAfterTheWait(t *testing.T) {
 func TestBoundedPassesAnAnswerThrough(t *testing.T) {
 	m := credtest.NewMemory()
 	s := credstore.Bounded(context.Background(), m, time.Hour)
-	key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	if err := s.Set(key, "secret"); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestBoundedSkipsTheStoreWhenTheContextIsAlreadyDone(t *testing.T) {
 		cancel()
 		m := credtest.NewMemory()
 		s := credstore.Bounded(ctx, m, time.Hour)
-		key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+		key := credstore.Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 		if _, err := s.Get(key); !errors.Is(err, credstore.ErrGivenUp) {
 			t.Fatalf("Get: %v", err)
 		}

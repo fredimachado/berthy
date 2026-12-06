@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 type guideResult int
@@ -26,7 +26,7 @@ const (
 func runSecretSetMissing(ctx context.Context, f commandFlags, target *agentclient.Target, dir string, out, errout io.Writer) int {
 	read, ok := hiddenInput()
 	if !ok {
-		fmt.Fprintln(errout, "secret set without a NAME asks at a terminal: pipe a value to berthy secret set NAME, or use berthy secret import")
+		fmt.Fprintln(errout, "secret set without a NAME asks at a terminal: pipe a value to kedgr secret set NAME, or use kedgr secret import")
 		return 2
 	}
 	m, err := manifest.Load(dir, f.env)
@@ -96,7 +96,7 @@ func guideSecrets(ctx context.Context, client *http.Client, target *agentclient.
 			remaining = append(remaining, n)
 			continue
 		case unmetNotPlain:
-			fmt.Fprintf(errout, "%s is stored as the password of %s: remove it with berthy secret rm %s, then set it\n", name, safeSecretText(n.Stored, target.Token), name)
+			fmt.Fprintf(errout, "%s is stored as the password of %s: remove it with kedgr secret rm %s, then set it\n", name, safeSecretText(n.Stored, target.Token), name)
 			remaining = append(remaining, n)
 			continue
 		case unmetRegistry:
@@ -160,7 +160,7 @@ func guideSecrets(ctx context.Context, client *http.Client, target *agentclient.
 			}
 			if n.Registry != "" {
 				if printRegistrySet(out, reply, value, wireSecret(value), target.Token) {
-					fmt.Fprintln(out, "Run berthy secret set NAME --registry HOST with the same targeting flags to retry the services that were not updated.")
+					fmt.Fprintln(out, "Run kedgr secret set NAME --registry HOST with the same targeting flags to retry the services that were not updated.")
 				}
 			} else {
 				fmt.Fprintf(out, "stored %s\n", name)

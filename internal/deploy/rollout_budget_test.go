@@ -11,10 +11,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type budgetEngine struct {
@@ -125,7 +125,7 @@ func seedBudgetUpdate(t *testing.T, s *state.Store, f *budgetEngine) {
 	if err := s.Finish(ctx, prior.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "web", Digest: digestOfLetter("b"), Manifest: raw, Bindings: []state.Binding{{App: "web", Role: "a", Name: "proj-test-web-a", ServiceID: "old"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	f.add("old", json.RawMessage(`{"Name":"proj-test-web-a","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"berthy.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`))
+	f.add("old", json.RawMessage(`{"Name":"proj-test-web-a","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"kedgr.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`))
 }
 
 func (f *budgetEngine) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
@@ -166,7 +166,7 @@ func (f *budgetEngine) ServiceTasks(ctx context.Context, id string) ([]engine.Se
 			candidate.ID = id + "-previous"
 			candidate.ContainerID = "c-" + candidate.ID
 			candidate.Slot = uint64(sample.slots + 1)
-			candidate.Labels = map[string]string{"berthy.operation": "previous"}
+			candidate.Labels = map[string]string{"kedgr.operation": "previous"}
 			tasks = append(tasks, candidate)
 		}
 		return tasks, nil
@@ -215,7 +215,7 @@ func (f *budgetEngine) InspectContainerHealth(ctx context.Context, id string) (s
 			}
 		}
 		if err == nil && json.Unmarshal(live.Spec, &spec) == nil {
-			generation := spec.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
+			generation := spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 			if generation != "" && generation != "previous" {
 				f.healthyAt = time.Now()
 			}
@@ -425,7 +425,7 @@ func TestCreateRoleWritesVerifiedWithRenewedDeadline(t *testing.T) {
 			"new-1": fourReplicaProgress(healthSample{after: 160 * time.Second, slots: 4}),
 		}}
 		j := &verifiedDeadlineJournal{}
-		spec := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"op"}}}}`)
+		spec := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"op"}}}}`)
 		timing := rolloutTiming{window: time.Minute, cutoff: start.Add(time.Minute), hold: rolloutMonitor}
 		_, err := createRole(ctx, j, f, "op", state.Intent{Kind: "create", Role: "web", Name: "svc", Generation: "op", Desired: spec}, nil, 4, startBudget{}, timing)
 		synctest.Wait()
@@ -720,12 +720,12 @@ func TestDeployUnwindsAHealthyTaskThatThenFails(t *testing.T) {
 			var firstCandidate time.Time
 			f.tasksFor = func(generation, image string) []engine.ServiceTask {
 				if !strings.Contains(image, strings.Repeat("b", 64)) {
-					return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", ServiceID: "id", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}}}
+					return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", ServiceID: "id", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}}}
 				}
 				if firstCandidate.IsZero() {
 					firstCandidate = time.Now()
 				}
-				task := engine.ServiceTask{ID: "candidate", ContainerID: "c-bad", ServiceID: "id", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}}
+				task := engine.ServiceTask{ID: "candidate", ContainerID: "c-bad", ServiceID: "id", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}}
 				if time.Since(firstCandidate) >= 3*time.Second {
 					task.State, task.DesiredState, task.ExitCode = "failed", "shutdown", exitCode(1)
 				}

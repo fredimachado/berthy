@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 func TestUptimePlanIsStableAndShowsThreshold(t *testing.T) {

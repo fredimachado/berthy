@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/version"
 	"github.com/distribution/reference"
 )
 
@@ -163,7 +163,7 @@ var ErrRecoveryPending = errors.New("recovery still required")
 func checkRequestManifest(m manifest.Manifest) error {
 	var old *manifest.TooOld
 	if err := m.CheckVersion(version.Version); errors.As(err, &old) {
-		return Refusal(fmt.Sprintf("this manifest needs Berthy %s or newer; this agent runs %s: upgrade it with berthy setup", old.Need, old.Have))
+		return Refusal(fmt.Sprintf("this manifest needs Kedgr %s or newer; this agent runs %s: upgrade it with kedgr setup", old.Need, old.Have))
 	}
 	return nil
 }

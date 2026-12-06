@@ -20,7 +20,7 @@ PYCODE
 }
 release_hook() {
   [ -n "$hook" ] && [ -z "$released" ] || return 0
-  if D_TIMEOUT=10 d exec "$hook" sh -c 'printf release > /tmp/berthy-lock-wait'; then
+  if D_TIMEOUT=10 d exec "$hook" sh -c 'printf release > /tmp/kedgr-lock-wait'; then
     released=yes
     return 0
   fi
@@ -33,7 +33,7 @@ cleanup() {
   done
   id=$(fixture_operation)
   if [ -z "$hook" ] && [ -n "$id" ]; then
-    hook=$(D_TIMEOUT=10 d ps -q --filter "label=berthy.project=$PROJECT" --filter "label=berthy.environment=$ENVN" --filter "label=berthy.operation=$id" --filter label=berthy.oneoff=post_hook | head -n 1)
+    hook=$(D_TIMEOUT=10 d ps -q --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN" --filter "label=kedgr.operation=$id" --filter label=kedgr.oneoff=post_hook | head -n 1)
   fi
   release_hook || true
   if [ -n "$first" ] && [ -n "$id" ]; then
@@ -58,7 +58,7 @@ YML
     cat <<'YML'
     hooks:
       post_deploy:
-        - run: ["sh", "-c", "mkfifo /tmp/berthy-lock-wait; echo fixture-fifo-ready; cat /tmp/berthy-lock-wait"]
+        - run: ["sh", "-c", "mkfifo /tmp/kedgr-lock-wait; echo fixture-fifo-ready; cat /tmp/kedgr-lock-wait"]
           timeout: 10m
 YML
   fi
@@ -79,8 +79,8 @@ adm deploy web --version v1 --manifest-dir "$MAN" --request-id "$request_id" >"$
 first=$!
 # Replay the scoped start event so a fast hook cannot be missed.
 coproc EVENTS { exec timeout 180 "$DOCKER_BIN" --host "unix://$SOCK" events --since "$stamp" \
-  --filter type=container --filter event=start --filter "label=berthy.project=$PROJECT" \
-  --filter "label=berthy.environment=$ENVN" --filter label=berthy.oneoff=post_hook --format '{{json .Actor}}'; }
+  --filter type=container --filter event=start --filter "label=kedgr.project=$PROJECT" \
+  --filter "label=kedgr.environment=$ENVN" --filter label=kedgr.oneoff=post_hook --format '{{json .Actor}}'; }
 event_pid=$EVENTS_PID
 event=
 read -r -t 180 event <&"${EVENTS[0]}" || true
@@ -88,7 +88,7 @@ kill "$event_pid" 2>/dev/null || true
 wait "$event_pid" 2>/dev/null || true
 event_pid=
 hook=$(printf '%s' "$event" | jq -r '.ID // empty' 2>/dev/null)
-operation=$(printf '%s' "$event" | jq -r '.Attributes["berthy.operation"] // empty' 2>/dev/null)
+operation=$(printf '%s' "$event" | jq -r '.Attributes["kedgr.operation"] // empty' 2>/dev/null)
 if [[ ! $hook =~ ^[0-9a-f]{64}$ || ! $operation =~ ^[0-9a-f]{32}$ || $operation != "$(fixture_operation)" ]]; then
   hook=
   fail 'observe the first deploy hook' 'no scoped Docker start event'

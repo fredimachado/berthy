@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 // scheduleRig is a backup with a schedule, a scheduler on a clock the test moves, and the runner of the other tests.

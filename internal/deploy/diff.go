@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type Diff = api.Diff

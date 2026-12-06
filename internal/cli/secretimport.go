@@ -12,9 +12,9 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 
 	"github.com/charmbracelet/x/term"
 )

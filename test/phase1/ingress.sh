@@ -8,7 +8,7 @@ go=${GO_BIN:-go}
 [[ $DOCKER_HOST == unix:///* ]] || { echo 'DOCKER_HOST must name an explicit local unix socket' >&2; exit 1; }
 unset DOCKER_CONTEXT
 root=$(cd "$(dirname "$0")/../.." && pwd)
-name="berthy-ingress-$(date +%s)-$$"
+name="kedgr-ingress-$(date +%s)-$$"
 trace="/var/tmp/$name"
 mkdir -p "$trace"
 echo "trace=$trace"

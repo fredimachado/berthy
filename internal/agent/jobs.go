@@ -10,14 +10,14 @@ import (
 	"strconv"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/schedule"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/schedule"
+	"kedgr/internal/state"
 )
 
 // NewJobs returns the scheduler of an agent with state and Docker, or nil for an agent without either. Its jobs come from

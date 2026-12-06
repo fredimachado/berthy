@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // releaseIDs are the ids of the releases of app web, newest first.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/monitor"
+	"kedgr/internal/monitor"
 )
 
 // The overlay helper's command is hidden: it is not in the usage, and without a valid token it refuses to serve without

@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,13 +25,13 @@ import (
 const (
 	deployAgentIdentity = `{"scope":"deploy","agent":true}`
 	personalIdentity    = `{"scope":"admin","agent":false}`
-	wantReadOnly        = "berthy mcp offers read tools only: "
+	wantReadOnly        = "kedgr mcp offers read tools only: "
 )
 
 func writeConfig(t *testing.T, url string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_MCP_TEST_TOKEN"}}}}}`, url)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_MCP_TEST_TOKEN"}}}}}`, url)
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func writeConfig(t *testing.T, url string) string {
 
 func TestRunRefusesBadArguments(t *testing.T) {
 	t.Setenv(agentclient.EnvironmentEnv, "")
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	good := writeConfig(t, "http://127.0.0.1:1")
 	for _, tc := range []struct {
 		name string
@@ -60,15 +60,15 @@ func TestRunRefusesBadArguments(t *testing.T) {
 			t.Errorf("%s: exit %d stdout %q stderr %q", tc.name, code, out.String(), errs.String())
 		}
 	}
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", "")
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", "")
 	var out, errs bytes.Buffer
 	if code := Run(t.Context(), []string{"-e", "dev", "--config", good}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "no token for demo/dev: its token variable is empty") {
 		t.Errorf("empty token: exit %d %q", code, errs.String())
 	}
 }
 
-func TestRunIgnoresBerthyEnv(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+func TestRunIgnoresKedgrEnv(t *testing.T) {
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	good := writeConfig(t, "http://127.0.0.1:1")
 	var out, errs bytes.Buffer
@@ -78,7 +78,7 @@ func TestRunIgnoresBerthyEnv(t *testing.T) {
 }
 
 // isolatedUserConfig points the user configuration directory at a new directory for the rest of the test, clears
-// BERTHY_CONFIG, and returns that directory as os.UserConfigDir reports it.
+// KEDGR_CONFIG, and returns that directory as os.UserConfigDir reports it.
 func isolatedUserConfig(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -94,7 +94,7 @@ func isolatedUserConfig(t *testing.T) string {
 }
 
 func TestRunFindsTheDefaultConfigFile(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	dir := isolatedUserConfig(t)
 	agent, u := newFakeAgent(t)
 	agent.on("GET", "whoami", 200, deployAgentIdentity)
@@ -102,10 +102,10 @@ func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "berthy"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "kedgr"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy", "config.json"), b, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr", "config.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
@@ -117,7 +117,7 @@ func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 func TestRunNamesTheMissingDefaultFile(t *testing.T) {
 	dir := isolatedUserConfig(t)
 	var out, errs bytes.Buffer
-	want := filepath.Join(dir, "berthy", "config.json")
+	want := filepath.Join(dir, "kedgr", "config.json")
 	if code := Run(t.Context(), []string{"-e", "dev"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), want) || out.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
@@ -212,7 +212,7 @@ func requireRunFrames(t *testing.T, stdout, stderr string) {
 }
 
 func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	agent, u := newFakeAgent(t)
 	agent.on("GET", "whoami", 200, deployAgentIdentity)
 	agent.on("GET", "apps", 200, `[{"ref":{"kind":"image","name":"api"}}]`)
@@ -228,7 +228,7 @@ func TestRunServesOnlyProtocolOnStdout(t *testing.T) {
 }
 
 func TestRunOffersTheWriteToolOnlyToAnAgentTokenThatMayChange(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -237,9 +237,9 @@ func TestRunOffersTheWriteToolOnlyToAnAgentTokenThatMayChange(t *testing.T) {
 	}{
 		{"deploy agent", deployAgentIdentity, 200, true, ""},
 		{"admin agent", `{"scope":"admin","agent":true}`, 200, true, ""},
-		{"personal admin", personalIdentity, 200, false, "the token is not an agent token, so the agent would not hold its changes for approval; give berthy mcp a token made with berthy token create --agent"},
+		{"personal admin", personalIdentity, 200, false, "the token is not an agent token, so the agent would not hold its changes for approval; give kedgr mcp a token made with kedgr token create --agent"},
 		{"read agent", `{"scope":"read","agent":true}`, 200, false, "the agent token has the read scope; execute_resource_command needs deploy or admin"},
-		{"old agent", `{"code":"not_found","message":"not found"}`, 404, false, "the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)"},
+		{"old agent", `{"code":"not_found","message":"not found"}`, 404, false, "the agent cannot describe the token; it may run an older release (upgrade it with kedgr setup)"},
 		{"server failure", `{"message":"` + testToken + `"}`, 500, false, "cannot verify the token: agent returned HTTP 500"},
 		{"malformed identity", `{"scope":"deploy","agent":"yes"}`, 200, false, "cannot verify the token: invalid agent response"},
 		{"mixed-case identity", `{"scope":"deploy","agent":true,"Agent":false}`, 200, false, "cannot verify the token: invalid agent response"},
@@ -287,7 +287,7 @@ func TestRunOffersTheWriteToolOnlyToAnAgentTokenThatMayChange(t *testing.T) {
 }
 
 func TestRunWithAPersonalTokenSubmitsNothing(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	agent, u := newFakeAgent(t)
 	agent.on("GET", "whoami", 200, personalIdentity)
 	agent.on("POST", "deploys", 403, `{"code":"forbidden","message":"forbidden"}`)
@@ -306,7 +306,7 @@ func TestRunWithAPersonalTokenSubmitsNothing(t *testing.T) {
 }
 
 func TestRunStopsOnContextCancellation(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	config := writeConfig(t, "http://127.0.0.1:1")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -342,10 +342,10 @@ func TestRunStopsOnContextCancellation(t *testing.T) {
 }
 
 func TestRunLooksForTheProjectInTheManifestDirectory(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", testToken)
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", testToken)
 	good := writeConfig(t, "http://127.0.0.1:1")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: other\nnetwork: demo\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: other\nnetwork: demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
@@ -355,16 +355,16 @@ func TestRunLooksForTheProjectInTheManifestDirectory(t *testing.T) {
 }
 
 func TestRunNeverUsesTheStoredToken(t *testing.T) {
-	t.Setenv("BERTHY_MCP_TEST_TOKEN", "")
+	t.Setenv("KEDGR_MCP_TEST_TOKEN", "")
 	s := credtest.NewMemory()
-	_ = s.Set(agentclient.StoreKey("demo", "dev", agentclient.Environment{URL: "http://127.0.0.1:1", TokenEnv: "BERTHY_MCP_TEST_TOKEN"}), "admin")
+	_ = s.Set(agentclient.StoreKey("demo", "dev", agentclient.Environment{URL: "http://127.0.0.1:1", TokenEnv: "KEDGR_MCP_TEST_TOKEN"}), "admin")
 	before := s.Calls()
 	old := agentclient.TokenStore
 	agentclient.TokenStore = s
 	t.Cleanup(func() { agentclient.TokenStore = old })
 	var out, errs bytes.Buffer
 	code := Run(t.Context(), []string{"-e", "dev", "--config", writeConfig(t, "http://127.0.0.1:1")}, strings.NewReader(""), &out, &errs)
-	want := "no token for demo/dev: its token variable is empty (berthy context list names it)\nberthy mcp reads the token variable only: give it an agent token made with berthy token create --agent\n"
+	want := "no token for demo/dev: its token variable is empty (kedgr context list names it)\nkedgr mcp reads the token variable only: give it an agent token made with kedgr token create --agent\n"
 	if code != 1 || errs.String() != want || s.Calls() != before {
 		t.Fatalf("exit %d stderr %q store calls %d", code, errs.String(), s.Calls()-before)
 	}

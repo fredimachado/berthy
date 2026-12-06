@@ -24,10 +24,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/credstore"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
+	"kedgr/internal/api"
+	"kedgr/internal/credstore"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 )
 
 // ErrInvalidResponse is an answer of the agent that cannot be read within the endpoint's response limit.
@@ -70,7 +70,7 @@ func (c Config) SortedIDs() []scope.ID {
 }
 
 // ErrEarlierLayout is the refusal of a CLI configuration written as environments.<environment>, before projects.
-var ErrEarlierLayout = errors.New("the CLI configuration is in the layout of an earlier release: run berthy setup again, or write it as projects.<project>.environments.<environment>")
+var ErrEarlierLayout = errors.New("the CLI configuration is in the layout of an earlier release: run kedgr setup again, or write it as projects.<project>.environments.<environment>")
 
 // ParseConfig reads the configuration file's content: unknown fields and trailing data are refused. The errors never repeat
 // any value of the file.
@@ -106,10 +106,10 @@ type Target struct {
 }
 
 // ConfigEnv is the environment variable that names the CLI configuration file when --config is not given.
-const ConfigEnv = "BERTHY_CONFIG"
+const ConfigEnv = "KEDGR_CONFIG"
 
 // EnvironmentEnv names the variable that gives -e its value when the flag is not given.
-const EnvironmentEnv = "BERTHY_ENV"
+const EnvironmentEnv = "KEDGR_ENV"
 
 // ChoiceValue records a selected value and its source.
 type ChoiceValue struct {
@@ -131,13 +131,13 @@ func ConfigLocation(flag string) (ChoiceValue, error) {
 		return ChoiceValue{flag, "--config"}, nil
 	}
 	if p := os.Getenv(ConfigEnv); p != "" {
-		return ChoiceValue{p, "BERTHY_CONFIG"}, nil
+		return ChoiceValue{p, "KEDGR_CONFIG"}, nil
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return ChoiceValue{}, errors.New("no CLI configuration: give --config or set BERTHY_CONFIG")
+		return ChoiceValue{}, errors.New("no CLI configuration: give --config or set KEDGR_CONFIG")
 	}
-	return ChoiceValue{filepath.Join(dir, "berthy", "config.json"), "user config directory"}, nil
+	return ChoiceValue{filepath.Join(dir, "kedgr", "config.json"), "user config directory"}, nil
 }
 
 // ConfigPath returns the selected CLI configuration file.
@@ -148,7 +148,7 @@ func ConfigPath(flag string) (string, error) {
 
 // EnvironmentName is the environment a command means. given says whether -e was on the command line: when it was, flag is
 // the answer, an empty one included, so -e "$EMPTY" never falls through to the variable. When it was not, the answer is
-// $BERTHY_ENV, and fromVariable reports that the variable gave it.
+// $KEDGR_ENV, and fromVariable reports that the variable gave it.
 func EnvironmentName(flag string, given bool) (name string, fromVariable bool) {
 	if given {
 		return flag, false
@@ -163,11 +163,11 @@ func EnvironmentName(flag string, given bool) (name string, fromVariable bool) {
 type Selector struct {
 	Project     string // --project; empty when not given
 	Environment string // -e
-	ManifestDir string // where berthy.yml is looked for when Project is empty; empty means do not look
+	ManifestDir string // where kedgr.yml is looked for when Project is empty; empty means do not look
 }
 
 // Resolve reads the configuration file and returns the target the selector means, with its token from the named
-// variable or the credential store. The project is the selector's, else the one of the berthy.yml in ManifestDir, else the only project that has the
+// variable or the credential store. The project is the selector's, else the one of the kedgr.yml in ManifestDir, else the only project that has the
 // environment. The errors name projects and environments and never repeat any other value of the file.
 func Resolve(path string, sel Selector) (*Target, error) {
 	return ResolveContext(context.Background(), path, sel)
@@ -253,11 +253,11 @@ func resolveSelectorProject(sel Selector) (project, env, projectFrom string, err
 	if project == "" && sel.ManifestDir != "" {
 		name, ok, err := manifest.ProjectName(sel.ManifestDir)
 		if err != nil {
-			return "", "", "", fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(sel.ManifestDir, "berthy.yml"))
+			return "", "", "", fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(sel.ManifestDir, "kedgr.yml"))
 		}
 		if ok {
 			project = name
-			projectFrom = filepath.Join(sel.ManifestDir, "berthy.yml") + "#project"
+			projectFrom = filepath.Join(sel.ManifestDir, "kedgr.yml") + "#project"
 		}
 	}
 	return project, env, projectFrom, nil
@@ -273,11 +273,11 @@ func missingContext(path string, sel Selector) error {
 	shown := TerminalSafe(path)
 	switch {
 	case project != "" && env != "":
-		return fmt.Errorf("no context for %s/%s in %s: berthy setup writes one, or add it with berthy context add", project, env, shown)
+		return fmt.Errorf("no context for %s/%s in %s: kedgr setup writes one, or add it with kedgr context add", project, env, shown)
 	case env != "":
-		return fmt.Errorf("no context for %s in %s: berthy setup writes one, or add it with berthy context add", env, shown)
+		return fmt.Errorf("no context for %s in %s: kedgr setup writes one, or add it with kedgr context add", env, shown)
 	default:
-		return fmt.Errorf("no context in %s: berthy setup writes one, or add it with berthy context add", shown)
+		return fmt.Errorf("no context in %s: kedgr setup writes one, or add it with kedgr context add", shown)
 	}
 }
 
@@ -367,7 +367,7 @@ func SendRequest(ctx context.Context, c *http.Client, req *http.Request, token s
 }
 
 // OlderAgentMessage is what a person is told when the agent runs a release that is older than this CLI.
-const OlderAgentMessage = "the agent runs an older release than this CLI; upgrade it with berthy setup"
+const OlderAgentMessage = "the agent runs an older release than this CLI; upgrade it with kedgr setup"
 
 // olderAgentBody marks a response synthesized after the legacy endpoint probe succeeds.
 type olderAgentBody struct{ io.ReadCloser }

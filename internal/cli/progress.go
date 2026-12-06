@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/setup"
+	"kedgr/internal/setup"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"

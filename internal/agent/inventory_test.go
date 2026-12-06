@@ -14,11 +14,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func TestLogicalInventoryPreservesForeignAndGroupsBindings(t *testing.T) {

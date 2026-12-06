@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // recordingEngine is a Docker-like engine that keeps every spec it was asked to create or update.

@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func TestTokenWire(t *testing.T) {

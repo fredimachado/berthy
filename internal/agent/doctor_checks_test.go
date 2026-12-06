@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/state"
-	"berthy/internal/version"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
+	"kedgr/internal/version"
 )
 
 const (

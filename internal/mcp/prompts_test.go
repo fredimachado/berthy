@@ -127,7 +127,7 @@ func TestTheReadOnlyServerNeverNamesTheWriteTool(t *testing.T) {
 		if strings.Contains(text, writeTool) {
 			t.Errorf("%s names the write tool", p.Name)
 		}
-		if p.Name != "health_report" && !strings.Contains(text, "Name the berthy command a person would run to carry it out") {
+		if p.Name != "health_report" && !strings.Contains(text, "Name the kedgr command a person would run to carry it out") {
 			t.Errorf("%s does not give CLI guidance for a fix", p.Name)
 		}
 		checkPromptToolNames(t, p.Name, text, registered)

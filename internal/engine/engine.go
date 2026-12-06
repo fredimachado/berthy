@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/metrics"
+	"kedgr/internal/api"
+	"kedgr/internal/metrics"
 	"context"
 	"encoding/json"
 	"fmt"

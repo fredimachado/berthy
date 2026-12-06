@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 func encodeSweepResponse(t *testing.T, v any) []byte {

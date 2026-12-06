@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
+	"kedgr/internal/version"
 )
 
-const agentRefusal = "this manifest needs Berthy 99.0.0 or newer; this agent runs v0.8.0: upgrade it with berthy setup"
+const agentRefusal = "this manifest needs Kedgr 99.0.0 or newer; this agent runs v0.8.0: upgrade it with kedgr setup"
 
 // stampAgent sets the agent's release version for the test and restores it afterwards.
 func stampAgent(t *testing.T, v string) {
@@ -30,9 +30,9 @@ func newerManifest() manifest.Manifest {
 	return m
 }
 
-// needsBerthy reports whether err is a version refusal of either kind.
-func needsBerthy(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "needs Berthy")
+// needsKedgr reports whether err is a version refusal of either kind.
+func needsKedgr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "needs Kedgr")
 }
 
 func TestAgentRefusesAManifestNewerThanItsRelease(t *testing.T) {
@@ -72,18 +72,18 @@ func TestAgentSkipsTheVersionCheckInADevelopmentBuild(t *testing.T) {
 	actor := Actor{ID: "admin", Admin: true}
 
 	_, err := c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: "v1", DryRun: true, Manifest: newerManifest()}})
-	if needsBerthy(err) {
+	if needsKedgr(err) {
 		t.Errorf("deploy plan: %v", err)
 	}
 	op, _, err := admit(t, c, ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "admit", App: "web", Version: "v1", Manifest: newerManifest()}})
-	if needsBerthy(err) {
+	if needsKedgr(err) {
 		t.Errorf("deploy admit: %v", err)
 	}
 	if err == nil {
 		waitOperation(t, c, op.ID)
 	}
 	_, err = c.Plan(ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "ingress-plan", Kind: "ingress", DryRun: true, Manifest: newerManifest()}})
-	if needsBerthy(err) {
+	if needsKedgr(err) {
 		t.Errorf("ingress plan: %v", err)
 	}
 }

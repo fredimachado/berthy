@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
-	"berthy/internal/metrics"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/metrics"
 )
 
 // samplesWith returns a Samples function over one fixed sample.
@@ -249,7 +249,7 @@ func TestHTTPProbeDoesNotFollowRedirects(t *testing.T) {
 
 func TestHTTPProbeSendsItsUserAgentAndNeverEchoesBodies(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.UserAgent() != "berthy-probe" {
+		if r.UserAgent() != "kedgr-probe" {
 			w.WriteHeader(http.StatusTeapot)
 			return
 		}

@@ -38,7 +38,7 @@ func runKeyRotate(t *testing.T, a *rotateAgent, args ...string) (code int, out, 
 }
 
 func TestKeyRotatePrintsTheNewKeyIDAndHowToCopyTheKeyButNeverTheKey(t *testing.T) {
-	a := &rotateAgent{status: 200, body: `{"old_key_id":"91c0aa11bb22cc33","new_key_id":"3f2a9c01e4b7d210","values":12,"key_file":"/var/lib/berthy/key"}`}
+	a := &rotateAgent{status: 200, body: `{"old_key_id":"91c0aa11bb22cc33","new_key_id":"3f2a9c01e4b7d210","values":12,"key_file":"/var/lib/kedgr/key"}`}
 	code, out, errout := runKeyRotate(t, a)
 	if code != 0 || errout != "" {
 		t.Fatalf("exit %d out %q err %q", code, out, errout)
@@ -58,7 +58,7 @@ func TestKeyRotatePrintsTheNewKeyIDAndHowToCopyTheKeyButNeverTheKey(t *testing.T
 }
 
 func TestKeyRotateDryRunSaysItChangedNothing(t *testing.T) {
-	a := &rotateAgent{status: 200, body: `{"old_key_id":"91c0aa11bb22cc33","values":12,"key_file":"/var/lib/berthy/key","dry_run":true}`}
+	a := &rotateAgent{status: 200, body: `{"old_key_id":"91c0aa11bb22cc33","values":12,"key_file":"/var/lib/kedgr/key","dry_run":true}`}
 	code, out, errout := runKeyRotate(t, a, "--dry-run")
 	if code != 0 || errout != "" {
 		t.Fatalf("exit %d out %q err %q", code, out, errout)
@@ -72,7 +72,7 @@ func TestKeyRotateDryRunSaysItChangedNothing(t *testing.T) {
 }
 
 func TestKeyRotateJSONPrintsTheAnswer(t *testing.T) {
-	body := `{"old_key_id":"91c0aa11bb22cc33","new_key_id":"3f2a9c01e4b7d210","values":12,"key_file":"/var/lib/berthy/key"}`
+	body := `{"old_key_id":"91c0aa11bb22cc33","new_key_id":"3f2a9c01e4b7d210","values":12,"key_file":"/var/lib/kedgr/key"}`
 	code, out, _ := runKeyRotate(t, &rotateAgent{status: 200, body: body}, "--json")
 	if code != 0 || !strings.Contains(out, `"new_key_id": "3f2a9c01e4b7d210"`) {
 		t.Fatalf("exit %d out %q", code, out)
@@ -104,7 +104,7 @@ func TestKeyRotateShowsTimestampedPosixKeyCopy(t *testing.T) {
 		a := &rotateAgent{status: 200, body: `{"old_key_id":"old","new_key_id":"new","key_file":"` + tc.path + `"}`}
 		code, out, errout := runKeyRotate(t, a)
 		want := `or, on the server, in a POSIX shell, copy it by hand and then move the file to another machine: (umask 077; set -C; sudo cat ` + tc.quoted + ` > ~/demo.dev.key.20261122T153012Z)`
-		if code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "run berthy setup for this environment again") || strings.Contains(out, "Windows PowerShell:") {
+		if code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "run kedgr setup for this environment again") || strings.Contains(out, "Windows PowerShell:") {
 			t.Fatalf("exit %d: %s %s", code, out, errout)
 		}
 	}

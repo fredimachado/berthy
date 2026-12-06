@@ -18,12 +18,12 @@ import (
 
 	"modernc.org/sqlite"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 const (
@@ -375,7 +375,7 @@ func TestDeployWakesMonitorAfterDockerEventRebuilds(t *testing.T) {
 	docker := newDownFakeWithService(t, "shop-lab-web-main", "id")
 	sh, cfg := runtimeConfig(t)
 	sh.Engine, cfg.Project = docker.eng, "shop"
-	cfg.ComposeCommand = []string{"/nonexistent/berthy-test-compose"}
+	cfg.ComposeCommand = []string{"/nonexistent/kedgr-test-compose"}
 	r, err := OpenRuntime(sh, cfg)
 	if err != nil {
 		t.Fatal(err)

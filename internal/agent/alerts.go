@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 // errAlertsNotConfigured means no alert channel is set up for the environment.
@@ -182,8 +182,8 @@ func sendTestAlert(ctx context.Context, c Config, s *state.Store) ([]channelResu
 	if len(notifiers) == 0 {
 		return nil, errAlertsNotConfigured
 	}
-	text := fmt.Sprintf("🧪 %s test alert from berthy", c.ID().String())
-	alert := monitor.Alert{Project: c.Project, Environment: c.Environment, Kind: "test", Name: "test", State: monitor.OK, Detail: "test alert from berthy", Since: time.Now().UTC(), Text: text}
+	text := fmt.Sprintf("🧪 %s test alert from kedgr", c.ID().String())
+	alert := monitor.Alert{Project: c.Project, Environment: c.Environment, Kind: "test", Name: "test", State: monitor.OK, Detail: "test alert from kedgr", Since: time.Now().UTC(), Text: text}
 	results := make([]channelResult, len(notifiers))
 	var wg sync.WaitGroup
 	for i, n := range notifiers {

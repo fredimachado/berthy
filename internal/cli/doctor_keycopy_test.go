@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/keycopy"
-	"berthy/internal/scope"
+	"kedgr/internal/api"
+	"kedgr/internal/keycopy"
+	"kedgr/internal/scope"
 )
 
 func TestDoctorWarnsUntilTheCurrentKeyCopyExists(t *testing.T) {
@@ -29,14 +29,14 @@ func TestDoctorWarnsUntilTheCurrentKeyCopyExists(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
-	dir := filepath.Join(home, ".berthy", "keys")
+	dir := filepath.Join(home, ".kedgr", "keys")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, keycopy.FileName(id, oldID)), []byte("marker"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	want := "warning: this machine has no saved copy of the current state key " + currentID + ". Run remote berthy setup for demo/dev from this machine without --key-file to save a copy.\n"
+	want := "warning: this machine has no saved copy of the current state key " + currentID + ". Run remote kedgr setup for demo/dev from this machine without --key-file to save a copy.\n"
 	run := func(warning string) {
 		t.Helper()
 		var out, errs bytes.Buffer
@@ -55,7 +55,7 @@ func TestDoctorWarnsUntilTheCurrentKeyCopyExists(t *testing.T) {
 
 func TestDoctorKeyCopyWarningKeepsJSONAndExitCode(t *testing.T) {
 	home := t.TempDir()
-	dir := filepath.Join(home, ".berthy", "keys")
+	dir := filepath.Join(home, ".kedgr", "keys")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestDoctorKeyCopyWarningKeepsJSONAndExitCode(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.KeyID != "fedcba9876543210" || len(got.Checks) != 1 || got.Checks[0] != checks[0] || code != wantCode {
 				t.Fatalf("code %d report %q error %v", code, out.String(), err)
 			}
-			want := "warning: this machine has no saved copy of the current state key fedcba9876543210. Run remote berthy setup for demo/dev from this machine without --key-file to save a copy.\n"
+			want := "warning: this machine has no saved copy of the current state key fedcba9876543210. Run remote kedgr setup for demo/dev from this machine without --key-file to save a copy.\n"
 			if errs.String() != want {
 				t.Fatalf("stderr %q, want %q", errs.String(), want)
 			}

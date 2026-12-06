@@ -8,12 +8,12 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/schedule"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/schedule"
+	"kedgr/internal/state"
 )
 
 const (

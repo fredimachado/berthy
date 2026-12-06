@@ -91,7 +91,7 @@ func TestApprovalsListPendingFirstFilterAndExpire(t *testing.T) {
 	if err != nil || len(all) != 2 || all[0].Summary != "fresh" || all[1].Status != "expired" {
 		t.Fatalf("all: %+v %v", all, err)
 	}
-	if actions := auditActions(t, s); actions[len(actions)-1] != "berthy approval_expired" {
+	if actions := auditActions(t, s); actions[len(actions)-1] != "kedgr approval_expired" {
 		t.Fatalf("audit: %v", actions)
 	}
 	// Past its expiry the same request is no longer pending.

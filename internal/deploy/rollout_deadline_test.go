@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 type cutoffReader struct {

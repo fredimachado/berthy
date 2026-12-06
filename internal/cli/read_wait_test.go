@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/dialtest"
-	"berthy/internal/scope"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/scope"
 	"bytes"
 	"context"
 	"encoding/json"

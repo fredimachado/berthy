@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"berthy/internal/api"
+	"kedgr/internal/api"
 	"context"
 	"encoding/json"
 	"errors"

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // fakeReacher answers every Reach with err and every Get with get (nil: ready), and records what it was asked.

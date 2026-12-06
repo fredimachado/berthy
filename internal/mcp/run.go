@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,8 +27,8 @@ type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
 
-// readOnly is how every stderr reason starts: berthy mcp offers read tools only.
-const readOnly = "berthy mcp offers read tools only: "
+// readOnly is how every stderr reason starts: kedgr mcp offers read tools only.
+const readOnly = "kedgr mcp offers read tools only: "
 
 // writeAccess decides from the agent's description of the token whether the server offers execute_resource_command. reason is
 // the one stderr line when it does not, and "" when it does; it never holds the token.
@@ -38,7 +38,7 @@ func writeAccess(id agentclient.Identity, err error, t *agentclient.Target) (wri
 		switch {
 		case errors.As(err, &statusErr):
 			if statusErr.Status == http.StatusNotFound {
-				return false, readOnly + "the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)"
+				return false, readOnly + "the agent cannot describe the token; it may run an older release (upgrade it with kedgr setup)"
 			}
 			return false, readOnly + fmt.Sprintf("cannot verify the token: agent returned HTTP %d", statusErr.Status)
 		case errors.Is(err, agentclient.ErrInvalidResponse):
@@ -48,7 +48,7 @@ func writeAccess(id agentclient.Identity, err error, t *agentclient.Target) (wri
 		}
 	}
 	if !id.Agent {
-		return false, readOnly + "the token is not an agent token, so the agent would not hold its changes for approval; give berthy mcp a token made with berthy token create --agent"
+		return false, readOnly + "the token is not an agent token, so the agent would not hold its changes for approval; give kedgr mcp a token made with kedgr token create --agent"
 	}
 	if id.Scope == "deploy" || id.Scope == "admin" {
 		return true, ""
@@ -56,7 +56,7 @@ func writeAccess(id agentclient.Identity, err error, t *agentclient.Target) (wri
 	return false, readOnly + "the agent token has the read scope; execute_resource_command needs deploy or admin"
 }
 
-// Run is "berthy mcp -e ENV [--project NAME] [--config CONFIG] [--manifest-dir DIR]": it serves MCP over stdin and stdout until
+// Run is "kedgr mcp -e ENV [--project NAME] [--config CONFIG] [--manifest-dir DIR]": it serves MCP over stdin and stdout until
 // stdin ends or the process is stopped. Nothing but protocol messages goes to stdout; every other line goes to stderr, and none
 // holds the token.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -104,7 +104,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		if strings.HasPrefix(err.Error(), "no token for ") {
-			fmt.Fprintln(stderr, "berthy mcp reads the token variable only: give it an agent token made with berthy token create --agent")
+			fmt.Fprintln(stderr, "kedgr mcp reads the token variable only: give it an agent token made with kedgr token create --agent")
 		}
 		return 1
 	}

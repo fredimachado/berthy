@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // aliasFixture holds an agent config and its state paths in a temp directory.

@@ -51,10 +51,10 @@ func TestConfigShowOriginNamesTheFileAndLineOfEachValue(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
 	}
 	cases := []struct{ path, value, place string }{
-		{"project", "project: demo", "berthy.yml:1"},
-		{"apps.api.env.plain.LOG_LEVEL", "apps.api.env.plain.LOG_LEVEL: info", "berthy.yml:9"},
-		{"apps.api.env.secret", `apps.api.env.secret: ["JWT_SIGNING_KEY","DATABASE_URL"]`, "berthy.yml:11"},
-		{"apps.api.roles.web.replicas", "apps.api.roles.web.replicas: 2", "berthy.prod.yml:5"},
+		{"project", "project: demo", "kedgr.yml:1"},
+		{"apps.api.env.plain.LOG_LEVEL", "apps.api.env.plain.LOG_LEVEL: info", "kedgr.yml:9"},
+		{"apps.api.env.secret", `apps.api.env.secret: ["JWT_SIGNING_KEY","DATABASE_URL"]`, "kedgr.yml:11"},
+		{"apps.api.roles.web.replicas", "apps.api.roles.web.replicas: 2", "kedgr.prod.yml:5"},
 		{"apps.api.deploy.drain_timeout", "apps.api.deploy.drain_timeout: 30s", "default"},
 	}
 	for _, c := range cases {
@@ -91,13 +91,13 @@ func TestConfigShowOriginJSONCarriesFileAndLine(t *testing.T) {
 	for _, o := range got {
 		byPath[o["path"].(string)] = o
 	}
-	if o := byPath["apps.api.roles.web.replicas"]; o["file"] != "berthy.prod.yml" || o["line"] != float64(5) || o["value"] != float64(2) {
+	if o := byPath["apps.api.roles.web.replicas"]; o["file"] != "kedgr.prod.yml" || o["line"] != float64(5) || o["value"] != float64(2) {
 		t.Errorf("replicas: %v", o)
 	}
 	if o := byPath["apps.api.deploy.drain_timeout"]; o["value"] != "30s" || o["file"] != nil || o["line"] != nil {
 		t.Errorf("a default has no file and no line: %v", o)
 	}
-	if o := byPath["apps.api.env.secret"]; o["file"] != "berthy.yml" || o["line"] != float64(11) {
+	if o := byPath["apps.api.env.secret"]; o["file"] != "kedgr.yml" || o["line"] != float64(11) {
 		t.Errorf("secret: %v", o)
 	}
 }
@@ -115,7 +115,7 @@ func TestConfigValidateWarnsWhenAnOverlayListDropsAnEntry(t *testing.T) {
 	dir := validateDir(t, originBase, "apps:\n  api:\n    env:\n      secret:\n        - JWT_SIGNING_KEY\n")
 	var out, errs bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", "prod", "--manifest-dir", dir}, &out, &errs)
-	want := "warning: berthy.prod.yml:4:7: apps.api.env.secret: replaces the base list and drops DATABASE_URL\n"
+	want := "warning: kedgr.prod.yml:4:7: apps.api.env.secret: replaces the base list and drops DATABASE_URL\n"
 	if code != 0 || out.String() != "manifest valid\n" || errs.String() != want {
 		t.Fatalf("exit %d\nstdout %q\nstderr %q\nwant stderr %q", code, out.String(), errs.String(), want)
 	}

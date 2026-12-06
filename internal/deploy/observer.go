@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // OperationEvent is what the agent tells the alert channel and the telemetry backend about an operation.

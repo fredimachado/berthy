@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // Where a token is defined: the agent's configuration file, or the agent's state, which the API changes.
@@ -26,8 +26,8 @@ const (
 	originAPI    = "api"
 )
 
-// configPath is where berthy setup puts the agent's configuration, and so what a refusal to change a token of that file names.
-const configPath = "/etc/berthy/agent.json"
+// configPath is where kedgr setup puts the agent's configuration, and so what a refusal to change a token of that file names.
+const configPath = "/etc/kedgr/agent.json"
 
 var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
@@ -385,7 +385,7 @@ func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *sta
 }
 
 func refuseLastAdmin(w http.ResponseWriter, name string) {
-	writeError(w, 409, "last_admin", "token "+name+" is the last admin token: create another admin token first, or run berthy setup --new-token on the server")
+	writeError(w, 409, "last_admin", "token "+name+" is the last admin token: create another admin token first, or run kedgr setup --new-token on the server")
 }
 
 // tokenExpiryInterval is how often the monitor looks at a token's expiry.
@@ -400,9 +400,9 @@ func tokenResult(t state.Token, now time.Time) monitor.Result {
 	date := t.Expires.UTC().Format("2006-01-02")
 	switch left := t.Expires.Sub(now); {
 	case left <= 0:
-		return monitor.Result{State: monitor.Warning, Detail: "token " + t.Name + " expired on " + date + ": create a new one with berthy token create"}
+		return monitor.Result{State: monitor.Warning, Detail: "token " + t.Name + " expired on " + date + ": create a new one with kedgr token create"}
 	case left <= credentialExpiryWarning:
-		return monitor.Result{State: monitor.Warning, Detail: "token " + t.Name + " expires in " + api.HumanAge(left) + " (" + date + "): create a new one with berthy token create"}
+		return monitor.Result{State: monitor.Warning, Detail: "token " + t.Name + " expires in " + api.HumanAge(left) + " (" + date + "): create a new one with kedgr token create"}
 	}
 	return monitor.Result{State: monitor.OK, Detail: "expires " + date}
 }

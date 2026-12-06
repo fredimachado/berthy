@@ -8,7 +8,7 @@ set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
 
-overlay="$MAN/berthy.$ENVN.yml"
+overlay="$MAN/kedgr.$ENVN.yml"
 
 # newest_commit: the commit of the newest history row, as the text output prints it.
 newest_commit() { adm history web 2>&1 | sed -n 's/^commit: //p' | head -n 1; }
@@ -33,7 +33,7 @@ expect_not_contains "a clean release is not marked modified" "$hist" "modified"
 sed -i 's/LOCAL_EDIT: "0"/LOCAL_EDIT: "1"/' "$overlay"
 out=$(adm deploy web --version v2 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy from an edited overlay" 0 "$code" "$out"
-expect_contains "the warning names the overlay" "$out" "warning: the manifest has local changes: berthy.$ENVN.yml"
+expect_contains "the warning names the overlay" "$out" "warning: the manifest has local changes: kedgr.$ENVN.yml"
 expect_contains "history marks the release modified next to its commit" "$(adm history web 2>&1)" "commit: $head1 (modified)"
 
 # A --commit that is not HEAD is kept, with a warning.
@@ -44,17 +44,17 @@ expect_contains "history keeps the given commit" "$(adm history web 2>&1)" "comm
 
 # Protected: the base manifest says so and is committed; the overlay is still edited. The deploy by digest is refused
 # before anything is sent, so history does not change.
-{ base_manifest; echo "protected: true"; } > "$MAN/berthy.yml"
-git -C "$MAN" add berthy.yml
+{ base_manifest; echo "protected: true"; } > "$MAN/kedgr.yml"
+git -C "$MAN" add kedgr.yml
 git -C "$MAN" commit -q -m "protect"
 before=$(adm history web --json 2>&1)
 out=$(adm deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "a protected environment refuses local changes" 1 "$code" "$out"
-expect_contains "the refusal names the overlay" "$out" "the manifest has local changes: commit them first: berthy.$ENVN.yml"
+expect_contains "the refusal names the overlay" "$out" "the manifest has local changes: commit them first: kedgr.$ENVN.yml"
 expect_eq "the refused deploy leaves no record" "$before" "$(adm history web --json 2>&1)"
 
 # Committed, the same overlay deploys to the protected environment, and the newest release records the new HEAD.
-git -C "$MAN" add "berthy.$ENVN.yml"
+git -C "$MAN" add "kedgr.$ENVN.yml"
 git -C "$MAN" commit -q -m "overlay"
 head3=$(git -C "$MAN" rev-parse HEAD)
 out=$(adm deploy web --version "$WEB_V2_DIGEST" --manifest-dir "$MAN" 2>&1); code=$?
@@ -69,7 +69,7 @@ rm -rf "$COPY"
 mkdir -p "$COPY"
 cp -a "$MAN/." "$COPY/"
 rm -rf "$COPY/.git"
-sed -i 's/LOCAL_EDIT: "1"/LOCAL_EDIT: "2"/' "$COPY/berthy.$ENVN.yml"
+sed -i 's/LOCAL_EDIT: "1"/LOCAL_EDIT: "2"/' "$COPY/kedgr.$ENVN.yml"
 out=$(adm deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$COPY" 2>&1); code=$?
 expect_code "a manifest outside a git work tree deploys" 0 "$code" "$out"
 expect_not_contains "outside a git work tree nothing is checked" "$out" "warning:"

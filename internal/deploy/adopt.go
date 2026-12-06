@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
-// adoptableService refuses a live service that Berthy must not take over: unsafe container settings (capabilities,
+// adoptableService refuses a live service that Kedgr must not take over: unsafe container settings (capabilities,
 // privileges, secrets, host DNS and the like, isolation other than the default), host mounts, published ports, or a network
 // other than the shared one. It is called only by planAdoption, which reads the replica count and so refuses a service that
 // is not replicated itself.
@@ -88,8 +88,8 @@ const shownValueLimit = 60
 // release does not produce, which the deploy drops, and one the release produces differently, which the deploy sets. A field
 // only the release produces is normally omitted, except when the first deploy disables the Docker health check.
 // Both specs are compared as sameSpec does, with what
-// Docker adds on its own, the Berthy labels and the Swarm force-update counter set aside. Variables of the environment are
-// listed by name and their values never shown, as are the BERTHY_* ones, which every deploy sets. The log driver has its own
+// Docker adds on its own, the Kedgr labels and the Swarm force-update counter set aside. Variables of the environment are
+// listed by name and their values never shown, as are the KEDGR_* ones, which every deploy sets. The log driver has its own
 // line, as it always had.
 func specChanges(role string, live, desired json.RawMessage) []string {
 	l, ok1 := comparableSpec(live)
@@ -130,7 +130,7 @@ func specChanges(role string, live, desired json.RawMessage) []string {
 	for name, value := range liveEnv {
 		next, produced := wantEnv[name]
 		switch {
-		case strings.HasPrefix(name, "BERTHY_"):
+		case strings.HasPrefix(name, "KEDGR_"):
 		case !produced:
 			dropped = append(dropped, name)
 		case next != value:
@@ -158,7 +158,7 @@ func pick(n int, one, many string) string {
 	return many
 }
 
-// comparableSpec decodes a spec and sets aside what is not a setting of the role: the name, what Docker adds, the Berthy
+// comparableSpec decodes a spec and sets aside what is not a setting of the role: the name, what Docker adds, the Kedgr
 // labels and the force-update counter, which every restart changes.
 func comparableSpec(raw json.RawMessage) (map[string]any, bool) {
 	var v map[string]any
@@ -172,10 +172,10 @@ func comparableSpec(raw json.RawMessage) (map[string]any, bool) {
 	if task, ok := v["TaskTemplate"].(map[string]any); ok {
 		delete(task, "ForceUpdate")
 		if c, ok := task["ContainerSpec"].(map[string]any); ok {
-			dropBerthyLabels(c)
+			dropKedgrLabels(c)
 		}
 	}
-	dropBerthyLabels(v)
+	dropKedgrLabels(v)
 	if ep, ok := v["EndpointSpec"].(map[string]any); ok && ep["Mode"] == "vip" {
 		delete(ep, "Mode")
 	}
@@ -183,10 +183,10 @@ func comparableSpec(raw json.RawMessage) (map[string]any, bool) {
 	return v, true
 }
 
-func dropBerthyLabels(holder map[string]any) {
+func dropKedgrLabels(holder map[string]any) {
 	labels, _ := holder["Labels"].(map[string]any)
 	for k := range labels {
-		if strings.HasPrefix(k, "berthy.") {
+		if strings.HasPrefix(k, "kedgr.") {
 			delete(labels, k)
 		}
 	}

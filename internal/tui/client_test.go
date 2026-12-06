@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/dialtest"
-	"berthy/internal/logs"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/logs"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -351,10 +351,10 @@ func twoProjectUIConfig(t *testing.T) (cfg string, cardio, slice *atomic.Int32) 
 	}
 	cardio, slice = new(atomic.Int32), new(atomic.Int32)
 	a, b := serve(cardio), serve(slice)
-	t.Setenv("BERTHY_TEST_UI_CT", testToken)
-	t.Setenv("BERTHY_TEST_UI_SU", testToken)
+	t.Setenv("KEDGR_TEST_UI_CT", testToken)
+	t.Setenv("KEDGR_TEST_UI_SU", testToken)
 	cfg = filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_TEST_UI_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_TEST_UI_SU"}}}}}`, a.URL, b.URL)
+	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_TEST_UI_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_TEST_UI_SU"}}}}}`, a.URL, b.URL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -364,13 +364,13 @@ func twoProjectUIConfig(t *testing.T) (cfg string, cardio, slice *atomic.Int32) 
 func TestTheUIReachesTheProjectOfTheFlag(t *testing.T) {
 	cfg, cardio, slice := twoProjectUIConfig(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: cardiotennis\nnetwork: demo\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: cardiotennis\nnetwork: demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
 	var out, errs strings.Builder
 	code := Run(t.Context(), []string{"-e", "prod", "--project", "sliceup", "--config", cfg}, strings.NewReader(""), &out, &errs)
-	if code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
+	if code != 1 || !strings.Contains(errs.String(), "kedgr ui needs a terminal") {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
 	}
 	if cardio.Load() != 0 || slice.Load() != 0 {

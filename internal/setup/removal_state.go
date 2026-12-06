@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 )
 
 func cleanupReady(s *Session) error {
@@ -139,7 +139,7 @@ keys() {
 check_peers() {
 ` + checkPeers + ` || fail "$base"
 }
-owner=$(id -u berthy)
+owner=$(id -u kedgr)
 changed=no
 keys_pending=no
 state_pending=no

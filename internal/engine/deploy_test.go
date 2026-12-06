@@ -336,7 +336,7 @@ func TestTasksFilterServiceAndRetainVersion(t *testing.T) {
 }
 
 func TestNativeRegistryRead(t *testing.T) {
-	socket := os.Getenv("BERTHY_TEST_DOCKER_SOCKET")
+	socket := os.Getenv("KEDGR_TEST_DOCKER_SOCKET")
 	if socket == "" {
 		t.Skip("isolated Docker socket not selected")
 	}
@@ -372,10 +372,10 @@ func TestStopContainerUsesBoundedTimeout(t *testing.T) {
 
 func TestServiceTasksIncludesTaskGenerationLabel(t *testing.T) {
 	e := fakeEngine(func(*http.Request) (*http.Response, error) {
-		return response(200, `[{"ID":"task","ServiceID":"service","Spec":{"ContainerSpec":{"Labels":{"berthy.operation":"op1"}}}}]`), nil
+		return response(200, `[{"ID":"task","ServiceID":"service","Spec":{"ContainerSpec":{"Labels":{"kedgr.operation":"op1"}}}}]`), nil
 	})
 	tasks, err := e.ServiceTasks(context.Background(), "service")
-	if err != nil || len(tasks) != 1 || tasks[0].Labels["berthy.operation"] != "op1" {
+	if err != nil || len(tasks) != 1 || tasks[0].Labels["kedgr.operation"] != "op1" {
 		t.Fatalf("task generation not returned: %+v, %v", tasks, err)
 	}
 }

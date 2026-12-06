@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/keywrap"
+	"kedgr/internal/keywrap"
 )
 
 // funcRunner is a Runner whose script runs are answered by run.

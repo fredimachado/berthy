@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 const (
@@ -161,7 +161,7 @@ func TestComposeEnvFileGivesTheFilledTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "BERTHY_APP='db'\nBERTHY_ENVIRONMENT='test'\nBERTHY_NETWORK='berthy'\nBERTHY_PROJECT='shop'\nA_PLAIN='x'\nDATABASE_URL='" + templateFilled + "'\n"
+	want := "KEDGR_APP='db'\nKEDGR_ENVIRONMENT='test'\nKEDGR_NETWORK='kedgr'\nKEDGR_PROJECT='shop'\nA_PLAIN='x'\nDATABASE_URL='" + templateFilled + "'\n"
 	if string(raw) != want {
 		t.Fatalf("environment file %q, want %q", raw, want)
 	}

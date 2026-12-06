@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os"
 
-	"berthy/internal/agent"
-	"berthy/internal/api"
+	"kedgr/internal/agent"
+	"kedgr/internal/api"
 )
 
 func run(args []string) error {

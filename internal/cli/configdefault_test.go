@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 // isolatedUserConfig points the user configuration directory at a new temporary directory for the rest of the test, clears
-// BERTHY_CONFIG, and returns the path of that directory as os.UserConfigDir reports it. No test reads the configuration of
+// KEDGR_CONFIG, and returns the path of that directory as os.UserConfigDir reports it. No test reads the configuration of
 // the person who runs the tests.
 func isolatedUserConfig(t *testing.T) string {
 	t.Helper()
@@ -32,17 +32,17 @@ func isolatedUserConfig(t *testing.T) string {
 }
 
 // writeDefaultConfig writes a CLI configuration for dev at url into the user configuration directory, where the CLI looks
-// for it when neither --config nor BERTHY_CONFIG is given.
+// for it when neither --config nor KEDGR_CONFIG is given.
 func writeDefaultConfig(t *testing.T, dir, url string) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, "berthy"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "kedgr"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "berthy", "config.json")
-	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, url)), 0o600); err != nil {
+	path := filepath.Join(dir, "kedgr", "config.json")
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, url)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return path
 }
 
@@ -108,7 +108,7 @@ func TestFlagWinsOverTheEnvironmentVariableAndTheDefaultFile(t *testing.T) {
 
 func TestRemoteCommandNamesTheDefaultFileWhenItIsMissing(t *testing.T) {
 	dir := isolatedUserConfig(t)
-	want := filepath.Join(dir, "berthy", "config.json")
+	want := filepath.Join(dir, "kedgr", "config.json")
 	for _, args := range [][]string{{"ps", "-e", "dev"}, {"history", "api", "-e", "dev"}} {
 		var out, errs bytes.Buffer
 		if code := Run(args, &out, &errs); code != 1 || !strings.Contains(errs.String(), want) || out.Len() != 0 {

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"berthy/internal/api"
-	"berthy/internal/logctx"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/logctx"
+	"kedgr/internal/state"
 )
 
 // Cancelling an operation.

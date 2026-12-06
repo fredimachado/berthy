@@ -11,9 +11,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // readyManifest is webManifest with role web on port 8080. With ready, the role has readiness on /healthz within 5s.

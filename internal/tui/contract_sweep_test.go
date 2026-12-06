@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func encodeSweepResponse(t *testing.T, v any) []byte {

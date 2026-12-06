@@ -26,7 +26,7 @@ func TestDryRunTextAndStructuredResultCarryTheDiff(t *testing.T) {
 func TestHeldResultCarriesTheDiff(t *testing.T) {
 	agent, u := newFakeAgent(t)
 	agent.onFunc("POST", "deploys", func(request) reply {
-		return reply{Status: 202, Header: map[string]string{"Berthy-Approval": "pending"},
+		return reply{Status: 202, Header: map[string]string{"Kedgr-Approval": "pending"},
 			Body: `{"approval_id":"apr-123","expires":"2026-11-16T12:00:00Z","plan":` + diffPlanJSON + `}`}
 	})
 	cs := connect(t, testConfig(u, manifestDir(t)))

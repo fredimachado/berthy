@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestWithoutHostedPreservesEveryOtherByte(t *testing.T) {
-	const pre = "{\r\n \"listen\" : \"127.0.0.1:7710\", \"cluster\":{\"state_dir\":\"/var/lib/berthy/cluster/state\",\"key_file\":\"/var/lib/berthy/cluster/key\"}, \"environments\":[\n  "
+	const pre = "{\r\n \"listen\" : \"127.0.0.1:7710\", \"cluster\":{\"state_dir\":\"/var/lib/kedgr/cluster/state\",\"key_file\":\"/var/lib/kedgr/cluster/key\"}, \"environments\":[\n  "
 	const post = "\n ], \"compose_command\" : [\"docker\",\"com\\u0070ose\"]}\n"
 	first := removalHostedJSON("alpha", "dev", "/custom/one", "1")
 	middle := strings.ReplaceAll(removalHostedJSON("beta", "dev", "/custom/two", "2"), ",", " ,\n   ")
@@ -40,7 +40,7 @@ func TestWithoutHostedPreservesEveryOtherByte(t *testing.T) {
 }
 
 func TestWithoutHostedRefusesUnknownLastAndAmbiguousInput(t *testing.T) {
-	const pre = `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},"environments":[`
+	const pre = `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[`
 	first := removalHostedJSON("alpha", "dev", "/one", "1")
 	middle := removalHostedJSON("beta", "dev", "/two", "2")
 	raw := pre + first + "," + middle + "]}"
@@ -79,19 +79,19 @@ func TestAppliedAppsProbeIsBoundedAndFailsClosed(t *testing.T) {
 		want        string
 	}{
 		{"empty", "empty\n", 0, ""},
-		{"applied", "applied\n", 0, "berthy destroy --project alpha -e dev --confirm alpha/dev --allow-recreate"},
+		{"applied", "applied\n", 0, "kedgr destroy --project alpha -e dev --confirm alpha/dev --allow-recreate"},
 		{"no reply", "", 0, "could not verify applied apps"},
 		{"missing newline", "empty", 0, "could not verify applied apps"},
 		{"extra bytes", "payload\nempty\n", 0, "could not verify applied apps"},
 		{"unexpected reply", "payload\n", 0, "could not verify applied apps"},
 		{"failed with a valid reply", "empty\n", 1, "could not verify applied apps"},
-		{"older installed binary", "payload\n", 2, "upgrade the server with berthy setup"},
+		{"older installed binary", "payload\n", 2, "upgrade the server with kedgr setup"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
 			r := funcRunner{run: func(script string, stdin io.Reader) Result {
 				calls++
-				want := "exec setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/berthy agent has-applied-apps 'alpha' 'dev' " + shellQuote("/custom/it's here")
+				want := "exec setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent has-applied-apps 'alpha' 'dev' " + shellQuote("/custom/it's here")
 				if stdin != nil || !strings.Contains(script, want) {
 					t.Fatalf("unexpected probe command: %q", script)
 				}

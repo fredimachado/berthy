@@ -1,8 +1,8 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/registrycheck"
+	"kedgr/internal/api"
+	"kedgr/internal/registrycheck"
 	"context"
 	"errors"
 	"github.com/distribution/reference"

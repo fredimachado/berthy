@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 func TestOlderAgentFallbackStylesOnlyFixedGuidance(t *testing.T) {
@@ -50,7 +50,7 @@ func TestOlderAgentFallbackStylesOnlyFixedGuidance(t *testing.T) {
 		}
 	}
 	t.Run("redaction", func(t *testing.T) {
-		t.Setenv("BERTHY_TEST_TOKEN", "release")
+		t.Setenv("KEDGR_TEST_TOKEN", "release")
 		for _, command := range []string{"ps", "restart", "token"} {
 			var out, errs bytes.Buffer
 			args := []string{command}
@@ -62,7 +62,7 @@ func TestOlderAgentFallbackStylesOnlyFixedGuidance(t *testing.T) {
 			}
 			args = append(args, "-e", "dev", "--config", cfg)
 			code := Run(args, &out, &errs)
-			want := "agent returned HTTP 404: the agent runs an older [redacted] than this CLI; upgrade it with berthy setup\n"
+			want := "agent returned HTTP 404: the agent runs an older [redacted] than this CLI; upgrade it with kedgr setup\n"
 			if code != 1 || out.Len() != 0 || errs.String() != want {
 				t.Fatalf("%s: %d %q %q", command, code, out.String(), errs.String())
 			}

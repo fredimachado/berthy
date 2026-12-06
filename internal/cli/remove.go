@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // printRemovePlan shows what removing an app would delete and what it would leave. Every name comes from the agent, so it
@@ -119,7 +119,7 @@ func printDestroyPlan(out, errout io.Writer, data []byte, env string) int {
 			}
 		}
 	}
-	fmt.Fprintln(out, "kept: secrets, the state database and history, the shared network, Docker objects Berthy did not create")
+	fmt.Fprintln(out, "kept: secrets, the state database and history, the shared network, Docker objects Kedgr did not create")
 	section("blockers:", d.Blockers)
 	return 0
 }

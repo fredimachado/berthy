@@ -12,8 +12,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // ErrMoved means the checked key folder no longer names the published copy.
@@ -21,7 +21,7 @@ var ErrMoved = errors.New("the key folder changed while the copy was written")
 
 // Test hooks are set only by tests that do not run concurrently.
 var afterPin func()
-var afterVerifyBerthy func()
+var afterVerifyKedgr func()
 var beforeCleanup func()
 var syncDir = syncDirectory
 var publish = linkFile
@@ -34,12 +34,12 @@ type staging struct {
 
 // FileName names a copy without exposing its key.
 func FileName(id scope.ID, keyID string) string {
-	return "berthy." + id.Project + "." + id.Environment + "." + keyID + ".key"
+	return "kedgr." + id.Project + "." + id.Environment + "." + keyID + ".key"
 }
 
 // Present checks only the named copy, without reading it or creating directories.
 func Present(home string, id scope.ID, keyID string) (bool, error) {
-	path := appendComponent(appendComponent(appendComponent(home, ".berthy"), "keys"), FileName(id, keyID))
+	path := appendComponent(appendComponent(appendComponent(home, ".kedgr"), "keys"), FileName(id, keyID))
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -85,8 +85,8 @@ func Save(home string, id scope.ID, key []byte) (string, bool, error) {
 		return "", false, cannotWrite(home, err)
 	}
 	defer h.Close()
-	bp := appendComponent(home, ".berthy")
-	b, err := childDir(h, ".berthy", bp, home)
+	bp := appendComponent(home, ".kedgr")
+	b, err := childDir(h, ".kedgr", bp, home)
 	if err != nil {
 		return "", false, err
 	}
@@ -113,17 +113,17 @@ func Save(home string, id scope.ID, key []byte) (string, bool, error) {
 	return path, created, nil
 }
 
-func verifyPath(home, berthy, keys, file *os.File, name string) error {
-	b, err := openDir(home, ".berthy")
+func verifyPath(home, kedgr, keys, file *os.File, name string) error {
+	b, err := openDir(home, ".kedgr")
 	if err != nil {
 		return ErrMoved
 	}
 	defer b.Close()
-	if !samePrivate(b, berthy, true) {
+	if !samePrivate(b, kedgr, true) {
 		return ErrMoved
 	}
-	if afterVerifyBerthy != nil {
-		afterVerifyBerthy()
+	if afterVerifyKedgr != nil {
+		afterVerifyKedgr()
 	}
 	k, err := openDir(b, "keys")
 	if err != nil {
@@ -147,7 +147,7 @@ func verifyPath(home, berthy, keys, file *os.File, name string) error {
 		expected *os.File
 		dir      bool
 	}{
-		{k, name, f, false}, {b, "keys", k, true}, {home, ".berthy", b, true},
+		{k, name, f, false}, {b, "keys", k, true}, {home, ".kedgr", b, true},
 	} {
 		var current *os.File
 		if c.dir {

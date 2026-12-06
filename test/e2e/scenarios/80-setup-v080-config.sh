@@ -6,10 +6,10 @@ set -euo pipefail
 umask 077
 
 . "$REPO/test/e2e/setup-v080-fixture.sh"
-private=$(mktemp -d /dev/shm/berthy-v080-config.XXXXXXXX)
+private=$(mktemp -d /dev/shm/kedgr-v080-config.XXXXXXXX)
 build_dir=$(mktemp -d "$RUN/v080-config-build.XXXXXXXX")
-old="$build_dir/berthy-v080"
-candidate="$build_dir/berthy-v090"
+old="$build_dir/kedgr-v080"
+candidate="$build_dir/kedgr-v090"
 build_v080 "$old"
 stamped "$candidate" v0.9.0 "$SRC"
 start_setup_fixture
@@ -17,8 +17,8 @@ start_setup_fixture
 project=$PROJECT
 cfg="$private/config.json"
 manifest="$private/manifest"
-base_manifest > "$manifest/berthy.yml"
-cat >> "$manifest/berthy.yml" <<'YML'
+base_manifest > "$manifest/kedgr.yml"
+cat >> "$manifest/kedgr.yml" <<'YML'
     env:
       secret:
         - DATABASE_URL: WEB_DB
@@ -35,7 +35,7 @@ hosted_history() { cli "$1" history web --json 2> "$private/history.stderr"; }
 label="v0.8.0 installs without cluster configuration"
 install_setup_pair "$old" "$private/install.json"
 check agent_version "$old" v0.8.0
-agent_config=/etc/berthy/agent.json
+agent_config=/etc/kedgr/agent.json
 inside cat "$agent_config" > "$private/original.json"
 check jq -e 'has("environments") and (has("cluster") | not)' "$private/original.json"
 pass "$label"
@@ -47,9 +47,9 @@ pass "$label"
 
 label="the picker falls back for the v0.8.0 agent"
 picker_cfg=$private/picker.json
-unset BERTHY_PICKER_UNUSED_TOKEN
+unset KEDGR_PICKER_UNUSED_TOKEN
 jq --arg p "$PROJECT" --arg e "$ENVN" --arg other "$PROJECT-two" \
-  '.projects[$other].environments[$e] = (.projects[$p].environments[$e] | .token_env = "BERTHY_PICKER_UNUSED_TOKEN")' "$cfg" > "$picker_cfg"
+  '.projects[$other].environments[$e] = (.projects[$p].environments[$e] | .token_env = "KEDGR_PICKER_UNUSED_TOKEN")' "$cfg" > "$picker_cfg"
 token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env' "$cfg")
 cat > "$private/picker-script.json" <<JSON
 [
@@ -61,7 +61,7 @@ cat > "$private/picker-script.json" <<JSON
   {"keys": ["q"]}
 ]
 JSON
-"$TUI_BIN" --command "$candidate ui --config $picker_cfg" --env BERTHY_ENV= --size 200x40 \
+"$TUI_BIN" --command "$candidate ui --config $picker_cfg" --env KEDGR_ENV= --size 200x40 \
   --script "$private/picker-script.json" --out "$private/picker-output" --timeout 60s --redact-env "$token_env" \
   > "$private/picker-driver.log" 2>&1 || die "picker did not open the configured dashboard"
 check grep -F "$PROJECT/$ENVN" "$private"/picker-output/*dashboard*.txt
@@ -90,7 +90,7 @@ check jq -e '.ok and any(.steps[]; .step == "config" and .status == "changed")' 
 check test "$(curl_local -o /dev/null -w '%{http_code}' "http://$ip:7710/healthz")" = 200
 check agent_version "$candidate" v0.9.0
 inside cat "$agent_config.prev" | cmp -s "$private/original.json" - || die "previous config differs from the v0.8.0 bytes"
-cluster=/var/lib/berthy/cluster
+cluster=/var/lib/kedgr/cluster
 inside cat "$agent_config" | jq -e --arg d "$cluster" \
   '.cluster.state_dir == ($d + "/state") and .cluster.key_file == ($d + "/key")' >/dev/null || die "wrong cluster paths"
 check test "$(inside stat -c %s "$cluster/key")" -eq 32

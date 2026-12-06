@@ -31,8 +31,8 @@ import (
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/proto"
 
-	"berthy/internal/metrics"
-	"berthy/internal/state"
+	"kedgr/internal/metrics"
+	"kedgr/internal/state"
 )
 
 const containerID = "0123456789abcdef0123"
@@ -198,11 +198,11 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 	checkPoint(t, points, "system.filesystem.usage", map[string]string{"system.filesystem.mountpoint": "/", "system.filesystem.state": "used"}, 750)
 	checkPoint(t, points, "system.filesystem.usage", map[string]string{"system.filesystem.mountpoint": "/", "system.filesystem.state": "free"}, 250)
 	checkPoint(t, points, "system.filesystem.usage", map[string]string{"system.filesystem.mountpoint": "/byte-only", "system.filesystem.state": "free"}, 1000)
-	checkPoint(t, points, "berthy.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/"}, 1234)
-	checkPoint(t, points, "berthy.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/"}, 56)
-	checkPoint(t, points, "berthy.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 500)
-	checkPoint(t, points, "berthy.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 0)
-	for _, name := range []string{"berthy.filesystem.inodes.total", "berthy.filesystem.inodes.free"} {
+	checkPoint(t, points, "kedgr.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/"}, 1234)
+	checkPoint(t, points, "kedgr.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/"}, 56)
+	checkPoint(t, points, "kedgr.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 500)
+	checkPoint(t, points, "kedgr.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 0)
+	for _, name := range []string{"kedgr.filesystem.inodes.total", "kedgr.filesystem.inodes.free"} {
 		if len(points[name]) != 2 {
 			t.Errorf("%s: got %d points, want 2 counted mounts", name, len(points[name]))
 		}
@@ -216,10 +216,10 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 	checkPoint(t, points, "container.memory.limit", map[string]string{"container.id": "0123456789ab"}, 1000)
 	checkPoint(t, points, "container.network.io", map[string]string{"container.id": "0123456789ab", "network.io.direction": "transmit"}, 20)
 	checkPoint(t, points, "container.disk.io", map[string]string{"container.id": "0123456789ab", "disk.io.direction": "write"}, 40)
-	checkPoint(t, points, "berthy.check.state", map[string]string{"berthy.check": "disk:/"}, 0)
-	checkPoint(t, points, "berthy.check.state", map[string]string{"berthy.check": "peer:prod"}, 1)
-	checkPoint(t, points, "berthy.check.state", map[string]string{"berthy.check": "probe:web"}, 2)
-	checkPoint(t, points, "berthy.check.state", map[string]string{"berthy.check": "restarts:api-web"}, -1)
+	checkPoint(t, points, "kedgr.check.state", map[string]string{"kedgr.check": "disk:/"}, 0)
+	checkPoint(t, points, "kedgr.check.state", map[string]string{"kedgr.check": "peer:prod"}, 1)
+	checkPoint(t, points, "kedgr.check.state", map[string]string{"kedgr.check": "probe:web"}, 2)
+	checkPoint(t, points, "kedgr.check.state", map[string]string{"kedgr.check": "restarts:api-web"}, -1)
 
 	for name, pts := range points {
 		for _, p := range pts {
@@ -231,7 +231,7 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 	counters := map[string]bool{"system.disk.io": true, "system.network.io": true, "container.network.io": true, "container.disk.io": true}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if strings.HasPrefix(m.Name, "berthy.filesystem.inodes.") {
+			if strings.HasPrefix(m.Name, "kedgr.filesystem.inodes.") {
 				if _, ok := m.Data.(metricdata.Gauge[int64]); !ok || m.Unit != "{inode}" {
 					t.Errorf("%s: data %T unit %q, want int64 gauge with unit {inode}", m.Name, m.Data, m.Unit)
 				}
@@ -427,7 +427,7 @@ func TestTheResourceHasTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, resource := decodeRequests(rc.snapshot())
-	if resource["berthy.project"] != "demo" || resource["deployment.environment.name"] != "lab" {
+	if resource["kedgr.project"] != "demo" || resource["deployment.environment.name"] != "lab" {
 		t.Fatalf("resource %v", resource)
 	}
 }
@@ -448,7 +448,7 @@ func TestExportDeliversMetricsWithHeaders(t *testing.T) {
 		t.Fatalf("content type %q", got)
 	}
 	points, resource := decodeRequests(reqs)
-	for k, want := range map[string]string{"service.name": "berthy-agent", "deployment.environment.name": "lab"} {
+	for k, want := range map[string]string{"service.name": "kedgr-agent", "deployment.environment.name": "lab"} {
 		if resource[k] != want {
 			t.Errorf("resource %s = %q, want %q", k, resource[k], want)
 		}
@@ -459,14 +459,14 @@ func TestExportDeliversMetricsWithHeaders(t *testing.T) {
 	checkPoint(t, points, "system.cpu.utilization", nil, 0.25)
 	checkPoint(t, points, "system.memory.usage", map[string]string{"system.memory.state": "used"}, 600)
 	checkPoint(t, points, "system.filesystem.usage", map[string]string{"system.filesystem.mountpoint": "/", "system.filesystem.state": "free"}, 250)
-	checkPoint(t, points, "berthy.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/"}, 1234)
-	checkPoint(t, points, "berthy.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/"}, 56)
-	checkPoint(t, points, "berthy.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 500)
-	checkPoint(t, points, "berthy.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 0)
+	checkPoint(t, points, "kedgr.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/"}, 1234)
+	checkPoint(t, points, "kedgr.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/"}, 56)
+	checkPoint(t, points, "kedgr.filesystem.inodes.total", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 500)
+	checkPoint(t, points, "kedgr.filesystem.inodes.free", map[string]string{"system.filesystem.mountpoint": "/full-inodes"}, 0)
 	checkPoint(t, points, "system.network.io", map[string]string{"network.io.direction": "transmit"}, 200)
 	checkPoint(t, points, "container.memory.usage", map[string]string{"container.id": "0123456789ab"}, 300)
-	checkPoint(t, points, "berthy.check.state", map[string]string{"berthy.check": "probe:web"}, 2)
-	checkPoint(t, points, "berthy.check.state", map[string]string{"berthy.check": "restarts:api-web"}, -1)
+	checkPoint(t, points, "kedgr.check.state", map[string]string{"kedgr.check": "probe:web"}, 2)
+	checkPoint(t, points, "kedgr.check.state", map[string]string{"kedgr.check": "restarts:api-web"}, -1)
 }
 
 func TestReconfigurationSwitchesEndpointAndStopsWhenOff(t *testing.T) {
@@ -662,7 +662,7 @@ func (f failingMetricExporter) Export(context.Context, *metricdata.ResourceMetri
 func (f failingMetricExporter) Shutdown(context.Context) error { return nil }
 
 func TestSDKDoesNotPrintReportedMetricFailures(t *testing.T) {
-	const childMode = "BERTHY_TEST_METRIC_SDK"
+	const childMode = "KEDGR_TEST_METRIC_SDK"
 	const privateBody = "private-periodic-collector-response"
 	const privateSDK = "private-unrelated-sdk-error"
 	const privateHeader = "private-sdk-header-bearer"

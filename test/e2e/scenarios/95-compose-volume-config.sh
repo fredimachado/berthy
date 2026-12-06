@@ -41,7 +41,7 @@ retention() { d volume inspect --format '{{index .Labels "backup.retention"}}' "
 # integer.
 applied_id() {
   local row
-  row=$(curl_local -f -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/applied/db") &&
+  row=$(curl_local -f -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/applied/db") &&
     jq -ser 'if length == 1 and (.[0] | type) == "object" and (.[0].id | type) == "number" and .[0].id > 0 and (.[0].id | floor) == .[0].id
       then .[0].id else error("not exactly one applied release") end' <<<"$row"
 }

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 // TestHistoryRowsCarryTheLocalChangesFlagOnlyWhenSet: a release or a failed deploy from a checkout with local changes says so,

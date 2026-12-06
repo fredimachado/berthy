@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/scope"
-	"berthy/internal/version"
+	"kedgr/internal/scope"
+	"kedgr/internal/version"
 
 	"github.com/distribution/reference"
 	"go.yaml.in/yaml/v3"
@@ -28,14 +28,14 @@ import (
 
 const maxInput = 1 << 20
 
-// TunnelTokenSecret is the reserved secret name for the tunnel token Berthy fetches for the connector.
+// TunnelTokenSecret is the reserved secret name for the tunnel token Kedgr fetches for the connector.
 const TunnelTokenSecret = "TUNNEL_TOKEN"
 
-// ConnectorAppName is the app Berthy runs for the managed ingress connector.
+// ConnectorAppName is the app Kedgr runs for the managed ingress connector.
 const ConnectorAppName = "ingress"
 
-// berthyEnvPrefix starts the environment names Berthy sets in every image app's containers. An app may not declare them.
-const berthyEnvPrefix = "BERTHY_"
+// kedgrEnvPrefix starts the environment names Kedgr sets in every image app's containers. An app may not declare them.
+const kedgrEnvPrefix = "KEDGR_"
 
 // ConnectorMetricsPort is the port the connector serves metrics and its readiness check on, inside its container.
 const ConnectorMetricsPort = 20241
@@ -60,7 +60,7 @@ type Manifest struct {
 	Ingress      *Ingress                  `json:"ingress,omitempty" yaml:"ingress,omitempty"`
 	Aliases      map[string]string         `json:"aliases,omitempty" yaml:"aliases,omitempty"`
 
-	// MinVersion is the oldest Berthy release this manifest works with, such as "0.9.0". The CLI and the agent refuse a manifest
+	// MinVersion is the oldest Kedgr release this manifest works with, such as "0.9.0". The CLI and the agent refuse a manifest
 	// that needs a newer release before they send or change anything.
 	MinVersion string `json:"min_version,omitempty" yaml:"min_version,omitempty"`
 
@@ -68,7 +68,7 @@ type Manifest struct {
 	// when empty. Location gives the zone and ParseSchedule a schedule in it.
 	Timezone string `json:"timezone,omitempty" yaml:"timezone,omitempty"`
 
-	// Connector marks the manifest Berthy builds to run the ingress connector. It is never read from JSON or YAML.
+	// Connector marks the manifest Kedgr builds to run the ingress connector. It is never read from JSON or YAML.
 	Connector bool `json:"-" yaml:"-"`
 }
 
@@ -103,7 +103,7 @@ type App struct {
 	Deploy      Deploy          `json:"deploy,omitempty" yaml:"deploy,omitempty"`
 	Hooks       Hooks           `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 	Migrations  *Migrations     `json:"migrations,omitempty" yaml:"migrations,omitempty"`
-	// DependsOn names the apps that a deploy of every app runs before this one. It orders `berthy deploy` without an app
+	// DependsOn names the apps that a deploy of every app runs before this one. It orders `kedgr deploy` without an app
 	// and nothing else: a deploy of one app does not deploy or check its dependencies.
 	DependsOn []string `json:"depends_on,omitempty" yaml:"depends_on,omitempty"`
 }
@@ -133,7 +133,7 @@ type Resources struct {
 	Memory string `json:"memory,omitempty" yaml:"memory,omitempty"`
 }
 
-// Logging is a role's log driver and options. It replaces Berthy's default log rotation for the role.
+// Logging is a role's log driver and options. It replaces Kedgr's default log rotation for the role.
 type Logging struct {
 	Driver  string            `json:"driver" yaml:"driver"`
 	Options map[string]string `json:"options,omitempty" yaml:"options,omitempty"`
@@ -637,7 +637,7 @@ var minVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-
 type TooOld struct{ Need, Have string }
 
 func (e *TooOld) Error() string {
-	return fmt.Sprintf("manifest needs Berthy %s or newer; running %s", e.Need, e.Have)
+	return fmt.Sprintf("manifest needs Kedgr %s or newer; running %s", e.Need, e.Have)
 }
 
 // CheckVersion reports a *TooOld when running is a release below the manifest's min_version. A manifest without one, or a
@@ -660,7 +660,7 @@ func FilePath(file string) string { return filepath.FromSlash(strings.ReplaceAll
 // Files are the names, relative to the manifest directory, of the files Load reads for env: the base manifest, and the overlay
 // of env, which is optional.
 func Files(env string) []string {
-	return []string{"berthy.yml", "berthy." + env + ".yml"}
+	return []string{"kedgr.yml", "kedgr." + env + ".yml"}
 }
 
 // Load reads the manifest of env: the base file, and the overlay of env when there is one. A manifest that is not valid is
@@ -793,7 +793,7 @@ func LoadDetailed(dir, env string) (*Loaded, error) {
 	if err := m.CheckVersion(version.Version); err != nil {
 		var old *TooOld
 		if errors.As(err, &old) {
-			return nil, fmt.Errorf("this manifest needs Berthy %s or newer; this CLI is %s", old.Need, old.Have)
+			return nil, fmt.Errorf("this manifest needs Kedgr %s or newer; this CLI is %s", old.Need, old.Have)
 		}
 		return nil, err
 	}
@@ -807,7 +807,7 @@ func DecodeJSON(data []byte) (*Manifest, error) {
 	return decodeManifest(data, false)
 }
 
-// DecodeRelease decodes and validates a manifest that Berthy stored with a release. connector is true only for the
+// DecodeRelease decodes and validates a manifest that Kedgr stored with a release. connector is true only for the
 // connector's own release, the one manifest that may carry the tunnel token.
 func DecodeRelease(data []byte, connector bool) (*Manifest, error) {
 	return decodeManifest(data, connector)

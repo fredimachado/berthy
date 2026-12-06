@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type journalFake struct {
@@ -110,14 +110,14 @@ func (h healthFake) InspectContainerHealth(context.Context, string) (string, err
 	return h.status, nil
 }
 func TestHealthRejectsStartingContainer(t *testing.T) {
-	e := healthFake{tasks: []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": "op"}}}, status: "starting"}
+	e := healthFake{tasks: []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": "op"}}}, status: "starting"}
 	if healthyOnce(context.Background(), e, "s", "op", 1, 0) == nil {
 		t.Fatal("starting task counted healthy")
 	}
 }
 
 func TestHealthRejectsOldGeneration(t *testing.T) {
-	e := healthFake{tasks: []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": "old"}}}, status: "healthy"}
+	e := healthFake{tasks: []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": "old"}}}, status: "healthy"}
 	if healthyOnce(context.Background(), e, "s", "new", 1, 0) == nil {
 		t.Fatal("old task counted healthy")
 	}
@@ -153,8 +153,8 @@ func TestHealthWaitHonorsDeadline(t *testing.T) {
 }
 
 func TestCreatedSpecRejectsHostPrivileges(t *testing.T) {
-	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"berthy.operation":"op"}}}}`)
-	live := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"berthy.operation":"op"},"Privileges":{"CredentialSpec":{"File":"evil"}}}}}`)
+	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"kedgr.operation":"op"}}}}`)
+	live := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"kedgr.operation":"op"},"Privileges":{"CredentialSpec":{"File":"evil"}}}}}`)
 	if matchesStoredSpec(desired, live) {
 		t.Fatal("host privilege accepted")
 	}
@@ -199,8 +199,8 @@ func TestServiceSpecInheritsImageHealth(t *testing.T) {
 }
 
 func TestCreateRoleJournalsAndVerifiesHealthyGeneration(t *testing.T) {
-	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"berthy.operation":"op"}}}}`)
-	m := &mutationFake{live: engine.ServiceSnapshot{ID: "id", Spec: desired}, tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "container", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": "op"}}}}
+	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"kedgr.operation":"op"}}}}`)
+	m := &mutationFake{live: engine.ServiceSnapshot{ID: "id", Spec: desired}, tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "container", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": "op"}}}}
 	j := &journalFake{}
 	id, err := createRole(context.Background(), j, m, "op", state.Intent{Kind: "create", Name: "svc", Generation: "op", Desired: desired}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
 	if err != nil || id != "id" || len(j.saved) != 1 || m.creates != 1 {
@@ -231,7 +231,7 @@ func TestAdoptionRefusesAHostMount(t *testing.T) {
 func TestUpdateRoleUsesCurrentVersion(t *testing.T) {
 	before := json.RawMessage(`{"Name":"svc","version":"old"}`)
 	desired := json.RawMessage(`{"Name":"svc","version":"new"}`)
-	m := &mutationFake{live: engine.ServiceSnapshot{ID: "id", Version: 9, Spec: before}, tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": "op"}}}}
+	m := &mutationFake{live: engine.ServiceSnapshot{ID: "id", Version: 9, Spec: before}, tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": "op"}}}}
 	j := &journalFake{}
 	err := updateRole(context.Background(), j, m, "op", state.Intent{Kind: "update", Name: "svc", ServiceID: "id", Generation: "op", Before: before, Desired: desired}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
 	if err != nil || m.updateVersion != 9 {
@@ -297,7 +297,7 @@ func handUpdateFixture() (*handUpdateFake, state.Intent) {
 	return &handUpdateFake{
 		mutationFake: mutationFake{
 			live:  engine.ServiceSnapshot{ID: "id", Version: 9, Spec: before, UpdateStatus: engine.UpdateStatus{State: "updating"}},
-			tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "c", State: "running", DesiredState: "running", Slot: 2, Labels: map[string]string{"berthy.operation": "op"}}},
+			tasks: []engine.ServiceTask{{ServiceID: "id", ContainerID: "c", State: "running", DesiredState: "running", Slot: 2, Labels: map[string]string{"kedgr.operation": "op"}}},
 		},
 		events: make(chan engine.Event, 1),
 	}, state.Intent{Kind: "update", Name: "svc", ServiceID: "id", Generation: "op", Before: before, Desired: desired}
@@ -420,7 +420,7 @@ func TestDrainWaitsForRetiringTask(t *testing.T) {
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		e := &observedHealthFake{healthFake: healthFake{tasks: []engine.ServiceTask{{ServiceID: "s", State: "running", Labels: map[string]string{"berthy.operation": "old"}}}}}
+		e := &observedHealthFake{healthFake: healthFake{tasks: []engine.ServiceTask{{ServiceID: "s", State: "running", Labels: map[string]string{"kedgr.operation": "old"}}}}}
 		err := waitDrain(ctx, e, "s", "new")
 		if err == nil || err.Error() != "service drain deadline exceeded" {
 			t.Fatalf("drain wait error: %v", err)
@@ -559,7 +559,7 @@ func (s *seqHealth) InspectContainerHealth(context.Context, string) (string, err
 }
 
 func failedTask(id, state, generation string) engine.ServiceTask {
-	return engine.ServiceTask{ID: id, ServiceID: "s", State: state, DesiredState: "shutdown", Slot: 1, Labels: map[string]string{"berthy.operation": generation}}
+	return engine.ServiceTask{ID: id, ServiceID: "s", State: state, DesiredState: "shutdown", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}}
 }
 
 // onService returns the tasks as tasks of the service with the given ID.
@@ -571,7 +571,7 @@ func onService(id string, tasks ...engine.ServiceTask) []engine.ServiceTask {
 }
 
 func runningTask(id, generation string) engine.ServiceTask {
-	return engine.ServiceTask{ID: id, ServiceID: "s", ContainerID: "c-" + id, State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}}
+	return engine.ServiceTask{ID: id, ServiceID: "s", ContainerID: "c-" + id, State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}}
 }
 
 type rolloutObservationAt struct {
@@ -875,7 +875,7 @@ func TestWaitHealthySucceedsAfterFailuresBelowTheLimit(t *testing.T) {
 }
 
 func TestCreateRoleStopsAtTheStartAttemptLimit(t *testing.T) {
-	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"berthy.operation":"op"}}}}`)
+	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"x","Labels":{"kedgr.operation":"op"}}}}`)
 	m := &mutationFake{live: engine.ServiceSnapshot{ID: "id", Spec: desired}, tasks: onService("id", failedTask("t1", "failed", "op"), failedTask("t2", "failed", "op"))}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -899,7 +899,7 @@ func TestUpdateRoleStopsAtTheStartAttemptLimit(t *testing.T) {
 	}
 }
 
-func TestServiceSpecLetsBerthyDecideWhenAnUpdateFails(t *testing.T) {
+func TestServiceSpecLetsKedgrDecideWhenAnUpdateFails(t *testing.T) {
 	one := 1
 	b, err := serviceSpec("env", "proj", "app", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("env", "app", "web"), "op", "network", "image", func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("env", v) }, nil, manifest.Role{Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}, "start-first", "10s", nil, "")
 	if err != nil {
@@ -912,7 +912,7 @@ func TestServiceSpecLetsBerthyDecideWhenAnUpdateFails(t *testing.T) {
 	if err = json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
 	}
-	// Swarm keeps replacing a failing new task; Berthy counts them and compensates when its attempts are used up.
+	// Swarm keeps replacing a failing new task; Kedgr counts them and compensates when its attempts are used up.
 	if v.UpdateConfig["FailureAction"] != "continue" || v.UpdateConfig["Order"] != "start-first" {
 		t.Fatalf("update config %v", v.UpdateConfig)
 	}
@@ -928,7 +928,7 @@ func TestServiceSpecLetsBerthyDecideWhenAnUpdateFails(t *testing.T) {
 	}
 }
 
-// dockerStoredContainer is the shape docker service create leaves in a ContainerSpec: settings Berthy does not use are
+// dockerStoredContainer is the shape docker service create leaves in a ContainerSpec: settings Kedgr does not use are
 // present, with empty values.
 const dockerStoredContainer = `{"Image":"old","Init":false,"Hosts":[],"DNSConfig":{},"Isolation":"default","Privileges":null,"Sysctls":{},"Secrets":[],"Configs":[]}`
 

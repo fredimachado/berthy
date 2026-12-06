@@ -1,5 +1,5 @@
 #!/bin/bash
-# A change whose answer is lost is sent again with the same request id, and berthy follow finds the operation it admitted.
+# A change whose answer is lost is sent again with the same request id, and kedgr follow finds the operation it admitted.
 # A loopback proxy forwards every request to the agent and, while its drop counter is above 0, reads the agent's answer to a
 # non-dry admission and closes the connection without relaying it: the agent admitted the change, and the CLI never hears so.
 set -uo pipefail
@@ -9,7 +9,7 @@ DEST=${ENVN}c
 RUN_ID="r92-$(openssl rand -hex 16)"
 SERVICE="$PROJECT-$DEST-web-main"
 PREFIX="/v1/projects/$PROJECT/environments"
-GUIDANCE='the agent may have admitted this change: run berthy follow with this request id in the same environment to follow it instead of starting another'
+GUIDANCE='the agent may have admitted this change: run kedgr follow with this request id in the same environment to follow it instead of starting another'
 proxy_pids=()
 
 # Stop the agent before inspecting its private durable admissions, then delete only a service
@@ -58,8 +58,8 @@ PYSQL
   jq -e --arg name "$SERVICE" 'type == "object" and (.ID | type == "string" and length == 25) and (.Spec | type == "object") and .Spec.Name == $name and (.Spec.Labels | type == "object")' <<<"$spec" >/dev/null || { echo 'invalid destination service inspection' >&2; return 1; }
   id=$(jq -er '.ID' <<<"$spec") || return 1
   generation=$(jq -er --arg project "$PROJECT" --arg env "$DEST" --arg name "$SERVICE" '
-    select(.Spec.Name == $name and .Spec.Labels["berthy.project"] == $project and .Spec.Labels["berthy.environment"] == $env and .Spec.Labels["berthy.app"] == "web" and .Spec.Labels["berthy.role"] == "main") |
-    .Spec.Labels["berthy.operation"] | select(type == "string" and length > 0)' <<<"$spec") || return 0
+    select(.Spec.Name == $name and .Spec.Labels["kedgr.project"] == $project and .Spec.Labels["kedgr.environment"] == $env and .Spec.Labels["kedgr.app"] == "web" and .Spec.Labels["kedgr.role"] == "main") |
+    .Spec.Labels["kedgr.operation"] | select(type == "string" and length > 0)' <<<"$spec") || return 0
   if grep -Fxq -- "$generation" <<<"$owned"; then d service rm "$id" >/dev/null || return 1; fi
 }
 cleanup() {
@@ -275,7 +275,7 @@ expect_not_contains 'dial: no request id' "$out" 'request id:'
 expect_eq 'dial: nothing admitted' "$before" "$(ops "$STATE" "$ENVN")"
 
 # MCP: execute_resource_command resends a restart whose answer is lost and follows the operation. The ci token is an agent
-# token with the deploy scope, so berthy mcp offers writes, and the environment is unprotected, so the restart runs.
+# token with the deploy scope, so kedgr mcp offers writes, and the environment is unprotected, so the restart runs.
 proxy_config ci "$ENVN" "$port" "$RUN/ci.json" || { fail 'mcp: write config' 'jq failed'; finish; }
 drops a 1
 printf '%s\n' '[{"tool":"execute_resource_command","args":{"command":"restart","resource_name":"web"}}]' > "$RUN/92-mcp-calls.json" ||
@@ -332,7 +332,7 @@ finally:
     os.close(master)
     # Only fixture token variables exist in this child; never archive their values.
     for key, value in os.environ.items():
-        if key.startswith('BERTHY_') and 'TOKEN' in key and value:
+        if key.startswith('KEDGR_') and 'TOKEN' in key and value:
             data = data.replace(value.encode(), b'[redacted]')
     with open(log, 'wb') as f: f.write(data)
 sys.exit(code)

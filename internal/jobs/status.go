@@ -6,9 +6,9 @@ import (
 	"slices"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // RunStatus converts a stored run to its API form.
@@ -80,5 +80,5 @@ func LogsHint(job string, run state.JobRun) string {
 	if !run.HasOutput {
 		return ""
 	}
-	return ": berthy job logs " + job + " shows its output"
+	return ": kedgr job logs " + job + " shows its output"
 }

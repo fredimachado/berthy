@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strings"
 
-	"berthy/internal/fsretry"
-	"berthy/internal/scope"
+	"kedgr/internal/fsretry"
+	"kedgr/internal/scope"
 )
 
 var tokenEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

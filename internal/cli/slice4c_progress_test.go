@@ -14,9 +14,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/manifest"
 )
 
 // Start the process signal receiver outside any synctest bubble.

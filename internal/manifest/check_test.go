@@ -117,12 +117,12 @@ func TestProblemString(t *testing.T) {
 		p    Problem
 		want string
 	}{
-		{Problem{Path: "apps.api.roles.web.port", Message: "app api role web: invalid settings", File: "berthy.prod.yml", Line: 12, Column: 7}, "berthy.prod.yml:12:7: apps.api.roles.web.port: app api role web: invalid settings"},
-		{Problem{Path: "apps", Message: "at least one app is required", File: "berthy.yml"}, "berthy.yml: apps: at least one app is required"},
-		{Problem{Path: "apps.api.depends_on", Message: "apps.api.depends_on: unknown app \"x\"", File: "berthy.yml", Line: 5, Column: 3}, "berthy.yml:5:3: apps.api.depends_on: unknown app \"x\""},
-		{Problem{Path: "alerts.telegram.chat_id", Message: "alerts.telegram: chat_id must be a numeric chat ID or a @channel name", File: "berthy.yml", Line: 5, Column: 3}, "berthy.yml:5:3: alerts.telegram: chat_id must be a numeric chat ID or a @channel name"},
+		{Problem{Path: "apps.api.roles.web.port", Message: "app api role web: invalid settings", File: "kedgr.prod.yml", Line: 12, Column: 7}, "kedgr.prod.yml:12:7: apps.api.roles.web.port: app api role web: invalid settings"},
+		{Problem{Path: "apps", Message: "at least one app is required", File: "kedgr.yml"}, "kedgr.yml: apps: at least one app is required"},
+		{Problem{Path: "apps.api.depends_on", Message: "apps.api.depends_on: unknown app \"x\"", File: "kedgr.yml", Line: 5, Column: 3}, "kedgr.yml:5:3: apps.api.depends_on: unknown app \"x\""},
+		{Problem{Path: "alerts.telegram.chat_id", Message: "alerts.telegram: chat_id must be a numeric chat ID or a @channel name", File: "kedgr.yml", Line: 5, Column: 3}, "kedgr.yml:5:3: alerts.telegram: chat_id must be a numeric chat ID or a @channel name"},
 		{Problem{Message: "invalid JSON manifest"}, "invalid JSON manifest"},
-		{Problem{Path: "wat", Message: "unknown field \"wat\"", File: "berthy.yml", Line: 3}, "berthy.yml:3: wat: unknown field \"wat\""},
+		{Problem{Path: "wat", Message: "unknown field \"wat\"", File: "kedgr.yml", Line: 3}, "kedgr.yml:3: wat: unknown field \"wat\""},
 	}
 	for _, c := range cases {
 		if got := c.p.String(); got != c.want {

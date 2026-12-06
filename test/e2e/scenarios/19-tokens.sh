@@ -7,12 +7,12 @@ set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
 
-# as_token TOKEN CMD [ARGS]: berthy as the token, through a CLI configuration that names the token by environment variable.
+# as_token TOKEN CMD [ARGS]: kedgr as the token, through a CLI configuration that names the token by environment variable.
 as_token() {
   local token=$1 c=$2
   shift 2
-  printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"BERTHY_SCENARIO_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/scenario.json"
-  BERTHY_SCENARIO_TOKEN=$token "$BIN" "$c" -e "$ENVN" --config "$RUN/scenario.json" "$@"
+  printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"KEDGR_SCENARIO_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/scenario.json"
+  KEDGR_SCENARIO_TOKEN=$token "$BIN" "$c" -e "$ENVN" --config "$RUN/scenario.json" "$@"
 }
 
 # 1. An admin makes a deploy token. The value is shown once, in the output of the create.
@@ -45,7 +45,7 @@ expect_code "a second token with the same name is refused" 1 "$code" "$out"
 expect_contains "the refusal says the name exists" "$out" "exists already"
 out=$(adm token revoke admin 2>&1); code=$?
 expect_code "the token of agent.json cannot be revoked" 1 "$code" "$out"
-expect_contains "the refusal says where it is defined" "$out" "is defined in /etc/berthy/agent.json; remove it there"
+expect_contains "the refusal says where it is defined" "$out" "is defined in /etc/kedgr/agent.json; remove it there"
 
 # 5. An admin token of the API can be revoked while another admin remains. The admin token of agent.json counts and cannot be
 # revoked, so the guard against revoking the last admin never fires here; the agent's unit tests cover it.

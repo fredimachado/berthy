@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/logs"
-	"berthy/internal/metrics"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/logs"
+	"kedgr/internal/metrics"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -32,14 +32,14 @@ func TestTheStartupViewSaysToUpgradeAnOlderAgent(t *testing.T) {
 	m := newTestModel(t, 80, 24)
 	send(m, errMsg{src: "apps", text: agentclient.Message(http.StatusNotFound, []byte(`{"message":"`+agentclient.OlderAgentMessage+`"}`))})
 	out := plain(m)
-	if !strings.Contains(out, "berthy setup") {
-		t.Fatalf("startup view at 80x24 lacks berthy setup:\n%s", out)
+	if !strings.Contains(out, "kedgr setup") {
+		t.Fatalf("startup view at 80x24 lacks kedgr setup:\n%s", out)
 	}
 }
 
 func TestTheHeaderNamesProjectAndEnvironment(t *testing.T) {
 	m := loadedModel(t, 120, 40)
-	if got := m.View().WindowTitle; got != "berthy · demo/prod" {
+	if got := m.View().WindowTitle; got != "kedgr · demo/prod" {
 		t.Fatalf("title %q", got)
 	}
 	out := plain(m)
@@ -63,7 +63,7 @@ func TestTheHeaderFitsALongTargetAndKeepsProtected(t *testing.T) {
 	if strings.Contains(header, "lab-1") {
 		t.Fatalf("hostname kept while the target and protection needed the room:\n%s", header)
 	}
-	if got := m.View().WindowTitle; got != "berthy · "+project+"/"+env {
+	if got := m.View().WindowTitle; got != "kedgr · "+project+"/"+env {
 		t.Fatalf("title %q", got)
 	}
 }

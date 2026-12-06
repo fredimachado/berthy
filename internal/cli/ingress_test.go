@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// ingressBerthyYML is a minimal manifest with managed ingress and one hostname.
-const ingressBerthyYML = `project: demo
+// ingressKedgrYML is a minimal manifest with managed ingress and one hostname.
+const ingressKedgrYML = `project: demo
 network: demo
 ingress:
   cloudflare:
@@ -35,10 +35,10 @@ apps:
 func ingressCLIConfig(t *testing.T, url string) string {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 
@@ -56,7 +56,7 @@ func TestIngressApplySendsManifestAndReplaceFlag(t *testing.T) {
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(ingressBerthyYML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(ingressKedgrYML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer

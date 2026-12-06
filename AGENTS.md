@@ -4,7 +4,7 @@
 
 - The first line is a short summary of what the commit does, in a few words
   (aim for 50 characters, never more than 72), in the imperative mood:
-  "Add berthy key rotate", not a full explanation.
+  "Add kedgr key rotate", not a full explanation.
 - Leave a blank line after it.
 - Put the details in the body below: why the change was made, how it works,
   what proves it. The body can be as long as it needs to be.
@@ -39,13 +39,13 @@
 
 ## Tests
 
-- A test never writes a key copy under the real home folder: `cli.KeyHome` finds no folder unless `cmd/berthy` sets it, and an e2e scenario that runs `berthy setup` exports `HOME=$FS_HOME`.
+- A test never writes a key copy under the real home folder: `cli.KeyHome` finds no folder unless `cmd/kedgr` sets it, and an e2e scenario that runs `kedgr setup` exports `HOME=$FS_HOME`.
 
-- A test never touches the user's real Berthy config or the real OS credential
-  store. Pass `--config` or set `BERTHY_CONFIG` to a temp file.
+- A test never touches the user's real Kedgr config or the real OS credential
+  store. Pass `--config` or set `KEDGR_CONFIG` to a temp file.
   `agentclient.TokenStore` defaults to `credstore.None()`, the e2e harness
-  exports `BERTHY_TOKEN_STORE=none`, and the one test that uses the real store
-  runs only with `BERTHY_TEST_OS_STORE=1`, under a random service name it
+  exports `KEDGR_TOKEN_STORE=none`, and the one test that uses the real store
+  runs only with `KEDGR_TEST_OS_STORE=1`, under a random service name it
   deletes.
 - A test that starts an operation waits for it before closing the store. A
   goroutine that outlives a request belongs to the controller, which drains it
@@ -136,7 +136,7 @@
   through `install-docker`.
 - `adm` injects `--config "$RUN/admin.json"`. Invoke `"$BIN"` directly for
   commands such as `config show` that refuse that flag. Read disk, memory,
-  Docker storage, public ports and reboot checks with `berthy checks --cluster`.
+  Docker storage, public ports and reboot checks with `kedgr checks --cluster`.
 - Wait for the operation's terminal event before reading state its terminal
   write releases, including the deploy lock. CLI or TUI cancellation can return
   at acceptance. Stop the agent before preparing a filesystem or other fixture
@@ -205,12 +205,12 @@
   agent production code; the shared decoder and approval gate have narrow
   exceptions.
 - Each manifest key is defined once, in `internal/manifest/keys.go`. The guide
-  reference, `berthy docs` and the JSON Schema are generated from it with
+  reference, `kedgr docs` and the JSON Schema are generated from it with
   `go generate`, and a test fails if they drift.
 - A Docker call that waits on the server, such as a stop with a grace period,
   needs a deadline longer than that wait, not the client's short default.
 - Code that holds the deploy lock, or that a deploy waits on, fails at once
-  with a fixed reason if it would wait without bound on a process Berthy
+  with a fixed reason if it would wait without bound on a process Kedgr
   cannot stop, such as a Docker exec.
 - Require a complete, valid response before treating a resource or secret as
   absent. A Docker volume list with warnings cannot establish absence. The
@@ -268,11 +268,11 @@
   The archive and restore tests check volume helper specs; the two streamed
   image command tests check backup and restore helper specs.
 - Released CLIs and agents refuse unknown manifest keys. A new key can't
-  appear in berthy-examples or in instructions for released versions until a
+  appear in kedgr-examples or in instructions for released versions until a
   release ships it.
 - A token the CLI finds in the OS credential store is the person's admin
   token. It is filed under the configuration entry's own `token_env`, and
-  `berthy mcp` never reads it: the agent's approval gate holds only tokens
+  `kedgr mcp` never reads it: the agent's approval gate holds only tokens
   marked `agent`, so an MCP server or a script's entry that fell back to it
   would bypass approvals.
   Blocking depguard restricts direct keyring imports to `internal/credstore`.
@@ -285,7 +285,7 @@
 - Mark new manifest keys `Since: "unreleased"` in `internal/manifest/keys.go`. Before making a release, stamp them with its version and regenerate the reference.
 
 - `docs/user-guide.md` repeats exact CLI output, such as the next steps that
-  `berthy setup` prints. When a message changes, search `docs/` for its old
+  `kedgr setup` prints. When a message changes, search `docs/` for its old
   text. A marked guide fence quotes its named golden, including any selected
   lines. Change the fixture input, run `go test ./internal/cli -run
   'TestCLIOutput/NAME' -args -update`, review the golden diff, and update the

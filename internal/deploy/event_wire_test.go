@@ -6,9 +6,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 func TestEventDataWire(t *testing.T) {

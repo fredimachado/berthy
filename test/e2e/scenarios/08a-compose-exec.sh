@@ -96,7 +96,7 @@ expect_contains "the refusal says to use --role" "$out" "use --role for an image
 # A Compose job runs as an exec, which Docker cannot stop: a cancel ends the run, and the command goes on. Until Docker says
 # it has ended, the job counts as running and another run is refused. The command blocks on a FIFO until it is fed, and
 # leaves a marker on its way out so the run after it ends at once. The volume backup pgdata needs that job first.
-cat >> "$MAN/berthy.yml" <<YML
+cat >> "$MAN/kedgr.yml" <<YML
 jobs:
   hang:
     app: db

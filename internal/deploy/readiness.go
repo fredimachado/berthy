@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // readinessPause is the time between two readiness requests.

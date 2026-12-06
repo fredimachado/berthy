@@ -92,7 +92,7 @@ func TestJobTimeoutDefaultsToOneHour(t *testing.T) {
 func TestJobsLoadFromYAML(t *testing.T) {
 	dir := t.TempDir()
 	base := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\njobs:\n  nightly:\n    app: api\n    schedule: \"30 2 * * *\"\n    timeout: 2h\n    command: [php, artisan, prune]\n  hourly:\n    app: api\n    schedule: \"@hourly\"\n    command: [\"true\"]\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "dev")
@@ -106,7 +106,7 @@ func TestJobsLoadFromYAML(t *testing.T) {
 		t.Fatalf("hourly default timeout %q", got)
 	}
 	typo := strings.Replace(base, "timeout: 2h", "timout: 2h", 1)
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(typo), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(typo), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(dir, "dev"); err == nil {

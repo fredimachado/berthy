@@ -149,7 +149,7 @@ func TestDeployProgressCancellationNamesOperation(t *testing.T) {
 	<-started
 	cancel()
 	got := <-done
-	if got != 1 || !strings.Contains(errs.String(), "op") || !strings.Contains(errs.String(), "berthy diagnostics") || !strings.Contains(errs.String(), "berthy cancel") || !strings.Contains(errs.String(), "may continue") {
+	if got != 1 || !strings.Contains(errs.String(), "op") || !strings.Contains(errs.String(), "kedgr diagnostics") || !strings.Contains(errs.String(), "kedgr cancel") || !strings.Contains(errs.String(), "may continue") {
 		t.Fatalf("exit=%d out=%q err=%q", got, out.String(), errs.String())
 	}
 }
@@ -171,8 +171,8 @@ func TestWatchOperationTerminationStatus(t *testing.T) {
 		cases = append(cases, testCase{"HUP", commandSignal{syscall.SIGHUP}, 129, false})
 	}
 	const wantHints = "watch interrupted; operation op may continue\n" +
-		"inspect: berthy diagnostics op -e dev --project demo --config 'selected config.json'\n" +
-		"cancel: berthy cancel op -e dev --project demo --config 'selected config.json'\n"
+		"inspect: kedgr diagnostics op -e dev --project demo --config 'selected config.json'\n" +
+		"cancel: kedgr cancel op -e dev --project demo --config 'selected config.json'\n"
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			forceStderrTerminal(t, false)
@@ -635,7 +635,7 @@ func TestDeployOperationRedactsBothTokensInStreamError(t *testing.T) {
 	var out, errs bytes.Buffer
 	code := watchOperation(context.Background(), server.Client(), watchTestTarget(base, "dest-secret", "/v1/"), "op-real", &out, &errs, false, "deploy", operationWatchOptions{extraTokens: []string{"source-secret"}})
 	want := "agent returned HTTP 404: [redacted] [redacted]\nwatch lost; operation op-real may continue\n" +
-		"inspect: berthy diagnostics op-real -e dev --project demo\ncancel: berthy cancel op-real -e dev --project demo\n"
+		"inspect: kedgr diagnostics op-real -e dev --project demo\ncancel: kedgr cancel op-real -e dev --project demo\n"
 	if code != 4 || errs.String() != want || out.Len() != 0 {
 		t.Fatalf("exit=%d out=%q err=%q", code, out.String(), errs.String())
 	}
@@ -832,7 +832,7 @@ func TestDeployInterruptQuotesOperationID(t *testing.T) {
 	if len(lines) < 3 || !strings.Contains(lines[0], "operation "+id+" may continue") {
 		t.Fatalf("diagnostic %q", errs.String())
 	}
-	for _, prefix := range []struct{ line, command string }{{lines[1], "inspect: berthy diagnostics "}, {lines[2], "cancel: berthy cancel "}} {
+	for _, prefix := range []struct{ line, command string }{{lines[1], "inspect: kedgr diagnostics "}, {lines[2], "cancel: kedgr cancel "}} {
 		if !strings.HasPrefix(prefix.line, prefix.command) {
 			t.Fatalf("command %q", prefix.line)
 		}

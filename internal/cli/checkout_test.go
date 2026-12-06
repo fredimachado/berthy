@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // digest is a version that a protected environment accepts.
@@ -56,12 +56,12 @@ func checkoutFixture(t *testing.T, manifestYAML string, agent *fakeDeployAgent) 
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(agent.serve))
 	t.Cleanup(server.Close)
-	dir, head = checkoutRepo(t, map[string]string{"berthy.yml": manifestYAML})
+	dir, head = checkoutRepo(t, map[string]string{"kedgr.yml": manifestYAML})
 	cfg = filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return dir, cfg, head
 }
 
@@ -78,7 +78,7 @@ func editFile(t *testing.T, dir, name string) {
 	}
 }
 
-// deployApp runs `berthy deploy APP` against the fixture.
+// deployApp runs `kedgr deploy APP` against the fixture.
 func deployApp(t *testing.T, dir, cfg string, args ...string) (code int, out, errs string) {
 	t.Helper()
 	var o, e bytes.Buffer
@@ -100,9 +100,9 @@ func sentDeploy(t *testing.T, agent *fakeDeployAgent) map[string]any {
 func TestDeployOfAModifiedCheckoutWarnsAndSendsTheFlag(t *testing.T) {
 	agent := &fakeDeployAgent{}
 	dir, cfg, head := checkoutFixture(t, allAppsManifest, agent)
-	editFile(t, dir, "berthy.yml")
+	editFile(t, dir, "kedgr.yml")
 	code, _, errs := deployApp(t, dir, cfg, "api", "--version", "v1.0.2")
-	if code != 0 || !strings.Contains(errs, "warning: the manifest has local changes: berthy.yml\n") {
+	if code != 0 || !strings.Contains(errs, "warning: the manifest has local changes: kedgr.yml\n") {
 		t.Fatalf("deploy of a modified checkout: %d %q", code, errs)
 	}
 	sent := sentDeploy(t, agent)
@@ -150,11 +150,11 @@ func TestDeployWithACommitThatIsNotHeadWarnsAndKeepsIt(t *testing.T) {
 }
 
 func TestDeployOnAProtectedEnvironmentRefusesLocalChangesBeforeSendingAnything(t *testing.T) {
-	const want = "the manifest has local changes: commit them first: berthy.yml"
+	const want = "the manifest has local changes: commit them first: kedgr.yml"
 	t.Run("by the manifest", func(t *testing.T) {
 		agent := &fakeDeployAgent{}
 		dir, cfg, _ := checkoutFixture(t, allAppsManifest+"protected: true\n", agent)
-		editFile(t, dir, "berthy.yml")
+		editFile(t, dir, "kedgr.yml")
 		code, _, errs := deployApp(t, dir, cfg, "api", "--version", digest)
 		if code != 1 || !strings.Contains(errs, want) || len(agent.apps()) != 0 {
 			t.Fatalf("protected manifest: %d %q, sent %v", code, errs, agent.apps())
@@ -163,7 +163,7 @@ func TestDeployOnAProtectedEnvironmentRefusesLocalChangesBeforeSendingAnything(t
 	t.Run("by the agent", func(t *testing.T) {
 		agent := &fakeDeployAgent{protected: true}
 		dir, cfg, _ := checkoutFixture(t, allAppsManifest, agent)
-		editFile(t, dir, "berthy.yml")
+		editFile(t, dir, "kedgr.yml")
 		code, _, errs := deployApp(t, dir, cfg, "api", "--version", digest)
 		if code != 1 || !strings.Contains(errs, want) || len(agent.apps()) != 0 {
 			t.Fatalf("protected agent: %d %q, sent %v", code, errs, agent.apps())
@@ -182,9 +182,9 @@ func TestDeployOnAProtectedEnvironmentRefusesLocalChangesBeforeSendingAnything(t
 func TestDeployAllWarnsOnceAndFlagsEveryDeploy(t *testing.T) {
 	agent := &fakeDeployAgent{}
 	dir, cfg, head := checkoutFixture(t, allAppsManifest, agent)
-	editFile(t, dir, "berthy.yml")
+	editFile(t, dir, "kedgr.yml")
 	code, _, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1.0.2")
-	if code != 0 || strings.Count(errs, "warning: the manifest has local changes: berthy.yml") != 1 {
+	if code != 0 || strings.Count(errs, "warning: the manifest has local changes: kedgr.yml") != 1 {
 		t.Fatalf("deploy without an app: %d %q", code, errs)
 	}
 	agent.mu.Lock()
@@ -202,9 +202,9 @@ func TestDeployAllWarnsOnceAndFlagsEveryDeploy(t *testing.T) {
 func TestDeployAllOnAProtectedEnvironmentRefusesBeforeAnyRequest(t *testing.T) {
 	agent := &fakeDeployAgent{}
 	dir, cfg, _ := checkoutFixture(t, allAppsManifest+"protected: true\n", agent)
-	editFile(t, dir, "berthy.yml")
+	editFile(t, dir, "kedgr.yml")
 	code, _, errs := deployAllCommand(t, dir, cfg, "--version", "api="+digest)
-	if code != 1 || !strings.Contains(errs, "the manifest has local changes: commit them first: berthy.yml") {
+	if code != 1 || !strings.Contains(errs, "the manifest has local changes: commit them first: kedgr.yml") {
 		t.Fatalf("deploy without an app on a protected environment: %d %q", code, errs)
 	}
 	if len(agent.apps()) != 0 || len(agent.reads) != 0 {
@@ -215,10 +215,10 @@ func TestDeployAllOnAProtectedEnvironmentRefusesBeforeAnyRequest(t *testing.T) {
 func TestIngressApplyOnAProtectedEnvironmentRefusesLocalChanges(t *testing.T) {
 	agent := &fakeDeployAgent{}
 	dir, cfg, _ := checkoutFixture(t, allAppsManifest+"protected: true\n", agent)
-	editFile(t, dir, "berthy.yml")
+	editFile(t, dir, "kedgr.yml")
 	var out, errs bytes.Buffer
 	code := Run([]string{"ingress", "apply", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errs)
-	if code != 1 || !strings.Contains(errs.String(), "the manifest has local changes: commit them first: berthy.yml") {
+	if code != 1 || !strings.Contains(errs.String(), "the manifest has local changes: commit them first: kedgr.yml") {
 		t.Fatalf("ingress apply: %d %q", code, errs.String())
 	}
 	if len(agent.reads) != 0 {
@@ -239,10 +239,10 @@ func historyFixture(t *testing.T) string {
 	}))
 	t.Cleanup(server.Close)
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 

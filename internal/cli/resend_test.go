@@ -17,15 +17,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
 )
 
 const (
 	resendID         = "0123456789abcdef0123456789abcdef"
 	resendDiagnostic = "agent connection failed at agent.invalid:80: connection failed"
-	followGuidance   = "the agent may have admitted this change: run berthy follow with this request id in the same environment to follow it instead of starting another"
-	givenGuidance    = "the agent may have admitted this change under the --request-id you gave: run berthy follow with that --request-id in the same environment to follow it instead of starting another"
+	followGuidance   = "the agent may have admitted this change: run kedgr follow with this request id in the same environment to follow it instead of starting another"
+	givenGuidance    = "the agent may have admitted this change under the --request-id you gave: run kedgr follow with that --request-id in the same environment to follow it instead of starting another"
 )
 
 // resendAgent is a fake agent for a change whose answers can be lost. Admission n is answered by answer(n); a lost answer is an
@@ -284,7 +284,7 @@ func TestLockWaitLostRetryPrintsTheRequestID(t *testing.T) {
 	})
 }
 
-// Every --request-id the CLI accepts can be given to berthy follow, and none reads as a flag.
+// Every --request-id the CLI accepts can be given to kedgr follow, and none reads as a flag.
 func TestRequestIDFlagRefusesWhatFollowCannotTake(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); http.Error(w, "unexpected", 500) }))

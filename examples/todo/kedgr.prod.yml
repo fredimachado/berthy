@@ -46,7 +46,7 @@ state_backup:
   schedule: "17 3 * * *"
   keep: 14
 
-# Managed ingress: Berthy owns the Cloudflare tunnel, its routes and DNS records.
+# Managed ingress: Kedgr owns the Cloudflare tunnel, its routes and DNS records.
 ingress:
   cloudflare:
     account_id: 0123456789abcdef0123456789abcdef

@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare/cftest"
-	"berthy/internal/dialtest"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare/cftest"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/manifest"
 )
 
 // fakeTerminal makes standard input a terminal that answers line for the rest of the test. It returns how many times the
@@ -55,11 +55,11 @@ func fakeTerminalLines(t *testing.T, lines ...string) *atomic.Int32 {
 	return &reads
 }
 
-// secretManifestDir returns a directory whose berthy.yml is manifestText.
+// secretManifestDir returns a directory whose kedgr.yml is manifestText.
 func secretManifestDir(t *testing.T, manifestText string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestText), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestText), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -153,13 +153,13 @@ func TestGuideForGHCRLinksAClassicTokenThatOnlyReadsPackages(t *testing.T) {
 		t.Fatalf("first line %q does not name the secret and ghcr.io", g.intro)
 	}
 	u := parseLink(t, urlLine(t, guideText(g)))
-	if u.Host != "github.com" || u.Path != "/settings/tokens/new" || u.Query().Get("scopes") != "read:packages" || u.Query().Get("description") != "berthy-demo-prod" {
+	if u.Host != "github.com" || u.Path != "/settings/tokens/new" || u.Query().Get("scopes") != "read:packages" || u.Query().Get("description") != "kedgr-demo-prod" {
 		t.Fatalf("link %s", u)
 	}
 
 	g = guideFor(nil, "prod", "GHCR_TOKEN", "ghcr.io")
-	if got := parseLink(t, urlLine(t, guideText(g))).Query().Get("description"); got != "berthy-prod" {
-		t.Fatalf("without a manifest the description is %q, want berthy-prod", got)
+	if got := parseLink(t, urlLine(t, guideText(g))).Query().Get("description"); got != "kedgr-prod" {
+		t.Fatalf("without a manifest the description is %q, want kedgr-prod", got)
 	}
 }
 
@@ -175,8 +175,8 @@ func TestGuideForCloudflareTokenLinksTheTemplateWithBothPermissions(t *testing.T
 	if got := permissionGroups(t, link); !slices.Equal(got, want) {
 		t.Fatalf("permission groups %+v, want %+v", got, want)
 	}
-	if name := parseLink(t, link).Query().Get("name"); name != "berthy-demo-prod" {
-		t.Fatalf("token name %q, want berthy-demo-prod", name)
+	if name := parseLink(t, link).Query().Get("name"); name != "kedgr-demo-prod" {
+		t.Fatalf("token name %q, want kedgr-demo-prod", name)
 	}
 	if !strings.Contains(guideText(g), "Limit it to the zones") {
 		t.Fatalf("guide %q does not say to limit the zones", guideText(g))
@@ -203,7 +203,7 @@ func permissionGroups(t *testing.T, link string) []permissionGroup {
 	return groups
 }
 
-// TestGuideForOtherSecrets checks that secrets Berthy does not know get no link.
+// TestGuideForOtherSecrets checks that secrets Kedgr does not know get no link.
 func TestGuideForOtherSecrets(t *testing.T) {
 	on := true
 	m := cloudflareManifest(&on)
@@ -238,7 +238,7 @@ func TestSecretSetAtATerminalAsksHiddenAndSendsTheValue(t *testing.T) {
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	var out, errout bytes.Buffer
-	args := []string{"secret", "set", "CF_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}
+	args := []string{"secret", "set", "CF_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}
 	if code := Run(args, &out, &errout); code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())
 	}
@@ -262,7 +262,7 @@ func TestSecretSetAtATerminalRefusesAnEmptyValue(t *testing.T) {
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	var out, errout bytes.Buffer
-	args := []string{"secret", "set", "CF_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}
+	args := []string{"secret", "set", "CF_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}
 	if code := Run(args, &out, &errout); code != 1 || !strings.Contains(errout.String(), "no value entered") || calls.Load() != 0 {
 		t.Fatalf("exit %d stderr %q (agent calls %d), want exit 1 with %q and no call", code, errout.String(), calls.Load(), "no value entered")
 	}
@@ -531,7 +531,7 @@ func fakeCloudflare(t *testing.T, token string, zones ...string) (*cftest.Fake, 
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("BERTHY_CLOUDFLARE_API_URL", server.URL+"/client/v4")
+	t.Setenv("KEDGR_CLOUDFLARE_API_URL", server.URL+"/client/v4")
 	return fake, &requests
 }
 
@@ -562,8 +562,8 @@ func registryManifest(registry, image string) string {
 	return fmt.Sprintf("project: demo\nnetwork: demo\nregistries:\n  %q:\n    username: u\n    password_secret: REGISTRY_TOKEN\napps:\n  api:\n    kind: image\n    image: %s\n    roles:\n      web:\n        port: 8080\n", registry, image)
 }
 
-// ingressBerthyYMLWithoutDNS is ingressBerthyYML with DNS turned off, so the token needs no zone.
-var ingressBerthyYMLWithoutDNS = strings.Replace(ingressBerthyYML, "    image: cloudflare/cloudflared:2026.11.0\n", "    image: cloudflare/cloudflared:2026.11.0\n    dns: false\n", 1)
+// ingressKedgrYMLWithoutDNS is ingressKedgrYML with DNS turned off, so the token needs no zone.
+var ingressKedgrYMLWithoutDNS = strings.Replace(ingressKedgrYML, "    image: cloudflare/cloudflared:2026.11.0\n", "    image: cloudflare/cloudflared:2026.11.0\n    dns: false\n", 1)
 
 // secretSetAtTerminal runs secret set name at a terminal that types value, with the manifest in dir and the agent at agentURL.
 // It returns the exit code and what was printed to standard output and standard error.
@@ -592,7 +592,7 @@ func TestSecretSetStoresAGoodCloudflareTokenAfterCheckingIt(t *testing.T) {
 	var bodies []string
 	server := recordingAgent(&bodies)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
+	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errout)
 	}
@@ -615,7 +615,7 @@ func TestSecretSetRefusesACloudflareTokenThatIsNotAccepted(t *testing.T) {
 	var calls atomic.Int32
 	server := countingSecretAgent(&calls)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "wrong-token-8c1d", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
+	code, out, errout := secretSetAtTerminal(t, "wrong-token-8c1d", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
 	if code != 1 || !strings.Contains(errout, "not stored: Cloudflare does not accept this token") || calls.Load() != 0 {
 		t.Fatalf("exit %d stderr %q (agent calls %d), want exit 1 with the refusal and no call", code, errout, calls.Load())
 	}
@@ -629,7 +629,7 @@ func TestSecretSetRefusesACloudflareTokenThatSeesNoZoneOfAHostname(t *testing.T)
 	var calls atomic.Int32
 	server := countingSecretAgent(&calls)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
+	code, out, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
 	if code != 1 || !strings.Contains(errout, "not stored: the token sees no zone for api.example.com in account acct") || calls.Load() != 0 {
 		t.Fatalf("exit %d stderr %q (agent calls %d), want exit 1 with the refusal and no call", code, errout, calls.Load())
 	}
@@ -642,7 +642,7 @@ func TestSecretSetWithDNSOffDoesNotNeedAZone(t *testing.T) {
 	var bodies []string
 	server := recordingAgent(&bodies)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYMLWithoutDNS), "CF_TOKEN")
+	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYMLWithoutDNS), "CF_TOKEN")
 	if code != 0 || len(secretChanges(bodies)) != 1 {
 		t.Fatalf("exit %d, %d requests: stderr %q", code, len(bodies), errout)
 	}
@@ -658,7 +658,7 @@ func TestSecretSetRefusesACloudflareTokenThatCannotReadTunnels(t *testing.T) {
 	var calls atomic.Int32
 	server := countingSecretAgent(&calls)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
+	code, out, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
 	if code != 1 || !strings.Contains(errout, "not stored: the token cannot read tunnels in account acct") || calls.Load() != 0 {
 		t.Fatalf("exit %d stderr %q (agent calls %d), want exit 1 with the refusal and no call", code, errout, calls.Load())
 	}
@@ -677,7 +677,7 @@ func storedWhenCloudflareFails(t *testing.T, status int, paths ...string) {
 	var bodies []string
 	server := recordingAgent(&bodies)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
+	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
 	if code != 0 || len(secretChanges(bodies)) != 1 {
 		t.Fatalf("HTTP %d on %v: exit %d, %d agent requests: stderr %q", status, paths, code, len(bodies), errout)
 	}
@@ -707,11 +707,11 @@ func TestSecretSetStoresACloudflareTokenWhenCloudflareRateLimitsIt(t *testing.T)
 // TestSecretSetStoresACloudflareTokenWhenCloudflareCannotBeReached checks that an unreachable Cloudflare stores the value
 // and says it was not checked.
 func TestSecretSetStoresACloudflareTokenWhenCloudflareCannotBeReached(t *testing.T) {
-	t.Setenv("BERTHY_CLOUDFLARE_API_URL", "http://127.0.0.1:1/client/v4")
+	t.Setenv("KEDGR_CLOUDFLARE_API_URL", "http://127.0.0.1:1/client/v4")
 	var bodies []string
 	server := recordingAgent(&bodies)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
+	code, _, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
 	if code != 0 || len(secretChanges(bodies)) != 1 {
 		t.Fatalf("exit %d, %d requests: stderr %q", code, len(bodies), errout)
 	}
@@ -724,12 +724,12 @@ func TestSecretSetStoresACloudflareTokenWhenCloudflareCannotBeReached(t *testing
 // is refused before any request, so the token is never sent there.
 func TestSecretSetRefusesACloudflareURLThatIsNotLoopbackHTTP(t *testing.T) {
 	_, requests := fakeCloudflare(t, "right-token", "example.com")
-	t.Setenv("BERTHY_CLOUDFLARE_API_URL", "http://example.com/client/v4")
+	t.Setenv("KEDGR_CLOUDFLARE_API_URL", "http://example.com/client/v4")
 	var calls atomic.Int32
 	server := countingSecretAgent(&calls)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressBerthyYML), "CF_TOKEN")
-	if code != 1 || !strings.Contains(errout, "not stored: BERTHY_CLOUDFLARE_API_URL must use https, or http on a loopback host") || calls.Load() != 0 {
+	code, out, errout := secretSetAtTerminal(t, "right-token", server.URL, secretManifestDir(t, ingressKedgrYML), "CF_TOKEN")
+	if code != 1 || !strings.Contains(errout, "not stored: KEDGR_CLOUDFLARE_API_URL must use https, or http on a loopback host") || calls.Load() != 0 {
 		t.Fatalf("exit %d stderr %q (agent calls %d), want exit 1 with the refusal and no call", code, errout, calls.Load())
 	}
 	if requests.Load() != 0 {
@@ -796,7 +796,7 @@ func TestSecretSetSaysWhenNoImageAppPullsFromTheRegistry(t *testing.T) {
 // missing manifest, is stored without any check and without a note about one.
 func TestSecretSetWithARegistryTheManifestDoesNotNameIsNotChecked(t *testing.T) {
 	host, requests := fakeRegistry(t)
-	for _, dir := range []string{secretManifestDir(t, ingressBerthyYML), t.TempDir()} {
+	for _, dir := range []string{secretManifestDir(t, ingressKedgrYML), t.TempDir()} {
 		var bodies []string
 		server := recordingAgent(&bodies)
 		code, _, errout := secretSetAtTerminal(t, "right", server.URL, dir, "REGISTRY_TOKEN", "--registry", host)
@@ -839,7 +839,7 @@ func TestSecretSetFromAPipeIsNeverChecked(t *testing.T) {
 	cfg := ingressCLIConfig(t, server.URL)
 	withStdin(t, "wrong-token\n")
 	var out, errout bytes.Buffer
-	args := []string{"secret", "set", "CF_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}
+	args := []string{"secret", "set", "CF_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}
 	if code := Run(args, &out, &errout); code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())
 	}
@@ -861,7 +861,7 @@ func TestSecretSetAtATerminalFailsBeforeAskingWhenTheAgentCannotBeReached(t *tes
 	agentURL := dialtest.HangUp(t)
 	cfg := ingressCLIConfig(t, agentURL)
 	var out, errout bytes.Buffer
-	args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}
+	args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}
 	if code := Run(args, &out, &errout); code != 1 || errout.String() != "agent connection failed at "+strings.TrimPrefix(agentURL, "http://")+": connection failed\n" {
 		t.Fatalf("exit %d stderr %q, want the endpoint and connection failure", code, errout.String())
 	}
@@ -885,7 +885,7 @@ func TestSecretSetAtATerminalFailsBeforeAskingWhenTheAgentRefusesTheToken(t *tes
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	var out, errout bytes.Buffer
-	args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}
+	args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}
 	code := Run(args, &out, &errout)
 	if want := "agent returned HTTP 401: the agent does not accept this token\n"; code != 1 || errout.String() != want {
 		t.Fatalf("exit %d stderr %q, want exit 1 with %q", code, errout.String(), want)
@@ -906,7 +906,7 @@ func TestSecretSetAtATerminalFailsBeforeAskingWhenTheAgentListIsNotAList(t *test
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
 			var out, errout bytes.Buffer
-			args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressBerthyYML)}
+			args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", secretManifestDir(t, ingressKedgrYML)}
 			if code := Run(args, &out, &errout); code != 1 || errout.String() != "invalid agent response\n" {
 				t.Fatalf("exit %d stderr %q, want exit 1 with %q", code, errout.String(), "invalid agent response")
 			}
@@ -950,7 +950,7 @@ func TestSecretSetAtATerminalSaysWhenAPlainSecretIsReplaced(t *testing.T) {
 	var bodies []string
 	server := answeringAgent(&bodies, `[{"name":"DATABASE_URL","registry":""}]`, `{"ok":true}`)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "postgres://new", server.URL, secretManifestDir(t, ingressBerthyYML), "DATABASE_URL")
+	code, _, errout := secretSetAtTerminal(t, "postgres://new", server.URL, secretManifestDir(t, ingressKedgrYML), "DATABASE_URL")
 	if code != 0 || !strings.Contains(errout, "DATABASE_URL is already stored. The new value replaces it.") {
 		t.Fatalf("exit %d stderr %q, want the replacement sentence", code, errout)
 	}
@@ -965,7 +965,7 @@ func TestSecretSetAtATerminalSaysNothingAboutReplacingANewSecret(t *testing.T) {
 	var bodies []string
 	server := recordingAgent(&bodies)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "postgres://new", server.URL, secretManifestDir(t, ingressBerthyYML), "DATABASE_URL")
+	code, _, errout := secretSetAtTerminal(t, "postgres://new", server.URL, secretManifestDir(t, ingressKedgrYML), "DATABASE_URL")
 	if code != 0 || strings.Contains(errout, "replaces it") {
 		t.Fatalf("exit %d stderr %q, want no sentence about a replacement", code, errout)
 	}
@@ -977,7 +977,7 @@ func TestSecretSetAtATerminalPrefersTheRegistryFlagOverTheStoredOne(t *testing.T
 	var bodies []string
 	server := answeringAgent(&bodies, `[{"name":"GHCR_TOKEN","registry":"ghcr.io"}]`, `{"ok":true}`)
 	defer server.Close()
-	code, _, errout := secretSetAtTerminal(t, "other-token", server.URL, secretManifestDir(t, ingressBerthyYML), "GHCR_TOKEN", "--registry", "other.example")
+	code, _, errout := secretSetAtTerminal(t, "other-token", server.URL, secretManifestDir(t, ingressKedgrYML), "GHCR_TOKEN", "--registry", "other.example")
 	if sent := secretChanges(bodies); code != 0 || len(sent) != 1 || !strings.Contains(sent[0], `"registry":"other.example"`) {
 		t.Fatalf("exit %d stderr %q, requests %q: want the password sent for other.example", code, errout, bodies)
 	}
@@ -1009,7 +1009,7 @@ func TestSecretSetPrintsTheServicesThatGotTheNewPassword(t *testing.T) {
 	var bodies []string
 	server := answeringAgent(&bodies, `[]`, registryAnswer)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressBerthyYML), "GHCR_TOKEN", "--registry", "ghcr.io")
+	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressKedgrYML), "GHCR_TOKEN", "--registry", "ghcr.io")
 	want := "ok: true\n" +
 		"todo-api-web: now pulls from ghcr.io with the new password\n" +
 		"todo-api-worker: not updated (service update failed)\n" +
@@ -1024,7 +1024,7 @@ func TestSecretSetPrintsWhenNoServicePullsFromTheRegistry(t *testing.T) {
 	var bodies []string
 	server := answeringAgent(&bodies, `[]`, `{"ok":true,"registry":"ghcr.io","services":[]}`)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressBerthyYML), "GHCR_TOKEN", "--registry", "ghcr.io")
+	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressKedgrYML), "GHCR_TOKEN", "--registry", "ghcr.io")
 	if want := "ok: true\nno running service pulls from ghcr.io yet\n"; code != 0 || out != want {
 		t.Fatalf("exit %d stdout %q, want exit 0 and stdout %q (stderr %q)", code, out, want, errout)
 	}
@@ -1035,7 +1035,7 @@ func TestSecretSetPrintsWhenTheServicesCouldNotBeLookedAt(t *testing.T) {
 	var bodies []string
 	server := answeringAgent(&bodies, `[]`, `{"ok":true,"registry":"ghcr.io","services_error":"Docker unavailable"}`)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressBerthyYML), "GHCR_TOKEN", "--registry", "ghcr.io")
+	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressKedgrYML), "GHCR_TOKEN", "--registry", "ghcr.io")
 	want := "ok: true\nservices not updated: Docker unavailable\nRun the command again to retry the services that were not updated.\n"
 	if code != 0 || out != want {
 		t.Fatalf("exit %d stdout %q, want exit 0 and stdout %q (stderr %q)", code, out, want, errout)
@@ -1047,7 +1047,7 @@ func TestSecretSetOfAPlainSecretPrintsAsBefore(t *testing.T) {
 	var bodies []string
 	server := answeringAgent(&bodies, `[]`, `{"ok":true}`)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "postgres://db", server.URL, secretManifestDir(t, ingressBerthyYML), "DB_URL")
+	code, out, errout := secretSetAtTerminal(t, "postgres://db", server.URL, secretManifestDir(t, ingressKedgrYML), "DB_URL")
 	if code != 0 || out != "ok: true\n" {
 		t.Fatalf("exit %d stdout %q, want exit 0 and stdout %q (stderr %q)", code, out, "ok: true\n", errout)
 	}
@@ -1058,7 +1058,7 @@ func TestSecretSetWithJSONPrintsTheAgentAnswer(t *testing.T) {
 	var bodies []string
 	server := answeringAgent(&bodies, `[]`, registryAnswer)
 	defer server.Close()
-	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressBerthyYML), "GHCR_TOKEN", "--registry", "ghcr.io", "--json")
+	code, out, errout := secretSetAtTerminal(t, "right", server.URL, secretManifestDir(t, ingressKedgrYML), "GHCR_TOKEN", "--registry", "ghcr.io", "--json")
 	if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(out, `"services"`) || strings.Contains(out, "now pulls from") {
 		t.Fatalf("exit %d stdout %q (stderr %q), want the agent's JSON and no sentences", code, out, errout)
 	}

@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 	"context"
 	"net/http"
 	"net/http/httptest"

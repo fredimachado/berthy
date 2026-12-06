@@ -31,16 +31,16 @@ secrets:
 YML
 printf '%s' 'initial-fixture-password' | adm secret set REG_PASS >/dev/null
 trap 'rm -f "$LOG/tui-secret-guide/script.json"' EXIT
-export BERTHY_GUIDE_API_TOKEN=$(openssl rand -hex 16)
-export BERTHY_GUIDE_REG_TOKEN=$(openssl rand -hex 16)
+export KEDGR_GUIDE_API_TOKEN=$(openssl rand -hex 16)
+export KEDGR_GUIDE_REG_TOKEN=$(openssl rand -hex 16)
 out=$(drive secret-guide "$BIN secret set -e $ENVN --config $RUN/admin.json --manifest-dir $MAN" <<JSON
 [
  {"wait_text":"generated GEN_PASS", "timeout":"30s"},
  {"wait_text":"Value of API_KEY (hidden"},
- {"type":"$BERTHY_GUIDE_API_TOKEN"}, {"keys":["enter"]},
+ {"type":"$KEDGR_GUIDE_API_TOKEN"}, {"keys":["enter"]},
  {"wait_text":"stored API_KEY"},
  {"wait_text":"REG_PASS is stored without the registry $REG"},
- {"type":"$BERTHY_GUIDE_REG_TOKEN"}, {"keys":["enter"]},
+ {"type":"$KEDGR_GUIDE_REG_TOKEN"}, {"keys":["enter"]},
  {"wait_text":"checked: $REG lets this credential pull e2e/web"},
  {"snapshot":"complete"}, {"expect_exit":0}
 ]
@@ -48,7 +48,7 @@ JSON
 ); code=$?
 rm -f "$LOG/tui-secret-guide/script.json"
 expect_code "guided secret set" 0 "$code" "$out"
-if grep -rF -e "$BERTHY_GUIDE_API_TOKEN" -e "$BERTHY_GUIDE_REG_TOKEN" "$LOG/tui-secret-guide" >/dev/null; then
+if grep -rF -e "$KEDGR_GUIDE_API_TOKEN" -e "$KEDGR_GUIDE_REG_TOKEN" "$LOG/tui-secret-guide" >/dev/null; then
   fail "guide artifacts contain no values" "a value appeared in a driver artifact"
 else
   pass "guide artifacts contain no values"
@@ -61,7 +61,7 @@ expect_code "deploy with guided secrets" 0 "$code" "$out"
 out=$(adm secret set --json --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "nameless JSON is refused" 2 "$code" "$out"
 # Add another registry to the same manifest without changing any secret.
-sed -i "/^apps:/i\\  registry.example.com:\n    username: fixture\n    password_secret: REG_PASS" "$MAN/berthy.yml"
+sed -i "/^apps:/i\\  registry.example.com:\n    username: fixture\n    password_secret: REG_PASS" "$MAN/kedgr.yml"
 out=$(adm secret list --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "list shared registry secret" 0 "$code" "$out"
 expect_contains "shared registry conflict" "$out" "conflict: REG_PASS is the password_secret of"

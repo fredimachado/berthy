@@ -20,15 +20,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/metrics"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/metrics"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 // hostToken is the admin token of the hosted environment id. The digit makes it differ between environments of one file,
@@ -1536,7 +1536,7 @@ func TestTheFirstExportOfTwoRuntimesIsScoped(t *testing.T) {
 		for _, kv := range req.GetResourceMetrics()[0].GetResource().GetAttributes() {
 			resource[kv.GetKey()] = kv.GetValue().GetStringValue()
 		}
-		if resource["berthy.project"] != id.Project || resource["deployment.environment.name"] != id.Environment {
+		if resource["kedgr.project"] != id.Project || resource["deployment.environment.name"] != id.Environment {
 			t.Errorf("%s resource %v", id, resource)
 		}
 		ids := containerIDsIn(req)

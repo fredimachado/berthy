@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"berthy/internal/credstore"
+	"kedgr/internal/credstore"
 )
 
 func TestMemoryRoundTrip(t *testing.T) {
@@ -16,7 +16,7 @@ func TestMemoryRoundTrip(t *testing.T) {
 		URL:         "http://10.0.0.5:7710",
 		Project:     "todo",
 		Environment: "dev",
-		Variable:    "BERTHY_TODO_DEV_TOKEN",
+		Variable:    "KEDGR_TODO_DEV_TOKEN",
 	}
 	if _, err := m.Get(key); !errors.Is(err, credstore.ErrNotFound) {
 		t.Fatalf("Get empty: %v", err)
@@ -50,7 +50,7 @@ func TestMemoryNormalisesURLLikeTheOSStore(t *testing.T) {
 		URL:         "http://10.0.0.5:7710/",
 		Project:     "todo",
 		Environment: "dev",
-		Variable:    "BERTHY_TODO_DEV_TOKEN",
+		Variable:    "KEDGR_TODO_DEV_TOKEN",
 	}
 	without := withSlash
 	without.URL = "http://10.0.0.5:7710"

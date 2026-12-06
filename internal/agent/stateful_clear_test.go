@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 const statefulDBManifest = `{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"db.yml","stateful":true}}}`

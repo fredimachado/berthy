@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // replyingAgent records each request as its method, path and body, and answers every request with status and reply.
@@ -22,7 +22,7 @@ func replyingAgent(bodies *[]string, status int, reply string) *httptest.Server 
 		data, _ := io.ReadAll(r.Body)
 		*bodies = append(*bodies, r.Method+" "+r.URL.Path+" "+string(data))
 		if status == http.StatusAccepted {
-			w.Header().Set("Berthy-Approval", "pending")
+			w.Header().Set("Kedgr-Approval", "pending")
 		}
 		w.WriteHeader(status)
 		fmt.Fprint(w, reply)

@@ -21,7 +21,7 @@ func TestAcceptedResponseWire(t *testing.T) {
 	handler := func(body string, held bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if held {
-				w.Header().Set("Berthy-Approval", "pending")
+				w.Header().Set("Kedgr-Approval", "pending")
 			}
 			w.WriteHeader(202)
 			fmt.Fprint(w, body)

@@ -6,10 +6,10 @@ set -uo pipefail
 umask 077
 
 URL="http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN"
-read_only='berthy mcp offers read tools only: '
-personal_reason="${read_only}the token is not an agent token, so the agent would not hold its changes for approval; give berthy mcp a token made with berthy token create --agent"
+read_only='kedgr mcp offers read tools only: '
+personal_reason="${read_only}the token is not an agent token, so the agent would not hold its changes for approval; give kedgr mcp a token made with kedgr token create --agent"
 read_reason="${read_only}the agent token has the read scope; execute_resource_command needs deploy or admin"
-older_reason="${read_only}the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)"
+older_reason="${read_only}the agent cannot describe the token; it may run an older release (upgrade it with kedgr setup)"
 
 # mcp_case NAME CONFIG ENV [CALLS_JSON]: run the script and check the driver completed with protocol-only stdout.
 mcp_case() {
@@ -54,7 +54,7 @@ mcp_stderr() {
 # pending_ids prints a sorted JSON array only after a complete, successful listing.
 pending_ids() {
   local status body=$RUN/mcp-pending.body
-  status=$(curl_local -o "$body" -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "$URL/approvals?status=pending") ||
+  status=$(curl_local -o "$body" -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "$URL/approvals?status=pending") ||
     return 1
   [ "$status" = 200 ] || return 1
   jq -cse 'select(length == 1) | .[0] |
@@ -113,10 +113,10 @@ fi
 
 token=$(api_token mcp-read --scope read --agent) || { fail "create agent read token" "token create failed"; finish; }
 case $token in
-  bty."$PROJECT"."$ENVN".*) export BERTHY_MCPREAD_TOKEN=$token ;;
+  bty."$PROJECT"."$ENVN".*) export KEDGR_MCPREAD_TOKEN=$token ;;
   *) fail "create agent read token" "token has the wrong scope prefix"; finish ;;
 esac
-printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"BERTHY_MCPREAD_TOKEN"}}}}}\n' \
+printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"KEDGR_MCPREAD_TOKEN"}}}}}\n' \
   "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/mcpread.json" ||
   { fail "configure agent read token" "cannot write CLI config"; finish; }
 mcp_case agent-read "$RUN/mcpread.json" "$ENVN" || finish
@@ -170,7 +170,7 @@ v080_inventory() {
 }
 
 stop_v080() {
-  stop_proc "$v080_pidfile" "$v080/berthy"
+  stop_proc "$v080_pidfile" "$v080/kedgr"
   wait "$v080_child" 2>/dev/null || true
   v080_child=
 }
@@ -197,16 +197,16 @@ if ! mkdir "$v080/src" "$v080/state" ||
    ! head -c 32 /dev/urandom > "$v080/state.key" ||
    ! git -c safe.directory="$REPO" -C "$REPO" archive v0.8.0 | tar -x -C "$v080/src" ||
    ! find "$v080/src" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -exec sed -i 's/\r$//' {} + ||
-   ! stamped "$v080/berthy" v0.8.0 "$v080/src"; then
+   ! stamped "$v080/kedgr" v0.8.0 "$v080/src"; then
   fail "build the v0.8.0 agent" "cannot prepare the state or build the release"
   finish
 fi
-out=$("$v080/berthy" agent token --project "$PROJECT" -e "$V080ENV" --name mcp --scope deploy --agent) ||
+out=$("$v080/kedgr" agent token --project "$PROJECT" -e "$V080ENV" --name mcp --scope deploy --agent) ||
   { fail "create v0.8.0 agent token" "agent token failed"; finish; }
 token=$(printf '%s\n' "$out" | sed -n 's/^token: //p')
 entry=$(printf '%s\n' "$out" | sed -n '3p')
 case $token in
-  bty."$PROJECT"."$V080ENV".*) export BERTHY_MCP080_TOKEN=$token ;;
+  bty."$PROJECT"."$V080ENV".*) export KEDGR_MCP080_TOKEN=$token ;;
   *) fail "create v0.8.0 agent token" "token has the wrong scope prefix"; finish ;;
 esac
 jq -en --arg p "$PROJECT" --arg e "$V080ENV" --arg listen "$AGENT2_LISTEN" --arg sock "$SOCK" \
@@ -215,7 +215,7 @@ jq -en --arg p "$PROJECT" --arg e "$V080ENV" --arg listen "$AGENT2_LISTEN" --arg
     environments:[{project:$p,environment:$e,state_dir:($dir+"/state"),key_file:($dir+"/state.key"),tokens:[$token]}]}' \
   > "$v080/agent.json" &&
   jq -en --arg p "$PROJECT" --arg e "$V080ENV" --arg url "http://$AGENT2_LISTEN" \
-    '{projects:{($p):{environments:{($e):{url:$url,token_env:"BERTHY_MCP080_TOKEN"}}}}}' > "$v080/cli.json" ||
+    '{projects:{($p):{environments:{($e):{url:$url,token_env:"KEDGR_MCP080_TOKEN"}}}}}' > "$v080/cli.json" ||
   { fail "configure the v0.8.0 fixture" "cannot write agent or CLI config"; finish; }
 
 if curl_local --max-time 2 -f -o /dev/null "http://$AGENT2_LISTEN/healthz" 2>/dev/null; then
@@ -224,10 +224,10 @@ if curl_local --max-time 2 -f -o /dev/null "http://$AGENT2_LISTEN/healthz" 2>/de
 fi
 # The released agent deletes orphaned session and one-off containers for its pair during startup.
 v080_inventory "before start" || finish
-spawn "$v080_pidfile" "$LOG/agent080.log" "$v080/berthy" agent --config "$v080/agent.json"
+spawn "$v080_pidfile" "$LOG/agent080.log" "$v080/kedgr" agent --config "$v080/agent.json"
 v080_child=$!
 if ! wait_for "v0.8.0 agent" curl_local --max-time 2 -f -o /dev/null "http://$AGENT2_LISTEN/healthz" ||
-   ! owned "$v080_pidfile" "$v080/berthy"; then
+   ! owned "$v080_pidfile" "$v080/kedgr"; then
   fail "start the v0.8.0 agent" "owned process did not answer /healthz"
   finish
 fi

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 
 	"github.com/creack/pty"
 )
@@ -66,7 +66,7 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
-			dir, head := checkoutRepo(t, map[string]string{"berthy.yml": "protected: true\n" + versionsManifest, "berthy.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
+			dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": "protected: true\n" + versionsManifest, "kedgr.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
 			master, tty, err := pty.Open()
 			if err != nil {
 				t.Fatal(err)
@@ -140,7 +140,7 @@ func TestProtectedTagConfirmFreezesDigestAndCheckout(t *testing.T) {
 				t.Fatal("deploy did not show the confirmation prompt")
 			}
 			resolved.Store(b)
-			if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := io.WriteString(master, tc.answer); err != nil {
@@ -226,7 +226,7 @@ func TestProtectedDeployDiffPrecedesConfirmation(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
-			dir, head := checkoutRepo(t, map[string]string{"berthy.yml": "protected: true\n" + versionsManifest})
+			dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": "protected: true\n" + versionsManifest})
 			args := []string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "stable"}
 			var control, withFlag, jsonErrs bytes.Buffer
 			if code := Run(append(append([]string(nil), args...), "--json", "--dry-run"), &control, &jsonErrs); code != 0 {

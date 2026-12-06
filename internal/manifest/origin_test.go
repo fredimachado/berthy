@@ -27,8 +27,8 @@ func originsOf(t *testing.T, files map[string]string) map[string]Origin {
 
 func TestOriginsNameTheFileAndLineOfEachValue(t *testing.T) {
 	origins := originsOf(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    roles:\n      web:\n        replicas: 2\n        port: 9090\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    roles:\n      web:\n        replicas: 2\n        port: 9090\n",
 	})
 	cases := []struct {
 		path  string
@@ -36,10 +36,10 @@ func TestOriginsNameTheFileAndLineOfEachValue(t *testing.T) {
 		file  string
 		line  int
 	}{
-		{"project", "demo", "berthy.yml", 1},
-		{"apps.api.env.plain.LOG_LEVEL", "info", "berthy.yml", 9},
-		{"apps.api.roles.web.replicas", json.Number("2"), "berthy.prod.yml", 5},
-		{"apps.api.roles.web.port", json.Number("9090"), "berthy.prod.yml", 6},
+		{"project", "demo", "kedgr.yml", 1},
+		{"apps.api.env.plain.LOG_LEVEL", "info", "kedgr.yml", 9},
+		{"apps.api.roles.web.replicas", json.Number("2"), "kedgr.prod.yml", 5},
+		{"apps.api.roles.web.port", json.Number("9090"), "kedgr.prod.yml", 6},
 		{"apps.api.deploy.drain_timeout", "30s", "", 0},
 		{"apps.api.deploy.retain", json.Number("5"), "", 0},
 	}
@@ -52,10 +52,10 @@ func TestOriginsNameTheFileAndLineOfEachValue(t *testing.T) {
 }
 
 func TestOriginsOfAListIsOneValue(t *testing.T) {
-	origins := originsOf(t, map[string]string{"berthy.yml": overlayBase})
+	origins := originsOf(t, map[string]string{"kedgr.yml": overlayBase})
 	secret, ok := origins["apps.api.env.secret"]
 	if !ok || !reflect.DeepEqual(secret.Value, []any{"JWT_SIGNING_KEY", map[string]any{"DATABASE_URL": "DB"}}) ||
-		secret.File != "berthy.yml" || secret.Line != 11 {
+		secret.File != "kedgr.yml" || secret.Line != 11 {
 		t.Fatalf("got %+v", secret)
 	}
 	for path := range origins {
@@ -67,28 +67,28 @@ func TestOriginsOfAListIsOneValue(t *testing.T) {
 
 func TestOriginsOfAKeyWithDotsAreLocated(t *testing.T) {
 	origins := originsOf(t, map[string]string{
-		"berthy.yml": overlayBase + "registries:\n  ghcr.io:\n    username: bot\n    password_secret: P\n",
+		"kedgr.yml": overlayBase + "registries:\n  ghcr.io:\n    username: bot\n    password_secret: P\n",
 	})
-	if o := origins["registries.ghcr.io.username"]; o.File != "berthy.yml" || o.Line != 19 {
+	if o := origins["registries.ghcr.io.username"]; o.File != "kedgr.yml" || o.Line != 19 {
 		t.Fatalf("got %+v", o)
 	}
 }
 
 func TestOriginsDoNotListARemovedKey(t *testing.T) {
 	origins := originsOf(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        LEGACY_MODE: null\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        LEGACY_MODE: null\n",
 	})
 	if _, ok := origins["apps.api.env.plain.LEGACY_MODE"]; ok {
 		t.Fatal("a removed key is still listed")
 	}
-	if o := origins["apps.api.env.plain.LOG_LEVEL"]; o.File != "berthy.yml" || o.Line != 9 {
+	if o := origins["apps.api.env.plain.LOG_LEVEL"]; o.File != "kedgr.yml" || o.Line != 9 {
 		t.Fatalf("got %+v", o)
 	}
 }
 
 func TestOriginsAreSortedByPath(t *testing.T) {
-	l, err := LoadDetailed(writeFiles(t, map[string]string{"berthy.yml": overlayBase}), "prod")
+	l, err := LoadDetailed(writeFiles(t, map[string]string{"kedgr.yml": overlayBase}), "prod")
 	if err != nil {
 		t.Fatal(err)
 	}

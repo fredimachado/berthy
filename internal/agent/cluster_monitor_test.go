@@ -17,11 +17,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/metrics"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/metrics"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 func cutoverSample(t *testing.T, col *metrics.Collector) {

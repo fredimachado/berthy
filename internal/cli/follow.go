@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"net/url"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 // runFollow finds the operation this token admitted under a request id and follows it to its end, as the command that sent it

@@ -16,11 +16,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/dialtest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // hookPath stands for the credential a webhook URL often holds. No log line, error or check detail may show it.
@@ -139,7 +139,7 @@ func TestAFailedDeployIsOnePostAndOneTelegramMessage(t *testing.T) {
 	if call.method != http.MethodPost || call.path != hookPath || call.header.Get("Content-Type") != "application/json" || call.header.Get("Authorization") != "Bearer hook-secret-value" {
 		t.Fatalf("request %s %s %v", call.method, call.path, call.header)
 	}
-	if !strings.HasPrefix(texts[0], "🔴 demo/lab: api") || !strings.HasSuffix(texts[0], "\nberthy diagnostics op123 -e lab --project demo") {
+	if !strings.HasPrefix(texts[0], "🔴 demo/lab: api") || !strings.HasSuffix(texts[0], "\nkedgr diagnostics op123 -e lab --project demo") {
 		t.Errorf("report text %q", texts[0])
 	}
 	want := map[string]any{
@@ -462,11 +462,11 @@ func TestAlertsTestReportsEachChannel(t *testing.T) {
 	if code != http.StatusOK || len(channels) != 2 || channels[0]["channel"] != "telegram" || channels[0]["ok"] != true || channels[1]["channel"] != "webhook" || channels[1]["ok"] != true {
 		t.Fatalf("both channels: %d %v", code, channels)
 	}
-	if texts := tg.texts(); len(texts) != 1 || texts[0] != "🧪 demo/lab test alert from berthy" {
+	if texts := tg.texts(); len(texts) != 1 || texts[0] != "🧪 demo/lab test alert from kedgr" {
 		t.Fatalf("telegram %q", texts)
 	}
 	calls := hook.received()
-	if len(calls) != 1 || calls[0].body["text"] != "🧪 demo/lab test alert from berthy" || calls[0].body["kind"] != "test" || calls[0].body["environment"] != "lab" || calls[0].body["project"] != "demo" {
+	if len(calls) != 1 || calls[0].body["text"] != "🧪 demo/lab test alert from kedgr" || calls[0].body["kind"] != "test" || calls[0].body["environment"] != "lab" || calls[0].body["project"] != "demo" {
 		t.Fatalf("webhook %+v", calls)
 	}
 

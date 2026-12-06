@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 
 	"modernc.org/sqlite"
 )
@@ -67,7 +67,7 @@ func (h *Host) WriteStartupResult(w io.Writer, invocation string) error {
 		return errors.New("startup result is incomplete")
 	}
 	var result strings.Builder
-	fmt.Fprintf(&result, "berthy-startup-v1\t%s\t%d\n", invocation, len(h.ids))
+	fmt.Fprintf(&result, "kedgr-startup-v1\t%s\t%d\n", invocation, len(h.ids))
 	for i, id := range h.ids {
 		row := h.startupRows[i]
 		status := "started"

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/strictjson"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/strictjson"
 )
 
 const removalTime = "20060102T150405Z"

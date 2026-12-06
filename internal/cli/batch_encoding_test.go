@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 )
 
 func TestBatchPreflightRejectsUnencodableRequests(t *testing.T) {

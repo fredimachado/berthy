@@ -1,27 +1,27 @@
 #!/bin/bash
-# Deploy from a repository root and read the overlay and Compose file under .berthy.
+# Deploy from a repository root and read the overlay and Compose file under .kedgr.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
 
 repo=$(mktemp -d "$MAN/repo.XXXXXX") || exit 1
 cd "$repo" || exit 1
-mkdir -p .berthy/compose || exit 1
-cat > .berthy/berthy.yml <<YML
+mkdir -p .kedgr/compose || exit 1
+cat > .kedgr/kedgr.yml <<YML
 project: $PROJECT
 apps:
   sample:
     kind: compose
     file: compose/sample.yml
 YML
-cat > ".berthy/berthy.$ENVN.yml" <<'YML'
+cat > ".kedgr/kedgr.$ENVN.yml" <<'YML'
 apps:
   sample:
     env:
       plain:
         LOCATION: hidden
 YML
-cat > .berthy/compose/sample.yml <<YML
+cat > .kedgr/compose/sample.yml <<YML
 services:
   sample:
     image: $REG/e2e/web@$WEB_V1_DIGEST

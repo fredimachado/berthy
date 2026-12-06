@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 var rotator = state.Actor{ID: "admin", Name: "alice"}

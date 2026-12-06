@@ -16,11 +16,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 const fieldPreviewPath = "/deploys?diff=fields"

@@ -24,7 +24,7 @@ func TestProbeCapturesIngressInspectFailure(t *testing.T) {
 				"network inspect") case "$*" in *ingress) `+tc.inspect+`;; *) echo 'overlay swarm true p5net [{"Subnet":"172.20.0.0/24"}]';; esac;;
 				*) echo 'Docker version 29.9.3, build test';;
 			esac`)
-			script, _, _ := strings.Cut(fmt.Sprintf(probeScript, shellQuote("p5net")), "f=/etc/berthy/agent.json")
+			script, _, _ := strings.Cut(fmt.Sprintf(probeScript, shellQuote("p5net")), "f=/etc/kedgr/agent.json")
 			cmd := exec.Command("sh", "-c", script+"\nexit 0\n")
 			cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const commandHelpUsage = "usage: berthy help <command> [subcommand]"
+const commandHelpUsage = "usage: kedgr help <command> [subcommand]"
 
 func isHelpFlag(arg string) bool { return arg == "--help" || arg == "-h" }
 
@@ -43,7 +43,7 @@ func hasHelpSubcommand(cmd, sub string) bool {
 }
 
 func printCommandHelp(out io.Writer, command, usage string, flags []string, takesValue func(string) bool) {
-	fmt.Fprintln(out, "usage: berthy "+usage)
+	fmt.Fprintln(out, "usage: kedgr "+usage)
 	printHelpFlags(out, command, flags, takesValue)
 }
 
@@ -106,7 +106,7 @@ func printReadHelp(out io.Writer, cmd string) {
 	}
 	printCommandHelp(out, cmd, usage, flags, func(name string) bool { return readFlags[name].takesValue })
 	if cmd == "ps" {
-		fmt.Fprintln(out, "Lists managed apps by default; --all includes other visible workloads.\nApp is the Berthy key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
+		fmt.Fprintln(out, "Lists managed apps by default; --all includes other visible workloads.\nApp is the Kedgr key for managed apps and the Docker name for unmanaged workloads.\nDocker name is the service or Compose project, or N services for a multi-role image;\ndescribe lists each service name.\nUse --json for managed apps or --all --json for all visible workloads.")
 	}
 }
 

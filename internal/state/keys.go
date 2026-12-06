@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"berthy/internal/fsretry"
+	"kedgr/internal/fsretry"
 )
 
 // A state key lives in one file, and a rotation uses two more beside it: <key>.next while it runs and <key>.prev after it.

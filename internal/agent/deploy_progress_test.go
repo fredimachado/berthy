@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 type gatedStreamWriter struct {

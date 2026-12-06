@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 
 	_ "modernc.org/sqlite"
 )
@@ -171,11 +171,11 @@ type IngressState struct {
 
 // IngressRoute is one hostname that routes through the environment's tunnel.
 type IngressRoute struct {
-	Hostname, App, Role, Service, ZoneID, DNSRecordID string // DNSRecordID is empty when Berthy manages no DNS record for the hostname
-	// RouteCreated and DNSCreated are false when Berthy adopted an existing rule or record instead of creating it. Removing
+	Hostname, App, Role, Service, ZoneID, DNSRecordID string // DNSRecordID is empty when Kedgr manages no DNS record for the hostname
+	// RouteCreated and DNSCreated are false when Kedgr adopted an existing rule or record instead of creating it. Removing
 	// the app then releases it: an adopted rule stays in the tunnel, and an adopted record keeps living with its old comment.
 	RouteCreated, DNSCreated bool
-	// DNSPriorComment is the comment an adopted record had before Berthy marked it. Releasing the record puts it back.
+	// DNSPriorComment is the comment an adopted record had before Kedgr marked it. Releasing the record puts it back.
 	DNSPriorComment string
 }
 
@@ -1081,7 +1081,7 @@ func (s *Store) PutSecrets(ctx context.Context, actor Actor, writes []SecretWrit
 }
 
 // PutOperationSecret stores a secret for the operation that holds the environment lock, such as the tunnel
-// token Berthy fetches during an ingress apply. PutSecret refuses while any lock is held; this does not.
+// token Kedgr fetches during an ingress apply. PutSecret refuses while any lock is held; this does not.
 func (s *Store) PutOperationSecret(ctx context.Context, opID, name string, value []byte) error {
 	if name == "" {
 		return errors.New("empty secret name")

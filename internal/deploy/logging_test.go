@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 // loggingDockerSpecs is dockerSpecs that also reports the daemon's default log driver.
@@ -31,7 +31,7 @@ type loggingPositive struct {
 
 func (e loggingPositive) LoggingDriver(context.Context) (string, error) { return e.driver, e.err }
 
-// defaultRotation is the rotation Berthy gives a role that sets no logging, as a LogDriver decoded from JSON.
+// defaultRotation is the rotation Kedgr gives a role that sets no logging, as a LogDriver decoded from JSON.
 func defaultRotation() map[string]any {
 	return map[string]any{"Name": "json-file", "Options": map[string]any{"max-size": "10m", "max-file": "3"}}
 }
@@ -186,8 +186,8 @@ func TestUpdateSetsAndRemovesTheRolesLogDriver(t *testing.T) {
 	}
 }
 
-// adoptedService is the service of role as Berthy creates it on a daemon whose default driver is daemonDriver, under the
-// name the role adopts. A driver that gets no rotation leaves the service with no log driver, as one Berthy did not make.
+// adoptedService is the service of role as Kedgr creates it on a daemon whose default driver is daemonDriver, under the
+// name the role adopts. A driver that gets no rotation leaves the service with no log driver, as one Kedgr did not make.
 func adoptedService(t *testing.T, role manifest.Role, daemonDriver string) json.RawMessage {
 	t.Helper()
 	digest := "docker.io/example/web@sha256:" + strings.Repeat("a", 64)

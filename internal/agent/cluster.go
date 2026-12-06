@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/logctx"
-	"berthy/internal/metrics"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/logctx"
+	"kedgr/internal/metrics"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 const (
@@ -59,7 +59,7 @@ func OpenCluster(sh Shared, f File) (*Cluster, error) {
 // ChannelChecks reports whether the server can use each configured alert channel.
 func (c *Cluster) ChannelChecks(ctx context.Context) []api.Check {
 	if c.alerts == nil || c.alerts.Telegram == nil && c.alerts.Webhook == nil {
-		return []api.Check{{Name: "cluster_alerts", Detail: "no cluster alert channel: host problems alert nobody; run berthy setup --cluster-alerts FILE"}}
+		return []api.Check{{Name: "cluster_alerts", Detail: "no cluster alert channel: host problems alert nobody; run kedgr setup --cluster-alerts FILE"}}
 	}
 	checks := make([]api.Check, 0, 2)
 	for _, channel := range c.publicAlertChannels(ctx) {

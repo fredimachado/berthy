@@ -12,9 +12,9 @@ EXT_VOL="${PROJECT}_${ENVN}_cache_ext"
 EXT_OWNER="${FIXTURE_ID}.$(openssl rand -hex 8)"
 created_ext=
 
-# ext_fixture_label NAME: the berthy.e2e.fixture label, or empty when absent / missing.
+# ext_fixture_label NAME: the kedgr.e2e.fixture label, or empty when absent / missing.
 ext_fixture_label() {
-  d volume inspect -f '{{index .Labels "berthy.e2e.fixture"}}' "$1" 2>/dev/null || true
+  d volume inspect -f '{{index .Labels "kedgr.e2e.fixture"}}' "$1" 2>/dev/null || true
 }
 
 # remove_owned_ext [trap]: remove created_ext only when it carries this run's EXT_OWNER. Mid-scenario (default) fails
@@ -51,7 +51,7 @@ trap cleanup_ext EXIT
 # create_owned_ext: create EXT_VOL for this run, or exit before touching a colliding name.
 create_owned_ext() {
   refuse_existing_volume "$EXT_VOL" || exit 1
-  if ! d volume create --label "berthy.e2e.fixture=$EXT_OWNER" "$EXT_VOL" >/dev/null; then
+  if ! d volume create --label "kedgr.e2e.fixture=$EXT_OWNER" "$EXT_VOL" >/dev/null; then
     fail "create the fixture-owned external volume" "docker volume create failed"
     exit 1
   fi
@@ -114,7 +114,7 @@ volumes:
 networks:
   environment:
     external: true
-    name: \${BERTHY_NETWORK}
+    name: \${KEDGR_NETWORK}
 YML
 }
 

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 func TestEventReaderUsesRolloutAndStepContracts(t *testing.T) {

@@ -18,11 +18,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/jobs"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 // memStore is an in-memory object store. A Put reads its whole body, so a failing source fails the upload as it would
@@ -501,7 +501,7 @@ func TestAFailedBeforeJobThatKeptItsOutputNamesTheCommandThatShowsIt(t *testing.
 	g.m.Backups["uploads"] = b
 	g.jobs.run = state.JobRun{ID: 9, Status: "failed", Detail: "exit status 3", HasOutput: true}
 	res := g.run("uploads")
-	if want := "preparation failed: exit status 3: berthy job logs dump shows its output"; res.Run.Detail != want {
+	if want := "preparation failed: exit status 3: kedgr job logs dump shows its output"; res.Run.Detail != want {
 		t.Fatalf("detail %q, want %q", res.Run.Detail, want)
 	}
 }
@@ -789,7 +789,7 @@ func TestRestoreFillsANewVolumeFromTheArchive(t *testing.T) {
 		t.Fatalf("the helper was fed %q", got)
 	}
 	labels, ok := g.docker.volumes["restored-1"]
-	if !ok || labels["berthy.environment"] != "prod" || labels["berthy.restored-from"] != res.Key || labels[RestoreOperationLabel] != "op-1" {
+	if !ok || labels["kedgr.environment"] != "prod" || labels["kedgr.restored-from"] != res.Key || labels[RestoreOperationLabel] != "op-1" {
 		t.Fatalf("volume %v %v", ok, labels)
 	}
 	g.docker.assertNoContainerLeft(t)
@@ -812,7 +812,7 @@ func TestRestoredVolumeCarriesTheProjectLabel(t *testing.T) {
 	if err := g.runner.Restore(context.Background(), g.m, res.Key, "restored-1", "op-1"); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	if labels := g.docker.volumes["restored-1"]; labels["berthy.project"] != "shop" || labels["berthy.environment"] != "prod" {
+	if labels := g.docker.volumes["restored-1"]; labels["kedgr.project"] != "shop" || labels["kedgr.environment"] != "prod" {
 		t.Fatalf("volume labels %v", labels)
 	}
 }

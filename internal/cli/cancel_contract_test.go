@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestCancelUsesSharedPlan(t *testing.T) {

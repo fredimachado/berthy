@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"slices"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 )
 
 var contextStoreContext = commandContext
@@ -34,10 +34,10 @@ func (s contextTokenLookup) Get(key credstore.Key) (string, error) {
 	return s.Store.Get(key)
 }
 
-const contextAddSyntax = "berthy context add --project PROJECT -e ENV --url URL --token-env VAR [--host LABEL] [--save-token] [--config FILE]"
-const contextCurrentSyntax = "berthy context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]"
-const contextListSyntax = "berthy context list [--config FILE] [--check] [--json]"
-const contextRemoveSyntax = "berthy context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
+const contextAddSyntax = "kedgr context add --project PROJECT -e ENV --url URL --token-env VAR [--host LABEL] [--save-token] [--config FILE]"
+const contextCurrentSyntax = "kedgr context current [-e ENV] [--project PROJECT] [--config FILE] [--manifest-dir DIR] [--json]"
+const contextListSyntax = "kedgr context list [--config FILE] [--check] [--json]"
+const contextRemoveSyntax = "kedgr context remove --project PROJECT -e ENV [--config FILE] [--delete-token]"
 
 const contextUsage = "usage: " + contextAddSyntax + "\n       " + contextCurrentSyntax + "\n       " + contextListSyntax + "\n       " + contextRemoveSyntax
 
@@ -55,7 +55,7 @@ func runContext(args []string, out, errout io.Writer) int {
 			return command(args[1:], out, errout)
 		}
 		if len(args) == 1 && isHelpFlag(args[0]) {
-			fmt.Fprintln(out, "usage: berthy context <subcommand> [flags]")
+			fmt.Fprintln(out, "usage: kedgr context <subcommand> [flags]")
 			for _, name := range slices.Sorted(maps.Keys(contextCommands)) {
 				if code := contextCommands[name](args, out, errout); code != 0 {
 					return code
@@ -120,7 +120,7 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 	})
 	name, fromVariable := agentclient.EnvironmentName(opts.env, envGiven)
 	if fromVariable && !scope.ValidEnvironment(name) {
-		fmt.Fprintln(errout, "BERTHY_ENV is not a valid environment")
+		fmt.Fprintln(errout, "KEDGR_ENV is not a valid environment")
 		return 2
 	}
 	if fset.NArg() != 0 || !scope.ValidEnvironment(name) || (projectGiven && !scope.ValidProject(opts.project)) {
@@ -129,7 +129,7 @@ func runContextCurrent(args []string, out, errout io.Writer) int {
 	}
 	from := "-e"
 	if fromVariable {
-		from = "BERTHY_ENV"
+		from = "KEDGR_ENV"
 	}
 	location, err := agentclient.ConfigLocation(opts.config)
 	if err != nil {

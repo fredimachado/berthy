@@ -9,9 +9,9 @@ import (
 	"io"
 	"net/http"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 // generateAlphabet is the alphabet of an alnum secret: the 26 capital letters, the 26 small ones and the ten digits.
@@ -100,7 +100,7 @@ func serveSecretGenerate(w http.ResponseWriter, r *http.Request, d *deploy.Contr
 				if finding.Volume != "" {
 					message = "the volume " + finding.Volume + " of app " + finding.App + " exists"
 				}
-				writeError(w, 409, "conflict", message+" and may hold the value of "+req.Name+"; set it with berthy secret set, or pass --replace")
+				writeError(w, 409, "conflict", message+" and may hold the value of "+req.Name+"; set it with kedgr secret set, or pass --replace")
 				return
 			}
 		}

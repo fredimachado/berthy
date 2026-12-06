@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 const jobsBody = `[

@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 
 	"github.com/containerd/platforms"
 )

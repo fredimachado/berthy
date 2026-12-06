@@ -10,10 +10,10 @@ import (
 	"sort"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/logs"
-	"berthy/internal/metrics"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/logs"
+	"kedgr/internal/metrics"
 
 	tea "charm.land/bubbletea/v2"
 )

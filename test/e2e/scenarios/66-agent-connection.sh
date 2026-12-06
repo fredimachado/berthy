@@ -23,7 +23,7 @@ for command in token backup; do
 done
 
 mkdir -p "$RUN/tag-manifest"
-cat >"$RUN/tag-manifest/berthy.yml" <<EOF
+cat >"$RUN/tag-manifest/kedgr.yml" <<EOF
 project: $PROJECT
 network: $PROJECT
 apps:
@@ -33,11 +33,11 @@ apps:
     roles:
       web: {}
 EOF
-stamped "$RUN/berthy-release" v0.9.0 "$SRC" || exit 1
+stamped "$RUN/kedgr-release" v0.9.0 "$SRC" || exit 1
 for form in single batch; do
   args=(deploy)
   if [ "$form" = single ]; then args+=(api --version stable); else args+=(--version api=stable); fi
-  "$RUN/berthy-release" "${args[@]}" -e "$ENVN" --project "$PROJECT" --config "$RUN/admin.json" --manifest-dir "$RUN/tag-manifest" --dry-run --json >"$RUN/$form.out" 2>"$RUN/$form.err"; code=$?
+  "$RUN/kedgr-release" "${args[@]}" -e "$ENVN" --project "$PROJECT" --config "$RUN/admin.json" --manifest-dir "$RUN/tag-manifest" --dry-run --json >"$RUN/$form.out" 2>"$RUN/$form.err"; code=$?
   expect_code "$form tagged deploy after stop" 1 "$code"
   expect_eq "$form stderr is empty" "" "$(cat "$RUN/$form.err")"
   if jq -se --arg reason "$want" '. == [{code:"agent_connection_failed",reason:$reason}]' "$RUN/$form.out" >/dev/null; then pass "$form explains refusal"; else fail "$form explains refusal" "$(cat "$RUN/$form.out")"; fi

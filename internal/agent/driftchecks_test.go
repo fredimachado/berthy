@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 func driftStore(t *testing.T) *state.Store {
@@ -54,8 +54,8 @@ func TestDriftCheckWarnsWithTheLinesAndIsOkOnceTheyAreGone(t *testing.T) {
 
 func TestDriftCheckSaysScaledAndStaysOk(t *testing.T) {
 	s := driftStore(t)
-	got := driftResult(context.Background(), s, reporting(deploy.DriftReport{Release: "v1", Scaled: []string{"api/web: scaled to 3 with berthy scale"}}, nil), "api")
-	if got.State != monitor.OK || got.Detail != "matches release v1; api/web: scaled to 3 with berthy scale" {
+	got := driftResult(context.Background(), s, reporting(deploy.DriftReport{Release: "v1", Scaled: []string{"api/web: scaled to 3 with kedgr scale"}}, nil), "api")
+	if got.State != monitor.OK || got.Detail != "matches release v1; api/web: scaled to 3 with kedgr scale" {
 		t.Fatalf("scaled: %+v", got)
 	}
 }

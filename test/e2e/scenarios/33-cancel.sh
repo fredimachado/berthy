@@ -1,5 +1,5 @@
 #!/bin/bash
-# 33-cancel proves `berthy cancel` on the real Swarm. A deploy with a long pre-deploy command is cancelled: the command's
+# 33-cancel proves `kedgr cancel` on the real Swarm. A deploy with a long pre-deploy command is cancelled: the command's
 # container is removed, the old version still serves and the lock is free. A deploy whose new version never becomes healthy is
 # cancelled during the health wait: it ends rolled back and the previous version runs. A deploy that has switched traffic (its
 # post-deploy command runs) refuses a cancel with the reason and carries on to succeed; the dry run says so first. A cancel of an
@@ -68,9 +68,9 @@ wait_until() {
 have_op() { [ -n "$(lock_op)" ]; }
 svc_image() { d service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "$svc" 2>/dev/null; }
 runs_image() { case $(svc_image) in *"${1#sha256:}"*) return 0 ;; esac; return 1; }
-oneoff_running() { [ -n "$(d ps -q --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff="$1" --filter status=running)" ]; }
-run_containers() { d ps -aq --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff=run; }
-job_containers() { d ps -aq --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff=job --filter label=berthy.job=long; }
+oneoff_running() { [ -n "$(d ps -q --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff="$1" --filter status=running)" ]; }
+run_containers() { d ps -aq --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff=run; }
+job_containers() { d ps -aq --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff=job --filter label=kedgr.job=long; }
 healthy_count() { d ps -q --filter label=com.docker.swarm.service.name="$svc" --filter health=healthy | wc -l; }
 
 manifest true 1s "" "" | write_manifest
@@ -110,7 +110,7 @@ scope_url="http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN"
 manifest_json=$("$BIN" config show -e "$ENVN" --manifest-dir "$MAN" --json) || exit 1
 body=$(jq -cn --arg version "$WEB_V2_DIGEST" --arg id "$PROJECT-$ENVN-33-early-cancel" --argjson manifest "$manifest_json" \
   '{app:"web", version:$version, request_id:$id, manifest:$manifest}') || exit 1
-reply=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+reply=$(printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
   curl_local --max-time 60 --header @- -H 'Content-Type: application/json' --data-binary "$body" -w '\n%{http_code}' "$scope_url/deploys") || exit 1
 status=${reply##*$'\n'}
 expect_eq "the early-cancel deploy acquires the lock" 202 "$status"
@@ -119,14 +119,14 @@ id_early=$(jq -er '.operation_id | strings | select(test("^[0-9a-f]{32}$"))' <<<
 out=$(adm cancel "$id_early" 2>&1); code=$?
 expect_code "cancel as soon as the deploy holds the lock" 0 "$code" "$out"
 
-events=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+events=$(printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
   curl_local --fail --max-time 60 --header @- "$scope_url/operations/$id_early/events") || exit 1
 terminal=$(awk '/^event: terminal$/ { terminal=1; next } terminal && /^data: / { print substr($0, 7); terminal=0 }' <<<"$events")
 terminal_failed=$(jq -cs --arg id "$id_early" 'length == 1 and (.[0] | .status == "failed" and .operation.id == $id and .operation.state == "failed" and .operation.error == "operation cancelled")' <<<"$terminal") || exit 1
 expect_eq "the early-cancel deploy ends as failed" true "$terminal_failed"
 [ "$terminal_failed" = true ] || finish
 if lock_free; then pass "the lock is free after the early cancel"; else fail "the lock is free after the early cancel" "$(lock_json)"; fi
-hook_name="berthy-pre_hook-$PROJECT.$ENVN-$id_early-10000"
+hook_name="kedgr-pre_hook-$PROJECT.$ENVN-$id_early-10000"
 if names=$(d ps -a --format '{{.Names}}' 2>"$LOG/cancel-early-ps.err") && [ ! -s "$LOG/cancel-early-ps.err" ]; then
   if grep -Fxq -- "$hook_name" <<<"$names"; then
     fail "the early-cancel hook container is gone" "$hook_name still exists"
@@ -246,7 +246,7 @@ cat > "$dir/script.json" <<JSON
   {"expect_exit": 0}
 ]
 JSON
-out=$("$TUI_BIN" --command "$BIN ui -e $ENVN --config $RUN/admin.json" --size 120x40 --script "$dir/script.json" --out "$dir/out" --timeout 180s --redact-env BERTHY_ADMIN_TOKEN 2>&1); code=$?
+out=$("$TUI_BIN" --command "$BIN ui -e $ENVN --config $RUN/admin.json" --size 120x40 --script "$dir/script.json" --out "$dir/out" --timeout 180s --redact-env KEDGR_ADMIN_TOKEN 2>&1); code=$?
 expect_code "the terminal UI approves the held deploy, cancels it and shows it cancelled" 0 "$code" "$out"
 if lock_free; then pass "the lock is free after the cancel in the UI"; else fail "the lock is free after the cancel in the UI" "$(lock_json)"; fi
 if runs_image "$WEB_V2_DIGEST"; then pass "the UI's cancel left v2 serving"; else fail "the UI's cancel left v2 serving" "$(svc_image)"; fi

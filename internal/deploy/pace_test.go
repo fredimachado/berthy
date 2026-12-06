@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 // eventedHealth is a health reader that also hears Docker's events, like the engine does. The test flips it healthy, and
@@ -40,7 +40,7 @@ func (e *eventedHealth) ServiceTasks(context.Context, string) ([]engine.ServiceT
 	if e.healthy.Load() {
 		state = "running"
 	}
-	return []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: state, DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": "op"}}}, nil
+	return []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: state, DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": "op"}}}, nil
 }
 
 func (e *eventedHealth) InspectContainerHealth(context.Context, string) (string, error) {
@@ -325,7 +325,7 @@ type drainView struct{ *eventedHealth }
 func (d drainView) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
 	tasks, _ := d.eventedHealth.ServiceTasks(ctx, id)
 	for i := range tasks {
-		tasks[i].Labels = map[string]string{"berthy.operation": "old"}
+		tasks[i].Labels = map[string]string{"kedgr.operation": "old"}
 		if d.healthy.Load() {
 			tasks[i].State = "shutdown"
 		}

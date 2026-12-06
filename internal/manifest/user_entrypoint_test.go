@@ -11,7 +11,7 @@ func loadRoleManifest(t *testing.T, role string) (*Manifest, error) {
 	t.Helper()
 	dir := t.TempDir()
 	input := "project: demo\nnetwork: demo\napps:\n  web:\n    kind: image\n    image: ghcr.io/acme/web\n    roles:\n      main:\n" + role
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return Load(dir, "dev")

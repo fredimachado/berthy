@@ -13,7 +13,7 @@ hook='' run='' waiter='' event_pid='' log_pid='' tail_pid='' operation='' releas
 
 release_hook() {
   [ -n "$hook" ] && [ -z "$released" ] || return 0
-  if D_TIMEOUT=10 d exec "$hook" sh -c 'printf release > /tmp/berthy-run-lease'; then
+  if D_TIMEOUT=10 d exec "$hook" sh -c 'printf release > /tmp/kedgr-run-lease'; then
     released=yes
     return 0
   fi
@@ -36,11 +36,11 @@ PYCODE
 # operation_ended ID: succeeds once the operation's event stream sent its terminal event. --max-time is a failure-only
 # watchdog: the stream ends at the terminal event.
 operation_ended() {
-  printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
     curl_local --max-time 180 --header @- "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/operations/$1/events" 2>/dev/null |
     grep -q '^event: terminal'
 }
-# cancel_and_join ID: cancels an operation (berthy cancel waits for it to end) and requires its terminal event.
+# cancel_and_join ID: cancels an operation (kedgr cancel waits for it to end) and requires its terminal event.
 cancel_and_join() {
   timeout 120 "$BIN" cancel "$1" -e "$ENVN" --config "$RUN/admin.json" >/dev/null 2>&1 || true
   operation_ended "$1"
@@ -79,8 +79,8 @@ cleanup() {
   fi
   # A missed start event leaves the hook unknown: find it by the fixture's labels, so the gate opens.
   if [ -z "$hook" ] && [[ $operation =~ ^[0-9a-f]{32}$ ]]; then
-    hook=$(D_TIMEOUT=10 d ps -q --filter "label=berthy.project=$PROJECT" --filter "label=berthy.environment=$ENVN" \
-      --filter "label=berthy.operation=$operation" --filter label=berthy.oneoff=post_hook | head -n 1)
+    hook=$(D_TIMEOUT=10 d ps -q --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN" \
+      --filter "label=kedgr.operation=$operation" --filter label=kedgr.oneoff=post_hook | head -n 1)
   fi
   release_hook || true
   for id in "$operation" "$held"; do
@@ -113,7 +113,7 @@ YML
     cat <<'YML'
     hooks:
       post_deploy:
-        - run: ["sh", "-c", "mkfifo /tmp/berthy-run-lease; echo fixture-fifo-ready; cat /tmp/berthy-run-lease"]
+        - run: ["sh", "-c", "mkfifo /tmp/kedgr-run-lease; echo fixture-fifo-ready; cat /tmp/kedgr-run-lease"]
           timeout: 10m
 YML
   fi
@@ -147,15 +147,15 @@ stamp=$(date +%s)
 run=$!
 # Replay the scoped start event so a fast hook cannot be missed.
 coproc EVENTS { exec timeout -k 5 180 "$DOCKER_BIN" --host "unix://$SOCK" events --since "$stamp" \
-  --filter type=container --filter event=start --filter "label=berthy.project=$PROJECT" \
-  --filter "label=berthy.environment=$ENVN" --filter label=berthy.oneoff=post_hook --format '{{json .Actor}}'; }
+  --filter type=container --filter event=start --filter "label=kedgr.project=$PROJECT" \
+  --filter "label=kedgr.environment=$ENVN" --filter label=kedgr.oneoff=post_hook --format '{{json .Actor}}'; }
 event_pid=$EVENTS_PID
 event=''
 coproc_read event "${EVENTS[0]:-}" || event=''
 stop_coproc "$event_pid"
 event_pid=''
 hook=$(printf '%s' "$event" | jq -r '.ID // empty' 2>/dev/null)
-operation=$(printf '%s' "$event" | jq -r '.Attributes["berthy.operation"] // empty' 2>/dev/null)
+operation=$(printf '%s' "$event" | jq -r '.Attributes["kedgr.operation"] // empty' 2>/dev/null)
 if [[ ! $hook =~ ^[0-9a-f]{64}$ || ! $operation =~ ^[0-9a-f]{32}$ ]]; then
   hook='' operation=''
   fail "observe alpha's hook" "no scoped Docker start event: $(cat "$LOG/run-lease-first.out")"

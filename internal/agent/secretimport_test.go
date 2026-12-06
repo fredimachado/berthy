@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 // importBody is the body of a secrets/import request with the entries given, and dry run when dry is true.

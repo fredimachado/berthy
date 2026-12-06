@@ -1,24 +1,24 @@
 package cli
 
 import (
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/keycopy"
-	"berthy/internal/logctx"
-	"berthy/internal/logs"
-	"berthy/internal/manifest"
-	"berthy/internal/mcp"
-	"berthy/internal/metrics"
-	"berthy/internal/monitor"
-	"berthy/internal/probehelper"
-	"berthy/internal/scope"
-	"berthy/internal/strictjson"
-	"berthy/internal/telemetry"
-	"berthy/internal/tui"
-	"berthy/internal/version"
-	"berthy/internal/volarchive"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/keycopy"
+	"kedgr/internal/logctx"
+	"kedgr/internal/logs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/mcp"
+	"kedgr/internal/metrics"
+	"kedgr/internal/monitor"
+	"kedgr/internal/probehelper"
+	"kedgr/internal/scope"
+	"kedgr/internal/strictjson"
+	"kedgr/internal/telemetry"
+	"kedgr/internal/tui"
+	"kedgr/internal/version"
+	"kedgr/internal/volarchive"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -46,7 +46,7 @@ func Run(args []string, out, errout io.Writer) int { return runIn(args, out, err
 // intent is non-nil only for an expanded alias: the dispatcher checks the real parsers against it before resolving a target.
 func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent) (code int) {
 	if len(args) == 0 {
-		fmt.Fprintf(errout, "usage: berthy <%s>\n", strings.Join(publicCommands, "|"))
+		fmt.Fprintf(errout, "usage: kedgr <%s>\n", strings.Join(publicCommands, "|"))
 		return 2
 	}
 	cmd := args[0]
@@ -62,14 +62,14 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return runNamedHelp(args, out, errout, dir)
 		}
 		if len(args) != 0 {
-			fmt.Fprintln(errout, "usage: berthy help")
+			fmt.Fprintln(errout, "usage: kedgr help")
 			return 2
 		}
-		fmt.Fprintln(out, "usage: berthy <command> [arguments]")
+		fmt.Fprintln(out, "usage: kedgr <command> [arguments]")
 		for _, name := range publicCommands {
 			fmt.Fprintf(out, "  %-13s  %s\n", name, commandSummaries[name])
 		}
-		fmt.Fprintln(out, "Use berthy help <command> for command help and berthy docs for manifest keys.")
+		fmt.Fprintln(out, "Use kedgr help <command> for command help and kedgr docs for manifest keys.")
 		return 0
 	}
 	if !slices.Contains(builtinCommands, cmd) && !strings.HasPrefix(cmd, "-") {
@@ -275,7 +275,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			log(err.Error())
 			return 1
 		}
-		if path := os.Getenv("BERTHY_STARTUP_RESULT"); path != "" {
+		if path := os.Getenv("KEDGR_STARTUP_RESULT"); path != "" {
 			if err := publishStartupResult(host, path, os.Getenv("INVOCATION_ID")); err != nil {
 				log("publishing startup result: " + err.Error())
 				return 1
@@ -298,7 +298,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			host.CloseSessions(shutdownCtx)
 			_ = server.Shutdown(shutdownCtx) //nolint:errcheck // Serve determines the agent's exit; the shutdown deadline bounds handler cleanup.
 		}()
-		log(fmt.Sprintf("berthy agent %s listening on %s", version.String(), f.Listen))
+		log(fmt.Sprintf("kedgr agent %s listening on %s", version.String(), f.Listen))
 		if err = server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log(err.Error())
 			return 1
@@ -316,7 +316,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	}
 	if !scope.ValidEnvironment(env) {
 		if envFromVariable {
-			printRefusal(errout, "BERTHY_ENV is not a valid environment", !jsonOutput)
+			printRefusal(errout, "KEDGR_ENV is not a valid environment", !jsonOutput)
 			return 2
 		}
 		printRefusal(errout, "valid -e environment required", !jsonOutput)
@@ -556,7 +556,7 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 					if jsonOutput {
 						warningOut = errout
 					}
-					fmt.Fprintf(warningOut, "warning: this machine has no saved copy of the current state key %s. Run remote berthy setup for %s/%s from this machine without --key-file to save a copy.\n", report.KeyID, id.Project, id.Environment)
+					fmt.Fprintf(warningOut, "warning: this machine has no saved copy of the current state key %s. Run remote kedgr setup for %s/%s from this machine without --key-file to save a copy.\n", report.KeyID, id.Project, id.Environment)
 				}
 			}
 		}

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/version"
 )
 
 func TestReadRouteUsesItsDeclaredScope(t *testing.T) {

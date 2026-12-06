@@ -1,5 +1,5 @@
 // Command releasesign signs and checks the checksums.txt of a release in the release workflow. It is not part of the
-// berthy binary.
+// kedgr binary.
 //
 //	releasesign sign <version> <checksums> <sig-out>
 //	releasesign verify [--public-key-file <file>] <version> <checksums> <sig>
@@ -19,7 +19,7 @@ import (
 	"os"
 	"strings"
 
-	"berthy/internal/releasesig"
+	"kedgr/internal/releasesig"
 )
 
 const usage = "usage: releasesign sign <version> <checksums> <sig-out>\n" +

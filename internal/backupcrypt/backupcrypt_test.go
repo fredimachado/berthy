@@ -108,7 +108,7 @@ func TestASealedStreamRoundTripsAtEveryChunkBoundary(t *testing.T) {
 }
 
 func TestNoPlaintextMarkerSurvivesSealing(t *testing.T) {
-	marker := []byte("berthy-plaintext-marker-0123456789abcdefghijklmnopqrstuvwxyzABCD")
+	marker := []byte("kedgr-plaintext-marker-0123456789abcdefghijklmnopqrstuvwxyzABCD")
 	if len(marker) != 64 {
 		t.Fatalf("marker is %d bytes", len(marker))
 	}

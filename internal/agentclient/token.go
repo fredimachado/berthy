@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"berthy/internal/credstore"
-	"berthy/internal/scope"
+	"kedgr/internal/credstore"
+	"kedgr/internal/scope"
 )
 
 type TokenSource string
@@ -71,17 +71,17 @@ func FindToken(getenv func(string) string, store credstore.Store, project, env s
 	}
 	prefix := fmt.Sprintf("no token for %s/%s: its token variable is empty", project, env)
 	if store == nil || !StoreUsable(project, env, e) {
-		return "", "", &MissingTokenError{prefix + " (berthy context list names it)"}
+		return "", "", &MissingTokenError{prefix + " (kedgr context list names it)"}
 	}
 	token, err := store.Get(StoreKey(project, env, e))
 	if err == nil {
 		if fault := tokenFault(token); fault != "" {
-			return "", "", fmt.Errorf("the token saved for %s/%s %s: save it again with berthy setup --new-token", project, env, fault)
+			return "", "", fmt.Errorf("the token saved for %s/%s %s: save it again with kedgr setup --new-token", project, env, fault)
 		}
 		return token, TokenFromStore, nil
 	}
 	if errors.Is(err, credstore.ErrNotFound) {
-		return "", "", &MissingTokenError{fmt.Sprintf("%s and the %s has none saved for it; run berthy setup --new-token, or set the variable (berthy context list names it)", prefix, store.Name())}
+		return "", "", &MissingTokenError{fmt.Sprintf("%s and the %s has none saved for it; run kedgr setup --new-token, or set the variable (kedgr context list names it)", prefix, store.Name())}
 	}
-	return "", "", &MissingTokenError{prefix + " and this machine has no credential store; set the variable (berthy context list names it)"}
+	return "", "", &MissingTokenError{prefix + " and this machine has no credential store; set the variable (kedgr context list names it)"}
 }

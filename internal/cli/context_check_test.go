@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 	"bytes"
 	"errors"
 	"fmt"

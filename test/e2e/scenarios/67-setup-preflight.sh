@@ -3,7 +3,7 @@
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 mkdir -p "$E2E_ROOT/bin" || exit 1
-release="$E2E_ROOT/bin/berthy-preflight-release"
+release="$E2E_ROOT/bin/kedgr-preflight-release"
 stamped "$release" v9.0.0 "$SRC" || exit 1
 export FS_HOME="$RUN/setup-preflight-home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
 export HOME="$FS_HOME"
@@ -11,7 +11,7 @@ mkdir -p "$FS_HOME/bin" "$RUN/setup-preflight-empty" || exit 1
 ln -sf "$DOCKER_BIN" "$FS_HOME/bin/docker" || exit 1
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
 fixture="$REPO/test/fakeserver/fakeserver.sh"
-private=$(mktemp -d /dev/shm/berthy-preflight.XXXXXXXX) || exit 1
+private=$(mktemp -d /dev/shm/kedgr-preflight.XXXXXXXX) || exit 1
 trap 'rm -rf "$private"' EXIT
 scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
 nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
@@ -30,7 +30,7 @@ bash "$fixture" start "$server" >/dev/null || die "could not start server"
 ip=$(bash "$fixture" ip "$server") || die "cannot find fixture IP"
 remote() { bash "$fixture" exec "$server" "$@"; }
 baseline() {
-  remote sh -c 'command -v docker || :; active=$(systemctl is-active docker 2>/dev/null) || :; printf "%s\n" "$active"; if [ "$active" = active ]; then docker info --format "{{.Swarm.LocalNodeState}}" 2>/dev/null || :; docker network ls --format "{{.Name}}" 2>/dev/null | sort || :; fi; id berthy 2>/dev/null || :; for p in /usr/local/bin/berthy /usr/local/bin/berthy.new /etc/berthy /var/lib/berthy; do test ! -e "$p" || ls -ld "$p"; done'
+  remote sh -c 'command -v docker || :; active=$(systemctl is-active docker 2>/dev/null) || :; printf "%s\n" "$active"; if [ "$active" = active ]; then docker info --format "{{.Swarm.LocalNodeState}}" 2>/dev/null || :; docker network ls --format "{{.Name}}" 2>/dev/null | sort || :; fi; id kedgr 2>/dev/null || :; for p in /usr/local/bin/kedgr /usr/local/bin/kedgr.new /etc/kedgr /var/lib/kedgr; do test ! -e "$p" || ls -ld "$p"; done'
 }
 baseline >"$private/before"
 "$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server" --listen "$ip:7710" --manifest-dir "$RUN/setup-preflight-empty" --config "$private/config.json" --binary "$BIN" --key-file "$private/missing" --json </dev/null >"$private/result.json" 2>"$private/error"; code=$?
@@ -62,7 +62,7 @@ base_args=(setup -e "$ENVN" --project "$PROJECT" --host "ops@$server" --listen "
 run_refusal() {
   local name=$1 cli=$2 expected=$3
   baseline >"$private/$name.before"
-  BERTHY_RELEASE_URL=http://127.0.0.1:1 "$cli" "${base_args[@]}" </dev/null >"$private/$name.json" 2>"$private/$name.err"; local code=$?
+  KEDGR_RELEASE_URL=http://127.0.0.1:1 "$cli" "${base_args[@]}" </dev/null >"$private/$name.json" 2>"$private/$name.err"; local code=$?
   expect_code "$name rejected" 1 "$code"
   if jq -e --arg expected "$expected" '(.steps | length == 2) and .steps[0].step == "connect" and .steps[0].status == "ok" and .steps[1].step == "check" and .steps[1].status == "failed" and (.steps[1].detail | contains($expected))' "$private/$name.json" >/dev/null; then pass "$name fails at check"; else fail "$name fails at check" "unexpected steps"; jq -r '.steps[] | "\(.step)=\(.status) \(.detail)"' "$private/$name.json"; fi
   baseline >"$private/$name.after"

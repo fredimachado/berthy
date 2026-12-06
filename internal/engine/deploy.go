@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/dockername"
-	"berthy/internal/strictjson"
+	"kedgr/internal/api"
+	"kedgr/internal/dockername"
+	"kedgr/internal/strictjson"
 )
 
 const maxDockerResponse = 8 << 20
@@ -82,8 +82,8 @@ type InventoryContainer struct {
 	Labels                    map[string]string
 }
 
-// HelperRepo is the repository of the images Berthy imports from its own binary for its helper containers.
-const HelperRepo = "berthy-helper"
+// HelperRepo is the repository of the images Kedgr imports from its own binary for its helper containers.
+const HelperRepo = "kedgr-helper"
 
 type InventoryService struct {
 	ID                 string

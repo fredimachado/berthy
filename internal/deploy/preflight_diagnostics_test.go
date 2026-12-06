@@ -7,9 +7,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 type preflightNetworkFailure struct{ *positiveEngine }

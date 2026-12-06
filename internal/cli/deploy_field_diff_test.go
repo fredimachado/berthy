@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 var fieldDiffImage = "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)

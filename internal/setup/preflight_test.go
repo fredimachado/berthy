@@ -100,7 +100,7 @@ func (f *releaseFailure) Run(ctx context.Context, script string, in io.Reader) (
 func TestSetupChecksBothReleaseAssetsBeforeProvisioning(t *testing.T) {
 	exe := elfFile(t, emX86)
 	for _, tool := range []string{"curl", "wget"} {
-		for _, asset := range []string{"berthy-linux-amd64", "checksums.txt"} {
+		for _, asset := range []string{"kedgr-linux-amd64", "checksums.txt"} {
 			t.Run(tool+"/"+asset, func(t *testing.T) {
 				f := freshAgentServer(t)
 				f.probe = without(f.probe, "curl=", "wget=")
@@ -122,7 +122,7 @@ func TestSetupChecksBothReleaseAssetsBeforeProvisioning(t *testing.T) {
 	t.Run("installed without downloader", func(t *testing.T) {
 		f := setUpAgent(t, exe)
 		f.probe = without(f.probe, "curl=", "wget=")
-		f.version = "berthy v1.2.3 linux/amd64\n"
+		f.version = "kedgr v1.2.3 linux/amd64\n"
 		s := agentSession(t, f, exe, false, func(o *Options) { o.Build = Build{OS: "windows", Arch: "amd64", Version: "v1.2.3", Release: true} })
 		got, ok := runSteps(s)
 		if !ok || stepOf(t, got, "binary").Status != StatusOK || f.ran("checksums.txt") {

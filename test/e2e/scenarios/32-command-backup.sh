@@ -96,12 +96,12 @@ backups:
 YML
 }
 
-backup_containers() { d ps -aq --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff=backup; }
+backup_containers() { d ps -aq --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff=backup; }
 archive_helpers() {
   d ps -aq \
-    --filter label=berthy.project=$PROJECT \
-    --filter label=berthy.environment=$ENVN \
-    --filter label=berthy.helper=archive
+    --filter label=kedgr.project=$PROJECT \
+    --filter label=kedgr.environment=$ENVN \
+    --filter label=kedgr.helper=archive
 }
 # release_s3_hold: DELETE /_fake/hold and require 204. Callers must not wait on a backup while the hold may still be armed.
 release_s3_hold() {
@@ -243,7 +243,7 @@ for _ in $(seq 1 30); do
 done
 if [ -n "$cid" ]; then pass "the command runs in a container of its own"; else fail "the command runs in a container of its own" "no container"; fi
 expect_eq "Docker keeps no log of the output" "none" "$(d inspect --format '{{.HostConfig.LogConfig.Type}}' "$cid" 2>/dev/null)"
-expect_eq "the container carries the backup's label" "slow" "$(d inspect --format '{{index .Config.Labels "berthy.backup"}}' "$cid" 2>/dev/null)"
+expect_eq "the container carries the backup's label" "slow" "$(d inspect --format '{{index .Config.Labels "kedgr.backup"}}' "$cid" 2>/dev/null)"
 wait "$slowpid"; code=$?
 expect_code "the slow backup finished" 0 "$code" "$(cat "$RUN/slow.out")"
 expect_eq "its container is removed" "" "$(backup_containers)"
@@ -402,7 +402,7 @@ volume_key=$(sed -n 's/^key: //p' "$RUN/vol-data.out")
 restore_volume=$PROJECT-$ENVN-bad-restore
 cleanup_restore_volume() {
   local labels
-  labels=$(d volume inspect --format '{{index .Labels "berthy.project"}}|{{index .Labels "berthy.environment"}}|{{index .Labels "berthy.restored-from"}}' "$restore_volume" 2>/dev/null) || return 0
+  labels=$(d volume inspect --format '{{index .Labels "kedgr.project"}}|{{index .Labels "kedgr.environment"}}|{{index .Labels "kedgr.restored-from"}}' "$restore_volume" 2>/dev/null) || return 0
   if [ "$labels" = "$PROJECT|$ENVN|$volume_key" ]; then
     d volume rm "$restore_volume" >/dev/null || fail "clean up the restore volume" "fixture volume could not be removed"
   fi
@@ -442,13 +442,13 @@ expect_contains "nothing is listed for it" "$out" "no backups"
 
 # 9. config validate refuses a backup with both a volume and a command, or with neither, and says where.
 bad=$(mktemp -d)
-manifest | sed 's|^  broken:|  broken:\n    volume: pgdata|' > "$bad/berthy.yml"
+manifest | sed 's|^  broken:|  broken:\n    volume: pgdata|' > "$bad/kedgr.yml"
 cp "$MAN/compose.yml" "$bad/"
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$bad" 2>&1); code=$?
 expect_code "both volume and command is refused" 1 "$code" "$out"
 expect_contains "the message says exactly one" "$out" "name exactly one of volume and command"
-expect_contains "it names the file" "$out" "berthy.yml"
-manifest | sed '/^    command: \["sh", "-c", "echo note-from-a-one-off-container"\]/d' > "$bad/berthy.yml"
+expect_contains "it names the file" "$out" "kedgr.yml"
+manifest | sed '/^    command: \["sh", "-c", "echo note-from-a-one-off-container"\]/d' > "$bad/kedgr.yml"
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$bad" 2>&1); code=$?
 expect_code "neither volume nor command is refused" 1 "$code" "$out"
 expect_contains "the message says exactly one" "$out" "name exactly one of volume and command"

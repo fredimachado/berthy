@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -47,7 +47,7 @@ func TestUIStartupUsesPickerOnlyForMultipleEligibleContexts(t *testing.T) {
 			}
 		}
 	}
-	t.Setenv("BERTHY_ENV", "")
+	t.Setenv("KEDGR_ENV", "")
 	var out, errs bytes.Buffer
 	if code := Run(t.Context(), []string{"-e", "", "--config", "missing"}, strings.NewReader(""), &out, &errs); code != 2 {
 		t.Errorf("explicit empty environment: %d %s", code, errs.String())
@@ -85,7 +85,7 @@ func TestUIStartupUsesPickerOnlyForMultipleEligibleContexts(t *testing.T) {
 		{"no match", []string{"--project", "other"}, "", 1, 0, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("BERTHY_ENV", tc.env)
+			t.Setenv("KEDGR_ENV", tc.env)
 			picks, dashboards := 0, 0
 			var target *agentclient.Target
 			choose := func(_ context.Context, _ string, choices []targetChoice, _, _ string, _ io.Reader, _ io.Writer) (scope.ID, bool, error) {
@@ -115,8 +115,8 @@ func TestUIStartupUsesPickerOnlyForMultipleEligibleContexts(t *testing.T) {
 			}
 		})
 	}
-	t.Setenv("BERTHY_ENV", "prod")
-	if err := os.WriteFile("berthy.yml", []byte("project: demo\n"), 0o600); err != nil {
+	t.Setenv("KEDGR_ENV", "prod")
+	if err := os.WriteFile("kedgr.yml", []byte("project: demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	picks := 0
@@ -317,7 +317,7 @@ func TestUIPickerReadsStatusOnlyForConfiguredRowsWithTheirOwnToken(t *testing.T)
 }
 
 func TestUIPickerKeepsDiscoveredNamesBoundToTheirAgent(t *testing.T) {
-	t.Setenv("BERTHY_ENV", "")
+	t.Setenv("KEDGR_ENV", "")
 	t.Setenv("UI_DEMO_TOKEN", "")
 	t.Setenv("UI_SHOP_TOKEN", "shop-token")
 	t.Setenv("UI_REMOTE_TOKEN", "")
@@ -457,7 +457,7 @@ func TestUIPickerDismissalDoesNotOpenDashboard(t *testing.T) {
 	if selected {
 		t.Fatal("canceled picker selected a dashboard")
 	}
-	t.Setenv("BERTHY_ENV", "")
+	t.Setenv("KEDGR_ENV", "")
 	path := filepath.Join(t.TempDir(), "config.json")
 	config := agentclient.Config{Projects: map[string]agentclient.Project{
 		"demo": {Environments: map[string]agentclient.Environment{"prod": {URL: "http://localhost", TokenEnv: "UI_DEMO_TOKEN"}}},

@@ -36,7 +36,7 @@ func TestReadinessFormsAndBudget(t *testing.T) {
 	}
 	t.Run("compose app", func(t *testing.T) {
 		_, err := Load(writeFiles(t, map[string]string{
-			"berthy.yml": "project: demo\nnetwork: demo\napps:\n  api:\n    kind: compose\n    file: api.yml\n" +
+			"kedgr.yml": "project: demo\nnetwork: demo\napps:\n  api:\n    kind: compose\n    file: api.yml\n" +
 				"    roles:\n      worker:\n        port: 8080\n        readiness: {path: /h}\n",
 			"api.yml": "services: {}\n",
 		}), "prod")

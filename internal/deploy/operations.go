@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 	"github.com/distribution/reference"
 )
 
@@ -66,13 +66,13 @@ func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, ope
 			labels = map[string]any{}
 			target["Labels"] = labels
 		}
-		for key, value := range map[string]string{"berthy.project": project, "berthy.environment": environment, "berthy.app": b.App, "berthy.role": b.Role} {
+		for key, value := range map[string]string{"kedgr.project": project, "kedgr.environment": environment, "kedgr.app": b.App, "kedgr.role": b.Role} {
 			if existing, ok := labels[key]; ok && existing != value {
 				return nil, 0, errors.New("service ownership mismatch")
 			}
 			labels[key] = value
 		}
-		labels["berthy.operation"] = operation
+		labels["kedgr.operation"] = operation
 	}
 	switch kind {
 	case "restart":
@@ -347,7 +347,7 @@ func (c *Controller) boundTaskMatch(ctx context.Context, b state.Binding, raw js
 	if json.Unmarshal(raw, &task) != nil {
 		return taskMatch{}, errors.New("invalid service task")
 	}
-	match := taskMatch{serviceID: b.ServiceID, generation: task.ContainerSpec.Labels["berthy.operation"]}
+	match := taskMatch{serviceID: b.ServiceID, generation: task.ContainerSpec.Labels["kedgr.operation"]}
 	if match.generation != "" {
 		return match, nil
 	}
@@ -377,7 +377,7 @@ func (m taskMatch) matches(t engine.ServiceTask) bool {
 		return false
 	}
 	if m.image == "" {
-		return t.Labels["berthy.operation"] == m.generation
+		return t.Labels["kedgr.operation"] == m.generation
 	}
 	image, err := reference.ParseNormalizedNamed(t.Image)
 	return err == nil && image.String() == m.image && m.template != nil && reflect.DeepEqual(m.template, normalizedTaskTemplate(t.Spec))
@@ -511,7 +511,7 @@ func pruneFailure(err error) string {
 	return "image inventory unavailable"
 }
 
-// pruneNow removes the finished hook containers Berthy journaled, and the images Berthy acquired that no container or
+// pruneNow removes the finished hook containers Kedgr journaled, and the images Kedgr acquired that no container or
 // service uses and no retained release needs. It returns the references of the images it removed, and a public failure
 // text, which is empty on success.
 func (c *Controller) pruneNow(ctx context.Context) (removed []string, failure string) {
@@ -796,7 +796,7 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (string, strin
 		}
 		container, err := e.InspectContainer(ctx, task.ContainerID)
 		if err != nil || !container.Running || container.ID != task.ContainerID ||
-			match.generation != "" && container.Labels["berthy.operation"] != match.generation {
+			match.generation != "" && container.Labels["kedgr.operation"] != match.generation {
 			continue
 		}
 		if ready, _ := taskReady(ctx, c.Engine, task, uptime, now); ready {
@@ -905,7 +905,7 @@ type hookPruner interface {
 }
 
 func ownedFinishedHook(c engine.ContainerSnapshot, h state.CompletedOneOff, id scope.ID) bool {
-	return !c.Running && c.ID == h.ID && id.Owns(c.Labels) && c.Labels["berthy.operation"] == h.OperationID && c.Labels["berthy.oneoff"] == h.Role
+	return !c.Running && c.ID == h.ID && id.Owns(c.Labels) && c.Labels["kedgr.operation"] == h.OperationID && c.Labels["kedgr.oneoff"] == h.Role
 }
 
 func (c *Controller) prunableHooks(ctx context.Context, acknowledgeMissing bool) ([]state.CompletedOneOff, error) {

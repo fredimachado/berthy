@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net/http"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 // ErrListingUnavailable means the agent does not have the hosted listing route.

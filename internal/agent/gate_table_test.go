@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/cloudflare/cftest"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/cloudflare/cftest"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type gateEngine struct{ service bool }
@@ -26,7 +26,7 @@ func (e gateEngine) InspectService(_ context.Context, name string) (engine.Servi
 	if !e.service || name != "demo-api-web" {
 		return engine.ServiceSnapshot{}, &engine.StatusError{Code: 404}
 	}
-	return engine.ServiceSnapshot{ID: "service1", Version: 1, Spec: json.RawMessage(`{"Name":"demo-api-web","TaskTemplate":{"ContainerSpec":{"Image":"ghcr.io/acme/api:v1","Labels":{"berthy.operation":"g1"}}},"Mode":{"Replicated":{"Replicas":1}}}`)}, nil
+	return engine.ServiceSnapshot{ID: "service1", Version: 1, Spec: json.RawMessage(`{"Name":"demo-api-web","TaskTemplate":{"ContainerSpec":{"Image":"ghcr.io/acme/api:v1","Labels":{"kedgr.operation":"g1"}}},"Mode":{"Replicated":{"Replicas":1}}}`)}, nil
 }
 func (gateEngine) CreateService(context.Context, json.RawMessage, *engine.RegistryAuth) (string, error) {
 	return "", errGateEngine
@@ -48,13 +48,13 @@ func (gateEngine) InspectImage(context.Context, string) (engine.Image, error) {
 	return engine.Image{}, errGateEngine
 }
 func (gateEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
-	return []engine.ServiceTask{{ServiceID: "service1", State: "running", DesiredState: "running", Slot: 1, ContainerID: "c1", Labels: map[string]string{"berthy.operation": "g1"}}}, nil
+	return []engine.ServiceTask{{ServiceID: "service1", State: "running", DesiredState: "running", Slot: 1, ContainerID: "c1", Labels: map[string]string{"kedgr.operation": "g1"}}}, nil
 }
 func (gateEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
 func (gateEngine) InspectContainer(context.Context, string) (engine.ContainerSnapshot, error) {
-	return engine.ContainerSnapshot{ID: "c1", Running: true, Labels: map[string]string{"berthy.operation": "g1"}}, nil
+	return engine.ContainerSnapshot{ID: "c1", Running: true, Labels: map[string]string{"kedgr.operation": "g1"}}, nil
 }
 func (gateEngine) Exec(context.Context, string, []string) (engine.ExecResult, error) {
 	return engine.ExecResult{}, errGateEngine
@@ -295,7 +295,7 @@ func TestPlanningChangesNothingWhateverTheBody(t *testing.T) {
 			}
 			w := f.call(row.method, path, apAgentAdmin, row.sample)
 			var h held
-			if w.Code != http.StatusAccepted || w.Header().Get("Berthy-Approval") != "pending" || json.Unmarshal(w.Body.Bytes(), &h) != nil || h.ID == "" || !json.Valid(h.Plan) || sameJSON(t, h.Plan, mustDescribe(t, path, row.method)) {
+			if w.Code != http.StatusAccepted || w.Header().Get("Kedgr-Approval") != "pending" || json.Unmarshal(w.Body.Bytes(), &h) != nil || h.ID == "" || !json.Valid(h.Plan) || sameJSON(t, h.Plan, mustDescribe(t, path, row.method)) {
 				t.Fatalf("sample plan: %d %s", w.Code, w.Body.String())
 			}
 			check(row.sample)

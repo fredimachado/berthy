@@ -1,10 +1,10 @@
 package api
 
 import (
-	"berthy/internal/logs"
-	"berthy/internal/manifest"
-	"berthy/internal/metrics"
-	"berthy/internal/session"
+	"kedgr/internal/logs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/metrics"
+	"kedgr/internal/session"
 	"time"
 )
 

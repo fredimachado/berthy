@@ -1,7 +1,7 @@
 package registrycheck_test
 
 import (
-	"berthy/internal/registrycheck"
+	"kedgr/internal/registrycheck"
 	"context"
 	"encoding/json"
 	"fmt"

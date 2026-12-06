@@ -10,14 +10,14 @@ func TestKeyAccountNamesTheEnvironmentTheAgentAndTheVariable(t *testing.T) {
 		URL:         "http://10.0.0.5:7710/",
 		Project:     "todo",
 		Environment: "dev",
-		Variable:    "BERTHY_TODO_DEV_TOKEN",
+		Variable:    "KEDGR_TODO_DEV_TOKEN",
 	}
-	want := "todo/dev@http://10.0.0.5:7710#BERTHY_TODO_DEV_TOKEN"
+	want := "todo/dev@http://10.0.0.5:7710#KEDGR_TODO_DEV_TOKEN"
 	if got := base.Account(); got != want {
 		t.Fatalf("Account = %q, want %q", got, want)
 	}
 	other := base
-	other.Variable = "BERTHY_TODO_DEV_SCRIPT_TOKEN"
+	other.Variable = "KEDGR_TODO_DEV_SCRIPT_TOKEN"
 	if other.Account() == base.Account() {
 		t.Fatalf("keys that differ only in Variable share Account %q", base.Account())
 	}
@@ -28,7 +28,7 @@ func TestNoneIsUnavailable(t *testing.T) {
 	if s.Name() != "credential store" {
 		t.Fatalf("Name = %q", s.Name())
 	}
-	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	if _, err := s.Get(key); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Get: %v", err)
 	}

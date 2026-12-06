@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // openStore returns an empty encrypted state store for environment lab.

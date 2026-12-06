@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/version"
 )
 
 const versionsManifest = "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
@@ -45,7 +45,7 @@ func TestVersionsContract(t *testing.T) {
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	dir := writeAliasDir(t, versionsManifest)
-	t.Setenv("BERTHY_ENV", "dev")
+	t.Setenv("KEDGR_ENV", "dev")
 	forceStderrTerminal(t, true)
 	run := func(args ...string) (int, string, string) {
 		var out, errs bytes.Buffer
@@ -146,7 +146,7 @@ func TestVersionsAliasAndIncompleteResponse(t *testing.T) {
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
 	dir := writeAliasDir(t, versionsManifest+"aliases:\n  tags: versions api\n")
-	t.Setenv("BERTHY_ENV", "dev")
+	t.Setenv("KEDGR_ENV", "dev")
 	var out, errs bytes.Buffer
 	code := Run([]string{"tags", "--config", cfg, "--manifest-dir", dir}, &out, &errs)
 	if code != 0 || out.String() != "one\n" {

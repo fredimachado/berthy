@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestRemovalRetryKeepsReplacementKeyAfterPeerTokenChange(t *testing.T) {

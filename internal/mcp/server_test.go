@@ -23,9 +23,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -202,7 +202,7 @@ func okResult(t *testing.T, res *sdk.CallToolResult) *sdk.CallToolResult {
 func manifestDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(imageManifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(imageManifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -772,8 +772,8 @@ func TestExecuteReportsUnknownOutcome(t *testing.T) {
 					t.Fatalf("admissions=%d reads=%d elapsed=%v", *admissions, reads, time.Since(start))
 				}
 				for _, line := range []string{tc.message, "watch lost; operation op2 may continue",
-					"inspect: berthy diagnostics op2 -e dev --project demo --config 'private config.json'",
-					"cancel: berthy cancel op2 -e dev --project demo --config 'private config.json'"} {
+					"inspect: kedgr diagnostics op2 -e dev --project demo --config 'private config.json'",
+					"cancel: kedgr cancel op2 -e dev --project demo --config 'private config.json'"} {
 					if !strings.Contains(out, line) {
 						t.Errorf("missing %q in %q", line, out)
 					}
@@ -810,7 +810,7 @@ func TestExecuteStopsWaitingAfterTheBound(t *testing.T) {
 func TestExecuteHeldOnAProtectedEnvironment(t *testing.T) {
 	agent, u := newFakeAgent(t)
 	agent.onFunc("POST", "deploys", func(request) reply {
-		return reply{Status: 202, Header: map[string]string{"Berthy-Approval": "pending"},
+		return reply{Status: 202, Header: map[string]string{"Kedgr-Approval": "pending"},
 			Body: `{"approval_id":"apr-123","expires":"2026-11-16T12:00:00Z","plan":{"app":"api","version":"sha256:abc"}}`}
 	})
 	cs := connect(t, testConfig(u, manifestDir(t)))
@@ -819,7 +819,7 @@ func TestExecuteHeldOnAProtectedEnvironment(t *testing.T) {
 	if got["approval_id"] != "apr-123" || got["status"] != "held for approval" || got["expires"] != "2026-11-16T12:00:00Z" || got["plan"].(map[string]any)["app"] != "api" {
 		t.Fatalf("held result %v", got)
 	}
-	if !strings.Contains(text(t, res), "held for approval apr-123: a person must run berthy approve apr-123") {
+	if !strings.Contains(text(t, res), "held for approval apr-123: a person must run kedgr approve apr-123") {
 		t.Fatalf("text %q", text(t, res))
 	}
 	if n := len(agent.requests()); n != 1 {
@@ -910,7 +910,7 @@ func TestExecuteRollbackRestoreAndBackupRun(t *testing.T) {
 func TestExecuteBackupRunHeld(t *testing.T) {
 	agent, u := newFakeAgent(t)
 	agent.onFunc("POST", "backups/main-db/run", func(request) reply {
-		return reply{Status: 202, Header: map[string]string{"Berthy-Approval": "pending"}, Body: `{"approval_id":"apr-9","expires":"2026-11-16T12:00:00Z","plan":{"action":"backup run","target":"main-db"}}`}
+		return reply{Status: 202, Header: map[string]string{"Kedgr-Approval": "pending"}, Body: `{"approval_id":"apr-9","expires":"2026-11-16T12:00:00Z","plan":{"action":"backup run","target":"main-db"}}`}
 	})
 	res := okResult(t, call(t, connect(t, testConfig(u, t.TempDir())), "execute_resource_command", map[string]any{"command": "backup_run", "backup_name": "main-db"}))
 	if structured(t, res)["approval_id"] != "apr-9" || len(agent.requests()) != 1 {
@@ -993,8 +993,8 @@ func TestDoctorSummaryNamesFailingChecks(t *testing.T) {
 }
 
 func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
-	t.Setenv("BERTHY_MCP_CT", testToken)
-	t.Setenv("BERTHY_MCP_SU", testToken)
+	t.Setenv("KEDGR_MCP_CT", testToken)
+	t.Setenv("KEDGR_MCP_SU", testToken)
 	cardioAgent, cardio := newFakeAgent(t)
 	sliceAgent, slice := newFakeAgent(t)
 	const sliceBase = "/v1/projects/sliceup/environments/prod/"
@@ -1005,12 +1005,12 @@ func TestTheMCPServerTakesTheProjectFlag(t *testing.T) {
 		return reply{Status: 200, Body: `[{"ref":{"kind":"image","name":"api"}}]`}
 	}
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_MCP_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_MCP_SU"}}}}}`, cardio.String(), slice.String())
+	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_MCP_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_MCP_SU"}}}}}`, cardio.String(), slice.String())
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: cardiotennis\nnetwork: demo\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: cardiotennis\nnetwork: demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1046,7 +1046,7 @@ func TestDeployRefusesAManifestOfAnotherProjectBeforeAnyRequest(t *testing.T) {
 	slice := serve(sliceN)
 	dir := t.TempDir()
 	manifest := "project: cardiotennis\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifest), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := testConfig(slice, dir)
@@ -1091,7 +1091,7 @@ func TestDeployVersionErrorsAreWordedForMCPNotTheCLI(t *testing.T) {
 	_, u := newFakeAgent(t)
 	compose := t.TempDir()
 	manifest := "project: demo\nnetwork: demo\napps:\n  db:\n    kind: compose\n    file: compose.yaml\n    stateful: true\n"
-	if err := os.WriteFile(filepath.Join(compose, "berthy.yml"), []byte(manifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(compose, "kedgr.yml"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(compose, "compose.yaml"), []byte("services: {}\n"), 0600); err != nil {

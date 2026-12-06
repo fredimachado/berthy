@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // ApplyRequest asks to apply the environment settings of a manifest without deploying an app.
@@ -211,7 +211,7 @@ func (d Diff) WithCompose(plan ComposePlan) Diff {
 	return d
 }
 
-// Lines is the diff as text, one line per change with the areas in a column, as `berthy deploy --dry-run` prints it.
+// Lines is the diff as text, one line per change with the areas in a column, as `kedgr deploy --dry-run` prints it.
 func (d Diff) Lines() []string {
 	switch {
 	case d.New:

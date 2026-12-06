@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 func TestKeyRotationExecuteWire(t *testing.T) {

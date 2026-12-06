@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 )
 
 // checkoutRepo makes a git repository holding the files, committed, and returns its directory and HEAD. The test is skipped
@@ -52,7 +52,7 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func TestPrepareDeployRecordsHeadOfACleanCheckout(t *testing.T) {
-	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	req := api.DeployRequest{App: "api", Version: "1.0"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
 	if err != nil || req.Commit != head || req.Modified || !co.InWorkTree || len(co.Changed) != 0 {
@@ -61,7 +61,7 @@ func TestPrepareDeployRecordsHeadOfACleanCheckout(t *testing.T) {
 }
 
 func TestDeployPreparationHonorsCanceledContext(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	for _, tc := range []struct {
 		name    string
 		prepare func(context.Context, string, string, *api.DeployRequest) (gitcheck.Checkout, error)
@@ -84,19 +84,19 @@ func TestDeployPreparationHonorsCanceledContext(t *testing.T) {
 }
 
 func TestPrepareDeployMarksAnEditedManifest(t *testing.T) {
-	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(imageManifest+"# edit\n"), 0600); err != nil {
+	dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(imageManifest+"# edit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	req := api.DeployRequest{App: "api", Version: "1.0"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
-	if err != nil || req.Commit != head || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.yml"}) {
+	if err != nil || req.Commit != head || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"kedgr.yml"}) {
 		t.Fatalf("edited manifest: %v %+v %+v", err, req, co)
 	}
 }
 
 func TestPrepareDeployKeepsAGivenCommit(t *testing.T) {
-	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	req := api.DeployRequest{App: "api", Version: "1.0", Commit: "deadbeef"}
 	if _, err := PrepareDeploy(context.Background(), dir, "dev", &req); err != nil || req.Commit != "deadbeef" || req.Modified {
 		t.Fatalf("given commit: %v %+v (HEAD is %s)", err, req, head)
@@ -104,13 +104,13 @@ func TestPrepareDeployKeepsAGivenCommit(t *testing.T) {
 }
 
 func TestPrepareDeployChecksTheOverlayAndTheComposeFileOfTheApp(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": composeManifest, "compose.yaml": "services: {}\n"})
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps: {}\n"), 0600); err != nil {
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": composeManifest, "compose.yaml": "services: {}\n"})
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("apps: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	req := api.DeployRequest{App: "db"}
 	co, err := PrepareDeploy(context.Background(), dir, "dev", &req)
-	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
+	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"kedgr.dev.yml"}) {
 		t.Fatalf("untracked overlay: %v %+v %+v", err, req, co)
 	}
 	if err = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {x: {}}\n"), 0600); err != nil {
@@ -118,7 +118,7 @@ func TestPrepareDeployChecksTheOverlayAndTheComposeFileOfTheApp(t *testing.T) {
 	}
 	req = api.DeployRequest{App: "db"}
 	co, err = PrepareDeploy(context.Background(), dir, "dev", &req)
-	if err != nil || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml", "compose.yaml"}) || req.ComposeFile != "services: {x: {}}\n" {
+	if err != nil || !reflect.DeepEqual(co.Changed, []string{"kedgr.dev.yml", "compose.yaml"}) || req.ComposeFile != "services: {x: {}}\n" {
 		t.Fatalf("compose file: %v %+v %+v", err, req, co)
 	}
 }
@@ -133,7 +133,7 @@ func TestPrepareDeployOutsideAWorkTreeChangesNothing(t *testing.T) {
 }
 
 func TestPrepareDeployFilesAttributesComposeChanges(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": strings.Replace(composeManifest, "compose.yaml", "./compose.yaml", 1), "compose.yaml": "services: {}\n"})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": strings.Replace(composeManifest, "compose.yaml", "./compose.yaml", 1), "compose.yaml": "services: {}\n"})
 	m, err := manifest.Load(dir, "dev")
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestPrepareDeployFilesCheckedKeepsStableCheckoutFacts(t *testing.T) {
 		unborn, noGit bool
 	}{{"clean", false, false}, {"unborn", true, false}, {"no git", false, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+			dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 			if tc.unborn {
 				git(t, dir, "update-ref", "-d", "HEAD")
 				head = ""
@@ -189,7 +189,7 @@ func TestPrepareDeployFilesCheckedKeepsStableCheckoutFacts(t *testing.T) {
 
 func TestPrepareDeployFilesCheckedRejectsWorktreeReplacement(t *testing.T) {
 	parent := t.TempDir()
-	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +217,7 @@ func TestPrepareDeployFilesCheckedRejectsCheckoutAppearing(t *testing.T) {
 		t.Skip("git unavailable")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(imageManifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(imageManifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	before, err := gitcheck.Capture(context.Background(), dir)
@@ -236,11 +236,11 @@ func TestPrepareDeployFilesCheckedRejectsCheckoutAppearing(t *testing.T) {
 }
 
 func TestPrepareDeployFilesCheckedRejectsSwitchDuringStatus(t *testing.T) {
-	dir, headA := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(imageManifest+"# second commit\n"), 0600); err != nil {
+	dir, headA := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(imageManifest+"# second commit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "add", "berthy.yml")
+	git(t, dir, "add", "kedgr.yml")
 	git(t, dir, "commit", "-q", "-m", "second")
 	headB := git(t, dir, "rev-parse", "HEAD")
 	git(t, dir, "checkout", "-q", "--detach", headA)
@@ -267,19 +267,19 @@ func TestPrepareDeployFilesCheckedRejectsSwitchDuringStatus(t *testing.T) {
 }
 
 func TestCheckedCapturedOverlayRestoredBeforeStatus(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": "apps: {}\n"})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": "apps: {}\n"})
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps: {}\n# dirty\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("apps: {}\n# dirty\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := manifest.LoadDetailed(dir, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "checkout", "--", "berthy.dev.yml")
+	git(t, dir, "checkout", "--", "kedgr.dev.yml")
 	req := api.DeployRequest{App: "api"}
 	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", m, []*api.DeployRequest{&req}, before)
 	if err == nil && (!req.Modified || len(co.Changed) == 0) {
@@ -288,7 +288,7 @@ func TestCheckedCapturedOverlayRestoredBeforeStatus(t *testing.T) {
 }
 
 func TestCapturedComposeRestoredBeforeStatus(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": composeManifest, "compose.yaml": "services: {}\n"})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": composeManifest, "compose.yaml": "services: {}\n"})
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -316,9 +316,9 @@ func TestCapturedComposeRestoredBeforeStatus(t *testing.T) {
 func TestCapturedOverlayAbsence(t *testing.T) {
 	for _, tracked := range []bool{false, true} {
 		t.Run(fmt.Sprint(tracked), func(t *testing.T) {
-			files := map[string]string{"berthy.yml": imageManifest}
+			files := map[string]string{"kedgr.yml": imageManifest}
 			if tracked {
-				files["berthy.dev.yml"] = "apps: {}\n"
+				files["kedgr.dev.yml"] = "apps: {}\n"
 			}
 			dir, _ := checkoutRepo(t, files)
 			before, err := gitcheck.Capture(context.Background(), dir)
@@ -326,7 +326,7 @@ func TestCapturedOverlayAbsence(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tracked {
-				if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+				if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -335,7 +335,7 @@ func TestCapturedOverlayAbsence(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tracked {
-				git(t, dir, "checkout", "--", "berthy.dev.yml")
+				git(t, dir, "checkout", "--", "kedgr.dev.yml")
 			}
 			req := api.DeployRequest{App: "api"}
 			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
@@ -349,12 +349,12 @@ func TestCapturedOverlayAbsence(t *testing.T) {
 func TestCapturedCRLFAndNoGit(t *testing.T) {
 	for _, noGit := range []bool{false, true} {
 		t.Run(fmt.Sprint(noGit), func(t *testing.T) {
-			dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, ".gitattributes": "*.yml text\n"})
+			dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, ".gitattributes": "*.yml text\n"})
 			git(t, dir, "config", "core.autocrlf", "true")
-			if err := os.Remove(filepath.Join(dir, "berthy.yml")); err != nil {
+			if err := os.Remove(filepath.Join(dir, "kedgr.yml")); err != nil {
 				t.Fatal(err)
 			}
-			git(t, dir, "checkout", "--", "berthy.yml")
+			git(t, dir, "checkout", "--", "kedgr.yml")
 
 			if noGit {
 				t.Setenv("PATH", t.TempDir())
@@ -377,15 +377,15 @@ func TestCapturedCRLFAndNoGit(t *testing.T) {
 }
 
 func TestCapturedInputsInsideRepositorySubdirectory(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	sub := filepath.Join(dir, "sub")
 	if err := os.Mkdir(sub, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sub, "berthy.yml"), []byte(imageManifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(sub, "kedgr.yml"), []byte(imageManifest), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "add", "sub/berthy.yml")
+	git(t, dir, "add", "sub/kedgr.yml")
 	git(t, dir, "commit", "-q", "-m", "add subdir")
 	before, err := gitcheck.Capture(context.Background(), sub)
 	if err != nil {
@@ -403,37 +403,37 @@ func TestCapturedInputsInsideRepositorySubdirectory(t *testing.T) {
 }
 
 func TestCapturedUntrackedOverlayRemovedBeforeStatus(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("apps: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := manifest.LoadDetailed(dir, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 		t.Fatal(err)
 	}
 	req := api.DeployRequest{App: "api"}
 	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
-	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
+	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"kedgr.dev.yml"}) {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
 }
 
 func TestCapturedIdentOverlayRestoredBeforeStatus(t *testing.T) {
 	overlay := "apps:\n  api:\n    env:\n      plain:\n        BUILD: \"$Id$\"\n"
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": overlay, ".gitattributes": "berthy.dev.yml ident\n"})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": overlay, ".gitattributes": "kedgr.dev.yml ident\n"})
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dirty := strings.Replace(overlay, "$Id$", "$Id: local $", 1)
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte(dirty), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte(dirty), 0600); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := manifest.LoadDetailed(dir, "dev")
@@ -443,25 +443,25 @@ func TestCapturedIdentOverlayRestoredBeforeStatus(t *testing.T) {
 	if got := loaded.Manifest.Apps["api"].Env.Plain["BUILD"]; got != "$Id: local $" {
 		t.Fatalf("decoded BUILD %q", got)
 	}
-	if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "checkout", "--", "berthy.dev.yml")
+	git(t, dir, "checkout", "--", "kedgr.dev.yml")
 	req := api.DeployRequest{App: "api"}
 	co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
-	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
+	if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"kedgr.dev.yml"}) {
 		t.Fatalf("%+v %+v %v", req, co, err)
 	}
 }
 
 func TestCapturedCRLFBlobRestoredCheckout(t *testing.T) {
 	crlf := strings.ReplaceAll(imageManifest, "\n", "\r\n")
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": crlf})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": crlf})
 	git(t, dir, "config", "core.autocrlf", "true")
-	if err := os.Remove(filepath.Join(dir, "berthy.yml")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "kedgr.yml")); err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "checkout", "--", "berthy.yml")
+	git(t, dir, "checkout", "--", "kedgr.yml")
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -470,7 +470,7 @@ func TestCapturedCRLFBlobRestoredCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(loaded.Files["berthy.yml"].Bytes) != crlf {
+	if string(loaded.Files["kedgr.yml"].Bytes) != crlf {
 		t.Fatal("checkout did not preserve CRLF")
 	}
 	req := api.DeployRequest{App: "api"}
@@ -483,7 +483,7 @@ func TestCapturedCRLFBlobRestoredCheckout(t *testing.T) {
 func TestCapturedCheckoutConversionFailureRefuses(t *testing.T) {
 	for _, required := range []string{"true", "false"} {
 		t.Run(required, func(t *testing.T) {
-			dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, ".gitattributes": "berthy.yml filter=broken\n"})
+			dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, ".gitattributes": "kedgr.yml filter=broken\n"})
 			git(t, dir, "config", "filter.broken.clean", "git --version")
 			git(t, dir, "config", "filter.broken.smudge", "git no-such-command")
 			git(t, dir, "config", "filter.broken.required", required)
@@ -508,17 +508,17 @@ func TestCapturedAttributesPinnedToHead(t *testing.T) {
 	for _, staged := range []bool{false, true} {
 		t.Run(fmt.Sprint(staged), func(t *testing.T) {
 			overlay := "apps:\n  api:\n    env:\n      plain:\n        BUILD: \"$Id$\"\n"
-			dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": overlay, ".gitattributes": "*.yml -ident\n"})
+			dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": overlay, ".gitattributes": "*.yml -ident\n"})
 			if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.yml ident\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if staged {
 				git(t, dir, "add", ".gitattributes")
 			}
-			if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+			if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 				t.Fatal(err)
 			}
-			git(t, dir, "checkout", "--", "berthy.dev.yml")
+			git(t, dir, "checkout", "--", "kedgr.dev.yml")
 			before, err := gitcheck.Capture(context.Background(), dir)
 			if err != nil {
 				t.Fatal(err)
@@ -531,13 +531,13 @@ func TestCapturedAttributesPinnedToHead(t *testing.T) {
 			if !strings.HasPrefix(value, "$Id: ") {
 				t.Fatalf("ident was not expanded: %q", value)
 			}
-			if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+			if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 				t.Fatal(err)
 			}
-			git(t, dir, "checkout", "--", "berthy.dev.yml")
+			git(t, dir, "checkout", "--", "kedgr.dev.yml")
 			req := api.DeployRequest{App: "api"}
 			co, err := PrepareCapturedDeployFiles(context.Background(), dir, "dev", loaded, []*api.DeployRequest{&req}, before)
-			if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"berthy.dev.yml"}) {
+			if err != nil || !req.Modified || !reflect.DeepEqual(co.Changed, []string{"kedgr.dev.yml"}) {
 				t.Fatalf("attributes changed: modified %v, paths %v, err %v", req.Modified, co.Changed, err)
 			}
 		})
@@ -546,11 +546,11 @@ func TestCapturedAttributesPinnedToHead(t *testing.T) {
 
 func TestCapturedCommittedIdentCheckout(t *testing.T) {
 	overlay := "apps:\n  api:\n    env:\n      plain:\n        BUILD: \"$Id$\"\n"
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": overlay, ".gitattributes": "*.yml ident\n"})
-	if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": overlay, ".gitattributes": "*.yml ident\n"})
+	if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "checkout", "--", "berthy.dev.yml")
+	git(t, dir, "checkout", "--", "kedgr.dev.yml")
 	before, err := gitcheck.Capture(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -573,9 +573,9 @@ func TestCapturedRelativeGitConversionConfig(t *testing.T) {
 	overlay := "apps:\n  api:\n    env:\n      plain:\n        BUILD: \"$Id$\"\n"
 	for _, filter := range []bool{false, true} {
 		t.Run(fmt.Sprint(filter), func(t *testing.T) {
-			files := map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": overlay}
+			files := map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": overlay}
 			if filter {
-				files[".gitattributes"] = "berthy.dev.yml filter=local\n"
+				files[".gitattributes"] = "kedgr.dev.yml filter=local\n"
 			}
 			dir, _ := checkoutRepo(t, files)
 			if filter {
@@ -586,15 +586,15 @@ func TestCapturedRelativeGitConversionConfig(t *testing.T) {
 				git(t, dir, "config", "filter.local.clean", "cat")
 				git(t, dir, "config", "filter.local.required", "true")
 			} else {
-				if err := os.WriteFile(filepath.Join(dir, "local attrs $value"), []byte("berthy.dev.yml ident\n"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "local attrs $value"), []byte("kedgr.dev.yml ident\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				git(t, dir, "config", "core.attributesFile", "local attrs $value")
 			}
-			if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+			if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 				t.Fatal(err)
 			}
-			git(t, dir, "checkout", "--", "berthy.dev.yml")
+			git(t, dir, "checkout", "--", "kedgr.dev.yml")
 			before, err := gitcheck.Capture(context.Background(), dir)
 			if err != nil {
 				t.Fatal(err)
@@ -616,7 +616,7 @@ func TestCapturedRelativeGitConversionConfig(t *testing.T) {
 }
 
 func TestCapturedDoesNotRunLinkedWorktreeIndexHook(t *testing.T) {
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest})
 	linked := filepath.Join(t.TempDir(), "linked")
 	git(t, dir, "worktree", "add", "--detach", linked, "HEAD")
 	hooks := git(t, dir, "rev-parse", "--git-path", "hooks")
@@ -666,13 +666,13 @@ func TestCapturedDoesNotRunLinkedWorktreeIndexHook(t *testing.T) {
 }
 
 func TestCapturedRelativeProcessRunsInSource(t *testing.T) {
-	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, ".gitattributes": "berthy.yml filter=local\n"})
+	dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, ".gitattributes": "kedgr.yml filter=local\n"})
 	if err := os.WriteFile(filepath.Join(dir, "local-process"), []byte("#!/bin/sh\n: > process-ran\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	git(t, dir, "config", "filter.local.process", "./local-process")
 	git(t, dir, "config", "filter.local.required", "true")
-	_, err := gitcheck.CompareCaptured(context.Background(), dir, head, []gitcheck.CapturedFile{{Path: "berthy.yml", Present: true, Bytes: []byte(imageManifest)}})
+	_, err := gitcheck.CompareCaptured(context.Background(), dir, head, []gitcheck.CapturedFile{{Path: "kedgr.yml", Present: true, Bytes: []byte(imageManifest)}})
 	if err == nil {
 		t.Fatal("failed process filter was accepted")
 	}
@@ -683,10 +683,10 @@ func TestCapturedRelativeProcessRunsInSource(t *testing.T) {
 
 func TestCapturedFilterSeesSourceGitContext(t *testing.T) {
 	overlay := "apps:\n  api:\n    env:\n      plain:\n        BUILD: value\n"
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": overlay, ".gitattributes": "berthy.dev.yml filter=local\n"})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": overlay, ".gitattributes": "kedgr.dev.yml filter=local\n"})
 	linked := filepath.Join(t.TempDir(), "linked source")
 	git(t, dir, "worktree", "add", "--detach", linked, "HEAD")
-	script := "#!/bin/sh\nroot=$(git rev-parse --show-toplevel) || exit 1\ntest \"$(cat \"$root/source-marker\")\" = source || exit 1\ntest -z \"${GIT_INDEX_FILE+x}\" || exit 1\ntest -z \"${GIT_CONFIG_PARAMETERS+x}\" || exit 1\ntest \"$1\" = berthy.dev.yml || exit 1\ncat\n"
+	script := "#!/bin/sh\nroot=$(git rev-parse --show-toplevel) || exit 1\ntest \"$(cat \"$root/source-marker\")\" = source || exit 1\ntest -z \"${GIT_INDEX_FILE+x}\" || exit 1\ntest -z \"${GIT_CONFIG_PARAMETERS+x}\" || exit 1\ntest \"$1\" = kedgr.dev.yml || exit 1\ncat\n"
 	if err := os.WriteFile(filepath.Join(linked, "local-filter"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -696,10 +696,10 @@ func TestCapturedFilterSeesSourceGitContext(t *testing.T) {
 	git(t, linked, "config", "filter.local.smudge", "./local-filter %f")
 	git(t, linked, "config", "filter.local.clean", "cat")
 	git(t, linked, "config", "filter.local.required", "true")
-	if err := os.Remove(filepath.Join(linked, "berthy.dev.yml")); err != nil {
+	if err := os.Remove(filepath.Join(linked, "kedgr.dev.yml")); err != nil {
 		t.Fatal(err)
 	}
-	git(t, linked, "checkout", "--", "berthy.dev.yml")
+	git(t, linked, "checkout", "--", "kedgr.dev.yml")
 	before, err := gitcheck.Capture(context.Background(), linked)
 	if err != nil {
 		t.Fatal(err)
@@ -720,22 +720,22 @@ func TestCapturedWindowsRootedAttributesFile(t *testing.T) {
 		t.Skip("Windows rooted paths")
 	}
 	overlay := "apps:\n  api:\n    env:\n      plain:\n        BUILD: \"$Id$\"\n"
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": imageManifest, "berthy.dev.yml": overlay})
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": imageManifest, "kedgr.dev.yml": overlay})
 	attrs := filepath.Join(t.TempDir(), "attrs")
 	if !strings.EqualFold(filepath.VolumeName(attrs), filepath.VolumeName(dir)) {
 		t.Skip("fixture is on another drive")
 	}
-	if err := os.WriteFile(attrs, []byte("berthy.dev.yml ident\n"), 0600); err != nil {
+	if err := os.WriteFile(attrs, []byte("kedgr.dev.yml ident\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	rooted := filepath.ToSlash(strings.TrimPrefix(attrs, filepath.VolumeName(attrs)))
 	for name, value := range map[string]string{"slash": rooted, "backslash": strings.ReplaceAll(rooted, "/", `\`)} {
 		t.Run(name, func(t *testing.T) {
 			git(t, dir, "config", "core.attributesFile", value)
-			if err := os.Remove(filepath.Join(dir, "berthy.dev.yml")); err != nil {
+			if err := os.Remove(filepath.Join(dir, "kedgr.dev.yml")); err != nil {
 				t.Fatal(err)
 			}
-			git(t, dir, "checkout", "--", "berthy.dev.yml")
+			git(t, dir, "checkout", "--", "kedgr.dev.yml")
 			before, err := gitcheck.Capture(context.Background(), dir)
 			if err != nil {
 				t.Fatal(err)

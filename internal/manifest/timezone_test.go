@@ -71,7 +71,7 @@ func TestAnUnknownTimezoneIsRefusedWithFileAndLine(t *testing.T) {
 			t.Errorf("timezone %s: error %v", zone, err)
 			continue
 		}
-		if got := ps[0].String(); !strings.HasPrefix(got, "berthy.yml:3:") || !strings.Contains(got, "invalid timezone") || !strings.Contains(got, "IANA") {
+		if got := ps[0].String(); !strings.HasPrefix(got, "kedgr.yml:3:") || !strings.Contains(got, "invalid timezone") || !strings.Contains(got, "IANA") {
 			t.Errorf("timezone %s: problem %q", zone, got)
 		}
 	}

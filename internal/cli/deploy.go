@@ -17,13 +17,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/session"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/session"
 
 	"github.com/distribution/reference"
 )
@@ -509,7 +509,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 	f.env, f.envFromVariable = agentclient.EnvironmentName(f.env, slices.Contains(f.given, "-e"))
 	if !scope.ValidEnvironment(f.env) {
 		if f.envFromVariable {
-			printRefusal(errout, "BERTHY_ENV is not a valid environment", !f.json)
+			printRefusal(errout, "KEDGR_ENV is not a valid environment", !f.json)
 			return 2
 		}
 		printRefusal(errout, "valid -e environment required", !f.json)
@@ -1026,7 +1026,7 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			if !req.Replace {
 				m, loadErr := manifest.Load(f.dir, f.env)
 				if loadErr != nil {
-					if _, statErr := os.Stat(filepath.Join(f.dir, "berthy.yml")); statErr == nil {
+					if _, statErr := os.Stat(filepath.Join(f.dir, "kedgr.yml")); statErr == nil {
 						fmt.Fprintf(errout, "manifest not loaded: %v\n", loadErr)
 					}
 				} else if m.Project == target.Project && len(m.SecretReaders(req.Name)) > 0 {

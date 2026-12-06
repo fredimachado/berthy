@@ -156,7 +156,7 @@ func TestSecretGenerateByNameSendsTheManifestWhenItHasAReader(t *testing.T) {
 	cfg := ingressCLIConfig(t, server.URL)
 	dir := t.TempDir()
 	content := "project: demo\nnetwork: overlay\napps:\n  db:\n    kind: compose\n    file: compose.yml\n    env:\n      secret: [GEN_PASS]\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(content), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte("services: {}\n"), 0600); err != nil {
@@ -176,7 +176,7 @@ func TestSecretGenerateByNameSendsManifestWithMissingComposeFile(t *testing.T) {
 	cfg := ingressCLIConfig(t, server.URL)
 	dir := t.TempDir()
 	content := "project: demo\nnetwork: overlay\napps:\n  db:\n    kind: compose\n    file: missing.yml\n    env:\n      secret: [GEN_PASS]\n  cache:\n    kind: compose\n    file: compose.yml\n    env:\n      secret: [GEN_PASS]\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(content), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte("services: {}\n"), 0600); err != nil {
@@ -196,7 +196,7 @@ func TestSecretGenerateReplaceSkipsMissingComposeFile(t *testing.T) {
 	cfg := ingressCLIConfig(t, server.URL)
 	dir := t.TempDir()
 	content := "project: demo\nnetwork: overlay\napps:\n  db:\n    kind: compose\n    file: missing.yml\n    env:\n      secret: [GEN_PASS]\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(content), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errout bytes.Buffer

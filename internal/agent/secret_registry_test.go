@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // secretDocker is a Docker with one service, api-web, that runs an image of ghcr.io.

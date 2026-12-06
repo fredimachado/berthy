@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 	"modernc.org/sqlite"
 )
 

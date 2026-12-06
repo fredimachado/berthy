@@ -146,11 +146,11 @@ func TestHubGivesEachSubscriberTheEventsItAsksFor(t *testing.T) {
 
 func TestHubDropsWhatTheEnvironmentDoesNotOwn(t *testing.T) {
 	s := newFakeStream()
-	h, _ := hubFor(t, newFakeEventDocker(s), func(ev Event) bool { return ev.Attributes["berthy.environment"] == "lab" })
+	h, _ := hubFor(t, newFakeEventDocker(s), func(ev Event) bool { return ev.Attributes["kedgr.environment"] == "lab" })
 	all, stop := h.Watch(func(Event) bool { return true })
 	defer stop()
-	s.items <- Event{Type: "container", Action: "die", ID: "other", Attributes: map[string]string{"berthy.environment": "prod"}}
-	s.items <- Event{Type: "container", Action: "die", ID: "mine", Attributes: map[string]string{"berthy.environment": "lab"}}
+	s.items <- Event{Type: "container", Action: "die", ID: "other", Attributes: map[string]string{"kedgr.environment": "prod"}}
+	s.items <- Event{Type: "container", Action: "die", ID: "mine", Attributes: map[string]string{"kedgr.environment": "lab"}}
 	if ev := recv(t, all); ev.ID != "mine" {
 		t.Fatalf("got %+v", ev)
 	}

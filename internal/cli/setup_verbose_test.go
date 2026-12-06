@@ -16,9 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/setup"
-	"berthy/internal/setuptest"
+	"kedgr/internal/api"
+	"kedgr/internal/setup"
+	"kedgr/internal/setuptest"
 )
 
 // freshNoDocker is a server with nothing set up. Its probe changes as setup changes the server: no Docker, then Docker with no
@@ -376,7 +376,7 @@ func TestSetupVerboseNeverShowsTheTokenOrTheKey(t *testing.T) {
 		for _, sc := range server.scripts {
 			assertAbsent(t, "a script", sc, append(keySecrets, token))
 		}
-		if !bytes.Contains(server.stdins[indexOfScript(t, server, "sha256sum '/var/lib/berthy/environments/shop/p5/key'")], key) {
+		if !bytes.Contains(server.stdins[indexOfScript(t, server, "sha256sum '/var/lib/kedgr/environments/shop/p5/key'")], key) {
 			t.Fatal("the key did not reach the server on stdin: the test proves nothing")
 		}
 	})
@@ -398,7 +398,7 @@ func TestSetupVerboseNeverShowsTheTokenOrTheKey(t *testing.T) {
 	t.Run("dry run with a key file and a token in the environment", func(t *testing.T) {
 		server := freshNoDocker(t, "ops@s1")
 		withSetupRunner(t, server)
-		t.Setenv("BERTHY_SHOP_P5_TOKEN", envToken)
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", envToken)
 		code, out, errout := runSetupCmd(setupArgs(t, "--dry-run", "--verbose", "--key-file", keyFile)...)
 		if code != 0 {
 			t.Fatalf("exit %d: %s", code, errout)
@@ -416,7 +416,7 @@ func TestSetupVerboseNeverShowsTheTokenOrTheKey(t *testing.T) {
 		setupDoctor = func(context.Context, string, string, string, string) ([]api.Check, error) {
 			return nil, setup.ErrUnreachable
 		}
-		t.Setenv("BERTHY_SHOP_P5_TOKEN", envToken)
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", envToken)
 		code, out, errout := runSetupCmd(setupArgs(t, "--verbose")...)
 		if code != 0 {
 			t.Fatalf("exit %d: %s", code, errout)
@@ -537,7 +537,7 @@ func TestSetupMixedStreamsAndVerbose(t *testing.T) {
 	}
 	plain, _ := run(false, false)
 	piped, banner := run(false, true)
-	if piped != plain || !strings.HasPrefix(banner, "berthy:") {
+	if piped != plain || !strings.HasPrefix(banner, "kedgr:") {
 		t.Fatal("terminal stderr changed redirected stdout")
 	}
 	oldWidth := progressWidth
@@ -629,7 +629,7 @@ func TestSetupDryRunVerboseListsReleaseProbes(t *testing.T) {
 		t.Fatalf("dry run exit %d: %s", code, stderr)
 	}
 	log := parseVerboseLog(t, stderr)
-	for _, asset := range []string{"berthy-linux-amd64", "checksums.txt", "checksums.txt.sig"} {
+	for _, asset := range []string{"kedgr-linux-amd64", "checksums.txt", "checksums.txt.sig"} {
 		found := false
 		for i, sc := range log.all {
 			if strings.Contains(sc, "curl -fsSL") && strings.Contains(sc, "/v1.2.3/"+asset+"'") {

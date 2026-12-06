@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 // driftCompose deploys the Compose app db with its container in place and returns the controller and the fake Docker.

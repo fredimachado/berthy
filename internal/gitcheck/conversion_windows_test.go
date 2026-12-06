@@ -34,7 +34,7 @@ func TestConversionJobNested(t *testing.T) {
 
 func TestConversionJobStartErrors(t *testing.T) {
 	ctx := context.Background()
-	if err := runConversion(ctx, exec.CommandContext(ctx, "this-git-command-does-not-exist-berthy")); err == nil {
+	if err := runConversion(ctx, exec.CommandContext(ctx, "this-git-command-does-not-exist-kedgr")); err == nil {
 		t.Fatal("missing command succeeded")
 	}
 	ctx, cancel := context.WithCancel(ctx)

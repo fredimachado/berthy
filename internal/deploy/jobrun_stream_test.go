@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
 )
 
 var dumpJob = manifest.Job{App: "web", Role: "web", Command: []string{"sh", "-c", "dump"}, Timeout: "1m"}
@@ -33,7 +33,7 @@ func TestRunCommandStreamsTheOutputOfAnImageAppFromAContainerOfItsOwn(t *testing
 	f.streamOut = "the dump"
 	var out bytes.Buffer
 	res, err := c.RunCommand(context.Background(), imageJobManifest(), "backup", "main-db", "21", dumpJob, jobs.Streams{Stdout: &out})
-	if err != nil || res.Exit == nil || *res.Exit != 0 || res.Output != "" || res.Container != "ctr-berthy-backup-.test-21" || out.String() != "the dump" {
+	if err != nil || res.Exit == nil || *res.Exit != 0 || res.Output != "" || res.Container != "ctr-kedgr-backup-.test-21" || out.String() != "the dump" {
 		t.Fatalf("outcome %+v %v, stdout %q", res, err, out.String())
 	}
 	// The container is attached before it starts, so its first words are not lost, and it always goes.
@@ -54,7 +54,7 @@ func TestRunCommandStreamsTheOutputOfAnImageAppFromAContainerOfItsOwn(t *testing
 		t.Errorf("stdin and terminal: %s", f.specs[0])
 	}
 	requireNoDockerLog(t, f.specs[0])
-	if spec.Labels["berthy.environment"] != "test" || spec.Labels["berthy.backup"] != "main-db" || spec.Labels["berthy.oneoff"] != "backup" {
+	if spec.Labels["kedgr.environment"] != "test" || spec.Labels["kedgr.backup"] != "main-db" || spec.Labels["kedgr.oneoff"] != "backup" {
 		t.Errorf("labels %v", spec.Labels)
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/credstore"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/credstore"
+	"kedgr/internal/credstore/credtest"
 )
 
 func TestFindTokenPrefersTheVariable(t *testing.T) {
@@ -41,9 +41,9 @@ func TestFindTokenWithNeitherSaysWhy(t *testing.T) {
 		s    credstore.Store
 		want string
 	}{
-		{nil, "no token for todo/dev: its token variable is empty (berthy context list names it)"},
-		{credtest.NewMemory(), "no token for todo/dev: its token variable is empty and the test store has none saved for it; run berthy setup --new-token, or set the variable (berthy context list names it)"},
-		{credstore.None(), "no token for todo/dev: its token variable is empty and this machine has no credential store; set the variable (berthy context list names it)"},
+		{nil, "no token for todo/dev: its token variable is empty (kedgr context list names it)"},
+		{credtest.NewMemory(), "no token for todo/dev: its token variable is empty and the test store has none saved for it; run kedgr setup --new-token, or set the variable (kedgr context list names it)"},
+		{credstore.None(), "no token for todo/dev: its token variable is empty and this machine has no credential store; set the variable (kedgr context list names it)"},
 	} {
 		_, _, err := FindToken(func(string) string { return "" }, tc.s, "todo", "dev", e)
 		if err == nil || err.Error() != tc.want {
@@ -71,7 +71,7 @@ func TestFindTokenRefusesAControlCharacter(t *testing.T) {
 	s := credtest.NewMemory()
 	_ = s.Set(StoreKey("todo", "dev", e), "abc\n")
 	v, src, err := FindToken(func(string) string { return "" }, s, "todo", "dev", e)
-	want := "the token saved for todo/dev holds a line break: save it again with berthy setup --new-token"
+	want := "the token saved for todo/dev holds a line break: save it again with kedgr setup --new-token"
 	if v != "" || src != "" || err == nil || err.Error() != want {
 		t.Fatalf("store: got %q %q %v, want %q", v, src, err, want)
 	}
@@ -81,12 +81,12 @@ func TestFindTokenRefusesAControlCharacter(t *testing.T) {
 	}
 }
 func TestResolveUsesTheStoredToken(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "")
+	t.Setenv("KEDGR_TEST_TOKEN", "")
 	s := credtest.NewMemory()
 	old := TokenStore
 	TokenStore = s
 	t.Cleanup(func() { TokenStore = old })
-	_ = s.Set(StoreKey("demo", "dev", Environment{URL: "http://127.0.0.1:9000/base/", TokenEnv: "BERTHY_TEST_TOKEN"}), "stored")
+	_ = s.Set(StoreKey("demo", "dev", Environment{URL: "http://127.0.0.1:9000/base/", TokenEnv: "KEDGR_TEST_TOKEN"}), "stored")
 	target, err := Resolve(writeConfig(t, cfgDev), Selector{Environment: "dev"})
 	if err != nil || target.Token != "stored" {
 		t.Fatalf("%+v %v", target, err)
@@ -94,7 +94,7 @@ func TestResolveUsesTheStoredToken(t *testing.T) {
 }
 
 func TestResolveContextCancelsBlockedStore(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "")
+	t.Setenv("KEDGR_TEST_TOKEN", "")
 	path := writeConfig(t, cfgDev)
 	synctest.Test(t, func(t *testing.T) {
 		store := credtest.NewMemory()
@@ -141,7 +141,7 @@ func TestTheDefaultTokenStoreIsNone(t *testing.T) {
 }
 
 func TestResolveRefusesURLFragmentDelimiter(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "secret")
+	t.Setenv("KEDGR_TEST_TOKEN", "secret")
 	s := credtest.NewMemory()
 	old := TokenStore
 	TokenStore = s
@@ -149,7 +149,7 @@ func TestResolveRefusesURLFragmentDelimiter(t *testing.T) {
 	for _, raw := range []string{"http://h:7710/#", "http://h:7710/#x"} {
 		t.Run(raw, func(t *testing.T) {
 			calls := s.Calls()
-			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
+			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
 			if err == nil || err.Error() != "invalid agent URL" || s.Calls() != calls {
 				t.Fatalf("error %v, store calls %d", err, s.Calls()-calls)
 			}
@@ -158,7 +158,7 @@ func TestResolveRefusesURLFragmentDelimiter(t *testing.T) {
 }
 
 func TestResolveRefusesURLFragmentBeforeMissingToken(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "")
+	t.Setenv("KEDGR_TEST_TOKEN", "")
 	s := credtest.NewMemory()
 	old := TokenStore
 	TokenStore = s
@@ -166,7 +166,7 @@ func TestResolveRefusesURLFragmentBeforeMissingToken(t *testing.T) {
 	for _, raw := range []string{"http://h:7710/#", "http://h:7710/#x"} {
 		t.Run(raw, func(t *testing.T) {
 			calls := s.Calls()
-			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
+			_, err := Resolve(writeConfig(t, fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, raw)), Selector{Environment: "dev"})
 			if err == nil || err.Error() != "invalid agent URL" || s.Calls() != calls {
 				t.Fatalf("error %v, store calls %d", err, s.Calls()-calls)
 			}
@@ -189,7 +189,7 @@ func TestResolveRefusesAmbiguousTokenVariableBeforeStore(t *testing.T) {
 	t.Cleanup(func() { TokenStore = old })
 	calls := s.Calls()
 	_, err := Resolve(writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":"http://host","token_env":"X#Y"}}}}}`), Selector{Environment: "dev"})
-	if err == nil || err.Error() != "no token for demo/dev: its token variable is empty (berthy context list names it)" || s.Calls() != calls {
+	if err == nil || err.Error() != "no token for demo/dev: its token variable is empty (kedgr context list names it)" || s.Calls() != calls {
 		t.Fatalf("error %v, store calls %d", err, s.Calls()-calls)
 	}
 }
@@ -215,15 +215,15 @@ func TestResolveAllowsUnusualVariableWithoutStore(t *testing.T) {
 	old := TokenStore
 	TokenStore = s
 	t.Cleanup(func() { TokenStore = old })
-	cfg := writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":"http://host","token_env":"BERTHY.TOKEN"}}}}}`)
-	t.Setenv("BERTHY.TOKEN", "from-variable")
+	cfg := writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":"http://host","token_env":"KEDGR.TOKEN"}}}}}`)
+	t.Setenv("KEDGR.TOKEN", "from-variable")
 	target, err := Resolve(cfg, Selector{Environment: "dev"})
 	if err != nil || target.Token != "from-variable" || s.Calls() != 0 {
 		t.Fatalf("target %+v error %v calls %d", target, err, s.Calls())
 	}
-	t.Setenv("BERTHY.TOKEN", "")
+	t.Setenv("KEDGR.TOKEN", "")
 	_, err = Resolve(cfg, Selector{Environment: "dev"})
-	want := "no token for demo/dev: its token variable is empty (berthy context list names it)"
+	want := "no token for demo/dev: its token variable is empty (kedgr context list names it)"
 	if err == nil || err.Error() != want || s.Calls() != 0 {
 		t.Fatalf("error %v calls %d", err, s.Calls())
 	}

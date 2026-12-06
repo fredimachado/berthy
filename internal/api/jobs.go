@@ -14,7 +14,7 @@ type JobRun struct {
 	ExitCode  *int       `json:"exit_code,omitempty"`
 	Detail    string     `json:"detail,omitempty"`
 	Container string     `json:"container,omitempty"`
-	// HasOutput is true when the output of the run was kept, which only a failed or timed-out run does. `berthy job logs` shows it.
+	// HasOutput is true when the output of the run was kept, which only a failed or timed-out run does. `kedgr job logs` shows it.
 	HasOutput bool `json:"has_output,omitempty"`
 }
 

@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestPollProgressUntilMatchingRun(t *testing.T) {

@@ -5,7 +5,7 @@ package cli
 import (
 	"errors"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 )
 
 func publishStartupResult(*agent.Host, string, string) error { return errors.ErrUnsupported }

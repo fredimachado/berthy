@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 )
 
 func previousStateDirs(f *agent.File) []string {
@@ -115,13 +115,13 @@ func swapPreparationScript(staged Staged) string {
 	probeFailed := fmt.Sprintf("echo '%s'; exit %d", probeFailedMarker, swapProbeFailed)
 	return `if [ "$prev_bin" = yes ]; then
   restart_previous() {
-    if ! systemctl start berthy >/dev/null 2>&1; then
+    if ! systemctl start kedgr >/dev/null 2>&1; then
       echo 'could not start the previous agent' >&2
     fi
   }
   trap restart_previous EXIT
   trap 'exit 1' HUP INT TERM
-  systemctl stop berthy >/dev/null 2>&1 || { echo 'could not stop the previous agent' >&2; ` + backupFailed + `; }
+  systemctl stop kedgr >/dev/null 2>&1 || { echo 'could not stop the previous agent' >&2; ` + backupFailed + `; }
 ` + stateWork(staged.PreviousStateDirs, captureState, backupFailed) + `fi
 (
 ` + prepareProbeScript(staged) + `) || { ` + probeFailed + "; }\n"

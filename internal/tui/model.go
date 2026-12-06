@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/metrics"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/metrics"
+	"kedgr/internal/scope"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -882,13 +882,13 @@ func (m *Model) keyApprovals(msg tea.KeyPressMsg) tea.Cmd {
 func (m *Model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
-	v.WindowTitle = "berthy · " + m.hosted()
+	v.WindowTitle = "kedgr · " + m.hosted()
 	return v
 }
 
 func (m *Model) render() string {
 	if m.width < minWidth || m.height < minHeight {
-		msg := fmt.Sprintf("berthy needs a terminal of at least %d×%d\n(this one is %d×%d)", minWidth, minHeight, m.width, m.height)
+		msg := fmt.Sprintf("kedgr needs a terminal of at least %d×%d\n(this one is %d×%d)", minWidth, minHeight, m.width, m.height)
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.st.muted.Render(msg))
 	}
 	body := m.body(m.width, m.bodyH)
@@ -923,7 +923,7 @@ func (m *Model) hosted() string {
 func (m *Model) viewHeader() string {
 	st := m.st
 	sp := st.header.Render(" ")
-	brand := sp + st.brand.Render("berthy") + sp + sp
+	brand := sp + st.brand.Render("kedgr") + sp + sp
 	protected := ""
 	if m.secure {
 		protected = sp + st.pillOn("protected", st.p.warn, st.p.surface)

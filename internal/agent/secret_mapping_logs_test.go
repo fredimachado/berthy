@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/logs"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
+	"kedgr/internal/state"
 )
 
 // TestManagedLogSecretsRedactAMappedVariable: a variable that takes a secret's value is redacted from the logs of its

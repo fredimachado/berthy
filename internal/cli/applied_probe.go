@@ -12,8 +12,8 @@ import (
 	"strings"
 	"syscall"
 
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func runHasAppliedApps(args []string, out, errout io.Writer) (code int) {
@@ -31,7 +31,7 @@ func runHasAppliedApps(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, "has-applied-apps runs on the server")
 		return 1
 	}
-	u, err := user.Lookup("berthy")
+	u, err := user.Lookup("kedgr")
 	if err != nil || u.Uid != strconv.Itoa(os.Geteuid()) {
 		fmt.Fprintln(errout, "has-applied-apps: must run as the agent user")
 		return 1

@@ -1,6 +1,6 @@
-# The todo database. Berthy deploys this file as the Compose app "postgres".
+# The todo database. Kedgr deploys this file as the Compose app "postgres".
 # It reads POSTGRES_DB and POSTGRES_USER from env.plain and POSTGRES_PASSWORD
-# from env.secret of the manifest. Berthy writes them to the project's .env file.
+# from env.secret of the manifest. Kedgr writes them to the project's .env file.
 services:
   postgres:
     image: postgres:17.2-alpine
@@ -29,9 +29,9 @@ volumes:
   pgdata:
   db-dumps:
 
-# The environment network that berthy setup created. Berthy writes its name into
-# the Compose .env as BERTHY_NETWORK. A Compose app must join it itself.
+# The environment network that kedgr setup created. Kedgr writes its name into
+# the Compose .env as KEDGR_NETWORK. A Compose app must join it itself.
 networks:
   todo:
     external: true
-    name: ${BERTHY_NETWORK}
+    name: ${KEDGR_NETWORK}

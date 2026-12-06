@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 start_setup_fixture() {
   export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
-  export HOME="$FS_HOME" BERTHY_TOKEN_STORE=none
+  export HOME="$FS_HOME" KEDGR_TOKEN_STORE=none
   export PATH="$FS_HOME/bin:/usr/bin:/bin"
   fixture="$REPO/test/fakeserver/fakeserver.sh"
   scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)

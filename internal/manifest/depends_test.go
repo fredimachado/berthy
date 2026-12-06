@@ -26,11 +26,11 @@ func dependsYAML(deps map[string][]string) string {
 func loadDepends(t *testing.T, base, overlay string) (*Manifest, error) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if overlay != "" {
-		if err := os.WriteFile(filepath.Join(dir, "berthy.prod.yml"), []byte(overlay), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.prod.yml"), []byte(overlay), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

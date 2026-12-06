@@ -1,7 +1,7 @@
 #!/bin/bash
 # 18-env-settings proves that the environment's settings live on their own and no app's release changes them.
 #
-# `berthy apply` puts a probe into the running monitor without a deploy: no release is recorded, the audit says apply, and a
+# `kedgr apply` puts a probe into the running monitor without a deploy: no release is recorded, the audit says apply, and a
 # second apply prints no changes. A deploy applies the settings of its manifest too, and a rollback of the app brings back the
 # app's own release but not the old settings: the second probe stays, the apply of the same manifest still has nothing to
 # change, and the monitor keeps checking the probe. A manifest of another project is refused by apply and by deploy, dry run

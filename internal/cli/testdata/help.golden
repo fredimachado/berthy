@@ -1,8 +1,8 @@
-usage: berthy <command> [arguments]
+usage: kedgr <command> [arguments]
   help           List commands and their summaries
   version        Print the CLI version and platform
   docs           Print the manifest reference
-  skill          Print or install the Berthy skill
+  skill          Print or install the Kedgr skill
   mcp            Run the MCP server on standard input and output
   ui             Open the terminal UI
   setup          Prepare a server and install or upgrade the agent
@@ -20,8 +20,8 @@ usage: berthy <command> [arguments]
   exec           Run a command in a running container
   run            Run a command in a new container of the applied release
   prune          Remove old images and stopped containers
-  remove         Take down an app and remove its Berthy resources
-  destroy        Remove everything Berthy created in the environment
+  remove         Take down an app and remove its Kedgr resources
+  destroy        Remove everything Kedgr created in the environment
   wait           Wait for an app to become healthy
   history        Show an app's releases and failed deploys
   diagnostics    Show evidence of a failed operation
@@ -53,4 +53,4 @@ usage: berthy <command> [arguments]
   checks         Show stored environment or server checks
   jobs           List jobs, their schedules, and their last runs
   agent-info     Show the environment, host, protection, and agent version
-Use berthy help <command> for command help and berthy docs for manifest keys.
+Use kedgr help <command> for command help and kedgr docs for manifest keys.

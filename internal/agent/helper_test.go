@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
+	"kedgr/internal/engine"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
 )
 
 // hfClock is the helper's clock. Tests move it forward to pass the one-minute limit between runs.
@@ -282,7 +282,7 @@ func (f *hfDocker) get(ref string) (*hfContainer, error) {
 	return nil, &engine.StatusError{Code: http.StatusNotFound}
 }
 
-// seed adds a container that Berthy did not create, with the given name, labels and image.
+// seed adds a container that Kedgr did not create, with the given name, labels and image.
 func (f *hfDocker) seed(name string, labels map[string]string, image string) {
 	f.nextID++
 	id := fmt.Sprintf("c%03d", f.nextID)
@@ -323,7 +323,7 @@ func writeAgentBinary(t *testing.T, version string, progs ...elf.ProgType) strin
 	if len(progs) == 0 {
 		progs = []elf.ProgType{elf.PT_LOAD}
 	}
-	path := filepath.Join(t.TempDir(), "berthy")
+	path := filepath.Join(t.TempDir(), "kedgr")
 	if err := os.WriteFile(path, append(hfELF(progs...), []byte(version)...), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -344,8 +344,8 @@ func newHfHelper(f *hfDocker, exe string, clk *hfClock) *helperManager {
 
 func TestHelperOfAnotherEnvironmentIsNeverTouched(t *testing.T) {
 	for _, labels := range []map[string]string{
-		{"berthy.project": "shop", "berthy.environment": "lab", "berthy.helper": "probe"},
-		{"berthy.environment": "prod", "berthy.helper": "probe"},
+		{"kedgr.project": "shop", "kedgr.environment": "lab", "kedgr.helper": "probe"},
+		{"kedgr.environment": "prod", "kedgr.helper": "probe"},
 	} {
 		f := newHfDocker()
 		m := newHfHelper(f, writeAgentBinary(t, "one"), &hfClock{t: time.Unix(1_700_000_000, 0)})
@@ -366,7 +366,7 @@ func TestHelperNameOfTheLongestEnvironmentIsAValidDockerName(t *testing.T) {
 func TestHelperNameCarriesProjectAndEnvironment(t *testing.T) {
 	for _, id := range []scope.ID{{Project: "shop", Environment: "lab"}, {Project: "blog", Environment: "lab"}, {Project: "shop", Environment: "prod"}} {
 		m := newHelperManager(id, nil, nil)
-		if want := "berthy-helper-" + id.Project + "." + id.Environment; m.name() != want {
+		if want := "kedgr-helper-" + id.Project + "." + id.Environment; m.name() != want {
 			t.Errorf("name %q, want %q", m.name(), want)
 		}
 	}
@@ -418,29 +418,29 @@ func TestEnsureBuildsTheHelperFromTheAgentBinary(t *testing.T) {
 	sum := sha256.Sum256(content)
 	tag := hex.EncodeToString(sum[:])[:12]
 
-	if len(f.imported) != 1 || f.imported[0].repo != "berthy-helper" || f.imported[0].tag != tag {
+	if len(f.imported) != 1 || f.imported[0].repo != "kedgr-helper" || f.imported[0].tag != tag {
 		t.Fatalf("imports: %+v", f.imported)
 	}
 	instructions := strings.Join(f.imported[0].changes, "\n")
-	for _, want := range []string{`ENTRYPOINT ["/berthy","probe-helper"]`, "USER 65532:65532", "EXPOSE 7079/tcp"} {
+	for _, want := range []string{`ENTRYPOINT ["/kedgr","probe-helper"]`, "USER 65532:65532", "EXPOSE 7079/tcp"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("image instructions lack %q: %v", want, f.imported[0].changes)
 		}
 	}
 	entries := tarEntries(t, f.imported[0].archive)
-	if len(entries) != 1 || entries["berthy"].mode != 0o755 || entries["berthy"].data != string(content) {
+	if len(entries) != 1 || entries["kedgr"].mode != 0o755 || entries["kedgr"].data != string(content) {
 		t.Fatalf("image archive holds %d entries, not the binary alone", len(entries))
 	}
 
 	c := f.only(t)
-	if c.name != "berthy-helper-.lab" || !c.running || c.imageID != f.images["berthy-helper:"+tag] {
+	if c.name != "kedgr-helper-.lab" || !c.running || c.imageID != f.images["kedgr-helper:"+tag] {
 		t.Fatalf("container %+v", c)
 	}
 	s := c.spec
-	if s.Image != "berthy-helper:"+tag || s.User != "65532:65532" {
+	if s.Image != "kedgr-helper:"+tag || s.User != "65532:65532" {
 		t.Errorf("image %q user %q", s.Image, s.User)
 	}
-	if !reflect.DeepEqual(s.Labels, map[string]string{"berthy.project": "", "berthy.environment": "lab", "berthy.helper": "probe"}) {
+	if !reflect.DeepEqual(s.Labels, map[string]string{"kedgr.project": "", "kedgr.environment": "lab", "kedgr.helper": "probe"}) {
 		t.Errorf("labels %v", s.Labels)
 	}
 	if s.HostConfig.NetworkMode != "lab-net" || !reflect.DeepEqual(s.NetworkingConfig.EndpointsConfig, map[string]any{"lab-net": map[string]any{}}) {
@@ -456,10 +456,10 @@ func TestEnsureBuildsTheHelperFromTheAgentBinary(t *testing.T) {
 	if b := hc.PortBindings["7079/tcp"]; len(hc.PortBindings) != 1 || len(b) != 1 || b[0].HostIP != "127.0.0.1" || b[0].HostPort != "" {
 		t.Errorf("port bindings %+v", hc.PortBindings)
 	}
-	if len(s.Env) != 1 || !strings.HasPrefix(s.Env[0], "BERTHY_HELPER_TOKEN=") {
+	if len(s.Env) != 1 || !strings.HasPrefix(s.Env[0], "KEDGR_HELPER_TOKEN=") {
 		t.Fatalf("env %v", s.Env)
 	}
-	token := strings.TrimPrefix(s.Env[0], "BERTHY_HELPER_TOKEN=")
+	token := strings.TrimPrefix(s.Env[0], "KEDGR_HELPER_TOKEN=")
 	if len(token) != 64 || token != m.token || !m.holds(c.id) {
 		t.Errorf("token %d characters, held %v", len(token), m.holds(c.id))
 	}
@@ -579,13 +579,13 @@ func TestEnsureReplacesTheHelperOfAnotherAgentBinary(t *testing.T) {
 	if newTag == oldTag || len(f.imported) != 2 || f.createCount() != 2 {
 		t.Fatalf("tags %s -> %s, imports %d, creates %d", oldTag, newTag, len(f.imported), f.createCount())
 	}
-	if _, ok := f.images["berthy-helper:"+oldTag]; ok || !contains(f.removed, "berthy-helper:"+oldTag) {
+	if _, ok := f.images["kedgr-helper:"+oldTag]; ok || !contains(f.removed, "kedgr-helper:"+oldTag) {
 		t.Fatalf("the old helper image was kept: removed %v", f.removed)
 	}
-	if _, ok := f.images["berthy-helper:"+newTag]; !ok {
+	if _, ok := f.images["kedgr-helper:"+newTag]; !ok {
 		t.Fatal("the new helper image is missing")
 	}
-	if c := f.only(t); c.imageID != f.images["berthy-helper:"+newTag] {
+	if c := f.only(t); c.imageID != f.images["kedgr-helper:"+newTag] {
 		t.Fatal("the helper does not run the new image")
 	}
 }
@@ -613,12 +613,12 @@ func TestEnsureReportsWhatBlocksTheHelper(t *testing.T) {
 	})
 	t.Run("name held by another container", func(t *testing.T) {
 		f := newHfDocker()
-		f.seed("berthy-helper-.lab", map[string]string{"berthy.helper": "other"}, "")
+		f.seed("kedgr-helper-.lab", map[string]string{"kedgr.helper": "other"}, "")
 		m := newHfHelper(f, writeAgentBinary(t, "one"), &hfClock{t: time.Unix(1_700_000_000, 0)})
 		if err := m.ensure(ctx, "lab-net"); err == nil || err.Error() != "probe helper unavailable: name is used by another container" {
 			t.Fatalf("error %v", err)
 		}
-		if _, ok := f.names["berthy-helper-.lab"]; !ok || f.createCount() != 0 {
+		if _, ok := f.names["kedgr-helper-.lab"]; !ok || f.createCount() != 0 {
 			t.Fatal("another container's name was taken over")
 		}
 	})
@@ -636,7 +636,7 @@ func TestEnsureReportsWhatBlocksTheHelper(t *testing.T) {
 	t.Run("binary not static", func(t *testing.T) {
 		f := newHfDocker()
 		m := newHfHelper(f, writeAgentBinary(t, "one", elf.PT_PHDR, elf.PT_INTERP, elf.PT_LOAD), &hfClock{t: time.Unix(1_700_000_000, 0)})
-		if err := m.ensure(ctx, "lab-net"); err == nil || err.Error() != "service probes need a statically linked berthy binary" {
+		if err := m.ensure(ctx, "lab-net"); err == nil || err.Error() != "service probes need a statically linked kedgr binary" {
 			t.Fatalf("error %v", err)
 		}
 		if len(f.calls) != 0 {
@@ -688,25 +688,25 @@ func TestRemoveDeletesTheHelperAndItsUnusedOldImages(t *testing.T) {
 	}
 	current := m.binary.tag()
 	// An older helper image nothing uses, and one a container still runs from.
-	f.images["berthy-helper:aaaaaaaaaaaa"] = "sha256:old"
-	f.images["berthy-helper:bbbbbbbbbbbb"] = "sha256:busy"
-	f.seed("other", map[string]string{"berthy.environment": "other"}, "berthy-helper:bbbbbbbbbbbb")
+	f.images["kedgr-helper:aaaaaaaaaaaa"] = "sha256:old"
+	f.images["kedgr-helper:bbbbbbbbbbbb"] = "sha256:busy"
+	f.seed("other", map[string]string{"kedgr.environment": "other"}, "kedgr-helper:bbbbbbbbbbbb")
 	clk.t = clk.t.Add(time.Minute)
 	if err := m.remove(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.names["berthy-helper-.lab"]; ok {
+	if _, ok := f.names["kedgr-helper-.lab"]; ok {
 		t.Fatal("the helper container was kept")
 	}
 	// The image is shared by every hosted environment of the agent: another one's backup may have resolved it and not yet
 	// created its container, so only older images go.
-	if _, ok := f.images["berthy-helper:"+current]; !ok || contains(f.removed, "berthy-helper:"+current) {
+	if _, ok := f.images["kedgr-helper:"+current]; !ok || contains(f.removed, "kedgr-helper:"+current) {
 		t.Fatalf("the current helper image was removed: removed %v", f.removed)
 	}
-	if !contains(f.removed, "berthy-helper:aaaaaaaaaaaa") {
+	if !contains(f.removed, "kedgr-helper:aaaaaaaaaaaa") {
 		t.Fatalf("the unused old image was kept: removed %v", f.removed)
 	}
-	if _, ok := f.images["berthy-helper:bbbbbbbbbbbb"]; !ok || contains(f.removed, "berthy-helper:bbbbbbbbbbbb") {
+	if _, ok := f.images["kedgr-helper:bbbbbbbbbbbb"]; !ok || contains(f.removed, "kedgr-helper:bbbbbbbbbbbb") {
 		t.Fatal("an image a running container uses was removed")
 	}
 	if _, ok := f.names["other"]; !ok {
@@ -729,13 +729,13 @@ func TestRemoveWithAnUnreadableBinaryRemovesNoImage(t *testing.T) {
 	if err := m.ensure(ctx, "lab-net"); err != nil {
 		t.Fatal(err)
 	}
-	f.images["berthy-helper:aaaaaaaaaaaa"] = "sha256:old"
+	f.images["kedgr-helper:aaaaaaaaaaaa"] = "sha256:old"
 	m.exe = func() (string, error) { return "", errors.New("no executable") }
 	clk.t = clk.t.Add(time.Minute)
 	if err := m.remove(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.names["berthy-helper-.lab"]; ok {
+	if _, ok := f.names["kedgr-helper-.lab"]; ok {
 		t.Fatal("the helper container was kept")
 	}
 	if contains(f.calls, "RemoveUnusedImage") || len(f.removed) != 0 {
@@ -960,13 +960,13 @@ func TestHelperArchiveHoldsTheBinaryAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := tarEntries(t, archive)
-	if len(entries) != 1 || entries["berthy"].data != "binary" || entries["berthy"].mode != 0o755 {
+	if len(entries) != 1 || entries["kedgr"].data != "binary" || entries["kedgr"].mode != 0o755 {
 		t.Fatalf("entries %+v", entries)
 	}
 }
 
 func TestHelperSpecAsksForTheHardenedSettings(t *testing.T) {
-	raw, err := helperSpec(scope.ID{Environment: "lab"}, "lab-net", "berthy-helper:0123456789ab", strings.Repeat("a", 64))
+	raw, err := helperSpec(scope.ID{Environment: "lab"}, "lab-net", "kedgr-helper:0123456789ab", strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1039,7 +1039,7 @@ func TestImageBuildsTheHelperImageForTheBackupContainers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "berthy-helper:" + m.binary.tag(); ref != want || len(f.imported) != 1 {
+	if want := "kedgr-helper:" + m.binary.tag(); ref != want || len(f.imported) != 1 {
 		t.Fatalf("ref %q (want %q), %d imports", ref, want, len(f.imported))
 	}
 	if _, ok := f.images[ref]; !ok {
@@ -1062,7 +1062,7 @@ func TestImageReportsWhatBlocksIt(t *testing.T) {
 	ctx := context.Background()
 	f := newHfDocker()
 	m := newHfHelper(f, writeAgentBinary(t, "one", elf.PT_PHDR, elf.PT_INTERP, elf.PT_LOAD), &hfClock{t: time.Unix(1_700_000_000, 0)})
-	if _, err := m.Image(ctx); err == nil || err.Error() != "service probes need a statically linked berthy binary" {
+	if _, err := m.Image(ctx); err == nil || err.Error() != "service probes need a statically linked kedgr binary" {
 		t.Fatalf("error %v", err)
 	}
 	m = newHfHelper(f, writeAgentBinary(t, "one"), &hfClock{t: time.Unix(1_700_000_000, 0)})
@@ -1094,8 +1094,8 @@ func TestPruningKeepsTheImageOfABackupContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A backup container, created but not started yet, then the agent is upgraded.
-	f.seed("berthy-archive-lab-1a2b3c4d", map[string]string{"berthy.environment": "lab", "berthy.helper": "archive"}, oldRef)
-	f.containers[f.names["berthy-archive-lab-1a2b3c4d"]].running = false
+	f.seed("kedgr-archive-lab-1a2b3c4d", map[string]string{"kedgr.environment": "lab", "kedgr.helper": "archive"}, oldRef)
+	f.containers[f.names["kedgr-archive-lab-1a2b3c4d"]].running = false
 	if err = os.WriteFile(exe, append(hfELF(elf.PT_LOAD), []byte("version-two")...), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1113,8 +1113,8 @@ func TestPruningKeepsTheImageOfABackupContainer(t *testing.T) {
 		t.Fatalf("remove deleted the image of a backup container: %v", f.removed)
 	}
 	// Once the backup container is gone, the old image is unused and goes with the next cleanup.
-	delete(f.containers, f.names["berthy-archive-lab-1a2b3c4d"])
-	delete(f.names, "berthy-archive-lab-1a2b3c4d")
+	delete(f.containers, f.names["kedgr-archive-lab-1a2b3c4d"])
+	delete(f.names, "kedgr-archive-lab-1a2b3c4d")
 	clk.t = clk.t.Add(time.Minute)
 	if err = m.ensure(ctx, "lab-net"); err != nil {
 		t.Fatal(err)

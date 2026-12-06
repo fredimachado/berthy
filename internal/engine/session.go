@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/logctx"
+	"kedgr/internal/logctx"
 )
 
 // Stream is a two-way Docker stream taken over from HTTP. Read returns the output: raw bytes with a terminal, Docker's framed

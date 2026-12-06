@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
-	"berthy/internal/statebackup"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
+	"kedgr/internal/statebackup"
 
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
@@ -164,17 +164,17 @@ func TestStateRestoreTakesCredentialsOnlyFromTheEnvironment(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "restored")
 	var stdout, stderr bytes.Buffer
 
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "")
-	if code := Run(stateRestoreArgs(endpoint, object, out, keyPath), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "BERTHY_S3_ACCESS_KEY") {
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "")
+	if code := Run(stateRestoreArgs(endpoint, object, out, keyPath), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "KEDGR_S3_ACCESS_KEY") {
 		t.Fatalf("without the environment: exit %d, %q", code, stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
 	args := append(stateRestoreArgs(endpoint, object, out, keyPath), "--access-key", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	if code := Run(args, &stdout, &stderr); code != 2 {
 		t.Fatalf("a credential flag was accepted: exit %d", code)
 	}
@@ -186,8 +186,8 @@ func TestStateRestoreTakesCredentialsOnlyFromTheEnvironment(t *testing.T) {
 func TestStateRestoreRebuildsTheStateAndPrintsWhatItHolds(t *testing.T) {
 	endpoint, object, keyPath, schemaVersion := snapshotInBucketFor(t, "demo")
 	out := filepath.Join(t.TempDir(), "restored")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	var stdout, stderr bytes.Buffer
 	if code := Run(stateRestoreArgs(endpoint, object, out, keyPath), &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d, err %q", code, stderr.String())
@@ -214,8 +214,8 @@ func TestStateRestoreWithAWrongKeyExitsNonZero(t *testing.T) {
 	if err := os.WriteFile(other, bytes.Repeat([]byte{3}, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	var stdout, stderr bytes.Buffer
 	code := Run(stateRestoreArgs(endpoint, object, filepath.Join(t.TempDir(), "restored"), other), &stdout, &stderr)
 	have, err := state.KeyIDOfFile(other)
@@ -268,8 +268,8 @@ func TestStateRestoreDiscoversProjectWithoutReadingUnrelatedObjects(t *testing.T
 	t.Cleanup(proxy.Close)
 	t.Chdir(t.TempDir())
 	out := filepath.Join(t.TempDir(), "restored")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	args := []string{"state-restore", "--endpoint", proxy.URL, "--bucket", "bkt", "--object", object, "--out", out, "--key-file", keyPath}
 	var stdout, stderr bytes.Buffer
 	if code := Run(args, &stdout, &stderr); code != 0 {
@@ -283,13 +283,13 @@ func TestStateRestoreDiscoversProjectWithoutReadingUnrelatedObjects(t *testing.T
 func TestStateRestoreUsesTheManifestProjectWithoutTheFlag(t *testing.T) {
 	endpoint, object, keyPath := snapshotInBucket(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
 	out := filepath.Join(t.TempDir(), "restored")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	args := []string{"state-restore", "--endpoint", endpoint, "--bucket", "bkt", "--object", object, "--out", out, "--key-file", keyPath}
 	var stdout, stderr bytes.Buffer
 	if code := Run(args, &stdout, &stderr); code != 0 {
@@ -310,8 +310,8 @@ func TestStateRestoreListingFailureIsAStorageError(t *testing.T) {
 	t.Cleanup(denied.Close)
 	t.Chdir(t.TempDir())
 	out := filepath.Join(t.TempDir(), "restored")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	args := []string{"state-restore", "--endpoint", denied.URL, "--bucket", "bkt", "--object", object, "--out", out, "--key-file", keyPath}
 	var stdout, stderr bytes.Buffer
 	code := Run(args, &stdout, &stderr)
@@ -348,8 +348,8 @@ func TestStateRestoreRefusesAnAmbiguousEnvironment(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 	out := filepath.Join(t.TempDir(), "restored")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	args := []string{"state-restore", "--endpoint", endpoint, "--bucket", "bkt", "--object", object, "--out", out, "--key-file", keyPath}
 	var stdout, stderr bytes.Buffer
 	code := Run(args, &stdout, &stderr)
@@ -365,13 +365,13 @@ func TestStateRestoreRefusesAnAmbiguousEnvironment(t *testing.T) {
 func TestStateRestoreProjectFlagWinsOverTheManifest(t *testing.T) {
 	endpoint, object, keyPath, _ := snapshotInBucketFor(t, "other")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
 	out := filepath.Join(t.TempDir(), "restored")
-	t.Setenv("BERTHY_S3_ACCESS_KEY", "AKIATESTACCESS")
-	t.Setenv("BERTHY_S3_SECRET_KEY", "test-secret-key-0123456789")
+	t.Setenv("KEDGR_S3_ACCESS_KEY", "AKIATESTACCESS")
+	t.Setenv("KEDGR_S3_SECRET_KEY", "test-secret-key-0123456789")
 	args := []string{"state-restore", "--project", "other", "--endpoint", endpoint, "--bucket", "bkt", "--object", object, "--out", out, "--key-file", keyPath}
 	var stdout, stderr bytes.Buffer
 	if code := Run(args, &stdout, &stderr); code != 0 {

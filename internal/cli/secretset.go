@@ -14,12 +14,12 @@ import (
 	"strconv"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/manifest"
-	"berthy/internal/registrycheck"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/manifest"
+	"kedgr/internal/registrycheck"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -35,13 +35,13 @@ const cloudflareTunnelWritePermission = "c07321b023e944ff818fec44d8203567"
 const cloudflareDNSPermission = "dns"
 
 // cloudflareURLEnv overrides the Cloudflare API base URL that the check asks. Tests and the end-to-end fixture set it.
-const cloudflareURLEnv = "BERTHY_CLOUDFLARE_API_URL"
+const cloudflareURLEnv = "KEDGR_CLOUDFLARE_API_URL"
 
-// secretGuide is what Berthy knows about a secret before it asks for its value at a terminal.
+// secretGuide is what Kedgr knows about a secret before it asks for its value at a terminal.
 type secretGuide struct {
-	// intro is printed before the prompt: what the secret is for and, when Berthy knows one, the link that creates it.
+	// intro is printed before the prompt: what the secret is for and, when Kedgr knows one, the link that creates it.
 	intro []string
-	// check tries the value from this machine before it is stored. nil when Berthy has nothing to try.
+	// check tries the value from this machine before it is stored. nil when Kedgr has nothing to try.
 	check func(ctx context.Context, value string) checkResult
 }
 
@@ -60,21 +60,21 @@ type cloudflarePermission struct {
 // guideFor works out the guide from the secret's name, the --registry host and the manifest.
 // m is nil when no manifest was loaded.
 func guideFor(m *manifest.Manifest, env, name, registry string) secretGuide {
-	token := "berthy-" + env
+	token := "kedgr-" + env
 	if m != nil {
-		token = "berthy-" + m.Project + "-" + env
+		token = "kedgr-" + m.Project + "-" + env
 	}
 	switch {
 	case registry == "ghcr.io":
 		link := "https://github.com/settings/tokens/new?" + url.Values{"scopes": {"read:packages"}, "description": {token}}.Encode()
 		return secretGuide{intro: []string{
-			name + " is the password Berthy uses to pull images from ghcr.io.",
+			name + " is the password Kedgr uses to pull images from ghcr.io.",
 			"Create a GitHub token (classic) that can only read packages:",
 			"  " + link,
 		}, check: registryCheck(m, registry)}
 	case registry != "":
 		return secretGuide{
-			intro: []string{name + " is the password Berthy uses to pull images from " + registry + "."},
+			intro: []string{name + " is the password Kedgr uses to pull images from " + registry + "."},
 			check: registryCheck(m, registry),
 		}
 	case m != nil && m.Ingress != nil && m.Ingress.Cloudflare != nil && m.Ingress.Cloudflare.APITokenSecret == name:
@@ -344,8 +344,8 @@ func secretValue(ctx context.Context, f commandFlags, errout io.Writer, stored f
 	m, err := manifest.Load(f.dir, f.env)
 	if err != nil {
 		m = nil
-		// A directory with no berthy.yml is the common case and says nothing; a manifest that is there but does not load is said.
-		if _, statErr := os.Stat(filepath.Join(f.dir, "berthy.yml")); statErr == nil {
+		// A directory with no kedgr.yml is the common case and says nothing; a manifest that is there but does not load is said.
+		if _, statErr := os.Stat(filepath.Join(f.dir, "kedgr.yml")); statErr == nil {
 			fmt.Fprintf(errout, "manifest not loaded: %v\n", err)
 		}
 	}

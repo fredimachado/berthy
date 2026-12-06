@@ -17,7 +17,7 @@ func stateManifest(block string) string {
 func TestStateBackupBlockValidation(t *testing.T) {
 	valid := map[string]string{
 		"destination only":      `{"destination":"offsite"}`,
-		"every field":           `{"destination":"offsite","prefix":"berthy/lab","schedule":"@daily","keep":3}`,
+		"every field":           `{"destination":"offsite","prefix":"kedgr/lab","schedule":"@daily","keep":3}`,
 		"keep at the largest":   `{"destination":"offsite","keep":1000}`,
 		"prefix with slashes":   `{"destination":"offsite","prefix":"/state/lab/"}`,
 		"schedule with a macro": `{"destination":"offsite","schedule":"@hourly"}`,
@@ -80,7 +80,7 @@ state_backup:
   destination: offsite
   keep: 7
 `
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(yml), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(yml), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "lab")

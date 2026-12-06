@@ -15,10 +15,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/session"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/session"
+	"kedgr/internal/state"
 )
 
 // pipeStreams hands out pipe-backed streams, as Docker would, and keeps the test's end of each.
@@ -85,7 +85,7 @@ func execSessionFixture(t *testing.T) (*Controller, *execSessionFake) {
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "app", Manifest: []byte(runtimeTestManifest), Bindings: []state.Binding{{App: "app", Role: "web", Name: "app-web", ServiceID: "id"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	spec := `{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"gen1"}}}}`
+	spec := `{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"gen1"}}}}`
 	f := &execSessionFake{runtimeEngine: &runtimeEngine{store: s, op: "gen1", spec: []byte(spec)}, streams: &pipeStreams{}}
 	return &Controller{Store: s, Engine: f, Environment: "stage"}, f
 }
@@ -311,10 +311,10 @@ func TestRunSessionCreatesAttachesStartsAndRemoves(t *testing.T) {
 	if !spec.Tty || !spec.OpenStdin || !spec.StdinOnce || !spec.AttachStdin || !spec.AttachStdout || !spec.AttachStderr {
 		t.Errorf("interactive settings: %s", f.specs[0])
 	}
-	if spec.Labels["berthy.environment"] != "test" || spec.Labels["berthy.oneoff"] != "session" || len(spec.Labels["berthy.session"]) < 16 || spec.Labels["berthy.operation"] != "" {
+	if spec.Labels["kedgr.environment"] != "test" || spec.Labels["kedgr.oneoff"] != "session" || len(spec.Labels["kedgr.session"]) < 16 || spec.Labels["kedgr.operation"] != "" {
 		t.Errorf("labels %v", spec.Labels)
 	}
-	if !contains(spec.Env, "BERTHY_ROLE=main") || !contains(spec.Env, "TOKEN=s3cret") || spec.HostConfig.Memory != 64*1024*1024 {
+	if !contains(spec.Env, "KEDGR_ROLE=main") || !contains(spec.Env, "TOKEN=s3cret") || spec.HostConfig.Memory != 64*1024*1024 {
 		t.Errorf("env %v limits %+v", spec.Env, spec.HostConfig)
 	}
 	if _, ok := spec.NetworkingConfig.EndpointsConfig["net"]; !ok {
@@ -571,16 +571,16 @@ func TestAtMostSixteenSessionsAreOpen(t *testing.T) {
 
 func TestRemoveOrphanSessionsRemovesOnlyThisEnvironmentsSessionAndJobContainers(t *testing.T) {
 	c, f := runSessionFixture(t)
-	f.labels["mine-exited"] = map[string]string{"berthy.environment": "test", "berthy.session": "a", "berthy.oneoff": "session"}
-	f.labels["mine-running"] = map[string]string{"berthy.environment": "test", "berthy.session": "b"}
+	f.labels["mine-exited"] = map[string]string{"kedgr.environment": "test", "kedgr.session": "a", "kedgr.oneoff": "session"}
+	f.labels["mine-running"] = map[string]string{"kedgr.environment": "test", "kedgr.session": "b"}
 	f.running["mine-running"] = true
-	f.labels["mine-job"] = map[string]string{"berthy.environment": "test", "berthy.job": "report", "berthy.oneoff": "job"}
+	f.labels["mine-job"] = map[string]string{"kedgr.environment": "test", "kedgr.job": "report", "kedgr.oneoff": "job"}
 	f.running["mine-job"] = true
-	f.labels["mine-backup"] = map[string]string{"berthy.environment": "test", "berthy.backup": "main-db", "berthy.oneoff": "backup"}
-	f.labels["mine-restore"] = map[string]string{"berthy.environment": "test", "berthy.restore": "main-db", "berthy.oneoff": "restore"}
-	f.labels["other-env-job"] = map[string]string{"berthy.environment": "prod", "berthy.job": "report", "berthy.oneoff": "job"}
-	f.labels["other-env"] = map[string]string{"berthy.environment": "prod", "berthy.session": "c"}
-	f.labels["a-hook"] = map[string]string{"berthy.environment": "test", "berthy.operation": "op1", "berthy.oneoff": "pre_hook"}
+	f.labels["mine-backup"] = map[string]string{"kedgr.environment": "test", "kedgr.backup": "main-db", "kedgr.oneoff": "backup"}
+	f.labels["mine-restore"] = map[string]string{"kedgr.environment": "test", "kedgr.restore": "main-db", "kedgr.oneoff": "restore"}
+	f.labels["other-env-job"] = map[string]string{"kedgr.environment": "prod", "kedgr.job": "report", "kedgr.oneoff": "job"}
+	f.labels["other-env"] = map[string]string{"kedgr.environment": "prod", "kedgr.session": "c"}
+	f.labels["a-hook"] = map[string]string{"kedgr.environment": "test", "kedgr.operation": "op1", "kedgr.oneoff": "pre_hook"}
 	f.labels["unrelated"] = map[string]string{"app": "x"}
 	if err := c.RemoveOrphanSessions(context.Background()); err != nil {
 		t.Fatal(err)
@@ -600,9 +600,9 @@ func TestRemoveOrphanSessionsRemovesOnlyThisEnvironmentsSessionAndJobContainers(
 func TestOrphanCleanupLeavesTheContainersOfOtherEnvironments(t *testing.T) {
 	c, f := runSessionFixture(t)
 	c.Project = "shop"
-	f.labels["mine"] = map[string]string{"berthy.project": "shop", "berthy.environment": "test", "berthy.oneoff": "job"}
-	f.labels["other-project"] = map[string]string{"berthy.project": "blog", "berthy.environment": "test", "berthy.oneoff": "job"}
-	f.labels["other-environment"] = map[string]string{"berthy.project": "shop", "berthy.environment": "prod", "berthy.session": "a"}
+	f.labels["mine"] = map[string]string{"kedgr.project": "shop", "kedgr.environment": "test", "kedgr.oneoff": "job"}
+	f.labels["other-project"] = map[string]string{"kedgr.project": "blog", "kedgr.environment": "test", "kedgr.oneoff": "job"}
+	f.labels["other-environment"] = map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.session": "a"}
 	f.running["other-project"] = true
 	if err := c.RemoveOrphanSessions(context.Background()); err != nil {
 		t.Fatal(err)

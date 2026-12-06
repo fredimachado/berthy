@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/setup"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/setup"
 )
 
 type removedContextServer struct {
@@ -23,14 +23,14 @@ func (r *removedContextServer) Run(_ context.Context, script string, input io.Re
 	if input != nil {
 		r.t.Fatalf("unexpected upload: %q", script)
 	}
-	cfg := `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},"environments":[{"project":"peer","environment":"dev","state_dir":"/peer/state","key_file":"/peer/key","tokens":[{"digest":"` +
+	cfg := `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[{"project":"peer","environment":"dev","state_dir":"/peer/state","key_file":"/peer/key","tokens":[{"digest":"` +
 		strings.Repeat("a", 64) + `","scope":"admin"}]}]}`
 	switch {
 	case strings.Contains(script, "uid=$(id -u)"):
 		return setup.Result{Stdout: []byte("0\nroot\n")}, nil
 	case strings.HasPrefix(script, "# inspect removal configuration\n"):
 		return setup.Result{Stdout: []byte("present\n")}, nil
-	case script == "cat /etc/berthy/agent.json":
+	case script == "cat /etc/kedgr/agent.json":
 		return setup.Result{Stdout: []byte(cfg)}, nil
 	case strings.HasPrefix(script, "# read removal record\n"):
 		record := fmt.Sprintf(`{"ID":{"Project":"demo","Environment":"dev"},"StateDir":"/demo/state","KeyFile":"/demo/key",

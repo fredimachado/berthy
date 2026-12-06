@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/logctx"
+	"kedgr/internal/logctx"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -20,7 +20,7 @@ import (
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/proto"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 const (
@@ -66,7 +66,7 @@ type LogRecord struct {
 // every batch, so a change of endpoint is followed at once; a nil config, or no Config function, drops the record. The zero
 // value is ready to use, and records emitted before Run starts are kept, up to the queue's size.
 type Logs struct {
-	// Project becomes the berthy.project resource attribute.
+	// Project becomes the kedgr.project resource attribute.
 	Project string
 	// Env is the environment name, which becomes the deployment.environment.name resource attribute.
 	Env string

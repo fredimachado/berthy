@@ -8,7 +8,7 @@ import (
 
 // TestComposeLogUnlimited is the rule for a Compose service's logs. Only json-file can be unlimited. Its max-size is the
 // service's own, or else the daemon's log-opts max-size when the service's driver is the daemon's default driver, as Docker
-// merges them. Every other driver is left alone, as Berthy does not judge it.
+// merges them. Every other driver is left alone, as Kedgr does not judge it.
 func TestComposeLogUnlimited(t *testing.T) {
 	cases := []struct {
 		name      string

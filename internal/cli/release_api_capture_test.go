@@ -15,9 +15,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/agent"
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 type releaseArtifact struct {
@@ -27,7 +27,7 @@ type releaseArtifact struct {
 	Route          string `json:"route"`
 	Status         int    `json:"status,omitempty"`
 	Location       string `json:"location,omitempty"`
-	BerthyApproval string `json:"berthy_approval,omitempty"`
+	KedgrApproval string `json:"berthy_approval,omitempty"`
 	ContentType    string `json:"content_type,omitempty"`
 }
 type releaseSource struct {
@@ -40,7 +40,7 @@ type releaseResponse struct {
 	Body           []byte
 	Status         int
 	Location       string
-	BerthyApproval string
+	KedgrApproval string
 	ContentType    string
 }
 
@@ -53,7 +53,7 @@ var releaseAgentToken = "bty.demo.lab." + strings.Repeat("5", 64)
 
 func captureDeployRequest(t *testing.T) []byte {
 	t.Helper()
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	old := newDeploymentHTTPClient
 	t.Cleanup(func() { newDeploymentHTTPClient = old })
 	var body []byte
@@ -92,7 +92,7 @@ func captureAgentResponses(t *testing.T, request []byte) map[string]releaseRespo
 
 func captureAgentResponsesChecked(t *testing.T, request []byte, check func(state.Operation)) map[string]releaseResponse {
 	t.Helper()
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func captureAgentResponsesChecked(t *testing.T, request []byte, check func(state
 	record := func(w *httptest.ResponseRecorder) releaseResponse {
 		r := w.Result()
 		defer r.Body.Close()
-		return releaseResponse{Body: append([]byte(nil), w.Body.Bytes()...), Status: r.StatusCode, Location: r.Header.Get("Location"), BerthyApproval: r.Header.Get("Berthy-Approval"), ContentType: r.Header.Get("Content-Type")}
+		return releaseResponse{Body: append([]byte(nil), w.Body.Bytes()...), Status: r.StatusCode, Location: r.Header.Get("Location"), KedgrApproval: r.Header.Get("Kedgr-Approval"), ContentType: r.Header.Get("Content-Type")}
 	}
 	responses := map[string]releaseResponse{}
 	accepted := call(h, "POST", "deploys", releaseDeployToken, request)
@@ -232,11 +232,11 @@ func validateReleaseReads(id string, operation, events releaseResponse) error {
 
 // Capture a new release with: bash internal/cli/testdata/capture-release-api.sh v0.9.0
 func TestCaptureReleaseAPI(t *testing.T) {
-	dest := os.Getenv("BERTHY_RELEASE_CAPTURE_DIR")
+	dest := os.Getenv("KEDGR_RELEASE_CAPTURE_DIR")
 	if dest == "" {
 		t.Skip("capture destination not set")
 	}
-	tag, commit := os.Getenv("BERTHY_RELEASE_CAPTURE_TAG"), os.Getenv("BERTHY_RELEASE_CAPTURE_COMMIT")
+	tag, commit := os.Getenv("KEDGR_RELEASE_CAPTURE_TAG"), os.Getenv("KEDGR_RELEASE_CAPTURE_COMMIT")
 	if tag == "" || len(commit) != 40 {
 		t.Fatal("capture source missing")
 	}
@@ -256,7 +256,7 @@ func TestCaptureReleaseAPI(t *testing.T) {
 		if r, ok := responses[rows[i].File]; ok {
 			rows[i].Status = r.Status
 			rows[i].Location = r.Location
-			rows[i].BerthyApproval = r.BerthyApproval
+			rows[i].KedgrApproval = r.KedgrApproval
 			rows[i].ContentType = r.ContentType
 			bodies[rows[i].File] = r.Body
 		}

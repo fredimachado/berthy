@@ -11,11 +11,11 @@ import (
 	"os"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 	"github.com/distribution/reference"
 )
 

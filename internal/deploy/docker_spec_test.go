@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // storedAsDocker returns a service spec as Docker keeps it: its API types omit every zero-valued field (null, false, 0,
@@ -159,9 +159,9 @@ func TestDockerStoredSpecUpdatesToAppWithoutEnv(t *testing.T) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// The app's own variables are gone. The Berthy identity stays, so the container's environment is never empty.
+	// The app's own variables are gone. The Kedgr identity stays, so the container's environment is never empty.
 	env := specEnv(t, e.spec)
-	if slices.Contains(env, "MODE=fast") || !slices.Contains(env, "BERTHY_IMAGE_DIGEST=sha256:"+strings.Repeat("b", 64)) {
+	if slices.Contains(env, "MODE=fast") || !slices.Contains(env, "KEDGR_IMAGE_DIGEST=sha256:"+strings.Repeat("b", 64)) {
 		t.Fatalf("environment after update: %q", env)
 	}
 }
@@ -180,8 +180,8 @@ func TestRecoveryAcceptsJournaledNullEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := withDockerDefaults(json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"old"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("a", 64) + `","Labels":{"berthy.operation":"old"}}},"Mode":{"Replicated":{"Replicas":1}}}`))
-	desired := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("b", 64) + `","Env":null,"Labels":{"berthy.operation":"new"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
+	before := withDockerDefaults(json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"old"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("a", 64) + `","Labels":{"kedgr.operation":"old"}}},"Mode":{"Replicated":{"Replicas":1}}}`))
+	desired := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("b", 64) + `","Env":null,"Labels":{"kedgr.operation":"new"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Generation: "new", Before: before, Desired: desired}); err != nil {
 		t.Fatal(err)
 	}
@@ -364,8 +364,8 @@ func TestRecoveryAcceptsAJournaledVolumeMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	mount := `"Mounts":[{"Type":"volume","Source":"data","Target":"/data","ReadOnly":false}]`
-	before := withDockerDefaults(json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"old"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("a", 64) + `",` + mount + `,"Labels":{"berthy.operation":"old"}}},"Mode":{"Replicated":{"Replicas":1}}}`))
-	desired := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("b", 64) + `",` + mount + `,"Labels":{"berthy.operation":"new"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
+	before := withDockerDefaults(json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"old"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("a", 64) + `",` + mount + `,"Labels":{"kedgr.operation":"old"}}},"Mode":{"Replicated":{"Replicas":1}}}`))
+	desired := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"docker.io/example/web@sha256:` + strings.Repeat("b", 64) + `",` + mount + `,"Labels":{"kedgr.operation":"new"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Generation: "new", Before: before, Desired: desired}); err != nil {
 		t.Fatal(err)
 	}

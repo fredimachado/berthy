@@ -64,14 +64,14 @@ func (f *fakeRing) Delete(service, user string) error {
 func allowFakeSessionBus(t *testing.T) {
 	t.Helper()
 	// sessionBus only checks the env is set; the fake ring never opens a real bus.
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/berthy-test-no-real-bus")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/kedgr-test-no-real-bus")
 }
 
 func TestOSStoreSetUnavailableWhenBackendDoesNotStore(t *testing.T) {
 	allowFakeSessionBus(t)
 	ring := &fakeRing{setNoStore: true}
-	s := &osStore{service: "berthy-test-fake", ring: ring}
-	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	s := &osStore{service: "kedgr-test-fake", ring: ring}
+	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	err := s.Set(key, "bty.test.secret-token-value")
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Set: %v", err)
@@ -83,9 +83,9 @@ func TestOSStoreSetUnavailableWhenBackendDoesNotStore(t *testing.T) {
 
 func TestOSStoreDeleteUnavailableWhenBackendDoesNotDelete(t *testing.T) {
 	allowFakeSessionBus(t)
-	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
-	ring := &fakeRing{vals: map[string]string{"berthy-test-fake\x00" + key.Account(): "kept"}, deleteNoDelete: true}
-	s := &osStore{service: "berthy-test-fake", ring: ring}
+	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
+	ring := &fakeRing{vals: map[string]string{"kedgr-test-fake\x00" + key.Account(): "kept"}, deleteNoDelete: true}
+	s := &osStore{service: "kedgr-test-fake", ring: ring}
 	_, err := s.Delete(key)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Delete: %v", err)
@@ -98,9 +98,9 @@ func TestOSStoreDeleteUnavailableWhenBackendDoesNotDelete(t *testing.T) {
 func TestOSStoreErrorsDoNotHoldTheToken(t *testing.T) {
 	allowFakeSessionBus(t)
 	const token = "bty.test.leaked-token-value"
-	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "BERTHY_TODO_DEV_TOKEN"}
+	key := Key{URL: "http://10.0.0.5:7710", Project: "todo", Environment: "dev", Variable: "KEDGR_TODO_DEV_TOKEN"}
 	ring := &fakeRing{getErr: errors.New("backend said " + token)}
-	s := &osStore{service: "berthy-test-fake", ring: ring}
+	s := &osStore{service: "kedgr-test-fake", ring: ring}
 	_, err := s.Get(key)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Get: %v", err)
@@ -109,7 +109,7 @@ func TestOSStoreErrorsDoNotHoldTheToken(t *testing.T) {
 		t.Fatalf("Get error holds the token: %v", err)
 	}
 	ring = &fakeRing{setErr: errors.New("backend said " + token)}
-	s = &osStore{service: "berthy-test-fake", ring: ring}
+	s = &osStore{service: "kedgr-test-fake", ring: ring}
 	err = s.Set(key, token)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Set: %v", err)
@@ -118,10 +118,10 @@ func TestOSStoreErrorsDoNotHoldTheToken(t *testing.T) {
 		t.Fatalf("Set error holds the token: %v", err)
 	}
 	ring = &fakeRing{
-		vals:      map[string]string{"berthy-test-fake\x00" + key.Account(): token},
+		vals:      map[string]string{"kedgr-test-fake\x00" + key.Account(): token},
 		deleteErr: errors.New("backend said " + token),
 	}
-	s = &osStore{service: "berthy-test-fake", ring: ring}
+	s = &osStore{service: "kedgr-test-fake", ring: ring}
 	_, err = s.Delete(key)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Delete: %v", err)

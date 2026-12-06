@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // A backup at 02:00 Lisbon time is due at 01:00 UTC on 2026-03-29, because the clocks went forward that day, so it is overdue an

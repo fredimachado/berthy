@@ -14,8 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 type confirmationEngine struct {
@@ -52,7 +52,7 @@ func (f *confirmationEngine) InspectContainerHealth(context.Context, string) (st
 
 func confirmationHealthVerdicts(t *testing.T) (string, string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "berthy-confirm-")
+	dir, err := os.MkdirTemp("", "kedgr-confirm-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func (j *confirmationJournal) MarkStep(_ context.Context, _ string, _ int, phase
 func TestRolloutRejectsAStoppedContainerAtConfirmation(t *testing.T) {
 	healthy, stopped := confirmationHealthVerdicts(t)
 	synctest.Test(t, func(t *testing.T) {
-		spec := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"op"}}}}`)
+		spec := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"op"}}}}`)
 		f := &confirmationEngine{mutationFake: mutationFake{live: engine.ServiceSnapshot{ID: "id", Spec: spec}}, healthy: healthy, stopped: stopped, stoppedObserved: make(chan struct{}, 1)}
 		j := &confirmationJournal{}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -203,8 +203,8 @@ func TestRecoveryKeepsUnhealthyCandidateAfterRecordedBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec, err := json.Marshal(map[string]any{
-		"Name": "svc", "Labels": map[string]string{"berthy.operation": op.ID},
-		"TaskTemplate": map[string]any{"ContainerSpec": map[string]any{"Labels": map[string]string{"berthy.operation": op.ID}}},
+		"Name": "svc", "Labels": map[string]string{"kedgr.operation": op.ID},
+		"TaskTemplate": map[string]any{"ContainerSpec": map[string]any{"Labels": map[string]string{"kedgr.operation": op.ID}}},
 		"Mode":         map[string]any{"Replicated": map[string]int{"Replicas": 1}},
 	})
 	if err != nil {
@@ -259,7 +259,7 @@ func TestRecoveryKeepsUnhealthyCandidateAfterRecordedBarrier(t *testing.T) {
 
 func TestBarrierRecoveryUsesCandidateUptime(t *testing.T) {
 	const generation = "candidate"
-	spec := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["NONE"]},"Labels":{"berthy.operation":"candidate"}}}}`)
+	spec := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["NONE"]},"Labels":{"kedgr.operation":"candidate"}}}}`)
 	receipt, err := json.Marshal(map[string]any{"id": "id", "spec": spec})
 	if err != nil {
 		t.Fatal(err)

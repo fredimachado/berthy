@@ -15,9 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/metrics"
-	"berthy/internal/state"
-	"berthy/internal/version"
+	"kedgr/internal/metrics"
+	"kedgr/internal/state"
+	"kedgr/internal/version"
 )
 
 func read8Fixture(t *testing.T, name, got string) {

@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // Digests of the api image. A deploy in a test uses a digest that the service has not run, so the service changes.
@@ -449,7 +449,7 @@ func TestPostDeployFailureWinsOverPublishFailure(t *testing.T) {
 	if op.State != "failed" || op.Err != "post-deploy command failed" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
-	if n := f.calls.count("one-off berthy-"); n != 1 {
+	if n := f.calls.count("one-off kedgr-"); n != 1 {
 		t.Fatalf("post-deploy command ran %d times, want once: %v", n, f.calls.all())
 	}
 	if routes, err := f.store.IngressRoutes(ctx, "api"); err != nil || len(routes) != 0 {
@@ -504,7 +504,7 @@ func failedConnectorApply(t *testing.T, f *ingressFixture) *atomic.Bool {
 	return down
 }
 
-// seedOwnedRoute records a route Berthy owns, as an earlier publish would have, under an operation that finishes at once,
+// seedOwnedRoute records a route Kedgr owns, as an earlier publish would have, under an operation that finishes at once,
 // so the environment is free for the test's next run.
 func seedOwnedRoute(t *testing.T, f *ingressFixture, route state.IngressRoute) {
 	t.Helper()

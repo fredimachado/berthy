@@ -8,14 +8,14 @@ import (
 	"net/http"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/logctx"
-	"berthy/internal/metrics"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/metrics"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 // Shared is what the agent has once and every hosted environment of the process uses.
@@ -346,5 +346,5 @@ func recoveryNotice(id string) string {
 	if id == "" {
 		id = "OPERATION_ID"
 	}
-	return fmt.Sprintf(`deployment recovery required; check "berthy lock status" and resolve with "berthy recovery resolve %s -m REASON"`, id)
+	return fmt.Sprintf(`deployment recovery required; check "kedgr lock status" and resolve with "kedgr recovery resolve %s -m REASON"`, id)
 }

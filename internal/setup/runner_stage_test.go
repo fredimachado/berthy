@@ -224,7 +224,7 @@ func TestStagedInputIsPrivate(t *testing.T) {
 			if err != nil || plain.Code != 0 {
 				t.Fatalf("umask: %v", err)
 			}
-			script := "umask; ls -ld " + shellQuote(parent) + "/berthy-in.*; ls -l " + shellQuote(parent) + "/berthy-in.*/in"
+			script := "umask; ls -ld " + shellQuote(parent) + "/kedgr-in.*; ls -l " + shellQuote(parent) + "/kedgr-in.*/in"
 			res, err := run(context.Background(), script, []byte("secret"))
 			if err != nil || res.Code != 0 {
 				t.Fatalf("code %d, err %v, stderr %q", res.Code, err, res.Stderr)

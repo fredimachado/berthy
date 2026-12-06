@@ -26,7 +26,7 @@ apps:
     file: old.yml
     project_name: legacy-db
 `
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(data), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := names(dir, "shop", "prod", "")

@@ -12,19 +12,19 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
-const probeBindJSON = `{"Type":"bind","Source":"/usr/local/bin/berthy","Target":"/.berthy/berthy","ReadOnly":true}`
+const probeBindJSON = `{"Type":"bind","Source":"/usr/local/bin/kedgr","Target":"/.kedgr/kedgr","ReadOnly":true}`
 
 func uptimeRuntimeSpec(generation, check, mounts string) json.RawMessage {
 	if check != "" {
 		mounts = `,"Healthcheck":{"Test":` + check + `}` + mounts
 	}
-	return json.RawMessage(`{"Name":"existing","TaskTemplate":{"Networks":[{"Target":"net"}],"ContainerSpec":{"Image":"docker.io/example/web@` + digestOfLetter("a") + `","Labels":{"berthy.operation":"` + generation + `"}` + mounts + `}},"Mode":{"Replicated":{"Replicas":1}}}`)
+	return json.RawMessage(`{"Name":"existing","TaskTemplate":{"Networks":[{"Target":"net"}],"ContainerSpec":{"Image":"docker.io/example/web@` + digestOfLetter("a") + `","Labels":{"kedgr.operation":"` + generation + `"}` + mounts + `}},"Mode":{"Replicated":{"Replicas":1}}}`)
 }
 
 type uptimeRuntimeEngine struct {
@@ -52,7 +52,7 @@ func (f *uptimeRuntimeEngine) generation() string {
 		}
 	}
 	_ = json.Unmarshal(f.spec, &spec)
-	return spec.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
+	return spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 }
 
 func (f *uptimeRuntimeEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
@@ -199,7 +199,7 @@ func TestCommandHealthOperationsAllowReplacementBatches(t *testing.T) {
 }
 
 func (f *uptimeRuntimeEngine) InspectContainer(_ context.Context, id string) (engine.ContainerSnapshot, error) {
-	return engine.ContainerSnapshot{ID: id, Running: true, Labels: map[string]string{"berthy.operation": f.generation()}}, nil
+	return engine.ContainerSnapshot{ID: id, Running: true, Labels: map[string]string{"kedgr.operation": f.generation()}}, nil
 }
 
 func (f *uptimeRuntimeEngine) Exec(_ context.Context, id string, _ []string) (engine.ExecResult, error) {
@@ -231,14 +231,14 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 		{"exact", "20s", probeBindJSON, false},
 		{"wrong duration", "0s", probeBindJSON, false},
 		{"no bind", "20s", "", true},
-		{"named volume", "20s", `{"Type":"volume","Source":"data","Target":"/.berthy"}`, true},
+		{"named volume", "20s", `{"Type":"volume","Source":"data","Target":"/.kedgr"}`, true},
 		{"duplicate", "20s", probeBindJSON + "," + probeBindJSON, false},
 		{"foreign options", "20s", strings.TrimSuffix(probeBindJSON, "}") + `,"BindOptions":{"Propagation":"shared"}}`, false},
-		{"different source", "20s", strings.Replace(probeBindJSON, "/usr/local/bin/berthy", "/other", 1), false},
-		{"different target", "20s", strings.Replace(probeBindJSON, "/.berthy/berthy", "/other", 1), false},
+		{"different source", "20s", strings.Replace(probeBindJSON, "/usr/local/bin/kedgr", "/other", 1), false},
+		{"different target", "20s", strings.Replace(probeBindJSON, "/.kedgr/kedgr", "/other", 1), false},
 		{"writable", "20s", strings.Replace(probeBindJSON, "true", "false", 1), false},
 		{"extra bind", "20s", probeBindJSON + `,{"Type":"bind","Source":"/foreign","Target":"/data"}`, false},
-		{"volume shadows probe", "20s", probeBindJSON + `,{"Type":"volume","Source":"foreign","Target":"/.berthy/berthy"}`, false},
+		{"volume shadows probe", "20s", probeBindJSON + `,{"Type":"volume","Source":"foreign","Target":"/.kedgr/kedgr"}`, false},
 	} {
 		for _, kind := range []string{"restart", "scale", "exec"} {
 			t.Run(tc.name+"/"+kind, func(t *testing.T) {
@@ -251,7 +251,7 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 				}
 				check := `["CMD","true"]`
 				if !tc.valid {
-					check = `["CMD","/.berthy/berthy","probe","uptime","` + tc.duration + `"]`
+					check = `["CMD","/.kedgr/kedgr","probe","uptime","` + tc.duration + `"]`
 				}
 				f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, check, mounts)}}
 				c := &Controller{Store: s, Engine: f, Environment: "test"}
@@ -280,7 +280,7 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 		role := app.Roles["web"]
 		role.Service = "existing"
 		app.Roles["web"] = role
-		f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, spec: uptimeRuntimeSpec("old", `["CMD","/.berthy/berthy","probe","uptime","20s"]`, `,"Mounts":[`+probeBindJSON+`]`)}}
+		f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, spec: uptimeRuntimeSpec("old", `["CMD","/.kedgr/kedgr","probe","uptime","20s"]`, `,"Mounts":[`+probeBindJSON+`]`)}}
 		c := &Controller{Engine: f, Environment: "test"}
 		_, err := c.Plan(context.Background(), Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: m}})
 		if err == nil || err.Error() != "unsafe or incompatible adoption service" || f.taskReads != 0 || f.updates != 0 || f.execs != 0 {
@@ -477,7 +477,7 @@ func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
 			taskSpec := func(image, env, generation string) json.RawMessage {
 				labels := ""
 				if generation != "" {
-					labels = `,"Labels":{"berthy.operation":"` + generation + `"}`
+					labels = `,"Labels":{"kedgr.operation":"` + generation + `"}`
 				}
 				return json.RawMessage(`{"ContainerSpec":{"Env":["` + env + `"],"Image":"` + image + `"` + labels + `,"Healthcheck":{"Test":["CMD","true"]}},"Networks":[{"Target":"net"}]}`)
 			}

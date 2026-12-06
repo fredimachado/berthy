@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 func TestOperationErrorShowsOnlyRefusals(t *testing.T) {
@@ -201,7 +201,7 @@ func TestRecoveryResolveScopesValidationAndResult(t *testing.T) {
 	if _, err = s.Lock(ctx); err != nil {
 		t.Fatalf("dry run released the lock: %v", err)
 	}
-	done := call("POST", resolve, adminToken, `{"reason":"service deleted outside berthy"}`)
+	done := call("POST", resolve, adminToken, `{"reason":"service deleted outside kedgr"}`)
 	if err = json.Unmarshal(done.Body.Bytes(), &preview); done.Code != http.StatusOK || err != nil || !preview.Resolved {
 		t.Fatalf("resolve: %d %s", done.Code, done.Body.String())
 	}
@@ -300,7 +300,7 @@ func TestHistoryShowsTheTagOfAReleaseOnlyWhenThereIsOne(t *testing.T) {
 	}
 }
 
-// TestAppliedShowsTheReleaseAnAppRunsNow: the read that tells berthy deploy whether an app can keep its version. A removed or
+// TestAppliedShowsTheReleaseAnAppRunsNow: the read that tells kedgr deploy whether an app can keep its version. A removed or
 // never deployed app has no applied release, even when it has a history.
 func TestAppliedShowsTheReleaseAnAppRunsNow(t *testing.T) {
 	dir := t.TempDir()
@@ -357,7 +357,7 @@ func TestAppliedShowsTheReleaseAnAppRunsNow(t *testing.T) {
 	}
 }
 
-// TestKeepVersionDeployOfAnAppNeverDeployedIsRefusedWithItsMessage: berthy deploy prints the agent's refusal as it is.
+// TestKeepVersionDeployOfAnAppNeverDeployedIsRefusedWithItsMessage: kedgr deploy prints the agent's refusal as it is.
 func TestKeepVersionDeployOfAnAppNeverDeployedIsRefusedWithItsMessage(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {

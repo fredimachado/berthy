@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
-	"berthy/internal/strictjson"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/strictjson"
 )
 
 func withoutHosted(raw []byte, id scope.ID) ([]byte, agent.Hosted, error) {
@@ -48,7 +48,7 @@ func withoutHosted(raw []byte, id scope.ID) ([]byte, agent.Hosted, error) {
 }
 
 func requireNoAppliedApps(ctx context.Context, r Runner, id scope.ID, stateDir string) error {
-	script := "# check applied apps\nexec setpriv --reuid=berthy --regid=berthy --clear-groups /usr/local/bin/berthy agent has-applied-apps " +
+	script := "# check applied apps\nexec setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent has-applied-apps " +
 		shellQuote(id.Project) + " " + shellQuote(id.Environment) + " " + shellQuote(stateDir)
 	res, err := r.Run(ctx, script, nil)
 	var transport *SSHTransportError
@@ -62,11 +62,11 @@ func requireNoAppliedApps(ctx context.Context, r Runner, id scope.ID, stateDir s
 			case "empty\n":
 				return nil
 			case "applied\n":
-				return fmt.Errorf("%s still has applied apps. Run berthy destroy --project %s -e %s --confirm %s --allow-recreate first",
+				return fmt.Errorf("%s still has applied apps. Run kedgr destroy --project %s -e %s --confirm %s --allow-recreate first",
 					id, id.Project, id.Environment, id)
 			}
 		case 2, 127:
-			return fmt.Errorf("could not verify applied apps for %s. If the installed agent is older, upgrade the server with berthy setup", id)
+			return fmt.Errorf("could not verify applied apps for %s. If the installed agent is older, upgrade the server with kedgr setup", id)
 		}
 	}
 	return fmt.Errorf("could not verify applied apps for %s", id)

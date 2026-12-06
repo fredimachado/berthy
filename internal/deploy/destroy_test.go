@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // destroyDocker is the Docker of a destroy test: the services, volumes and Compose containers of the other fakes, plus a
@@ -147,14 +147,14 @@ func (d *destroyDocker) ProjectVolumes(context.Context, string) ([]string, error
 }
 
 const (
-	helperTag   = "berthy-helper:aabbccddeeff"
+	helperTag   = "kedgr-helper:aabbccddeeff"
 	acquiredRef = "ghcr.io/acme/api@sha256:" + "1111111111111111111111111111111111111111111111111111111111111111"
 	heldRef     = "ghcr.io/acme/held@sha256:" + "2222222222222222222222222222222222222222222222222222222222222222"
 )
 
-// destroyFixture is one environment with everything Berthy makes in it: managed ingress with a tunnel, an image app with a
+// destroyFixture is one environment with everything Kedgr makes in it: managed ingress with a tunnel, an image app with a
 // hostname and a volume, a stateful Compose app, the probe helper, a finished archive helper, one-off containers, and
-// images Berthy pulled. A few things are not Berthy's, and must survive.
+// images Kedgr pulled. A few things are not Kedgr's, and must survive.
 type destroyFixture struct {
 	*ingressFixture
 	docker   *destroyDocker
@@ -207,7 +207,7 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 		t.Fatal(err)
 	}
 	mine := func(extra map[string]string) map[string]string {
-		labels := map[string]string{"berthy.project": "demo", "berthy.environment": ingressEnv}
+		labels := map[string]string{"kedgr.project": "demo", "kedgr.environment": ingressEnv}
 		for k, v := range extra {
 			labels[k] = v
 		}
@@ -215,19 +215,19 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 	}
 	d.images = []engine.InventoryImage{
 		{ID: "id-helper", RepoTags: []string{helperTag}},
-		{ID: "id-stale-helper", RepoTags: []string{"berthy-helper:bbbbbbbbbbbb"}},
+		{ID: "id-stale-helper", RepoTags: []string{"kedgr-helper:bbbbbbbbbbbb"}},
 		{ID: "id-acquired", RepoDigests: []string{acquiredRef}},
 		{ID: "id-held", RepoDigests: []string{heldRef}},
 		{ID: "id-foreign", RepoTags: []string{"nginx:alpine"}},
 	}
 	d.containers = []engine.InventoryContainer{
-		{ID: "probe-helper", Names: []string{"/berthy-helper-test"}, ImageID: "id-helper", State: "running", Labels: mine(map[string]string{"berthy.helper": "probe"})},
-		{ID: "archive-done", Names: []string{"/archive-1"}, ImageID: "id-foreign", State: "exited", Labels: mine(map[string]string{"berthy.helper": "archive"})},
-		{ID: "restore-running", Names: []string{"/restore-1"}, ImageID: "id-helper", State: "running", Labels: mine(map[string]string{"berthy.helper": "restore"})},
-		{ID: "other-env-helper", Names: []string{"/other"}, ImageID: "id-foreign", State: "exited", Labels: map[string]string{"berthy.environment": "elsewhere", "berthy.helper": "archive"}},
-		{ID: "hook-done", Names: []string{"/hook-1"}, ImageID: "id-foreign", State: "exited", Labels: mine(map[string]string{"berthy.oneoff": "pre_hook", "berthy.operation": "op1"})},
-		{ID: "hook-running", Names: []string{"/hook-2"}, ImageID: "id-foreign", State: "running", Labels: mine(map[string]string{"berthy.oneoff": "migration_apply", "berthy.operation": "op2"})},
-		{ID: "other-env-hook", Names: []string{"/hook-3"}, ImageID: "id-foreign", State: "exited", Labels: map[string]string{"berthy.environment": "elsewhere", "berthy.oneoff": "pre_hook"}},
+		{ID: "probe-helper", Names: []string{"/kedgr-helper-test"}, ImageID: "id-helper", State: "running", Labels: mine(map[string]string{"kedgr.helper": "probe"})},
+		{ID: "archive-done", Names: []string{"/archive-1"}, ImageID: "id-foreign", State: "exited", Labels: mine(map[string]string{"kedgr.helper": "archive"})},
+		{ID: "restore-running", Names: []string{"/restore-1"}, ImageID: "id-helper", State: "running", Labels: mine(map[string]string{"kedgr.helper": "restore"})},
+		{ID: "other-env-helper", Names: []string{"/other"}, ImageID: "id-foreign", State: "exited", Labels: map[string]string{"kedgr.environment": "elsewhere", "kedgr.helper": "archive"}},
+		{ID: "hook-done", Names: []string{"/hook-1"}, ImageID: "id-foreign", State: "exited", Labels: mine(map[string]string{"kedgr.oneoff": "pre_hook", "kedgr.operation": "op1"})},
+		{ID: "hook-running", Names: []string{"/hook-2"}, ImageID: "id-foreign", State: "running", Labels: mine(map[string]string{"kedgr.oneoff": "migration_apply", "kedgr.operation": "op2"})},
+		{ID: "other-env-hook", Names: []string{"/hook-3"}, ImageID: "id-foreign", State: "exited", Labels: map[string]string{"kedgr.environment": "elsewhere", "kedgr.oneoff": "pre_hook"}},
 		{ID: "foreign", Names: []string{"/nginx"}, ImageID: "id-held", State: "running", Labels: map[string]string{}},
 	}
 	d.project = []engine.ComposeContainer{{ID: "c1", Service: "database", State: "running"}}
@@ -290,7 +290,7 @@ func (f *destroyFixture) allServices() []string {
 	return names
 }
 
-func TestDestroyRemovesWhatBerthyMadeInOrderAndKeepsTheRest(t *testing.T) {
+func TestDestroyRemovesWhatKedgrMadeInOrderAndKeepsTheRest(t *testing.T) {
 	f := newDestroyFixture(t, true)
 	ctx := context.Background()
 	if err := f.store.PutSecret(ctx, state.Actor{ID: "admin"}, state.SecretInfo{Name: "KEPT_SECRET"}, []byte("v")); err != nil {
@@ -367,7 +367,7 @@ func TestDestroyRemovesWhatBerthyMadeInOrderAndKeepsTheRest(t *testing.T) {
 		t.Fatalf("order of removals: %v", calls)
 	}
 	got := steps(t, f.store, op.ID)
-	for _, want := range []string{"api: deleted service demo-test-api-web", "db: brought down Compose project demo-test-db", "api: kept volume demo-test_data", "removed container berthy-helper-test", "removed container archive-1", "kept container restore-1: running", "removed container hook-1", "kept container hook-2: running", "removed image " + acquiredRef} {
+	for _, want := range []string{"api: deleted service demo-test-api-web", "db: brought down Compose project demo-test-db", "api: kept volume demo-test_data", "removed container kedgr-helper-test", "removed container archive-1", "kept container restore-1: running", "removed container hook-1", "kept container hook-2: running", "removed image " + acquiredRef} {
 		if !hasStep(got, want) {
 			t.Errorf("no step %q in %v", want, got)
 		}
@@ -414,7 +414,7 @@ func TestDestroyDryRunListsEverythingAndChangesNothing(t *testing.T) {
 	if !reflect.DeepEqual(apps, []string{"api", "db"}) {
 		t.Fatalf("apps %v", apps)
 	}
-	if !reflect.DeepEqual(p.Helpers, []string{"berthy-helper-test", "archive-1"}) || !reflect.DeepEqual(p.OneOffs, []string{"hook-1"}) {
+	if !reflect.DeepEqual(p.Helpers, []string{"kedgr-helper-test", "archive-1"}) || !reflect.DeepEqual(p.OneOffs, []string{"hook-1"}) {
 		t.Fatalf("helpers %v one-offs %v", p.Helpers, p.OneOffs)
 	}
 	if !reflect.DeepEqual(p.Images, []string{acquiredRef}) {
@@ -542,10 +542,10 @@ func TestDestroyTwiceIsHarmless(t *testing.T) {
 
 func TestDestroyLeavesTheHelperAndOneOffsOfOtherEnvironments(t *testing.T) {
 	c := Controller{Project: "shop", Environment: "test"}
-	for _, kind := range []string{"berthy.helper", "berthy.oneoff"} {
+	for _, kind := range []string{"kedgr.helper", "kedgr.oneoff"} {
 		for _, labels := range []map[string]string{
-			{"berthy.project": "blog", "berthy.environment": "test", kind: "archive"},
-			{"berthy.project": "shop", "berthy.environment": "prod", kind: "archive"},
+			{"kedgr.project": "blog", "kedgr.environment": "test", kind: "archive"},
+			{"kedgr.project": "shop", "kedgr.environment": "prod", kind: "archive"},
 		} {
 			if name, _ := c.destroyable(engine.InventoryContainer{ID: "foreign", Names: []string{"/foreign"}, Labels: labels}); name != "" {
 				t.Errorf("foreign %s accepted for removal: %v", kind, labels)
@@ -780,7 +780,7 @@ func TestDestroyReadsForeignImagesBeforeRemovingAnything(t *testing.T) {
 			base := newIngressFixture(t)
 			base.ctrl.Project = "demo"
 			d := &destroyDocker{volumeDocker: &volumeDocker{loggedEngine: base.docker, volumes: map[string]string{}}, bound: base.bound}
-			d.containers = []engine.InventoryContainer{{ID: "helper", Names: []string{"helper"}, ImageID: "image", State: "exited", Labels: map[string]string{"berthy.project": "demo", "berthy.environment": ingressEnv, "berthy.helper": "probe"}}}
+			d.containers = []engine.InventoryContainer{{ID: "helper", Names: []string{"helper"}, ImageID: "image", State: "exited", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": ingressEnv, "kedgr.helper": "probe"}}}
 			base.ctrl.Engine = d
 			base.calls.reset()
 			reads := 0

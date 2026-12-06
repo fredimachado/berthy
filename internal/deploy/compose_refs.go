@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
 )
 
 // Compose writes a container's config-hash label from its service with the references resolved: a volumes_from entry
@@ -107,7 +107,7 @@ func composeRefsOverride(cfg composeConfigFile, containers []engine.ComposeConta
 		return nil, nil
 	}
 	for _, target := range sortedKeys(placeholders) {
-		services.WriteString("  " + strconv.Quote(target) + ":\n    image: \"berthy-placeholder\"\n")
+		services.WriteString("  " + strconv.Quote(target) + ":\n    image: \"kedgr-placeholder\"\n")
 	}
 	return []byte("services:\n" + services.String()), names
 }
