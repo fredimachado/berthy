@@ -14,6 +14,11 @@ if [ "${#release_tags[@]}" -eq 0 ] || \
   echo "94-release-skew: no stable release tag (vMAJOR.MINOR.PATCH) reachable from HEAD^" >&2
   exit 1
 fi
+# Skew checks start with the first release built from this command path.
+if ! "${repo_git[@]}" cat-file -e "$previous:cmd/kedgr/main.go" 2>/dev/null; then
+  pass "previous release $previous predates the rename to Kedgr; skew is checked from the first Kedgr release on"
+  finish
+fi
 patch=${previous##*.}
 candidate_stamp="${previous%.*}.$((10#$patch + 1))"
 echo "skew: previous=$previous candidate=$candidate_stamp"
