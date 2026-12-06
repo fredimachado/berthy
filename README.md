@@ -38,10 +38,10 @@ Kedgr makes choices so that you do not have to. If you disagree with several of 
 
 You need a Linux server with systemd (amd64 or arm64), a private address on it, and an account that is `root` or has passwordless `sudo`. Setup does not create the server, its firewall or your VPN. Read the [user guide](docs/user-guide.md#step-1-prepare-a-server-and-set-it-up) before you point it at a server you care about.
 
-**1. Install the CLI** from the [release](https://github.com/fredimachado/kedgr/releases/tag/v1.0.1). The files are named `kedgr-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `kedgr-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
+**1. Install the CLI** from the [release](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0). The files are named `kedgr-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `kedgr-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
 
 ```bash
-VERSION=v1.0.1 OS=linux ARCH=amd64     # OS: linux or darwin. ARCH: amd64 or arm64.
+VERSION=v2.0.0 OS=linux ARCH=amd64     # OS: linux or darwin. ARCH: amd64 or arm64.
 curl -fsSLO https://github.com/fredimachado/kedgr/releases/download/$VERSION/kedgr-$OS-$ARCH
 curl -fsSLO https://github.com/fredimachado/kedgr/releases/download/$VERSION/checksums.txt
 sha256sum --ignore-missing -c checksums.txt    # on macOS, compare the hash with shasum -a 256
@@ -49,7 +49,7 @@ chmod +x kedgr-$OS-$ARCH && sudo mv kedgr-$OS-$ARCH /usr/local/bin/kedgr
 kedgr version
 ```
 
-With the GitHub CLI: `gh release download v1.0.1 -R fredimachado/kedgr -p 'kedgr-linux-amd64' -p checksums.txt`.
+With the GitHub CLI: `gh release download v2.0.0 -R fredimachado/kedgr -p 'kedgr-linux-amd64' -p checksums.txt`.
 
 See [Verifying a release](docs/user-guide.md#verifying-a-release) for how setup checks the signature and how to verify a download yourself.
 
@@ -189,7 +189,7 @@ Main documentation and sources:
 
 ## Status
 
-The latest release is [v1.0.1](https://github.com/fredimachado/kedgr/releases/tag/v1.0.1). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `kedgr setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. This patch release lets an image app's environment variable names contain `-` and `.`, makes the JSON Schema check secret names the way `config validate` does, and retries a file replacement on Windows that an antivirus scan briefly blocks. A deploy of an image role with no health check, from an image without a `HEALTHCHECK`, now names the role and the fix instead of failing with `role preflight failed`. Before upgrading from v0.9.1, run `kedgr state-backup` for each environment because an older agent cannot read state that a v1.0 agent has opened, and review the other upgrade actions in the [v1.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v1.0.0).
+The latest release is [v2.0.0](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `kedgr setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. v2.0.0 is the first release under the name Kedgr and adds no features: the command, the manifest (`kedgr.yml`), the `KEDGR_` environment variables, the server files and the release files carry the new name, and the old names are not read any more. Nothing is carried over automatically, so follow the upgrade actions in the [v2.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0) before you replace a Berthy CLI or agent. If you still run v0.9.1, first run `berthy state-backup` with that version's CLI for each environment, because an older agent cannot read state that a v1.0 or later agent has opened, and review the upgrade actions in the [v1.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v1.0.0) as well.
 
 Kedgr was called Berthy up to v1.0.1. The dated runs below and the verification records under docs/ use the name as it was then.
 
