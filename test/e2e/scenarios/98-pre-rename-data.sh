@@ -42,8 +42,11 @@ services() {
 }
 
 no_volumes() {
-  local listing
-  listing=$(inventory volume ls --format '{{.Name}}') && [[ $listing != *"$R"* ]]
+  local listing name
+  listing=$(inventory volume ls --format '{{.Name}}') || return 1
+  while IFS= read -r name; do
+    [[ $name != "${PROJECT}-${R}_"* ]] || return 1
+  done <<< "$listing"
 }
 
 no_workload() {
@@ -294,6 +297,8 @@ step="8: read and deploy the restored secret"
 export "$token_var=$new_token"
 listed=$(cli secret list) || die "fresh admin could not list secrets"
 grep -Fxq 'name: PRE_RENAME_SECRET' <<< "$listed" || die "the restored store did not name the workload secret"
+record_deploy "$PROJECT" "$R" web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
+  die "cannot journal the workload before deploying"
 cli deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
   die "the current agent could not deploy the restored workload"
 served_hash=$(cli exec web -i -- wget -qO- http://127.0.0.1/secret.sha256 </dev/null) ||
