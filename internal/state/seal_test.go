@@ -180,7 +180,10 @@ func TestAKeyCheckSealedBeforeTheRenameOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	keyFile := writeKey(t, filepath.Join(dir, "key"), formatPinKey())
 	if err := CopyTestDatabase(dir); err != nil {
 		t.Fatal(err)
