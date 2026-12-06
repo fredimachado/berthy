@@ -201,6 +201,13 @@ if ! mkdir "$v080/src" "$v080/state" ||
   fail "build the v0.8.0 agent" "cannot prepare the state or build the release"
   finish
 fi
+if ! v080_version=$("$v080/kedgr" version --json) ||
+   ! jq -e '.version == "v0.8.0" and .release == true' <<< "$v080_version" >/dev/null; then
+  fail "check stamped v0.8.0 binary" "version did not report the v0.8.0 release"
+  finish
+fi
+pass "stamped agent binary reports v0.8.0"
+
 out=$("$v080/kedgr" agent token --project "$PROJECT" -e "$V080ENV" --name mcp --scope deploy --agent) ||
   { fail "create v0.8.0 agent token" "agent token failed"; finish; }
 token=$(printf '%s\n' "$out" | sed -n 's/^token: //p')
@@ -209,10 +216,21 @@ case $token in
   bty."$PROJECT"."$V080ENV".*) export KEDGR_MCP080_TOKEN=$token ;;
   *) fail "create v0.8.0 agent token" "token has the wrong scope prefix"; finish ;;
 esac
+# The context checks use a personal admin token, as in the setup-installed fixture.
+admin_var=$(env_var "$PROJECT" "$V080ENV")
+admin_out=$("$v080/kedgr" agent token --project "$PROJECT" -e "$V080ENV" --name context-check --scope admin) ||
+  { fail "create v0.8.0 context admin token" "agent token failed"; finish; }
+admin_token=$(sed -n 's/^token: //p' <<< "$admin_out")
+admin_entry=$(sed -n '3p' <<< "$admin_out")
+case $admin_token in
+  bty."$PROJECT"."$V080ENV".*) export "$admin_var=$admin_token" ;;
+  *) fail "create v0.8.0 context admin token" "token has the wrong scope prefix"; finish ;;
+esac
 jq -en --arg p "$PROJECT" --arg e "$V080ENV" --arg listen "$AGENT2_LISTEN" --arg sock "$SOCK" \
-  --arg telegram "http://$TG_LISTEN" --arg compose "$COMPOSE_BIN" --arg dir "$v080" --argjson token "$entry" \
+  --arg telegram "http://$TG_LISTEN" --arg compose "$COMPOSE_BIN" --arg dir "$v080" \
+  --argjson token "$entry" --argjson admin "$admin_entry" \
   '{listen:$listen,docker_socket:$sock,telegram_api_url:$telegram,compose_command:[$compose],
-    environments:[{project:$p,environment:$e,state_dir:($dir+"/state"),key_file:($dir+"/state.key"),tokens:[$token]}]}' \
+    environments:[{project:$p,environment:$e,state_dir:($dir+"/state"),key_file:($dir+"/state.key"),tokens:[$token,$admin]}]}' \
   > "$v080/agent.json" &&
   jq -en --arg p "$PROJECT" --arg e "$V080ENV" --arg url "http://$AGENT2_LISTEN" \
     '{projects:{($p):{environments:{($e):{url:$url,token_env:"KEDGR_MCP080_TOKEN"}}}}}' > "$v080/cli.json" ||
@@ -241,6 +259,56 @@ if shape=$(jq -er '.calls[0] | select(.is_error == false) | .structured | select
 else
   fail "v080: reads resources" "missing successful resource list"
 fi
+if ! jq --arg p "$PROJECT" --arg e "$V080ENV" --arg var "$admin_var" \
+    '.projects[$p].environments[$e].token_env = $var' "$v080/cli.json" > "$v080/context.json"; then
+  fail "configure the v0.8.0 context checks" "cannot write admin CLI config"
+  finish
+fi
+
+if ! "$BIN" context list --check --config "$v080/context.json" --json \
+    > "$LOG/v080-context-check.json" 2> "$LOG/v080-context-check.stderr"; then
+  fail "v080: context list --check" "current CLI could not check the v0.8.0 agent"
+  finish
+fi
+if ! jq -e --arg p "$PROJECT" --arg e "$V080ENV" \
+    'length == 1 and .[0].project == $p and .[0].environment == $e and .[0].check == "answers"' \
+    "$LOG/v080-context-check.json" >/dev/null; then
+  fail "v080: context list --check" "expected exactly one answering context for $PROJECT/$V080ENV"
+  finish
+fi
+pass "v080: context list --check finds $PROJECT/$V080ENV answering"
+
+picker_unused_var=$(env_var "$PROJECT-two" "$V080ENV")
+unset "$picker_unused_var"
+if ! jq --arg p "$PROJECT" --arg e "$V080ENV" --arg other "$PROJECT-two" --arg var "$picker_unused_var" \
+    '.projects[$other].environments[$e] = (.projects[$p].environments[$e] | .token_env = $var)' \
+    "$v080/context.json" > "$v080/picker.json"; then
+  fail "configure the v0.8.0 picker" "cannot add the second context"
+  finish
+fi
+cat > "$v080/picker-script.json" <<JSON
+[
+  {"wait_text": "Hosted listing unavailable; showing configured contexts.", "timeout": "20s"},
+  {"keys": ["enter"]},
+  {"wait_gone": "Choose a context", "timeout": "20s"},
+  {"wait_text": "$PROJECT/$V080ENV", "timeout": "20s"},
+  {"snapshot": "dashboard"},
+  {"keys": ["q"]}
+]
+JSON
+if ! "$TUI_BIN" --command "\"$BIN\" ui --config \"$v080/picker.json\"" --env KEDGR_ENV= --size 200x40 \
+    --script "$v080/picker-script.json" --out "$LOG/v080-picker" --timeout 60s --redact-env "$admin_var" \
+    > "$LOG/v080-picker-driver.log" 2>&1; then
+  fail "v080: picker opens the configured dashboard" "see v080-picker-driver.log and the driver snapshot"
+  detail_block "$(cat "$LOG/v080-picker-driver.log")"
+  finish
+fi
+if ! grep -Fq -- "$PROJECT/$V080ENV" "$LOG/v080-picker/"*dashboard*.txt; then
+  fail "v080: picker opens the configured dashboard" "dashboard snapshot is missing the context"
+  finish
+fi
+pass "v080: picker falls back to configured contexts and opens $PROJECT/$V080ENV"
+
 stop_v080
 v080_inventory "after stop"
 finish

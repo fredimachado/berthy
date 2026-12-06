@@ -1,13 +1,5 @@
 #!/bin/bash
-# Shared disposable setup fixture for the tagged upgrade and rollback scenarios.
-
-build_v080() {
-  local old=$1 source="$build_dir/old-src"
-  mkdir "$source"
-  git -c safe.directory="$REPO" -C "$REPO" archive v0.8.0 | tar -x -C "$source"
-  find "$source" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -exec sed -i 's/\r$//' {} +
-  stamped "$old" v0.8.0 "$source"
-}
+# Shared disposable SSH fixture for state rollback and release skew.
 
 started=0
 cleanup() {
