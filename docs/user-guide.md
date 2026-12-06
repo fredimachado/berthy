@@ -3753,6 +3753,8 @@ Besides these, Kedgr creates Docker objects: Swarm services named `<project>-<en
 
 #### Not verified against real services
 
+The runs below predate the rename to Kedgr and name commands and files as they were then.
+
 Berthy's own tests and the phase verification records (`docs/phase-*-verification.md`) ran against a real Docker Swarm, a real registry and fixtures. On 2026-11-17 the owner also ran Berthy by hand against real services:
 
 - `berthy setup` over SSH on a real Ubuntu x86_64 server that already had Docker 28.3.2: 13 of 13 steps, and `doctor` 9 of 9. The server had a broken Swarm left by another tool, which had to be cleared with `docker swarm leave --force` first.
