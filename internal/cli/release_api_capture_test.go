@@ -21,14 +21,14 @@ import (
 )
 
 type releaseArtifact struct {
-	File          string `json:"file"`
-	Producer      string `json:"producer"`
-	Method        string `json:"method"`
-	Route         string `json:"route"`
-	Status        int    `json:"status,omitempty"`
-	Location      string `json:"location,omitempty"`
-	KedgrApproval string `json:"berthy_approval,omitempty"`
-	ContentType   string `json:"content_type,omitempty"`
+	File        string `json:"file"`
+	Producer    string `json:"producer"`
+	Method      string `json:"method"`
+	Route       string `json:"route"`
+	Status      int    `json:"status,omitempty"`
+	Location    string `json:"location,omitempty"`
+	Approval    string `json:"berthy_approval,omitempty"` // the field name of captured corpora; v0.8.0 recorded it
+	ContentType string `json:"content_type,omitempty"`
 }
 type releaseSource struct {
 	Tag       string            `json:"tag"`
@@ -37,11 +37,11 @@ type releaseSource struct {
 }
 
 type releaseResponse struct {
-	Body          []byte
-	Status        int
-	Location      string
-	KedgrApproval string
-	ContentType   string
+	Body        []byte
+	Status      int
+	Location    string
+	Approval    string
+	ContentType string
 }
 
 const releasePrefix = "/v1/projects/demo/environments/lab/"
@@ -131,7 +131,7 @@ func captureAgentResponsesChecked(t *testing.T, request []byte, check func(state
 	record := func(w *httptest.ResponseRecorder) releaseResponse {
 		r := w.Result()
 		defer r.Body.Close()
-		return releaseResponse{Body: append([]byte(nil), w.Body.Bytes()...), Status: r.StatusCode, Location: r.Header.Get("Location"), KedgrApproval: r.Header.Get("Kedgr-Approval"), ContentType: r.Header.Get("Content-Type")}
+		return releaseResponse{Body: append([]byte(nil), w.Body.Bytes()...), Status: r.StatusCode, Location: r.Header.Get("Location"), Approval: r.Header.Get("Kedgr-Approval"), ContentType: r.Header.Get("Content-Type")}
 	}
 	responses := map[string]releaseResponse{}
 	accepted := call(h, "POST", "deploys", releaseDeployToken, request)
@@ -256,7 +256,7 @@ func TestCaptureReleaseAPI(t *testing.T) {
 		if r, ok := responses[rows[i].File]; ok {
 			rows[i].Status = r.Status
 			rows[i].Location = r.Location
-			rows[i].KedgrApproval = r.KedgrApproval
+			rows[i].Approval = r.Approval
 			rows[i].ContentType = r.ContentType
 			bodies[rows[i].File] = r.Body
 		}

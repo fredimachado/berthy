@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Capture Kedgr tags only. Tags from before the rename build from cmd/berthy
+# and use the old Go module path.
+
 if [ "$#" -ne 1 ]; then
   echo "usage: $0 TAG" >&2
   exit 2
