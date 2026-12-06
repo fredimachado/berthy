@@ -5,8 +5,11 @@
 
 export PATH=/usr/bin:/bin
 export KEDGR_TOKEN_STORE=none
+# Binaries built from a tag before the rename read the former variable.
+export BERTHY_TOKEN_STORE=none
 unset KEDGR_ENV
 
+# These lab defaults keep their pre-rename names.
 GO=${GO:-/var/tmp/berthy-phase1/go/bin/go}
 DOCKER_BIN=${DOCKER_BIN:-/var/tmp/berthy-phase1/bin/docker}
 SOCK=${SOCK:-/var/tmp/berthy-phase2/docker.sock}
@@ -171,15 +174,17 @@ make_ciadmin() {
 # curl_local ARGS: curl to the loopback fakes and the registry, never through a proxy.
 curl_local() { curl --noproxy '*' -sS "$@"; }
 
-# stamped OUT VERSION TREE: builds TREE's cmd/kedgr stamped with VERSION, or fails and keeps no partial file.
+# stamped OUT VERSION TREE: builds TREE's command, named after TREE's module, stamped with VERSION, or fails and keeps no
+# partial file. A tree from before the rename to Kedgr has another module name; reading it from go.mod keeps -X effective,
+# because the linker ignores -X for a package that does not exist (cmd/link/internal/ld/data.go:1240-1242).
 stamped() {
-  local out=$1 version=$2 tree=$3
-  if (cd "$tree" && "$GO" build -buildvcs=false -ldflags "-X kedgr/internal/version.Version=$version" -o "$out.new" ./cmd/kedgr); then
+  local out=$1 version=$2 tree=$3 module
+  module=$(sed -n 's/^module \([A-Za-z0-9_.-]*\)\r\{0,1\}$/\1/p' "$tree/go.mod")
+  [ -n "$module" ] && [ -d "$tree/cmd/$module" ] || { echo "cannot read the module of $tree" >&2; return 1; }
+  if (cd "$tree" && "$GO" build -buildvcs=false -ldflags "-X $module/internal/version.Version=$version" -o "$out.new" "./cmd/$module"); then
     mv -f "$out.new" "$out"
   else
-    rm -f "$out.new"
-    echo "build of $version from $tree failed" >&2
-    return 1
+    rm -f "$out.new"; echo "build of $version from $tree failed" >&2; return 1
   fi
 }
 
