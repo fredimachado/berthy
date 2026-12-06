@@ -1,9 +1,9 @@
 package deploy
 
 import (
+	"context"
 	"kedgr/internal/api"
 	"kedgr/internal/manifest"
-	"context"
 )
 
 // CheckSubmitted validates a manifest against the receiving environment.

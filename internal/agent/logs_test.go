@@ -1,16 +1,16 @@
 package agent
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 	"kedgr/internal/logs"
 	"kedgr/internal/metrics"
 	"kedgr/internal/state"
-	"context"
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"

@@ -613,8 +613,8 @@ func TestSetupNextStepsNameTheConfigGivenToSetup(t *testing.T) {
 
 func TestSetupNextStepsQuoteTheConfigWhenItNeedsIt(t *testing.T) {
 	tests := map[string]string{
-		"/etc/kedgr/cli.json": "/etc/kedgr/cli.json",
-		"~/kedgr/cli.json":    "~/kedgr/cli.json",
+		"/etc/kedgr/cli.json":  "/etc/kedgr/cli.json",
+		"~/kedgr/cli.json":     "~/kedgr/cli.json",
 		"my cli.json":          "'my cli.json'",
 		"/tmp/my dir/cli.json": "'/tmp/my dir/cli.json'",
 		`C:\Users\me\cli.json`: `'C:\Users\me\cli.json'`,

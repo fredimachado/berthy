@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"kedgr/internal/setup"
 	"fmt"
 	"github.com/charmbracelet/x/ansi"
+	"kedgr/internal/setup"
 )
 
 type frameWriter struct {

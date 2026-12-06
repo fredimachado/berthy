@@ -1,10 +1,6 @@
 package deploy
 
 import (
-	"kedgr/internal/api"
-	"kedgr/internal/engine"
-	"kedgr/internal/manifest"
-	"kedgr/internal/state"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"os"
 	"path/filepath"
 	"runtime"

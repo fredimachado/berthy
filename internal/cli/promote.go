@@ -13,11 +13,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/distribution/reference"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
 	"kedgr/internal/gitcheck"
 	"kedgr/internal/manifest"
-	"github.com/distribution/reference"
 )
 
 type promotionSnapshot struct {

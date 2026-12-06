@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
-	tea "charm.land/bubbletea/v2"
 )
 
 func TestAppsScopeToggleAndRefresh(t *testing.T) {

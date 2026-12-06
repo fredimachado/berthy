@@ -1,9 +1,9 @@
 package agent
 
 import (
+	"context"
 	"kedgr/internal/deploy"
 	"kedgr/internal/state"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"

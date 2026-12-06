@@ -1,21 +1,21 @@
 package deploy
 
 import (
-	"kedgr/internal/state"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kedgr/internal/state"
 	"maps"
 	"sort"
 	"time"
 
+	"github.com/distribution/reference"
+	digest "github.com/opencontainers/go-digest"
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
-	"github.com/distribution/reference"
-	digest "github.com/opencontainers/go-digest"
 )
 
 // resolveImageTimeout bounds a registry tag lookup inside the agent. Dry-run and approval

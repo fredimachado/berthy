@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"kedgr/internal/setup"
 	"context"
 	"errors"
 	"io"
+	"kedgr/internal/setup"
 	"net/http"
 	"net/url"
 	"path/filepath"

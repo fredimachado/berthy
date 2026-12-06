@@ -3,8 +3,8 @@
 package agent
 
 import (
-	"kedgr/internal/metrics"
 	"fmt"
+	"kedgr/internal/metrics"
 )
 
 func hostDisk() ([]metrics.Mount, error) {

@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"kedgr/internal/agentclient"
-	"kedgr/internal/api"
 	"encoding/json"
 	"fmt"
 	"io"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 	"strings"
 	"time"
 )

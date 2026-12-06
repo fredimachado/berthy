@@ -1,8 +1,8 @@
 package manifest
 
 import (
-	"kedgr/internal/dockername"
 	"fmt"
+	"kedgr/internal/dockername"
 	"maps"
 )
 

@@ -1,10 +1,10 @@
 package engine
 
 import (
-	"kedgr/internal/logs"
 	"context"
 	"fmt"
 	"io"
+	"kedgr/internal/logs"
 	"net/http"
 	"net/url"
 	"strconv"

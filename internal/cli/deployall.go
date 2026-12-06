@@ -10,12 +10,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/distribution/reference"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/gitcheck"
 	"kedgr/internal/manifest"
-	"github.com/distribution/reference"
 )
 
 // allVersions is the version REF given for each image app that has one.

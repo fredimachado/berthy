@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"kedgr/internal/agentclient"
 	"bytes"
 	"context"
 	"fmt"
+	"kedgr/internal/agentclient"
 	"net/http"
 	"net/http/httptest"
 	"net/url"

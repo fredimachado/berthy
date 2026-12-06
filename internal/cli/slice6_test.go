@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"kedgr/internal/scope"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/scope"
 	"net/http"
 	"net/url"
 	"os"

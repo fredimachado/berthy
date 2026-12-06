@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/distribution/reference"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
-	"github.com/distribution/reference"
 )
 
 type preflightFailure struct {

@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/distribution/reference"
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/jobs"
 	"kedgr/internal/manifest"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
-	"github.com/distribution/reference"
 )
 
 const errRuntimePreviousUpdateUnsettled Refusal = "deadline exceeded before the previous service update settled"

@@ -1,14 +1,14 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
-	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"

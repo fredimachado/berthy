@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"kedgr/internal/manifest"
 	"bytes"
+	"kedgr/internal/manifest"
 	"strings"
 	"testing"
 )

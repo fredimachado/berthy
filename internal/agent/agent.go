@@ -1,6 +1,13 @@
 package agent
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
@@ -11,13 +18,6 @@ import (
 	"kedgr/internal/state"
 	"kedgr/internal/telemetry"
 	"kedgr/internal/version"
-	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"

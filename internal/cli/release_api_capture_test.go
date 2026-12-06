@@ -21,14 +21,14 @@ import (
 )
 
 type releaseArtifact struct {
-	File           string `json:"file"`
-	Producer       string `json:"producer"`
-	Method         string `json:"method"`
-	Route          string `json:"route"`
-	Status         int    `json:"status,omitempty"`
-	Location       string `json:"location,omitempty"`
+	File          string `json:"file"`
+	Producer      string `json:"producer"`
+	Method        string `json:"method"`
+	Route         string `json:"route"`
+	Status        int    `json:"status,omitempty"`
+	Location      string `json:"location,omitempty"`
 	KedgrApproval string `json:"berthy_approval,omitempty"`
-	ContentType    string `json:"content_type,omitempty"`
+	ContentType   string `json:"content_type,omitempty"`
 }
 type releaseSource struct {
 	Tag       string            `json:"tag"`
@@ -37,11 +37,11 @@ type releaseSource struct {
 }
 
 type releaseResponse struct {
-	Body           []byte
-	Status         int
-	Location       string
+	Body          []byte
+	Status        int
+	Location      string
 	KedgrApproval string
-	ContentType    string
+	ContentType   string
 }
 
 const releasePrefix = "/v1/projects/demo/environments/lab/"

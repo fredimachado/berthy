@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
-	"github.com/creack/pty"
 )
 
 func TestPromoteWatchesProgressOnRealTerminal(t *testing.T) {

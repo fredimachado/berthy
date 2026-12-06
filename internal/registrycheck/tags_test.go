@@ -1,11 +1,11 @@
 package registrycheck_test
 
 import (
-	"kedgr/internal/registrycheck"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"kedgr/internal/registrycheck"
 	"net/http"
 	"net/http/httptest"
 	"strings"

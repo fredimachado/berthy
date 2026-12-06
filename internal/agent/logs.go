@@ -1,14 +1,14 @@
 package agent
 
 import (
-	"kedgr/internal/api"
-	"kedgr/internal/deploy"
-	"kedgr/internal/engine"
-	"kedgr/internal/logs"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
 	"net/http"
 	"regexp"
 	"strconv"

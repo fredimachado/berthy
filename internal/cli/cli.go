@@ -1,6 +1,13 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
 	"kedgr/internal/agent"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
@@ -19,13 +26,6 @@ import (
 	"kedgr/internal/tui"
 	"kedgr/internal/version"
 	"kedgr/internal/volarchive"
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"hash/fnv"
-	"io"
 	"net"
 	"net/http"
 	"net/url"

@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"kedgr/internal/keywrap"
-	"kedgr/internal/state"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/state"
 	"os"
 	"os/user"
 	"path/filepath"

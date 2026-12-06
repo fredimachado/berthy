@@ -11,12 +11,12 @@ import (
 	"os"
 	"strings"
 
+	"github.com/distribution/reference"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/gitcheck"
 	"kedgr/internal/manifest"
-	"github.com/distribution/reference"
 )
 
 // prepareBatchTags completes all policy, registry and plan reads before any admission.

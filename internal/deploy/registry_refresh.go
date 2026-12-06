@@ -1,11 +1,11 @@
 package deploy
 
 import (
+	"context"
+	"errors"
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/state"
-	"context"
-	"errors"
 	"sort"
 	"time"
 )

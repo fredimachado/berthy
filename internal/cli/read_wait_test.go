@@ -1,14 +1,14 @@
 package cli
 
 import (
-	"kedgr/internal/dialtest"
-	"kedgr/internal/scope"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/scope"
 	"net"
 	"net/http"
 	"net/url"

@@ -1,10 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"kedgr/internal/agentclient"
 	"kedgr/internal/cli"
 	"kedgr/internal/credstore"
-	"fmt"
 	"os"
 	// The binary carries the time zone database, so a manifest's timezone does not depend on what the server has installed.
 	_ "time/tzdata"

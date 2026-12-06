@@ -1,12 +1,12 @@
 package deploy
 
 import (
-	"kedgr/internal/engine"
-	"kedgr/internal/manifest"
-	"kedgr/internal/state"
 	"context"
 	"encoding/json"
 	"errors"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"os"
 	"path/filepath"
 	"reflect"

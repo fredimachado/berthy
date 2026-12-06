@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"kedgr/internal/agent"
 	"golang.org/x/sys/unix"
+	"kedgr/internal/agent"
 )
 
 func publishStartupResult(h *agent.Host, path, invocation string) error {

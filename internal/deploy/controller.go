@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/distribution/reference"
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/logctx"
@@ -22,7 +23,6 @@ import (
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
 	"kedgr/internal/version"
-	"github.com/distribution/reference"
 )
 
 func (c *Controller) id() scope.ID {

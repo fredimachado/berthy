@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"kedgr/internal/agentclient"
-	"kedgr/internal/credstore/credtest"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 	"net/http"
 	"net/http/httptest"
 	"os"
