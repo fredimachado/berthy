@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh is the entry point of the Berthy e2e harness.
+# run.sh is the entry point of the Kedgr e2e harness.
 #
 #   run.sh [--no-build] [--keep] [scenario ...]
 #

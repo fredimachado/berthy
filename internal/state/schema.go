@@ -130,7 +130,7 @@ func schema8(tx *sql.Tx) error {
 }
 
 func schema9(tx *sql.Tx) error {
-	// A database from before schema 9 lacks the ownership columns. Every route it holds counts as created by Berthy,
+	// A database from before schema 9 lacks the ownership columns. Every route it holds counts as created by Kedgr,
 	// which is how it was treated until now. The column check keeps a repeated upgrade harmless.
 	var has int
 	err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('ingress_routes') WHERE name='route_created'`).Scan(&has)

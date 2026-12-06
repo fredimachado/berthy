@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 const (

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/setup"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/setup"
 )
 
 type setupInterruptedServer struct {
@@ -33,15 +33,15 @@ type setupUncertainServer struct {
 }
 
 func (s *setupUncertainServer) Run(ctx context.Context, script string, stdin io.Reader) (setup.Result, error) {
-	if s.mode == "cancel before swap" && strings.Contains(script, "cat > /etc/berthy/agent.json.new") {
+	if s.mode == "cancel before swap" && strings.Contains(script, "cat > /etc/kedgr/agent.json.new") {
 		result, err := s.setupServer.Run(ctx, script, stdin)
 		s.cancel()
 		return result, err
 	}
-	if strings.Contains(script, "sha256sum /etc/berthy/agent.json") {
+	if strings.Contains(script, "sha256sum /etc/kedgr/agent.json") {
 		s.sawHash = true
 	}
-	if strings.Contains(script, "mv -f /etc/berthy/agent.json.new /etc/berthy/agent.json") {
+	if strings.Contains(script, "mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json") {
 		s.sawSwap = true
 		if s.swapStarted != nil {
 			close(s.swapStarted)
@@ -55,14 +55,14 @@ func (s *setupUncertainServer) Run(ctx context.Context, script string, stdin io.
 		}
 		return setup.Result{}, &setup.SSHTransportError{Target: s.Target()}
 	}
-	if strings.HasPrefix(s.mode, "rollback") && strings.Contains(script, "systemctl restart berthy") {
+	if strings.HasPrefix(s.mode, "rollback") && strings.Contains(script, "systemctl restart kedgr") {
 		s.restarts++
 		if s.restarts == 1 {
 			return setup.Result{Code: 1}, nil
 		}
 		return setup.Result{}, errors.New("restart transport lost")
 	}
-	if strings.HasPrefix(s.mode, "rollback") && script == "/bin/sh /run/berthy-activation-guard.sh no yes now" {
+	if strings.HasPrefix(s.mode, "rollback") && script == "/bin/sh /run/kedgr-activation-guard.sh no yes now" {
 		switch s.mode {
 		case "rollback 255":
 			return setup.Result{}, &setup.SSHTransportError{Target: s.Target()}
@@ -147,17 +147,17 @@ func TestSetupShowsUnconfirmedTokenAfterInterruptedSwap(t *testing.T) {
 }
 
 func (s *setupInterruptedServer) Run(ctx context.Context, script string, stdin io.Reader) (setup.Result, error) {
-	if strings.Contains(script, "cat > /etc/berthy/agent.json.new") {
+	if strings.Contains(script, "cat > /etc/kedgr/agent.json.new") {
 		data, _ := io.ReadAll(stdin)
 		s.staged = data
 		stdin = bytes.NewReader(data)
 	}
-	if strings.Contains(script, "systemctl restart berthy") {
+	if strings.Contains(script, "systemctl restart kedgr") {
 		return setup.Result{}, s.interrupt(ctx)
 	}
-	if script == "sha256sum /etc/berthy/agent.json" {
+	if script == "sha256sum /etc/kedgr/agent.json" {
 		s.sawHash = true
-		return setup.Result{Stdout: []byte(sha(s.staged) + "  /etc/berthy/agent.json\n")}, nil
+		return setup.Result{Stdout: []byte(sha(s.staged) + "  /etc/kedgr/agent.json\n")}, nil
 	}
 	return s.setupServer.Run(ctx, script, stdin)
 }
@@ -193,7 +193,7 @@ type setupBackupFailureServer struct {
 }
 
 func (s *setupBackupFailureServer) Run(ctx context.Context, script string, stdin io.Reader) (setup.Result, error) {
-	if strings.Contains(script, "mv -f /usr/local/bin/berthy.new /usr/local/bin/berthy") {
+	if strings.Contains(script, "mv -f /usr/local/bin/kedgr.new /usr/local/bin/kedgr") {
 		s.sawSwap = true
 		return setup.Result{Code: 5, Stdout: []byte("swap=backup-failed\n"), Stderr: []byte("backing up agent state failed\n")}, nil
 	}

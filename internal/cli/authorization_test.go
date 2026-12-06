@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 type authorizationRequest struct {
@@ -46,10 +46,10 @@ func authorizationAgent(t *testing.T, status int, contentType, body string) (*ht
 func authorizationManifest(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(ingressBerthyYML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(ingressKedgrYML), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("protected: true\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("protected: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir

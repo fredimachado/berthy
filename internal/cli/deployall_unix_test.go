@@ -183,7 +183,7 @@ func TestProtectedBatchKeptReleaseChangesAtConfirmation(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestText), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestText), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := ingressCLIConfig(t, server.URL)

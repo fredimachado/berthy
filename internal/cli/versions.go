@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 
 	"github.com/distribution/reference"
 )
@@ -61,7 +61,7 @@ func runVersions(ctx context.Context, c *http.Client, t *agentclient.Target, f c
 		fmt.Fprintln(errout, "listing image tags requires a human administrator token")
 		return 1
 	case http.StatusNotFound:
-		fmt.Fprintln(errout, "image tag listing is unavailable; upgrade the agent with berthy setup")
+		fmt.Fprintln(errout, "image tag listing is unavailable; upgrade the agent with kedgr setup")
 		return 1
 	case http.StatusOK:
 	default:

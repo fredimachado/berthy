@@ -12,7 +12,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"berthy/internal/session"
+	"kedgr/internal/session"
 )
 
 func TestInteractiveReportsOutputFailure(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// minVersionManifest is an image app that needs Berthy 0.9.0.
+// minVersionManifest is an image app that needs Kedgr 0.9.0.
 const minVersionManifest = `min_version: 0.9.0
 project: demo
 network: demo
@@ -61,7 +61,7 @@ func minVersionFixture(t *testing.T, manifestYAML string, a *minVersionAgent) (s
 	server := httptest.NewServer(http.HandlerFunc(a.serve))
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestYAML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestYAML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return dir, ingressCLIConfig(t, server.URL)
@@ -73,7 +73,7 @@ func TestDeployRefusesAManifestNewerThanTheCLI(t *testing.T) {
 	dir, cfg := minVersionFixture(t, minVersionManifest, a)
 	var out, errout bytes.Buffer
 	code := Run([]string{"deploy", "web", "--version", "v1", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
-	want := "this manifest needs Berthy 0.9.0 or newer; this CLI is v0.8.2"
+	want := "this manifest needs Kedgr 0.9.0 or newer; this CLI is v0.8.2"
 	if code == 0 || !strings.Contains(errout.String(), want) || a.postCount() != 0 {
 		t.Fatalf("exit %d, %d posts, stderr %q", code, a.postCount(), errout.String())
 	}
@@ -82,12 +82,12 @@ func TestDeployRefusesAManifestNewerThanTheCLI(t *testing.T) {
 func TestConfigValidateRefusesAManifestNewerThanTheCLI(t *testing.T) {
 	stampCLI(t, "v0.8.2")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(minVersionManifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(minVersionManifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errout bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", dir}, &out, &errout)
-	if code == 0 || !strings.Contains(errout.String(), "this manifest needs Berthy 0.9.0 or newer; this CLI is v0.8.2") {
+	if code == 0 || !strings.Contains(errout.String(), "this manifest needs Kedgr 0.9.0 or newer; this CLI is v0.8.2") {
 		t.Fatalf("exit %d, stderr %q", code, errout.String())
 	}
 }
@@ -98,7 +98,7 @@ func TestDeployRefusesAnAgentOlderThanTheManifestNeeds(t *testing.T) {
 	dir, cfg := minVersionFixture(t, minVersionManifest, a)
 	var out, errout bytes.Buffer
 	code := Run([]string{"deploy", "web", "--version", "v1", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
-	want := "this manifest needs Berthy 0.9.0 or newer; the agent of dev runs v0.8.2: upgrade it with berthy setup"
+	want := "this manifest needs Kedgr 0.9.0 or newer; the agent of dev runs v0.8.2: upgrade it with kedgr setup"
 	if code == 0 || !strings.Contains(errout.String(), want) || a.postCount() != 0 {
 		t.Fatalf("exit %d, %d posts, stderr %q", code, a.postCount(), errout.String())
 	}
@@ -110,7 +110,7 @@ func TestDeployPassesAnAgentThatMeetsTheManifest(t *testing.T) {
 	dir, cfg := minVersionFixture(t, minVersionManifest, a)
 	var out, errout bytes.Buffer
 	Run([]string{"deploy", "web", "--version", "v1", "-e", "dev", "--config", cfg, "--manifest-dir", dir}, &out, &errout)
-	if a.postCount() != 1 || strings.Contains(errout.String(), "needs Berthy") {
+	if a.postCount() != 1 || strings.Contains(errout.String(), "needs Kedgr") {
 		t.Fatalf("%d posts, stderr %q", a.postCount(), errout.String())
 	}
 }
@@ -137,7 +137,7 @@ func TestDeployAllRefusesAnAgentOlderThanTheManifestNeeds(t *testing.T) {
 	}
 }
 
-const olderAgentHint = "the agent runs an older release than this CLI; upgrade it with berthy setup"
+const olderAgentHint = "the agent runs an older release than this CLI; upgrade it with kedgr setup"
 
 func TestDeployHintsAnOlderAgentThatRefusesTheRequestAsInvalid(t *testing.T) {
 	stampCLI(t, "v0.9.0")

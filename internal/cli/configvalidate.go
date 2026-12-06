@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/manifest"
 
 	"go.yaml.in/yaml/v3"
 )

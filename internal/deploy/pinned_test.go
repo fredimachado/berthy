@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
@@ -112,7 +112,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 	if err := json.Unmarshal(e.spec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.TaskTemplate.ContainerSpec.Image != plan.Image || !strings.Contains(strings.Join(spec.TaskTemplate.ContainerSpec.Env, "\n"), "BERTHY_VERSION=v1") {
+	if spec.TaskTemplate.ContainerSpec.Image != plan.Image || !strings.Contains(strings.Join(spec.TaskTemplate.ContainerSpec.Env, "\n"), "KEDGR_VERSION=v1") {
 		t.Fatalf("spec: %+v", spec)
 	}
 	replay, fresh, err := c.Admit(ctx, Actor{ID: "a"}, req)
@@ -140,7 +140,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 	if err := json.Unmarshal(e.spec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.TaskTemplate.ContainerSpec.Image != plan.Image || !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, "BERTHY_IMAGE_DIGEST="+digest) || !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, "BERTHY_VERSION=v2") {
+	if spec.TaskTemplate.ContainerSpec.Image != plan.Image || !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, "KEDGR_IMAGE_DIGEST="+digest) || !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, "KEDGR_VERSION=v2") {
 		t.Fatalf("second spec: %+v", spec)
 	}
 	req.ExpectedApplied = &zero
@@ -191,7 +191,7 @@ func TestPinnedLabelReachesHookIdentity(t *testing.T) {
 	if err := json.Unmarshal(f.specs[0], &spec); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"BERTHY_VERSION=v1", "BERTHY_IMAGE_DIGEST=" + digest, "BERTHY_ROLE="} {
+	for _, value := range []string{"KEDGR_VERSION=v1", "KEDGR_IMAGE_DIGEST=" + digest, "KEDGR_ROLE="} {
 		if !slices.Contains(spec.Env, value) {
 			t.Fatalf("hook environment %v lacks %s", spec.Env, value)
 		}

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-var testSums = []byte("1111111111111111111111111111111111111111111111111111111111111111  berthy-linux-amd64\n")
+var testSums = []byte("1111111111111111111111111111111111111111111111111111111111111111  kedgr-linux-amd64\n")
 
 func testKey(t *testing.T, b byte) ([]byte, ed25519.PublicKey) {
 	t.Helper()

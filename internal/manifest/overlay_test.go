@@ -36,8 +36,8 @@ func loadWithWarnings(dir, env string) (*Manifest, Problems, error) {
 
 func TestOverlayNullRemovesAKeyOfThatEnvironmentOnly(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        LEGACY_MODE: null\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        LEGACY_MODE: null\n",
 	})
 	m, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil {
@@ -57,8 +57,8 @@ func TestOverlayNullRemovesAKeyOfThatEnvironmentOnly(t *testing.T) {
 
 func TestOverlayNullRemovesAWholeMapping(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env: null\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env: null\n",
 	})
 	m, err := Load(dir, "prod")
 	if err != nil {
@@ -71,15 +71,15 @@ func TestOverlayNullRemovesAWholeMapping(t *testing.T) {
 
 func TestOverlayNullOfAKeyTheBaseDoesNotSetWarnsAndChangesNothing(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        NOT_SET: null\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        NOT_SET: null\n",
 	})
 	m, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 1 || warnings[0].Path != "apps.api.env.plain.NOT_SET" || placedAt(warnings[0]) != [3]any{"berthy.prod.yml", 5, 9} ||
-		warnings[0].Message != "null removes nothing; berthy.yml does not set it" {
+	if len(warnings) != 1 || warnings[0].Path != "apps.api.env.plain.NOT_SET" || placedAt(warnings[0]) != [3]any{"kedgr.prod.yml", 5, 9} ||
+		warnings[0].Message != "null removes nothing; kedgr.yml does not set it" {
 		t.Fatalf("warnings %+v", warnings)
 	}
 	if len(m.Apps["api"].Env.Plain) != 2 {
@@ -89,20 +89,20 @@ func TestOverlayNullOfAKeyTheBaseDoesNotSetWarnsAndChangesNothing(t *testing.T) 
 
 func TestOverlayNullInANewSubtreeIsDroppedWithAWarning(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    roles:\n      web:\n        health:\n          test: [CMD, curl]\n          retries: null\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    roles:\n      web:\n        health:\n          test: [CMD, curl]\n          retries: null\n",
 	})
 	m, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 1 || warnings[0].Path != "apps.api.roles.web.health.retries" || placedAt(warnings[0]) != [3]any{"berthy.prod.yml", 7, 11} {
+	if len(warnings) != 1 || warnings[0].Path != "apps.api.roles.web.health.retries" || placedAt(warnings[0]) != [3]any{"kedgr.prod.yml", 7, 11} {
 		t.Fatalf("warnings %+v", warnings)
 	}
 	// The null is dropped, so the merged manifest is the one a file without that line gives.
 	without := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    roles:\n      web:\n        health:\n          test: [CMD, curl]\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    roles:\n      web:\n        health:\n          test: [CMD, curl]\n",
 	})
 	want, err := Load(without, "prod")
 	if err != nil {
@@ -115,20 +115,20 @@ func TestOverlayNullInANewSubtreeIsDroppedWithAWarning(t *testing.T) {
 
 func TestOverlayNullOfARequiredKeyIsReportedAtTheOverlayLine(t *testing.T) {
 	ps := loadProblems(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    image: null\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    image: null\n",
 	})
-	if len(ps) != 1 || ps[0].Path != "apps.api.image" || placedAt(ps[0]) != [3]any{"berthy.prod.yml", 3, 5} {
+	if len(ps) != 1 || ps[0].Path != "apps.api.image" || placedAt(ps[0]) != [3]any{"kedgr.prod.yml", 3, 5} {
 		t.Fatalf("got %+v", []Problem(ps))
 	}
 }
 
 func TestOverlayEmptyValueIsRefusedBecauseItWouldRemoveAKeyByAccident(t *testing.T) {
 	ps := loadProblems(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        LEGACY_MODE:\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      plain:\n        LEGACY_MODE:\n",
 	})
-	if len(ps) != 1 || placedAt(ps[0]) != [3]any{"berthy.prod.yml", 5, 21} ||
+	if len(ps) != 1 || placedAt(ps[0]) != [3]any{"kedgr.prod.yml", 5, 21} ||
 		!strings.Contains(ps[0].Message, "write null to remove a key") {
 		t.Fatalf("got %+v", []Problem(ps))
 	}
@@ -136,14 +136,14 @@ func TestOverlayEmptyValueIsRefusedBecauseItWouldRemoveAKeyByAccident(t *testing
 
 func TestOverlayListThatDropsBaseEntriesWarnsAndStillLoads(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - JWT_SIGNING_KEY\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - JWT_SIGNING_KEY\n",
 	})
 	m, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil {
 		t.Fatalf("a dropped entry is a warning, not a problem: %v", err)
 	}
-	if len(warnings) != 1 || warnings[0].Path != "apps.api.env.secret" || placedAt(warnings[0]) != [3]any{"berthy.prod.yml", 4, 7} ||
+	if len(warnings) != 1 || warnings[0].Path != "apps.api.env.secret" || placedAt(warnings[0]) != [3]any{"kedgr.prod.yml", 4, 7} ||
 		warnings[0].Message != "replaces the base list and drops DATABASE_URL" {
 		t.Fatalf("warnings %+v", warnings)
 	}
@@ -154,8 +154,8 @@ func TestOverlayListThatDropsBaseEntriesWarnsAndStillLoads(t *testing.T) {
 
 func TestOverlayListNamesEveryDroppedEntryInItsOrder(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - OTHER\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - OTHER\n",
 	})
 	_, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil {
@@ -174,8 +174,8 @@ func TestOverlayRewritingACommandLineDoesNotWarn(t *testing.T) {
 		"        port: 8080\n", "        port: 8080\n        command: [serve, --port, \"8080\"]\n        health:\n          test: [CMD, curl]\n",
 	).Replace(overlayBase)
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml": base,
-		"berthy.prod.yml": "apps:\n  api:\n    migrations:\n      apply: [up, --all]\n    roles:\n      web:\n" +
+		"kedgr.yml": base,
+		"kedgr.prod.yml": "apps:\n  api:\n    migrations:\n      apply: [up, --all]\n    roles:\n      web:\n" +
 			"        command: [run, --fast]\n        health:\n          test: [CMD, \"true\"]\n",
 	})
 	m, warnings, err := loadWithWarnings(dir, "prod")
@@ -195,8 +195,8 @@ func TestOverlayRewritingACommandLineDoesNotWarn(t *testing.T) {
 
 func TestOverlayListOfNamesStillWarnsWhenItDropsAnEntry(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - JWT_SIGNING_KEY\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - JWT_SIGNING_KEY\n",
 	})
 	_, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil || len(warnings) != 1 || warnings[0].Message != "replaces the base list and drops DATABASE_URL" {
@@ -206,8 +206,8 @@ func TestOverlayListOfNamesStillWarnsWhenItDropsAnEntry(t *testing.T) {
 
 func TestOverlayListThatKeepsEveryBaseEntryDoesNotWarn(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      overlayBase,
-		"berthy.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - DATABASE_URL: DB\n        - NEW_KEY\n        - JWT_SIGNING_KEY\n",
+		"kedgr.yml":      overlayBase,
+		"kedgr.prod.yml": "apps:\n  api:\n    env:\n      secret:\n        - DATABASE_URL: DB\n        - NEW_KEY\n        - JWT_SIGNING_KEY\n",
 	})
 	_, warnings, err := loadWithWarnings(dir, "prod")
 	if err != nil || len(warnings) != 0 {
@@ -223,8 +223,8 @@ func TestOverlayRemovesADeclaredSecretWithNull(t *testing.T) {
       bytes: 32
 `
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml":      base,
-		"berthy.prod.yml": "secrets:\n  JWT_SIGNING_KEY: null\n",
+		"kedgr.yml":      base,
+		"kedgr.prod.yml": "secrets:\n  JWT_SIGNING_KEY: null\n",
 	})
 	m, err := Load(dir, "prod")
 	if err != nil {
@@ -243,7 +243,7 @@ func TestOverlayRemovesADeclaredSecretWithNull(t *testing.T) {
 }
 
 func TestNullInTheBaseStillRefusesTheWholeFile(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"berthy.yml": overlayBase + "telemetry: null\n"})
+	dir := writeFiles(t, map[string]string{"kedgr.yml": overlayBase + "telemetry: null\n"})
 	_, err := Load(dir, "prod")
 	var ps Problems
 	if !errors.As(err, &ps) || len(ps) != 1 {
@@ -252,19 +252,19 @@ func TestNullInTheBaseStillRefusesTheWholeFile(t *testing.T) {
 }
 
 func TestAnOverlayCannotSetTheProject(t *testing.T) {
-	const want = "project is set in berthy.yml only: an environment cannot have another project"
+	const want = "project is set in kedgr.yml only: an environment cannot have another project"
 	for name, overlay := range map[string]string{
 		"another project":  "network: demo\nproject: other\n",
 		"the same project": "network: demo\nproject: demo\n",
 		"null":             "network: demo\nproject: null\n",
 	} {
-		ps := loadProblems(t, map[string]string{"berthy.yml": overlayBase, "berthy.prod.yml": overlay})
-		if len(ps) != 1 || ps[0].Message != want || placedAt(ps[0]) != [3]any{"berthy.prod.yml", 2, 1} {
+		ps := loadProblems(t, map[string]string{"kedgr.yml": overlayBase, "kedgr.prod.yml": overlay})
+		if len(ps) != 1 || ps[0].Message != want || placedAt(ps[0]) != [3]any{"kedgr.prod.yml", 2, 1} {
 			t.Errorf("%s: got %+v", name, []Problem(ps))
 		}
 	}
 	// The refusal is one of the problems of the overlay, not the only one.
-	ps := loadProblems(t, map[string]string{"berthy.yml": overlayBase, "berthy.prod.yml": "project: other\nnope: 1\n"})
+	ps := loadProblems(t, map[string]string{"kedgr.yml": overlayBase, "kedgr.prod.yml": "project: other\nnope: 1\n"})
 	if len(ps) != 2 || ps[0].Message != want || ps[1].Message != `unknown field "nope"` {
 		t.Errorf("with another problem: got %+v", []Problem(ps))
 	}

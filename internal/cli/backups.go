@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 var (
@@ -224,7 +224,7 @@ func runBackupRun(ctx context.Context, client *http.Client, base *url.URL, prefi
 		}
 		if time.Now().After(deadline) {
 			progress.Close()
-			fmt.Fprintf(errout, "run %d did not finish in time; see berthy backup list\n", started.RunID)
+			fmt.Fprintf(errout, "run %d did not finish in time; see kedgr backup list\n", started.RunID)
 			return 1
 		}
 		select {

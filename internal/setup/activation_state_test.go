@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 type stateActivationFixture struct {
@@ -31,7 +31,7 @@ func newStateActivationFixture(t *testing.T) *stateActivationFixture {
 		t.Skip("requires Linux service scripts and coreutils")
 	}
 	dir, tools := shellFixture(t)
-	f := &stateActivationFixture{t: t, dir: dir, tools: tools, bin: filepath.Join(dir, "berthy"), cfg: filepath.Join(dir, "agent.json"), guard: filepath.Join(dir, "guard"), calls: filepath.Join(dir, "calls")}
+	f := &stateActivationFixture{t: t, dir: dir, tools: tools, bin: filepath.Join(dir, "kedgr"), cfg: filepath.Join(dir, "agent.json"), guard: filepath.Join(dir, "guard"), calls: filepath.Join(dir, "calls")}
 	f.dirs = []string{filepath.Join(dir, "cluster"), filepath.Join(dir, "hosted one's state"), filepath.Join(dir, "other")}
 	for _, d := range f.dirs {
 		f.write(d+".key", strings.Repeat("\x00", 32))
@@ -46,9 +46,9 @@ func newStateActivationFixture(t *testing.T) *stateActivationFixture {
 	f.write(f.bin, "old binary")
 	f.write(f.cfg, "old config")
 	f.write(f.cfg+".new", "candidate config")
-	shellTool(t, dir, "berthy.new", `
+	shellTool(t, dir, "kedgr.new", `
 echo "candidate $*" >> "$CALLS"
-if [ "$*" = "agent setup-probe version" ]; then printf 'berthy-setup-probe/1\n'; fi
+if [ "$*" = "agent setup-probe version" ]; then printf 'kedgr-setup-probe/1\n'; fi
 `)
 	shellClock(t, tools)
 	shellTool(t, tools, "timeout", `shift 2; exec "$@"`)
@@ -56,16 +56,16 @@ if [ "$*" = "agent setup-probe version" ]; then printf 'berthy-setup-probe/1\n';
 	shellTool(t, tools, "systemctl", `
 echo "systemctl $*" >> "$CALLS"
 case "$*" in
-  'stop berthy') touch "$FIXTURE/stopped";;
-  'start berthy'|'restart berthy')
-    printf 'started %s / %s\n' "$(cat "$FIXTURE/berthy")" "$(cat "$FIXTURE/agent.json")" >> "$CALLS"
+  'stop kedgr') touch "$FIXTURE/stopped";;
+  'start kedgr'|'restart kedgr')
+    printf 'started %s / %s\n' "$(cat "$FIXTURE/kedgr")" "$(cat "$FIXTURE/agent.json")" >> "$CALLS"
     if [ -e "$FIXTURE/check-wal" ]; then
       d="$FIXTURE/hosted one's state"
       [ ! -e "$d/state.db-shm" ] && [ ! -e "$d/state.db-journal" ] &&
         cmp -s "$d/state.db-wal" "$FIXTURE/check-wal" || { echo candidate-sidecars >> "$CALLS"; exit 1; }
       echo restored-sidecars >> "$CALLS"
     fi;;
-  'show --property=ActiveState --value berthy') echo active;;
+  'show --property=ActiveState --value kedgr') echo active;;
 esac
 `)
 	shellTool(t, tools, "install", `
@@ -180,7 +180,7 @@ func (r *activationInventoryRunner) Run(ctx context.Context, script string, inpu
 		}
 		r.guard, input = string(body), bytes.NewReader(body)
 	}
-	if r.stopBeforeRestart && strings.Contains(script, "systemctl restart berthy") {
+	if r.stopBeforeRestart && strings.Contains(script, "systemctl restart kedgr") {
 		return Result{}, errFixtureStopBeforeRestart
 	}
 	if r.Runner == nil {
@@ -225,7 +225,7 @@ func TestBinaryActivationUsesPreviousStateDirs(t *testing.T) {
 						t.Fatalf("incorrect previous inventory in %q", script)
 					}
 				}
-				stop, probe, arm := strings.Index(swap, "systemctl stop berthy"), strings.Index(swap, "# prepare setup probe"), strings.Index(swap, "systemd-run")
+				stop, probe, arm := strings.Index(swap, "systemctl stop kedgr"), strings.Index(swap, "# prepare setup probe"), strings.Index(swap, "systemd-run")
 				if stop < 0 || probe <= stop || arm <= probe {
 					t.Fatal("want stop and capture, then probe, then guard arming")
 				}
@@ -243,7 +243,7 @@ func assertPreviousActivation(t *testing.T, f *stateActivationFixture, s *Sessio
 		strings.Contains(ae.Message, "may have armed") || s.TokenLive || s.TokenUncertain {
 		t.Errorf("activation = %v, live=%t uncertain=%t, want confirmed previous after %s", err, s.TokenLive, s.TokenUncertain, reason)
 	}
-	if !strings.Contains(calls, "systemctl start berthy\nstarted old binary / old config") || strings.Contains(calls, "armed") ||
+	if !strings.Contains(calls, "systemctl start kedgr\nstarted old binary / old config") || strings.Contains(calls, "armed") ||
 		f.read(f.bin) != "old binary" || f.read(f.cfg) != "old config" {
 		t.Errorf("previous service not restarted before publication: %s", calls)
 	}
@@ -311,7 +311,7 @@ func activationRows(t *testing.T, dbFile string, want ...string) {
 }
 
 func TestActivationSQLiteChild(t *testing.T) {
-	dir := os.Getenv("BERTHY_TEST_ACTIVATION_WAL")
+	dir := os.Getenv("KEDGR_TEST_ACTIVATION_WAL")
 	if dir == "" {
 		return
 	}
@@ -333,7 +333,7 @@ func writeActivationWAL(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestActivationSQLiteChild$")
-	cmd.Env = append(os.Environ(), "BERTHY_TEST_ACTIVATION_WAL="+dir)
+	cmd.Env = append(os.Environ(), "KEDGR_TEST_ACTIVATION_WAL="+dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WAL writer: %v: %s", err, out)
 	}
@@ -394,7 +394,7 @@ func TestStateRestoreFailureLeavesAgentStopped(t *testing.T) {
 	f.write(filepath.Join(f.dir, "fail-copy"), filepath.Join(f.dirs[1], "state.db.prev"))
 	res := f.recover()
 	calls := f.read(f.calls)
-	stop := strings.LastIndex(calls, "systemctl stop berthy\n")
+	stop := strings.LastIndex(calls, "systemctl stop kedgr\n")
 	if res.Code == 0 || !strings.Contains(string(res.Stdout), "guard=restore-failed") ||
 		stop < 0 || strings.Contains(calls, "started ") || f.read(f.cfg) != "candidate config" {
 		t.Fatalf("want stopped service and candidate config after failed state restore: %d %q\n%s", res.Code, res.Stdout, calls)
@@ -465,7 +465,7 @@ func TestStateBackupBelongsToBinaryUpgrade(t *testing.T) {
 			case "config only", "unstaged":
 				s.staged = Staged{Config: kind == "config only"}
 				s.F.ServiceActive = false
-				shellTool(t, f.dir, "berthy.setup-probe", `case "$*" in 'agent setup-probe version') printf 'berthy-setup-probe/1\n';; esac`)
+				shellTool(t, f.dir, "kedgr.setup-probe", `case "$*" in 'agent setup-probe version') printf 'kedgr-setup-probe/1\n';; esac`)
 			}
 			if _, _, err := serviceStep(context.Background(), s); err != nil {
 				t.Fatal(err)
@@ -486,7 +486,7 @@ func TestStateBackupBelongsToBinaryUpgrade(t *testing.T) {
 				t.Fatalf("fixture did not checkpoint its live WAL: %v", err)
 			}
 			f.write(filepath.Join(f.dirs[1], "state.db-wal.prev"), "stale")
-			shellTool(t, f.dir, "berthy.new", `printf 'berthy-setup-probe/1\n'`)
+			shellTool(t, f.dir, "kedgr.new", `printf 'kedgr-setup-probe/1\n'`)
 			f.write(f.cfg+".new", "next config")
 			if _, _, err := serviceStep(context.Background(), f.session()); err != nil {
 				t.Fatal(err)

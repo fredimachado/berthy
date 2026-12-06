@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestAppsWideLayoutKeepsVisibleAppKey(t *testing.T) {

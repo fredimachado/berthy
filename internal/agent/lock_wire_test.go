@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 func TestLockWire(t *testing.T) {

@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func targetManifest() manifest.Manifest {

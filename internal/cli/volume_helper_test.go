@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/volarchive"
+	"kedgr/internal/volarchive"
 )
 
 func readArchive(t *testing.T, data []byte) map[string]string {

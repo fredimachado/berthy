@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	repo       = "fredimachado/berthy"
+	repo       = "fredimachado/kedgr"
 	prSubject  = "1111111111111111111111111111111111111111 Fix a redraw (#11)\n"
-	pr11       = `{"number":11,"title":"Fix a redraw","url":"https://github.com/fredimachado/berthy/pull/11"}`
+	pr11       = `{"number":11,"title":"Fix a redraw","url":"https://github.com/fredimachado/kedgr/pull/11"}`
 	headSHA    = "4444444444444444444444444444444444444444"
 	versionTag = "v0.10.0"
 )
@@ -63,8 +63,8 @@ func TestRunIncludesDirectCommits(t *testing.T) {
 
 	got, _, _ := strings.Cut(stdout.String(), "\n\n**Full Changelog**")
 	const want = "## Other changes\n\n" +
-		"- Fix a redraw ([#11](https://github.com/fredimachado/berthy/pull/11))\n" +
-		"- Update the examples ([commit](https://github.com/fredimachado/berthy/commit/2222222222222222222222222222222222222222))"
+		"- Fix a redraw ([#11](https://github.com/fredimachado/kedgr/pull/11))\n" +
+		"- Update the examples ([commit](https://github.com/fredimachado/kedgr/commit/2222222222222222222222222222222222222222))"
 	if got != want {
 		t.Errorf("Other changes mismatch\ngot:\n%s\nwant:\n%s", got, want)
 	}
@@ -73,7 +73,7 @@ func TestRunIncludesDirectCommits(t *testing.T) {
 func TestRunUsesStableBaseForStableNotes(t *testing.T) {
 	const tags = "v0.9.1\nv0.10.0-rc.1\nv0.10.0-rc.2\nv0.10.0\n"
 	const upgrade = "Upgrade the agent first."
-	prs := map[string]lookup{"11": {body: `{"number":11,"title":"Upgrade","url":"https://github.com/fredimachado/berthy/pull/11","body":"` +
+	prs := map[string]lookup{"11": {body: `{"number":11,"title":"Upgrade","url":"https://github.com/fredimachado/kedgr/pull/11","body":"` +
 		"```upgrade-action\\n" + upgrade + "\\n```" + `"}`}}
 
 	for _, tc := range []struct {

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func printPS(out, errout io.Writer, body []byte, asJSON, all bool) int {

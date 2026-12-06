@@ -1,4 +1,4 @@
-// Package relnotes renders Berthy's operator-facing release notes.
+// Package relnotes renders Kedgr's operator-facing release notes.
 package relnotes
 
 import (
@@ -69,7 +69,7 @@ func Render(version, prevVersion string, prs []PR, commits []Commit) string {
 		result.WriteByte('\n')
 	}
 	if prevVersion != "" {
-		fmt.Fprintf(&result, "**Full Changelog**: https://github.com/fredimachado/berthy/compare/%s...%s\n", prevVersion, version)
+		fmt.Fprintf(&result, "**Full Changelog**: https://github.com/fredimachado/kedgr/compare/%s...%s\n", prevVersion, version)
 	}
 	return result.String()
 }

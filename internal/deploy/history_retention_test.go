@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func TestRollbackReportsRetiredTarget(t *testing.T) {
@@ -61,7 +61,7 @@ func TestRollbackReportsRetiredTarget(t *testing.T) {
 	}
 	c := &Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
 	actor := Actor{ID: "admin", Admin: true}
-	const want = "rollback release is outside retained history; choose a release from berthy history"
+	const want = "rollback release is outside retained history; choose a release from kedgr history"
 	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RequestID: "rollback-admission", TargetRelease: current.ID - 2}}
 	check := func(label string, err error) {
 		t.Helper()

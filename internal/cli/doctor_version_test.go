@@ -16,10 +16,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/api"
-	"berthy/internal/scope"
-	"berthy/internal/version"
+	"kedgr/internal/agent"
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
+	"kedgr/internal/version"
 )
 
 // doctorVersionServer answers the doctor with the given agent version as the agent check's detail, or without an agent
@@ -69,7 +69,7 @@ func TestDoctorNotesADifferentReleaseOfTheAgent(t *testing.T) {
 	if code := Run([]string{"doctor", "-e", "dev", "--config", ingressCLIConfig(t, server.URL)}, &out, &errout); code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())
 	}
-	want := "note: the agent runs v0.9.0, this CLI is v1.0.0; berthy setup upgrades the agent"
+	want := "note: the agent runs v0.9.0, this CLI is v1.0.0; kedgr setup upgrades the agent"
 	if !strings.Contains(out.String(), "agent: v0.9.0\n") || !strings.Contains(out.String(), want+"\n") {
 		t.Fatalf("output:\n%s", out.String())
 	}
@@ -89,7 +89,7 @@ func TestDoctorNotesWhenTheAgentIsNewer(t *testing.T) {
 	if !strings.Contains(out.String(), "agent: v1.1.0\n") || !strings.Contains(out.String(), want+"\n") {
 		t.Fatalf("output:\n%s", out.String())
 	}
-	if strings.Contains(out.String(), "berthy setup upgrades the agent") {
+	if strings.Contains(out.String(), "kedgr setup upgrades the agent") {
 		t.Fatalf("recommended a setup upgrade for a newer agent:\n%s", out.String())
 	}
 }
@@ -105,7 +105,7 @@ func TestDoctorNotesWhenTheAgentHasBuildMetadata(t *testing.T) {
 	if !strings.Contains(out.String(), "agent: v1.1.0+build.1\n") || !strings.Contains(out.String(), want+"\n") {
 		t.Fatalf("output:\n%s", out.String())
 	}
-	if strings.Contains(out.String(), "berthy setup upgrades the agent") {
+	if strings.Contains(out.String(), "kedgr setup upgrades the agent") {
 		t.Fatalf("recommended a setup upgrade for a newer agent:\n%s", out.String())
 	}
 }
@@ -184,7 +184,7 @@ func TestDoctorJSONKeepsItsShapeAndSendsTheNoteToStderr(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &v); err != nil || len(v.Checks) != 2 || v.Checks[0].Name != "agent" {
 		t.Fatalf("stdout is not the agent's JSON: %v %q", err, out.String())
 	}
-	if strings.Contains(out.String(), "note:") || errout.String() != "note: the agent runs v0.9.0, this CLI is v1.0.0; berthy setup upgrades the agent\n" {
+	if strings.Contains(out.String(), "note:") || errout.String() != "note: the agent runs v0.9.0, this CLI is v1.0.0; kedgr setup upgrades the agent\n" {
 		t.Fatalf("stdout %q stderr %q", out.String(), errout.String())
 	}
 }

@@ -11,7 +11,7 @@ fixture_secret=HISTORY_FIXTURE_SECRET
 set_fixture_secret() { printf '%s' "$fixture_value" | adm secret set "$fixture_secret" >/dev/null 2>&1; }
 
 applied_id() {
-  printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
     curl_local --fail --header @- "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/applied/web" |
     jq -er .id
 }
@@ -21,8 +21,8 @@ revision() {
 }
 
 hook_ids() {
-  d ps -aq --no-trunc --filter "label=berthy.project=$PROJECT" --filter "label=berthy.environment=$ENVN" \
-    --filter 'label=berthy.oneoff=pre_hook'
+  d ps -aq --no-trunc --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN" \
+    --filter 'label=kedgr.oneoff=pre_hook'
 }
 
 check_historical_evidence() {
@@ -160,7 +160,7 @@ before=$(applied_id)
 out=$(adm rollback web --to "${ids[0]}" 2>&1); code=$?
 out=${out//"$fixture_value"/[REDACTED]}
 expect_code "refuse rollback to release ${ids[0]}" 1 "$code" "$out"
-expect_contains "explain the retained history boundary" "$out" "rollback release is outside retained history; choose a release from berthy history"
+expect_contains "explain the retained history boundary" "$out" "rollback release is outside retained history; choose a release from kedgr history"
 expect_eq "refusal preserves the applied release" "$before" "$(applied_id)"
 expect_eq "refusal leaves the Swarm service on revision six" 6 "$(revision)"
 

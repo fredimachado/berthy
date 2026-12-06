@@ -18,14 +18,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/dialtest"
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 func runtimeConfig(t *testing.T) (Shared, Config) {
@@ -400,10 +400,10 @@ func TestRecoveryRetryOnlyForRequired(t *testing.T) {
 }
 
 func TestRecoveryNoticeNamesResolveCommand(t *testing.T) {
-	if got := recoveryNotice("op1"); !strings.Contains(got, "berthy recovery resolve op1 -m REASON") {
+	if got := recoveryNotice("op1"); !strings.Contains(got, "kedgr recovery resolve op1 -m REASON") {
 		t.Fatalf("notice with id: %q", got)
 	}
-	if got := recoveryNotice(""); !strings.Contains(got, "berthy recovery resolve OPERATION_ID -m REASON") || strings.Contains(got, "\n") {
+	if got := recoveryNotice(""); !strings.Contains(got, "kedgr recovery resolve OPERATION_ID -m REASON") || strings.Contains(got, "\n") {
 		t.Fatalf("notice without id: %q", got)
 	}
 }
@@ -458,7 +458,7 @@ func TestStartupRecordsRecoveryRequiredAfterRestoreDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"` + oldImage + `"}}}`)
-		desired := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"candidate"}}`)
+		desired := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"candidate"}}`)
 		if err := s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Before: before, Desired: desired}); err != nil {
 			t.Fatal(err)
 		}

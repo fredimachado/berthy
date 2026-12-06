@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 
-	"berthy/internal/api"
-	"berthy/internal/logctx"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/logctx"
+	"kedgr/internal/state"
 )
 
 type RecoveryStep = api.RecoveryStep

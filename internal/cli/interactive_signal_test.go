@@ -17,8 +17,8 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/creack/pty"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/session"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/session"
 )
 
 type blockedSessionWriter struct{ gate *os.File }
@@ -32,7 +32,7 @@ func (w blockedSessionWriter) Write(p []byte) (int, error) {
 }
 
 func TestTerminationWhileTheTerminalIsRawRestoresItAndExitsWithTheSignal(t *testing.T) {
-	const childAgent = "BERTHY_TEST_RAW_SESSION_AGENT"
+	const childAgent = "KEDGR_TEST_RAW_SESSION_AGENT"
 	if address := os.Getenv(childAgent); address != "" {
 		u, err := url.Parse(address)
 		if err != nil {

@@ -8,12 +8,12 @@ import (
 	"regexp"
 	"strings"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
 )
 
-const startupResult = "/run/berthy-startup/result"
-const guardReason = "/run/berthy-activation-guard.reason"
+const startupResult = "/run/kedgr-startup/result"
+const guardReason = "/run/kedgr-activation-guard.reason"
 
 var startupReason = func() *regexp.Regexp {
 	reasons := agent.StartupFailureReasons()
@@ -83,7 +83,7 @@ func candidateProbe(listen string, target scope.ID) string {
 		"addr6=" + shellQuote(ipv6) + "\n" +
 		"startup_result=" + startupResult + "\n" + `
 identity() {
-  systemctl show --property=InvocationID --property=MainPID berthy 2>/dev/null |
+  systemctl show --property=InvocationID --property=MainPID kedgr 2>/dev/null |
     LC_ALL=C awk -F= '
       $1 == "InvocationID" { inv=$2; ni++ }
       $1 == "MainPID" { pid=$2; np++ }
@@ -95,12 +95,12 @@ identity() {
 }
 target_result() {
   [ -f "$startup_result" ] && [ ! -L "$startup_result" ] || return 1
-  group=$(id -g berthy) || return 1
+  group=$(id -g kedgr) || return 1
   [ "$(stat -c '%u:%g:%a:%h' "$startup_result")" = "0:$group:620:1" ] || return 1
   [ "$(tail -c 1 "$startup_result" | wc -l)" -eq 1 ] || return 1
   LC_ALL=C awk -F '\t' -v invocation="$1" -v target="$target" -v reason="$public_reason" '
     NR == 1 {
-      if (NF != 3 || $1 != "berthy-startup-v1" || ($2 "") != (invocation "") || $3 !~ /^[1-9][0-9]*$/) bad=1
+      if (NF != 3 || $1 != "kedgr-startup-v1" || ($2 "") != (invocation "") || $3 !~ /^[1-9][0-9]*$/) bad=1
       count=$3
       next
     }

@@ -8,11 +8,11 @@ import (
 	"slices"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
 	"github.com/distribution/reference"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type deployRun struct {
@@ -202,7 +202,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 				return false
 			}
 			for _, labels := range []map[string]string{ownership.Labels, ownership.TaskTemplate.ContainerSpec.Labels} {
-				for key, value := range map[string]string{"berthy.environment": c.Environment, "berthy.project": req.Manifest.Project, "berthy.app": req.App, "berthy.role": role} {
+				for key, value := range map[string]string{"kedgr.environment": c.Environment, "kedgr.project": req.Manifest.Project, "kedgr.app": req.App, "kedgr.role": role} {
 					if existing, ok := labels[key]; ok && existing != value {
 						d.outcome.Err = "bound service ownership changed"
 						return false
@@ -241,7 +241,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					return false
 				}
 			}
-			if previous.TaskTemplate.ContainerSpec.Labels["berthy.operation"] == "" {
+			if previous.TaskTemplate.ContainerSpec.Labels["kedgr.operation"] == "" {
 				ref, e := reference.ParseNormalizedNamed(previous.TaskTemplate.ContainerSpec.Image)
 				if e != nil {
 					d.outcome.Err = "prior image identity unavailable"

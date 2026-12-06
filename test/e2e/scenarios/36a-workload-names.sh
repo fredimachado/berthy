@@ -20,7 +20,7 @@ expect_code "add a second environment" 0 "$code"
 
 for env in "$ENVN" "$OTHER"; do
   dir=$(env_dir "$PROJECT" "$env")
-  cat > "$dir/berthy.yml" <<YML
+  cat > "$dir/kedgr.yml" <<YML
 project: $PROJECT
 apps:
   web:
@@ -67,15 +67,15 @@ done
 
 # The explicit Compose project of another environment is already claimed.
 dir=$(env_dir "$PROJECT" "$OTHER")
-cp "$dir/berthy.yml" "$dir/berthy.yml.saved"
-sed -i "/file: compose.yml/a\\    project_name: $PROJECT-$ENVN-db" "$dir/berthy.yml"
+cp "$dir/kedgr.yml" "$dir/kedgr.yml.saved"
+sed -i "/file: compose.yml/a\\    project_name: $PROJECT-$ENVN-db" "$dir/kedgr.yml"
 out=$(env_cmd "$PROJECT" "$OTHER" deploy db --dry-run 2>&1); code=$?
 expect_code "refuse a Compose project owned by the first environment in a dry run" 1 "$code" "$out"
 expect_contains "the dry run names the Compose project" "$out" "Compose project name is taken by another project or environment on this server"
 out=$(env_cmd "$PROJECT" "$OTHER" deploy db 2>&1); code=$?
 expect_code "refuse a Compose project owned by the first environment on admission" 1 "$code" "$out"
 expect_contains "admission names the Compose project" "$out" "Compose project name is taken by another project or environment on this server"
-mv "$dir/berthy.yml.saved" "$dir/berthy.yml"
+mv "$dir/kedgr.yml.saved" "$dir/kedgr.yml"
 out=$(env_cmd "$PROJECT" "$OTHER" remove web --volumes 2>&1); code=$?
 expect_code "remove the second environment's image app and volume" 0 "$code" "$out"
 out=$(env_cmd "$PROJECT" "$OTHER" remove db --volumes 2>&1); code=$?

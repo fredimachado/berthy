@@ -47,7 +47,7 @@ func newTestReceiver(t *testing.T) (*receiver, string) {
 func exportBody(t *testing.T, gz bool) []byte {
 	t.Helper()
 	req := &colmetricspb.ExportMetricsServiceRequest{ResourceMetrics: []*metricspb.ResourceMetrics{{
-		Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "berthy-agent"}}}}},
+		Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "kedgr-agent"}}}}},
 		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
 			{Name: "system.cpu.utilization", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{{Value: &metricspb.NumberDataPoint_AsDouble{AsDouble: 0.25}}}}}},
 			{Name: "system.disk.io", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{DataPoints: []*metricspb.NumberDataPoint{{Value: &metricspb.NumberDataPoint_AsInt{AsInt: 4096}}, {Value: &metricspb.NumberDataPoint_AsInt{AsInt: 2048}}}}}},
@@ -116,7 +116,7 @@ func TestAcceptsOTLPAndRecordsOnlyNames(t *testing.T) {
 	if !slices.Contains(s.HeaderNames, "Authorization") {
 		t.Fatalf("header names %v do not list Authorization", s.HeaderNames)
 	}
-	if got := s.ResourceAttributes["service.name"]; got != "berthy-agent" {
+	if got := s.ResourceAttributes["service.name"]; got != "kedgr-agent" {
 		t.Fatalf("resource service.name %q", got)
 	}
 	if !slices.Equal(s.MetricNames, []string{"system.cpu.utilization", "system.disk.io"}) {
@@ -231,10 +231,10 @@ func logsBody(t *testing.T) []byte {
 		return &commonpb.KeyValue{Key: k, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v}}}
 	}
 	req := &collogspb.ExportLogsServiceRequest{ResourceLogs: []*logspb.ResourceLogs{{
-		Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{str("service.name", "berthy-agent")}},
+		Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{str("service.name", "kedgr-agent")}},
 		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{
-			{Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "deploy started"}}, SeverityText: "INFO", Attributes: []*commonpb.KeyValue{str("berthy.operation.id", "op1"), str("berthy.operation.state", "running")}},
-			{Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "deploy failed"}}, SeverityText: "WARN", Attributes: []*commonpb.KeyValue{str("berthy.operation.id", "op1"), {Key: "berthy.operation.duration_ms", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 48000}}}}},
+			{Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "deploy started"}}, SeverityText: "INFO", Attributes: []*commonpb.KeyValue{str("kedgr.operation.id", "op1"), str("kedgr.operation.state", "running")}},
+			{Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "deploy failed"}}, SeverityText: "WARN", Attributes: []*commonpb.KeyValue{str("kedgr.operation.id", "op1"), {Key: "kedgr.operation.duration_ms", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 48000}}}}},
 		}}},
 	}}}
 	b, err := proto.Marshal(req)
@@ -263,17 +263,17 @@ func TestAcceptsLogsAndRecordsTheirBodySeverityAndAttributes(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	s := readSummary(t, summaryPath)
-	if s.Requests != 1 || !s.AuthorizationMatched || s.ResourceAttributes["service.name"] != "berthy-agent" {
+	if s.Requests != 1 || !s.AuthorizationMatched || s.ResourceAttributes["service.name"] != "kedgr-agent" {
 		t.Fatalf("summary %+v", s)
 	}
 	if len(s.Logs) != 2 {
 		t.Fatalf("logs %+v", s.Logs)
 	}
 	first, second := s.Logs[0], s.Logs[1]
-	if first.Body != "deploy started" || first.Severity != "INFO" || first.Attributes["berthy.operation.id"] != "op1" || first.Attributes["berthy.operation.state"] != "running" {
+	if first.Body != "deploy started" || first.Severity != "INFO" || first.Attributes["kedgr.operation.id"] != "op1" || first.Attributes["kedgr.operation.state"] != "running" {
 		t.Fatalf("first %+v", first)
 	}
-	if second.Body != "deploy failed" || second.Severity != "WARN" || second.Attributes["berthy.operation.duration_ms"] != "48000" {
+	if second.Body != "deploy failed" || second.Severity != "WARN" || second.Attributes["kedgr.operation.duration_ms"] != "48000" {
 		t.Fatalf("second %+v", second)
 	}
 	if len(s.MetricNames) != 0 || s.DataPoints != 0 {

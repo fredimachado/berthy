@@ -15,12 +15,12 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/setup"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/setup"
+	"kedgr/internal/state"
 )
 
 const fixtureClusterAlerts = `reminder: 0s
@@ -59,9 +59,9 @@ func (s *clusterCLIServer) Run(ctx context.Context, script string, stdin io.Read
 			return setup.Result{}, errors.New(string(in))
 		}
 		return setup.Result{Code: s.writeCode, Stdout: in, Stderr: in}, nil
-	case strings.Contains(script, "cat > /etc/berthy/agent.json.new"):
+	case strings.Contains(script, "cat > /etc/kedgr/agent.json.new"):
 		s.staged = string(in)
-	case strings.Contains(script, "mv -f /etc/berthy/agent.json.new /etc/berthy/agent.json"):
+	case strings.Contains(script, "mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json"):
 		s.config = s.staged
 	}
 	return res, err
@@ -210,11 +210,11 @@ func TestSetupClusterSecretUsesOnlyPrivilegedStdin(t *testing.T) {
 				t.Fatal("the value escaped privileged stdin")
 			}
 			for i, in := range server.stdins {
-				if len(in) != 0 && (string(in) != value+"\x00" || !strings.Contains(server.scripts[i], "setpriv --reuid=berthy --regid=berthy --clear-groups")) {
+				if len(in) != 0 && (string(in) != value+"\x00" || !strings.Contains(server.scripts[i], "setpriv --reuid=kedgr --regid=kedgr --clear-groups")) {
 					t.Fatal("stdin did not send the complete credential frame to the privileged writer")
 				}
 			}
-			if tc.flag == "--dry-run" && (!strings.Contains(out, "would_change") || !strings.Contains(out, "berthy.service")) {
+			if tc.flag == "--dry-run" && (!strings.Contains(out, "would_change") || !strings.Contains(out, "kedgr.service")) {
 				t.Fatal("dry run omitted the service interruption")
 			}
 		})
@@ -227,7 +227,7 @@ func TestSetupRestartsTheAgentAfterAClusterSecretWriteFails(t *testing.T) {
 		code       int
 	}{
 		{"write failure", "credential was not stored", 22},
-		{"start failure after commit", "credential was stored, but berthy.service", 23},
+		{"start failure after commit", "credential was stored, but kedgr.service", 23},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := &clusterCLIServer{setupServer: installedServer(t, "ops@s1"), writeCode: tc.code}
@@ -237,7 +237,7 @@ func TestSetupRestartsTheAgentAfterAClusterSecretWriteFails(t *testing.T) {
 			if code != 1 || !strings.Contains(out, tc.want) || strings.Contains(out+diag, "hidden-from-error") {
 				t.Fatalf("exit %d: %s", code, strings.SplitN(diag, "\n", 2)[0])
 			}
-			if !server.ran("systemctl stop berthy") || !server.ran("systemctl start berthy") || !server.ran("agent setup-probe health") {
+			if !server.ran("systemctl stop kedgr") || !server.ran("systemctl start kedgr") || !server.ran("agent setup-probe health") {
 				t.Fatal("maintenance did not arrange stop, restart and health verification")
 			}
 			if runtime.GOOS != "windows" {
@@ -280,7 +280,7 @@ setpriv() {
 date() { echo 0; }
 sleep() { exit 99; }
 `, startCode, writeCode)
-	cmd := exec.Command("sh", "-c", prelude+strings.ReplaceAll(script, "test -x /usr/local/bin/berthy", ":"))
+	cmd := exec.Command("sh", "-c", prelude+strings.ReplaceAll(script, "test -x /usr/local/bin/kedgr", ":"))
 	cmd.Env = append(os.Environ(), "TRACE="+trace)
 	cmd.Stdin = strings.NewReader("fixture-credential\x00")
 	output, runErr := cmd.CombinedOutput()
@@ -297,7 +297,7 @@ func TestSetupReportsClusterSecretCommands(t *testing.T) {
 	server := &clusterCLIServer{setupServer: installedServer(t, "ops@s1")}
 	withClusterCLIServer(t, server)
 	dir := projectDir(t)
-	if err := os.WriteFile(filepath.Join(dir, "berthy.p5.yml"), []byte("servers:\n  actual:\n    ssh: ops@s1\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.p5.yml"), []byte("servers:\n  actual:\n    ssh: ops@s1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	base := []string{"-e", "p5", "--server", "actual", "--manifest-dir", dir}

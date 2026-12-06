@@ -71,7 +71,7 @@ func (w *Webhook) Notify(ctx context.Context, a Alert) error {
 		return ErrWebhookUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "berthy-alert")
+	req.Header.Set("User-Agent", "kedgr-alert")
 	for name, value := range w.Headers {
 		req.Header.Set(name, value)
 	}

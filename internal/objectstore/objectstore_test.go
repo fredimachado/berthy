@@ -13,16 +13,16 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/dialtest"
+	"kedgr/internal/dialtest"
 
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 )
 
 const (
-	testBucket    = "berthy-test"
-	testAccessKey = "BERTHYTESTACCESS"
-	testSecretKey = "berthy-test-secret-key-7f3a9c"
+	testBucket    = "kedgr-test"
+	testAccessKey = "KEDGRTESTACCESS"
+	testSecretKey = "kedgr-test-secret-key-7f3a9c"
 )
 
 // fakeS3 is an in-process gofakes3 server on loopback. It counts multipart uploads created and parts sent, so a test
@@ -142,7 +142,7 @@ func TestPutGetRoundTripKeepsMetadata(t *testing.T) {
 	ctx := context.Background()
 	const key = "files/uploads/2026-11-16.tar.zst"
 	body := []byte("archive bytes")
-	n, err := s.Put(ctx, key, bytes.NewReader(body), map[string]string{"sha256": sha(body), "Berthy-App": "files"})
+	n, err := s.Put(ctx, key, bytes.NewReader(body), map[string]string{"sha256": sha(body), "Kedgr-App": "files"})
 	if err != nil || n != int64(len(body)) {
 		t.Fatalf("put: %d %v", n, err)
 	}
@@ -155,11 +155,11 @@ func TestPutGetRoundTripKeepsMetadata(t *testing.T) {
 	if err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("body: %q %v", got, err)
 	}
-	if info.Key != key || info.Size != int64(len(body)) || info.Meta["sha256"] != sha(body) || info.Meta["berthy-app"] != "files" {
+	if info.Key != key || info.Size != int64(len(body)) || info.Meta["sha256"] != sha(body) || info.Meta["kedgr-app"] != "files" {
 		t.Fatalf("get info: %+v", info)
 	}
 	stat, err := s.Stat(ctx, key)
-	if err != nil || stat.Size != info.Size || stat.Meta["berthy-app"] != "files" || stat.Modified.IsZero() {
+	if err != nil || stat.Size != info.Size || stat.Meta["kedgr-app"] != "files" || stat.Modified.IsZero() {
 		t.Fatalf("stat: %+v %v", stat, err)
 	}
 	if _, _, err := s.Get(ctx, "missing"); !errors.Is(err, ErrNotFound) {

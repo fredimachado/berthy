@@ -5,7 +5,7 @@ set -euo pipefail
 . "$RUN/digests.env"
 umask 077
 
-private=$(mktemp -d /dev/shm/berthy-rebuild.XXXXXXXX)
+private=$(mktemp -d /dev/shm/kedgr-rebuild.XXXXXXXX)
 export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
 export HOME="$FS_HOME"
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
@@ -166,14 +166,14 @@ existing=$(d ps -a --format '{{.Names}}') || die "could not list Docker containe
 if grep -Fxq -- "$server_a" <<<"$existing"; then die "A still exists"; fi
 pass "A is gone before recovery begins"
 
-inside "$server_b" install -d -m 0700 /var/lib/berthy
-scp -q "$BIN" "root@$server_b:/root/berthy"
+inside "$server_b" install -d -m 0700 /var/lib/kedgr
+scp -q "$BIN" "root@$server_b:/root/kedgr"
 scp -q "$saved_key" "root@$server_b:/root/rebuild.key"
 inside "$server_b" chmod 600 /root/rebuild.key
-inside "$server_b" env BERTHY_S3_ACCESS_KEY="$access" BERTHY_S3_SECRET_KEY="$s3_secret" \
-  /root/berthy state-restore --project "$PROJECT" --endpoint "http://$S3_LISTEN" \
+inside "$server_b" env KEDGR_S3_ACCESS_KEY="$access" KEDGR_S3_SECRET_KEY="$s3_secret" \
+  /root/kedgr state-restore --project "$PROJECT" --endpoint "http://$S3_LISTEN" \
   --bucket "$S3_BUCKET" --region "$region" --object "$snapshot_key" \
-  --out "/var/lib/berthy/environments/$PROJECT/$ENVN/state" --key-file /root/rebuild.key
+  --out "/var/lib/kedgr/environments/$PROJECT/$ENVN/state" --key-file /root/rebuild.key
 swarm_state=$(inside "$server_b" docker info --format '{{.Swarm.LocalNodeState}}')
 [ "$swarm_state" = inactive ] || die "B's Swarm was already $swarm_state before setup"
 setup_on "$server_b" "$ip_b" --key-file "$saved_key"
@@ -204,7 +204,7 @@ volumes=$(inside "$server_b" docker volume ls -q 2>"$private/volume-list.stderr"
   [ ! -s "$private/volume-list.stderr" ] || die "could not list B's volumes"
 if grep -Fxq -- "$into" <<<"$volumes"; then die "B's restore volume already exists"; fi
 cli restore "$backup_key" --into "$into"
-restored_from=$(inside "$server_b" docker volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$into")
+restored_from=$(inside "$server_b" docker volume inspect --format '{{index .Labels "kedgr.restored-from"}}' "$into")
 [ "$restored_from" = "$backup_key" ] || die "B's restored volume has the wrong backup key"
 # Like the guide's database recipe, load the recovered file into the redeployed app.
 inside "$server_b" docker run --rm --log-driver none --network none --entrypoint cat \

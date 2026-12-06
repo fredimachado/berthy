@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // runStopGrace is the seconds a run that ran past its time limit gets to stop on SIGTERM before Docker kills it.

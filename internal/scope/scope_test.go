@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 )
 
 func TestOwnsNeedsTheProjectAndTheEnvironment(t *testing.T) {
@@ -110,7 +110,7 @@ func loadProject(t *testing.T, project string) error {
 	t.Helper()
 	dir := t.TempDir()
 	text := "project: " + strconv.Quote(project) + "\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := manifest.Load(dir, "prod")

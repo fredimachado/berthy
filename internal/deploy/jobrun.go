@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
 )
 
 // composeJobEngine is what a command of a Compose app needs of Docker: the containers of its project, and an exec that keeps
@@ -32,7 +32,7 @@ type streamEngine interface {
 }
 
 // commandKinds are the kinds of command the agent runs in a container of its own, which name the container and the label
-// berthy.oneoff that finds it again: a job, a backup that takes the output of a command, and a restore that feeds one.
+// kedgr.oneoff that finds it again: a job, a backup that takes the output of a command, and a restore that feeds one.
 var commandKinds = map[string]bool{"job": true, "backup": true, "restore": true}
 
 // RunJob runs the command of a job and says how it ended; it is the jobs.Runner of the agent.
@@ -42,7 +42,7 @@ func (c *Controller) RunJob(ctx context.Context, m manifest.Manifest, name strin
 
 // RunCommand runs the command of a job, a backup or a restore and says how it ended. kind is "job", "backup" or "restore", name
 // the job's or backup's name, and id tells the run from others of its kind. A command of an image app runs in a container of its
-// own, the way berthy run does; a command of a Compose app runs as an exec in its service's container. Neither takes the deploy
+// own, the way kedgr run does; a command of a Compose app runs as an exec in its service's container. Neither takes the deploy
 // lock, so a deploy never waits for a command and a command never holds a deploy back. With streams the output goes to
 // streams.Stdout as it is written and the input comes from streams.Stdin; the outcome's Output is then the last lines of the
 // standard error of a failed or timed-out run, redacted.
@@ -89,7 +89,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 		c.dropReservation(capCtx, reserved)
 	}()
 	labels := c.id().Labels()
-	labels["berthy."+kind], labels["berthy.oneoff"] = name, kind
+	labels["kedgr."+kind], labels["kedgr.oneoff"] = name, kind
 	var term *terminal
 	if streamed {
 		term = &terminal{NoLog: true}
@@ -98,7 +98,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 	if err != nil {
 		return jobs.Outcome{}, err
 	}
-	cid, err := e.CreateContainer(ctx, fmt.Sprintf("berthy-%s-%s-%s", kind, c.id().Slug(), id), spec)
+	cid, err := e.CreateContainer(ctx, fmt.Sprintf("kedgr-%s-%s-%s", kind, c.id().Slug(), id), spec)
 	if err != nil || cid == "" {
 		return jobs.Outcome{}, errors.New("job container unavailable")
 	}

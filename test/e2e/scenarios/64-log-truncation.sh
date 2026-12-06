@@ -81,10 +81,10 @@ cat > "$LOG/tui-long-logs/script.json" <<JSON
   {"keys": ["q"]}
 ]
 JSON
-out=$("$TUI_BIN" --command "$BIN ui -e $ENVN --config $RUN/admin.json" --size 120x40 --script "$LOG/tui-long-logs/script.json" --out "$LOG/tui-long-logs/out" --timeout 75s --redact-env BERTHY_ADMIN_TOKEN 2>&1); code=$?
+out=$("$TUI_BIN" --command "$BIN ui -e $ENVN --config $RUN/admin.json" --size 120x40 --script "$LOG/tui-long-logs/script.json" --out "$LOG/tui-long-logs/out" --timeout 75s --redact-env KEDGR_ADMIN_TOKEN 2>&1); code=$?
 expect_code "TUI follows logs past the long line" 0 "$code" "$out"
 
-cat >> "$MAN/berthy.yml" <<'YML'
+cat >> "$MAN/kedgr.yml" <<'YML'
     hooks:
       pre_deploy:
         - run: ["sh", "-c", "head -c 307200 /dev/zero | tr '[:cntrl:]' x; echo; echo diagnostic-after-64; exit 1"]

@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/session"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/session"
 )
 
 // maxSessions is the most interactive sessions an agent holds at once.
@@ -283,12 +283,12 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 	}
 	id := hex.EncodeToString(random[:])
 	labels := c.id().Labels()
-	labels["berthy.session"], labels["berthy.oneoff"] = id, "session"
+	labels["kedgr.session"], labels["kedgr.oneoff"] = id, "session"
 	spec, err := p.oneOffSpec(req.Command, t.Role, t.Limits, t.Volumes, labels, &terminal{TTY: req.TTY})
 	if err != nil {
 		return errRunPrepare
 	}
-	container, err := e.CreateContainer(ctx, "berthy-session-"+c.id().Slug()+"-"+id, spec)
+	container, err := e.CreateContainer(ctx, "kedgr-session-"+c.id().Slug()+"-"+id, spec)
 	if err != nil || container == "" {
 		return errors.New("interactive session unavailable")
 	}
@@ -435,8 +435,8 @@ func (c *Controller) RemoveOrphanSessions(ctx context.Context) error {
 	}
 	var failed error
 	for _, ct := range containers {
-		_, session := ct.Labels["berthy.session"]
-		if !session && !commandKinds[ct.Labels["berthy.oneoff"]] || !c.id().Owns(ct.Labels) {
+		_, session := ct.Labels["kedgr.session"]
+		if !session && !commandKinds[ct.Labels["kedgr.oneoff"]] || !c.id().Owns(ct.Labels) {
 			continue
 		}
 		if err = e.RemoveContainer(ctx, ct.ID); err != nil {

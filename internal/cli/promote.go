@@ -13,11 +13,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
 	"github.com/distribution/reference"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 )
 
 type promotionSnapshot struct {
@@ -279,7 +279,7 @@ func runPromote(ctx context.Context, c *http.Client, dst *agentclient.Target, cf
 	if status != http.StatusOK {
 		printAgentRefusal(errout, safeSecretText(agentclient.Message(status, data), snapshot.source.Token, dst.Token), !f.json, result.Older)
 		if status == http.StatusBadRequest || status == http.StatusNotFound {
-			fmt.Fprintln(errout, "promotion may require a newer agent; upgrade with berthy setup or deploy an explicit digest")
+			fmt.Fprintln(errout, "promotion may require a newer agent; upgrade with kedgr setup or deploy an explicit digest")
 		}
 		return 1
 	}

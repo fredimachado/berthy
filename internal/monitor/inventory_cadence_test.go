@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestChecksStayKnownBetweenTwoSlowReadsOfTheInventory(t *testing.T) {

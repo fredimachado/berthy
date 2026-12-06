@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 )
 
 type probePreparationRunner struct {
@@ -43,7 +43,7 @@ func TestSwapRequiresUsableProbeBeforeRestart(t *testing.T) {
 		res           Result
 		err           error
 	}{
-		{"no capable binary", "probe-capable Berthy build", Result{Code: 1, Stderr: []byte("a probe-capable Berthy build is needed")}, nil},
+		{"no capable binary", "probe-capable Kedgr build", Result{Code: 1, Stderr: []byte("a probe-capable Kedgr build is needed")}, nil},
 		{"publication failure", "cannot publish the setup probe", Result{Code: 1, Stderr: []byte("cannot publish the setup probe")}, nil},
 		{"runner error", "SSH disconnected", Result{}, errors.New("SSH disconnected")},
 	} {
@@ -61,14 +61,14 @@ func TestSwapRequiresUsableProbeBeforeRestart(t *testing.T) {
 	}
 	t.Run("failed publication preserves retained probe", func(t *testing.T) {
 		dir, tools := shellFixture(t)
-		shellTool(t, tools, "berthy.new", `printf 'berthy-setup-probe/1\n'`)
-		const retained = "printf 'berthy-setup-probe/1\\n' # retained"
-		shellTool(t, tools, "berthy.setup-probe", retained)
+		shellTool(t, tools, "kedgr.new", `printf 'kedgr-setup-probe/1\n'`)
+		const retained = "printf 'kedgr-setup-probe/1\\n' # retained"
+		shellTool(t, tools, "kedgr.setup-probe", retained)
 		shellTool(t, tools, "timeout", `shift 2; exec "$@"`)
 		shellTool(t, tools, "mv", `echo "$*" >> "$CALLS"; exit 1`)
 		shellTool(t, tools, "install", `shift 7; exec /bin/cp "$@"`)
 		r := &probePreparationRunner{run: func(script string) (Result, error) {
-			script = strings.ReplaceAll(script, binPath, filepath.Join(tools, "berthy"))
+			script = strings.ReplaceAll(script, binPath, filepath.Join(tools, "kedgr"))
 			if runShell(t, script, "", tools, dir) == nil {
 				t.Fatal("publication should fail")
 			}
@@ -78,12 +78,12 @@ func TestSwapRequiresUsableProbeBeforeRestart(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cannot publish the setup probe") {
 			t.Fatalf("publication error: %v", err)
 		}
-		got, err := os.ReadFile(filepath.Join(tools, "berthy.setup-probe"))
+		got, err := os.ReadFile(filepath.Join(tools, "kedgr.setup-probe"))
 		if err != nil || string(got) != "#!/bin/sh\n"+retained+"\n" {
 			t.Fatalf("retained probe changed: %q, %v", got, err)
 		}
 		log, _ := os.ReadFile(filepath.Join(dir, "calls"))
-		if !strings.Contains(string(log), "berthy.setup-probe") {
+		if !strings.Contains(string(log), "kedgr.setup-probe") {
 			t.Fatalf("publication never attempted a rename: %q", log)
 		}
 	})
@@ -113,13 +113,13 @@ for path do
   case "$path" in *.ready) : > "$path";; *) `+shellQuote(mkfifo)+` "$path" || exit 2;; esac
 done`)
 	}
-	shellTool(t, tools, "berthy.new", `
+	shellTool(t, tools, "kedgr.new", `
 [ "${SUPERVISED:-}" = yes ] || { echo unsupervised >> "$CALLS"; exit 1; }
 if read -r unexpected; then observation=has-input; else observation=eof; fi
 trap '' TERM
 printf '%s %s\n' "$$" "$observation" >&4
 read -r release < "$CALLS.block"`)
-	shellTool(t, tools, "berthy", `printf 'berthy-setup-probe/1\n'`)
+	shellTool(t, tools, "kedgr", `printf 'kedgr-setup-probe/1\n'`)
 	shellTool(t, tools, "install", `shift 7; exec /bin/cp "$@"`)
 	shellTool(t, tools, "mv", `[ "$1" = -fT ] && [ "$2" = -- ] || exit 2; shift 2; exec /bin/mv -f "$@"`)
 	shellTool(t, tools, "timeout", `
@@ -134,7 +134,7 @@ echo "timeout $args" >> "$CALLS"
 [ "$1" = --kill-after=1s ] && [ "$2" = 3s ] || exit 2
 shift 2
 case "$*" in
-  *'berthy.new agent setup-probe version')
+  *'kedgr.new agent setup-probe version')
     mkfifo "$CALLS.block" || exit 2
     (
       SUPERVISED=yes "$@" <&3 3<&- 4>&1 &
@@ -154,25 +154,25 @@ esac`)
 	prepared := false
 	r := &probePreparationRunner{run: func(script string) (Result, error) {
 		prepared = true
-		script = strings.ReplaceAll(script, binPath, filepath.Join(tools, "berthy"))
+		script = strings.ReplaceAll(script, binPath, filepath.Join(tools, "kedgr"))
 		return Result{}, runShell(t, script, "do not read me\n", tools, dir)
 	}}
 	_, _, err := serviceStep(t.Context(), probePreparationSession(r))
-	if !prepared || err == nil || !strings.Contains(err.Error(), "installing berthy.service") {
+	if !prepared || err == nil || !strings.Contains(err.Error(), "installing kedgr.service") {
 		t.Fatalf("preparation did not complete before unit installation: %v", err)
 	}
 	log, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	want := "timeout --kill-after=1s 3s setpriv --reuid=berthy --regid=berthy --clear-groups "
+	want := "timeout --kill-after=1s 3s setpriv --reuid=kedgr --regid=kedgr --clear-groups "
 	observation := "staged stdin: eof"
 	if exitEarly {
 		observation = "staged probe exited before readiness"
 	}
-	if !strings.Contains(string(log), want+"berthy.new agent setup-probe version\n"+observation+"\n"+
-		want+"berthy agent setup-probe version\n") {
+	if !strings.Contains(string(log), want+"kedgr.new agent setup-probe version\n"+observation+"\n"+
+		want+"kedgr agent setup-probe version\n") {
 		t.Fatalf("candidate selection calls: %q", log)
 	}
-	got, err := os.ReadFile(filepath.Join(tools, "berthy.setup-probe"))
-	if err != nil || string(got) != "#!/bin/sh\nprintf 'berthy-setup-probe/1\\n'\n" {
+	got, err := os.ReadFile(filepath.Join(tools, "kedgr.setup-probe"))
+	if err != nil || string(got) != "#!/bin/sh\nprintf 'kedgr-setup-probe/1\\n'\n" {
 		t.Fatalf("installed candidate not retained: %q, %v", got, err)
 	}
 }
@@ -196,7 +196,7 @@ func TestSetupWaitWithoutFetchTools(t *testing.T) {
 	closedProbeTools(t, tools)
 	shellClock(t, tools)
 	shellTool(t, tools, "systemctl", `case "$1" in show) echo active ;; esac`)
-	shellTool(t, tools, "berthy.setup-probe", `
+	shellTool(t, tools, "kedgr.setup-probe", `
 echo "$*" >> "$CALLS"
 [ "$*" = 'agent setup-probe health --listen 127.0.0.1:7710 --timeout 3s' ]`)
 	state := filepath.Join(dir, "state")
@@ -204,7 +204,7 @@ echo "$*" >> "$CALLS"
 		t.Fatal(err)
 	}
 	script := strings.NewReplacer(guardLock, filepath.Join(dir, "lock"), guardState, state,
-		guardProbePath, filepath.Join(tools, "berthy.setup-probe")).Replace(restartScript("127.0.0.1:7710", 3))
+		guardProbePath, filepath.Join(tools, "kedgr.setup-probe")).Replace(restartScript("127.0.0.1:7710", 3))
 	err := runShell(t, "PATH="+shellQuote(tools)+"\n"+script, "", tools, dir)
 	got, _ := os.ReadFile(state)
 	log, _ := os.ReadFile(filepath.Join(dir, "calls"))
@@ -227,8 +227,8 @@ esac`)
 			shellTool(t, tools, "date", `if [ -f "$CLOCK" ]; then cat "$CLOCK"; else echo 0; fi`)
 			shellTool(t, tools, "sleep", `echo sleep >> "$CALLS"; n=$(date +%s); echo $((n+1)) > "$CLOCK"`)
 			shellTool(t, tools, "curl", `echo legacy-http >> "$CALLS"; exit 0`)
-			shellTool(t, tools, "berthy.setup-probe", `echo "$*" >> "$CALLS"; [ -f "$CLOCK" ]`)
-			script := strings.ReplaceAll(restartScriptWithoutGuard(listen, 3), guardProbePath, filepath.Join(tools, "berthy.setup-probe"))
+			shellTool(t, tools, "kedgr.setup-probe", `echo "$*" >> "$CALLS"; [ -f "$CLOCK" ]`)
+			script := strings.ReplaceAll(restartScriptWithoutGuard(listen, 3), guardProbePath, filepath.Join(tools, "kedgr.setup-probe"))
 			err := runShell(t, script, "", tools, dir)
 			log, _ := os.ReadFile(filepath.Join(dir, "calls"))
 			if state != "activating" {
@@ -269,7 +269,7 @@ fi
 echo 'retained probe saw unhealthy new agent' >> "$CALLS"
 echo 1 > "$CALLS.clock"
 exit 1`
-			shellTool(t, f.tools, "berthy.setup-probe", probe)
+			shellTool(t, f.tools, "kedgr.setup-probe", probe)
 			if word == "pending" {
 				shellTool(t, f.dir, filepath.Base(f.bin), probe)
 				if err := os.Chmod(f.bin, 0700); err != nil {
@@ -285,7 +285,7 @@ exit 1`
 			bin, _ := os.ReadFile(f.bin)
 			cfg, _ := os.ReadFile(f.cfg)
 			if code != 0 || state != "restored" || string(bin) != legacy || string(cfg) != "old-cfg" ||
-				strings.Count(log, "restart berthy") != restarts || !strings.Contains(log, "retained probe answered after restore") ||
+				strings.Count(log, "restart kedgr") != restarts || !strings.Contains(log, "retained probe answered after restore") ||
 				(word == "pending") != strings.Contains(log, "retained probe saw unhealthy new agent") {
 				t.Fatalf("legacy restore: code=%d, output=%q, state=%q, binary=%q, config=%q, calls=%q", code, output, state, bin, cfg, log)
 			}

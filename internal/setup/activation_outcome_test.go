@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/state"
 )
 
 type outcomeRunner struct {
@@ -59,7 +59,7 @@ func TestJournalTailKeepsStartupDiagnosticsLocal(t *testing.T) {
 func TestJournalTailReturnsOnlyPublicMessages(t *testing.T) {
 	var bind, stopped bytes.Buffer
 	const bindFailure = `listen tcp 127.0.0.1:7710: bind: cannot assign requested address for "local\agent"` + "\ncheck listen address"
-	const plain = "berthy.service: Failed with result 'exit-code'."
+	const plain = "kedgr.service: Failed with result 'exit-code'."
 	slog.New(slog.NewJSONHandler(&bind, nil)).Info(bindFailure, "source", "private metadata")
 	slog.New(slog.NewTextHandler(&stopped, nil)).Info("stopped", "source", "private metadata")
 	r := &agentFake{journal: bind.String() + plain + "\n", journalStderr: stopped.String()}
@@ -279,7 +279,7 @@ func (r *outcomeRunner) Run(_ context.Context, script string, _ io.Reader) (Resu
 			return Result{Stdout: []byte("guard=stopped\n")}, nil
 		}
 		return Result{Stdout: []byte("guard=restored\n")}, nil
-	case strings.Contains(script, "systemctl restart berthy"):
+	case strings.Contains(script, "systemctl restart kedgr"):
 		r.restarts++
 		if r.stage == "recovery answers" && r.restarts == 2 {
 			return Result{}, nil

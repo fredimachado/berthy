@@ -22,11 +22,11 @@ func JSONSchema(overlay bool) ([]byte, error) {
 		return nil, err
 	}
 	root["$schema"] = "http://json-schema.org/draft-07/schema#"
-	root["title"] = "Berthy manifest (berthy.yml)"
-	root["description"] = "The desired configuration of one project: berthy.yml, merged with the overlay of the environment."
+	root["title"] = "Kedgr manifest (kedgr.yml)"
+	root["description"] = "The desired configuration of one project: kedgr.yml, merged with the overlay of the environment."
 	if overlay {
-		root["title"] = "Berthy manifest overlay (berthy.<env>.yml)"
-		root["description"] = "The part of the manifest that an environment changes. It is merged over berthy.yml, so no key is required."
+		root["title"] = "Kedgr manifest overlay (kedgr.<env>.yml)"
+		root["description"] = "The part of the manifest that an environment changes. It is merged over kedgr.yml, so no key is required."
 	}
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {

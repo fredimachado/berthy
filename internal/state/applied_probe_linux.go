@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 // HasAppliedApps reads the hosted environment's current applied rows without opening an owning Store.

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"syscall"
 
-	"berthy/internal/manifest"
-	"berthy/internal/state"
-	"berthy/internal/strictjson"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
+	"kedgr/internal/strictjson"
 )
 
 // File is agent.json: what the agent process needs, and the environments it hosts.
@@ -66,7 +66,7 @@ type Hosted struct {
 }
 
 // ErrOldLayout is the refusal of an agent.json of a release before projects.
-var ErrOldLayout = errors.New("agent.json is in the layout of an earlier Berthy release: set the server up again with berthy setup")
+var ErrOldLayout = errors.New("agent.json is in the layout of an earlier Kedgr release: set the server up again with kedgr setup")
 
 func ParseFile(b []byte) (File, error) {
 	f, _, err := ParseFileWithClusterPresence(b)
@@ -102,7 +102,7 @@ func LoadFile(path string) (File, error) {
 	return parseAgentFile(path)
 }
 
-// LoadFileForCLI reads agent.json for an offline CLI command such as berthy agent token --config. On Windows the
+// LoadFileForCLI reads agent.json for an offline CLI command such as kedgr agent token --config. On Windows the
 // permission bits are not meaningful, so the private-file check of LoadFile is skipped. Elsewhere it is LoadFile.
 func LoadFileForCLI(path string) (File, error) {
 	if runtime.GOOS == "windows" {

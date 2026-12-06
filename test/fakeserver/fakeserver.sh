@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable "fresh Debian servers" for testing `berthy setup`.
+# Disposable "fresh Debian servers" for testing `kedgr setup`.
 # See README.md. Every docker call goes to the isolated daemon.
 set -euo pipefail
 
@@ -81,7 +81,7 @@ ensure_home() {
   chmod 600 "$FS_HOME/.ssh/config"
   # OpenSSH finds ~/.ssh/config through the passwd entry, not $HOME, so $HOME alone
   # cannot redirect it. These wrappers on PATH pass -F, which is the same thing for
-  # any program that runs `ssh`/`scp` (such as berthy setup).
+  # any program that runs `ssh`/`scp` (such as kedgr setup).
   mkdir -p "$FS_HOME/bin"
   local t
   for t in ssh scp; do

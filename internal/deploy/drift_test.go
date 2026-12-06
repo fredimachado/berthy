@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 const driftImage = "docker.io/example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -46,8 +46,8 @@ func TestRoleDriftIsEmptyForTheSpecTheReleaseProduces(t *testing.T) {
 	want := driftDesired(t, driftRole())
 	// Docker stores the spec with its own defaults, and every restart sets another operation label and the counter.
 	live := withDockerDefaults(storedAsDocker(edited(t, want, func(spec, container map[string]any) {
-		spec["Labels"].(map[string]any)["berthy.operation"] = "op-restart"
-		container["Labels"].(map[string]any)["berthy.operation"] = "op-restart"
+		spec["Labels"].(map[string]any)["kedgr.operation"] = "op-restart"
+		container["Labels"].(map[string]any)["kedgr.operation"] = "op-restart"
 		spec["TaskTemplate"].(map[string]any)["ForceUpdate"] = 3
 	})))
 	lines, scaled := roleDrift("api/web", live, want, false)
@@ -117,7 +117,7 @@ func TestRoleDriftReportsAScaledRoleAsScaled(t *testing.T) {
 		spec["Mode"] = map[string]any{"Replicated": map[string]any{"Replicas": 3}}
 	})
 	lines, scaled := roleDrift("api/web", live, want, true)
-	if len(lines) != 0 || scaled != "api/web: scaled to 3 with berthy scale" {
+	if len(lines) != 0 || scaled != "api/web: scaled to 3 with kedgr scale" {
 		t.Fatalf("lines %q scaled %q", lines, scaled)
 	}
 	// Scaling explains the replica count only. A change of anything else is still drift.

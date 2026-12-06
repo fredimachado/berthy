@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"time"
 
-	"berthy/internal/backup"
-	"berthy/internal/state"
+	"kedgr/internal/backup"
+	"kedgr/internal/state"
 )
 
 // Refusal is a planning error whose text is safe to show to API clients.
@@ -24,7 +24,7 @@ const (
 	errTargetMissing    Refusal = "schema revert target unavailable"
 	errNoEarlierRelease Refusal = "rollback release unavailable"
 	errRevertCompose    Refusal = "schema revert cannot roll back to a Compose release"
-	errReleaseRetired   Refusal = "rollback release is outside retained history; choose a release from berthy history"
+	errReleaseRetired   Refusal = "rollback release is outside retained history; choose a release from kedgr history"
 	errNewerRelease     Refusal = "a newer release followed the migration; use --to"
 	errBadRevertCommand Refusal = "invalid schema revert command"
 	errAdminRequired    Refusal = "schema revert requires administrator access"

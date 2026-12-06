@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore"
-	"berthy/internal/keywrap"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore"
+	"kedgr/internal/keywrap"
 )
 
 // Statuses of a step.
@@ -60,12 +60,12 @@ type Options struct {
 	ClusterAlertsGiven bool
 	ClusterAlerts      *agent.ClusterAlerts
 
-	Binary     string // --binary: the Linux build of Berthy to install instead of this CLI or the release
+	Binary     string // --binary: the Linux build of Kedgr to install instead of this CLI or the release
 	KeyFile    string // --key-file: the saved encryption key to install
 	NewToken   bool   // --new-token: add another admin token
 	CLIConfig  string // --config: the CLI configuration to write the environment into; empty means the one the CLI finds
 	Build      Build
-	ReleaseURL string // BERTHY_RELEASE_URL: where releases are downloaded from; empty means GitHub
+	ReleaseURL string // KEDGR_RELEASE_URL: where releases are downloaded from; empty means GitHub
 
 	// HealthTimeout overrides the wait of one minute per hosted environment plus 30 seconds.
 	HealthTimeout time.Duration
@@ -275,7 +275,7 @@ func connectStep(ctx context.Context, s *Session) (string, string, error) {
 	return StatusOK, target, nil
 }
 
-// goArch is the architecture name Berthy's releases use for uname -m's.
+// goArch is the architecture name Kedgr's releases use for uname -m's.
 func goArch(uname string) string {
 	switch uname {
 	case "x86_64", "amd64":
@@ -299,7 +299,7 @@ func checkStep(ctx context.Context, s *Session) (string, string, error) {
 	}
 	arch := goArch(f.Arch)
 	if arch == "" {
-		return "", "", fmt.Errorf("unsupported CPU architecture %s: Berthy supports x86_64 and aarch64", orUnknown(clean(f.Arch)))
+		return "", "", fmt.Errorf("unsupported CPU architecture %s: Kedgr supports x86_64 and aarch64", orUnknown(clean(f.Arch)))
 	}
 	if err := s.resolveListen(ctx, f); err != nil {
 		return "", "", err

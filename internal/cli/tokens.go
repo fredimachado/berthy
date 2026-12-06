@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 // tokensNow is the clock of the token commands. Tests replace it.

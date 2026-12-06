@@ -30,7 +30,7 @@ func TestReadinessReferenceNamesItsRelease(t *testing.T) {
 	_, tail, _ = strings.Cut(docs, "\n  readiness ")
 	entry, _, _ := strings.Cut(tail, "\n  readiness.")
 	if !strings.Contains(strings.Join(strings.Fields(entry), " "), want) {
-		t.Errorf("berthy docs roles readiness entry lacks %q", want)
+		t.Errorf("kedgr docs roles readiness entry lacks %q", want)
 	}
 	node := at(t, schemaOf(t, false), "apps", "*", "roles", "*", "readiness")
 	description, _ := node["description"].(string)
@@ -86,7 +86,7 @@ func TestReferenceTextOfOneSection(t *testing.T) {
 		}
 		for key, phrases := range map[string][]string{
 			"deploy_timeout": {"120s", "another replica of the new version to become healthy", "each increase in healthy replicas", "each verified role starts a fresh window"},
-			"drain_timeout":  {"30s", "once berthy confirms the new replicas are healthy", "plus 15 seconds", "swarm to complete the update", "old tasks to drain"},
+			"drain_timeout":  {"30s", "once kedgr confirms the new replicas are healthy", "plus 15 seconds", "swarm to complete the update", "old tasks to drain"},
 		} {
 			t.Run(key, func(t *testing.T) {
 				_, tail, found := strings.Cut(got, "\n  deploy."+key+" ")

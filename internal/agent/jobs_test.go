@@ -17,14 +17,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // jobsManifest has an image app with one role, a Compose app, two scheduled jobs and a job that only runs on demand.
@@ -150,7 +150,7 @@ func TestJobChecksReportTheLastFinishedRun(t *testing.T) {
 	if err := s.FinishJobRunWithOutput(ctx, again, "failed", &three, "exit status 3", "boom"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tick.Run(ctx); got.State != monitor.Critical || got.Detail != "exit status 3: berthy job logs tick shows its output" {
+	if got := tick.Run(ctx); got.State != monitor.Critical || got.Detail != "exit status 3: kedgr job logs tick shows its output" {
 		t.Fatalf("after a failure with output: %+v", got)
 	}
 	if got := checks["job:dump"].Run(ctx); got.State != monitor.Unknown {
@@ -288,7 +288,7 @@ func TestJobCheckUsesScheduledOccurrencesOfEveryStatus(t *testing.T) {
 	now = at(11, 0, 1)
 	assert(monitor.Warning, "missed scheduled run at 2026-11-16T10:50:00Z")
 	add("manual", time.Time{}, "failed", "boom")
-	assert(monitor.Critical, "exit status 3: berthy job logs tick shows its output")
+	assert(monitor.Critical, "exit status 3: kedgr job logs tick shows its output")
 }
 
 func TestJobCheckRestartsGraceAfterScheduleRedeploy(t *testing.T) {

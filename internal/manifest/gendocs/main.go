@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 func main() {

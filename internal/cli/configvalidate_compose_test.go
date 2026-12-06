@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
-const validateComposeNetwork = "networks:\n  app:\n    external: true\n    name: ${BERTHY_NETWORK}\n"
+const validateComposeNetwork = "networks:\n  app:\n    external: true\n    name: ${KEDGR_NETWORK}\n"
 
 func runComposeValidation(t *testing.T, file string, flags ...string) (int, string, string) {
 	t.Helper()
 	dir := writeComposeProject(t, composeManifest, file)
-	t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+	t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 	return runCLI(append([]string{"config", "validate", "-e", "prod", "--manifest-dir", dir}, flags...)...)
 }
 
@@ -145,7 +145,7 @@ func TestConfigValidateComposeLiteralNetwork(t *testing.T) {
 			file := "services:\n  database: {image: postgres:16" + tc.attachment + "}\n" +
 				"networks:\n  shared: {external: true, name: " + tc.network + "}\n"
 			dir := writeComposeProject(t, tc.manifest, file)
-			t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+			t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 			code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
 			if code != 0 || out != "manifest valid\n" || errs != "" {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
@@ -155,11 +155,11 @@ func TestConfigValidateComposeLiteralNetwork(t *testing.T) {
 }
 
 func TestConfigValidateComposeNetworkNameFallbacks(t *testing.T) {
-	const warning = "warning: compose.yaml:1:1: apps.db.file: compose file joins no network named ${BERTHY_NETWORK}: its services cannot reach the environment's other apps by name\n"
+	const warning = "warning: compose.yaml:1:1: apps.db.file: compose file joins no network named ${KEDGR_NETWORK}: its services cannot reach the environment's other apps by name\n"
 	project := strings.Replace(composeManifest, "network: demo", "network: shared-prod", 1)
 	for _, tc := range []struct{ name, key, declaration, stderr string }{
 		{"external key", "shared-prod", "{external: true}", ""},
-		{"interpolated fallback", "shared", "{external: true, name: '${BERTHY_NETWORK:-fallback}'}", ""},
+		{"interpolated fallback", "shared", "{external: true, name: '${KEDGR_NETWORK:-fallback}'}", ""},
 		{"other dollar spelling", "shared", "{external: true, name: 'prefix-$$suffix'}", ""},
 		{"nonexternal key", "shared-prod", "{external: false}", warning},
 		{"explicit different name", "shared-prod", "{external: true, name: other}", warning},
@@ -168,7 +168,7 @@ func TestConfigValidateComposeNetworkNameFallbacks(t *testing.T) {
 			file := "services:\n  database: {image: postgres:16, networks: [" + tc.key + "]}\n" +
 				"networks:\n  " + tc.key + ": " + tc.declaration + "\n"
 			dir := writeComposeProject(t, project, file)
-			t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+			t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 			code, out, errs := runCLI("config", "validate", "-e", "prod", "--manifest-dir", dir)
 			if code != 0 || out != "manifest valid\n" || errs != tc.stderr {
 				t.Fatalf("exit %d, stdout %q, stderr %q, want stderr %q", code, out, errs, tc.stderr)
@@ -211,7 +211,7 @@ func TestConfigValidateComposeDefersNonLiteralNetwork(t *testing.T) {
 }
 
 func TestConfigValidateComposeMergedNetwork(t *testing.T) {
-	file := "x-network: &net {external: true, name: '${BERTHY_NETWORK}'}\n" +
+	file := "x-network: &net {external: true, name: '${KEDGR_NETWORK}'}\n" +
 		"services:\n  database:\n    image: postgres:16\nnetworks:\n  default: {<<: *net}\n"
 	code, out, errs := runComposeValidation(t, file)
 	if code != 0 || out != "manifest valid\n" || errs != "" {
@@ -221,7 +221,7 @@ func TestConfigValidateComposeMergedNetwork(t *testing.T) {
 
 func TestConfigValidateComposeNetworkWarning(t *testing.T) {
 	const file = "services:\n  database:\n    image: postgres:16\n"
-	const message = "compose file joins no network named ${BERTHY_NETWORK}: its services cannot reach the environment's other apps by name"
+	const message = "compose file joins no network named ${KEDGR_NETWORK}: its services cannot reach the environment's other apps by name"
 	code, out, errs := runComposeValidation(t, file)
 	want := "warning: compose.yaml:1:1: apps.db.file: " + message + "\n"
 	if code != 0 || out != "manifest valid\n" || errs != want {
@@ -233,7 +233,7 @@ func TestConfigValidateComposeNetworkWarning(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); code != 0 || err != nil || errs != "" || len(got.Warnings) != 1 || got.Warnings[0] != wantWarning {
 		t.Errorf("JSON exit %d, stdout %q, stderr %q, decode: %v", code, out, errs, err)
 	}
-	for _, network := range []string{validateComposeNetwork, strings.ReplaceAll(validateComposeNetwork, "${BERTHY_NETWORK}", "$BERTHY_NETWORK")} {
+	for _, network := range []string{validateComposeNetwork, strings.ReplaceAll(validateComposeNetwork, "${KEDGR_NETWORK}", "$KEDGR_NETWORK")} {
 		code, out, errs := runComposeValidation(t, file+network)
 		if code != 0 || out != "manifest valid\n" || errs != "" {
 			t.Errorf("network %q: exit %d, stdout %q, stderr %q", network, code, out, errs)
@@ -251,7 +251,7 @@ func TestConfigValidateComposeDefersMultiDocumentOverrides(t *testing.T) {
 }
 
 func TestConfigValidateTodoExample(t *testing.T) {
-	t.Setenv("BERTHY_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	t.Setenv("KEDGR_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	dir := filepath.Join("..", "..", "examples", "todo")
 	for _, env := range []string{"dev", "prod"} {
 		t.Run(env, func(t *testing.T) {

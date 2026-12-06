@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/dialtest"
-	"berthy/internal/session"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/session"
 )
 
 func sessionTarget(t *testing.T, srv *httptest.Server) *Target {

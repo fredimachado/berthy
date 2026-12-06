@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/strictjson"
+	"kedgr/internal/api"
+	"kedgr/internal/strictjson"
 )
 
 // planCallKey marks a request the approval gate serves for its plan. Only asPlan sets it.

@@ -4,7 +4,7 @@
 # its timeout fails the deploy, which exits 1 and is rolled back: every running task runs the previous digest, another app
 # still reaches the role, the applied release is unchanged, and the deploy lock is free. Two ways of not being ready are
 # exercised: a port nothing listens on, and a path that answers 404. A role that answers deploys with a line saying so.
-# The web image is stock nginx on port 80: / answers 200 and /berthy-missing 404. 31b-reachability keeps the case without
+# The web image is stock nginx on port 80: / answers 200 and /kedgr-missing 404. 31b-reachability keeps the case without
 # readiness, where a wrong port only warns.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
@@ -104,7 +104,7 @@ expect_contains "v2 is still the applied release" "$(applied)" "$WEB_V2_DIGEST"
 expect_previous_serves "$WEB_V2_DIGEST"
 
 # 3. A path that answers another status is not ready either.
-manifest 80 /berthy-missing | write_manifest
+manifest 80 /kedgr-missing | write_manifest
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "a deploy whose path answers 404 exits 1" 1 "$code" "$out"
 expect_contains "the deploy is rolled back" "$out" "rolled_back"

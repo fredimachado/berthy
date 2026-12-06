@@ -20,8 +20,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/state"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/state"
 )
 
 func releaseLoad(t *testing.T, path string) (map[string][]byte, map[string]releaseResponse) {
@@ -43,7 +43,7 @@ func releaseLoad(t *testing.T, path string) (map[string][]byte, map[string]relea
 		}
 		bodies[a.File] = body
 		if a.Producer == "agent" {
-			responses[a.File] = releaseResponse{Body: body, Status: a.Status, Location: a.Location, BerthyApproval: a.BerthyApproval, ContentType: a.ContentType}
+			responses[a.File] = releaseResponse{Body: body, Status: a.Status, Location: a.Location, Approval: a.Approval, ContentType: a.ContentType}
 		}
 	}
 	return bodies, responses
@@ -72,7 +72,7 @@ func releaseEqualJSON(t *testing.T, got, want []byte) {
 }
 func releaseHeaders(t *testing.T, got, want releaseResponse) {
 	t.Helper()
-	if got.Status != want.Status || got.BerthyApproval != want.BerthyApproval || (want.Location == "" && got.Location != "") {
+	if got.Status != want.Status || got.Approval != want.Approval || (want.Location == "" && got.Location != "") {
 		t.Fatalf("response status/approval: %+v want %+v", got, want)
 	}
 	for _, v := range []string{got.ContentType, want.ContentType} {
@@ -128,8 +128,8 @@ func releaseHTTP(r releaseResponse) *http.Response {
 	if r.Location != "" {
 		w.Header().Set("Location", r.Location)
 	}
-	if r.BerthyApproval != "" {
-		w.Header().Set("Berthy-Approval", r.BerthyApproval)
+	if r.Approval != "" {
+		w.Header().Set("Berthy-Approval", r.Approval)
 	}
 	if r.ContentType != "" {
 		w.Header().Set("Content-Type", r.ContentType)
@@ -153,7 +153,7 @@ func releaseClient(t *testing.T, serve func(*http.Request) releaseResponse) {
 }
 func releaseCLIArgs(t *testing.T) []string {
 	t.Helper()
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	config := envCLIConfig(t, "http://127.0.0.1:1", "lab")
 	manifest := secretManifestDir(t, "project: demo\nnetwork: overlay\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n")
 	return []string{"deploy", "api", "-e", "lab", "--config", config, "--manifest-dir", manifest, "--version", "sha256:" + strings.Repeat("a", 64), "--commit", "abc123", "--request-id", "r"}
@@ -322,7 +322,7 @@ func releaseApprovalPlan(t *testing.T, path string) {
 	fresh := captureAgentResponses(t, bodies["cli-deploy.golden"])
 	a, b := fresh["agent-held.golden"], old["agent-held.golden"]
 	releaseHeaders(t, a, b)
-	if a.Status != 202 || a.BerthyApproval != "pending" {
+	if a.Status != 202 || a.Approval != "pending" {
 		t.Fatalf("held: %+v", a)
 	}
 	type held struct {
@@ -358,7 +358,7 @@ func releaseApprovalPlan(t *testing.T, path string) {
 	if json.Unmarshal(y.Plan, &plan) != nil || json.Unmarshal(plan["message"], &message) != nil || !strings.Contains(message, "[redacted]") {
 		t.Fatalf("historical plan missing redacted message: %s", y.Plan)
 	}
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	config := envCLIConfig(t, "http://127.0.0.1:1", "lab")
 	var calls int
 	releaseClient(t, func(r *http.Request) releaseResponse {

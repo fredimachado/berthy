@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/scope"
-	"berthy/internal/state"
-	"berthy/internal/statebackup"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/statebackup"
 )
 
 type stateRestoreCLIFlags struct {
@@ -43,10 +43,10 @@ func stateRestoreFlagSet(opts *stateRestoreCLIFlags, errout io.Writer) *flag.Fla
 	return fs
 }
 
-const stateRestoreUsage = "usage: berthy state-restore [--project PROJECT] [--manifest-dir DIR] --endpoint URL --bucket NAME [--region R] --object KEY --out DIR --key-file PATH"
+const stateRestoreUsage = "usage: kedgr state-restore [--project PROJECT] [--manifest-dir DIR] --endpoint URL --bucket NAME [--region R] --object KEY --out DIR --key-file PATH"
 
 // runStateRestore runs "state-restore": it rebuilds an agent's state from a snapshot in object storage, with the saved key. It
-// needs no agent, so it works when the server is gone. The credentials come from BERTHY_S3_ACCESS_KEY and BERTHY_S3_SECRET_KEY
+// needs no agent, so it works when the server is gone. The credentials come from KEDGR_S3_ACCESS_KEY and KEDGR_S3_SECRET_KEY
 // and never from a flag, so they stay out of shell history and the process list.
 func runStateRestore(args []string, out, errout io.Writer) (code int) {
 	var opts stateRestoreCLIFlags
@@ -65,9 +65,9 @@ func runStateRestore(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, "valid --project required")
 		return 2
 	}
-	access, secret := os.Getenv("BERTHY_S3_ACCESS_KEY"), os.Getenv("BERTHY_S3_SECRET_KEY")
+	access, secret := os.Getenv("KEDGR_S3_ACCESS_KEY"), os.Getenv("KEDGR_S3_SECRET_KEY")
 	if access == "" || secret == "" {
-		fmt.Fprintln(errout, "set BERTHY_S3_ACCESS_KEY and BERTHY_S3_SECRET_KEY")
+		fmt.Fprintln(errout, "set KEDGR_S3_ACCESS_KEY and KEDGR_S3_SECRET_KEY")
 		return 2
 	}
 	parts := strings.Split(opts.object, "/")
@@ -138,7 +138,7 @@ func resolveStateRestoreProject(ctx context.Context, project, dir, environment s
 		return project, nil
 	}
 	if name, ok, err := manifest.ProjectName(dir); err != nil {
-		return "", fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(dir, "berthy.yml"))
+		return "", fmt.Errorf("cannot read the project of %s: give --project", filepath.Join(dir, "kedgr.yml"))
 	} else if ok {
 		return name, nil
 	}

@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"berthy/internal/session"
+	"kedgr/internal/session"
 )
 
 // OpenSession asks the agent of t for an interactive session and returns the connection once the agent switches protocols,

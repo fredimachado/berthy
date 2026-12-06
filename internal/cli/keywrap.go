@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"berthy/internal/keywrap"
-	"berthy/internal/state"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/state"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -22,7 +22,7 @@ func runKeyWrap(args []string, stdin io.Reader, out, errout io.Writer) int {
 		fmt.Fprintln(errout, "key-wrap runs on the server")
 		return 1
 	}
-	u, err := user.Lookup("berthy")
+	u, err := user.Lookup("kedgr")
 	if err != nil || u.Uid != strconv.Itoa(os.Geteuid()) {
 		fmt.Fprintln(errout, "key-wrap: must run as the agent user")
 		return 1

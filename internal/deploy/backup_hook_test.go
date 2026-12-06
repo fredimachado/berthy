@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // fakeBackups is the agent's side of a backup hook. Its calls go into the order of the engine's, so a test sees where in the

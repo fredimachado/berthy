@@ -2,20 +2,20 @@
 
 Upgrade the agent **before** applying the new manifest.
 
-([#11](https://github.com/fredimachado/berthy/pull/11))
+([#11](https://github.com/fredimachado/kedgr/pull/11))
 
 ## Changes
 
 Manifests can require agent v0.10.0.
 
-([#11](https://github.com/fredimachado/berthy/pull/11))
+([#11](https://github.com/fredimachado/kedgr/pull/11))
 
-`berthy deploy` exits with status 2 for invalid arguments.
+`kedgr deploy` exits with status 2 for invalid arguments.
 
-([#12](https://github.com/fredimachado/berthy/pull/12))
+([#12](https://github.com/fredimachado/kedgr/pull/12))
 
 ## Internal
 
-1 internal PR ([#13](https://github.com/fredimachado/berthy/pull/13)).
+1 internal PR ([#13](https://github.com/fredimachado/kedgr/pull/13)).
 
-**Full Changelog**: https://github.com/fredimachado/berthy/compare/v0.9.1...v0.10.0
+**Full Changelog**: https://github.com/fredimachado/kedgr/compare/v0.9.1...v0.10.0

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // printAlertsTest prints what alerts test sent: one line for each channel, "ok" or "failed" with the reason. It returns 1

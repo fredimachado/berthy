@@ -19,13 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"berthy/deploy/systemd"
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
-	"berthy/internal/keywrap"
-	"berthy/internal/setuptest"
+	"kedgr/deploy/systemd"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/setuptest"
 )
 
 // call is one script the fake server received, with what arrived on its standard input.
@@ -93,7 +93,7 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 		}
 		out := strings.Join(f.probe, "\n")
 		if strings.Contains(out, "state_dir_stat=") && !strings.Contains(out, "parent_0=") {
-			out += "\nparent_0=root:berthy 750\nparent_1=root:berthy 750\nparent_2=berthy:berthy 700"
+			out += "\nparent_0=root:kedgr 750\nparent_1=root:kedgr 750\nparent_2=kedgr:kedgr 700"
 		}
 		return Result{Stdout: []byte(out + "\n")}, nil
 	case strings.Contains(script, "uname -s"):
@@ -139,7 +139,7 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 			}
 		}
 		return Result{Stdout: []byte("guard=restored\n")}, nil
-	case strings.Contains(script, "systemctl restart berthy"):
+	case strings.Contains(script, "systemctl restart kedgr"):
 		f.restarts++
 		code := 0
 		if len(f.waits) > 0 {
@@ -190,7 +190,7 @@ func elfFile(t *testing.T, machine uint16) string {
 		}
 	}
 	b.WriteString("agent body " + t.Name())
-	path := filepath.Join(t.TempDir(), "berthy")
+	path := filepath.Join(t.TempDir(), "kedgr")
 	if err := os.WriteFile(path, b.Bytes(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +207,8 @@ func fileHash(t *testing.T, path string) string {
 }
 
 const (
-	stateDir = "/var/lib/berthy/environments/shop/p5/state"
-	keyPath  = "/var/lib/berthy/environments/shop/p5/key"
+	stateDir = "/var/lib/kedgr/environments/shop/p5/state"
+	keyPath  = "/var/lib/kedgr/environments/shop/p5/key"
 	emX86    = 62
 	emArm    = 183
 )
@@ -251,13 +251,13 @@ func setUpAgentFacts(t *testing.T, exe string) setuptest.ProbeFacts {
 func setUpAgent(t *testing.T, exe string) *agentFake {
 	t.Helper()
 	cfg, _ := existingConfig(t, nil)
-	return &agentFake{probe: setUpAgentFacts(t, exe).Lines(), config: cfg, version: "berthy v0.0.1-test linux/amd64\n"}
+	return &agentFake{probe: setUpAgentFacts(t, exe).Lines(), config: cfg, version: "kedgr v0.0.1-test linux/amd64\n"}
 }
 
 func freshAgentServer(t *testing.T) *agentFake { return &agentFake{probe: setUpServer()} }
 
 // isolateUserConfig points the user configuration directory at a new temporary directory for the rest of the test, and clears
-// BERTHY_CONFIG, so a step that writes the default CLI configuration never touches the configuration of the person who runs
+// KEDGR_CONFIG, so a step that writes the default CLI configuration never touches the configuration of the person who runs
 // the tests.
 func isolateUserConfig(t *testing.T) {
 	t.Helper()
@@ -371,11 +371,11 @@ func TestFreshServerSetsUpTheAgent(t *testing.T) {
 			order = append(order, "config")
 		case strings.Contains(c.script, "daemon-reload"):
 			order = append(order, "unit")
-		case strings.Contains(c.script, "systemctl enable berthy"):
+		case strings.Contains(c.script, "systemctl enable kedgr"):
 			order = append(order, "enable")
 		case strings.Contains(c.script, "mv -f "+binPath+".new"):
 			order = append(order, "swap")
-		case strings.Contains(c.script, "systemctl restart berthy"):
+		case strings.Contains(c.script, "systemctl restart kedgr"):
 			order = append(order, "restart")
 		}
 	}
@@ -383,17 +383,17 @@ func TestFreshServerSetsUpTheAgent(t *testing.T) {
 		t.Fatalf("order = %v", order)
 	}
 
-	if c, _ := f.find("useradd"); !strings.Contains(c.script, "useradd --system --user-group --home-dir /var/lib/berthy --shell /usr/sbin/nologin berthy") ||
-		!strings.Contains(c.script, "usermod -aG docker berthy") {
+	if c, _ := f.find("useradd"); !strings.Contains(c.script, "useradd --system --user-group --home-dir /var/lib/kedgr --shell /usr/sbin/nologin kedgr") ||
+		!strings.Contains(c.script, "usermod -aG docker kedgr") {
 		t.Errorf("user script = %q", c.script)
 	}
 	// The binary goes up through stdin and is made executable.
 	if c, _ := f.find("cat > " + binPath + ".new"); !bytes.Equal(c.stdin, mustRead(t, exe)) || !strings.Contains(c.script, "chmod 0755") || !strings.Contains(c.script, "umask 022") {
 		t.Errorf("the binary upload is wrong: %q", c.script)
 	}
-	// The key is made on the server, owned by berthy, and nothing of it travels.
-	if c, _ := f.find("head -c 32 /dev/urandom"); len(c.stdin) != 0 || !strings.Contains(c.script, "chown berthy:berthy") || !strings.Contains(c.script, "chmod 0600") ||
-		!strings.Contains(c.script, "install -d -o berthy -g berthy -m 0700 "+shellQuote(stateDir)) {
+	// The key is made on the server, owned by kedgr, and nothing of it travels.
+	if c, _ := f.find("head -c 32 /dev/urandom"); len(c.stdin) != 0 || !strings.Contains(c.script, "chown kedgr:kedgr") || !strings.Contains(c.script, "chmod 0600") ||
+		!strings.Contains(c.script, "install -d -o kedgr -g kedgr -m 0700 "+shellQuote(stateDir)) {
 		t.Errorf("the key script is wrong: %q", c.script)
 	}
 	// The configuration arrives on stdin, with the digest and not the token.
@@ -416,12 +416,12 @@ func TestFreshServerSetsUpTheAgent(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("the configuration is not valid: %v", err)
 	}
-	if !strings.Contains(c.script, "chown berthy:berthy "+configPath+".new") || !strings.Contains(c.script, "chmod 0600 "+configPath+".new") {
+	if !strings.Contains(c.script, "chown kedgr:kedgr "+configPath+".new") || !strings.Contains(c.script, "chmod 0600 "+configPath+".new") {
 		t.Errorf("config script = %q", c.script)
 	}
 	// The CLI configuration was written, and holds no token.
 	data := mustRead(t, cli)
-	if bytes.Contains(data, []byte(s.Token)) || !bytes.Contains(data, []byte(`"token_env": "BERTHY_SHOP_P5_TOKEN"`)) || !bytes.Contains(data, []byte(`"url": "http://`+listenIP+`:7710"`)) {
+	if bytes.Contains(data, []byte(s.Token)) || !bytes.Contains(data, []byte(`"token_env": "KEDGR_SHOP_P5_TOKEN"`)) || !bytes.Contains(data, []byte(`"url": "http://`+listenIP+`:7710"`)) {
 		t.Errorf("CLI config = %s", data)
 	}
 	if st, err := os.Stat(cli); err != nil || !modeIs(st, 0o600) {
@@ -569,11 +569,11 @@ func TestDryRunOfFreshServerSendsOnlyReads(t *testing.T) {
 		t.Fatalf("statuses = %s", statuses(got))
 	}
 	for i, w := range map[string]string{
-		"user":       "would create the berthy user, add it to the docker group",
+		"user":       "would create the kedgr user, add it to the docker group",
 		"binary":     "would install this CLI (v0.0.1-test)",
 		"token":      "would create an admin token",
-		"config":     "would create /etc/berthy/agent.json (listen " + listenIP + ":7710, 1 environment)",
-		"service":    "would install, enable and start berthy.service",
+		"config":     "would create /etc/kedgr/agent.json (listen " + listenIP + ":7710, 1 environment)",
+		"service":    "would install, enable and start kedgr.service",
 		"verify":     "would check the agent",
 		"cli_config": "would write p5 to cli.json",
 	} {
@@ -621,8 +621,8 @@ func TestUserStep(t *testing.T) {
 		script []string
 		not    []string
 	}{
-		{"user missing", func(f *agentFake) { f.probe = without(f.probe, "user=", "user_groups=") }, StatusChanged, []string{"useradd --system", "usermod -aG docker berthy"}, nil},
-		{"not in docker", func(f *agentFake) { f.probe = with(without(f.probe, "user_groups="), "user_groups=berthy") }, StatusChanged, []string{"usermod -aG docker berthy"}, []string{"useradd"}},
+		{"user missing", func(f *agentFake) { f.probe = without(f.probe, "user=", "user_groups=") }, StatusChanged, []string{"useradd --system", "usermod -aG docker kedgr"}, nil},
+		{"not in docker", func(f *agentFake) { f.probe = with(without(f.probe, "user_groups="), "user_groups=kedgr") }, StatusChanged, []string{"usermod -aG docker kedgr"}, []string{"useradd"}},
 		{"in docker", nil, StatusOK, nil, []string{"useradd", "usermod"}},
 	}
 	for _, tc := range tests {
@@ -708,8 +708,8 @@ func TestKeyStep(t *testing.T) {
 		{"key-file of the wrong size", sameKey, []byte("short"), StatusFailed, "--key-file must hold exactly 32 bytes", "", false},
 		{"key on the server is not 32 bytes", func(f *agentFake) { f.probe = with(without(f.probe, "key_stat="), "key_stat=16 "+wantPrivate) }, nil, StatusFailed, keyPath + " is not 32 bytes; setup does not replace a key", "", false},
 		{"owner of the key repaired", func(f *agentFake) { f.probe = with(without(f.probe, "key_stat="), "key_stat=32 root:root 644") }, nil, StatusChanged, "", "chmod 0600 " + shellQuote(keyPath), false},
-		{"state owned by someone else", func(f *agentFake) { f.probe = with(f.probe, "state_foreign=yes") }, nil, StatusChanged, "", "find " + shellQuote(stateDir) + " -type f -user root -exec chown berthy:berthy", false},
-		{"state directory missing", func(f *agentFake) { f.probe = without(f.probe, "state_dir_stat=") }, nil, StatusChanged, "", "install -d -o berthy -g berthy -m 0700 " + shellQuote(stateDir), false},
+		{"state owned by someone else", func(f *agentFake) { f.probe = with(f.probe, "state_foreign=yes") }, nil, StatusChanged, "", "find " + shellQuote(stateDir) + " -type f -user root -exec chown kedgr:kedgr", false},
+		{"state directory missing", func(f *agentFake) { f.probe = without(f.probe, "state_dir_stat=") }, nil, StatusChanged, "", "install -d -o kedgr -g kedgr -m 0700 " + shellQuote(stateDir), false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -796,7 +796,7 @@ func TestConfigMergeKeepsWhatSetupDoesNotOwn(t *testing.T) {
 	if !ok {
 		t.Fatalf("failed: %+v", got)
 	}
-	if st := stepOf(t, got, "config"); st.Status != StatusChanged || !strings.Contains(st.Detail, "updated /etc/berthy/agent.json") || !strings.Contains(st.Detail, "1 environment") {
+	if st := stepOf(t, got, "config"); st.Status != StatusChanged || !strings.Contains(st.Detail, "updated /etc/kedgr/agent.json") || !strings.Contains(st.Detail, "1 environment") {
 		t.Fatalf("config = %+v", st)
 	}
 	c, _ := f.find("cat > " + configPath + ".new")
@@ -906,7 +906,7 @@ func TestConfigStepKeepsWriteFailureCause(t *testing.T) {
 func TestConfigOwnerAndModeAreRepairedInPlace(t *testing.T) {
 	exe := elfFile(t, emX86)
 	f := setUpAgent(t, exe)
-	f.probe = with(without(f.probe, "agent_config_stat="), "agent_config_stat=root:berthy 640")
+	f.probe = with(without(f.probe, "agent_config_stat="), "agent_config_stat=root:kedgr 640")
 	s := agentSession(t, f, exe, false, nil)
 	got, ok := runSteps(s)
 	if !ok || stepOf(t, got, "config").Status != StatusChanged || !f.ran("chmod 0600 "+configPath) {
@@ -1084,7 +1084,7 @@ func TestInvalidExistingConfigStopsWithoutPrintingIt(t *testing.T) {
 		{"null cluster", withCluster("cluster", "null"), missingClusterError},
 		{"capitalized null cluster", withCluster("Cluster", "null"), "cannot be read as an agent configuration"},
 		{"empty cluster", withCluster("cluster", "{}"), missingClusterError},
-		{"partial cluster", withCluster("cluster", `{"state_dir":"/var/lib/berthy/cluster/state"}`), missingClusterError},
+		{"partial cluster", withCluster("cluster", `{"state_dir":"/var/lib/kedgr/cluster/state"}`), missingClusterError},
 		{"missing cluster and hosted key", badHosted, "a hosted environment needs state_dir and key_file"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1142,39 +1142,39 @@ func TestBinaryStep(t *testing.T) {
 		script []string
 	}{
 		{"same hash is skipped", nil, nil, StatusOK, "this CLI (v0.0.1-test) is installed", nil},
-		{"another binary is replaced", func(f *agentFake) { f.probe = with(without(f.probe, "bin_sha="), "bin_sha="+strings.Repeat("9", 64)) }, nil, StatusChanged, "uploaded this CLI (v0.0.1-test), sha256 ", []string{"cat > /usr/local/bin/berthy.new"}},
-		{"--binary of the right arch", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) { o.Binary = x86; o.Build = Build{OS: "windows", Arch: "amd64", Version: "dev"} }, StatusChanged, "uploaded --binary berthy, sha256 ", []string{"cat > /usr/local/bin/berthy.new"}},
-		{"--binary of the wrong arch", nil, func(o *Options) { o.Binary = arm }, StatusFailed, "berthy is built for arm64, but the server is amd64", nil},
+		{"another binary is replaced", func(f *agentFake) { f.probe = with(without(f.probe, "bin_sha="), "bin_sha="+strings.Repeat("9", 64)) }, nil, StatusChanged, "uploaded this CLI (v0.0.1-test), sha256 ", []string{"cat > /usr/local/bin/kedgr.new"}},
+		{"--binary of the right arch", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) { o.Binary = x86; o.Build = Build{OS: "windows", Arch: "amd64", Version: "dev"} }, StatusChanged, "uploaded --binary kedgr, sha256 ", []string{"cat > /usr/local/bin/kedgr.new"}},
+		{"--binary of the wrong arch", nil, func(o *Options) { o.Binary = arm }, StatusFailed, "kedgr is built for arm64, but the server is amd64", nil},
 		{"--binary that is not an ELF", nil, func(o *Options) { o.Binary = text }, StatusFailed, "notelf is not a Linux executable", nil},
 		{"--binary that is missing", nil, func(o *Options) { o.Binary = filepath.Join(t.TempDir(), "nope") }, StatusFailed, "cannot read --binary", nil},
-		{"--binary wins over this CLI", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) { o.Binary = x86 }, StatusChanged, "uploaded --binary berthy", nil},
+		{"--binary wins over this CLI", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) { o.Binary = x86 }, StatusChanged, "uploaded --binary kedgr", nil},
 		{"a Linux CLI of another arch downloads", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) {
 			o.Build = Build{OS: "linux", Arch: "arm64", Path: arm, Version: "v1.2.3", Release: true}
-		}, StatusChanged, "downloaded v1.2.3 and verified its checksum", []string{"https://github.com/fredimachado/berthy/releases/download/v1.2.3/berthy-linux-amd64"}},
-		{"a release the server already has", func(f *agentFake) { f.version = "berthy v1.2.3 linux/amd64\n" }, release, StatusOK, "v1.2.3 is installed", nil},
-		{"another release is downloaded", func(f *agentFake) { f.version = "berthy v1.2.2 linux/amd64\n" }, release, StatusChanged, "downloaded v1.2.3 and verified its checksum", []string{"checksums.txt", "sha256sum -c", "checksum mismatch"}},
+		}, StatusChanged, "downloaded v1.2.3 and verified its checksum", []string{"https://github.com/fredimachado/kedgr/releases/download/v1.2.3/kedgr-linux-amd64"}},
+		{"a release the server already has", func(f *agentFake) { f.version = "kedgr v1.2.3 linux/amd64\n" }, release, StatusOK, "v1.2.3 is installed", nil},
+		{"another release is downloaded", func(f *agentFake) { f.version = "kedgr v1.2.2 linux/amd64\n" }, release, StatusChanged, "downloaded v1.2.3 and verified its checksum", []string{"checksums.txt", "sha256sum -c", "checksum mismatch"}},
 		{"a server that says no version is replaced", func(f *agentFake) { f.version = "" }, release, StatusChanged, "downloaded v1.2.3 and verified its checksum", nil},
-		{"BERTHY_RELEASE_URL on a private address", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) {
+		{"KEDGR_RELEASE_URL on a private address", func(f *agentFake) { f.probe = without(f.probe, "bin_sha=") }, func(o *Options) {
 			release(o)
 			o.ReleaseURL = "http://172.31.250.1:8000/rel/"
-		}, StatusChanged, "downloaded v1.2.3 and verified its checksum", []string{"'http://172.31.250.1:8000/rel/v1.2.3/berthy-linux-amd64'", "'http://172.31.250.1:8000/rel/v1.2.3/checksums.txt'"}},
-		{"BERTHY_RELEASE_URL on the internet over http", nil, func(o *Options) { release(o); o.ReleaseURL = "http://example.com/rel" }, StatusFailed, "BERTHY_RELEASE_URL must be an https URL, or an http URL on a loopback or private address", nil},
-		{"a development build", nil, func(o *Options) { o.Build = Build{OS: "darwin", Arch: "arm64", Version: "dev"} }, StatusFailed, "this CLI is a development build for darwin/arm64: pass --binary with a Linux amd64 build of Berthy", nil},
-		{"a development build for another Linux arch", nil, func(o *Options) { o.Build = Build{OS: "linux", Arch: "arm64", Path: arm, Version: "dev"} }, StatusFailed, "this CLI is a development build for linux/arm64: pass --binary with a Linux amd64 build of Berthy", nil},
-		{"a newer server refuses a release download", func(f *agentFake) { f.version = "berthy v1.3.0 linux/amd64\n" }, release, StatusFailed, "the server runs berthy v1.3.0, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build", nil},
+		}, StatusChanged, "downloaded v1.2.3 and verified its checksum", []string{"'http://172.31.250.1:8000/rel/v1.2.3/kedgr-linux-amd64'", "'http://172.31.250.1:8000/rel/v1.2.3/checksums.txt'"}},
+		{"KEDGR_RELEASE_URL on the internet over http", nil, func(o *Options) { release(o); o.ReleaseURL = "http://example.com/rel" }, StatusFailed, "KEDGR_RELEASE_URL must be an https URL, or an http URL on a loopback or private address", nil},
+		{"a development build", nil, func(o *Options) { o.Build = Build{OS: "darwin", Arch: "arm64", Version: "dev"} }, StatusFailed, "this CLI is a development build for darwin/arm64: pass --binary with a Linux amd64 build of Kedgr", nil},
+		{"a development build for another Linux arch", nil, func(o *Options) { o.Build = Build{OS: "linux", Arch: "arm64", Path: arm, Version: "dev"} }, StatusFailed, "this CLI is a development build for linux/arm64: pass --binary with a Linux amd64 build of Kedgr", nil},
+		{"a newer server refuses a release download", func(f *agentFake) { f.version = "kedgr v1.3.0 linux/amd64\n" }, release, StatusFailed, "the server runs kedgr v1.3.0, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build", nil},
 		{"a newer server refuses this CLI upload", func(f *agentFake) {
-			f.version = "berthy v1.3.0 linux/amd64\n"
+			f.version = "kedgr v1.3.0 linux/amd64\n"
 			f.probe = with(without(f.probe, "bin_sha="), "bin_sha="+strings.Repeat("9", 64))
 		}, func(o *Options) {
 			o.Build = Build{OS: "linux", Arch: "amd64", Path: x86, Version: "v1.2.3", Release: true}
-		}, StatusFailed, "the server runs berthy v1.3.0, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build", nil},
+		}, StatusFailed, "the server runs kedgr v1.3.0, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build", nil},
 		{"--binary still replaces a newer server", func(f *agentFake) {
-			f.version = "berthy v1.3.0 linux/amd64\n"
+			f.version = "kedgr v1.3.0 linux/amd64\n"
 			f.probe = with(without(f.probe, "bin_sha="), "bin_sha="+strings.Repeat("9", 64))
-		}, func(o *Options) { o.Binary = x86 }, StatusChanged, "uploaded --binary berthy, sha256 ", []string{"cat > /usr/local/bin/berthy.new"}},
+		}, func(o *Options) { o.Binary = x86 }, StatusChanged, "uploaded --binary kedgr, sha256 ", []string{"cat > /usr/local/bin/kedgr.new"}},
 		{"a newer build-metadata tag refuses a release download", func(f *agentFake) {
-			f.version = "berthy v1.3.0+build.1 linux/amd64\n"
-		}, release, StatusFailed, "the server runs berthy v1.3.0+build.1, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build", nil},
+			f.version = "kedgr v1.3.0+build.1 linux/amd64\n"
+		}, release, StatusFailed, "the server runs kedgr v1.3.0+build.1, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1208,12 +1208,12 @@ func TestBinaryStep(t *testing.T) {
 	}
 	t.Run("a dry run refuses a newer server and stages nothing", func(t *testing.T) {
 		f := setUpAgent(t, x86)
-		f.version = "berthy v1.3.0 linux/amd64\n"
+		f.version = "kedgr v1.3.0 linux/amd64\n"
 		s := agentSession(t, f, x86, true, release)
 		var got []StepResult
 		Run(context.Background(), s, []Step{{"connect", connectStep}, {"check", checkStep}, {"binary", binaryStep}}, func(r StepResult) { got = append(got, r) })
 		r := stepOf(t, got, "binary")
-		want := "the server runs berthy v1.3.0, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build"
+		want := "the server runs kedgr v1.3.0, newer than this CLI (v1.2.3): upgrade this CLI, or pass --binary to install another build"
 		if r.Status != StatusFailed || r.Detail != want {
 			t.Fatalf("binary = %+v", r)
 		}
@@ -1299,9 +1299,9 @@ func TestReleaseDownloadChecksTheChecksum(t *testing.T) {
 		t.Fatal("no download script")
 	}
 	for _, want := range []string{
-		"curl -fsSL 'https://github.com/fredimachado/berthy/releases/download/v1.2.3/berthy-linux-amd64'",
-		`printf '%s  %s\n' '` + sha256Hex(releaseBinary) + `' berthy-linux-amd64 | sha256sum -c -`, "checksum mismatch", `mktemp -d "$dir/.berthy-download.XXXXXX"`,
-		"mv -f berthy-linux-amd64 /usr/local/bin/berthy.new",
+		"curl -fsSL 'https://github.com/fredimachado/kedgr/releases/download/v1.2.3/kedgr-linux-amd64'",
+		`printf '%s  %s\n' '` + sha256Hex(releaseBinary) + `' kedgr-linux-amd64 | sha256sum -c -`, "checksum mismatch", `mktemp -d "$dir/.kedgr-download.XXXXXX"`,
+		"mv -f kedgr-linux-amd64 /usr/local/bin/kedgr.new",
 	} {
 		if !strings.Contains(c.script, want) {
 			t.Errorf("the download script lacks %q:\n%s", want, c.script)
@@ -1313,8 +1313,8 @@ func TestReleaseDownloadChecksTheChecksum(t *testing.T) {
 }
 
 func TestReleaseDownloadUsesWgetWithoutCurl(t *testing.T) {
-	script := downloadScript("https://x.test/v1", "berthy-linux-arm64", "wget", strings.Repeat("a", 64))
-	if !strings.Contains(script, "wget -qO \"$tmp/berthy-linux-arm64\" 'https://x.test/v1/berthy-linux-arm64'") || strings.Contains(script, "curl") {
+	script := downloadScript("https://x.test/v1", "kedgr-linux-arm64", "wget", strings.Repeat("a", 64))
+	if !strings.Contains(script, "wget -qO \"$tmp/kedgr-linux-arm64\" 'https://x.test/v1/kedgr-linux-arm64'") || strings.Contains(script, "curl") {
 		t.Errorf("script = %s", script)
 	}
 }
@@ -1362,14 +1362,14 @@ func TestReleaseBase(t *testing.T) {
 }
 
 func TestUnitIsExactlyTheFileInTheRepository(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd", "berthy.service"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd", "kedgr.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(unitContent(), bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))) {
-		t.Fatal("the embedded unit differs from deploy/systemd/berthy.service")
+		t.Fatal("the embedded unit differs from deploy/systemd/kedgr.service")
 	}
-	if len(systemd.Unit) == 0 || !bytes.Contains(unitContent(), []byte("ExecStart=/usr/local/bin/berthy agent --config /etc/berthy/agent.json")) {
+	if len(systemd.Unit) == 0 || !bytes.Contains(unitContent(), []byte("ExecStart=/usr/local/bin/kedgr agent --config /etc/kedgr/agent.json")) {
 		t.Fatal("the unit is not the agent's")
 	}
 	section := ""
@@ -1413,14 +1413,14 @@ func TestServiceStep(t *testing.T) {
 			t.Fatalf("failed: %+v", got)
 		}
 		r := stepOf(t, got, "service")
-		if r.Status != StatusChanged || r.Detail != "restarted berthy.service (unit changed)" || f.restarts != 1 {
+		if r.Status != StatusChanged || r.Detail != "restarted kedgr.service (unit changed)" || f.restarts != 1 {
 			t.Fatalf("service = %+v restarts=%d", r, f.restarts)
 		}
 		c, _ := f.find("daemon-reload")
 		if !bytes.Equal(c.stdin, unitContent()) || !strings.Contains(c.script, "mv -f \"$tmp\" "+unitPath) || !strings.Contains(c.script, "chmod 0644") {
 			t.Errorf("unit script = %q", c.script)
 		}
-		if !f.ran("systemctl enable berthy") {
+		if !f.ran("systemctl enable kedgr") {
 			t.Errorf("not enabled")
 		}
 	})
@@ -1429,7 +1429,7 @@ func TestServiceStep(t *testing.T) {
 		f.probe = with(without(f.probe, "service_active="), "service_active=inactive")
 		got, ok := runSteps(agentSession(t, f, exe, false, nil))
 		r := stepOf(t, got, "service")
-		if !ok || r.Status != StatusChanged || r.Detail != "started berthy.service" || f.ran("prev_bin=no; prev_cfg=no") {
+		if !ok || r.Status != StatusChanged || r.Detail != "started kedgr.service" || f.ran("prev_bin=no; prev_cfg=no") {
 			t.Fatalf("service = %+v ok=%v", r, ok)
 		}
 	})
@@ -1438,7 +1438,7 @@ func TestServiceStep(t *testing.T) {
 		f.probe = with(without(f.probe, "service_enabled="), "service_enabled=disabled")
 		got, ok := runSteps(agentSession(t, f, exe, false, nil))
 		r := stepOf(t, got, "service")
-		if !ok || r.Status != StatusChanged || r.Detail != "enabled berthy.service" || f.restarts != 0 || !f.ran("systemctl enable berthy") {
+		if !ok || r.Status != StatusChanged || r.Detail != "enabled kedgr.service" || f.restarts != 0 || !f.ran("systemctl enable kedgr") {
 			t.Fatalf("service = %+v restarts=%d", r, f.restarts)
 		}
 	})
@@ -1448,7 +1448,7 @@ func TestServiceStep(t *testing.T) {
 		f.probe = with(without(f.probe, "bin_sha="), "bin_sha="+strings.Repeat("9", 64))
 		got, ok := runSteps(agentSession(t, f, exe, false, nil))
 		r := stepOf(t, got, "service")
-		if !ok || r.Detail != "restarted berthy.service (binary changed)" {
+		if !ok || r.Detail != "restarted kedgr.service (binary changed)" {
 			t.Fatalf("service = %+v", r)
 		}
 		sw, _ := f.find("mv -f " + binPath + ".new")
@@ -1474,24 +1474,24 @@ func TestActivateSucceeds(t *testing.T) {
 		t.Fatalf("scripts = %q", s)
 	}
 	for _, want := range []string{
-		"cp -p /usr/local/bin/berthy /usr/local/bin/berthy.prev", "mv -f /usr/local/bin/berthy.new /usr/local/bin/berthy",
-		"cp -p /etc/berthy/agent.json /etc/berthy/agent.json.prev", "mv -f /etc/berthy/agent.json.new /etc/berthy/agent.json",
+		"cp -p /usr/local/bin/kedgr /usr/local/bin/kedgr.prev", "mv -f /usr/local/bin/kedgr.new /usr/local/bin/kedgr",
+		"cp -p /etc/kedgr/agent.json /etc/kedgr/agent.json.prev", "mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json",
 	} {
 		if !strings.Contains(s[0], want) {
 			t.Errorf("swap lacks %q:\n%s", want, s[0])
 		}
 	}
-	for _, want := range []string{"systemctl restart berthy", guardProbePath, "agent setup-probe health --listen '" + listenIP + ":7710'", "date +%s", "systemctl show --property=ActiveState --value berthy"} {
+	for _, want := range []string{"systemctl restart kedgr", guardProbePath, "agent setup-probe health --listen '" + listenIP + ":7710'", "date +%s", "systemctl show --property=ActiveState --value kedgr"} {
 		if !strings.Contains(s[1], want) {
 			t.Errorf("restart lacks %q:\n%s", want, s[1])
 		}
 	}
 	// A service that crash-looped hit its start limit: the restart has to clear it first, or systemd refuses it as too quick.
-	reset, restart := strings.Index(s[1], "systemctl reset-failed berthy"), strings.Index(s[1], "systemctl restart berthy")
+	reset, restart := strings.Index(s[1], "systemctl reset-failed kedgr"), strings.Index(s[1], "systemctl restart kedgr")
 	if reset < 0 || reset > restart {
 		t.Errorf("reset-failed does not come before the restart:\n%s", s[1])
 	}
-	if f.ran("journalctl") || slices.Contains(f.scripts(), "systemctl stop berthy") {
+	if f.ran("journalctl") || slices.Contains(f.scripts(), "systemctl stop kedgr") {
 		t.Errorf("a rollback ran")
 	}
 }
@@ -1501,13 +1501,13 @@ func TestActivateWithNothingStagedOnlyRestarts(t *testing.T) {
 	if err := activate(t, f, Staged{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.calls) != 1 || !strings.Contains(f.calls[0].script, "systemctl restart berthy") || f.ran("mv -f") {
+	if len(f.calls) != 1 || !strings.Contains(f.calls[0].script, "systemctl restart kedgr") || f.ran("mv -f") {
 		t.Fatalf("scripts = %q", f.scripts())
 	}
 }
 
 func TestActivateRollsBackWhenTheAgentDoesNotAnswer(t *testing.T) {
-	f := &agentFake{prevBin: true, prevCfg: true, waits: []int{1, 0}, journal: "key file must belong to the user running this command (uid 0); it belongs to uid 1000\nberthy.service: Failed with result 'exit-code'.\n"}
+	f := &agentFake{prevBin: true, prevCfg: true, waits: []int{1, 0}, journal: "key file must belong to the user running this command (uid 0); it belongs to uid 1000\nkedgr.service: Failed with result 'exit-code'.\n"}
 	err := activate(t, f, Staged{Binary: true, Config: true})
 	var ae *ActivateError
 	if !errors.As(err, &ae) {
@@ -1526,7 +1526,7 @@ func TestActivateRollsBackWhenTheAgentDoesNotAnswer(t *testing.T) {
 			journalScript = sc
 		}
 	}
-	if journalScript != "journalctl -u berthy -n 20 --no-pager -o cat 2>&1" {
+	if journalScript != "journalctl -u kedgr -n 20 --no-pager -o cat 2>&1" {
 		t.Errorf("journal command = %q", journalScript)
 	}
 	if ae.ConfigOutcome != ConfigPrevious {
@@ -1537,7 +1537,7 @@ func TestActivateRollsBackWhenTheAgentDoesNotAnswer(t *testing.T) {
 		switch {
 		case strings.Contains(sc, "cp -p"):
 			order = append(order, "swap")
-		case strings.HasPrefix(sc, "journalctl -u berthy -n 20 --no-pager"):
+		case strings.HasPrefix(sc, "journalctl -u kedgr -n 20 --no-pager"):
 			order = append(order, "journal")
 		case strings.Contains(sc, ".prev") && strings.Contains(sc, "mv -f"):
 			order = append(order, "back")
@@ -1556,7 +1556,7 @@ func TestActivateRollsBackWhenTheAgentDoesNotAnswer(t *testing.T) {
 	if back != "/bin/sh "+guardPath+" yes yes now" {
 		t.Errorf("guard = %q", back)
 	}
-	if slices.Contains(f.scripts(), "systemctl stop berthy") {
+	if slices.Contains(f.scripts(), "systemctl stop kedgr") {
 		t.Errorf("the service was stopped although the previous agent was put back")
 	}
 }
@@ -1650,7 +1650,7 @@ func TestCLIConfigStep(t *testing.T) {
 			t.Fatalf("cli_config = %+v", r)
 		}
 		c, err := agentclient.ParseConfig(mustRead(t, path))
-		if err != nil || c.Projects["shop"].Environments["p5"] != (agentclient.Environment{URL: "http://" + listenIP + ":7710", TokenEnv: "BERTHY_SHOP_P5_TOKEN"}) {
+		if err != nil || c.Projects["shop"].Environments["p5"] != (agentclient.Environment{URL: "http://" + listenIP + ":7710", TokenEnv: "KEDGR_SHOP_P5_TOKEN"}) {
 			t.Fatalf("config = %+v %v", c, err)
 		}
 		if st, _ := os.Stat(path); !modeIs(st, 0o600) {
@@ -1705,8 +1705,8 @@ func TestCLIConfigStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := agentclient.ParseConfig(mustRead(t, filepath.Join(dir, "berthy", "config.json")))
-		if r.Status != StatusChanged || err != nil || c.Projects["shop"].Environments["p5"] != (agentclient.Environment{URL: "http://" + listenIP + ":7710", TokenEnv: "BERTHY_SHOP_P5_TOKEN"}) {
+		c, err := agentclient.ParseConfig(mustRead(t, filepath.Join(dir, "kedgr", "config.json")))
+		if r.Status != StatusChanged || err != nil || c.Projects["shop"].Environments["p5"] != (agentclient.Environment{URL: "http://" + listenIP + ":7710", TokenEnv: "KEDGR_SHOP_P5_TOKEN"}) {
 			t.Fatalf("cli_config = %+v, %v", r, err)
 		}
 	})
@@ -1719,7 +1719,7 @@ func TestCLIConfigStep(t *testing.T) {
 		var got []StepResult
 		Run(context.Background(), s, []Step{{"connect", connectStep}, {"check", checkStep}, {"cli_config", cliConfigStep}}, func(r StepResult) { got = append(got, r) })
 		r := stepOf(t, got, "cli_config")
-		if want := `add {"url": "http://` + listenIP + `:7710", "token_env": "BERTHY_SHOP_P5_TOKEN"} as projects.shop.environments.p5 of the CLI configuration: there is no default location, so give --config or set BERTHY_CONFIG`; r.Status != StatusSkipped || r.Detail != want {
+		if want := `add {"url": "http://` + listenIP + `:7710", "token_env": "KEDGR_SHOP_P5_TOKEN"} as projects.shop.environments.p5 of the CLI configuration: there is no default location, so give --config or set KEDGR_CONFIG`; r.Status != StatusSkipped || r.Detail != want {
 			t.Fatalf("cli_config = %+v", r)
 		}
 	})
@@ -1734,7 +1734,7 @@ func TestCLIConfigStepWritesTheEnvironmentUnderItsProject(t *testing.T) {
 	if r := stepOf(t, got, "cli_config"); r.Status != StatusChanged {
 		t.Fatalf("cli_config = %+v", r)
 	}
-	if want := `{"projects":{"shop":{"environments":{"p5":{"url":"http://` + listenIP + `:7710","token_env":"BERTHY_SHOP_P5_TOKEN"}}}}}`; compactJSON(t, mustRead(t, path)) != compactJSON(t, []byte(want)) {
+	if want := `{"projects":{"shop":{"environments":{"p5":{"url":"http://` + listenIP + `:7710","token_env":"KEDGR_SHOP_P5_TOKEN"}}}}}`; compactJSON(t, mustRead(t, path)) != compactJSON(t, []byte(want)) {
 		t.Fatalf("the file is %s, want %s", mustRead(t, path), want)
 	}
 }
@@ -1752,7 +1752,7 @@ func TestCLIConfigStepKeepsOtherProjects(t *testing.T) {
 		t.Fatalf("cli_config = %+v", r)
 	}
 	want := `{"projects":{` +
-		`"shop":{"environments":{"dev":{"url":"http://10.2.2.2:7710","token_env":"SHOP_DEV"},"p5":{"url":"http://` + listenIP + `:7710","token_env":"BERTHY_SHOP_P5_TOKEN"}}},` +
+		`"shop":{"environments":{"dev":{"url":"http://10.2.2.2:7710","token_env":"SHOP_DEV"},"p5":{"url":"http://` + listenIP + `:7710","token_env":"KEDGR_SHOP_P5_TOKEN"}}},` +
 		`"sliceup":{"environments":{"p5":{"url":"http://10.1.1.1:7710","token_env":"SU_P5"},"prod":{"url":"http://10.1.1.1:7710","token_env":"SU_PROD"}}}}}`
 	if got := compactJSON(t, mustRead(t, path)); got != compactJSON(t, []byte(want)) {
 		t.Fatalf("the file is %s, want %s", got, want)
@@ -1827,7 +1827,7 @@ func compactJSON(t *testing.T, b []byte) string {
 }
 
 func TestDefaultTokenEnv(t *testing.T) {
-	for env, want := range map[string]string{"p5": "BERTHY_SHOP_P5_TOKEN", "my-env": "BERTHY_SHOP_MY_ENV_TOKEN", "prod": "BERTHY_SHOP_PROD_TOKEN"} {
+	for env, want := range map[string]string{"p5": "KEDGR_SHOP_P5_TOKEN", "my-env": "KEDGR_SHOP_MY_ENV_TOKEN", "prod": "KEDGR_SHOP_PROD_TOKEN"} {
 		if got := DefaultTokenEnv("shop", env); got != want {
 			t.Errorf("DefaultTokenEnv(%q) = %q, want %q", env, got, want)
 		}
@@ -1845,7 +1845,7 @@ func TestVerifyStep(t *testing.T) {
 	withToken := func(o *Options) {
 		o.CLIConfig = ""
 		o.Getenv = func(n string) string {
-			if n == "BERTHY_SHOP_P5_TOKEN" {
+			if n == "KEDGR_SHOP_P5_TOKEN" {
 				return token
 			}
 			return ""
@@ -1958,7 +1958,7 @@ func TestVerifyStep(t *testing.T) {
 				panic("no token, no doctor")
 			}
 		})
-		if r.Status != StatusOK || r.Detail != "the agent answers; run berthy doctor with an admin token to check it fully" {
+		if r.Status != StatusOK || r.Detail != "the agent answers; run kedgr doctor with an admin token to check it fully" {
 			t.Fatalf("verify = %+v", r)
 		}
 		c, ok := f.find("agent setup-probe health --listen '" + listenIP + ":7710'")
@@ -1996,9 +1996,9 @@ func TestHTTPDoctorTellsUnreachableFromRefused(t *testing.T) {
 
 func TestParseFactsOfTheAgent(t *testing.T) {
 	f := ParseFacts(strings.Join([]string{
-		"bin_sha=abc", "user=998", "user_groups=berthy docker", "unit_sha=def", "service_active=active", "service_enabled=enabled",
-		"key_sha=123", "key_stat=32 berthy:berthy 600", "data_dir_stat=berthy:berthy 700", "state_dir_stat=berthy:berthy 700",
-		"state_db=yes", "state_foreign=yes", "agent_config=yes", "agent_config_stat=berthy:berthy 600",
+		"bin_sha=abc", "user=998", "user_groups=kedgr docker", "unit_sha=def", "service_active=active", "service_enabled=enabled",
+		"key_sha=123", "key_stat=32 kedgr:kedgr 600", "data_dir_stat=kedgr:kedgr 700", "state_dir_stat=kedgr:kedgr 700",
+		"state_db=yes", "state_foreign=yes", "agent_config=yes", "agent_config_stat=kedgr:kedgr 600",
 	}, "\n"))
 	if f.BinSHA != "abc" || !f.UserExists || len(f.UserGroups) != 2 || f.UnitSHA != "def" || !f.ServiceActive || !f.ServiceEnabled ||
 		f.DataDirStat != wantPrivateDir || !f.AgentConfig || f.AgentConfigStat != wantPrivate {
@@ -2008,7 +2008,7 @@ func TestParseFactsOfTheAgent(t *testing.T) {
 	if empty.UserExists || empty.ServiceActive || empty.ServiceEnabled {
 		t.Fatalf("empty = %+v", empty)
 	}
-	server := &agentFake{probe: []string{"key_sha=123", "key_stat=32 berthy:berthy 600", "state_dir_stat=berthy:berthy 700", "state_db=yes", "state_foreign=yes"}}
+	server := &agentFake{probe: []string{"key_sha=123", "key_stat=32 kedgr:kedgr 600", "state_dir_stat=kedgr:kedgr 700", "state_db=yes", "state_foreign=yes"}}
 	paths, err := probePaths(context.Background(), server, stateDir, keyPath)
 	if err != nil || !paths.KeyExists || paths.KeySHA != "123" || paths.KeyStat != "32 "+wantPrivate || paths.StateDirStat != wantPrivateDir || !paths.StateDB || !paths.StateForeign {
 		t.Fatalf("path facts = %+v, %v", paths, err)
@@ -2024,19 +2024,19 @@ func TestProbeOfTheAgentOnlyReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := f.scripts[0] + f.scripts[1]
-	for _, bad := range []string{"mktemp", "chown", "chmod", "mv ", "rm ", "useradd", "cat /var/lib/berthy/key", "cat \"$k\"", "cat /etc/berthy"} {
+	for _, bad := range []string{"mktemp", "chown", "chmod", "mv ", "rm ", "useradd", "cat /var/lib/kedgr/key", "cat \"$k\"", "cat /etc/kedgr"} {
 		if strings.Contains(script, bad) {
 			t.Errorf("the probe contains %q", bad)
 		}
 	}
-	for _, want := range []string{"sha256sum", "id -nG berthy", "systemctl is-active berthy", "state.db", "key_sha"} {
+	for _, want := range []string{"sha256sum", "id -nG kedgr", "systemctl is-active kedgr", "state.db", "key_sha"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("the probe lacks %q", want)
 		}
 	}
 	// The state may be restored before setup creates the user: files must count as foreign then, not be skipped because
 	// find does not know the user's name.
-	if strings.Contains(script, "! -user berthy") || !strings.Contains(script, `id -u berthy`) || !strings.Contains(script, "-mindepth 1") {
+	if strings.Contains(script, "! -user kedgr") || !strings.Contains(script, `id -u kedgr`) || !strings.Contains(script, "-mindepth 1") {
 		t.Errorf("state ownership is probed by a user name find may not know:\n%s", script)
 	}
 	if strings.Contains(script, "%!") {

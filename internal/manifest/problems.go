@@ -11,7 +11,7 @@ import (
 type Problem struct {
 	Path    string `json:"path,omitempty"`   // where it is, as a dotted path into the manifest: "apps.api.roles.web.port"; "" when it is about the whole
 	Message string `json:"message"`          // what is wrong, worded as Validate words it today
-	File    string `json:"file,omitempty"`   // "berthy.yml" or "berthy.prod.yml" once Load has placed it; "" before
+	File    string `json:"file,omitempty"`   // "kedgr.yml" or "kedgr.prod.yml" once Load has placed it; "" before
 	Line    int    `json:"line,omitempty"`   // 1-based; 0 when unknown
 	Column  int    `json:"column,omitempty"` // 1-based; 0 when unknown
 }

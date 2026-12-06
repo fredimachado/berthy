@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/logctx"
+	"kedgr/internal/logctx"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -109,7 +109,7 @@ func sampleRecord(body string) LogRecord {
 		Time:     time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
 		Severity: SeverityWarn,
 		Body:     body,
-		Attrs:    []Attr{String("berthy.environment", "prod"), String("berthy.app", "api"), Int("berthy.operation.duration_ms", 48000)},
+		Attrs:    []Attr{String("kedgr.environment", "prod"), String("kedgr.app", "api"), Int("kedgr.operation.duration_ms", 48000)},
 	}
 }
 
@@ -134,7 +134,7 @@ func TestLogsPostsProtobufRecordsWithHeadersAndResource(t *testing.T) {
 	for _, kv := range req.request.GetResourceLogs()[0].GetResource().GetAttributes() {
 		resource[kv.GetKey()] = kv.GetValue().GetStringValue()
 	}
-	if resource["berthy.project"] != "demo" || resource["service.name"] != "berthy-agent" || resource["deployment.environment.name"] != "lab" || resource["host.name"] == "" {
+	if resource["kedgr.project"] != "demo" || resource["service.name"] != "kedgr-agent" || resource["deployment.environment.name"] != "lab" || resource["host.name"] == "" {
 		t.Fatalf("resource %v", resource)
 	}
 	recs := rc.records()
@@ -149,11 +149,11 @@ func TestLogsPostsProtobufRecordsWithHeadersAndResource(t *testing.T) {
 	var duration int64
 	for _, kv := range first.GetAttributes() {
 		attrs[kv.GetKey()] = kv.GetValue().GetStringValue()
-		if kv.GetKey() == "berthy.operation.duration_ms" {
+		if kv.GetKey() == "kedgr.operation.duration_ms" {
 			duration = kv.GetValue().GetIntValue()
 		}
 	}
-	if attrs["berthy.environment"] != "prod" || attrs["berthy.app"] != "api" || duration != 48000 {
+	if attrs["kedgr.environment"] != "prod" || attrs["kedgr.app"] != "api" || duration != 48000 {
 		t.Fatalf("attributes %v duration %d", attrs, duration)
 	}
 	if second.GetBody().GetStringValue() != "deploy succeeded" || second.GetSeverityNumber() != logspb.SeverityNumber_SEVERITY_NUMBER_INFO || second.GetSeverityText() != "INFO" {

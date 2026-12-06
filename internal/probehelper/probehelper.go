@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
 )
 
 const (

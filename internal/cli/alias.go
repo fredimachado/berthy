@@ -11,9 +11,9 @@ import (
 	"slices"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 )
 
 // deploymentCommands are the commands runDeployment serves: they call the agent and read their own flags.
@@ -38,7 +38,7 @@ var commandSummaries = map[string]string{
 	"help":          "List commands and their summaries",
 	"version":       "Print the CLI version and platform",
 	"docs":          "Print the manifest reference",
-	"skill":         "Print or install the Berthy skill",
+	"skill":         "Print or install the Kedgr skill",
 	"mcp":           "Run the MCP server on standard input and output",
 	"ui":            "Open the terminal UI",
 	"setup":         "Prepare a server and install or upgrade the agent",
@@ -56,8 +56,8 @@ var commandSummaries = map[string]string{
 	"exec":          "Run a command in a running container",
 	"run":           "Run a command in a new container of the applied release",
 	"prune":         "Remove old images and stopped containers",
-	"remove":        "Take down an app and remove its Berthy resources",
-	"destroy":       "Remove everything Berthy created in the environment",
+	"remove":        "Take down an app and remove its Kedgr resources",
+	"destroy":       "Remove everything Kedgr created in the environment",
 	"wait":          "Wait for an app to become healthy",
 	"history":       "Show an app's releases and failed deploys",
 	"diagnostics":   "Show evidence of a failed operation",
@@ -97,7 +97,7 @@ var builtinCommands = slices.Concat(publicCommands, helperCommands)
 
 // checkAliases reports the first alias, in name order, that the CLI cannot run. An alias may not take the name of a built-in
 // command. Its first word must be a command that talks to an agent, not another alias. It may not set -e, --config or
-// --environment, because the environment comes from the command line or BERTHY_ENV. Each error names the alias.
+// --environment, because the environment comes from the command line or KEDGR_ENV. Each error names the alias.
 func checkAliases(aliases map[string]string) error {
 	for _, name := range slices.Sorted(maps.Keys(aliases)) {
 		words := strings.Fields(aliases[name])
@@ -119,7 +119,7 @@ func checkAliases(aliases map[string]string) error {
 				break
 			}
 			if w == "-e" || w == "--project" || w == "--config" || w == "--environment" {
-				return fmt.Errorf("alias %s: %s is not allowed; the environment is given on the command line or by BERTHY_ENV", name, w)
+				return fmt.Errorf("alias %s: %s is not allowed; the environment is given on the command line or by KEDGR_ENV", name, w)
 			}
 			if aliasDefFlagTakesValue(words[0], w) {
 				i++
@@ -191,13 +191,13 @@ func expandAlias(cmd string, args []string) (expanded []string, dir string, inte
 	if env == "" {
 		// Aliases live in the manifest, and an overlay is per environment, so -e is needed to read them. Without -e the CLI cannot
 		// tell a typo from an alias, so the message says both.
-		if _, statErr := os.Stat(filepath.Join(dir, "berthy.yml")); statErr == nil {
+		if _, statErr := os.Stat(filepath.Join(dir, "kedgr.yml")); statErr == nil {
 			return nil, "", nil, false, fmt.Errorf("unknown command %s (an alias of the manifest needs -e)", cmd)
 		}
 		return nil, "", nil, false, unknown
 	}
 	if fromVariable && !scope.ValidEnvironment(env) {
-		return nil, "", nil, false, fmt.Errorf("BERTHY_ENV is not a valid environment")
+		return nil, "", nil, false, fmt.Errorf("KEDGR_ENV is not a valid environment")
 	}
 	m, err := manifest.Load(dir, env)
 	if errors.Is(err, fs.ErrNotExist) {

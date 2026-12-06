@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"berthy/internal/metrics"
+	"kedgr/internal/metrics"
 )
 
 // Func is a Check whose run is a function.
@@ -45,7 +45,7 @@ func (f Func) Run(ctx context.Context) Result {
 }
 
 // probeUserAgent identifies the agent's probes to the services they check.
-const probeUserAgent = "berthy-probe"
+const probeUserAgent = "kedgr-probe"
 
 // DialFunc opens a network connection. Nil means a net.Dialer.
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)

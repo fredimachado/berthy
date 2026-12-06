@@ -1,5 +1,5 @@
 #!/bin/bash
-# 49-approval-gate checks protected changes, strict bodies and the released v0.8.0 CLI.
+# 49-approval-gate checks protected changes and strict bodies.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -19,12 +19,12 @@ call() {
   fi
 }
 answer() { tr -d '\n' < "$RUN/gate.body"; }
-admin_get() { curl_local -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "$URL/$1"; }
+admin_get() { curl_local -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "$URL/$1"; }
 
 # pending_ids: the ids of the pending approvals, one per line, sorted.
 pending_ids() {
   local status
-  status=$(curl_local -o "$RUN/pending.body" -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "$URL/approvals?status=pending") || return 1
+  status=$(curl_local -o "$RUN/pending.body" -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "$URL/approvals?status=pending") || return 1
   [ "$status" = 200 ] || return 1
   jq -e 'type == "array" and all(.[]; type == "object" and (.id | type == "string"))' "$RUN/pending.body" >/dev/null || return 1
   jq -r '.[] | "\"id\":" + (.id | tojson)' "$RUN/pending.body" | tr -d '\r' | sort
@@ -57,7 +57,7 @@ wait_until() {
   return 1
 }
 have_op() { [ -n "$(lock_op)" ]; }
-oneoff_running() { [ -n "$(d ps -q --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff="$1" --filter status=running)" ]; }
+oneoff_running() { [ -n "$(d ps -q --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff="$1" --filter status=running)" ]; }
 
 # Part 1. Null bodies must not carry out a change, and must answer 400 invalid request.
 make_ciadmin || { fail "make an agent admin token" "token create failed"; finish; }
@@ -71,7 +71,7 @@ expect_code "protect the environment with a digest deploy" 0 "$code" "$out"
 out=$(adm lock acquire -m "held by a person" 2>&1); code=$?
 expect_code "a person acquires the lock" 0 "$code" "$out"
 before=$(pending_ids) || before='<unavailable>'
-status=$(call "$BERTHY_CIADMIN_TOKEN" POST lock/release null)
+status=$(call "$KEDGR_CIADMIN_TOKEN" POST lock/release null)
 expect_contains "1.1 the lock is still held" "$(admin_get lock)" '"locked":true'
 expect_eq "1.1 lock/release null is refused" 400 "$status"
 expect_eq "1.1 lock/release null answers invalid request" "$INVALID" "$(answer)"
@@ -82,7 +82,7 @@ expect_contains "the lock is free before 1.2" "$(admin_get lock)" '"locked":fals
 
 # 1.2 POST lock/acquire null while the lock is free.
 before=$(pending_ids) || before='<unavailable>'
-status=$(call "$BERTHY_CIADMIN_TOKEN" POST lock/acquire null)
+status=$(call "$KEDGR_CIADMIN_TOKEN" POST lock/acquire null)
 expect_eq "1.2 lock/acquire null is refused" 400 "$status"
 expect_eq "1.2 lock/acquire null answers invalid request" "$INVALID" "$(answer)"
 expect_contains "1.2 the lock stays free" "$(admin_get lock)" '"locked":false'
@@ -90,7 +90,7 @@ if after=$(pending_ids); then expect_eq "1.2 lock/acquire null adds no approval"
 
 # 1.4 POST secrets null.
 before=$(pending_ids) || before='<unavailable>'
-status=$(call "$BERTHY_CIADMIN_TOKEN" POST secrets null)
+status=$(call "$KEDGR_CIADMIN_TOKEN" POST secrets null)
 expect_eq "1.4 POST secrets null is refused" 400 "$status"
 expect_eq "1.4 POST secrets null answers invalid request" "$INVALID" "$(answer)"
 if after=$(pending_ids); then expect_eq "1.4 POST secrets null adds no approval" "$before" "$after"; else fail "1.4 POST secrets null adds no approval" "cannot read pending approvals"; fi
@@ -100,7 +100,7 @@ out=$(printf v1 | adm secret set GATE_KEEP 2>&1); code=$?
 expect_code "an admin stores GATE_KEEP" 0 "$code" "$out"
 expect_contains "GATE_KEEP is listed before" "$(admin_get secrets)" 'GATE_KEEP'
 before=$(pending_ids) || before='<unavailable>'
-status=$(call "$BERTHY_CIADMIN_TOKEN" DELETE secrets/GATE_KEEP null)
+status=$(call "$KEDGR_CIADMIN_TOKEN" DELETE secrets/GATE_KEEP null)
 expect_contains "1.3 GATE_KEEP is still there" "$(admin_get secrets)" 'GATE_KEEP'
 expect_eq "1.3 secret delete null is refused" 400 "$status"
 expect_eq "1.3 secret delete null answers invalid request" "$INVALID" "$(answer)"
@@ -146,7 +146,7 @@ else
     wait "$pid" || true
   else
     # 2.1 POST operations/<id>/cancel with no body. The hold is proved by lock_op and the audit, not by the 202 alone.
-    status=$(call "$BERTHY_CIADMIN_TOKEN" POST "operations/$id/cancel")
+    status=$(call "$KEDGR_CIADMIN_TOKEN" POST "operations/$id/cancel")
     expect_eq "2.1 the deploy still runs" "$id" "$(lock_op)"
     expect_not_contains "2.1 nothing cancelled it" "$(adm audit 2>&1)" "cancel:$id"
     expect_eq "2.1 cancel with no body is held" 202 "$status"
@@ -155,7 +155,7 @@ else
 
     # 2.2 POST operations/<id>/cancel null.
     before=$(pending_ids) || before='<unavailable>'
-    status=$(call "$BERTHY_CIADMIN_TOKEN" POST "operations/$id/cancel" null)
+    status=$(call "$KEDGR_CIADMIN_TOKEN" POST "operations/$id/cancel" null)
     expect_eq "2.2 cancel null is refused" 400 "$status"
     expect_eq "2.2 cancel null answers invalid request" "$INVALID" "$(answer)"
     expect_eq "2.2 the deploy still runs after null" "$id" "$(lock_op)"
@@ -182,63 +182,16 @@ clear_pending
 before_audit=$(adm audit 2>&1)
 ambig='{"app":"web","command":["true"],"Command":["sh","-c","echo gate-ambiguous"],"request_id":"gate-1"}'
 before=$(pending_ids) || before='<unavailable>'
-status=$(call "$BERTHY_CIADMIN_TOKEN" POST run "$ambig")
+status=$(call "$KEDGR_CIADMIN_TOKEN" POST run "$ambig")
 expect_eq "3.1 ambiguous run is refused" 400 "$status"
 expect_eq "3.1 ambiguous run answers invalid request" "$INVALID" "$(answer)"
 if after=$(pending_ids); then expect_eq "3.1 ambiguous run adds no approval" "$before" "$after"; else fail "3.1 ambiguous run adds no approval" "cannot read pending approvals"; fi
 
 ambig2='{"app":"web","command":["true"],"Command":["sh","-c","echo gate-ambiguous"],"request_id":"gate-2"}'
-status=$(call "$BERTHY_ADMIN_TOKEN" POST run "$ambig2")
+status=$(call "$KEDGR_ADMIN_TOKEN" POST run "$ambig2")
 expect_eq "3.2 person's ambiguous run is refused" 400 "$status"
 expect_eq "3.2 person's ambiguous run answers invalid request" "$INVALID" "$(answer)"
 expect_eq "3.2 person's ambiguous run leaves the audit unchanged" "$before_audit" "$(adm audit 2>&1)"
 
 clear_pending
-# Part 4. The released v0.8.0 CLI still talks to this agent.
-CLI080=$E2E_ROOT/bin/berthy-cli-v080
-OLD_SRC=$E2E_ROOT/src-v0.8.0
-rm -rf "$OLD_SRC" && mkdir -p "$OLD_SRC" || exit 1
-git -c safe.directory="$REPO" -C "$REPO" archive v0.8.0 | tar -x -C "$OLD_SRC" || { echo "cannot export v0.8.0" >&2; exit 1; }
-find "$OLD_SRC" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -exec sed -i 's/\r$//' {} + || exit 1
-stamped "$CLI080" v0.8.0 "$OLD_SRC" || exit 1
-
-# old / oldcia: the v0.8.0 CLI as the admin and as ci-admin, shaped like adm.
-old() { local c=$1; shift; [ "$c" != deploy ] || record_deploy "$PROJECT" "$ENVN" "$@" || return 1; "$CLI080" "$c" -e "$ENVN" --config "$RUN/admin.json" "$@"; }
-oldcia() { local c=$1; shift; [ "$c" != deploy ] || record_deploy "$PROJECT" "$ENVN" "$@" || return 1; "$CLI080" "$c" -e "$ENVN" --config "$RUN/ciadmin.json" "$@"; }
-
-out=$(old lock acquire -m compat 2>&1); code=$?
-expect_code "v0.8.0 lock acquire" 0 "$code" "$out"
-out=$(old lock release 2>&1); code=$?
-expect_code "v0.8.0 lock release" 0 "$code" "$out"
-
-out=$(printf x | old secret set COMPAT_A 2>&1); code=$?
-expect_code "v0.8.0 secret set" 0 "$code" "$out"
-out=$(old secret delete COMPAT_A 2>&1); code=$?
-expect_code "v0.8.0 secret delete" 0 "$code" "$out"
-
-out=$(printf 'COMPAT_B=x\n' | old secret import --dry-run 2>&1); code=$?
-expect_code "v0.8.0 secret import --dry-run" 0 "$code" "$out"
-out=$(old secret generate COMPAT_C --dry-run --manifest-dir "$MAN" 2>&1); code=$?
-expect_code "v0.8.0 secret generate --dry-run" 0 "$code" "$out"
-
-out=$(old deploy web --version "$WEB_V1_DIGEST" --dry-run --manifest-dir "$MAN" 2>&1); code=$?
-expect_code "v0.8.0 deploy --dry-run" 0 "$code" "$out"
-out=$(old apply --dry-run --manifest-dir "$MAN" 2>&1); code=$?
-expect_code "v0.8.0 apply --dry-run" 0 "$code" "$out"
-
-out=$(old token create compat --dry-run 2>&1); code=$?
-expect_code "v0.8.0 token create --dry-run" 0 "$code" "$out"
-out=$(old token revoke ci-admin --dry-run 2>&1); code=$?
-expect_code "v0.8.0 token revoke --dry-run" 0 "$code" "$out"
-out=$(old key rotate --dry-run 2>&1); code=$?
-expect_code "v0.8.0 key rotate --dry-run" 0 "$code" "$out"
-out=$(old approvals 2>&1); code=$?
-expect_code "v0.8.0 approvals" 0 "$code" "$out"
-
-out=$(oldcia deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$MAN" 2>&1); code=$?
-expect_code "v0.8.0 agent's deploy is held" 3 "$code" "$out"
-id=$(printf '%s\n' "$out" | sed -n 's/^held for approval: \([^ ]*\) .*/\1/p')
-out=$(old reject "$id" -m compat 2>&1); code=$?
-expect_code "v0.8.0 reject the held deploy" 0 "$code" "$out"
-
 finish

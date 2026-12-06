@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func newGet(path, token string) *http.Request {
@@ -169,7 +169,7 @@ func TestAnAgentTokenCannotManageTokensAndIsNeverHeld(t *testing.T) {
 			{"DELETE", "/tokens/victim", `{"dry_run":true}`},
 		} {
 			w := f.call(call[0], call[1], apAgentAdmin, call[2])
-			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "an agent token cannot manage tokens") || w.Header().Get("Berthy-Approval") != "" {
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "an agent token cannot manage tokens") || w.Header().Get("Kedgr-Approval") != "" {
 				t.Fatalf("protected=%v %v: %d %v %s", protected, call, w.Code, w.Header(), w.Body.String())
 			}
 		}
@@ -248,7 +248,7 @@ func TestANameIsUniqueAcrossTheFileAndTheAPI(t *testing.T) {
 func TestATokenOfTheFileCannotBeRevokedThroughTheAPI(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
 	w := f.call("DELETE", "/tokens/ci", apAdminToken, `{}`)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "token ci is defined in /etc/berthy/agent.json; remove it there") {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "token ci is defined in /etc/kedgr/agent.json; remove it there") {
 		t.Fatalf("revoke: %d %s", w.Code, w.Body.String())
 	}
 	if w := f.call("DELETE", "/tokens/nobody", apAdminToken, `{}`); w.Code != http.StatusNotFound {
@@ -481,7 +481,7 @@ func TestTheExpiryCheckWarnsFourteenDaysBefore(t *testing.T) {
 		t.Fatalf("15 days: %+v", r)
 	}
 	r := tokenResult(expires(13*day+12*time.Hour), now)
-	if r.State != monitor.Warning || r.Detail != "token ci expires in 13d (2026-12-02): create a new one with berthy token create" {
+	if r.State != monitor.Warning || r.Detail != "token ci expires in 13d (2026-12-02): create a new one with kedgr token create" {
 		t.Fatalf("13 days: %+v", r)
 	}
 	if r := tokenResult(expires(-time.Hour), now); r.State != monitor.Warning || !strings.Contains(r.Detail, "expired on 2026-11-18") {

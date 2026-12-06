@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 )
 
 func TestRemovalPreservesAmbiguousSSHContext(t *testing.T) {
@@ -28,7 +28,7 @@ func TestRemovalPreservesAmbiguousSSHContext(t *testing.T) {
 		}
 	})
 	after, err := os.ReadFile(opts.CLIConfig)
-	want := "berthy context remove --project alpha -e dev --config " + shellQuote(opts.CLIConfig)
+	want := "kedgr context remove --project alpha -e dev --config " + shellQuote(opts.CLIConfig)
 	if !ok || report.Status != StatusSkipped || !strings.Contains(report.Detail, want) || !bytes.Equal(before, after) || err != nil {
 		t.Fatalf("SSH removal: success=%t, context=%q, result=%+v, read error=%v", ok, after, report, err)
 	}
@@ -143,7 +143,7 @@ func TestRemovalFinishesLocalContextAfterServerCleanup(t *testing.T) {
 			}
 			switch name {
 			case "other server":
-				if !strings.Contains(detail, "berthy context remove --project alpha -e dev") {
+				if !strings.Contains(detail, "kedgr context remove --project alpha -e dev") {
 					t.Fatalf("missing explicit removal advice: %q", detail)
 				}
 			case "sibling remains":

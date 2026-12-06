@@ -1,9 +1,9 @@
-// Package systemd carries the systemd unit of the agent, so berthy setup installs exactly the file the repository ships.
+// Package systemd carries the systemd unit of the agent, so kedgr setup installs exactly the file the repository ships.
 package systemd
 
 import _ "embed"
 
-// Unit is the content of berthy.service.
+// Unit is the content of kedgr.service.
 //
-//go:embed berthy.service
+//go:embed kedgr.service
 var Unit []byte

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/keywrap"
-	"berthy/internal/scope"
+	"kedgr/internal/api"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/scope"
 )
 
 type transportInjection struct {
@@ -103,7 +103,7 @@ func (r *journalTransportRunner) Run(ctx context.Context, script string, in io.R
 		r.calls = append(r.calls, script)
 		return Result{}, &SSHTransportError{Target: "ops@s1"}
 	}
-	if r.decided && strings.Contains(script, "systemctl restart berthy") {
+	if r.decided && strings.Contains(script, "systemctl restart kedgr") {
 		r.calls = append(r.calls, script)
 		return Result{Code: guardDecided, Stdout: []byte("guard=restored\n")}, nil
 	}
@@ -128,7 +128,7 @@ func TestJournalSSHFailurePreservesDecision(t *testing.T) {
 }
 func TestRemovalReportsSSHFailure(t *testing.T) {
 	for _, tc := range []struct{ match, step string }{
-		{"# inspect removal configuration", "check"}, {"cat /etc/berthy/agent.json", "check"}, {"# read removal record", "check"}, {"# read removal guard state", "check"}, {"# inspect removal paths", "check"}, {"# check applied apps", "check"}, {"# verify removal Docker service", "check"}, {"network ls", "check"}, {"network inspect", "check"}, {"container ls -aq", "check"}, {"service ls -q", "check"}, {"service inspect", "check"}, {"# write removal record", "check"}, {"cat > /etc/berthy/agent.json.new", "config"}, {"# remove state and keys", "state"}, {"network rm", "network"}, {"# clear removal record", "cli_config"},
+		{"# inspect removal configuration", "check"}, {"cat /etc/kedgr/agent.json", "check"}, {"# read removal record", "check"}, {"# read removal guard state", "check"}, {"# inspect removal paths", "check"}, {"# check applied apps", "check"}, {"# verify removal Docker service", "check"}, {"network ls", "check"}, {"network inspect", "check"}, {"container ls -aq", "check"}, {"service ls -q", "check"}, {"service inspect", "check"}, {"# write removal record", "check"}, {"cat > /etc/kedgr/agent.json.new", "config"}, {"# remove state and keys", "state"}, {"network rm", "network"}, {"# clear removal record", "cli_config"},
 	} {
 		t.Run(tc.match, func(t *testing.T) {
 			base, opts := newRemovalRunner(t)

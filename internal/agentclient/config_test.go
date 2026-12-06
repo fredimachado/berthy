@@ -27,7 +27,7 @@ func TestPutAddsAnEntryAndKeepsTheOthers(t *testing.T) {
 }
 
 func TestPutRefuses(t *testing.T) {
-	good := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
+	good := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "KEDGR_TEST_TOKEN"}
 	longHost := strings.Repeat("a", 64)
 	const spacedHost, escapeHost = "bad label", "rack\x1b"
 	const hostLabelRefusal = "invalid host label: a label is a name for the server, 1 to 63 ASCII letters and digits, '.', '_' or '-', starting with a letter or digit; it is not USER@SERVER"
@@ -39,11 +39,11 @@ func TestPutRefuses(t *testing.T) {
 		{"invalid project", "Bad Project", "dev", good, ""},
 		{"invalid environment", "demo", "Prod", good, ""},
 		{"project and environment too long together", strings.Repeat("p", 30), strings.Repeat("e", 30), good, ""},
-		{"URL with a user", "demo", "dev", Environment{URL: "http://user:pw@127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
-		{"URL with a query", "demo", "dev", Environment{URL: "http://127.0.0.1:9000?x=1", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
-		{"https", "demo", "dev", Environment{URL: "https://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
-		{"URL without a host", "demo", "dev", Environment{URL: "http://", TokenEnv: "BERTHY_TEST_TOKEN"}, ""},
-		{"variable with a dash", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY-TEST"}, ""},
+		{"URL with a user", "demo", "dev", Environment{URL: "http://user:pw@127.0.0.1:9000", TokenEnv: "KEDGR_TEST_TOKEN"}, ""},
+		{"URL with a query", "demo", "dev", Environment{URL: "http://127.0.0.1:9000?x=1", TokenEnv: "KEDGR_TEST_TOKEN"}, ""},
+		{"https", "demo", "dev", Environment{URL: "https://127.0.0.1:9000", TokenEnv: "KEDGR_TEST_TOKEN"}, ""},
+		{"URL without a host", "demo", "dev", Environment{URL: "http://", TokenEnv: "KEDGR_TEST_TOKEN"}, ""},
+		{"variable with a dash", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "KEDGR-TEST"}, ""},
 		{"variable with a leading digit", "demo", "dev", Environment{URL: "http://127.0.0.1:9000", TokenEnv: "1TOKEN"}, ""},
 		{"host with a space", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: spacedHost}, hostLabelRefusal},
 		{"host too long", "demo", "dev", Environment{URL: good.URL, TokenEnv: good.TokenEnv, Host: longHost}, hostLabelRefusal},
@@ -60,7 +60,7 @@ func TestPutRefuses(t *testing.T) {
 		if tc.want != "" && err.Error() != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, err, tc.want)
 		}
-		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "BERTHY-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b", "ops@192.0.2.10", "café"} {
+		for _, leaked := range []string{"user:pw", "pw", "https://", "?x=1", "KEDGR-TEST", "1TOKEN", "Bad Project", spacedHost, longHost, escapeHost, "\x1b", "ops@192.0.2.10", "café"} {
 			if strings.Contains(err.Error(), leaked) {
 				t.Errorf("%s: the refusal repeats %q: %v", tc.name, leaked, err)
 			}
@@ -74,7 +74,7 @@ func TestPutRefuses(t *testing.T) {
 func TestWriteConfigOmitsAnUnsetHost(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	var c Config
-	entry := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
+	entry := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "KEDGR_TEST_TOKEN"}
 	if _, err := c.Put("demo", "dev", entry); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestWriteConfigOmitsAnUnsetHost(t *testing.T) {
 
 func TestPutOfTheSameEntryChangesNothing(t *testing.T) {
 	c := Config{}
-	e := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"}
+	e := Environment{URL: "http://127.0.0.1:9000", TokenEnv: "KEDGR_TEST_TOKEN"}
 	if _, err := c.Put("demo", "dev", e); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestWriteConfigCreatesAPrivateFileAndReplacesAnExistingOne(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	c := Config{Projects: map[string]Project{"demo": {Environments: map[string]Environment{
-		"dev": {URL: "http://127.0.0.1:9000", TokenEnv: "BERTHY_TEST_TOKEN"},
+		"dev": {URL: "http://127.0.0.1:9000", TokenEnv: "KEDGR_TEST_TOKEN"},
 	}}}}
 	if err := WriteConfig(path, c); err != nil {
 		t.Fatal(err)
@@ -221,11 +221,11 @@ func TestWriteConfigCreatesAPrivateFileAndReplacesAnExistingOne(t *testing.T) {
 }
 
 func TestResolveAndPutShareTheURLRule(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "secret-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "secret-token")
 	good := []string{"http://127.0.0.1:9000", "http://127.0.0.1:9000/base/", "http://localhost", "http://[::1]:7710"}
 	for _, raw := range good {
 		c := Config{}
-		if _, err := c.Put("demo", "dev", Environment{URL: raw, TokenEnv: "BERTHY_TEST_TOKEN"}); err != nil {
+		if _, err := c.Put("demo", "dev", Environment{URL: raw, TokenEnv: "KEDGR_TEST_TOKEN"}); err != nil {
 			t.Errorf("Put accepted no %s: %v", raw, err)
 			continue
 		}
@@ -245,10 +245,10 @@ func TestResolveAndPutShareTheURLRule(t *testing.T) {
 	}
 	for _, raw := range bad {
 		c := Config{}
-		if _, err := c.Put("demo", "dev", Environment{URL: raw, TokenEnv: "BERTHY_TEST_TOKEN"}); err == nil {
+		if _, err := c.Put("demo", "dev", Environment{URL: raw, TokenEnv: "KEDGR_TEST_TOKEN"}); err == nil {
 			t.Errorf("Put accepted %s", raw)
 		}
-		path := writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":`+mustJSON(t, raw)+`,"token_env":"BERTHY_TEST_TOKEN"}}}}}`)
+		path := writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":`+mustJSON(t, raw)+`,"token_env":"KEDGR_TEST_TOKEN"}}}}}`)
 		if _, err := Resolve(path, Selector{Project: "demo", Environment: "dev"}); err == nil || !strings.Contains(err.Error(), "invalid agent URL") {
 			t.Errorf("Resolve of a URL Put refuses (%s): %v", raw, err)
 		}

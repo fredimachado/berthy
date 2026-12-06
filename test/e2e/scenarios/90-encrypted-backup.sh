@@ -12,7 +12,7 @@ set -uo pipefail
 . "$RUN/digests.env"
 
 # The one spelling of the seeded marker: the positive checks find it in plaintext objects, the negative ones never in sealed ones.
-marker="berthy-e2e-marker-$PROJECT-$ENVN-0123456789abcdef"
+marker="kedgr-e2e-marker-$PROJECT-$ENVN-0123456789abcdef"
 # The fixture's source image stays on the daemon (setup.sh removes only the e2e tag); it reads restored volumes.
 reader=127.0.0.1:15001/berthy-phase2/web:v1
 head_len=48   # BERTHYE1, the 8-byte key ID and the 32-byte salt
@@ -21,7 +21,7 @@ work=$RUN/enc-work
 rm -rf "$work" && mkdir -p "$work" || { fail "make the work directory" "$work"; finish; }
 
 key_hex() { od -An -v -tx1 "$1" | tr -d ' \n'; }
-# key_id FILE: the ID Berthy names a state key by, worked out here from the key file.
+# key_id FILE: the ID Kedgr names a state key by, worked out here from the key file.
 key_id() { { printf 'berthy-state-key-id\0'; cat "$1"; } | sha256sum | cut -c1-16; }
 obj() { curl_local -fsS "http://$S3_LISTEN/$S3_BUCKET/$1"; }
 put_file() { curl_local -fsS -o /dev/null -X PUT --data-binary @"$2" "http://$S3_LISTEN/$S3_BUCKET/$1"; }
@@ -47,11 +47,11 @@ set_key_id() {
 # vol_sums VOLUME: the SHA-256 of the seeded files in a volume, read with no network.
 vol_sums() { d run --rm --network none --entrypoint sh -v "$1:/v:ro" "$reader" -c 'cd /v && sha256sum blob known' 2>&1; }
 volume_exists() { d volume ls -q | grep -Fxq -- "$1"; }
-# restored_sums KEY VOLUME: vol_sums of VOLUME, only once its berthy.restored-from label shows a restore of KEY made it, so a
+# restored_sums KEY VOLUME: vol_sums of VOLUME, only once its kedgr.restored-from label shows a restore of KEY made it, so a
 # failed restore never has Docker create an unlabeled volume of that name.
 restored_sums() {
   local from
-  from=$(d volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$2" 2>/dev/null) || { echo "no volume $2"; return; }
+  from=$(d volume inspect --format '{{index .Labels "kedgr.restored-from"}}' "$2" 2>/dev/null) || { echo "no volume $2"; return; }
   [ "$from" = "$1" ] || { echo "volume $2 is not a restore of $1 (restored-from '$from')"; return; }
   vol_sums "$2"
 }
@@ -84,7 +84,7 @@ taken=$(grep -E "$into_pattern" <<<"$volumes")
 
 created_keys=()
 cleaned=
-# cleanup removes only the restored volumes whose berthy.restored-from label names a key this run created. It runs before each
+# cleanup removes only the restored volumes whose kedgr.restored-from label names a key this run created. It runs before each
 # finish, so a volume left behind fails the run; the EXIT trap is the fallback for an early exit.
 cleanup() {
   [ -z "$cleaned" ] || return 0
@@ -96,7 +96,7 @@ cleanup() {
     return 0
   fi
   for v in $(grep -E "$into_pattern" <<<"$listed"); do
-    from=$(d volume inspect --format '{{index .Labels "berthy.restored-from"}}' "$v" 2>&1) || { fail "inspect $v for cleanup" "$from"; continue; }
+    from=$(d volume inspect --format '{{index .Labels "kedgr.restored-from"}}' "$v" 2>&1) || { fail "inspect $v for cleanup" "$from"; continue; }
     for k in "${created_keys[@]}"; do
       if [ "$from" = "$k" ]; then d volume rm "$v" >/dev/null 2>&1 || fail "clean up $v" "it could not be removed"; break; fi
     done
@@ -257,7 +257,7 @@ if [ -e "$RUN/state.live" ]; then
 else
   stop_agent
   mv "$RUN/state" "$RUN/state.live"
-  out=$(BERTHY_S3_ACCESS_KEY=AKIAE2ETESTACCESS BERTHY_S3_SECRET_KEY=e2e-test-secret-key-0123456789 \
+  out=$(KEDGR_S3_ACCESS_KEY=AKIAE2ETESTACCESS KEDGR_S3_SECRET_KEY=e2e-test-secret-key-0123456789 \
     "$BIN" state-restore --project "$PROJECT" --endpoint "http://$S3_LISTEN" --bucket "$S3_BUCKET" \
     --object "$snap" --out "$RUN/state" --key-file "$RUN/state.key" 2>&1); code=$?
   expect_code "state-restore from the snapshot with the current key" 0 "$code" "$out"

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 type SecretRequest struct {

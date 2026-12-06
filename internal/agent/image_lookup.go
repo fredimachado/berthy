@@ -3,7 +3,7 @@ package agent
 import (
 	"encoding/json"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func (rt *routeRuntime) handleImageResolve(call routeCall, read readRouteBody[api.ImageLookup]) {

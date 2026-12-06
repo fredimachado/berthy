@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/setuptest"
+	"kedgr/internal/agent"
+	"kedgr/internal/setuptest"
 )
 
 func s15File(t *testing.T, project, env, network string) agent.File {
 	t.Helper()
 	dir, key := clusterPaths()
-	return agent.File{Listen: listenIP + ":7710", DockerSocket: dockerSocket, Cluster: agent.ClusterConfig{StateDir: dir, KeyFile: key}, Environments: []agent.Hosted{{Project: project, Environment: env, StateDir: "/var/lib/berthy/environments/" + project + "/" + env + "/state", KeyFile: "/var/lib/berthy/environments/" + project + "/" + env + "/key", Network: network, Tokens: []agent.Token{{Name: "admin", Scope: "admin", Digest: strings.Repeat("a", 64)}}}}}
+	return agent.File{Listen: listenIP + ":7710", DockerSocket: dockerSocket, Cluster: agent.ClusterConfig{StateDir: dir, KeyFile: key}, Environments: []agent.Hosted{{Project: project, Environment: env, StateDir: "/var/lib/kedgr/environments/" + project + "/" + env + "/state", KeyFile: "/var/lib/kedgr/environments/" + project + "/" + env + "/key", Network: network, Tokens: []agent.Token{{Name: "admin", Scope: "admin", Digest: strings.Repeat("a", 64)}}}}}
 }
 
 func s15Server(t *testing.T, file agent.File) *agentFake {
@@ -25,7 +25,7 @@ func s15Server(t *testing.T, file agent.File) *agentFake {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &agentFake{probe: with(setUpServer(), "agent_config=yes", "agent_config_stat="+wantPrivate, "user=999", "user_groups=berthy docker", "data_dir_stat="+wantPrivateDir), config: string(b), prevCfg: true}
+	return &agentFake{probe: with(setUpServer(), "agent_config=yes", "agent_config_stat="+wantPrivate, "user=999", "user_groups=kedgr docker", "data_dir_stat="+wantPrivateDir), config: string(b), prevCfg: true}
 }
 
 func s15StagedFile(t *testing.T, f *agentFake) agent.File {
@@ -56,10 +56,10 @@ func TestSetupWritesTheFirstEnvironmentUnderItsOwnPaths(t *testing.T) {
 		t.Fatalf("environments: %+v", file.Environments)
 	}
 	h := file.Environments[0]
-	if h.Project != "shop" || h.Environment != "p5" || h.StateDir != "/var/lib/berthy/environments/shop/p5/state" || h.KeyFile != "/var/lib/berthy/environments/shop/p5/key" || len(h.Tokens) != 1 {
+	if h.Project != "shop" || h.Environment != "p5" || h.StateDir != "/var/lib/kedgr/environments/shop/p5/state" || h.KeyFile != "/var/lib/kedgr/environments/shop/p5/key" || len(h.Tokens) != 1 {
 		t.Fatalf("hosted: %+v", h)
 	}
-	if !f.ran("/var/lib/berthy/environments/shop/p5/key") {
+	if !f.ran("/var/lib/kedgr/environments/shop/p5/key") {
 		t.Fatal("key path not used")
 	}
 }
@@ -89,7 +89,7 @@ func s15Add(t *testing.T, project, env string, replaceBinary bool) (agent.File, 
 		t.Fatalf("environments: %+v", after.Environments)
 	}
 	added := after.Environments[1]
-	if added.StateDir != "/var/lib/berthy/environments/shop/p5/state" || added.KeyFile != "/var/lib/berthy/environments/shop/p5/key" || added.Network != "p5net" || len(added.Tokens) != 1 || added.Tokens[0].Digest != agent.Digest(s.Token) || added.Tokens[0].Scope != "admin" || !s.TokenLive {
+	if added.StateDir != "/var/lib/kedgr/environments/shop/p5/state" || added.KeyFile != "/var/lib/kedgr/environments/shop/p5/key" || added.Network != "p5net" || len(added.Tokens) != 1 || added.Tokens[0].Digest != agent.Digest(s.Token) || added.Tokens[0].Scope != "admin" || !s.TokenLive {
 		t.Fatalf("new environment: %+v, token live: %v", added, s.TokenLive)
 	}
 	other := before.Environments[0]
@@ -144,8 +144,8 @@ func checkS15Add(t *testing.T, project, env string) {
 func TestAddingAnEnvironmentLeavesTheOtherEntriesByteIdentical(t *testing.T) {
 	before := s15File(t, "other", "prod", "other-prod")
 	f := s15Server(t, before)
-	raw := `{ "tokens" : [ { "scope": "admin", "digest": "` + strings.Repeat("a", 64) + `", "name": "admin" } ], "network": "other-prod", "key_file": "/var/lib/berthy/environments/other/prod/key", "state_dir": "/var/lib/berthy/environments/other/prod/state", "environment": "prod", "project": "other" }`
-	f.config = `{"listen":"` + listenIP + `:7710", "docker_socket":"/var/run/docker.sock", "cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"}, "environments":[` + raw + `]}`
+	raw := `{ "tokens" : [ { "scope": "admin", "digest": "` + strings.Repeat("a", 64) + `", "name": "admin" } ], "network": "other-prod", "key_file": "/var/lib/kedgr/environments/other/prod/key", "state_dir": "/var/lib/kedgr/environments/other/prod/state", "environment": "prod", "project": "other" }`
+	f.config = `{"listen":"` + listenIP + `:7710", "docker_socket":"/var/run/docker.sock", "cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"}, "environments":[` + raw + `]}`
 	s := agentSession(t, f, elfFile(t, emX86), false, nil)
 	got, ok := runSteps(s)
 	if !ok {
@@ -162,7 +162,7 @@ func TestSetupRefusesAServerOfAnEarlierReleaseAndTellsToMoveItAside(t *testing.T
 	f.config = `{"environment":"prod"}`
 	s := agentSession(t, f, elfFile(t, emX86), false, nil)
 	got, ok := runSteps(s)
-	const want = "this server has the agent of an earlier Berthy release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop berthy && sudo mv /etc/berthy /etc/berthy.pre-projects && sudo mv /var/lib/berthy /var/lib/berthy.pre-projects && sudo chmod 0700 /var/lib/berthy.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/berthy.pre-projects."
+	const want = "this server has the agent of an earlier Kedgr release, which cannot be upgraded in place. Move it aside, do not delete it: sudo systemctl stop kedgr && sudo mv /etc/kedgr /etc/kedgr.pre-projects && sudo mv /var/lib/kedgr /var/lib/kedgr.pre-projects && sudo chmod 0700 /var/lib/kedgr.pre-projects, then run setup again. Its apps keep running and are yours to remove or adopt; its state and key stay in /var/lib/kedgr.pre-projects."
 	if ok || lastResult(got).Detail != want {
 		t.Fatalf("result: %+v", got)
 	}
@@ -259,7 +259,7 @@ func TestASecondRunOfSetupChangesNothing(t *testing.T) {
 
 func TestHostedPathsUseForwardSlashes(t *testing.T) {
 	state, key := hostedPaths("shop", "prod")
-	if state != "/var/lib/berthy/environments/shop/prod/state" || key != "/var/lib/berthy/environments/shop/prod/key" {
+	if state != "/var/lib/kedgr/environments/shop/prod/state" || key != "/var/lib/kedgr/environments/shop/prod/key" {
 		t.Fatalf("paths: %q %q", state, key)
 	}
 }
@@ -280,7 +280,7 @@ func TestSetupRefusesAnOverlongNetworkBeforeAnyChange(t *testing.T) {
 
 func TestSetupRefusesOverlappingRotationKeyBeforeChanges(t *testing.T) {
 	file := s15File(t, "other", "prod", "other-prod")
-	file.Environments[0].KeyFile = "/var/lib/berthy/environments/shop/prod/key.next"
+	file.Environments[0].KeyFile = "/var/lib/kedgr/environments/shop/prod/key.next"
 	f := s15Server(t, file)
 	original := f.config
 	s := agentSession(t, f, elfFile(t, emX86), false, func(o *Options) { o.Env = "prod" })
@@ -308,13 +308,13 @@ func TestSetupMakesRestoredStateParentsTraversable(t *testing.T) {
 	if lastResult(got).Status != StatusChanged {
 		t.Fatalf("key step: %+v", got)
 	}
-	for _, p := range []string{"/var/lib/berthy/environments", "/var/lib/berthy/environments/shop"} {
-		if !f.ran("install -d -o root -g berthy -m 0750 '" + p + "'") {
+	for _, p := range []string{"/var/lib/kedgr/environments", "/var/lib/kedgr/environments/shop"} {
+		if !f.ran("install -d -o root -g kedgr -m 0750 '" + p + "'") {
 			t.Errorf("missing traversal permission for %s: %v", p, f.scripts())
 		}
 	}
-	if !f.ran("install -d -o berthy -g berthy -m 0700 '/var/lib/berthy/environments/shop/p5'") {
-		t.Error("key directory is not writable by berthy")
+	if !f.ran("install -d -o kedgr -g kedgr -m 0700 '/var/lib/kedgr/environments/shop/p5'") {
+		t.Error("key directory is not writable by kedgr")
 	}
 }
 
@@ -329,27 +329,27 @@ func TestSetupRepairsRootRestoredDirectoriesForTheAgent(t *testing.T) {
 	if lastResult(got).Status != StatusChanged {
 		t.Fatalf("result: %+v", got)
 	}
-	c, ok := f.find("install -d -o root -g berthy -m 0750")
+	c, ok := f.find("install -d -o root -g kedgr -m 0750")
 	if !ok {
 		t.Fatal("directories not repaired")
 	}
-	for _, want := range []string{"install -d -o berthy -g berthy -m 0700 /var/lib/berthy", "install -d -o root -g berthy -m 0750 '/var/lib/berthy/environments'", "install -d -o root -g berthy -m 0750 '/var/lib/berthy/environments/shop'", "install -d -o berthy -g berthy -m 0700 '/var/lib/berthy/environments/shop/p5'", "install -d -o berthy -g berthy -m 0700 '" + stateDir + "'"} {
+	for _, want := range []string{"install -d -o kedgr -g kedgr -m 0700 /var/lib/kedgr", "install -d -o root -g kedgr -m 0750 '/var/lib/kedgr/environments'", "install -d -o root -g kedgr -m 0750 '/var/lib/kedgr/environments/shop'", "install -d -o kedgr -g kedgr -m 0700 '/var/lib/kedgr/environments/shop/p5'", "install -d -o kedgr -g kedgr -m 0700 '" + stateDir + "'"} {
 		if !strings.Contains(c.script, want) {
 			t.Errorf("missing %q in %s", want, c.script)
 		}
 	}
 }
 
-func TestSetupPreservesBerthyOwnedKeyDirectory(t *testing.T) {
+func TestSetupPreservesKedgrOwnedKeyDirectory(t *testing.T) {
 	exe := elfFile(t, emX86)
 	f := setUpAgent(t, exe)
 	f.config = strings.Replace(f.config, `"key_file": "`+keyPath+`"`, `"key_file": "`+stateDir+`/keys/key"`, 1)
-	f.probe = with(f.probe, "parent_0=root:berthy 750", "parent_1=root:berthy 750", "parent_2=berthy:berthy 700", "parent_3=berthy:berthy 700", "parent_4=berthy:berthy 750")
+	f.probe = with(f.probe, "parent_0=root:kedgr 750", "parent_1=root:kedgr 750", "parent_2=kedgr:kedgr 700", "parent_3=kedgr:kedgr 700", "parent_4=kedgr:kedgr 750")
 	s := agentSession(t, f, exe, false, nil)
 	var got []StepResult
 	Run(context.Background(), s, []Step{{"connect", connectStep}, {"check", checkStep}, {"key", keyStep}}, func(r StepResult) { got = append(got, r) })
 	if lastResult(got).Status != StatusOK {
-		t.Fatalf("existing berthy-owned directory changed: %+v", got)
+		t.Fatalf("existing kedgr-owned directory changed: %+v", got)
 	}
 	for _, c := range f.calls {
 		if agentChange(c.script) {
@@ -374,10 +374,10 @@ func TestRootRestoreWithSavedKeyRepairsWritableKeyDirectory(t *testing.T) {
 	if !ok || !bytes.Equal(c.stdin, key) {
 		t.Fatal("saved key not uploaded")
 	}
-	if !strings.Contains(c.script, "if [ ! -d '/var/lib/berthy/environments/shop/p5' ]; then") {
+	if !strings.Contains(c.script, "if [ ! -d '/var/lib/kedgr/environments/shop/p5' ]; then") {
 		t.Fatal("key upload would change an existing directory")
 	}
-	for _, want := range []string{"install -d -o berthy -g berthy -m 0700 /var/lib/berthy", "install -d -o root -g berthy -m 0750 '/var/lib/berthy/environments'", "install -d -o root -g berthy -m 0750 '/var/lib/berthy/environments/shop'", "install -d -o berthy -g berthy -m 0700 '/var/lib/berthy/environments/shop/p5'", "install -d -o berthy -g berthy -m 0700 '" + stateDir + "'"} {
+	for _, want := range []string{"install -d -o kedgr -g kedgr -m 0700 /var/lib/kedgr", "install -d -o root -g kedgr -m 0750 '/var/lib/kedgr/environments'", "install -d -o root -g kedgr -m 0750 '/var/lib/kedgr/environments/shop'", "install -d -o kedgr -g kedgr -m 0700 '/var/lib/kedgr/environments/shop/p5'", "install -d -o kedgr -g kedgr -m 0700 '" + stateDir + "'"} {
 		if !strings.Contains(c.script, want) {
 			t.Errorf("missing %q in %s", want, c.script)
 		}

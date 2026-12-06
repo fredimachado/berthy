@@ -65,7 +65,7 @@ out=$(adm key rotate 2>&1); code=$?
 expect_code "key rotate" 0 "$code" "$out"
 expect_contains "it says what it resealed" "$out" "rotated the state key: "
 expect_contains "it says the previous key is kept" "$out" "the previous key is kept on the server until the next state snapshot succeeds"
-expect_contains "it recommends saving the new key" "$out" "run berthy setup for this environment again"
+expect_contains "it recommends saving the new key" "$out" "run kedgr setup for this environment again"
 expect_contains "it prints the command that copies the new key" "$out" "set -C; sudo cat $key > ~/$PROJECT.$ENVN.key."
 expect_not_contains "it never prints the old key" "$out" "$old_hex"
 expect_not_contains "it never prints the new key" "$out" "$(key_hex "$key")"
@@ -107,7 +107,7 @@ chmod 600 "$key"
 start_agent >/dev/null 2>&1; code=$?
 expect_code "the host starts with the old key" 0 "$code"
 body=$RUN/old-key-response.json
-status=$(curl_local -o "$body" -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" \
+status=$(curl_local -o "$body" -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" \
   "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/agent")
 expect_eq "the environment refuses the old key" 503 "$status"
 expect_eq "the environment reports startup failure" environment_failed "$(jq -r '.code' "$body")"

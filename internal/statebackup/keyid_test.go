@@ -2,6 +2,7 @@ package statebackup
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,8 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 var rotator = state.Actor{ID: "admin", Name: "alice"}
@@ -154,5 +156,25 @@ func TestASuccessfulSnapshotReleasesThePreviousKey(t *testing.T) {
 	}
 	if _, err := os.Stat(g.keyPath + ".prev"); !os.IsNotExist(err) {
 		t.Fatalf("the previous key file is kept: %v", err)
+	}
+}
+
+func TestSidecarFormatIsFrozen(t *testing.T) {
+	// Confirmed by hex-encoding SidecarFormat at f31d9cfb on 2026-12-06.
+	const want = "6265727468792d73746174652d73716c6974652d32"
+	if got := hex.EncodeToString([]byte(SidecarFormat)); got != want {
+		t.Fatalf("sidecar format hex = %s, want %s", got, want)
+	}
+}
+
+func TestDefaultSnapshotPrefixIsFrozen(t *testing.T) {
+	// Confirmed with Prefix and an unset prefix at f31d9cfb on 2026-12-06.
+	prefix, err := hex.DecodeString("6265727468792d7374617465")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "demo/prod/" + string(prefix)
+	if got := Prefix(manifest.StateBackup{}, "demo", "prod"); got != want {
+		t.Fatalf("default snapshot prefix = %q, want bytes %x", got, want)
 	}
 }

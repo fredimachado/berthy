@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestKeyRotationCopyKeepsBackupOnFailure(t *testing.T) {
@@ -76,7 +76,7 @@ func TestSetupFollowUpsKeepRelativeManifestAndConfigPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := "project: shop\nnetwork: p5net\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(todo, "berthy.yml"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(todo, "kedgr.yml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := `{"projects":{"shop":{"environments":{"prod":{"url":"http://127.0.0.1:7710","token_env":"SHOP_PROD"}}},"other":{"environments":{"prod":{"url":"http://127.0.0.1:7711","token_env":"OTHER_PROD"}}}}}`
@@ -97,9 +97,9 @@ func TestSetupFollowUpsKeepRelativeManifestAndConfigPaths(t *testing.T) {
 	}
 	flags := " -e prod --config cli.json --manifest-dir todo"
 	for _, want := range []string{
-		"berthy secret set NAME" + flags,
-		"berthy deploy" + flags + " --version APP=REF",
-		"berthy deploy APP" + flags + " --version REF",
+		"kedgr secret set NAME" + flags,
+		"kedgr deploy" + flags + " --version APP=REF",
+		"kedgr deploy APP" + flags + " --version REF",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
@@ -120,9 +120,9 @@ func TestSetupFollowUpsLeaveOutTheProjectTheManifestGives(t *testing.T) {
 	}
 	flags := " -e prod --config " + shellWord(cfg) + " --manifest-dir " + shellWord(dir)
 	for _, want := range []string{
-		"berthy secret set NAME" + flags,
-		"berthy deploy" + flags + " --version APP=REF",
-		"berthy deploy APP" + flags + " --version REF",
+		"kedgr secret set NAME" + flags,
+		"kedgr deploy" + flags + " --version APP=REF",
+		"kedgr deploy APP" + flags + " --version REF",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
@@ -140,9 +140,9 @@ func TestSetupFollowUpsNameTheProjectWithoutAManifest(t *testing.T) {
 	}
 	flags := " -e prod --project shop --config " + shellWord(cfg) + " --manifest-dir " + shellWord(empty)
 	for _, want := range []string{
-		"berthy secret set NAME" + flags,
-		"berthy deploy" + flags + " --version APP=REF",
-		"berthy deploy APP" + flags + " --version REF",
+		"kedgr secret set NAME" + flags,
+		"kedgr deploy" + flags + " --version APP=REF",
+		"kedgr deploy APP" + flags + " --version REF",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
@@ -187,11 +187,11 @@ func TestRebuildExamplesUseTheHostedStateAndSavedKey(t *testing.T) {
 		t.Fatal("next section missing")
 	}
 	g = g[start : start+4+end]
-	if !strings.Contains(g, "--out /var/lib/berthy/environments/todo/prod/state --key-file ./berthy.todo.prod.91c0aa11bb22cc33.key") || !strings.Contains(g, "--key-file ~/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key --config") || strings.Contains(g, "`prod.key`") {
+	if !strings.Contains(g, "--out /var/lib/kedgr/environments/todo/prod/state --key-file ./kedgr.todo.prod.91c0aa11bb22cc33.key") || !strings.Contains(g, "--key-file ~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key --config") || strings.Contains(g, "`prod.key`") {
 		t.Fatal("guide rebuild uses inconsistent key or state path")
 	}
 	s := string(spec)
-	if !strings.Contains(s, "--out /var/lib/berthy/environments/todo/prod/state --key-file ./berthy.todo.prod.91c0aa11bb22cc33.key") {
+	if !strings.Contains(s, "--out /var/lib/kedgr/environments/todo/prod/state --key-file ./kedgr.todo.prod.91c0aa11bb22cc33.key") {
 		t.Fatal("spec restore uses wrong state or key")
 	}
 }

@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/monitor"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/monitor"
 )
 
 // hostFiles is the host's file system, which the host checks read: the socket tables of /proc, and the files that the update
@@ -88,7 +88,7 @@ func parseListeners(r io.Reader) ([]listener, error) {
 }
 
 // parseKernelAddress decodes an address of a socket table: 8 hex digits for IPv4, 32 for IPv6. The kernel writes each 32-bit
-// word in the host's byte order, so on the little-endian hosts Berthy runs on the bytes of each word come out reversed. An
+// word in the host's byte order, so on the little-endian hosts Kedgr runs on the bytes of each word come out reversed. An
 // IPv4-mapped IPv6 address is returned as IPv4.
 func parseKernelAddress(s string) (net.IP, error) {
 	b, err := hex.DecodeString(s)
@@ -191,7 +191,7 @@ func portNote(port, agentPort uint16) string {
 		return note
 	}
 	if agentPort != 0 && port == agentPort {
-		return "berthy agent"
+		return "kedgr agent"
 	}
 	return ""
 }

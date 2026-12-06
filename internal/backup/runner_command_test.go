@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
 )
 
 // fakeCommands is the agent's way to run a command: it plays one run of the command of a backup or a restore.

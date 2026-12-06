@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/releasesig"
+	"kedgr/internal/releasesig"
 )
 
 // testSeed is a test-only signing seed; no release trusts it.
@@ -32,7 +32,7 @@ func invoke(t *testing.T, env map[string]string, args ...string) (int, string, s
 func release(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	sums := strings.Repeat("1", 64) + "  berthy-linux-amd64\n" + strings.Repeat("2", 64) + "  berthy-linux-arm64\n"
+	sums := strings.Repeat("1", 64) + "  kedgr-linux-amd64\n" + strings.Repeat("2", 64) + "  kedgr-linux-arm64\n"
 	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(sums), 0o644); err != nil {
 		t.Fatal(err)
 	}

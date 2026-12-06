@@ -163,7 +163,7 @@ func CompareCaptured(ctx context.Context, dir, head string, files []CapturedFile
 		return nil, fmt.Errorf("checkout git directory unavailable")
 	}
 	gitDir = strings.TrimRight(gitDir, "\r\n")
-	temp, err := os.MkdirTemp("", "berthy-git-view-")
+	temp, err := os.MkdirTemp("", "kedgr-git-view-")
 	if err != nil {
 		return nil, fmt.Errorf("checkout view unavailable: %w", err)
 	}
@@ -186,7 +186,7 @@ func CompareCaptured(ctx context.Context, dir, head string, files []CapturedFile
 	if err := os.Mkdir(hooks, 0700); err != nil {
 		return nil, fmt.Errorf("checkout view unavailable: %w", err)
 	}
-	env := append(environment(), "GIT_INDEX_FILE="+filepath.Join(temp, "index"), "BERTHY_GIT_SOURCE_ROOT="+root)
+	env := append(environment(), "GIT_INDEX_FILE="+filepath.Join(temp, "index"), "KEDGR_GIT_SOURCE_ROOT="+root)
 	args := []string{"-C", view, "--git-dir=" + gitDir, "--work-tree=" + view, "-c", "core.splitIndex=false", "-c", "core.sparseCheckout=false", "-c", "core.hooksPath=" + hooks}
 	conversionArgs, err := sourceConversionConfig(ctx, root)
 	if err != nil {
@@ -319,7 +319,7 @@ func sourceConversionConfig(ctx context.Context, root string) ([]string, error) 
 			continue
 		}
 		// Filters may invoke Git, which must see the source rather than the private view.
-		args = append(args, "-c", key+`=cd -- "$BERTHY_GIT_SOURCE_ROOT" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_PARAMETERS GIT_PREFIX BERTHY_GIT_SOURCE_ROOT && `+commands[key])
+		args = append(args, "-c", key+`=cd -- "$KEDGR_GIT_SOURCE_ROOT" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_PARAMETERS GIT_PREFIX KEDGR_GIT_SOURCE_ROOT && `+commands[key])
 	}
 	return args, nil
 }

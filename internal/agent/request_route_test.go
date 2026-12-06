@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 func requestRouteAdmit(t *testing.T, f *approvalFixture, requestID, token string) state.Operation {
@@ -63,7 +63,7 @@ func TestRequestRouteIsNotHeldForApproval(t *testing.T) {
 	own := requestRouteAdmit(t, f, "agent-request", apAgentDeploy)
 	w := f.call("GET", "/requests/agent-request", apAgentDeploy, "")
 	var got api.Operation
-	if w.Code != http.StatusOK || w.Header().Get("Berthy-Approval") != "" || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != own.ID {
+	if w.Code != http.StatusOK || w.Header().Get("Kedgr-Approval") != "" || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != own.ID {
 		t.Fatalf("got %d %v %s, want 200 with operation %s", w.Code, w.Header(), w.Body.String(), own.ID)
 	}
 	if list := f.call("GET", "/approvals", apReadToken, ""); strings.TrimSpace(list.Body.String()) != "[]" {

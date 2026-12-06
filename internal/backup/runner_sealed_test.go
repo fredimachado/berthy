@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/backupcrypt"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
+	"kedgr/internal/backupcrypt"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
 )
 
 func encrypt(g *rig, name string) {

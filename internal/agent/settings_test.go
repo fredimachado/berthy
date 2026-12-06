@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // twoAppManifest is a valid manifest of two apps. tick belongs to api and sweep to worker, and chat is the alert chat.

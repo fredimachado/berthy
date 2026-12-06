@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestAgentRefusalContract(t *testing.T) {

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/metrics"
-	"berthy/internal/state"
-	"berthy/internal/telemetry"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/metrics"
+	"kedgr/internal/state"
+	"kedgr/internal/telemetry"
 )
 
 // missingHeadersSecret is why export stays off when the headers secret of the running manifest is not stored as a

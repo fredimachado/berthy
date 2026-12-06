@@ -70,7 +70,7 @@ func helperCompose() Compose {
 }
 
 func TestComposeRunArgumentsAndMinimalEnvironment(t *testing.T) {
-	t.Setenv("BERTHY_TEST_LEAK", "must-not-pass")
+	t.Setenv("KEDGR_TEST_LEAK", "must-not-pass")
 	dir := t.TempDir()
 	auth := filepath.Join(dir, "auth")
 	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, Args: []string{"config", "--format", "json"}, DockerConfig: auth})
@@ -94,7 +94,7 @@ func TestComposeRunArgumentsAndMinimalEnvironment(t *testing.T) {
 		}
 	}
 	for _, entry := range got.Env {
-		if strings.HasPrefix(entry, "BERTHY_TEST_LEAK=") {
+		if strings.HasPrefix(entry, "KEDGR_TEST_LEAK=") {
 			t.Fatal("parent environment leaked into the Compose command")
 		}
 	}
@@ -386,7 +386,7 @@ func TestVolumeLabelsReadsTheLabelsOfAnExistingVolume(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/v1.44/volumes/restored-1":
-			return response(200, `{"Name":"restored-1","Labels":{"berthy.restore-operation":"op1"}}`), nil
+			return response(200, `{"Name":"restored-1","Labels":{"kedgr.restore-operation":"op1"}}`), nil
 		case "/v1.44/volumes/plain":
 			return response(200, `{"Name":"plain","Labels":null}`), nil
 		case "/v1.44/volumes/gone":
@@ -395,7 +395,7 @@ func TestVolumeLabelsReadsTheLabelsOfAnExistingVolume(t *testing.T) {
 		return response(500, `{}`), nil
 	})
 	labels, ok, err := e.VolumeLabels(context.Background(), "restored-1")
-	if err != nil || !ok || labels["berthy.restore-operation"] != "op1" {
+	if err != nil || !ok || labels["kedgr.restore-operation"] != "op1" {
 		t.Fatalf("labelled volume: %v %v %v", labels, ok, err)
 	}
 	if labels, ok, err = e.VolumeLabels(context.Background(), "plain"); err != nil || !ok || len(labels) != 0 {

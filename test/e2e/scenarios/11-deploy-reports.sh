@@ -63,7 +63,7 @@ wait_messages() {
 operation_id() { printf '%s\n' "$1" | grep -oE '\b[0-9a-f]{32}\b' | head -n 1; }
 
 # log_records ID: the records of the operation in the OTLP summary, one compact JSON object per line.
-log_records() { jq -c --arg id "$1" '.logs[] | select(.attributes["berthy.operation.id"] == $id)' "$RUN/otlp-summary.json"; }
+log_records() { jq -c --arg id "$1" '.logs[] | select(.attributes["kedgr.operation.id"] == $id)' "$RUN/otlp-summary.json"; }
 
 # wait_records ID N: waits up to 20 s for N records of the operation.
 wait_records() {
@@ -102,7 +102,7 @@ esac
 expect_contains "the message names the version" "$text" "v1"
 expect_contains "the message names who asked" "$text" "by admin"
 expect_contains "the message says the deploy did not succeed" "$text" "🔴"
-expect_eq "the message gives the exact diagnostics command" "berthy diagnostics $fail_id -e $ENVN --project $PROJECT" "$(printf '%s\n' "$text" | tail -n 1)"
+expect_eq "the message gives the exact diagnostics command" "kedgr diagnostics $fail_id -e $ENVN --project $PROJECT" "$(printf '%s\n' "$text" | tail -n 1)"
 diag=$("$BIN" diagnostics "$fail_id" -e "$ENVN" --project "$PROJECT" --config "$RUN/admin.json" 2>&1); code=$?
 expect_code "the diagnostics command opens the failed operation" 0 "$code" "$diag"
 expect_contains "diagnostics identify the failed operation" "$diag" "operation: $fail_id"
@@ -129,7 +129,7 @@ expect_eq "deploys: none sends no message" 0 "$(wait_messages 1)"
 
 # Telemetry: two records for each operation, of every kind.
 wait_records "$ok_id" 2
-expect_eq "the telemetry resource names the project" "$PROJECT" "$(jq -r '.resource_attributes["berthy.project"]' "$RUN/otlp-summary.json")"
+expect_eq "the telemetry resource names the project" "$PROJECT" "$(jq -r '.resource_attributes["kedgr.project"]' "$RUN/otlp-summary.json")"
 expect_eq "the telemetry resource names the environment" "$ENVN" "$(jq -r '.resource_attributes["deployment.environment.name"]' "$RUN/otlp-summary.json")"
 records=$(log_records "$ok_id")
 expect_eq "the successful deploy has a start record and an end record" 2 "$(printf '%s\n' "$records" | wc -l)"
@@ -137,23 +137,23 @@ start=$(printf '%s\n' "$records" | jq -c 'select(.body == "deploy started")')
 end=$(printf '%s\n' "$records" | jq -c 'select(.body == "deploy succeeded")')
 echo "  start: $start"
 echo "  end:   $end"
-expect_eq "the start record says running" running "$(printf '%s' "$start" | jq -r '.attributes["berthy.operation.state"]')"
-expect_eq "the end record says succeeded" succeeded "$(printf '%s' "$end" | jq -r '.attributes["berthy.operation.state"]')"
+expect_eq "the start record says running" running "$(printf '%s' "$start" | jq -r '.attributes["kedgr.operation.state"]')"
+expect_eq "the end record says succeeded" succeeded "$(printf '%s' "$end" | jq -r '.attributes["kedgr.operation.state"]')"
 for rec in "$start" "$end"; do
-  expect_eq "a record names the project" "$PROJECT" "$(printf '%s' "$rec" | jq -r '.attributes["berthy.project"]')"
-  expect_eq "a record names the environment" "$ENVN" "$(printf '%s' "$rec" | jq -r '.attributes["berthy.environment"]')"
-  expect_eq "a record names the app" web "$(printf '%s' "$rec" | jq -r '.attributes["berthy.app"]')"
-  expect_eq "a record names the kind" deploy "$(printf '%s' "$rec" | jq -r '.attributes["berthy.operation.kind"]')"
-  expect_eq "a record names the version" v2 "$(printf '%s' "$rec" | jq -r '.attributes["berthy.version"]')"
+  expect_eq "a record names the project" "$PROJECT" "$(printf '%s' "$rec" | jq -r '.attributes["kedgr.project"]')"
+  expect_eq "a record names the environment" "$ENVN" "$(printf '%s' "$rec" | jq -r '.attributes["kedgr.environment"]')"
+  expect_eq "a record names the app" web "$(printf '%s' "$rec" | jq -r '.attributes["kedgr.app"]')"
+  expect_eq "a record names the kind" deploy "$(printf '%s' "$rec" | jq -r '.attributes["kedgr.operation.kind"]')"
+  expect_eq "a record names the version" v2 "$(printf '%s' "$rec" | jq -r '.attributes["kedgr.version"]')"
 done
-expect_eq "the end record carries the image digest" "$WEB_V2_DIGEST" "$(printf '%s' "$end" | jq -r '.attributes["berthy.image.digest"]')"
-case $(printf '%s' "$end" | jq -r '.attributes["berthy.operation.duration_ms"]') in
-  '' | null | *[!0-9]*) fail "the end record carries the duration in milliseconds" "got $(printf '%s' "$end" | jq -r '.attributes["berthy.operation.duration_ms"]')" ;;
+expect_eq "the end record carries the image digest" "$WEB_V2_DIGEST" "$(printf '%s' "$end" | jq -r '.attributes["kedgr.image.digest"]')"
+case $(printf '%s' "$end" | jq -r '.attributes["kedgr.operation.duration_ms"]') in
+  '' | null | *[!0-9]*) fail "the end record carries the duration in milliseconds" "got $(printf '%s' "$end" | jq -r '.attributes["kedgr.operation.duration_ms"]')" ;;
   *) pass "the end record carries the duration in milliseconds" ;;
 esac
 expect_eq "the failed deploy has two records too" 2 "$(wait_records "$fail_id" 2; log_records "$fail_id" | wc -l)"
 echo "  failed records: $(log_records "$fail_id" | paste -sd' ' -)"
-expect_eq "both failed deploy records name their identity" 2 "$(log_records "$fail_id" | jq -s --arg p "$PROJECT" --arg e "$ENVN" '[.[] | select(.attributes["berthy.project"] == $p and .attributes["berthy.environment"] == $e)] | length')"
+expect_eq "both failed deploy records name their identity" 2 "$(log_records "$fail_id" | jq -s --arg p "$PROJECT" --arg e "$ENVN" '[.[] | select(.attributes["kedgr.project"] == $p and .attributes["kedgr.environment"] == $e)] | length')"
 expect_eq "a failed end is a warning" WARN "$(log_records "$fail_id" | jq -r 'select(.body != "deploy started") | .severity')"
 
 out=$(adm restart web 2>&1); code=$?
@@ -161,7 +161,7 @@ expect_code "restart" 0 "$code" "$out"
 restart_id=$(operation_id "$out")
 wait_records "$restart_id" 2
 expect_eq "a restart has two records as well" "restart succeeded,restart started" "$(log_records "$restart_id" | jq -r '.body' | sort -r | paste -sd, -)"
-expect_eq "both restart records name their identity" 2 "$(log_records "$restart_id" | jq -s --arg p "$PROJECT" --arg e "$ENVN" '[.[] | select(.attributes["berthy.project"] == $p and .attributes["berthy.environment"] == $e)] | length')"
+expect_eq "both restart records name their identity" 2 "$(log_records "$restart_id" | jq -s --arg p "$PROJECT" --arg e "$ENVN" '[.[] | select(.attributes["kedgr.project"] == $p and .attributes["kedgr.environment"] == $e)] | length')"
 sleep 1
 expect_eq "the restart sent no message" 0 "$(message_count)"
 

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 func (f *approvalFixture) keyBytes() []byte {

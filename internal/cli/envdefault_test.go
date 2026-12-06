@@ -11,18 +11,18 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 // envCLIConfig writes a CLI configuration that points env at url, and sets the token it names.
 func envCLIConfig(t *testing.T, url, env string) string {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{%q:{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, env, url)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{%q:{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, env, url)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 
@@ -41,7 +41,7 @@ func countingEnvAgent(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return server, &n
 }
 
-func TestReadCommandTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
+func TestReadCommandTakesTheEnvironmentFromKedgrEnv(t *testing.T) {
 	server, asked := pathLoggingAgent(t)
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	cfg := ingressCLIConfig(t, server.URL)
@@ -55,7 +55,7 @@ func TestReadCommandTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestChangeCommandTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
+func TestChangeCommandTakesTheEnvironmentFromKedgrEnv(t *testing.T) {
 	server, asked := pathLoggingAgent(t)
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	cfg := ingressCLIConfig(t, server.URL)
@@ -68,16 +68,16 @@ func TestChangeCommandTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestFlagWinsOverBerthyEnv(t *testing.T) {
+func TestFlagWinsOverKedgrEnv(t *testing.T) {
 	good, asked := pathLoggingAgent(t)
 	bad, badAsked := countingEnvAgent(t)
 	t.Setenv(agentclient.EnvironmentEnv, "prod")
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"},"prod":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, good.URL, bad.URL)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"},"prod":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, good.URL, bad.URL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	if code := Run([]string{"ps", "-e", "dev", "--config", cfg}, &out, &errs); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errs.String())
@@ -90,7 +90,7 @@ func TestFlagWinsOverBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestAnExplicitEmptyEnvironmentIsRefusedEvenWithBerthyEnv(t *testing.T) {
+func TestAnExplicitEmptyEnvironmentIsRefusedEvenWithKedgrEnv(t *testing.T) {
 	prod, asked := countingEnvAgent(t)
 	cfg := envCLIConfig(t, prod.URL, "prod")
 	t.Setenv(agentclient.EnvironmentEnv, "prod")
@@ -118,7 +118,7 @@ func TestAnExplicitEmptyEnvironmentIsRefusedEvenWithBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestInvalidBerthyEnvIsRefusedBeforeAnyRequest(t *testing.T) {
+func TestInvalidKedgrEnvIsRefusedBeforeAnyRequest(t *testing.T) {
 	server, asked := countingEnvAgent(t)
 	cfg := ingressCLIConfig(t, server.URL)
 	t.Setenv(agentclient.EnvironmentEnv, "Bad!")
@@ -128,7 +128,7 @@ func TestInvalidBerthyEnvIsRefusedBeforeAnyRequest(t *testing.T) {
 		{"restart", "api", "--config", cfg},
 	} {
 		var out, errs bytes.Buffer
-		if code := Run(args, &out, &errs); code != 2 || !strings.Contains(errs.String(), "BERTHY_ENV is not a valid environment") {
+		if code := Run(args, &out, &errs); code != 2 || !strings.Contains(errs.String(), "KEDGR_ENV is not a valid environment") {
 			t.Fatalf("%v: exit %d, stderr %q", args, code, errs.String())
 		}
 	}
@@ -137,9 +137,9 @@ func TestInvalidBerthyEnvIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-func TestAliasFindsItsManifestThroughBerthyEnv(t *testing.T) {
+func TestAliasFindsItsManifestThroughKedgrEnv(t *testing.T) {
 	srv, requests := aliasAgent(t)
-	t.Setenv("BERTHY_CONFIG", ingressCLIConfig(t, srv.URL))
+	t.Setenv("KEDGR_CONFIG", ingressCLIConfig(t, srv.URL))
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	t.Chdir(writeAliasDir(t, aliasManifest))
 	var out, errs bytes.Buffer
@@ -152,7 +152,7 @@ func TestAliasFindsItsManifestThroughBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestConfigValidateTakesBerthyEnv(t *testing.T) {
+func TestConfigValidateTakesKedgrEnv(t *testing.T) {
 	dir := writeAliasDir(t, aliasManifest)
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	var out, errs bytes.Buffer
@@ -161,7 +161,7 @@ func TestConfigValidateTakesBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestSetupTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
+func TestSetupTakesTheEnvironmentFromKedgrEnv(t *testing.T) {
 	server := installedServer(t, "ops@s1")
 	made := withSetupRunner(t, server)
 	dir := projectDir(t)
@@ -178,7 +178,7 @@ func TestSetupTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
 	}
 }
 
-func TestContextIgnoresBerthyEnv(t *testing.T) {
+func TestContextIgnoresKedgrEnv(t *testing.T) {
 	isolatedUserConfig(t)
 	t.Setenv(agentclient.EnvironmentEnv, "prod")
 	cfg := filepath.Join(t.TempDir(), "config.json")
@@ -187,6 +187,6 @@ func TestContextIgnoresBerthyEnv(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 	if _, err := os.Stat(cfg); !os.IsNotExist(err) {
-		t.Fatalf("context wrote a file using BERTHY_ENV: %v", err)
+		t.Fatalf("context wrote a file using KEDGR_ENV: %v", err)
 	}
 }

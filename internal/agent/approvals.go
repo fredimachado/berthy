@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/state"
 )
 
 // An approvalGate holds the changes an AI agent's token asks for on a protected environment, and carries them out once a
@@ -416,7 +416,7 @@ func (g *approvalGate) hold(w http.ResponseWriter, r *http.Request, actor deploy
 		writeError(w, 503, "state_unavailable", "state unavailable")
 		return true
 	}
-	w.Header().Set("Berthy-Approval", "pending")
+	w.Header().Set("Kedgr-Approval", "pending")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(api.ApprovalHeld{ID: held.ID, Expires: held.Expires, Plan: held.Plan}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 	return true
@@ -642,7 +642,7 @@ func (g *approvalGate) approve(w http.ResponseWriter, r *http.Request, decider s
 	}
 	if err := g.d.Store.FinishApproval(context.WithoutCancel(ctx), a.ID, status, result); err != nil {
 		// The request has run; only its record is missing. The answer below still tells the approver what happened.
-		w.Header().Set("Berthy-Approval-Record", "unavailable")
+		w.Header().Set("Kedgr-Approval-Record", "unavailable")
 	}
 	rec.replay(w)
 }

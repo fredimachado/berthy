@@ -10,12 +10,12 @@ import (
 	"net/http"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
 	"github.com/distribution/reference"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 )
 
 // allVersions is the version REF given for each image app that has one.
@@ -96,7 +96,7 @@ type deployAllEntry struct {
 
 type appliedRelease = api.AppliedRelease
 
-// runDeployAll deploys every app of the manifest, one after another in depends_on order, each as `berthy deploy APP` would.
+// runDeployAll deploys every app of the manifest, one after another in depends_on order, each as `kedgr deploy APP` would.
 // It prepares every app's request before admission. A field preview binds that request to the release it compared.
 // Execution stops at the first app that does not succeed. With --dry-run it plans every app and reports the ones that failed.
 func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Target, out, errout io.Writer) int {
@@ -106,7 +106,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 		flag  string
 	}{{f.adopt, "--adopt"}, {f.replace, "--replace-existing"}, {f.allowRecreate, "--allow-recreate"}, {f.id != "", "--request-id"}} {
 		if needsApp.given {
-			fmt.Fprintf(errout, "%s needs an app: berthy deploy APP %s\n", needsApp.flag, needsApp.flag)
+			fmt.Fprintf(errout, "%s needs an app: kedgr deploy APP %s\n", needsApp.flag, needsApp.flag)
 			return 2
 		}
 	}
@@ -277,7 +277,7 @@ func runDeployAll(ctx context.Context, f commandFlags, target *agentclient.Targe
 	// The warning promises no time: the lease's idle timeout starts only once the run's last operation ends, and an operation
 	// that needs recovery keeps the lock until recovery resolve.
 	if run != nil && run.release(context.WithoutCancel(ctx), client, target) != nil && !f.json {
-		fmt.Fprintln(errout, "the deploy lock of this run could not be released; check it with berthy lock status")
+		fmt.Fprintln(errout, "the deploy lock of this run could not be released; check it with kedgr lock status")
 	}
 	if f.dry && failed {
 		exit = 1

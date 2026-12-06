@@ -2,7 +2,7 @@ package deploy
 
 import "testing"
 
-// The connector's release carries a manifest that Berthy builds, so an ingress apply never writes the environment's settings.
+// The connector's release carries a manifest that Kedgr builds, so an ingress apply never writes the environment's settings.
 func TestAnIngressApplyLeavesTheSettingsAlone(t *testing.T) {
 	f := newIngressFixture(t)
 	m := withIngress(t, removeApps("api.example.com"))

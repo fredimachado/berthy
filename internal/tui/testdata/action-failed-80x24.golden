@@ -1,4 +1,4 @@
- berthy  ▐ demo/prod ▌ ▐ protected ▌                                      lab-1 
+ kedgr  ▐ demo/prod ▌ ▐ protected ▌                                       lab-1 
  ▐ 1 Apps ▌  2 Logs   3 Server   4 Approvals  1                          ? help 
                                                                                 
                                                                                 
@@ -11,7 +11,7 @@
   │                                                                          │  
   │ ✖ Restart of api did not succeed · rolled back                           │  
   │   replica web became unhealthy: health check failed 3 times              │  
-  │   berthy diagnostics 8f3a2b1c -e prod                                    │  
+  │   kedgr diagnostics 8f3a2b1c -e prod                                     │  
   │                                                                          │  
   │ d open api · any key close                                               │  
   │                                                                          │  

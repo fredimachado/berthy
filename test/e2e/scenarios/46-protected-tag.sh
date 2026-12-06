@@ -6,7 +6,7 @@ set -uo pipefail
 trap 'stop_private_registry trap' EXIT
 start_private_registry || { fail 'start private registry' 'fixture failed'; exit 1; }
 
-cat > "$MAN/berthy.yml" <<YML
+cat > "$MAN/kedgr.yml" <<YML
 project: $PROJECT
 network: $NETWORK
 protected: true
@@ -27,7 +27,7 @@ apps:
           start_period: 1s
           retries: 3
 YML
-printf 'apps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: before\n' > "$MAN/berthy.$ENVN.yml"
+printf 'apps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: before\n' > "$MAN/kedgr.$ENVN.yml"
 git -C "$MAN" init -q
 git -C "$MAN" config user.name e2e
 git -C "$MAN" config user.email e2e@example.com
@@ -54,11 +54,11 @@ if jq -e '.tags | index("stable") != null' <<< "$out" >/dev/null; then pass 'pri
 out=$(adm deploy web --version stable --manifest-dir "$MAN" --dry-run --json 2>&1); code=$?
 expect_code 'preview protected tag' 0 "$code" "$out"
 if jq -e --arg image "$PRIVATE_REG/$PRIVATE_IMAGE_REPO@$PRIVATE_A" '.image == $image and .tag == "stable"' <<< "$out" >/dev/null; then pass 'preview pins A'; else fail 'preview pins A' 'unexpected plan'; fi
-printf '# dirty\n' >> "$MAN/berthy.$ENVN.yml"
+printf '# dirty\n' >> "$MAN/kedgr.$ENVN.yml"
 out=$(adm deploy web --version stable --manifest-dir "$MAN" --dry-run 2>&1); code=$?
 expect_code 'dirty protected checkout refuses tag' 1 "$code" "$out"
 expect_contains 'dirty refusal names checkout' "$out" 'commit them first'
-git -C "$MAN" checkout -- "berthy.$ENVN.yml"
+git -C "$MAN" checkout -- "kedgr.$ENVN.yml"
 
 # The Python driver waits for the real prompt before interrupting or changing the registry tag.
 record_deploy "$PROJECT" "$ENVN" web --manifest-dir "$MAN" || { fail 'record deploy ownership' 'fixture names unavailable'; finish; exit 1; }
@@ -92,7 +92,7 @@ try:
                 prompted = True
                 if answer == 'yes':
                     subprocess.run(['curl', '-q', '--noproxy', '*', '-fsS', '-K', curl_config, '-X', 'PUT', '-H', 'Content-Type: '+media, '--data-binary', '@'+image, url, '-o', '/dev/null'], check=True)
-                    with open(os.path.join(manifest, 'berthy.'+env+'.yml'), 'w') as f:
+                    with open(os.path.join(manifest, 'kedgr.'+env+'.yml'), 'w') as f:
                         f.write('apps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: after\n')
                 if answer == 'term':
                     if termios.tcgetattr(slave) == before:
@@ -128,14 +128,14 @@ if jq -e 'length == 0' <<< "$out" >/dev/null; then pass 'decline leaves history 
 if terminal_deploy yes; then pass 'confirm after retag'; else fail 'confirm after retag' 'terminal driver failed'; fi
 spec=$(service_spec "$PROJECT-$ENVN-web-main")
 expect_contains 'Swarm task spec retains A' "$spec" "$PRIVATE_REG/$PRIVATE_IMAGE_REPO@$PRIVATE_A"
-expect_contains 'Swarm environment retains tag' "$spec" 'BERTHY_VERSION=stable'
+expect_contains 'Swarm environment retains tag' "$spec" 'KEDGR_VERSION=stable'
 expect_contains 'Swarm environment retains old overlay' "$spec" 'SNAPSHOT=before'
 out=$(adm history web --json 2>&1)
 expect_contains 'history retains A' "$out" "$PRIVATE_A"
 expect_contains 'history retains checkout commit' "$out" "$head"
 expect_contains 'history retains selected tag' "$out" 'stable'
 # Restore a clean checkout for an explicit digest deploy under the existing automation route.
-git -C "$MAN" checkout -- "berthy.$ENVN.yml"
+git -C "$MAN" checkout -- "kedgr.$ENVN.yml"
 out=$(adm deploy web --version "$PRIVATE_B" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code 'explicit digest deployment needs no prompt' 0 "$code" "$out"
 spec=$(service_spec "$PROJECT-$ENVN-web-main")
@@ -144,7 +144,7 @@ expect_contains 'digest automation deploys B' "$spec" "$PRIVATE_REG/$PRIVATE_IMA
 # A mixed batch previews both apps before one confirmation. Use a separate Compose
 # project and record its ownership before creating it.
 . "$RUN/digests.env"
-cat >> "$MAN/berthy.yml" <<YML
+cat >> "$MAN/kedgr.yml" <<YML
   aux:
     kind: image
     image: $REG/e2e/web
@@ -171,7 +171,7 @@ services:
     environment:
       BATCH_MODE: one
 YML
-git -C "$MAN" add berthy.yml batch-compose.yml
+git -C "$MAN" add kedgr.yml batch-compose.yml
 git -C "$MAN" commit -qm batch
 record_deploy "$PROJECT" "$ENVN" zstack --manifest-dir "$MAN" || { fail 'record batch ownership' 'fixture names unavailable'; finish; exit 1; }
 record_deploy "$PROJECT" "$ENVN" aux --manifest-dir "$MAN" || { fail 'record batch image ownership' 'fixture names unavailable'; finish; exit 1; }
@@ -220,7 +220,7 @@ import errno, json, os, pty, select, subprocess, sys, time, urllib.error, urllib
 binary, env, project, config, directory, listen = sys.argv[1:]
 prefix = '/v1/projects/' + project + '/environments/' + env + '/'
 base = 'http://' + listen
-token = os.environ['BERTHY_ADMIN_TOKEN']
+token = os.environ['KEDGR_ADMIN_TOKEN']
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def request(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()

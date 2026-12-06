@@ -41,7 +41,7 @@ const (
 )
 
 // systemActor is who the audit log names when an approval expires without anyone acting on it.
-var systemActor = Actor{ID: "berthy", Name: "berthy"}
+var systemActor = Actor{ID: "kedgr", Name: "kedgr"}
 
 const approvalColumns = `id,actor_id,actor_name,remote,method,path,summary,plan,created,expires,status,decided_by,decided_at,result`
 

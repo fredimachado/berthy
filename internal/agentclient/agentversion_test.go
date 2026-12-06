@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"testing"
 
-	"berthy/internal/dialtest"
-	"berthy/internal/manifest"
-	"berthy/internal/version"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/manifest"
+	"kedgr/internal/version"
 )
 
 // stampCLIVersion sets the CLI's version for the test and restores it afterwards.
@@ -63,7 +63,7 @@ func TestCheckAgentVersionRefusesAnOlderAgent(t *testing.T) {
 	stampCLIVersion(t, "v0.9.0")
 	target, _ := versionAgent(t, "v0.8.2", false)
 	err := CheckAgentVersion(context.Background(), NewHTTPClient(), target, manifestNeeding("0.9.0"))
-	want := "this manifest needs Berthy 0.9.0 or newer; the agent of prod runs v0.8.2: upgrade it with berthy setup"
+	want := "this manifest needs Kedgr 0.9.0 or newer; the agent of prod runs v0.8.2: upgrade it with kedgr setup"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error %v, want %q", err, want)
 	}
@@ -110,7 +110,7 @@ func TestCheckAgentVersionPassesWhenTheLookupFails(t *testing.T) {
 }
 
 func TestOlderAgentHintNamesAnOlderReleaseOnly(t *testing.T) {
-	const hint = "the agent runs an older release than this CLI; upgrade it with berthy setup"
+	const hint = "the agent runs an older release than this CLI; upgrade it with kedgr setup"
 	stampCLIVersion(t, "v0.9.0")
 	for _, tc := range []struct{ agentVersion, want string }{
 		{"v0.8.0", hint},
@@ -144,7 +144,7 @@ func TestInvalidRequestIsTheAgentsDecodeRefusal(t *testing.T) {
 	}{
 		{http.StatusOK, `{"code":"bad_request","message":"invalid request"}`},
 		{http.StatusBadRequest, `{"code":"operation_failed","message":"invalid request"}`},
-		{http.StatusBadRequest, `{"code":"bad_request","message":"this manifest needs Berthy 1.0.0"}`},
+		{http.StatusBadRequest, `{"code":"bad_request","message":"this manifest needs Kedgr 1.0.0"}`},
 		{http.StatusBadRequest, `not json`},
 	} {
 		if InvalidRequest(tc.status, []byte(tc.body)) {

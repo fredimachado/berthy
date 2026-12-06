@@ -16,7 +16,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 // aliasManifest is a manifest of one image app with the three aliases the guide shows.
@@ -35,11 +35,11 @@ aliases:
   ship: deploy api --version v1
 `
 
-// writeAliasDir writes berthy.yml with text into a new directory and returns the directory.
+// writeAliasDir writes kedgr.yml with text into a new directory and returns the directory.
 func writeAliasDir(t *testing.T, text string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -180,7 +180,7 @@ func aliasAgent(t *testing.T) (*httptest.Server, func() []aliasRequest) {
 
 func TestAliasRunsThroughTheAgent(t *testing.T) {
 	srv, requests := aliasAgent(t)
-	t.Setenv("BERTHY_CONFIG", ingressCLIConfig(t, srv.URL))
+	t.Setenv("KEDGR_CONFIG", ingressCLIConfig(t, srv.URL))
 	t.Chdir(writeAliasDir(t, aliasManifest))
 	for _, args := range [][]string{
 		{"console", "-e", "dev"},
@@ -258,7 +258,7 @@ func TestBareUsageListsPublicCommands(t *testing.T) {
 	if code != 2 || out != "" {
 		t.Fatalf("exit %d, stdout %q", code, out)
 	}
-	line, ok := strings.CutPrefix(strings.TrimSuffix(errs, "\n"), "usage: berthy <")
+	line, ok := strings.CutPrefix(strings.TrimSuffix(errs, "\n"), "usage: kedgr <")
 	if !ok || !strings.HasSuffix(line, ">") || strings.Count(errs, "\n") != 1 {
 		t.Fatalf("stderr %q", errs)
 	}
@@ -287,7 +287,7 @@ func TestBareUsageListsPublicCommands(t *testing.T) {
 func TestBuiltinCommandsAllDispatch(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(agentclient.EnvironmentEnv, "")
-	t.Setenv("BERTHY_CONFIG", ingressCLIConfig(t, "http://127.0.0.1:1"))
+	t.Setenv("KEDGR_CONFIG", ingressCLIConfig(t, "http://127.0.0.1:1"))
 	// prune -e dev is a change, which the CLI resends after a connection failure: the bubble's clock runs its backoff.
 	synctest.Test(t, func(t *testing.T) {
 		for _, name := range builtinCommands {
@@ -313,7 +313,7 @@ func TestBuiltinCommandsAllDispatch(t *testing.T) {
 
 func TestAliasPassesProjectFlagAfterCommandSeparator(t *testing.T) {
 	srv, requests := aliasAgent(t)
-	t.Setenv("BERTHY_CONFIG", ingressCLIConfig(t, srv.URL))
+	t.Setenv("KEDGR_CONFIG", ingressCLIConfig(t, srv.URL))
 	t.Chdir(writeAliasDir(t, strings.Replace(aliasManifest, "bin/console", "bin/console --project demo", 1)))
 	var out, errs bytes.Buffer
 	if code := Run([]string{"console", "-e", "dev"}, &out, &errs); code != 0 {
@@ -348,12 +348,12 @@ func TestAliasCannotHideProjectFlagBehindFlagValue(t *testing.T) {
 	}
 }
 
-// writeDevOnlyHoldAlias writes a base manifest and a berthy.dev.yml that defines hold, with no hold in prod.
+// writeDevOnlyHoldAlias writes a base manifest and a kedgr.dev.yml that defines hold, with no hold in prod.
 func writeDevOnlyHoldAlias(t *testing.T, holdLine string) string {
 	t.Helper()
 	dir := writeAliasDir(t, aliasManifest)
 	overlay := "aliases:\n  hold: " + holdLine + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte(overlay), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte(overlay), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -363,11 +363,11 @@ func writeDevOnlyHoldAlias(t *testing.T, holdLine string) string {
 func twoEnvAliasConfig(t *testing.T, devURL, prodURL string) string {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"},"prod":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, devURL, prodURL)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"},"prod":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, devURL, prodURL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 
@@ -433,11 +433,11 @@ func TestAliasRefusesProjectOrConfigChangedAfterExpansion(t *testing.T) {
 	demo, demoReqs := aliasAgent(t)
 	other, otherReqs := aliasAgent(t)
 	cfg := filepath.Join(t.TempDir(), "both.json")
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}},"other":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, demo.URL, other.URL)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}},"other":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, demo.URL, other.URL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	dir := writeDevOnlyHoldAlias(t, "lock acquire -m")
 	t.Chdir(dir)
@@ -462,11 +462,11 @@ func TestAliasRefusesProjectChangedThroughReadGrepValue(t *testing.T) {
 	demo, demoReqs := aliasAgent(t)
 	other, otherReqs := aliasAgent(t)
 	cfg := filepath.Join(t.TempDir(), "both.json")
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}},"other":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, demo.URL, other.URL)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}},"other":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, demo.URL, other.URL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	t.Chdir(writeAliasDir(t, aliasManifest+"  peek: logs api --grep\n"))
 	var out, errs bytes.Buffer
@@ -512,10 +512,10 @@ func TestAliasKeepsAManifestDirDeclaredInItsDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(lookup, "berthy.yml"), []byte(base+"aliases:\n  show-other: config show --manifest-dir "+otherRel+" --json\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lookup, "kedgr.yml"), []byte(base+"aliases:\n  show-other: config show --manifest-dir "+otherRel+" --json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lookup, otherRel, "berthy.yml"), []byte("project: other\nnetwork: other\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lookup, otherRel, "kedgr.yml"), []byte("project: other\nnetwork: other\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(lookup)
@@ -555,16 +555,16 @@ func TestAliasKeepsManifestDirWhenDefinitionEndsInAnotherValueFlag(t *testing.T)
 	}
 	base := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
 	alias := "aliases:\n  ship: deploy api --manifest-dir " + chosenRel + " --version\n"
-	if err := os.WriteFile(filepath.Join(lookup, "berthy.yml"), []byte(base+alias), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lookup, "kedgr.yml"), []byte(base+alias), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lookup, chosenRel, "berthy.yml"), []byte("project: chosen\nnetwork: chosen\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lookup, chosenRel, "kedgr.yml"), []byte("project: chosen\nnetwork: chosen\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server, asked := pathLoggingAgent(t)
 	cfg := envCLIConfig(t, server.URL, "dev")
 	// Point chosen/dev at the same agent so a successful request proves the declared directory was kept.
-	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}},"chosen":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL, server.URL)
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}},"chosen":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL, server.URL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestAliasRefusesIncompleteManifestDirFilledOnlyByTheTail(t *testing.T) {
 	cfg := ingressCLIConfig(t, "http://127.0.0.1:1")
 	lookup := writeDevOnlyHoldAlias(t, "deploy api --manifest-dir")
 	evil := t.TempDir()
-	if err := os.WriteFile(filepath.Join(evil, "berthy.yml"), []byte("project: evil\nnetwork: evil\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(evil, "kedgr.yml"), []byte("project: evil\nnetwork: evil\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(lookup)

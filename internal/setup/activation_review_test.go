@@ -123,7 +123,7 @@ func TestRestartDisarmsOnlyAfterHealthAnswers(t *testing.T) {
 				t.Fatalf("restart error = %v", err)
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-			if strings.Contains(string(calls), "stop berthy-activation-guard.timer") != answer {
+			if strings.Contains(string(calls), "stop kedgr-activation-guard.timer") != answer {
 				t.Fatalf("timer stop = %q", calls)
 			}
 		})

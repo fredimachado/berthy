@@ -20,7 +20,7 @@ type slowStartRunner struct {
 
 func (r *slowStartRunner) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
 	res, err := r.agentFake.Run(ctx, script, stdin)
-	if strings.Contains(script, "systemctl restart berthy") {
+	if strings.Contains(script, "systemctl restart kedgr") {
 		code, out, _, _ := r.run(r.t, script)
 		res.Code, res.Stdout = code, []byte(out)
 	}
@@ -30,7 +30,7 @@ func (r *slowStartRunner) Run(ctx context.Context, script string, stdin io.Reade
 func TestServiceKeepsAgentThatAnswersAfter45Seconds(t *testing.T) {
 	record := startupRecord(newInvocation, "shop/p5\tstarted\t\n", "1")
 	fixture := newStartupFixture(t, record, "", "0AFA1FAC:1E1E") // listenIP:7710 in /proc/net/tcp
-	shellTool(t, fixture.tools, "berthy.setup-probe", `
+	shellTool(t, fixture.tools, "kedgr.setup-probe", `
 n=$(date +%s)
 [ "$n" -ge 45 ] || exit 1
 echo "agent answered at second $n" >> "$CALLS"`)
@@ -43,8 +43,8 @@ echo "agent answered at second $n" >> "$CALLS"`)
 	clock, _ := os.ReadFile(filepath.Join(fixture.dir, "clock"))
 	calls, _ := os.ReadFile(fixture.calls)
 	recovered := slices.ContainsFunc(f.scripts(), func(script string) bool {
-		return strings.HasPrefix(script, "/bin/sh "+guardPath+" ") || script == "systemctl stop berthy"
-	}) || strings.Contains(string(calls), "stop berthy\n")
+		return strings.HasPrefix(script, "/bin/sh "+guardPath+" ") || script == "systemctl stop kedgr"
+	}) || strings.Contains(string(calls), "stop kedgr\n")
 	if !ok || service.Status != StatusChanged || string(word) != "confirmed\n" || string(clock) != "45\n" ||
 		!strings.Contains(string(calls), "agent answered at second 45") || recovered {
 		t.Fatalf("slow start: service=%+v, clock=%q, guard=%q, recovery=%t", service, clock, word, recovered)
@@ -96,7 +96,7 @@ func TestServiceUsesDesiredHostedCount(t *testing.T) {
 				scripts := f.scripts()
 				if dry {
 					scripts = *stepOf(t, results, "service").Commands
-					if f.ran("systemctl restart berthy") || f.ran("systemd-run") {
+					if f.ran("systemctl restart kedgr") || f.ran("systemd-run") {
 						t.Fatal("dry run sent activation scripts to the server")
 					}
 				}

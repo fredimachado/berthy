@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/api"
-	"berthy/internal/scope"
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
 )
 
 // printKeyRotation prints what `key rotate` did, or with a dry run what it would do. It names keys by ID and prints the command
@@ -24,7 +24,7 @@ func printKeyRotation(out, errout io.Writer, data []byte, id scope.ID) int {
 	fmt.Fprintf(out, "rotated the state key: %d values resealed, key %s replaces %s\n", rep.Values, terminalSafe(rep.NewKeyID), terminalSafe(rep.OldKeyID))
 	fmt.Fprintln(out, "the previous key is kept on the server until the next state snapshot succeeds")
 	keyFile := terminalSafe(rep.KeyFile)
-	fmt.Fprintln(out, "run berthy setup for this environment again from your machine: it saves the new key in its key folder")
+	fmt.Fprintln(out, "run kedgr setup for this environment again from your machine: it saves the new key in its key folder")
 	fmt.Fprintf(out, "or, on the server, in a POSIX shell, copy it by hand and then move the file to another machine: %s\n", keyCopyCommand("sudo cat "+shellWord(keyFile), id))
 	return 0
 }

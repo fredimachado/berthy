@@ -15,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 // allAppsManifest is a project of three image apps: api needs postgres and redis first.
@@ -41,7 +41,7 @@ apps:
       cache: {}
 `
 
-// fakeDeployAgent is an agent that records what berthy deploy sends and answers as each app is told to.
+// fakeDeployAgent is an agent that records what kedgr deploy sends and answers as each app is told to.
 type fakeDeployAgent struct {
 	mu            sync.Mutex
 	deploys       []map[string]any // the body of each deploy request, in the order received
@@ -93,14 +93,14 @@ func deployAllFixtureServing(t *testing.T, manifestYAML string, handler http.Han
 func deployAllFiles(t *testing.T, manifestYAML, url string) (dir, cfg string) {
 	t.Helper()
 	dir = t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestYAML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestYAML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg = filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return dir, cfg
 }
 
@@ -167,7 +167,7 @@ func (f *fakeDeployAgent) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			fmt.Fprint(w, `{"message":"applied release changed"}`)
 		case f.held == app:
-			w.Header().Set("Berthy-Approval", "pending")
+			w.Header().Set("Kedgr-Approval", "pending")
 			w.WriteHeader(202)
 			fmt.Fprint(w, `{"approval_id":"ap1","expires":"2030-01-01T00:00:00Z","plan":{}}`)
 		case f.leaseLost == app:
@@ -258,7 +258,7 @@ func (f *fakeDeployAgent) apps() []string {
 	return apps
 }
 
-// deployAllCommand runs `berthy deploy` without an app against the fixture.
+// deployAllCommand runs `kedgr deploy` without an app against the fixture.
 func deployAllCommand(t *testing.T, dir, cfg string, extra ...string) (code int, out, errs string) {
 	t.Helper()
 	var o, e bytes.Buffer
@@ -472,7 +472,7 @@ func TestDeployAllRefusesFlagsThatNeedAnApp(t *testing.T) {
 			args = append(args, tc.value)
 		}
 		code, _, errs := deployAllCommand(t, dir, cfg, args...)
-		if want := tc.flag + " needs an app: berthy deploy APP " + tc.flag; code != 2 || strings.TrimSpace(errs) != want {
+		if want := tc.flag + " needs an app: kedgr deploy APP " + tc.flag; code != 2 || strings.TrimSpace(errs) != want {
 			t.Errorf("%s: exit %d: %q, want %q", tc.flag, code, errs, want)
 		}
 	}
@@ -569,14 +569,14 @@ func TestDeployAllAgainstAnAgentWithoutTheAppliedRead(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(allAppsManifest), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(allAppsManifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	code, _, errs := deployAllCommand(t, dir, cfg)
 	if code != 1 || !strings.Contains(errs, "agent returned HTTP 404") || strings.Contains(errs, "not deployed yet") {
 		t.Fatalf("exit %d: %q", code, errs)
@@ -668,7 +668,7 @@ func TestDeployAllLegacyGuardIncludesLaterComposeChanges(t *testing.T) {
 	}
 	git("init", "-q")
 	git("config", "core.autocrlf", "false")
-	git("add", "berthy.yml", "compose.yml")
+	git("add", "kedgr.yml", "compose.yml")
 	git("commit", "-qm", "fixture")
 	if err := os.WriteFile(file, []byte("services: {}\n# changed\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -710,7 +710,7 @@ func TestBatchReviewPreviewSelectionContainingToken(t *testing.T) {
 		agent := &fakeDeployAgent{protected: true, mixedPlans: true}
 		manifest := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
 		dir, cfg := deployAllFixture(t, manifest, agent)
-		t.Setenv("BERTHY_TEST_TOKEN", "v1")
+		t.Setenv("KEDGR_TEST_TOKEN", "v1")
 		args := []string{"--version", "api=v1", "--dry-run"}
 		if asJSON {
 			args = append(args, "--json")
@@ -782,7 +782,7 @@ func TestBatchReviewRedactsTokenInAggregateApp(t *testing.T) {
 		agent := &fakeDeployAgent{protected: true, mixedPlans: true}
 		manifest := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
 		dir, cfg := deployAllFixture(t, manifest, agent)
-		t.Setenv("BERTHY_TEST_TOKEN", "api")
+		t.Setenv("KEDGR_TEST_TOKEN", "api")
 		args := []string{"--version", "api=v1", "--dry-run"}
 		if asJSON {
 			args = append(args, "--json")
@@ -795,11 +795,11 @@ func TestBatchReviewRedactsTokenInAggregateApp(t *testing.T) {
 }
 
 func TestBatchCheckoutSwitchBeforePreparation(t *testing.T) {
-	dir, first := checkoutRepo(t, map[string]string{"berthy.yml": allAppsManifest, "berthy.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
+	dir, first := checkoutRepo(t, map[string]string{"kedgr.yml": allAppsManifest, "kedgr.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gitRunIn(t, dir, "add", "berthy.dev.yml")
+	gitRunIn(t, dir, "add", "kedgr.dev.yml")
 	gitRunIn(t, dir, "commit", "-q", "-m", "second")
 	second := gitRunIn(t, dir, "rev-parse", "HEAD")
 	gitRunIn(t, dir, "checkout", "-q", "--detach", first)
@@ -834,7 +834,7 @@ func TestBatchComposeDecisionCannotBeRedacted(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte("services: {}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("BERTHY_TEST_TOKEN", tc.token)
+		t.Setenv("KEDGR_TEST_TOKEN", tc.token)
 		code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=v1", "--dry-run", "--json")
 		if code == 0 || strings.Contains(out, "Proceed with this deploy?") || strings.Contains(out, tc.token) || !strings.Contains(errs, "cannot safely display") {
 			t.Fatalf("token %q exit %d stdout %q stderr %q", tc.token, code, out, errs)
@@ -1078,15 +1078,15 @@ func TestBatchR2ComposeAllowsDesiredAndRemovedServices(t *testing.T) {
 
 func TestDeployAllProtectedDirtyTagRefusesBeforeRemoteReads(t *testing.T) {
 	manifestText := "project: demo\nnetwork: demo\nprotected: true\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n  worker:\n    kind: image\n    image: ghcr.io/acme/worker\n    depends_on: [api]\n    roles:\n      web: {}\n"
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": manifestText, "berthy.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
-	editFile(t, dir, "berthy.dev.yml")
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": manifestText, "kedgr.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
+	editFile(t, dir, "kedgr.dev.yml")
 	agent := &fakeDeployAgent{}
 	_, cfg := deployAllFixture(t, manifestText, agent)
 	code, out, errs := deployAllCommand(t, dir, cfg, "--version", "api=stable")
 	if agent.calls != 0 {
 		t.Fatalf("sent %d remote requests, paths %v; exit %d stderr %q", agent.calls, agent.reads, code, errs)
 	}
-	want := "warning: the manifest has local changes: berthy.dev.yml\nthe manifest has local changes: commit them first: berthy.dev.yml (nothing was deployed)\n"
+	want := "warning: the manifest has local changes: kedgr.dev.yml\nthe manifest has local changes: commit them first: kedgr.dev.yml (nothing was deployed)\n"
 	if code != 1 || out != "" || errs != want {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errs)
 	}
@@ -1111,7 +1111,7 @@ func TestProtectedBatchKeptPreviewPinsAppliedRelease(t *testing.T) {
 var fakeLease = strings.Repeat("ab", 16)
 
 // releaseWarning is the line a deploy of every app prints when the agent did not release the run's lock.
-const releaseWarning = "the deploy lock of this run could not be released; check it with berthy lock status"
+const releaseWarning = "the deploy lock of this run could not be released; check it with kedgr lock status"
 
 // admissionQueries is the query of each deploy request that was not a dry run, in the order received.
 func (f *fakeDeployAgent) admissionQueries() []string {

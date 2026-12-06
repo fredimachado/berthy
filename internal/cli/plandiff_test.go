@@ -41,7 +41,7 @@ func planDiffAgent(t *testing.T, plan string) (cfg string, paths func() []string
 func apiManifestDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+	os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 	return dir
 }
 
@@ -114,7 +114,7 @@ func TestDryRunDeployWithoutADiffPrintsThePlanAsBefore(t *testing.T) {
 func TestHeldAnswerAndApproveShowTheDiff(t *testing.T) {
 	held := `{"approval_id":"ap1","expires":"2026-11-16T12:15:00Z","plan":` + diffPlanBody + `}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Berthy-Approval", "pending")
+		w.Header().Set("Kedgr-Approval", "pending")
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, held)
 	}))

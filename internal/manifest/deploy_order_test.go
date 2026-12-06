@@ -49,7 +49,7 @@ apps:
 
 func warningsOf(t *testing.T, base string) Problems {
 	t.Helper()
-	dir := writeFiles(t, map[string]string{"berthy.yml": base})
+	dir := writeFiles(t, map[string]string{"kedgr.yml": base})
 	l, err := LoadDetailed(dir, "prod")
 	if err != nil {
 		t.Fatalf("a manifest with warnings is valid: %v", err)
@@ -66,10 +66,10 @@ func TestWarnsAboutStartFirstOverAWritableVolume(t *testing.T) {
 		t.Fatalf("got %+v", []Problem(ws))
 	}
 	w := ws[0]
-	if w.Path != "apps.api.deploy.order" || w.Message != "start-first lets two versions of role web write volume uploads at once" || placedAt(w) != [3]any{"berthy.yml", 8, 7} {
+	if w.Path != "apps.api.deploy.order" || w.Message != "start-first lets two versions of role web write volume uploads at once" || placedAt(w) != [3]any{"kedgr.yml", 8, 7} {
 		t.Fatalf("got %+v", w)
 	}
-	if got := w.String(); got != "berthy.yml:8:7: apps.api.deploy.order: start-first lets two versions of role web write volume uploads at once" {
+	if got := w.String(); got != "kedgr.yml:8:7: apps.api.deploy.order: start-first lets two versions of role web write volume uploads at once" {
 		t.Fatalf("printed as %q", got)
 	}
 }
@@ -82,10 +82,10 @@ func TestWarnsAboutReplicasSharingAWritableVolume(t *testing.T) {
 		t.Fatalf("got %+v", []Problem(ws))
 	}
 	w := ws[0]
-	if w.Path != "apps.api.roles.web" || w.Message != "3 replicas share volume uploads" || placedAt(w) != [3]any{"berthy.yml", 10, 7} {
+	if w.Path != "apps.api.roles.web" || w.Message != "3 replicas share volume uploads" || placedAt(w) != [3]any{"kedgr.yml", 10, 7} {
 		t.Fatalf("got %+v", w)
 	}
-	if got := w.String(); got != "berthy.yml:10:7: apps.api.roles.web: 3 replicas share volume uploads" {
+	if got := w.String(); got != "kedgr.yml:10:7: apps.api.roles.web: 3 replicas share volume uploads" {
 		t.Fatalf("printed as %q", got)
 	}
 }
@@ -106,7 +106,7 @@ func TestReadOnlyVolumesNeverWarn(t *testing.T) {
 }
 
 func TestWarningsAreNotProblems(t *testing.T) {
-	_, err := Load(writeFiles(t, map[string]string{"berthy.yml": orderManifest}), "prod")
+	_, err := Load(writeFiles(t, map[string]string{"kedgr.yml": orderManifest}), "prod")
 	if err != nil {
 		var ps Problems
 		if errors.As(err, &ps) {
@@ -118,8 +118,8 @@ func TestWarningsAreNotProblems(t *testing.T) {
 
 func TestDeployOrderIsCheckedAgainstTheTwoOrders(t *testing.T) {
 	base := strings.Replace(orderManifest, "order: start-first", "order: sometimes", 1)
-	ps := loadProblems(t, map[string]string{"berthy.yml": base})
-	if len(ps) != 1 || ps[0].Path != "apps.api.deploy.order" || placedAt(ps[0]) != [3]any{"berthy.yml", 8, 7} {
+	ps := loadProblems(t, map[string]string{"kedgr.yml": base})
+	if len(ps) != 1 || ps[0].Path != "apps.api.deploy.order" || placedAt(ps[0]) != [3]any{"kedgr.yml", 8, 7} {
 		t.Fatalf("got %+v", []Problem(ps))
 	}
 }

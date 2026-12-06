@@ -93,7 +93,7 @@ func TestHeartbeatSendsOneGETAndShowsWhenItWasAccepted(t *testing.T) {
 	if got.State != OK || got.Detail != "last ping accepted at 2026-11-19T10:00:00Z" {
 		t.Fatalf("result %+v", got)
 	}
-	if b.count() != 1 || b.methods[0] != http.MethodGet || b.paths[0] != beatPath || b.bodies != 0 || b.agents[0] != "berthy-heartbeat" {
+	if b.count() != 1 || b.methods[0] != http.MethodGet || b.paths[0] != beatPath || b.bodies != 0 || b.agents[0] != "kedgr-heartbeat" {
 		t.Fatalf("requests %v %v %v", b.methods, b.paths, b.agents)
 	}
 }

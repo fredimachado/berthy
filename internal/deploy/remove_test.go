@@ -13,11 +13,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type serviceDeleteDeadlineEngine struct {
@@ -95,7 +95,7 @@ func removeApps(hostnames ...string) string {
 }
 
 // removeFixture is an environment with managed ingress applied and api deployed with two roles. api.example.com has a
-// record Berthy created; b.example.com had a matching record before Berthy came, which it adopted.
+// record Kedgr created; b.example.com had a matching record before Kedgr came, which it adopted.
 type removeFixture struct {
 	*ingressFixture
 	docker   *volumeDocker
@@ -183,7 +183,7 @@ func TestRemoveDeletesServicesRoutesAndStateAndKeepsVolumesAndHistory(t *testing
 		t.Fatalf("services left: %v", got)
 	}
 	if got := describeRules(f.tunnelConfig(f.tunnelID)); !reflect.DeepEqual(got, []string{"||http_status:404"}) {
-		// b.example.com had no rule before Berthy, so Berthy created both rules and both go.
+		// b.example.com had no rule before Kedgr, so Kedgr created both rules and both go.
 		t.Fatalf("rules %v", got)
 	}
 	records := f.cf.Records(f.zone)
@@ -444,7 +444,7 @@ func TestRemoveRefusesAServiceThatIsNotTheBoundOne(t *testing.T) {
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	if got := f.services(); len(got) != 2 {
-		t.Fatalf("nothing may be deleted when one service is not Berthy's: %v", got)
+		t.Fatalf("nothing may be deleted when one service is not Kedgr's: %v", got)
 	}
 	if _, err := f.store.Applied(context.Background(), "api"); err != nil {
 		t.Fatalf("the app must stay applied: %v", err)
@@ -818,10 +818,10 @@ func TestRemoveDeletesAnAdoptedServiceThatCarriesNoLabels(t *testing.T) {
 
 func TestRemoveRefusesAServiceWhoseLabelsNameAnotherOwner(t *testing.T) {
 	for name, labels := range map[string]map[string]string{
-		"another app":         {"berthy.environment": ingressEnv, "berthy.app": "other", "berthy.role": "web"},
-		"another environment": {"berthy.environment": "elsewhere", "berthy.app": "api", "berthy.role": "web"},
-		"another role":        {"berthy.environment": ingressEnv, "berthy.app": "api", "berthy.role": "worker"},
-		"only the app label":  {"berthy.app": "other"},
+		"another app":         {"kedgr.environment": ingressEnv, "kedgr.app": "other", "kedgr.role": "web"},
+		"another environment": {"kedgr.environment": "elsewhere", "kedgr.app": "api", "kedgr.role": "web"},
+		"another role":        {"kedgr.environment": ingressEnv, "kedgr.app": "api", "kedgr.role": "worker"},
+		"only the app label":  {"kedgr.app": "other"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRemoveFixture(t)
@@ -839,7 +839,7 @@ func TestRemoveRefusesAServiceWhoseLabelsNameAnotherOwner(t *testing.T) {
 
 func TestRemoveRefusesAServiceLabelledForAnotherProject(t *testing.T) {
 	f := newRemoveFixture(t)
-	setServiceLabels(t, f, "demo-test-api-web", map[string]string{"berthy.project": "other", "berthy.environment": ingressEnv, "berthy.app": "api", "berthy.role": "web"})
+	setServiceLabels(t, f, "demo-test-api-web", map[string]string{"kedgr.project": "other", "kedgr.environment": ingressEnv, "kedgr.app": "api", "kedgr.role": "web"})
 	op := f.remove("foreign-project", nil)
 	if op.State != "failed" || op.Err != "bound service ownership changed" || len(f.services()) != 2 {
 		t.Fatalf("remove %s: %s; services %v", op.State, op.Err, f.services())

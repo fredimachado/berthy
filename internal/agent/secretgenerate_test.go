@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // errReader fails every read, so a test sees that the generator reports a failed random source.
@@ -824,7 +824,7 @@ func TestGenerateApprovalsRejectRepeatedTopLevelFields(t *testing.T) {
 			if w.Code != 400 || !sameJSON(t, w.Body.Bytes(), []byte(`{"code":"bad_request","message":"invalid request"}`)) {
 				t.Fatalf("status %d, response %s", w.Code, w.Body.String())
 			}
-			if w.Header().Get("Berthy-Approval") != "" {
+			if w.Header().Get("Kedgr-Approval") != "" {
 				t.Fatal("ambiguous request was held")
 			}
 			list := f.call("GET", "/approvals", apAdminToken, "")
@@ -923,7 +923,7 @@ func TestProtectedGenerationRejectsInvalidDryRunTypes(t *testing.T) {
 					body = `{"manifest":` + manifest + `,"` + tc.key + `":` + tc.value + `}`
 				}
 				w := f.call("POST", "/secrets/"+route, apAgentAdmin, body)
-				if w.Code != 400 || !sameJSON(t, w.Body.Bytes(), []byte(`{"code":"bad_request","message":"invalid request"}`)) || w.Header().Get("Berthy-Approval") != "" {
+				if w.Code != 400 || !sameJSON(t, w.Body.Bytes(), []byte(`{"code":"bad_request","message":"invalid request"}`)) || w.Header().Get("Kedgr-Approval") != "" {
 					t.Fatalf("status %d response %s", w.Code, w.Body.String())
 				}
 				list := f.call("GET", "/approvals", apAdminToken, "")
@@ -943,7 +943,7 @@ func TestProtectedGenerationAcceptsNullDryRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newApprovalFixture(t, true, nil)
 			w := f.call("POST", "/secrets/"+tc.route, apAgentAdmin, tc.body)
-			if w.Code != 202 || w.Header().Get("Berthy-Approval") != "pending" {
+			if w.Code != 202 || w.Header().Get("Kedgr-Approval") != "pending" {
 				t.Fatalf("status %d response %s", w.Code, w.Body.String())
 			}
 		})

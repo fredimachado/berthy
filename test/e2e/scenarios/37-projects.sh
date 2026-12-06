@@ -9,7 +9,7 @@ add_environment "$P2" "$ENVN" || exit 1
 add_environment "$PROJECT" "$EB" || exit 1
 
 # The shared source v1 also runs outside this fixture. Make a distinct v1 so the host-wide check is meaningful.
-printf 'FROM %s/e2e/web@%s\nLABEL berthy-e2e-version=v1-projects\nSTOPSIGNAL SIGTERM\n' "$REG" "$WEB_V1_DIGEST" > "$RUN/Dockerfile-v1"
+printf 'FROM %s/e2e/web@%s\nLABEL kedgr-e2e-version=v1-projects\nSTOPSIGNAL SIGTERM\n' "$REG" "$WEB_V1_DIGEST" > "$RUN/Dockerfile-v1"
 d build -t "$REG/e2e/web:v1" -f "$RUN/Dockerfile-v1" "$RUN" >/dev/null || exit 1
 d push "$REG/e2e/web:v1" >/dev/null || exit 1
 WEB_V1_DIGEST=$(d image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$REG/e2e/web:v1" | sed -n "s#^$REG/e2e/web@##p" | head -n1)
@@ -20,13 +20,13 @@ else
   pass 'v1 starts absent from Docker'
 fi
 # Give v3 a distinct digest, so neither current nor previous service spec holds v1.
-printf 'FROM %s/e2e/web@%s\nLABEL berthy-e2e-version=v3\nSTOPSIGNAL SIGTERM\n' "$REG" "$WEB_V2_DIGEST" > "$RUN/Dockerfile-v3"
+printf 'FROM %s/e2e/web@%s\nLABEL kedgr-e2e-version=v3\nSTOPSIGNAL SIGTERM\n' "$REG" "$WEB_V2_DIGEST" > "$RUN/Dockerfile-v3"
 d build -t "$REG/e2e/web:v3" -f "$RUN/Dockerfile-v3" "$RUN" >/dev/null || exit 1
 d push "$REG/e2e/web:v3" >/dev/null || exit 1
 for pair in "$PROJECT $ENVN" "$P2 $ENVN" "$PROJECT $EB"; do
   read -r p e <<< "$pair"
   dir=$(env_dir "$p" "$e")
-  cat > "$dir/berthy.yml" <<YML
+  cat > "$dir/kedgr.yml" <<YML
 project: $p
 apps:
   web:
@@ -195,7 +195,7 @@ for pair in "$P2 $ENVN" "$PROJECT $EB"; do
 done
 for pair in "$P2 $ENVN" "$PROJECT $EB"; do
   read -r p e <<< "$pair"
-  status=$(curl_local -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" "http://$AGENT_LISTEN/v1/projects/$p/environments/$e/agent")
+  status=$(curl_local -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" "http://$AGENT_LISTEN/v1/projects/$p/environments/$e/agent")
   expect_eq "token isolated from $p/$e" 401 "$status"
 done
 out=$(cd "$E2E_ROOT" && "$BIN" ps -e "$ENVN" --config "$RUN/admin.json" 2>&1); code=$?
@@ -250,8 +250,8 @@ expect_contains 'mismatch names project' "$out" 'is for project'
 first_db=$(d ps -q --filter "label=com.docker.compose.project=$PROJECT-$ENVN-db")
 # A second app in the same environment cannot reuse a Compose project either.
 dir=$(env_dir "$PROJECT" "$ENVN")
-cp "$dir/berthy.yml" "$dir/original.yml"
-python3 - "$dir/berthy.yml" "$PROJECT-$ENVN-db" <<'PY'
+cp "$dir/kedgr.yml" "$dir/original.yml"
+python3 - "$dir/kedgr.yml" "$PROJECT-$ENVN-db" <<'PY'
 import sys
 p, name = sys.argv[1:]
 s = open(p).read().replace('jobs:\n', '  duplicate:\n    kind: compose\n    file: compose.yml\n    project_name: '+name+'\njobs:\n')
@@ -260,15 +260,15 @@ PY
 out=$(env_cmd "$PROJECT" "$ENVN" deploy duplicate 2>&1); code=$?
 expect_code 'duplicate Compose project in one environment refused' 1 "$code" "$out"
 expect_contains 'duplicate refusal names both apps' "$out" "Compose project $PROJECT-$ENVN-db is shared by apps db and duplicate"
-mv "$dir/original.yml" "$dir/berthy.yml"
+mv "$dir/original.yml" "$dir/kedgr.yml"
 # A claimed Compose project and a claimed volume cannot be used by another environment.
 dir=$(env_dir "$P2" "$ENVN")
-cp "$dir/berthy.yml" "$dir/original.yml"
-sed -i "/file: compose.yml/a\\    project_name: $PROJECT-$ENVN-db" "$dir/berthy.yml"
+cp "$dir/kedgr.yml" "$dir/original.yml"
+sed -i "/file: compose.yml/a\\    project_name: $PROJECT-$ENVN-db" "$dir/kedgr.yml"
 out=$(env_cmd "$P2" "$ENVN" deploy db 2>&1); code=$?
 expect_code 'claimed Compose project refused' 1 "$code" "$out"
 expect_contains 'Compose refusal names the project' "$out" "Compose project name is taken by another project or environment on this server"
-mv "$dir/original.yml" "$dir/berthy.yml"
+mv "$dir/original.yml" "$dir/kedgr.yml"
 sed -i "s/pgdata: {}/pgdata: {name: ${PROJECT}-${ENVN}-db_pgdata}/" "$dir/compose.yml"
 out=$(env_cmd "$P2" "$ENVN" deploy db 2>&1); code=$?
 expect_code 'claimed Compose volume refused' 1 "$code" "$out"

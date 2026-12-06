@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // driftController deploys app web and returns the controller with its fake Docker.
@@ -56,7 +56,7 @@ func TestDriftNamesWhatWasChangedByHandWithoutAValue(t *testing.T) {
 	}
 }
 
-func TestDriftReportsARoleScaledWithBerthyScaleAsScaled(t *testing.T) {
+func TestDriftReportsARoleScaledWithKedgrScaleAsScaled(t *testing.T) {
 	c, f := driftController(t)
 	op, _, err := c.Store.Admit(context.Background(), state.Admission{RequestID: "scale", ActorID: "admin", Kind: "scale", App: "web", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {
@@ -64,13 +64,13 @@ func TestDriftReportsARoleScaledWithBerthyScaleAsScaled(t *testing.T) {
 	}
 	editLive(t, f, func(spec, container map[string]any) {
 		spec["Mode"] = map[string]any{"Replicated": map[string]any{"Replicas": 3}}
-		container["Labels"].(map[string]any)["berthy.operation"] = op.ID
+		container["Labels"].(map[string]any)["kedgr.operation"] = op.ID
 	})
 	got, err := c.Drift(context.Background(), "web")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Lines) != 0 || !reflect.DeepEqual(got.Scaled, []string{"web/web: scaled to 3 with berthy scale"}) {
+	if len(got.Lines) != 0 || !reflect.DeepEqual(got.Scaled, []string{"web/web: scaled to 3 with kedgr scale"}) {
 		t.Fatalf("report %+v", got)
 	}
 }
@@ -120,13 +120,13 @@ func TestDriftKeepsARoleScaledAfterARestartAsScaled(t *testing.T) {
 	// The restart keeps the scaled count and labels the service with its own operation.
 	editLive(t, f, func(spec, container map[string]any) {
 		spec["Mode"] = map[string]any{"Replicated": map[string]any{"Replicas": 3}}
-		container["Labels"].(map[string]any)["berthy.operation"] = restart.ID
+		container["Labels"].(map[string]any)["kedgr.operation"] = restart.ID
 	})
 	got, err := c.Drift(ctx, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Lines) != 0 || !reflect.DeepEqual(got.Scaled, []string{"web/web: scaled to 3 with berthy scale"}) {
+	if len(got.Lines) != 0 || !reflect.DeepEqual(got.Scaled, []string{"web/web: scaled to 3 with kedgr scale"}) {
 		t.Fatalf("report %+v", got)
 	}
 }

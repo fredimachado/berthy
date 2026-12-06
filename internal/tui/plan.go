@@ -14,7 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // This file turns what an action will do into what the person reads before confirming: a small Markdown document that Glamour

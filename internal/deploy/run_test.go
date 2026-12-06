@@ -10,10 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // runFake is the Docker side of a run: the one-off container methods over the positive engine's services and images.
@@ -204,7 +204,7 @@ func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
 	if spec.Image != runDigest || spec.Entrypoint[0] != "sh" || strings.Join(spec.Cmd, " ") != "-c echo $GREETING" {
 		t.Fatalf("image or command: %+v", spec)
 	}
-	for _, want := range []string{"GREETING=hi", "TOKEN=s3cret", "BERTHY_ROLE=main", "BERTHY_VERSION=v1", "BERTHY_APP=web", "BERTHY_IMAGE_DIGEST=sha256:" + strings.Repeat("a", 64)} {
+	for _, want := range []string{"GREETING=hi", "TOKEN=s3cret", "KEDGR_ROLE=main", "KEDGR_VERSION=v1", "KEDGR_APP=web", "KEDGR_IMAGE_DIGEST=sha256:" + strings.Repeat("a", 64)} {
 		if !contains(spec.Env, want) {
 			t.Errorf("environment lacks %s: %v", want, spec.Env)
 		}
@@ -212,7 +212,7 @@ func TestRunExecutesInANewContainerOfTheAppliedRelease(t *testing.T) {
 	if spec.HostConfig.Memory != 64*1024*1024 || spec.HostConfig.NanoCpus != 500000000 {
 		t.Errorf("limits: %+v", spec.HostConfig)
 	}
-	if spec.Labels["berthy.oneoff"] != "run" || spec.Labels["berthy.operation"] != op.ID {
+	if spec.Labels["kedgr.oneoff"] != "run" || spec.Labels["kedgr.operation"] != op.ID {
 		t.Errorf("labels: %v", spec.Labels)
 	}
 	if _, ok := spec.NetworkingConfig.EndpointsConfig["net"]; !ok {
@@ -378,11 +378,11 @@ func TestRecoveryStopsTheContainerOfACrashedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "berthy-" + op.ID + "-30100"
+	name := "kedgr-" + op.ID + "-30100"
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: runOrdinal, Kind: "oneoff", Role: "run", Name: name, Desired: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	f.labels[name] = map[string]string{"berthy.environment": "test", "berthy.operation": op.ID, "berthy.oneoff": "run"}
+	f.labels[name] = map[string]string{"kedgr.environment": "test", "kedgr.operation": op.ID, "kedgr.oneoff": "run"}
 	f.running[name] = true
 	if err = s.MarkStep(ctx, op.ID, runOrdinal, "started", json.RawMessage(`{"id":"`+name+`"}`)); err != nil {
 		t.Fatal(err)
@@ -412,7 +412,7 @@ func TestOneOffsOfHooksHaveNoLimitsAndNoRole(t *testing.T) {
 	if err := json.Unmarshal(f.specs[0], &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.HostConfig != nil || !contains(spec.Env, "BERTHY_ROLE=") {
+	if spec.HostConfig != nil || !contains(spec.Env, "KEDGR_ROLE=") {
 		t.Fatalf("spec %s", f.specs[0])
 	}
 }

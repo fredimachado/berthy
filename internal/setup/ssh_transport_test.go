@@ -111,7 +111,7 @@ func TestRestartConnectionFailureLeavesRecoveryToServer(t *testing.T) {
 	for _, staged := range []Staged{{Config: true}, {}} {
 		t.Run(map[bool]string{true: "armed", false: "unarmed"}[staged.Config], func(t *testing.T) {
 			calls := filepath.Join(t.TempDir(), "calls")
-			r := fakeSSH(t, `case "$*" in *"systemctl restart berthy"*) echo restart >> '`+calls+`'; exit 255;; *"mv -f"*) echo swap >> '`+calls+`'; echo prev_cfg=yes;; *) echo later >> '`+calls+`';; esac`)
+			r := fakeSSH(t, `case "$*" in *"systemctl restart kedgr"*) echo restart >> '`+calls+`'; exit 255;; *"mv -f"*) echo swap >> '`+calls+`'; echo prev_cfg=yes;; *) echo later >> '`+calls+`';; esac`)
 			err := Activate(context.Background(), r, "127.0.0.1:7710", staged, time.Second)
 			b, e := os.ReadFile(calls)
 			if e != nil {

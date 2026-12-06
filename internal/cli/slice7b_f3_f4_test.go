@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 func TestExactLegacyMessageRequiresSuccessfulProbe(t *testing.T) {
@@ -74,7 +74,7 @@ func TestDoctorNoteStylesOnlyLead(t *testing.T) {
 				args = append(args, "--json")
 			}
 			code := Run(args, &out, &errs)
-			sentence := " the agent runs v0.9.0, this CLI is v1.0.0; berthy setup upgrades the agent\n"
+			sentence := " the agent runs v0.9.0, this CLI is v1.0.0; kedgr setup upgrades the agent\n"
 			if code != 0 {
 				t.Fatalf("exit %d: %q", code, errs.String())
 			}

@@ -1,19 +1,19 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/state"
 	"context"
 	"errors"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 	"sort"
 	"time"
 )
 
 type RegistryRefresh = api.RegistryRefresh
 
-// registryTarget is a bound service that pulls from a registry with a credential Berthy manages. fail is set instead of live
-// and auth when the service is ours but Berthy cannot read it or build its credential.
+// registryTarget is a bound service that pulls from a registry with a credential Kedgr manages. fail is set instead of live
+// and auth when the service is ours but Kedgr cannot read it or build its credential.
 type registryTarget struct {
 	b    state.Binding
 	live engine.ServiceSnapshot
@@ -24,7 +24,7 @@ type registryTarget struct {
 const registryRefreshTimeout = 30 * time.Second
 
 // registryTargets finds, sorted by service name, the bound Swarm services that pull from host. It is the one place that
-// decides which services a replaced password concerns. A service Berthy cannot read is listed only when its app's own image
+// decides which services a replaced password concerns. A service Kedgr cannot read is listed only when its app's own image
 // in the applied manifest is on host, so a problem with an app of another registry is not reported here.
 func (c *Controller) registryTargets(ctx context.Context, host string) ([]registryTarget, error) {
 	if c.Store == nil {
@@ -65,7 +65,7 @@ func (c *Controller) registryTargets(ctx context.Context, host string) ([]regist
 	return out, nil
 }
 
-// RegistryServices lists, sorted, the bound services that pull from host with a credential Berthy manages. It changes nothing.
+// RegistryServices lists, sorted, the bound services that pull from host with a credential Kedgr manages. It changes nothing.
 func (c *Controller) RegistryServices(ctx context.Context, host string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, registryRefreshTimeout)
 	defer cancel()

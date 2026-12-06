@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // The tokens of the approval tests, by role.
@@ -174,7 +174,7 @@ func (f *approvalFixture) hold(method, path, token, body string) held {
 	f.t.Helper()
 	w := f.call(method, path, token, body)
 	var h held
-	if w.Code != http.StatusAccepted || w.Header().Get("Berthy-Approval") != "pending" || json.Unmarshal(w.Body.Bytes(), &h) != nil || h.ID == "" {
+	if w.Code != http.StatusAccepted || w.Header().Get("Kedgr-Approval") != "pending" || json.Unmarshal(w.Body.Bytes(), &h) != nil || h.ID == "" {
 		f.t.Fatalf("not held: %d %v %s", w.Code, w.Header(), w.Body.String())
 	}
 	return h
@@ -279,7 +279,7 @@ func TestApprovalFailsWhenRollbackTargetAgesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := f.call("POST", "/approvals/"+h.ID+"/approve", apAdminToken, "")
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the plan can no longer be computed (rollback release is outside retained history; choose a release from berthy history)") {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the plan can no longer be computed (rollback release is outside retained history; choose a release from kedgr history)") {
 		t.Errorf("approval = %d %s", w.Code, w.Body.String())
 	}
 	if a, err := f.s.Approval(ctx, h.ID); err != nil || a.Status != "failed" || a.Result != "the plan can no longer be computed" {
@@ -358,7 +358,7 @@ func TestApprovalTTLIsValidated(t *testing.T) {
 func TestAgentDeployOnProtectedEnvironmentIsHeldAndNothingRuns(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
 	dry := f.call("POST", "/deploys", apAgentDeploy, deployBody(t, true))
-	if dry.Code != http.StatusOK || dry.Header().Get("Berthy-Approval") != "" {
+	if dry.Code != http.StatusOK || dry.Header().Get("Kedgr-Approval") != "" {
 		t.Fatalf("an agent dry run is served as it is: %d %s", dry.Code, dry.Body.String())
 	}
 	if list := f.call("GET", "/approvals", apReadToken, ""); strings.TrimSpace(list.Body.String()) != "[]" {
@@ -395,7 +395,7 @@ func TestAgentDeployOnProtectedEnvironmentIsHeldAndNothingRuns(t *testing.T) {
 func TestAgentTokensActLikeAnyTokenOnAnUnprotectedEnvironment(t *testing.T) {
 	f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
 	w := f.call("POST", "/lock/acquire", apAgentDeploy, `{"message":"freeze"}`)
-	if w.Code != http.StatusOK || w.Header().Get("Berthy-Approval") != "" {
+	if w.Code != http.StatusOK || w.Header().Get("Kedgr-Approval") != "" {
 		t.Fatalf("lock on an unprotected environment: %d %s", w.Code, w.Body.String())
 	}
 	if l, err := f.s.Lock(context.Background()); err != nil || l.Holder != "claude" {

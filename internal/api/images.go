@@ -1,6 +1,6 @@
 package api
 
-import "berthy/internal/manifest"
+import "kedgr/internal/manifest"
 
 type ImageLookup struct {
 	Manifest manifest.Manifest `json:"manifest"`

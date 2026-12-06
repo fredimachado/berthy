@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 func TestHeldMarkerUsesSharedContract(t *testing.T) {

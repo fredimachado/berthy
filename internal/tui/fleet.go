@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"

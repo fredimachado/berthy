@@ -14,10 +14,15 @@ if [ "${#release_tags[@]}" -eq 0 ] || \
   echo "94-release-skew: no stable release tag (vMAJOR.MINOR.PATCH) reachable from HEAD^" >&2
   exit 1
 fi
+# Skew checks start with the first release built from this command path.
+if ! "${repo_git[@]}" cat-file -e "$previous:cmd/kedgr/main.go" 2>/dev/null; then
+  pass "previous release $previous predates the rename to Kedgr; skew is checked from the first Kedgr release on"
+  finish
+fi
 patch=${previous##*.}
 candidate_stamp="${previous%.*}.$((10#$patch + 1))"
 echo "skew: previous=$previous candidate=$candidate_stamp"
-private=$(mktemp -d /dev/shm/berthy-release-skew.XXXXXXXX)
+private=$(mktemp -d /dev/shm/kedgr-release-skew.XXXXXXXX)
 build_dir=$(mktemp -d "$RUN/release-skew-build.XXXXXXXX")
 released="$build_dir/released"
 candidate="$build_dir/candidate"
@@ -30,7 +35,7 @@ build_release() {
   label="Linux release build $version"
   # Match the tagged release workflow's Linux build for the architecture running the fixture.
   (cd "$tree" && CGO_ENABLED=0 GOOS=linux GOARCH="$release_arch" "$GO" build -trimpath \
-    -ldflags "-s -w -X berthy/internal/version.Version=$version" -o "$out" ./cmd/berthy) || die "build failed"
+    -ldflags "-s -w -X kedgr/internal/version.Version=$version" -o "$out" ./cmd/kedgr) || die "build failed"
   description=$(LC_ALL=C file -b "$out") || die "could not identify the binary"
   [[ $description == ELF* && $description == *'statically linked'* ]] || die "$description"
   info=$("$out" version --json) || die "version --json failed"
@@ -45,7 +50,7 @@ start_setup_fixture
 project=$PROJECT
 cfg="$private/config.json"
 manifest="$private/manifest"
-{ printf 'min_version: %s\n' "${previous#v}"; base_manifest; } > "$manifest/berthy.yml"
+{ printf 'min_version: %s\n' "${previous#v}"; base_manifest; } > "$manifest/kedgr.yml"
 deploy_args=(web --manifest-dir "$manifest")
 
 agent_version() {
@@ -54,7 +59,7 @@ agent_version() {
 }
 
 state_dir() {
-  inside cat /etc/berthy/agent.json | jq -er --arg p "$PROJECT" --arg e "$ENVN" \
+  inside cat /etc/kedgr/agent.json | jq -er --arg p "$PROJECT" --arg e "$ENVN" \
     '.environments[] | select(.project == $p and .environment == $e) | .state_dir | strings | select(length > 0)'
 }
 
@@ -106,7 +111,7 @@ check jq -e --argjson id "$release" --arg digest "$WEB_V1_DIGEST" \
   'length == 1 and (.[0] | .app == "web" and .id == $id and (.digest | endswith($digest)))' <<< "$history"
 pass "candidate agent retains release $release"
 expect_contains "candidate doctor advises upgrading the released agent" "$doctor_before" \
-  "note: the agent runs $previous, this CLI is $candidate_stamp; berthy setup upgrades the agent"
+  "note: the agent runs $previous, this CLI is $candidate_stamp; kedgr setup upgrades the agent"
 label="candidate CLI deploys v2 after the upgrade"
 deploy "$candidate" "$WEB_V2_DIGEST"
 

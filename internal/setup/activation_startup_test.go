@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 const (
-	testStartupPath = "/run/berthy-startup/result"
+	testStartupPath = "/run/kedgr-startup/result"
 	oldInvocation   = "11111111111111111111111111111111"
 	newInvocation   = "22222222222222222222222222222222"
 	testTarget      = "shop/lab"
-	testReasonPath  = "/run/berthy-activation-guard.reason"
+	testReasonPath  = "/run/kedgr-activation-guard.reason"
 )
 
 func stagedAddition() Staged {
@@ -26,7 +26,7 @@ func stagedAddition() Staged {
 }
 
 func startupRecord(invocation, rows, count string) string {
-	return "berthy-startup-v1\t" + invocation + "\t" + count + "\n" + rows + "complete\n"
+	return "kedgr-startup-v1\t" + invocation + "\t" + count + "\n" + rows + "complete\n"
 }
 
 type startupFixture struct {
@@ -67,7 +67,7 @@ case "$1" in
     esac ;;
 esac
 `)
-	shellTool(t, f.tools, "berthy.setup-probe", `
+	shellTool(t, f.tools, "kedgr.setup-probe", `
 if [ "$(cat "$CALLS.mode")" = invocation-changes ]; then touch "$CALLS.changed"; fi
 exit 0
 `)
@@ -164,7 +164,7 @@ func TestGuardChecksAddedEnvironmentBeforeKeepingCandidate(t *testing.T) {
 			}
 			if tc.want == "restored" {
 				data, err := os.ReadFile(f.cfg)
-				if err != nil || string(data) != "old-cfg" || strings.Count(calls, "restart berthy") != 2 {
+				if err != nil || string(data) != "old-cfg" || strings.Count(calls, "restart kedgr") != 2 {
 					t.Errorf("restored config=%q, %v, calls=%q", data, err, calls)
 				}
 			}
@@ -184,7 +184,7 @@ func (*startupActivation) Target() string { return "fixture" }
 func (r *startupActivation) shell(script string, input io.Reader, args ...string) (Result, error) {
 	script = strings.NewReplacer(testStartupPath, r.result, testReasonPath, filepath.Join(r.dir, "reason"),
 		"proc_root=/proc", "proc_root="+shellQuote(filepath.Join(r.dir, "proc")),
-		guardProbePath, filepath.Join(r.tools, "berthy.setup-probe"),
+		guardProbePath, filepath.Join(r.tools, "kedgr.setup-probe"),
 		guardPath, filepath.Join(r.dir, "guard"), binPath, r.bin, configPath, r.cfg).Replace(script)
 	code, out, _, _ := r.runInput(r.t, script, input, args...)
 	return Result{Code: code, Stdout: []byte(out)}, nil
@@ -200,7 +200,7 @@ func TestTimerRollsBackWhenInterruptedAfterRecordingReason(t *testing.T) {
 	code, out, word, calls := f.run(t, script, "no", "yes")
 	cfg, err := os.ReadFile(f.cfg)
 	if code != 0 || word != "restored" || string(cfg) != "old-cfg" || err != nil ||
-		strings.Count(calls, "restart berthy") != 1 || !strings.Contains(out, "cannot open state") {
+		strings.Count(calls, "restart kedgr") != 1 || !strings.Contains(out, "cannot open state") {
 		t.Fatalf("interrupted rejection: code=%d state=%q config=%q output=%q calls=%q", code, word, cfg, out, calls)
 	}
 }
@@ -222,7 +222,7 @@ func (r *startupActivation) Run(_ context.Context, script string, input io.Reade
 		return Result{Stdout: []byte("cannot open state\n" + strings.Repeat("later journal line\n", 25))}, nil
 	case strings.HasPrefix(script, "/bin/sh "+guardPath):
 		return r.guard("no", "yes", "now")
-	case strings.Contains(script, "systemctl restart berthy") && r.timerFirst:
+	case strings.Contains(script, "systemctl restart kedgr") && r.timerFirst:
 		r.timerFirst = false
 		result, err := r.guard("no", "yes")
 		if err != nil || result.Code != 0 {

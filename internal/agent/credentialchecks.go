@@ -10,12 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/registrycheck"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/registrycheck"
+	"kedgr/internal/state"
 )
 
 // credentialVerdict is what asking a service about a stored credential found.
@@ -138,7 +138,7 @@ func askCloudflare(ctx context.Context, c Config, s *state.Store, ingress state.
 }
 
 // askFailure says briefly why a service could not be asked. A transport failure is reduced to "timeout", "connection
-// refused" or "unreachable", because its text carries the whole URL. Any other error comes from Berthy's own clients, whose
+// refused" or "unreachable", because its text carries the whole URL. Any other error comes from Kedgr's own clients, whose
 // errors never hold a credential, and is given as it is.
 func askFailure(err error) string {
 	var transport *url.Error
@@ -151,9 +151,9 @@ func askFailure(err error) string {
 // credentialResult turns an answer into the check's state and detail. It is the one place that decides what the doctor and
 // an alert say about a credential. env is the environment's name, for the command the detail names.
 func credentialResult(p credentialProbe, a credentialAnswer, env string, now time.Time) monitor.Result {
-	command := "berthy secret set " + p.secret + " -e " + env
+	command := "kedgr secret set " + p.secret + " -e " + env
 	if p.registry != "" {
-		command = "berthy secret set " + p.secret + " --registry " + p.registry + " -e " + env
+		command = "kedgr secret set " + p.secret + " --registry " + p.registry + " -e " + env
 	}
 	switch a.verdict {
 	case credentialAccepted:

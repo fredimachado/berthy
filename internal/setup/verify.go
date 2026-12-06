@@ -8,9 +8,9 @@ import (
 	"net/url"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
 )
 
 // ErrUnreachable is what a DoctorFunc returns when the agent could not be reached at all, as opposed to answering with an
@@ -153,7 +153,7 @@ func verifyStep(ctx context.Context, s *Session) (string, string, error) {
 		if !healthy {
 			return "", "", fmt.Errorf("the agent does not answer on %s", base)
 		}
-		return StatusOK, "the agent answers; run berthy doctor with an admin token to check it fully", nil
+		return StatusOK, "the agent answers; run kedgr doctor with an admin token to check it fully", nil
 	}
 	doctor := s.Opts.Doctor
 	if doctor == nil {

@@ -17,7 +17,7 @@ import (
 )
 
 // fakeTUI is a small Bubble Tea program the tests drive: a counter moved by down, text typed in, the size of the terminal, a
-// coloured line, and on t it prints the value of BERTHY_FAKE_TOKEN. It exits with code 3 on q.
+// coloured line, and on t it prints the value of KEDGR_FAKE_TOKEN. It exits with code 3 on q.
 type fakeTUI struct {
 	cursor, w, h int
 	typed        string
@@ -52,7 +52,7 @@ func (f *fakeTUI) View() tea.View {
 	blue := lipgloss.NewStyle().Background(lipgloss.Color("#0000ff")).Foreground(lipgloss.Color("#ffffff")).Render("WHITE ON BLUE")
 	lines := []string{"FAKE TUI", fmt.Sprintf("cursor: %d", f.cursor), "typed: " + f.typed, fmt.Sprintf("size: %dx%d", f.w, f.h), red + " " + blue, "wide: 日本語 end"}
 	if f.leak {
-		lines = append(lines, "token: "+os.Getenv("BERTHY_FAKE_TOKEN"))
+		lines = append(lines, "token: "+os.Getenv("KEDGR_FAKE_TOKEN"))
 	}
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
@@ -186,7 +186,7 @@ func TestDriveWaitGoneAndExitCodeMismatch(t *testing.T) {
 
 func TestDriveRedactsTokensAndFailsWhenOneIsOnScreen(t *testing.T) {
 	const token = "bty.prod.0123456789abcdef-secret"
-	t.Setenv("BERTHY_FAKE_TOKEN", token)
+	t.Setenv("KEDGR_FAKE_TOKEN", token)
 	t.Setenv("OTHER_SECRET_NAME", "other-secret-value-9876")
 	c, out := fakeConfig(t, `[{"wait_text": "FAKE TUI"}, {"snapshot": "clean"}, {"keys": ["t"]}, {"sleep": "500ms"}, {"snapshot": "leaky"}]`)
 	c.redactEnv = []string{"OTHER_SECRET_NAME"}
@@ -213,7 +213,7 @@ func TestDriveRedactsTokensAndFailsWhenOneIsOnScreen(t *testing.T) {
 }
 
 func TestRedactorAppliesToNamedVariables(t *testing.T) {
-	r := newRedactor([]string{"BERTHY_ADMIN_TOKEN_X=aaa111", "BERTHY_TOKEN=bbb222", "PATH=/bin", "MINE=ccc333", "EMPTY=", "BERTHY_OTHER=ddd444"}, []string{"MINE", "EMPTY"})
+	r := newRedactor([]string{"KEDGR_ADMIN_TOKEN_X=aaa111", "KEDGR_TOKEN=bbb222", "PATH=/bin", "MINE=ccc333", "EMPTY=", "KEDGR_OTHER=ddd444"}, []string{"MINE", "EMPTY"})
 	got := r.apply("aaa111 bbb222 /bin ccc333 ddd444")
 	if got != "[redacted] [redacted] /bin [redacted] ddd444" {
 		t.Fatalf("%q", got)
@@ -223,25 +223,25 @@ func TestRedactorAppliesToNamedVariables(t *testing.T) {
 	}
 }
 
-// BERTHY_TOKEN_STORE is a typed store selector (e2e exports none), not a secret. Automatic
-// BERTHY_*TOKEN* matching must leave it alone so a UI that draws "none" is not a false leak;
+// KEDGR_TOKEN_STORE is a typed store selector (e2e exports none), not a secret. Automatic
+// KEDGR_*TOKEN* matching must leave it alone so a UI that draws "none" is not a false leak;
 // --redact-env still opts it in.
 func TestRedactorSkipsTokenStoreUnlessNamed(t *testing.T) {
-	r := newRedactor([]string{"BERTHY_TOKEN_STORE=none", "BERTHY_FAKE_TOKEN=real-secret-xyz"}, nil)
+	r := newRedactor([]string{"KEDGR_TOKEN_STORE=none", "KEDGR_FAKE_TOKEN=real-secret-xyz"}, nil)
 	got := r.apply("store is none and secret is real-secret-xyz")
 	if got != "store is none and secret is [redacted]" {
 		t.Fatalf("auto: %q", got)
 	}
 	if r.contains("none") {
-		t.Fatal("BERTHY_TOKEN_STORE=none must not be treated as a secret automatically")
+		t.Fatal("KEDGR_TOKEN_STORE=none must not be treated as a secret automatically")
 	}
 	if !r.contains("real-secret-xyz") {
-		t.Fatal("genuine BERTHY_*TOKEN* values must still be redacted")
+		t.Fatal("genuine KEDGR_*TOKEN* values must still be redacted")
 	}
 
-	named := newRedactor([]string{"BERTHY_TOKEN_STORE=none"}, []string{"BERTHY_TOKEN_STORE"})
+	named := newRedactor([]string{"KEDGR_TOKEN_STORE=none"}, []string{"KEDGR_TOKEN_STORE"})
 	if !named.contains("none") || named.apply("none") != "[redacted]" {
-		t.Fatal("--redact-env BERTHY_TOKEN_STORE must still redact its value")
+		t.Fatal("--redact-env KEDGR_TOKEN_STORE must still redact its value")
 	}
 }
 
@@ -264,8 +264,8 @@ func TestKeyBytes(t *testing.T) {
 }
 
 func TestSplitCommand(t *testing.T) {
-	got, err := splitCommand(`berthy ui -e "my env" --config 'a b.json' plain\ word`)
-	if err != nil || strings.Join(got, "|") != "berthy|ui|-e|my env|--config|a b.json|plain word" {
+	got, err := splitCommand(`kedgr ui -e "my env" --config 'a b.json' plain\ word`)
+	if err != nil || strings.Join(got, "|") != "kedgr|ui|-e|my env|--config|a b.json|plain word" {
 		t.Fatalf("%v %v", got, err)
 	}
 	for _, bad := range []string{"", `a "b`, "a\\"} {

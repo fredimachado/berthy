@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/keywrap"
-	"berthy/internal/scope"
-	"berthy/internal/setup"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
 )
 
 func TestSetupFallbackKeyAdvice(t *testing.T) {
@@ -25,10 +25,10 @@ func TestSetupFallbackKeyAdvice(t *testing.T) {
 					t.Errorf("missing %q", want)
 				}
 			}
-		} else if got != "setup saved no copy of the encryption key (cli_key above says why): fix that, then run the same berthy setup command again, from this same directory and with the same environment" {
+		} else if got != "setup saved no copy of the encryption key (cli_key above says why): fix that, then run the same kedgr setup command again, from this same directory and with the same environment" {
 			t.Errorf("bad retry: %s", got)
 		}
-		if strings.Contains(got, "sudo cat") || strings.Contains(got, "berthy setup -e") {
+		if strings.Contains(got, "sudo cat") || strings.Contains(got, "kedgr setup -e") {
 			t.Error("unsafe or synthesized command")
 		}
 	}
@@ -84,7 +84,7 @@ func TestSetupKeyRefusalAndRetryAdvice(t *testing.T) {
 	withSetupRunner(t, server)
 	code, out, _ := runSetupCmd("-e", "p5", "--host", "ops@s1", "--manifest-dir", projectDir(t), "--json")
 	var rep setupReport
-	want := "a key rotation on the server did not finish, so setup copied no key. On the server, find and fix what kept the agent from putting its key files in place (for example a leftover <key>.prev.tmp it cannot remove, a full disk, or wrong ownership). Do not restart the agent before that: it finishes the rotation when it starts, and it cannot start while the cause remains. Then restart it and run the same berthy setup command again, from this same directory and with the same environment"
+	want := "a key rotation on the server did not finish, so setup copied no key. On the server, find and fix what kept the agent from putting its key files in place (for example a leftover <key>.prev.tmp it cannot remove, a full disk, or wrong ownership). Do not restart the agent before that: it finishes the rotation when it starts, and it cannot start while the cause remains. Then restart it and run the same kedgr setup command again, from this same directory and with the same environment"
 	if code != 0 || json.Unmarshal([]byte(out), &rep) != nil || rep.KeyCopy != "" || rep.Steps[len(rep.Steps)-1].Status != "skipped" || rep.NextSteps[0] != want || strings.Contains(strings.Join(rep.NextSteps, "\n"), "sudo cat") {
 		t.Fatal("incorrect unsettled report")
 	}
@@ -100,13 +100,13 @@ func TestSetupRetrySuffixesAndLocalAdvice(t *testing.T) {
 	id := scope.ID{Project: "shop", Environment: "prod"}
 	for _, n := range []nextSteps{{id: id, envFromVariable: true}, {id: id, newToken: true}, {id: id, keyUnsettled: true, envFromVariable: true, newToken: true}} {
 		first := setupNextSteps(n)[0]
-		if n.envFromVariable && !strings.Contains(first, "(BERTHY_ENV=prod)") {
+		if n.envFromVariable && !strings.Contains(first, "(KEDGR_ENV=prod)") {
 			t.Error("missing environment suffix")
 		}
 		if n.newToken && !strings.Contains(first, "leave out --new-token") {
 			t.Error("missing token suffix")
 		}
-		if strings.Contains(first, "berthy setup -e") || strings.Contains(first, "sudo cat") {
+		if strings.Contains(first, "kedgr setup -e") || strings.Contains(first, "sudo cat") {
 			t.Error("unsafe retry")
 		}
 	}
@@ -155,7 +155,7 @@ func TestSetupDryRunDoesNotCopyKey(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &rep) != nil || rep.KeyCopy != "" || rep.Steps[len(rep.Steps)-1].Detail != "would keep a copy of the encryption key on this machine" || server.ran("# key copy") {
 		t.Fatal("dry run attempted copy")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".berthy")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, ".kedgr")); !os.IsNotExist(err) {
 		t.Fatal("dry run created key folder")
 	}
 }
@@ -165,7 +165,7 @@ func TestSetupRepairsRefusedCopy(t *testing.T) {
 	oldHome := KeyHome
 	KeyHome = func() (string, error) { return home, nil }
 	t.Cleanup(func() { KeyHome = oldHome })
-	obstacle := filepath.Join(home, ".berthy")
+	obstacle := filepath.Join(home, ".kedgr")
 	if err := os.WriteFile(obstacle, []byte("obstacle"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestSetupRepairsRefusedCopy(t *testing.T) {
 		return rep
 	}
 	first := run()
-	if first.KeyCopy != "" || first.Steps[14].Status != "skipped" || !strings.Contains(first.NextSteps[0], "run the same berthy setup command again") {
+	if first.KeyCopy != "" || first.Steps[14].Status != "skipped" || !strings.Contains(first.NextSteps[0], "run the same kedgr setup command again") {
 		t.Fatal("incorrect refusal")
 	}
 	if err := os.Remove(obstacle); err != nil {
@@ -249,7 +249,7 @@ func TestSetupRetryAfterUnsettledRotationOmitsKeyFile(t *testing.T) {
 				args[len(args)-2] = ""
 			}
 			if tc.envVar {
-				t.Setenv("BERTHY_ENV", "p5")
+				t.Setenv("KEDGR_ENV", "p5")
 			} else {
 				args = append(args, "-e", "p5")
 			}
@@ -274,7 +274,7 @@ func TestSetupRetryAfterUnsettledRotationOmitsKeyFile(t *testing.T) {
 			if tc.newToken && !strings.Contains(advice, "leave out --new-token") {
 				t.Error("lost new-token advice")
 			}
-			if tc.envVar && !strings.Contains(advice, "(BERTHY_ENV=p5)") {
+			if tc.envVar && !strings.Contains(advice, "(KEDGR_ENV=p5)") {
 				t.Error("lost environment advice")
 			}
 		})

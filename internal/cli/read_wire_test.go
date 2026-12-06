@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 func TestReadResponseWire(t *testing.T) {

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/setup"
+	"kedgr/internal/agent"
+	"kedgr/internal/setup"
 )
 
 func TestAgentTokenPrintsTheTokenItsDigestAndAConfigObject(t *testing.T) {
@@ -58,7 +58,7 @@ func TestAgentTokenPrintsTheContextAddLineWithoutTheToken(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "agent.json")
 	digest := strings.Repeat("a", 64)
-	body := fmt.Sprintf(`{"listen":"10.9.8.7:7710","docker_socket":"/var/run/docker.sock","cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},"environments":[{"project":"demo","environment":"lab","state_dir":"%s/state","key_file":"%s/key","tokens":[{"digest":%q,"scope":"read"}]}]}`,
+	body := fmt.Sprintf(`{"listen":"10.9.8.7:7710","docker_socket":"/var/run/docker.sock","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[{"project":"demo","environment":"lab","state_dir":"%s/state","key_file":"%s/key","tokens":[{"digest":%q,"scope":"read"}]}]}`,
 		filepath.ToSlash(dir), filepath.ToSlash(dir), digest)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestAgentTokenPrintsTheContextAddLineWithoutTheToken(t *testing.T) {
 	code := Run([]string{"agent", "token", "--project", "demo", "-e", "lab", "--config", cfg}, &out, &errout)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	wantVar := setup.DefaultTokenEnv("demo", "lab")
-	wantLine := `on the machine that will use it: berthy context add --project demo -e lab --url "http://10.9.8.7:7710" --token-env ` + wantVar
+	wantLine := `on the machine that will use it: kedgr context add --project demo -e lab --url "http://10.9.8.7:7710" --token-env ` + wantVar
 	if code != 0 || len(lines) != 4 || lines[3] != wantLine || errout.String() != "" {
 		t.Fatalf("exit %d out %q err %q", code, out.String(), errout.String())
 	}
@@ -81,7 +81,7 @@ func TestAgentTokenWithoutAConfigLeavesTheURLToFillIn(t *testing.T) {
 	var out, errout bytes.Buffer
 	code := Run([]string{"agent", "token", "--project", "demo", "-e", "lab"}, &out, &errout)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	want := `on the machine that will use it: berthy context add --project demo -e lab --url "http://ADDRESS:PORT" --token-env ` + setup.DefaultTokenEnv("demo", "lab")
+	want := `on the machine that will use it: kedgr context add --project demo -e lab --url "http://ADDRESS:PORT" --token-env ` + setup.DefaultTokenEnv("demo", "lab")
 	if code != 0 || len(lines) != 4 || lines[3] != want || errout.String() != "" {
 		t.Fatalf("exit %d out %q err %q", code, out.String(), errout.String())
 	}
@@ -91,7 +91,7 @@ func TestAgentTokenQuotesAnIPv6ListenURL(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "agent.json")
 	digest := strings.Repeat("a", 64)
-	body := fmt.Sprintf(`{"listen":"[fd00::1]:7710","docker_socket":"/var/run/docker.sock","cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},"environments":[{"project":"demo","environment":"lab","state_dir":"%s/state","key_file":"%s/key","tokens":[{"digest":%q,"scope":"read"}]}]}`,
+	body := fmt.Sprintf(`{"listen":"[fd00::1]:7710","docker_socket":"/var/run/docker.sock","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[{"project":"demo","environment":"lab","state_dir":"%s/state","key_file":"%s/key","tokens":[{"digest":%q,"scope":"read"}]}]}`,
 		filepath.ToSlash(dir), filepath.ToSlash(dir), digest)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestAgentTokenQuotesAnIPv6ListenURL(t *testing.T) {
 	var out, errout bytes.Buffer
 	code := Run([]string{"agent", "token", "--project", "demo", "-e", "lab", "--config", cfg}, &out, &errout)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	want := `on the machine that will use it: berthy context add --project demo -e lab --url "http://[fd00::1]:7710" --token-env ` + setup.DefaultTokenEnv("demo", "lab")
+	want := `on the machine that will use it: kedgr context add --project demo -e lab --url "http://[fd00::1]:7710" --token-env ` + setup.DefaultTokenEnv("demo", "lab")
 	if code != 0 || len(lines) != 4 || lines[3] != want || errout.String() != "" {
 		t.Fatalf("exit %d out %q err %q", code, out.String(), errout.String())
 	}
@@ -138,7 +138,7 @@ func (h *heldAgent) handler() http.Handler {
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/approve") && h.approve != nil:
 			h.approve(w, r)
 		case r.Method != "GET":
-			w.Header().Set("Berthy-Approval", "pending")
+			w.Header().Set("Kedgr-Approval", "pending")
 			w.WriteHeader(http.StatusAccepted)
 			fmt.Fprint(w, heldBody)
 		default:

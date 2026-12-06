@@ -13,13 +13,13 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func TestAgentPublishesEveryStartupResultBeforeServing(t *testing.T) {
-	if os.Getenv("BERTHY_TEST_STARTUP_CHILD") == "1" {
+	if os.Getenv("KEDGR_TEST_STARTUP_CHILD") == "1" {
 		os.Exit(Run(os.Args[len(os.Args)-3:], io.Discard, os.Stderr))
 	}
 	if os.Geteuid() != 0 {
@@ -90,7 +90,7 @@ func TestAgentPublishesEveryStartupResultBeforeServing(t *testing.T) {
 	}
 	const invocation = "0123456789abcdef0123456789abcdef"
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentPublishesEveryStartupResultBeforeServing$", "--", "agent", "--config", config)
-	cmd.Env = append(os.Environ(), "BERTHY_TEST_STARTUP_CHILD=1", "BERTHY_STARTUP_RESULT="+result, "INVOCATION_ID="+invocation)
+	cmd.Env = append(os.Environ(), "KEDGR_TEST_STARTUP_CHILD=1", "KEDGR_STARTUP_RESULT="+result, "INVOCATION_ID="+invocation)
 	var logs bytes.Buffer
 	cmd.Stderr = &logs
 	listener.Close()
@@ -123,7 +123,7 @@ func TestAgentPublishesEveryStartupResultBeforeServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	reason := state.ErrWrongKey.Error()
-	want := "berthy-startup-v1\t" + invocation + "\t3\nshop/dev\tstarted\t\ndemo/dev\tfailed\t" + reason + "\ntools/dev\tstarted\t\ncomplete\n"
+	want := "kedgr-startup-v1\t" + invocation + "\t3\nshop/dev\tstarted\t\ndemo/dev\tfailed\t" + reason + "\ntools/dev\tstarted\t\ncomplete\n"
 	if string(got) != want {
 		t.Fatalf("startup result at first health request: got %q, want %q", got, want)
 	}

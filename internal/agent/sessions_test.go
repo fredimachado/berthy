@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/session"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/session"
+	"kedgr/internal/state"
 )
 
 // sessionDocker is the Docker side of exec sessions for a Compose app web: it has one running container, and the command it
@@ -166,7 +166,7 @@ func newSessionFixtureWithOpener(t *testing.T, protected bool, open func(string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := &state.Release{App: "web", Manifest: json.RawMessage(`{"project":"shop","network":"berthy","apps":{"web":{"kind":"compose","file":"compose.yaml"}}}`)}
+	release := &state.Release{App: "web", Manifest: json.RawMessage(`{"project":"shop","network":"kedgr","apps":{"web":{"kind":"compose","file":"compose.yaml"}}}`)}
 	if err = f.s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: release}); err != nil {
 		t.Fatal(err)
 	}

@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"strings"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
 )
 
 // warnCheckout tells the operator, before a deploy is sent, what the checkout says: which files have local changes, and that

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // blockingJob is a Runner that runs until its context ends, and says so on started. The output it leaves is what a stopped

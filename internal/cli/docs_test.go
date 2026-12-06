@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 func TestConfigSchemaReportsOutputFailure(t *testing.T) {
@@ -28,14 +28,14 @@ func runCLI(args ...string) (code int, out, errs string) {
 func TestDocsPrintsTheWholeReference(t *testing.T) {
 	// It runs where there is no manifest, no agent and no CLI configuration.
 	t.Chdir(t.TempDir())
-	t.Setenv("BERTHY_CONFIG", t.TempDir()+"/missing.json")
+	t.Setenv("KEDGR_CONFIG", t.TempDir()+"/missing.json")
 	code, out, errs := runCLI("docs")
 	if code != 0 || errs != "" {
 		t.Fatalf("exit %d, stderr %q", code, errs)
 	}
 	for _, want := range []string{"project", "network", "protected", "apps.<name>", "retention.keep", "alerts"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("berthy docs does not mention %s", want)
+			t.Errorf("kedgr docs does not mention %s", want)
 		}
 	}
 }
@@ -46,11 +46,11 @@ func TestDocsPrintsOneSection(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errs)
 	}
 	if !strings.Contains(out, "retention.keep") || !strings.Contains(out, "destination") {
-		t.Errorf("berthy docs backups lacks the backups keys:\n%s", out)
+		t.Errorf("kedgr docs backups lacks the backups keys:\n%s", out)
 	}
 	for _, other := range []string{"bot_token_secret", "deploy_timeout", "access_key_secret"} {
 		if strings.Contains(out, other) {
-			t.Errorf("berthy docs backups prints %s, a key of another section", other)
+			t.Errorf("kedgr docs backups prints %s, a key of another section", other)
 		}
 	}
 }
@@ -61,11 +61,11 @@ func TestDocsPrintsTheSecretsSection(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errs)
 	}
 	if !strings.Contains(out, "generate.format") || !strings.Contains(out, "generate.bytes") {
-		t.Errorf("berthy docs secrets lacks the generate keys:\n%s", out)
+		t.Errorf("kedgr docs secrets lacks the generate keys:\n%s", out)
 	}
 	for _, other := range []string{"retention.keep", "deploy_timeout", "bot_token_secret"} {
 		if strings.Contains(out, other) {
-			t.Errorf("berthy docs secrets prints %s, a key of another section", other)
+			t.Errorf("kedgr docs secrets prints %s, a key of another section", other)
 		}
 	}
 }
@@ -93,7 +93,7 @@ func TestDocsRefusesWhatItDoesNotTake(t *testing.T) {
 
 func TestConfigSchemaNeedsNoEnvironment(t *testing.T) {
 	t.Chdir(t.TempDir())
-	t.Setenv("BERTHY_CONFIG", t.TempDir()+"/missing.json")
+	t.Setenv("KEDGR_CONFIG", t.TempDir()+"/missing.json")
 	code, out, errs := runCLI("config", "schema")
 	if code != 0 || errs != "" {
 		t.Fatalf("exit %d, stderr %q", code, errs)

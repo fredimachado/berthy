@@ -140,15 +140,15 @@ jobs:
         run: |
           for target in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
             echo "go build ($target)"
-            GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null ./cmd/berthy
+            GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null ./cmd/kedgr
           done
 
       - name: Confirm the Linux agent binary is static
         env:
           CGO_ENABLED: "0"
         run: |
-          go build -o "$RUNNER_TEMP/berthy" ./cmd/berthy
-          file "$RUNNER_TEMP/berthy" | tee /dev/stderr | grep -q 'statically linked'
+          go build -o "$RUNNER_TEMP/kedgr" ./cmd/kedgr
+          file "$RUNNER_TEMP/kedgr" | tee /dev/stderr | grep -q 'statically linked'
 
   harness:
     needs: changes

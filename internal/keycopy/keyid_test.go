@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 func TestKeyIDOfBytesMatchesFile(t *testing.T) {

@@ -15,9 +15,11 @@ import (
 // cipher made it. The key ID says which key sealed it, so a state that holds the current key and the previous one opens each
 // value with the right one. Version and key ID are also part of what the tag covers, so a header cannot be swapped.
 const (
-	sealVersion  = 1
-	keyIDLen     = 8
-	sealHeadLen  = 1 + keyIDLen
+	sealVersion = 1
+	keyIDLen    = 8
+	sealHeadLen = 1 + keyIDLen
+	// Stored format: the key ID derived using this label is written to sealed value headers and snapshot sidecars and read back later, also by agents restored from a snapshot or backup
+	// taken before the rename to Kedgr. Keep these bytes; TestKeyIDLabelIsFrozen pins them.
 	keyIDLabel   = "berthy-state-key-id\x00"
 	keyCheckName = "key_check"
 )
@@ -81,6 +83,8 @@ func (r keyring) find(id keyID) (stateKey, bool) {
 // moved to another row does not open. The key check is the same for every environment.
 func associated(env, record string) string {
 	if record == keyCheckName {
+		// Stored format: the authentication tag computed with this additional data is written to the state key check and read back later, also by agents restored from a snapshot or backup
+		// taken before the rename to Kedgr. Keep these bytes; TestAKeyCheckSealedBeforeTheRenameOpens pins them.
 		return "berthy-state-key-check"
 	}
 	return env + "\x00" + record

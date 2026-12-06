@@ -10,10 +10,10 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 type taggedPostgresCompose struct{ generateComposeEngine }
@@ -90,7 +90,7 @@ func TestRecreateFlagNeedsAdministratorAtTheHandler(t *testing.T) {
 	adminToken := "bty.demo.lab." + strings.Repeat("c", 64)
 	cfg := Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(readToken), Scope: "read"}, {Digest: Digest(deployToken), Scope: "deploy"}, {Digest: Digest(adminToken), Scope: "admin"}}}
 	h := NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Store: s, Environment: "lab"})
-	body := `{"app":"db","dry_run":true,"allow_recreate":true,"compose_file":"services: {}\n","manifest":{"project":"demo","network":"berthy","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}}`
+	body := `{"app":"db","dry_run":true,"allow_recreate":true,"compose_file":"services: {}\n","manifest":{"project":"demo","network":"kedgr","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}}`
 	call := func(token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/v1/projects/demo/environments/lab/deploys", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -110,7 +110,7 @@ func TestRecreateFlagNeedsAdministratorAtTheHandler(t *testing.T) {
 func TestDoctorListsComposeCheckAsNonCritical(t *testing.T) {
 	s := openIngressStore(t)
 	readToken := "bty.demo.lab." + strings.Repeat("a", 64)
-	cfg := Config{Project: "demo", Environment: "lab", StateDir: t.TempDir(), DockerSocket: "/nonexistent/berthy-test.sock", Tokens: []Token{{Digest: Digest(readToken), Scope: "read"}}}
+	cfg := Config{Project: "demo", Environment: "lab", StateDir: t.TempDir(), DockerSocket: "/nonexistent/kedgr-test.sock", Tokens: []Token{{Digest: Digest(readToken), Scope: "read"}}}
 	h := NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Store: s, Environment: "lab"})
 	r := httptest.NewRequest(http.MethodGet, "/v1/projects/demo/environments/lab/doctor", nil)
 	r.Header.Set("Authorization", "Bearer "+readToken)

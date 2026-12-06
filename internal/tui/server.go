@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/metrics"
+	"kedgr/internal/api"
+	"kedgr/internal/metrics"
 
 	"charm.land/bubbles/v2/progress"
 	"charm.land/bubbles/v2/table"

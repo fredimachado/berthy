@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // jobFake is the Docker side of a job: the one-off container calls of a run, the tail of a container's logs, and for a Compose
@@ -121,7 +121,7 @@ func TestJobContainerNamesDifferBetweenEnvironmentsWithTheSameRunID(t *testing.T
 func TestRunJobRunsInItsOwnContainerOfTheAppliedRelease(t *testing.T) {
 	c, f := jobFixture(t)
 	out, err := c.RunJob(context.Background(), imageJobManifest(), "report", webJob, 7)
-	if err != nil || out.Exit == nil || *out.Exit != 0 || out.TimedOut || out.Output != "" || out.Container != "ctr-berthy-job-.test-7" {
+	if err != nil || out.Exit == nil || *out.Exit != 0 || out.TimedOut || out.Output != "" || out.Container != "ctr-kedgr-job-.test-7" {
 		t.Fatalf("outcome %+v %v", out, err)
 	}
 	// A run that succeeds reads no output, and the container always goes.
@@ -150,10 +150,10 @@ func TestRunJobRunsInItsOwnContainerOfTheAppliedRelease(t *testing.T) {
 	if spec.Image != runDigest || spec.Entrypoint[0] != "sh" || strings.Join(spec.Cmd, " ") != "-c echo hi" {
 		t.Errorf("image and command: %s", f.specs[0])
 	}
-	if !contains(spec.Env, "BERTHY_ROLE=web") || !contains(spec.Env, "TOKEN=s3cret") || !contains(spec.Env, "GREETING=hi") {
+	if !contains(spec.Env, "KEDGR_ROLE=web") || !contains(spec.Env, "TOKEN=s3cret") || !contains(spec.Env, "GREETING=hi") {
 		t.Errorf("env %v", spec.Env)
 	}
-	if spec.Labels["berthy.environment"] != "test" || spec.Labels["berthy.job"] != "report" || spec.Labels["berthy.oneoff"] != "job" || spec.Labels["berthy.operation"] != "" || spec.Labels["berthy.session"] != "" {
+	if spec.Labels["kedgr.environment"] != "test" || spec.Labels["kedgr.job"] != "report" || spec.Labels["kedgr.oneoff"] != "job" || spec.Labels["kedgr.operation"] != "" || spec.Labels["kedgr.session"] != "" {
 		t.Errorf("labels %v", spec.Labels)
 	}
 	if spec.HostConfig.Memory != 64*1024*1024 || spec.HostConfig.NanoCpus != 5e8 {
@@ -488,7 +488,7 @@ func TestImagePreparationPanicDropsTheLease(t *testing.T) {
 // names that exec too. The engine is the real one, against a fake Docker that holds the start until the client leaves.
 func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 	c, _ := jobFixture(t)
-	dir, err := os.MkdirTemp("", "berthy-exec-")
+	dir, err := os.MkdirTemp("", "kedgr-exec-")
 	if err != nil {
 		t.Fatal(err)
 	}

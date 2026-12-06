@@ -12,10 +12,10 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"berthy/internal/backupcrypt"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/backupcrypt"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 const sealedChunk = backupcrypt.ChunkSize + backupcrypt.Overhead
@@ -72,7 +72,7 @@ func TestAnEncryptedVolumeBackupRestoresAfterTheKeyWasRotatedAndForgotten(t *tes
 		t.Fatalf("the helper was fed %q", got)
 	}
 	labels, ok := g.docker.volumes["restored-1"]
-	if !ok || labels["berthy.restored-from"] != res.Key || labels[RestoreOperationLabel] != "op-1" {
+	if !ok || labels["kedgr.restored-from"] != res.Key || labels[RestoreOperationLabel] != "op-1" {
 		t.Fatalf("volume %v %v", ok, labels)
 	}
 }

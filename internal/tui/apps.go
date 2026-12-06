@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/table"

@@ -31,11 +31,11 @@ func (p ProbeFacts) NoDocker() ProbeFacts {
 // Installed adds the facts for an installed and running agent.
 func (p ProbeFacts) Installed(binSHA, unitSHA string) ProbeFacts {
 	for key, value := range map[string]string{
-		"agent_config": "yes", "agent_config_stat": "berthy:berthy 600", "agent_env": "p5",
-		"bin_sha": binSHA, "user": "999", "user_groups": "berthy docker", "unit_sha": unitSHA,
-		"service_active": "active", "service_enabled": "enabled", "data_dir_stat": "berthy:berthy 700",
-		"state_dir_stat": "berthy:berthy 700", "state_db": "yes", "key_sha": strings.Repeat("b", 64),
-		"key_stat": "32 berthy:berthy 600",
+		"agent_config": "yes", "agent_config_stat": "kedgr:kedgr 600", "agent_env": "p5",
+		"bin_sha": binSHA, "user": "999", "user_groups": "kedgr docker", "unit_sha": unitSHA,
+		"service_active": "active", "service_enabled": "enabled", "data_dir_stat": "kedgr:kedgr 700",
+		"state_dir_stat": "kedgr:kedgr 700", "state_db": "yes", "key_sha": strings.Repeat("b", 64),
+		"key_stat": "32 kedgr:kedgr 600",
 	} {
 		p[key] = []string{value}
 	}

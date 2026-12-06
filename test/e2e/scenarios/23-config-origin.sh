@@ -8,7 +8,7 @@
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
-overlay="$MAN/berthy.$ENVN.yml"
+overlay="$MAN/kedgr.$ENVN.yml"
 
 # place_of PATH: the place that config show --origin printed for PATH in $out: the file and line, or default.
 place_of() { printf '%s\n' "$out" | grep -F "$1: " | sed 's/.*  //'; }
@@ -46,15 +46,15 @@ YML
 out=$("$BIN" config show -e "$ENVN" --manifest-dir "$MAN" --origin 2>&1); code=$?
 expect_code "config show --origin exits 0" 0 "$code" "$out"
 debug_line=$(grep -n 'LOG_LEVEL' "$overlay" | cut -d: -f1)
-image_line=$(grep -n 'image:' "$MAN/berthy.yml" | cut -d: -f1)
-expect_eq "LOG_LEVEL names the overlay and its line" "berthy.$ENVN.yml:$debug_line" "$(place_of apps.web.env.plain.LOG_LEVEL)"
-expect_eq "the image names the base and its line" "berthy.yml:$image_line" "$(place_of apps.web.image)"
+image_line=$(grep -n 'image:' "$MAN/kedgr.yml" | cut -d: -f1)
+expect_eq "LOG_LEVEL names the overlay and its line" "kedgr.$ENVN.yml:$debug_line" "$(place_of apps.web.env.plain.LOG_LEVEL)"
+expect_eq "the image names the base and its line" "kedgr.yml:$image_line" "$(place_of apps.web.image)"
 expect_eq "a value that no file sets is default" "default" "$(place_of apps.web.deploy.drain_timeout)"
 expect_not_contains "a key the overlay removes is not listed" "$out" "LEGACY_MODE"
 
 json=$("$BIN" config show -e "$ENVN" --manifest-dir "$MAN" --origin --json 2>&1); code=$?
 expect_code "config show --origin --json exits 0" 0 "$code" "$json"
-expect_contains "--json names the overlay file of an overlay value" "$json" "\"file\": \"berthy.$ENVN.yml\""
+expect_contains "--json names the overlay file of an overlay value" "$json" "\"file\": \"kedgr.$ENVN.yml\""
 expect_contains "--json names the path" "$json" "\"path\": \"apps.web.env.plain.LOG_LEVEL\""
 
 # 2. The deploy sends the merged manifest: the service runs with the overlay's LOG_LEVEL and without LEGACY_MODE.
@@ -97,7 +97,7 @@ YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "config validate passes with a list warning" 0 "$code" "$out"
 expect_contains "config validate warns about the entry the overlay drops" "$out" \
-  "warning: berthy.$ENVN.yml:4:7: apps.web.env.secret: replaces the base list and drops DATABASE_URL"
+  "warning: kedgr.$ENVN.yml:4:7: apps.web.env.secret: replaces the base list and drops DATABASE_URL"
 expect_contains "config validate still says the manifest is valid" "$out" "manifest valid"
 
 # 4. --origin is a flag of config show only.

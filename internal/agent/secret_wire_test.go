@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
 )
 
 type failedSecretDocker struct{ *secretDocker }

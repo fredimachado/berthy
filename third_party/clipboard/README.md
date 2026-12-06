@@ -9,8 +9,8 @@ The only changes from upstream are these:
 
 The `cmd/` directory and the upstream tests were not copied.
 
-Why: upstream searches PATH for the clipboard tools in a package `init`, so every program that links the package does the search before `main` runs. On WSL the PATH has 95 entries, most of them slow Windows directories, and that search took about 1.9 s. Every `berthy` command, even `berthy version`, took about 2 s to start. No upstream release fixes this: v0.1.4 is the latest.
+Why: upstream searches PATH for the clipboard tools in a package `init`, so every program that links the package does the search before `main` runs. On WSL the PATH has 95 entries, most of them slow Windows directories, and that search took about 1.9 s. Every `kedgr` command, even `kedgr version`, took about 2 s to start. No upstream release fixes this: v0.1.4 is the latest.
 
-What guards it: `TestStartupDoesNotSearchPATH` in `cmd/berthy` fails if anything linked into `berthy` searches PATH before `main` runs.
+What guards it: `TestStartupDoesNotSearchPATH` in `cmd/kedgr` fails if anything linked into `kedgr` searches PATH before `main` runs.
 
 When to delete it: when upstream stops searching PATH in `init`, or when bubbles and huh stop importing the clipboard. Then delete this directory and the `replace` line in `go.mod`, run `go mod tidy`, and run the test: it says whether that was right.

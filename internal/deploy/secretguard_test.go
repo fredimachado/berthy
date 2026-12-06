@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"testing"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func TestGuardSeesAFixedComposeVolume(t *testing.T) {

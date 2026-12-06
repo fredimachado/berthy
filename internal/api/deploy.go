@@ -1,6 +1,6 @@
 package api
 
-import "berthy/internal/manifest"
+import "kedgr/internal/manifest"
 
 // DeployRequest is the full request for deploy and related operations.
 type DeployRequest struct {
@@ -26,7 +26,7 @@ type DeployRequest struct {
 	Service string `json:"service,omitempty"`
 	// Timeout is the time limit of a run, such as "30m". Empty means the default.
 	Timeout string `json:"timeout,omitempty"`
-	// ReplaceExisting takes over routes and DNS records that Berthy did not create. It needs administrator access.
+	// ReplaceExisting takes over routes and DNS records that Kedgr did not create. It needs administrator access.
 	ReplaceExisting bool `json:"replace_existing,omitempty"`
 	// ComposeFile is the Compose file of a Compose app deploy. The CLI reads it from the manifest directory.
 	ComposeFile string `json:"compose_file,omitempty"`

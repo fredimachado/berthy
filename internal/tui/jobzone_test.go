@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // A job of a manifest with a timezone shows its next occurrence on that clock; a UTC job shows only how long is left.

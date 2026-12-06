@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 // The states a check reports. The stored state uses the same words.

@@ -7,7 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"

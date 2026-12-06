@@ -36,7 +36,7 @@ func waitForSignalChild(t *testing.T, child *exec.Cmd, release func(), missing s
 }
 
 func TestCommandContextSignalsUnix(t *testing.T) {
-	const childCase = "BERTHY_TEST_COMMAND_SIGNAL"
+	const childCase = "KEDGR_TEST_COMMAND_SIGNAL"
 	if mode := os.Getenv(childCase); mode != "" {
 		signals := map[string]syscall.Signal{"INT": syscall.SIGINT, "TERM": syscall.SIGTERM, "HUP": syscall.SIGHUP, "second TERM": syscall.SIGTERM}
 		sig := signals[mode]

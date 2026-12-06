@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 func appliedRoleUptime(app manifest.App, role string, spec json.RawMessage) (time.Duration, error) {

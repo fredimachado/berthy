@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// DeclaredSecret is what the manifest says about one secret, by its name. Today it says one thing: Berthy may generate it.
+// DeclaredSecret is what the manifest says about one secret, by its name. Today it says one thing: Kedgr may generate it.
 type DeclaredSecret struct {
 	Generate *GenerateRule `json:"generate,omitempty" yaml:"generate,omitempty"`
 }

@@ -93,7 +93,7 @@ test/e2e/scenarios/46-protected-tag.sh	170	    entrypoint: ["sleep", "3600"]	Kee
 test/e2e/scenarios/49-approval-gate.sh	54	    sleep 0.5	Space attempts in the approval condition polling helper.
 test/e2e/scenarios/49-approval-gate.sh	124	        - run: ["sleep", "60"]	Keep the pre-deploy hook active for approval checks.
 test/e2e/scenarios/49b-setup-lost-connection.sh	147	 sleep 3	Poll for activation guard and timer completion.
-test/e2e/scenarios/49b-setup-lost-connection.sh	153	if d exec "$server" systemctl restart berthy && d exec "$server" sh -c 'i=0; while [ "$i" -lt 30 ]; do curl -fsS http://"$1":7710/healthz >/dev/null && exit 0; sleep 1; i=$((i+1)); done; exit 1' sh "$ip"; then pass "restored agent answers"; else fail "restored agent answers" "health check failed"; fi	Poll the restored agent health endpoint after restart.
+test/e2e/scenarios/49b-setup-lost-connection.sh	153	if d exec "$server" systemctl restart kedgr && d exec "$server" sh -c 'i=0; while [ "$i" -lt 30 ]; do curl -fsS http://"$1":7710/healthz >/dev/null && exit 0; sleep 1; i=$((i+1)); done; exit 1' sh "$ip"; then pass "restored agent answers"; else fail "restored agent answers" "health check failed"; fi	Poll the restored agent health endpoint after restart.
 test/e2e/scenarios/50-rollout-stability.sh	23	        entrypoint: ["sh", "-c", "mkfifo /tmp/probe; read signal < /tmp/probe; sleep 3; exit 1"]	Delay the crash after the health probe is released.
 test/e2e/scenarios/52-compose-stability.sh	107	write_compose 'sleep 3; exit 3' || exit 1	Delay the crash to exercise compose stability.
 test/e2e/scenarios/59-deploy-field-diff.sh	48	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.

@@ -100,7 +100,7 @@ const completedOneOffsQuery = `SELECT i.operation_id,i.ordinal,i.name,i.role,i.p
 	JOIN operations o ON o.id=i.operation_id WHERE o.environment=? AND o.state IN ('succeeded','failed','rolled_back','interrupted')
 	AND i.kind='oneoff' AND (i.phase<>'finished' OR i.role IN ('pre_hook','post_hook','schema_before','migration_apply','schema_after','run'))`
 
-// CompletedOneOffs lists the one-off containers of finished operations that Berthy may prune: the hooks and migration
+// CompletedOneOffs lists the one-off containers of finished operations that Kedgr may prune: the hooks and migration
 // commands that finished, and any one-off that created a container but never finished, such as one that timed out. Their
 // output lives on in the operation's diagnostics. A step that never created a container has none to list.
 func (s *Store) CompletedOneOffs(ctx context.Context) ([]CompletedOneOff, error) {

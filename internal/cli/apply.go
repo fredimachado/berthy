@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"io"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
-// printApply prints what berthy apply changed in the environment's settings, or with a dry run would change, one line each.
+// printApply prints what kedgr apply changed in the environment's settings, or with a dry run would change, one line each.
 // Nothing to change prints "no changes".
 func printApply(out, errout io.Writer, data []byte, dry bool) int {
 	var result api.ApplyResult

@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/cloudflare/cftest"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/cloudflare/cftest"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // The Cloudflare token and secret names are test values. They never leave the fake.
@@ -306,7 +306,7 @@ func rulesOf(rs ...cloudflare.Rule) cloudflare.TunnelConfig {
 	return cloudflare.TunnelConfig{Ingress: rs}
 }
 
-func TestMergeRoutesPlacesBerthyFirstAndKeepsTheRest(t *testing.T) {
+func TestMergeRoutesPlacesKedgrFirstAndKeepsTheRest(t *testing.T) {
 	apiWant := []RouteWant{{Hostname: "api.example.com", App: "api", Role: "web", Service: apiTarget}}
 	apiOwned := map[string]state.IngressRoute{"api.example.com": {Hostname: "api.example.com", App: "api", Role: "web", Service: apiTarget, RouteCreated: true, DNSCreated: true}}
 	removable := map[string]bool{"api.example.com": true}
@@ -329,7 +329,7 @@ func TestMergeRoutesPlacesBerthyFirstAndKeepsTheRest(t *testing.T) {
 			routes: map[string]string{"api.example.com": "add"},
 		},
 		{
-			name:   "foreign rules keep their order behind Berthy's and the catch-all stays last",
+			name:   "foreign rules keep their order behind Kedgr's and the catch-all stays last",
 			cfg:    rulesOf(origin, rule("second.example.com", "http://second:80"), rule("", "http_status:503")),
 			wants:  apiWant,
 			want:   []string{"api.example.com||" + apiTarget, "other.example.com||http://other:80", "second.example.com||http://second:80", "||http_status:503"},
@@ -390,7 +390,7 @@ func TestMergeRoutesPlacesBerthyFirstAndKeepsTheRest(t *testing.T) {
 			routes: map[string]string{},
 		},
 		{
-			name:   "a route Berthy created for another app that already matches is adopted",
+			name:   "a route Kedgr created for another app that already matches is adopted",
 			cfg:    rulesOf(rule("api.example.com", apiTarget), rule("", "http_status:404")),
 			wants:  apiWant,
 			owned:  map[string]state.IngressRoute{"api.example.com": {Hostname: "api.example.com", App: "admin", Role: "web", Service: apiTarget}},
@@ -398,7 +398,7 @@ func TestMergeRoutesPlacesBerthyFirstAndKeepsTheRest(t *testing.T) {
 			routes: map[string]string{"api.example.com": "keep"},
 		},
 		{
-			name:      "a route Berthy created for another app with another target is a conflict",
+			name:      "a route Kedgr created for another app with another target is a conflict",
 			cfg:       rulesOf(rule("api.example.com", "http://old:80"), rule("", "http_status:404")),
 			wants:     apiWant,
 			owned:     map[string]state.IngressRoute{"api.example.com": {Hostname: "api.example.com", App: "admin", Role: "web", Service: "http://old:80"}},
@@ -407,7 +407,7 @@ func TestMergeRoutesPlacesBerthyFirstAndKeepsTheRest(t *testing.T) {
 			conflicts: 1,
 		},
 		{
-			name:    "replace hands a route Berthy created for another app over",
+			name:    "replace hands a route Kedgr created for another app over",
 			cfg:     rulesOf(rule("api.example.com", "http://old:80"), rule("", "http_status:404")),
 			wants:   apiWant,
 			owned:   map[string]state.IngressRoute{"api.example.com": {Hostname: "api.example.com", App: "admin", Role: "web", Service: "http://old:80"}},
@@ -511,7 +511,7 @@ func TestDNSPlanningDecidesEachRecord(t *testing.T) {
 			wantDNS: "change",
 		},
 		{
-			name:  "a proxied CNAME to the tunnel that Berthy did not create is adopted",
+			name:  "a proxied CNAME to the tunnel that Kedgr did not create is adopted",
 			wants: wantAPI,
 			seed: func(t *testing.T, f *ingressFixture, tid string, _ state.Operation) {
 				foreignCNAME(f, cloudflare.TunnelTarget(tid))
@@ -551,14 +551,14 @@ func TestDNSPlanningDecidesEachRecord(t *testing.T) {
 			wantConflict: "no Cloudflare zone for api.other.test",
 		},
 		{
-			name: "removal deletes the managed record Berthy recorded",
+			name: "removal deletes the managed record Kedgr recorded",
 			seed: func(t *testing.T, f *ingressFixture, tid string, op state.Operation) {
 				routeOf(t, f, op, managed(f, cloudflare.TunnelTarget(tid), true))
 			},
 			wantDNS: "remove",
 		},
 		{
-			name: "removal leaves a record Berthy did not record",
+			name: "removal leaves a record Kedgr did not record",
 			seed: func(t *testing.T, f *ingressFixture, tid string, op state.Operation) {
 				routeOf(t, f, op, "not-the-record")
 				foreignCNAME(f, cloudflare.TunnelTarget(tid))
@@ -641,11 +641,11 @@ func TestIngressApplyCreatesTunnelConnectorRouteAndRecord(t *testing.T) {
 	if !strings.Contains(strings.Join(container.Healthcheck.Test, " "), "tunnel --metrics 127.0.0.1:20241 ready") {
 		t.Fatalf("healthcheck %v", container.Healthcheck.Test)
 	}
-	// The connector carries the tunnel token and, like every image app, its Berthy identity.
-	if want := "TUNNEL_TOKEN=" + f.cf.TunnelToken(tunnel.ID); !slices.Contains(container.Env, want) || !slices.Contains(container.Env, "BERTHY_APP=ingress") {
-		t.Fatalf("connector environment %q does not carry the tunnel token and the Berthy identity", container.Env)
+	// The connector carries the tunnel token and, like every image app, its Kedgr identity.
+	if want := "TUNNEL_TOKEN=" + f.cf.TunnelToken(tunnel.ID); !slices.Contains(container.Env, want) || !slices.Contains(container.Env, "KEDGR_APP=ingress") {
+		t.Fatalf("connector environment %q does not carry the tunnel token and the Kedgr identity", container.Env)
 	}
-	if spec.Labels["berthy.app"] != "ingress" || spec.Labels["berthy.environment"] != ingressEnv {
+	if spec.Labels["kedgr.app"] != "ingress" || spec.Labels["kedgr.environment"] != ingressEnv {
 		t.Fatalf("labels %v", spec.Labels)
 	}
 	if _, value, err := f.store.Secret(ctx, manifest.TunnelTokenSecret); err != nil || string(value) != f.cf.TunnelToken(tunnel.ID) {
@@ -696,7 +696,7 @@ func TestRemoveConnectorRefusesAnotherProject(t *testing.T) {
 	if err := json.Unmarshal(svc.Spec, &spec); err != nil {
 		t.Fatal(err)
 	}
-	spec["Labels"].(map[string]any)["berthy.project"] = "other"
+	spec["Labels"].(map[string]any)["kedgr.project"] = "other"
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -897,7 +897,7 @@ func TestConnectorStillOnAnOldTokenIsRolledOnTheNextApply(t *testing.T) {
 	}
 }
 
-func TestConnectorServiceDeletedOutsideBerthyIsRecreated(t *testing.T) {
+func TestConnectorServiceDeletedOutsideKedgrIsRecreated(t *testing.T) {
 	f := newIngressFixture(t)
 	ctx := context.Background()
 	seedDeployed(t, f.store, "api", apiBinding())
@@ -941,7 +941,7 @@ func TestStoreTunnelTokenReportsOnlyChanges(t *testing.T) {
 	}
 }
 
-// scaleService sets the replica count of a fake service, as an operator scaling it outside Berthy would.
+// scaleService sets the replica count of a fake service, as an operator scaling it outside Kedgr would.
 func (f *boundFake) scaleService(t *testing.T, name string, replicas int) {
 	t.Helper()
 	f.mu.Lock()
@@ -965,7 +965,7 @@ func (f *boundFake) scaleService(t *testing.T, name string, replicas int) {
 	t.Fatalf("no service %s", name)
 }
 
-func TestConnectorScaledOutsideBerthyIsRolledBack(t *testing.T) {
+func TestConnectorScaledOutsideKedgrIsRolledBack(t *testing.T) {
 	f := newIngressFixture(t)
 	seedDeployed(t, f.store, "api", apiBinding())
 	m := ingressManifest(t, "")
@@ -1120,7 +1120,7 @@ func TestIngressDryRunPlansWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestIngressRemovalRemovesOnlyBerthyState(t *testing.T) {
+func TestIngressRemovalRemovesOnlyKedgrState(t *testing.T) {
 	f := newIngressFixture(t)
 	ctx := context.Background()
 	seedDeployed(t, f.store, "api", apiBinding())

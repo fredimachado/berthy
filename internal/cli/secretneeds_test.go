@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/manifest"
 	"bytes"
+	"kedgr/internal/manifest"
 	"strings"
 	"testing"
 )

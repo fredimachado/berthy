@@ -31,7 +31,7 @@ apps:
         - DATABASE_URL: API_DATABASE_URL
 `
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "dev")
@@ -104,7 +104,7 @@ apps:
         - DATABASE_URL: [API_DATABASE_URL]
 `
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(yamlInput), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(yamlInput), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(dir, "dev"); err == nil || !strings.Contains(err.Error(), message) {
@@ -136,7 +136,7 @@ func TestSecretMappingNamesFollowTheirRules(t *testing.T) {
 	}{
 		{`[{"DATABASE_URL":"bad-name"}]`, "invalid secret"},
 		{`[{"1BAD":"DB"}]`, "invalid secret"},
-		{`[{"BERTHY_X":"DB"}]`, "names starting with BERTHY_ are reserved for Berthy"},
+		{`[{"KEDGR_X":"DB"}]`, "names starting with KEDGR_ are reserved for Kedgr"},
 		{`[{"DATABASE_URL":"TUNNEL_TOKEN"}]`, "TUNNEL_TOKEN is reserved for managed ingress"},
 		{`[{"TUNNEL_TOKEN":"DB"}]`, "TUNNEL_TOKEN is reserved for managed ingress"},
 	} {

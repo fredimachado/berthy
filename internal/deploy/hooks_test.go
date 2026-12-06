@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type hookEngine struct {
@@ -178,7 +178,7 @@ func TestOneOffContainersCarryTheProjectLabel(t *testing.T) {
 	if err := json.Unmarshal(f.specs[0], &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.Labels["berthy.project"] != "shop" || spec.Labels["berthy.environment"] != "stage" {
+	if spec.Labels["kedgr.project"] != "shop" || spec.Labels["kedgr.environment"] != "stage" {
 		t.Fatalf("labels %v", spec.Labels)
 	}
 }
@@ -359,7 +359,7 @@ func TestHooksRetryInTheirOwnContainersAndKeepTheirOrder(t *testing.T) {
 	if _, _, err := c.runPre(context.Background(), id, p); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"berthy-pre_hook-.stage-" + id + "-10000", "berthy-pre_hook-.stage-" + id + "-10001", "berthy-pre_hook-.stage-" + id + "-10010"}
+	want := []string{"kedgr-pre_hook-.stage-" + id + "-10000", "kedgr-pre_hook-.stage-" + id + "-10001", "kedgr-pre_hook-.stage-" + id + "-10010"}
 	if strings.Join(f.names, ",") != strings.Join(want, ",") {
 		t.Fatalf("containers %v, want %v", f.names, want)
 	}
@@ -380,7 +380,7 @@ func TestPostHookRetriesAndReasonNamesTheCommand(t *testing.T) {
 	if got := failureReason(d, "x"); got != "post-deploy command 2 exited with code 5 (after 2 attempts)" {
 		t.Fatalf("reason %q", got)
 	}
-	if want := "berthy-post_hook-.stage-" + id + "-20011"; f.names[len(f.names)-1] != want {
+	if want := "kedgr-post_hook-.stage-" + id + "-20011"; f.names[len(f.names)-1] != want {
 		t.Fatalf("containers %v", f.names)
 	}
 }
@@ -411,13 +411,13 @@ func TestConfiguredTimeoutLimitsEveryAttempt(t *testing.T) {
 type recoveringEngine struct {
 	*hookEngine
 	stopped map[string]bool
-	project string // the berthy.project label of the containers
+	project string // the kedgr.project label of the containers
 }
 
 func (r *recoveringEngine) InspectContainer(_ context.Context, name string) (engine.ContainerSnapshot, error) {
 	for _, n := range r.names {
 		if n == name {
-			return engine.ContainerSnapshot{ID: name, Running: !r.stopped[name], Labels: map[string]string{"berthy.project": r.project, "berthy.environment": "stage", "berthy.operation": r.op, "berthy.oneoff": r.roleOf(name)}}, nil
+			return engine.ContainerSnapshot{ID: name, Running: !r.stopped[name], Labels: map[string]string{"kedgr.project": r.project, "kedgr.environment": "stage", "kedgr.operation": r.op, "kedgr.oneoff": r.roleOf(name)}}, nil
 		}
 	}
 	return engine.ContainerSnapshot{}, &engine.StatusError{Code: 404}
@@ -478,7 +478,7 @@ func TestRecoveryRefusesAContainerOfAnotherProject(t *testing.T) {
 	}
 }
 
-// TestOneOffContainersGetTheIdentityWithAnEmptyRole: a hook's container belongs to the app, not a role, so BERTHY_ROLE is
+// TestOneOffContainersGetTheIdentityWithAnEmptyRole: a hook's container belongs to the app, not a role, so KEDGR_ROLE is
 // set and empty. It keeps the app's own variables too.
 func TestOneOffContainersGetTheIdentityWithAnEmptyRole(t *testing.T) {
 	c, f, id, p := hookFixture(t)
@@ -497,7 +497,7 @@ func TestOneOffContainersGetTheIdentityWithAnEmptyRole(t *testing.T) {
 	if err := json.Unmarshal(f.specs[0], &spec); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"BERTHY_APP=app", "BERTHY_ENVIRONMENT=stage", "BERTHY_IMAGE_DIGEST=sha256:pinned", "BERTHY_PROJECT=proj", "BERTHY_ROLE=", "BERTHY_VERSION=", "TOKEN=secret"}
+	want := []string{"KEDGR_APP=app", "KEDGR_ENVIRONMENT=stage", "KEDGR_IMAGE_DIGEST=sha256:pinned", "KEDGR_PROJECT=proj", "KEDGR_ROLE=", "KEDGR_VERSION=", "TOKEN=secret"}
 	if !reflect.DeepEqual(spec.Env, want) {
 		t.Fatalf("one-off env %q, want %q", spec.Env, want)
 	}

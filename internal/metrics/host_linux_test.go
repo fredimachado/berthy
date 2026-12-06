@@ -111,7 +111,7 @@ func TestStatfsTimeoutReturnsSuccessfulResult(t *testing.T) {
 
 func TestStatfsTimeoutSharesInFlightCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const path = "/berthy-test/shared"
+		const path = "/kedgr-test/shared"
 		release := make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		orig := statfsFunc
@@ -155,7 +155,7 @@ func TestStatfsTimeoutSharesInFlightCall(t *testing.T) {
 
 func TestStatfsTimeoutHungPathStartsOneCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const path = "/berthy-test/hung-mount"
+		const path = "/kedgr-test/hung-mount"
 		release := make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		orig := statfsFunc

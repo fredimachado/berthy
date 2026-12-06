@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
-// These tests drive a real Docker daemon. They run only when BERTHY_DOCKER_SOCKET names its socket, and they need the
+// These tests drive a real Docker daemon. They run only when KEDGR_DOCKER_SOCKET names its socket, and they need the
 // image alpine:3.20 locally: they pull nothing. Everything they create is labeled and removed when they end.
 
 const (
@@ -33,9 +33,9 @@ const (
 
 func itestEngine(t *testing.T) *engine.Engine {
 	t.Helper()
-	socket := os.Getenv("BERTHY_DOCKER_SOCKET")
+	socket := os.Getenv("KEDGR_DOCKER_SOCKET")
 	if socket == "" {
-		t.Skip("BERTHY_DOCKER_SOCKET is not set")
+		t.Skip("KEDGR_DOCKER_SOCKET is not set")
 	}
 	return engine.New(socket)
 }
@@ -88,8 +88,8 @@ func buildHelperImage(t *testing.T, ctx context.Context, e *engine.Engine) strin
 	if err != nil {
 		t.Fatalf("find go: %v", err)
 	}
-	bin := filepath.Join(t.TempDir(), "berthy")
-	cmd := exec.Command(goBin, "build", "-o", bin, "berthy/cmd/berthy")
+	bin := filepath.Join(t.TempDir(), "kedgr")
+	cmd := exec.Command(goBin, "build", "-o", bin, "kedgr/cmd/kedgr")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
@@ -100,13 +100,13 @@ func buildHelperImage(t *testing.T, ctx context.Context, e *engine.Engine) strin
 	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	if err = tw.WriteHeader(&tar.Header{Name: "berthy", Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+	if err = tw.WriteHeader(&tar.Header{Name: "kedgr", Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 		t.Fatal(err)
 	}
 	tw.Write(data)
 	tw.Close()
 	sum := sha256.Sum256(data)
-	repo, tag := "berthy-itest-helper", hex.EncodeToString(sum[:6])
+	repo, tag := "kedgr-itest-helper", hex.EncodeToString(sum[:6])
 	if err = e.ImportImage(ctx, repo, tag, nil, buf.Bytes()); err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -134,10 +134,10 @@ func shell(t *testing.T, ctx context.Context, e *engine.Engine, mounts []mount, 
 	}
 	spec, _ := json.Marshal(map[string]any{
 		"Image": itestImage, "Cmd": []string{"sh", "-c", script}, "User": "0:0", "AttachStdout": true, "AttachStderr": true,
-		"Labels":     map[string]string{"berthy.itest": "aux"},
+		"Labels":     map[string]string{"kedgr.itest": "aux"},
 		"HostConfig": map[string]any{"NetworkMode": "none", "Mounts": ms},
 	})
-	id, err := e.CreateContainer(ctx, randomName("berthy-itest-aux"), spec)
+	id, err := e.CreateContainer(ctx, randomName("kedgr-itest-aux"), spec)
 	if err != nil {
 		t.Fatalf("create alpine: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	t.Cleanup(func() {
 		c, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		for _, label := range []string{"berthy.environment=" + itestEnv, "berthy.itest=aux"} {
+		for _, label := range []string{"kedgr.environment=" + itestEnv, "kedgr.itest=aux"} {
 			for _, id := range leftovers(t, c, e, label) {
 				e.RemoveContainer(c, id)
 			}
@@ -237,8 +237,8 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	})
 
 	// A source volume with what a real one holds, made as root with alpine.
-	src := newVolume("berthy-itest-src")
-	if err := e.CreateVolume(ctx, src, map[string]string{"berthy.itest": "1"}); err != nil {
+	src := newVolume("kedgr-itest-src")
+	if err := e.CreateVolume(ctx, src, map[string]string{"kedgr.itest": "1"}); err != nil {
 		t.Fatal(err)
 	}
 	shell(t, ctx, e, []mount{{src, "/v", false}}, fillScript)
@@ -265,7 +265,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	if st, _ := os.Stat(archivePath); st.Size() != n || n < 50<<20 {
 		t.Fatalf("archive is %d bytes, Archive says %d", st.Size(), n)
 	}
-	if ids := leftovers(t, ctx, e, "berthy.helper=archive"); len(ids) != 0 {
+	if ids := leftovers(t, ctx, e, "kedgr.helper=archive"); len(ids) != 0 {
 		t.Fatalf("archive container left behind: %v", ids)
 	}
 
@@ -310,12 +310,12 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		}
 		defer in.Close()
 		h := sha256.New()
-		return a.Restore(ctx, volume, io.TeeReader(in, h), map[string]string{"berthy.itest": "restored"}, func() error {
+		return a.Restore(ctx, volume, io.TeeReader(in, h), map[string]string{"kedgr.itest": "restored"}, func() error {
 			return verify(hex.EncodeToString(h.Sum(nil)))
 		})
 	}
 
-	dst := newVolume("berthy-itest-dst")
+	dst := newVolume("kedgr-itest-dst")
 	if err = restoreFrom(dst, archivePath, func(sum string) error {
 		if sum != archiveSum {
 			return errors.New("checksum differs")
@@ -329,10 +329,10 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		t.Fatalf("the restored volume differs\n--- source\n%s\n--- restored\n%s", want, got)
 	}
 	var vol struct{ Labels map[string]string }
-	if err = e.Get(ctx, "/volumes/"+dst, &vol); err != nil || vol.Labels["berthy.itest"] != "restored" {
+	if err = e.Get(ctx, "/volumes/"+dst, &vol); err != nil || vol.Labels["kedgr.itest"] != "restored" {
 		t.Errorf("restored volume labels %v %v", vol.Labels, err)
 	}
-	if ids := leftovers(t, ctx, e, "berthy.helper=restore"); len(ids) != 0 {
+	if ids := leftovers(t, ctx, e, "kedgr.helper=restore"); len(ids) != 0 {
 		t.Fatalf("restore container left behind: %v", ids)
 	}
 	restoreSpec := spy.specs[1]
@@ -366,7 +366,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		if err = os.WriteFile(bad, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fresh := newVolume("berthy-itest-bad")
+		fresh := newVolume("kedgr-itest-bad")
 		err = restoreFrom(fresh, bad, func(string) error { return nil })
 		if err == nil {
 			t.Fatal("a corrupted archive was restored")
@@ -375,7 +375,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		if ok, err := e.VolumeExists(ctx, fresh); err != nil || ok {
 			t.Fatalf("the volume of a failed restore exists: %v %v", ok, err)
 		}
-		if ids := leftovers(t, ctx, e, "berthy.helper=restore"); len(ids) != 0 {
+		if ids := leftovers(t, ctx, e, "kedgr.helper=restore"); len(ids) != 0 {
 			t.Fatalf("restore container left behind: %v", ids)
 		}
 	})
@@ -386,7 +386,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		if err := os.WriteFile(short, data[:len(data)-1000], 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fresh := newVolume("berthy-itest-short")
+		fresh := newVolume("kedgr-itest-short")
 		if err := restoreFrom(fresh, short, func(string) error { return nil }); err == nil {
 			t.Fatal("a truncated archive was restored")
 		}
@@ -396,7 +396,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	})
 
 	t.Run("a checksum mismatch removes the volume", func(t *testing.T) {
-		fresh := newVolume("berthy-itest-sum")
+		fresh := newVolume("kedgr-itest-sum")
 		err := restoreFrom(fresh, archivePath, func(string) error { return errors.New("checksum differs") })
 		if err == nil || !strings.Contains(err.Error(), "checksum differs") {
 			t.Fatalf("error %v", err)
@@ -404,13 +404,13 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		if ok, _ := e.VolumeExists(ctx, fresh); ok {
 			t.Fatal("the volume of a failed restore exists")
 		}
-		if ids := leftovers(t, ctx, e, "berthy.environment="+itestEnv); len(ids) != 0 {
+		if ids := leftovers(t, ctx, e, "kedgr.environment="+itestEnv); len(ids) != 0 {
 			t.Fatalf("containers left behind: %v", ids)
 		}
 	})
 
 	t.Run("a missing volume is not archived into existence", func(t *testing.T) {
-		ghost := randomName("berthy-itest-ghost")
+		ghost := randomName("kedgr-itest-ghost")
 		if _, err := a.Archive(ctx, ghost, io.Discard); err == nil {
 			t.Fatal("archive of a missing volume succeeded")
 		}
@@ -425,7 +425,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 		if err == nil {
 			t.Fatal("no error")
 		}
-		if ids := leftovers(t, ctx, e, "berthy.helper=archive"); len(ids) != 0 {
+		if ids := leftovers(t, ctx, e, "kedgr.helper=archive"); len(ids) != 0 {
 			t.Fatalf("archive container left behind: %v", ids)
 		}
 	})

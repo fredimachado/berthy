@@ -1,6 +1,6 @@
 package agent
 
-import "berthy/internal/api"
+import "kedgr/internal/api"
 
 // scopeLevels orders token scopes. It is the one table for dispatch, read routes and the approval gate.
 var scopeLevels = map[string]int{"read": 1, "deploy": 2, "admin": 3}

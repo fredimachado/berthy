@@ -45,7 +45,7 @@ YML
 zone_manifest Mars/Base | write_manifest
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "config validate refuses an unknown zone" 1 "$code" "$out"
-expect_contains "the refusal names the file and line" "$out" "berthy.yml:3:"
+expect_contains "the refusal names the file and line" "$out" "kedgr.yml:3:"
 expect_contains "the refusal names the zone" "$out" 'invalid timezone "Mars/Base"'
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "a deploy of an unknown zone is refused" 1 "$code" "$out"

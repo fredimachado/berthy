@@ -51,7 +51,7 @@ out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy v1 with the port the app listens on" 0 "$code" "$out"
 expect_contains "the deploy says the port answers on the network" "$out" "role main: port 80 answers on the network"
 expect_not_contains "no warning for a port that answers" "$out" "does not answer"
-helpers=$(d ps -q --filter label=berthy.helper=probe --filter label=berthy.environment="$ENVN" | wc -l)
+helpers=$(d ps -q --filter label=kedgr.helper=probe --filter label=kedgr.environment="$ENVN" | wc -l)
 expect_eq "the overlay helper that made the check is running" "1" "$helpers"
 
 out=$(adm deploy reader --version v1 --manifest-dir "$MAN" 2>&1); code=$?

@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"slices"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // maxConflictEvents bounds how many conflicts an operation records as events.
@@ -118,12 +118,12 @@ func tunnelIDOf(t *cloudflare.Tunnel) string {
 	return t.ID
 }
 
-// everyRoute lets a run remove any route Berthy owns that the manifest no longer asks for.
+// everyRoute lets a run remove any route Kedgr owns that the manifest no longer asks for.
 func everyRoute(state.IngressRoute) bool { return true }
 
 // applyRemovable decides which owned routes an ingress apply may remove. The manifest does not ask for the routes of an app
 // it no longer names, but when that app still has an applied release its services keep running, so its routes stay until
-// berthy remove takes the app down. The notes name each such app that owns a route. An app with no applied release has
+// kedgr remove takes the app down. The notes name each such app that owns a route. An app with no applied release has
 // nothing left to serve, so its routes may go.
 func (c *Controller) applyRemovable(ctx context.Context, m manifest.Manifest) (func(state.IngressRoute) bool, []string, error) {
 	if c.Store == nil {
@@ -149,7 +149,7 @@ func (c *Controller) applyRemovable(ctx context.Context, m manifest.Manifest) (f
 		}
 		kept[app] = true
 		if owners[app] {
-			notes = append(notes, fmt.Sprintf("app %s is deployed but not in the manifest; run berthy remove %s", app, app))
+			notes = append(notes, fmt.Sprintf("app %s is deployed but not in the manifest; run kedgr remove %s", app, app))
 		}
 	}
 	return func(r state.IngressRoute) bool { return !kept[r.App] }, notes, nil
@@ -281,8 +281,8 @@ func ingressFailure(err error, fallback Refusal) string {
 	return string(fallback)
 }
 
-// publishScope reports whether a deploy of app must publish: the app declares hostnames, or Berthy owns routes for it,
-// which may need removing. The connector app never publishes. It also returns the routes Berthy owns for app.
+// publishScope reports whether a deploy of app must publish: the app declares hostnames, or Kedgr owns routes for it,
+// which may need removing. The connector app never publishes. It also returns the routes Kedgr owns for app.
 func (c *Controller) publishScope(ctx context.Context, m manifest.Manifest, app string) (bool, []state.IngressRoute, error) {
 	if app == manifest.ConnectorAppName {
 		return false, nil, nil
@@ -305,7 +305,7 @@ type ingressPublish struct {
 	removable func(state.IngressRoute) bool
 }
 
-// ownedBy lets a deploy of app remove the routes Berthy created for that app, and no other.
+// ownedBy lets a deploy of app remove the routes Kedgr created for that app, and no other.
 func ownedBy(app string) func(state.IngressRoute) bool {
 	return func(r state.IngressRoute) bool { return r.App == app }
 }
@@ -581,7 +581,7 @@ func (c *Controller) runIngress(ctx context.Context, op state.Operation, actor A
 	return outcome
 }
 
-// runIngressRemoval removes the routes and records Berthy created, deletes the connector and forgets the stored
+// runIngressRemoval removes the routes and records Kedgr created, deletes the connector and forgets the stored
 // ingress. It never deletes the tunnel.
 func (c *Controller) runIngressRemoval(ctx context.Context, op state.Operation, req Request) (outcome state.Outcome) {
 	ctx, pending, owner := removalContext(ctx)
@@ -617,7 +617,7 @@ func (c *Controller) runIngressRemoval(ctx context.Context, op state.Operation, 
 	return state.Outcome{State: "succeeded"}
 }
 
-// removeConnector deletes the services bound to the connector app. Each must still carry Berthy's labels for this
+// removeConnector deletes the services bound to the connector app. Each must still carry Kedgr's labels for this
 // environment. A service that is already gone counts as removed.
 func (c *Controller) removeConnector(ctx context.Context) error {
 	bindings, err := c.Store.Bindings(ctx, manifest.ConnectorAppName)
@@ -649,10 +649,10 @@ func (c *Controller) removeConnector(ctx context.Context) error {
 			return err
 		}
 		var owner struct{ Labels map[string]string }
-		if json.Unmarshal(live.Spec, &owner) != nil || owner.Labels["berthy.environment"] != c.Environment || owner.Labels["berthy.app"] != manifest.ConnectorAppName {
+		if json.Unmarshal(live.Spec, &owner) != nil || owner.Labels["kedgr.environment"] != c.Environment || owner.Labels["kedgr.app"] != manifest.ConnectorAppName {
 			return errors.New("connector service ownership changed")
 		}
-		if existing, ok := owner.Labels["berthy.project"]; ok && existing != project {
+		if existing, ok := owner.Labels["kedgr.project"]; ok && existing != project {
 			return errors.New("connector service ownership changed")
 		}
 		if err = c.deleteBoundService(ctx, state.Intent{Name: b.Name, ServiceID: live.ID}); err != nil {
@@ -787,14 +787,14 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 	if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
 		return 0, 0, errors.New("invalid bound service")
 	}
-	generation := spec.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
+	generation := spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 	tasks, err := c.Engine.ServiceTasks(ctx, live.ID)
 	if err != nil {
 		return 0, 0, errors.New("task inspection failed")
 	}
 	slots := map[uint64]bool{}
 	for _, t := range tasks {
-		if t.ServiceID != live.ID || t.DesiredState != "running" || t.State != "running" || t.Labels["berthy.operation"] != generation || t.Slot == 0 || t.ContainerID == "" {
+		if t.ServiceID != live.ID || t.DesiredState != "running" || t.State != "running" || t.Labels["kedgr.operation"] != generation || t.Slot == 0 || t.ContainerID == "" {
 			continue
 		}
 		if health, err := c.Engine.InspectContainerHealth(ctx, t.ContainerID); err == nil && health == "healthy" {

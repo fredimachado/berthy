@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/setuptest"
+	"kedgr/internal/setuptest"
 )
 
 // Markers of the scripts that change a server. The probe and the connect scripts contain none of them.
@@ -379,7 +379,7 @@ func TestStepFailures(t *testing.T) {
 		{"listen address not assigned", setUpServer(), func(o *Options) { o.ListenIP = net.ParseIP("172.31.250.99") }, "check", "172.31.250.99 is not assigned to this server: --listen needs one of its addresses"},
 		{"not linux", with(setUpServer(), "os=Darwin"), nil, "check", "this server runs Darwin, not Linux"},
 		{"no systemd", probeWith(map[string]string{"systemd": ""}), nil, "check", "systemd is not running on this server"},
-		{"arm32", probeWith(map[string]string{"arch": "armv7l"}), nil, "check", "unsupported CPU architecture armv7l: Berthy supports x86_64 and aarch64"},
+		{"arm32", probeWith(map[string]string{"arch": "armv7l"}), nil, "check", "unsupported CPU architecture armv7l: Kedgr supports x86_64 and aarch64"},
 		{"no curl or wget", []string{"os=Linux", "arch=x86_64", "systemd=yes", "addr=" + listenIP}, nil, "docker", "Docker is not installed, and neither curl nor wget is available to download its install script"},
 		{"no-install-docker", base(), func(o *Options) { o.NoInstallDocker = true }, "docker", "Docker is not installed (--no-install-docker)"},
 	}
@@ -728,7 +728,7 @@ func TestProbeScript(t *testing.T) {
 	if !strings.Contains(script, `'it'\''s;$(x)'`) {
 		t.Errorf("the network name is not quoted in:\n%s", script)
 	}
-	for _, bad := range []string{"swarm init", "network create", "mktemp", "systemctl start", "systemctl enable", "get.docker.com", "cat /etc/berthy"} {
+	for _, bad := range []string{"swarm init", "network create", "mktemp", "systemctl start", "systemctl enable", "get.docker.com", "cat /etc/kedgr"} {
 		if strings.Contains(script, bad) {
 			t.Errorf("the probe contains %q", bad)
 		}

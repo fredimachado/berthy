@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
 )
 
 // untouchedEngine is an engine no test may reach: every call dereferences a nil interface and panics, which fails the test.
@@ -166,13 +166,13 @@ func admitted(t *testing.T, w *httptest.ResponseRecorder) (decision, operationID
 	switch {
 	case w.Code == http.StatusForbidden && w.Body.String() == `{"code":"forbidden","message":"forbidden"}`+"\n":
 		return api.DecisionDenied, ""
-	case w.Code == http.StatusAccepted && w.Header().Get("Berthy-Approval") == "pending":
+	case w.Code == http.StatusAccepted && w.Header().Get("Kedgr-Approval") == "pending":
 		var h held
 		if json.Unmarshal(w.Body.Bytes(), &h) != nil || h.ID == "" {
 			t.Fatalf("hold without an approval id: %s", w.Body.String())
 		}
 		return api.DecisionRequiresApproval, ""
-	case w.Code == http.StatusAccepted && w.Header().Get("Berthy-Approval") == "":
+	case w.Code == http.StatusAccepted && w.Header().Get("Kedgr-Approval") == "":
 		var a api.OperationAccepted
 		if json.Unmarshal(w.Body.Bytes(), &a) != nil || a.OperationID == "" || a.EventsURL == "" || w.Header().Get("Location") != a.EventsURL {
 			t.Fatalf("admission without an operation: %v %s", w.Header(), w.Body.String())

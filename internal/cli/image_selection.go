@@ -13,10 +13,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/distribution/reference"

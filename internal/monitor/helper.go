@@ -9,7 +9,7 @@ import (
 const HelperPort = 7079
 
 // HelperTokenEnv names the environment variable that holds the overlay helper's bearer token.
-const HelperTokenEnv = "BERTHY_HELPER_TOKEN"
+const HelperTokenEnv = "KEDGR_HELPER_TOKEN"
 
 // The probe kinds a HelperProbe can name.
 const (

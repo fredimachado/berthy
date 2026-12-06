@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // settingsChat returns the Telegram chat of the environment's stored settings.

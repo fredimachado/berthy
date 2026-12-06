@@ -1,10 +1,6 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -304,7 +304,7 @@ func newComposeDocker(containers ...engine.ComposeContainer) *composeDocker {
 }
 
 func composeApp(stateful bool) manifest.Manifest {
-	return manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"db": {Kind: "compose", File: "compose.yaml", Stateful: stateful, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}}}
+	return manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"db": {Kind: "compose", File: "compose.yaml", Stateful: stateful, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}}}
 }
 
 func composeReq(id, file string, m manifest.Manifest) Request {
@@ -538,7 +538,7 @@ func TestComposeRefusesFileWithoutContentOrForImageApps(t *testing.T) {
 			t.Fatalf("file %q: %v", file[:min(len(file), 8)], err)
 		}
 	}
-	image := manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {}}}}}
+	image := manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {}}}}}
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "img", App: "web", Kind: "deploy", Version: "sha256:" + strings.Repeat("a", 64), Manifest: image, ComposeFile: composeFileOne}}
 	if _, err := c.Plan(ctx, Actor{ID: "ci"}, req); !errors.Is(err, errComposeNotCompose) {
 		t.Fatalf("image app with compose file: %v", err)
@@ -726,8 +726,8 @@ func TestComposeStageWritesEnvironmentAndRegistryAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The Berthy identity comes first, sorted; the app's own variables follow, sorted by name.
-	want := "BERTHY_APP='db'\nBERTHY_ENVIRONMENT='test'\nBERTHY_NETWORK='berthy'\nBERTHY_PROJECT='shop'\n" + `DB_PASSWORD="it's \"quoted\" \$HOME \\back"` + "\nMODE='one'\nNOTE='plain value'\n"
+	// The Kedgr identity comes first, sorted; the app's own variables follow, sorted by name.
+	want := "KEDGR_APP='db'\nKEDGR_ENVIRONMENT='test'\nKEDGR_NETWORK='kedgr'\nKEDGR_PROJECT='shop'\n" + `DB_PASSWORD="it's \"quoted\" \$HOME \\back"` + "\nMODE='one'\nNOTE='plain value'\n"
 	if string(env) != want {
 		t.Fatalf("environment file %q, want %q", env, want)
 	}
@@ -905,7 +905,7 @@ var hostAccessCases = []struct {
 	name, config, want string
 }{
 	{"volume driver", `{"services":{"web":{}},"volumes":{"data":{"name":"project_data","driver":"custom"}}}`, "volume data uses a host-access driver"},
-	{"volume driver options", `{"services":{"web":{}},"volumes":{"data":{"name":"project_data","driver":"local","driver_opts":{"type":"none","o":"bind","device":"/var/lib/berthy"}}}}`, "volume data uses a host-access driver"},
+	{"volume driver options", `{"services":{"web":{}},"volumes":{"data":{"name":"project_data","driver":"local","driver_opts":{"type":"none","o":"bind","device":"/var/lib/kedgr"}}}}`, "volume data uses a host-access driver"},
 	{"privileged", `{"services":{"web":{"privileged":true}}}`, "service web runs privileged"},
 	{"host network", `{"services":{"web":{"network_mode":"host"}}}`, "service web uses the host network namespace"},
 	{"host pid", `{"services":{"web":{"pid":"host"}}}`, "service web uses the host pid namespace"},
@@ -1361,7 +1361,7 @@ func TestTheComposeEnvironmentFileNamesTheNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "BERTHY_NETWORK='shop-test'\n") {
+	if !strings.Contains(string(b), "KEDGR_NETWORK='shop-test'\n") {
 		t.Fatalf("environment %s", b)
 	}
 }
@@ -1404,7 +1404,7 @@ func TestComposeDeployIgnoresUnrelatedImageDNSClashes(t *testing.T) {
 }
 
 func TestVolumeDriverOptionsNeedAdminOnDeploy(t *testing.T) {
-	config := `{"services":{"database":{"image":"alpine:3.20"}},"volumes":{"data":{"name":"project_data","driver_opts":{"type":"none","o":"bind","device":"/var/lib/berthy"}}}}`
+	config := `{"services":{"database":{"image":"alpine:3.20"}},"volumes":{"data":{"name":"project_data","driver_opts":{"type":"none","o":"bind","device":"/var/lib/kedgr"}}}}`
 	runner := &fakeCompose{config: config, hashes: "database hash-0000000000000003\n"}
 	c, _ := composeController(t, runner, newComposeDocker())
 	ctx := context.Background()

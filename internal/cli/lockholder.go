@@ -7,8 +7,8 @@ import (
 	"io"
 	"net/http"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 // runProgress is the progress of a deploy of every app as the CLI shows it; the only place this text is built.

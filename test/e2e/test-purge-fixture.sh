@@ -36,7 +36,7 @@ d() {
         [ -f "$E2E_ROOT/alive-services" ] && cat "$E2E_ROOT/alive-services"
         return 0
       fi
-      if [[ $* == *'label=berthy.project=shop'* && $* == *'label=berthy.environment=prodc'* ]]; then
+      if [[ $* == *'label=kedgr.project=shop'* && $* == *'label=kedgr.environment=prodc'* ]]; then
         # A foreign fixture that reused the second agent's scope after our ledger was cleared.
         if [ -e "$E2E_ROOT/foreign-prodc" ]; then echo foreign-prodc-id; fi
       fi
@@ -161,7 +161,7 @@ d() {
         fi
       elif [[ $* == *'label=com.docker.compose.project=shop-prod-db'* ]]; then
         if [ ! -e "$E2E_ROOT/own-container-gone" ]; then echo own-container; fi
-      elif [[ $* == *'label=berthy.project=shop'* && $* == *'label=berthy.environment=prod' ]]; then
+      elif [[ $* == *'label=kedgr.project=shop'* && $* == *'label=kedgr.environment=prod' ]]; then
         case ${TASK_CONTAINER:-} in
           disappearing) if [ ! -e "$E2E_ROOT/task-container-gone" ]; then echo swarm-task-id; fi ;;
           stuck) echo swarm-task-id ;;

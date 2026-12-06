@@ -318,10 +318,10 @@ func TestCreateVolumeSendsNameAndLabels(t *testing.T) {
 		t.Errorf("request %s %s", r.Method, r.URL)
 		return response(500, `{}`), nil
 	})
-	if err := e.CreateVolume(context.Background(), "restore-1", map[string]string{"berthy.environment": "prod"}); err != nil {
+	if err := e.CreateVolume(context.Background(), "restore-1", map[string]string{"kedgr.environment": "prod"}); err != nil {
 		t.Fatal(err)
 	}
-	if created != `{"Name":"restore-1","Labels":{"berthy.environment":"prod"}}` {
+	if created != `{"Name":"restore-1","Labels":{"kedgr.environment":"prod"}}` {
 		t.Fatalf("body %s", created)
 	}
 }

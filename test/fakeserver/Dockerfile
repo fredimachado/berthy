@@ -45,7 +45,7 @@ RUN printf '%s\n' \
       > /etc/ssh/sshd_config.d/10-berthy.conf \
  && mkdir -p /run/sshd
 
-# The operator account berthy setup logs in as.
+# The operator account kedgr setup logs in as.
 RUN useradd --create-home --shell /bin/bash ops \
  && printf 'ops ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/ops \
  && chmod 0440 /etc/sudoers.d/ops \

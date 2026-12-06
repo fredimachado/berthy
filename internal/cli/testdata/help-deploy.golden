@@ -1,6 +1,6 @@
-usage: berthy deploy [APP] [flags]
+usage: kedgr deploy [APP] [flags]
 Flags:
-  -e VALUE              Select the environment (defaults to BERTHY_ENV)
+  -e VALUE              Select the environment (defaults to KEDGR_ENV)
   --project VALUE       Select the project
   --config VALUE        Use this CLI configuration file
   --json                Print output as JSON

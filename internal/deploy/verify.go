@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // Reacher makes checks of a role from inside the shared network. An error that wraps ErrReachUnavailable means the check could

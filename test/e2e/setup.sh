@@ -22,7 +22,7 @@ purge_fixture || die "previous fixture cleanup is incomplete"
 rm -rf "$RUN" "$LOG" "$MAN" "$MAN"-*
 mkdir -p "$RUN/state" "$LOG" "$MAN" || die "cannot create the fixture directories"
 
-# Tokens. Only the admin token is in the agent's configuration, as berthy setup writes it. "agent token" prints "token: ...",
+# Tokens. Only the admin token is in the agent's configuration, as kedgr setup writes it. "agent token" prints "token: ...",
 # "sha256: ..." and the JSON entry for the agent's configuration. The token is captured into variables and written only to
 # env.sh; it is never echoed. The ci token is made through the API once the agent runs (below).
 admin_out=$("$BIN" agent token --project "$PROJECT" -e "$ENVN" --name admin --scope admin) || die "could not make the admin token"
@@ -30,7 +30,7 @@ admin_token=$(printf '%s\n' "$admin_out" | sed -n 's/^token: //p')
 admin_entry=$(printf '%s\n' "$admin_out" | sed -n '3p')
 case $admin_token in bty.$PROJECT.$ENVN.*) ;; *) die "the admin token has an unexpected shape" ;; esac
 case $admin_entry in \{*) ;; *) die "the admin entry has an unexpected shape" ;; esac
-printf "export BERTHY_ADMIN_TOKEN='%s'\n" "$admin_token" > "$RUN/env.sh" || die "cannot write env.sh"
+printf "export KEDGR_ADMIN_TOKEN='%s'\n" "$admin_token" > "$RUN/env.sh" || die "cannot write env.sh"
 . "$RUN/env.sh"
 unset admin_out admin_token
 
@@ -49,11 +49,11 @@ write_fragment "$PROJECT" "$ENVN" "$RUN/state" "$RUN/state.key" "$admin_entry" |
 write_agent_config || die "cannot write agent.json"
 
 # CLI configurations. Each names its token by environment variable, so the token never sits in a file the CLI reads.
-printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"BERTHY_ADMIN_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/admin.json" || die "cannot write admin.json"
-printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"BERTHY_CI_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/ci.json" || die "cannot write ci.json"
+printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"KEDGR_ADMIN_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/admin.json" || die "cannot write admin.json"
+printf '{"projects":{"%s":{"environments":{"%s":{"url":"http://%s","token_env":"KEDGR_CI_TOKEN"}}}}}\n' "$PROJECT" "$ENVN" "$AGENT_LISTEN" > "$RUN/ci.json" || die "cannot write ci.json"
 
 # Registry: throwaway and unauthenticated, in memory, so nothing it holds outlives the run.
-d run -d --name "$REG_NAME" --label berthy.e2e=1 -p "$REG:5000" --tmpfs /var/lib/registry registry:2 >/dev/null \
+d run -d --name "$REG_NAME" --label kedgr.e2e=1 -p "$REG:5000" --tmpfs /var/lib/registry registry:2 >/dev/null \
   || die "the registry container did not start (is port ${REG##*:} free?)"
 wait_for "registry" curl_local -f -o /dev/null "http://$REG/v2/" || die "the registry does not answer"
 
@@ -82,7 +82,7 @@ start_agent || die "the agent did not start"
 # server and no restart.
 ci_token=$(api_token ci --scope deploy --agent) || die "could not make the ci token"
 case $ci_token in bty.$PROJECT.$ENVN.*) ;; *) die "the ci token has an unexpected shape" ;; esac
-printf "export BERTHY_CI_TOKEN='%s'\n" "$ci_token" >> "$RUN/env.sh" || die "cannot write env.sh"
+printf "export KEDGR_CI_TOKEN='%s'\n" "$ci_token" >> "$RUN/env.sh" || die "cannot write env.sh"
 . "$RUN/env.sh"
 unset ci_token
 

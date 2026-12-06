@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/dialtest"
+	"kedgr/internal/dialtest"
 )
 
 // testToken is a bot token of the documented shape, made up for these tests.
@@ -74,7 +74,7 @@ func (rt *recordTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestTelegramDefaultsToTheBotAPI(t *testing.T) {
 	rt := &recordTransport{reply: `{"ok":true}`}
-	tg := &Telegram{Token: testToken, ChatID: "@berthy_alerts", HTTP: &http.Client{Transport: rt}}
+	tg := &Telegram{Token: testToken, ChatID: "@kedgr_alerts", HTTP: &http.Client{Transport: rt}}
 	if err := tg.Notify(context.Background(), Alert{Text: "test"}); err != nil {
 		t.Fatal(err)
 	}

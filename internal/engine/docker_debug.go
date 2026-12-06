@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/logctx"
+	"kedgr/internal/logctx"
 )
 
 var dockerAPIVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)

@@ -67,7 +67,7 @@ func CopyTestDatabase(dir string) error {
 }
 
 func buildTestDatabase() (_ []byte, err error) {
-	dir, err := os.MkdirTemp("", "berthy-state-template-")
+	dir, err := os.MkdirTemp("", "kedgr-state-template-")
 	if err != nil {
 		return nil, err
 	}

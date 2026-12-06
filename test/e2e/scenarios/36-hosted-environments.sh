@@ -14,7 +14,7 @@
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
-# adm needs no manifest here, and a berthy.yml in the current directory would name a project.
+# adm needs no manifest here, and a kedgr.yml in the current directory would name a project.
 cd "$E2E_ROOT" || exit 1
 
 SECOND=$PROJECT-two # the same environment name in another project
@@ -64,10 +64,10 @@ out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy v1" 0 "$code" "$out"
 
 # 2. An unknown project is 401 like a bad token. The URL of an earlier release is 404 and says what to do.
-expect_eq "an unknown project is 401" 401 "$(status "$(api nope "$ENVN")agent" "$BERTHY_ADMIN_TOKEN")"
+expect_eq "an unknown project is 401" 401 "$(status "$(api nope "$ENVN")agent" "$KEDGR_ADMIN_TOKEN")"
 expect_eq "a bad token is 401" 401 "$(status "$(api "$PROJECT" "$ENVN")agent" "bty.$PROJECT.$ENVN.$(printf '0%.0s' $(seq 1 64))")"
-expect_eq "the right token is 200" 200 "$(status "$(api "$PROJECT" "$ENVN")agent" "$BERTHY_ADMIN_TOKEN")"
-out=$(curl_local "http://$AGENT_LISTEN/v1/environments/$ENVN/agent" -H "Authorization: Bearer $BERTHY_ADMIN_TOKEN" -w ' %{http_code}')
+expect_eq "the right token is 200" 200 "$(status "$(api "$PROJECT" "$ENVN")agent" "$KEDGR_ADMIN_TOKEN")"
+out=$(curl_local "http://$AGENT_LISTEN/v1/environments/$ENVN/agent" -H "Authorization: Bearer $KEDGR_ADMIN_TOKEN" -w ' %{http_code}')
 expect_contains "the old URL is 404" "$out" " 404"
 expect_contains "the old URL says to upgrade the CLI" "$out" "upgrade the CLI"
 
@@ -81,7 +81,7 @@ expect_eq "the cluster database retains its owner" '(cluster)/cluster' "$(cluste
 ids=("$PROJECT $ENVN" "$SECOND $ENVN" "$PROJECT $THIRD")
 v2=$(env_var "$SECOND" "$ENVN")
 v3=$(env_var "$PROJECT" "$THIRD")
-tokens=("$BERTHY_ADMIN_TOKEN" "${!v2}" "${!v3}")
+tokens=("$KEDGR_ADMIN_TOKEN" "${!v2}" "${!v3}")
 for i in 0 1 2; do
   for j in 0 1 2; do
     # shellcheck disable=SC2086
@@ -99,14 +99,14 @@ expect_contains "the refusal says the environment is in several projects" "$out"
 for project in "$PROJECT" "$SECOND"; do
   dir="$RUN/current-$project"
   mkdir -p "$dir" || exit 1
-  printf 'project: %s\n' "$project" > "$dir/berthy.yml"
+  printf 'project: %s\n' "$project" > "$dir/kedgr.yml"
   info=$(env_cmd "$project" "$ENVN" agent-info --json 2>&1); code=$?
   expect_code "agent-info for $project" 0 "$code" "$info"
-  out=$(cd "$dir" && unset BERTHY_ADMIN_TOKEN "$v2" "$v3" && BERTHY_ENV="$ENVN" "$BIN" context current --config "$RUN/admin.json" --json 2>&1); code=$?
+  out=$(cd "$dir" && unset KEDGR_ADMIN_TOKEN "$v2" "$v3" && KEDGR_ENV="$ENVN" "$BIN" context current --config "$RUN/admin.json" --json 2>&1); code=$?
   expect_code "offline current for $project" 0 "$code" "$out"
   expect_eq "current agrees with agent-info for $project" "$(jq -r '.project + "/" + .environment' <<< "$info")" "$(jq -r '.project.value + "/" + .environment.value' <<< "$out")"
 done
-out=$(unset BERTHY_ADMIN_TOKEN "$v2" "$v3"; BERTHY_ENV="$ENVN" "$BIN" context current --config "$RUN/admin.json" --manifest-dir "$RUN" 2>&1); code=$?
+out=$(unset KEDGR_ADMIN_TOKEN "$v2" "$v3"; KEDGR_ENV="$ENVN" "$BIN" context current --config "$RUN/admin.json" --manifest-dir "$RUN" 2>&1); code=$?
 expect_code "offline current refuses ambiguity" 1 "$code" "$out"
 expect_contains "offline current names ambiguity" "$out" "exists in several projects"
 
@@ -138,7 +138,7 @@ restore() {
 # 5. An agent.json of an earlier release, with a top-level environment, is refused.
 printf '{"environment":"%s","listen":"%s","docker_socket":"%s","state_dir":"%s","key_file":"%s","tokens":[%s]}\n' \
   "$ENVN" "$AGENT_LISTEN" "$SOCK" "$RUN/state" "$RUN/state.key" "$(entry_of "$PROJECT" "$ENVN")" > "$RUN/earlier.json" && chmod 600 "$RUN/earlier.json"
-refused "an earlier layout" "layout of an earlier Berthy release" "$RUN/earlier.json"
+refused "an earlier layout" "layout of an earlier Kedgr release" "$RUN/earlier.json"
 
 # 6. A state directory used twice. Then a claimed state, copied to a new path with a copy of its key, is given to another
 #    project and to another environment of its own project.

@@ -16,11 +16,11 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func TestDeployRefusesAServiceNameAnotherEnvironmentHolds(t *testing.T) {
@@ -1287,7 +1287,7 @@ func TestRecoveryDoesNotReserveOrReleaseClaims(t *testing.T) {
 			docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}}
 			if kind == "restore" {
 				claim = state.Claim{Kind: state.ClaimVolume, Name: "new"}
-				docker.volumes["new"] = map[string]string{"berthy.restore-operation": op.ID}
+				docker.volumes["new"] = map[string]string{"kedgr.restore-operation": op.ID}
 				i = state.Intent{Ordinal: 1, Kind: restoreKind, Name: "new", Desired: json.RawMessage(`{"into":"new"}`)}
 			}
 			if err = s.AddClaims(ctx, []state.Claim{claim}); err != nil {
@@ -1465,7 +1465,7 @@ func TestComposeDeployRefusesProjectOfOtherAppliedApp(t *testing.T) {
 	c, s := composeController(t, runner, newComposeDocker())
 	actor := Actor{ID: "admin", Admin: true}
 	app := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: "shared", Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
-	alpha := manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"alpha": app}}
+	alpha := manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"alpha": app}}
 	first := Request{DeployRequest: api.DeployRequest{RequestID: "alpha", Kind: "deploy", App: "alpha", Manifest: alpha, ComposeFile: composeFileOne}}
 	op, _, err := admit(t, c, ctx, actor, first)
 	if err != nil {
@@ -1478,7 +1478,7 @@ func TestComposeDeployRefusesProjectOfOtherAppliedApp(t *testing.T) {
 	if err != nil || done.State != "succeeded" {
 		t.Fatalf("alpha: %+v %v", done, err)
 	}
-	beta := manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{"beta": app}}
+	beta := manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"beta": app}}
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "beta", Kind: "deploy", App: "beta", Manifest: beta, ComposeFile: composeFileOne, DryRun: true}}
 	want := "Compose project shared is shared by apps alpha and beta"
 	if _, err = c.Plan(ctx, actor, req); err == nil || err.Error() != want {
@@ -1508,7 +1508,7 @@ func TestComposeRollbackRefusesProjectOfOtherAppliedApp(t *testing.T) {
 	c, s := composeController(t, runner, newComposeDocker())
 	for _, tc := range []struct{ id, app, project, file string }{{"beta-old", "beta", "shared", composeFileOne}, {"beta-new", "beta", "beta-new", composeFileTwo}, {"alpha", "alpha", "shared", composeFileOne}} {
 		a := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: tc.project, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
-		req := Request{DeployRequest: api.DeployRequest{RequestID: tc.id, Kind: "deploy", App: tc.app, Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{tc.app: a}}, ComposeFile: tc.file}}
+		req := Request{DeployRequest: api.DeployRequest{RequestID: tc.id, Kind: "deploy", App: tc.app, Manifest: manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{tc.app: a}}, ComposeFile: tc.file}}
 		op, _, err := admit(t, c, ctx, actor, req)
 		if err != nil {
 			t.Fatal(err)
@@ -1549,7 +1549,7 @@ func TestRetriedRemoveKeepsComposeClaimOfAppliedApp(t *testing.T) {
 	deploy := func(name string) {
 		t.Helper()
 		app := manifest.App{Kind: "compose", File: "compose.yaml", ProjectName: "shared", Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}
-		req := Request{DeployRequest: api.DeployRequest{RequestID: "deploy-" + name, Kind: "deploy", App: name, Manifest: manifest.Manifest{Project: "shop", Network: "berthy", Apps: map[string]manifest.App{name: app}}, ComposeFile: composeFileOne}}
+		req := Request{DeployRequest: api.DeployRequest{RequestID: "deploy-" + name, Kind: "deploy", App: name, Manifest: manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{name: app}}, ComposeFile: composeFileOne}}
 		op, _, err := admit(t, c, ctx, actor, req)
 		if err != nil {
 			t.Fatal(err)

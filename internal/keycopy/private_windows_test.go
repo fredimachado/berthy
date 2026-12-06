@@ -67,7 +67,7 @@ func TestSaveRefusesUnsafeWindowsDACL(t *testing.T) {
 }
 func TestSaveRefusesInheritedDACL(t *testing.T) {
 	home := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, ".berthy"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(home, ".kedgr"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := Save(home, testID, testKey(24))
@@ -76,14 +76,14 @@ func TestSaveRefusesInheritedDACL(t *testing.T) {
 	}
 }
 func TestSaveRefusesJunctions(t *testing.T) {
-	for _, component := range []string{".berthy", "keys"} {
+	for _, component := range []string{".kedgr", "keys"} {
 		t.Run(component, func(t *testing.T) {
 			home := t.TempDir()
 			target := filepath.Join(home, "target")
 			if err := os.Mkdir(target, 0700); err != nil {
 				t.Fatal(err)
 			}
-			link := filepath.Join(home, ".berthy")
+			link := filepath.Join(home, ".kedgr")
 			if component == "keys" {
 				if _, _, err := Save(home, testID, testKey(25)); err != nil {
 					t.Fatal(err)

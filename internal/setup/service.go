@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"strings"
 
-	"berthy/deploy/systemd"
+	"kedgr/deploy/systemd"
 )
 
-// unitContent is the unit file setup installs: exactly deploy/systemd/berthy.service, with Unix line endings.
+// unitContent is the unit file setup installs: exactly deploy/systemd/kedgr.service, with Unix line endings.
 func unitContent() []byte { return bytes.ReplaceAll(systemd.Unit, []byte("\r\n"), []byte("\n")) }
 
 // unitScript installs the unit that arrives on the script's standard input, and reloads systemd.
@@ -24,8 +24,8 @@ func unitScript() string {
 		"systemctl daemon-reload\n"
 }
 
-// enableScript makes berthy.service start at boot.
-const enableScript = "systemctl enable berthy 2>&1"
+// enableScript makes kedgr.service start at boot.
+const enableScript = "systemctl enable kedgr 2>&1"
 
 // serviceStep installs the unit, enables the service and starts it, or restarts it when the binary, the configuration or the
 // unit changed. It waits for the agent to answer and puts the previous agent back when it does not. Running apps are not
@@ -49,7 +49,7 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 	}
 	enable := !f.ServiceEnabled || s.unitChanged
 	if len(reasons) == 0 && f.ServiceActive && f.ServiceEnabled {
-		return StatusOK, "berthy.service is running and enabled", nil
+		return StatusOK, "kedgr.service is running and enabled", nil
 	}
 	first := f.UnitSHA == "" && !f.ServiceActive
 	restart := len(reasons) > 0 || !f.ServiceActive
@@ -67,13 +67,13 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 	var text string
 	switch {
 	case first:
-		text = "install, enable and start berthy.service"
+		text = "install, enable and start kedgr.service"
 	case len(reasons) > 0:
-		text = "restart berthy.service (" + strings.Join(reasons, ", ") + " changed)"
+		text = "restart kedgr.service (" + strings.Join(reasons, ", ") + " changed)"
 	case !f.ServiceActive:
-		text = "start berthy.service"
+		text = "start kedgr.service"
 	default:
-		text = "enable berthy.service"
+		text = "enable kedgr.service"
 	}
 	if s.DryRun {
 		if restart && !staged.prepareProbeInSwap() {
@@ -103,14 +103,14 @@ func serviceStep(ctx context.Context, s *Session) (string, string, error) {
 	if s.unitChanged {
 		res, err := s.R.Run(ctx, unitScript(), bytes.NewReader(unit))
 		if err != nil {
-			return "", "", fmt.Errorf("installing berthy.service: %w", err)
+			return "", "", fmt.Errorf("installing kedgr.service: %w", err)
 		}
 		if res.Code != 0 {
-			return "", "", errors.New("installing berthy.service: " + failureText(res))
+			return "", "", errors.New("installing kedgr.service: " + failureText(res))
 		}
 	}
 	if enable {
-		if _, err := s.change(ctx, "enabling berthy.service", enableScript); err != nil {
+		if _, err := s.change(ctx, "enabling kedgr.service", enableScript); err != nil {
 			return "", "", err
 		}
 	}
@@ -147,7 +147,7 @@ func (s *Session) tokenLive() {
 func past(text string) string {
 	switch {
 	case strings.HasPrefix(text, "install, enable and start"):
-		return "installed, enabled and started berthy.service"
+		return "installed, enabled and started kedgr.service"
 	case strings.HasPrefix(text, "restart"):
 		return "restarted" + strings.TrimPrefix(text, "restart")
 	case strings.HasPrefix(text, "start"):

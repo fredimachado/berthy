@@ -30,12 +30,16 @@ import (
 )
 
 const (
+	// Stored format: the sealed backup magic is written to the backup header and read back later, also by agents restored from a snapshot or backup
+	// taken before the rename to Kedgr. Keep these bytes; TestTheSealedFormatMatchesItsKnownAnswer pins them.
 	Magic     = "BERTHYE1" // 8 bytes
 	HeaderLen = 8 + 8 + 32 // magic, raw key ID, random salt
 	ChunkSize = 64 << 10   // plaintext bytes per chunk
 	Overhead  = 16         // GCM tag per chunk
 )
 
+// Stored format: ciphertext sealed with the object key derived using this info is written to the backup object and read back later, also by agents restored from a snapshot or backup
+// taken before the rename to Kedgr. Keep these bytes; TestTheSealedFormatMatchesItsKnownAnswer pins them.
 const objectKeyInfo = "berthy-backup-object-1"
 
 // ErrInvalid: the stream is not a sealed stream of this key and binding: bad magic, another key ID, a chunk that fails

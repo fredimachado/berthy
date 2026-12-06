@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 // apiPrefix is the path prefix of the environment's API. It is the one place that builds it.

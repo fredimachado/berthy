@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 )
 
 // changedByHand is the service of role as adoptedService makes it, edited as a person would with docker service update.
@@ -144,7 +144,7 @@ func TestAdoptionStillRefusesUnsafeSettings(t *testing.T) {
 }
 
 func TestSpecChangesNeverShowsAnEnvValue(t *testing.T) {
-	live := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"i","Env":["API_KEY=hunter2-live","PLAIN=1","SAME=x","BERTHY_VERSION=old"]}}}`)
+	live := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"i","Env":["API_KEY=hunter2-live","PLAIN=1","SAME=x","KEDGR_VERSION=old"]}}}`)
 	desired := json.RawMessage(`{"Name":"svc","TaskTemplate":{"ContainerSpec":{"Image":"i","Env":["API_KEY=hunter2-new","SAME=x","NEW=y"]}}}`)
 	got := specChanges("web", live, desired)
 	want := []string{
@@ -159,9 +159,9 @@ func TestSpecChangesNeverShowsAnEnvValue(t *testing.T) {
 	}
 }
 
-func TestSpecChangesSetsAsideWhatDockerAndBerthyAdd(t *testing.T) {
-	live := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"old","team":"x"},"TaskTemplate":{"Runtime":"container","ForceUpdate":3,"ContainerSpec":{"Image":"i","Isolation":"default","Labels":{"berthy.operation":"old"},"DNSConfig":{}}},"EndpointSpec":{"Mode":"vip"}}`)
-	desired := json.RawMessage(`{"Name":"svc","Labels":{"berthy.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"i","Labels":{"berthy.operation":"new"}}}}`)
+func TestSpecChangesSetsAsideWhatDockerAndKedgrAdd(t *testing.T) {
+	live := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"old","team":"x"},"TaskTemplate":{"Runtime":"container","ForceUpdate":3,"ContainerSpec":{"Image":"i","Isolation":"default","Labels":{"kedgr.operation":"old"},"DNSConfig":{}}},"EndpointSpec":{"Mode":"vip"}}`)
+	desired := json.RawMessage(`{"Name":"svc","Labels":{"kedgr.operation":"new"},"TaskTemplate":{"ContainerSpec":{"Image":"i","Labels":{"kedgr.operation":"new"}}}}`)
 	got := specChanges("web", live, desired)
 	want := []string{"role web: service label team \"x\" is not in the manifest; the first deploy drops it"}
 	if !reflect.DeepEqual(got, want) {

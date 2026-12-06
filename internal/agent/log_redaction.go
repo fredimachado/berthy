@@ -9,11 +9,11 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/logs"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
+	"kedgr/internal/manifest"
 )
 
 type managedLogEngine interface {
@@ -69,7 +69,7 @@ func managedLogSecrets(ctx context.Context, d *deploy.Controller, e managedLogEn
 			if json.Unmarshal(live.Spec, &spec) != nil {
 				return nil, errors.New("service identity unavailable")
 			}
-			if spec.Labels["berthy.environment"] != "" || spec.Labels["berthy.app"] != "" {
+			if spec.Labels["kedgr.environment"] != "" || spec.Labels["kedgr.app"] != "" {
 				return nil, errors.New("unbound managed service")
 			}
 			return nil, nil

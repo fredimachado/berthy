@@ -10,9 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 type straddlingHealth struct {
@@ -216,7 +216,7 @@ func TestReceiptInspectionStopsAtStartupCutoff(t *testing.T) {
 				if err == nil {
 					t.Fatalf("created service remains: %+v", live)
 				}
-			} else if err != nil || !matchesStoredSpec(json.RawMessage(`{"Name":"proj-test-web-a","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"berthy.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`), live.Spec) {
+			} else if err != nil || !matchesStoredSpec(json.RawMessage(`{"Name":"proj-test-web-a","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"kedgr.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`), live.Spec) {
 				t.Fatalf("previous service not restored: %+v %v", live, err)
 			}
 		})

@@ -14,11 +14,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
-	"berthy/internal/version"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
+	"kedgr/internal/version"
 )
 
 func TestF12NamedSecretDiagnostics(t *testing.T) {
@@ -40,7 +40,7 @@ func TestF12NamedSecretDiagnostics(t *testing.T) {
 				defer server.Close()
 				fakeTerminal(t, tc.entered)
 				cfg := ingressCLIConfig(t, server.URL)
-				t.Setenv("BERTHY_TEST_TOKEN", tc.token)
+				t.Setenv("KEDGR_TEST_TOKEN", tc.token)
 				args := []string{"secret", "set", "PASS", "-e", "dev", "--config", cfg, "--manifest-dir", t.TempDir(), "--registry", "registry.example"}
 				if asJSON {
 					args = append(args, "--json")
@@ -97,7 +97,7 @@ func TestF12PromotionTransportRedactsOnce(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "[redacted]") || strings.Contains(err.Error(), "[[redacted]") {
 		t.Error("promotion transport diagnostic rescanned a replacement")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: example.com/api\n    roles:\n      web: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: example.com/api\n    roles:\n      web: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, asJSON := range []bool{false, true} {
@@ -162,7 +162,7 @@ func TestF12SingleTagPolicyRedactsOnce(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
-	t.Setenv("BERTHY_TEST_TOKEN", "redact")
+	t.Setenv("KEDGR_TEST_TOKEN", "redact")
 	dir := writeAliasDir(t, versionsManifest)
 	var out, errs bytes.Buffer
 	code := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "stable", "--dry-run", "--json"}, &out, &errs)
@@ -178,11 +178,11 @@ func TestF12VersionPreflightRedactsOnce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"version":"v0.6.0-redact"}`) }))
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
-	t.Setenv("BERTHY_TEST_TOKEN", "redact")
+	t.Setenv("KEDGR_TEST_TOKEN", "redact")
 	dir := writeAliasDir(t, "min_version: 0.7.0\n"+versionsManifest)
 	var out, errs bytes.Buffer
 	code := Run([]string{"versions", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--json"}, &out, &errs)
-	if code != 1 || errs.String() != "this manifest needs Berthy 0.7.0 or newer; the agent of dev runs v0.6.0-[redacted]: upgrade it with berthy setup\n" {
+	if code != 1 || errs.String() != "this manifest needs Kedgr 0.7.0 or newer; the agent of dev runs v0.6.0-[redacted]: upgrade it with kedgr setup\n" {
 		t.Error("version preflight rescanned a replacement")
 	}
 }

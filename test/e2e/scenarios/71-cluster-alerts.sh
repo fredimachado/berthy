@@ -5,7 +5,7 @@ set -euo pipefail
 . "$RUN/digests.env"
 umask 077
 
-private=$(mktemp -d /dev/shm/berthy-cluster-alerts.XXXXXXXX)
+private=$(mktemp -d /dev/shm/kedgr-cluster-alerts.XXXXXXXX)
 export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
 export HOME="$FS_HOME"
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
@@ -72,10 +72,10 @@ setup_pair "$peer"
 
 first_chat=101 second_chat=102 server_chat=103
 first_hook="/hooks/$PROJECT/$ENVN" second_hook="/hooks/$peer/$ENVN" server_hook="/hooks/$PROJECT/$ENVN/server"
-cluster_dir=/var/lib/berthy/cluster
+cluster_dir=/var/lib/kedgr/cluster
 cluster_identity() { inside stat -c '%d:%i' "$cluster_dir/state/state.db" "$cluster_dir/key"; }
 # docker exec -i would otherwise read the credential intended for setup.
-invocation() { inside systemctl show -p InvocationID --value berthy </dev/null; }
+invocation() { inside systemctl show -p InvocationID --value kedgr </dev/null; }
 check_both() {
   local project
   for project in "$PROJECT" "$peer"; do
@@ -83,13 +83,13 @@ check_both() {
       jq -e --arg p "$project" --arg e "$ENVN" '.project == $p and .environment == $e' >/dev/null || die "$project/$ENVN did not answer"
   done
 }
-cluster_layout() { inside cat /etc/berthy/agent.json | jq -ec '.cluster'; }
+cluster_layout() { inside cat /etc/kedgr/agent.json | jq -ec '.cluster'; }
 cluster_before=$(cluster_identity)
-expect_eq "setup creates private cluster state and key" $'700 berthy:berthy\n600 berthy:berthy' \
+expect_eq "setup creates private cluster state and key" $'700 kedgr:kedgr\n600 kedgr:kedgr' \
   "$(inside stat -c '%a %U:%G' "$cluster_dir/state" "$cluster_dir/key")"
 for project in "$PROJECT" "$peer"; do
   code=0
-  inside cmp -s "$cluster_dir/key" "/var/lib/berthy/environments/$project/$ENVN/key" || code=$?
+  inside cmp -s "$cluster_dir/key" "/var/lib/kedgr/environments/$project/$ENVN/key" || code=$?
   expect_eq "the cluster key differs from $project/$ENVN's key" 1 "$code"
 done
 expect_eq "fresh setup has no server destinations" false "$(cluster_layout | jq 'has("alerts")')"
@@ -169,11 +169,11 @@ port=$(inside docker inspect --format '{{(index (index .NetworkSettings.Ports "8
 marker="$port on 0.0.0.0 (published by a container)"
 echo "  marker port: $port"
 
-inside cat /etc/berthy/agent.json > "$private/agent.json"
+inside cat /etc/kedgr/agent.json > "$private/agent.json"
 jq --arg url "http://$TG_LISTEN" '.telegram_api_url = $url' "$private/agent.json" |
-  inside sh -ec 'cd /etc/berthy; cp -p agent.json agent.json.new; cat > agent.json.new; mv agent.json.new agent.json'
+  inside sh -ec 'cd /etc/kedgr; cp -p agent.json agent.json.new; cat > agent.json.new; mv agent.json.new agent.json'
 inside sh -ec 'umask 077; cat > /root/fixture-cluster; chmod 700 /root/fixture-cluster' < "$CLUSTER_BIN"
-inside systemctl restart berthy
+inside systemctl restart kedgr
 wait_for "agent API after installing the Telegram endpoint" cli "$PROJECT" agent-info --json
 hostname=$(cli "$PROJECT" agent-info --json | jq -er '.hostname | select(length > 0)')
 marker_row() {
@@ -217,21 +217,21 @@ enable_environment_alerts() {
   mkdir "$dir"
   cli "$project" secret set TELEGRAM_BOT_TOKEN < "$RUN/tg-token" >/dev/null
   printf 'http://%s%s' "$HOOK_LISTEN" "$hook" | cli "$project" secret set ALERT_WEBHOOK_URL >/dev/null
-  PROJECT="$project" base_manifest > "$dir/berthy.yml"
-  cat >> "$dir/berthy.yml" <<YML
+  PROJECT="$project" base_manifest > "$dir/kedgr.yml"
+  cat >> "$dir/kedgr.yml" <<YML
 network: $project-$ENVN
 probes:
   scope-$chat:
     tcp: $TG_LISTEN
 YML
   if [ "$project" = "$PROJECT" ]; then
-    cat >> "$dir/berthy.yml" <<'YML'
+    cat >> "$dir/kedgr.yml" <<'YML'
   failed:
     tcp: 127.0.0.1:1
     failures: 1
 YML
   fi
-  cat >> "$dir/berthy.yml" <<YML
+  cat >> "$dir/kedgr.yml" <<YML
 alerts:
   reminder: 0s
   telegram:
@@ -326,7 +326,7 @@ test_alert() {
 }
 expect_environment_tests() {
   local chat=$1 hook=$2 count=$3
-  expect_eq "environment Telegram $chat has $count test alerts" "$count" "$(telegram_count "$chat" "$ENVN test alert from berthy" '')"
+  expect_eq "environment Telegram $chat has $count test alerts" "$count" "$(telegram_count "$chat" "$ENVN test alert from kedgr" '')"
   expect_eq "environment webhook $hook has $count test alerts" "$count" "$(webhook_count "$hook" test ok '' '')"
 }
 test_alert "$PROJECT"
@@ -335,7 +335,7 @@ expect_environment_tests "$second_chat" "$second_hook" 0
 test_alert "$peer"
 expect_environment_tests "$first_chat" "$first_hook" 1
 expect_environment_tests "$second_chat" "$second_hook" 1
-expect_eq "server Telegram receives no environment test alerts" 0 "$(telegram_count "$server_chat" 'test alert from berthy' '')"
+expect_eq "server Telegram receives no environment test alerts" 0 "$(telegram_count "$server_chat" 'test alert from kedgr' '')"
 expect_eq "server webhook receives no environment test alerts" 0 \
   "$(hook_requests | jq -e --arg path "$server_hook" '[.[] | select(.method == "POST" and .path == $path) | .body | fromjson | select(.kind == "test")] | length')"
 
@@ -363,14 +363,14 @@ reboot_detail() {
       .state == "warning" and (.detail | contains($package)))'
 }
 
-inside systemctl stop berthy
+inside systemctl stop kedgr
 reboot_marker "$PROJECT-before"
-inside systemctl start berthy
+inside systemctl start kedgr
 wait_for "reboot warning delivery and checkpoint" server_delivered reboot_required warning ': ' "$PROJECT-before"
 
-inside systemctl stop berthy
+inside systemctl stop kedgr
 reboot_marker "$PROJECT-after"
-inside systemctl start berthy
+inside systemctl start kedgr
 for project in "$PROJECT" "$peer"; do
   wait_for "fresh reboot detail for $project/$ENVN" reboot_detail "$project" "$PROJECT-after"
   pass "$project/$ENVN sees the changed reboot detail after restart"
@@ -378,9 +378,9 @@ done
 notified reboot_required warning
 expect_server_delivery reboot_required warning ': ' ''
 
-inside systemctl stop berthy
+inside systemctl stop kedgr
 inside rm -f /var/run/reboot-required /var/run/reboot-required.pkgs
-inside systemctl start berthy
+inside systemctl start kedgr
 wait_for "reboot recovery delivery and checkpoint" server_delivered reboot_required ok ' recovered' ''
 expect_server_delivery reboot_required warning ': ' ''
 expect_server_delivery reboot_required ok ' recovered' ''
@@ -398,7 +398,7 @@ expect_eq "none clears the destinations" false "$(cluster_layout | jq 'has("aler
 jq -e 'any(.next_steps[]; . == "host problems alert nobody yet: run setup again with --cluster-alerts FILE")' \
   "$private/cluster-setup.json" >/dev/null || die "setup did not report that delivery is disabled"
 doctor_cluster '.checks | any(.name == "cluster_alerts" and (.ok | not) and (.critical | not) and (.detail | contains("--cluster-alerts FILE")))'
-inside journalctl -u berthy --no-pager > "$private/agent.log" 2> "$private/agent-log.stderr"
+inside journalctl -u kedgr --no-pager > "$private/agent.log" 2> "$private/agent-log.stderr"
 check_credentials_hidden "$private"/setup-*.json "$private"/setup-*.stderr "$private/agent.log" "$private/agent-log.stderr"
 pass "setup output and agent logs keep fixture credentials private"
 

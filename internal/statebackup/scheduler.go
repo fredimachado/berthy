@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/schedule"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/schedule"
+	"kedgr/internal/state"
 )
 
 // ScheduledActor is the audit identity of scheduled state backups.

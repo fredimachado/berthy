@@ -16,7 +16,7 @@ type Key struct {
 	Variable    string // the entry's token_env
 }
 
-// Account is the name the store files the token under: "todo/dev@http://10.0.0.5:7710#BERTHY_TODO_DEV_TOKEN".
+// Account is the name the store files the token under: "todo/dev@http://10.0.0.5:7710#KEDGR_TODO_DEV_TOKEN".
 // A trailing slash of URL is dropped. Memory and the OS store both use this, so a token saved with a trailing slash
 // is found under the URL without one.
 func (k Key) Account() string {
@@ -39,13 +39,13 @@ type Store interface {
 	Delete(Key) (removed bool, err error) // (false, nil) when there was none
 }
 
-// Service is the service name the berthy command files its tokens under.
-const Service = "berthy"
+// Service is the service name the kedgr command files its tokens under.
+const Service = "kedgr"
 
 // StoreEnv names the variable that turns the credential store off: "none" means no store.
-const StoreEnv = "BERTHY_TOKEN_STORE"
+const StoreEnv = "KEDGR_TOKEN_STORE"
 
-// FromEnvironment is the store the berthy command uses: None when $BERTHY_TOKEN_STORE is "none", OS(Service) when it is
+// FromEnvironment is the store the kedgr command uses: None when $KEDGR_TOKEN_STORE is "none", OS(Service) when it is
 // empty, and an error for any other value, so a misspelt "none" does not turn the store on.
 func FromEnvironment(getenv func(string) string) (Store, error) {
 	switch v := getenv(StoreEnv); v {

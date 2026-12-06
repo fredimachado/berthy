@@ -12,11 +12,11 @@ import (
 	"strings"
 	"sync"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/logctx"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/logctx"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // Host is the hosted environments of one agent and the router of their API.

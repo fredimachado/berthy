@@ -14,11 +14,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func clusterRouteFile(t *testing.T) (Shared, File, [2]scope.ID, [2]string) {
@@ -280,7 +280,7 @@ func TestDoctorReportsClusterChannelsWithoutChangingHostChecks(t *testing.T) {
 	}
 	ready := readDoctors(api.Check{Name: "cluster_telegram", OK: true, Detail: "bot token secret present"}, api.Check{Name: "cluster_webhook", OK: true, Detail: "url secret present"})
 	h.cluster.alerts = nil
-	clear := readDoctors(api.Check{Name: "cluster_alerts", Detail: "no cluster alert channel: host problems alert nobody; run berthy setup --cluster-alerts FILE"})
+	clear := readDoctors(api.Check{Name: "cluster_alerts", Detail: "no cluster alert channel: host problems alert nobody; run kedgr setup --cluster-alerts FILE"})
 	if !reflect.DeepEqual(missing, ready) || !reflect.DeepEqual(missing, clear) {
 		t.Errorf("cluster readiness changed critical checks: %v, %v, %v", missing, ready, clear)
 	}

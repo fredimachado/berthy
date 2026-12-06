@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
 )
 
 // The overlay helper is one container per environment, built locally from the agent's own static binary. It runs the
@@ -58,7 +58,7 @@ var (
 	helperTagPattern = regexp.MustCompile(`^` + helperRepo + `:[0-9a-f]{12}$`)
 	// helperChanges are the Dockerfile instructions that give the imported image its entrypoint, user and port.
 	helperChanges = []string{
-		`ENTRYPOINT ["/berthy","probe-helper"]`,
+		`ENTRYPOINT ["/kedgr","probe-helper"]`,
 		"USER " + helperUser,
 		"EXPOSE " + helperPortKey,
 	}
@@ -275,7 +275,7 @@ func (m *helperManager) preflight() (helperBinary, error) {
 		return helperBinary{}, err
 	}
 	if !bin.static {
-		return helperBinary{}, errors.New("service probes need a statically linked berthy binary")
+		return helperBinary{}, errors.New("service probes need a statically linked kedgr binary")
 	}
 	return bin, nil
 }
@@ -418,7 +418,7 @@ func (m *helperManager) lookup(ctx context.Context) (engine.ContainerDetail, boo
 	if err != nil {
 		return engine.ContainerDetail{}, false, helperUnavailable("container inspection failed")
 	}
-	if c.Labels["berthy.helper"] != "probe" || !m.owner.Owns(c.Labels) {
+	if c.Labels["kedgr.helper"] != "probe" || !m.owner.Owns(c.Labels) {
 		return engine.ContainerDetail{}, false, helperUnavailable("name is used by another container")
 	}
 	return c, true, nil
@@ -568,7 +568,7 @@ func (m *helperManager) holds(id string) bool {
 }
 
 // name is the helper container's name.
-func (m *helperManager) name() string { return "berthy-helper-" + m.owner.Slug() }
+func (m *helperManager) name() string { return "kedgr-helper-" + m.owner.Slug() }
 
 // Probe runs one probe on the running helper. The helper is marked lost when it does not answer or refuses the token,
 // and the next run recreates it.
@@ -718,11 +718,11 @@ func staticELF(r io.ReaderAt) bool {
 	return loadable
 }
 
-// helperArchive is the tar archive the helper image is imported from: the binary alone, at /berthy.
+// helperArchive is the tar archive the helper image is imported from: the binary alone, at /kedgr.
 func helperArchive(binary []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	if err := tw.WriteHeader(&tar.Header{Name: "berthy", Mode: 0o755, Size: int64(len(binary)), Typeflag: tar.TypeReg}); err != nil {
+	if err := tw.WriteHeader(&tar.Header{Name: "kedgr", Mode: 0o755, Size: int64(len(binary)), Typeflag: tar.TypeReg}); err != nil {
 		return nil, err
 	}
 	if _, err := tw.Write(binary); err != nil {
@@ -738,7 +738,7 @@ func helperArchive(binary []byte) ([]byte, error) {
 // a read-only root, no capabilities, no way to gain privileges, a memory limit, and a restart policy.
 func helperSpec(id scope.ID, network, image, token string) (json.RawMessage, error) {
 	labels := id.Labels()
-	labels["berthy.helper"] = "probe"
+	labels["kedgr.helper"] = "probe"
 	return json.Marshal(map[string]any{
 		"Image":        image,
 		"User":         helperUser,

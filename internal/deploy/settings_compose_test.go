@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 func TestAComposeDeployWritesTheSettingsAndItsRollbackDoesNot(t *testing.T) {

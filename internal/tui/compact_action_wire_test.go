@@ -7,8 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"berthy/internal/api"
-	"berthy/internal/strictjson"
+	"kedgr/internal/api"
+	"kedgr/internal/strictjson"
 )
 
 func TestCompactRestartWire(t *testing.T) {

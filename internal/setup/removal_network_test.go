@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
+	"kedgr/internal/agent"
 )
 
 func removalNetworkJSON(id, containers string) string {

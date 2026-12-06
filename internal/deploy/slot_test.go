@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // healthyTask is a task of the generation that runs healthy in the given slot.
@@ -51,7 +51,7 @@ func TestAdoptedHealthCountsAReplicaInAnySlot(t *testing.T) {
 func TestUpdateRoleSucceedsWhenTheSurvivingReplicaIsInSlotTwo(t *testing.T) {
 	before := json.RawMessage(`{"Name":"svc","version":"hand"}`)
 	desired := json.RawMessage(`{"Name":"svc","version":"new"}`)
-	retired := engine.ServiceTask{ID: "r", ServiceID: "id", State: "shutdown", DesiredState: "shutdown", Slot: 1, Labels: map[string]string{"berthy.operation": "hand"}}
+	retired := engine.ServiceTask{ID: "r", ServiceID: "id", State: "shutdown", DesiredState: "shutdown", Slot: 1, Labels: map[string]string{"kedgr.operation": "hand"}}
 	survivor := healthyTask("n", "op", 2)
 	survivor.ServiceID = "id"
 	m := &mutationFake{live: engine.ServiceSnapshot{ID: "id", Version: 9, Spec: before}, tasks: []engine.ServiceTask{retired, survivor}}

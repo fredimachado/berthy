@@ -11,9 +11,9 @@ import (
 	"runtime"
 	"strconv"
 
-	"berthy/internal/agent"
-	"berthy/internal/api"
-	"berthy/internal/setup"
+	"kedgr/internal/agent"
+	"kedgr/internal/api"
+	"kedgr/internal/setup"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -43,7 +43,7 @@ func readClusterAlerts(path string) (*agent.ClusterAlerts, error) {
 }
 
 func (f setupFlags) clusterSetupCommand(project string) string {
-	command := "berthy setup -e " + shellWord(f.env) + " --project " + shellWord(project)
+	command := "kedgr setup -e " + shellWord(f.env) + " --project " + shellWord(project)
 	switch {
 	case f.local:
 		command += " --local"
@@ -83,7 +83,7 @@ func runSetupClusterSecret(ctx context.Context, f setupFlags, from setupFrom, st
 		step := setup.Step{Name: "cluster_secret", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
 			if f.dry {
 				err := s.PreviewClusterSecret(ctx, f.clusterSecret)
-				return setup.StatusWouldChange, "would stop berthy.service, store " + f.clusterSecret + ", then start and verify the service", err
+				return setup.StatusWouldChange, "would stop kedgr.service, store " + f.clusterSecret + ", then start and verify the service", err
 			}
 			value, err := clusterSecretInput(ctx, stdin, f.clusterSecret, errout)
 			if err != nil {
@@ -91,7 +91,7 @@ func runSetupClusterSecret(ctx context.Context, f setupFlags, from setupFrom, st
 			}
 			defer clear(value)
 			err = setup.SetClusterSecret(ctx, s.R, f.clusterSecret, value)
-			return setup.StatusChanged, "stored " + f.clusterSecret + " and verified berthy.service", err
+			return setup.StatusChanged, "stored " + f.clusterSecret + " and verified kedgr.service", err
 		}}
 		report.OK = setup.Run(ctx, s, []setup.Step{step}, show)
 	}
@@ -144,12 +144,12 @@ func runSetupClusterSecretWriter(args []string, stdin io.Reader, errout io.Write
 		fmt.Fprintln(errout, "setup-cluster-secret runs on the server")
 		return 1
 	}
-	u, err := user.Lookup("berthy")
+	u, err := user.Lookup("kedgr")
 	if err != nil || u.Uid != strconv.Itoa(os.Geteuid()) {
 		fmt.Fprintln(errout, "setup-cluster-secret: must run as the agent user")
 		return 1
 	}
-	f, err := agent.LoadFile("/etc/berthy/agent.json")
+	f, err := agent.LoadFile("/etc/kedgr/agent.json")
 	if err == nil {
 		err = f.ValidateResolved(agent.ResolveLocal)
 	}

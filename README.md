@@ -1,61 +1,61 @@
-# Berthy
+# Kedgr
 
-Berthy deploys and runs apps on your own Docker servers. One Go binary is the agent on the server, the CLI on your laptop and in CI, a terminal UI, and an MCP server for AI agents. You describe your apps in a manifest in your repository, CI builds and pushes the images, and Berthy deploys them: zero-downtime image rollouts, automatic rollback, health checks and alerts, scheduled commands, volume backups, and approvals for changes that AI agents ask for.
+Kedgr deploys and runs apps on your own Docker servers. One Go binary is the agent on the server, the CLI on your laptop and in CI, a terminal UI, and an MCP server for AI agents. You describe your apps in a manifest in your repository, CI builds and pushes the images, and Kedgr deploys them: zero-downtime image rollouts, automatic rollback, health checks and alerts, scheduled commands, volume backups, and approvals for changes that AI agents ask for.
 
 It is for a small team that runs one or several web applications on its own servers. One agent hosts any number of (project, environment) pairs. It has no web dashboard and builds no images.
 
-Berthy was built to replace a Dokploy setup, and its author is moving all their own projects from Dokploy to Berthy. [How it compares](#how-it-compares) with Dokploy, Kamal, Coolify, Dokku and CapRover is below, including when you should pick one of them instead.
+Kedgr was built to replace a Dokploy setup, and its author is moving all their own projects from Dokploy to Kedgr. [How it compares](#how-it-compares) with Dokploy, Kamal, Coolify, Dokku and CapRover is below, including when you should pick one of them instead.
 
-## Berthy is opinionated
+## Kedgr is opinionated
 
-Berthy makes choices so that you do not have to. If you disagree with several of these, another tool in the comparison will suit you better.
+Kedgr makes choices so that you do not have to. If you disagree with several of these, another tool in the comparison will suit you better.
 
 - **One agent per server.** That agent hosts any number of (project, environment) pairs, of one or several projects. Each hosted environment has its own secrets and tokens. There is no central server.
 - **Swarm for stateless apps, Compose for stateful ones.** Image apps run as Docker Swarm services, even on one server, for rolling updates and rollback. Databases and caches are Docker Compose apps, and a `stateful` one is never recreated unless a command names it.
-- **CI builds, Berthy deploys.** Berthy never builds an image. It deploys images that already exist in a registry, pinned by digest.
+- **CI builds, Kedgr deploys.** Kedgr never builds an image. It deploys images that already exist in a registry, pinned by digest.
 - **Protected environments pin by digest.** A tag can move. On a `protected` environment the agent admits only a `sha256:` digest. A human administrator can pick a tag in the CLI. After checkout is frozen the CLI resolves it once, shows the full digest and plan, and asks before admission.
 - **The manifest lives in the app's repository.** YAML: a base file plus one overlay per environment. Every deploy sends the manifest of the commit it deploys. Nothing is configured by hand on the server.
 - **A private agent API.** The agent listens on one private address (a VPN such as WireGuard or Tailscale) and every request carries a scoped token. It is never meant to be on the public internet.
 - **Secrets stay in the agent.** They are encrypted on the server, write-only from the CLI, and the manifest names them without holding values.
-- **No bundled proxy.** Public traffic enters through a Cloudflare Tunnel that Berthy can manage for you (tunnel, connector, hostnames and DNS records), or through an ingress app you run yourself.
+- **No bundled proxy.** Public traffic enters through a Cloudflare Tunnel that Kedgr can manage for you (tunnel, connector, hostnames and DNS records), or through an ingress app you run yourself.
 - **AI agents are first-class users.** They get their own tokens. On a protected environment, what an agent asks for is held until a person approves it.
 
 ## What you get
 
 - Zero-downtime image deploys: the new version starts beside the old one, must pass its health check, then takes traffic. A failed rollout rolls back to the previous digest by itself.
-- `berthy deploy` with no app deploys every app of the manifest in `depends_on` order.
-- Release history with the commit and the requested tag, and `berthy rollback` to any recorded release.
+- `kedgr deploy` with no app deploys every app of the manifest in `depends_on` order.
+- Release history with the commit and the requested tag, and `kedgr rollback` to any recorded release.
 - Migration and hook steps around a deploy, and a deploy lock.
 - Live logs (with per-replica filtering), CPU, memory and disk metrics, and OpenTelemetry export.
 - Health probes and alerts to Telegram.
 - Scheduled commands inside app containers.
 - Volume backups to S3-compatible storage with restore, and snapshots of the agent's own state.
-- `berthy setup` installs Docker, Swarm and the agent on a bare Linux server over SSH.
-- A terminal UI (`berthy ui`) for apps, logs, server metrics and approvals, with restart, rollback and approve from the keyboard.
-- An MCP server (`berthy mcp`) that offers changes only to an agent token with the deploy or admin scope. Changes on a protected environment wait for a person's approval.
+- `kedgr setup` installs Docker, Swarm and the agent on a bare Linux server over SSH.
+- A terminal UI (`kedgr ui`) for apps, logs, server metrics and approvals, with restart, rollback and approve from the keyboard.
+- An MCP server (`kedgr mcp`) that offers changes only to an agent token with the deploy or admin scope. Changes on a protected environment wait for a person's approval.
 
 ## Quick start
 
 You need a Linux server with systemd (amd64 or arm64), a private address on it, and an account that is `root` or has passwordless `sudo`. Setup does not create the server, its firewall or your VPN. Read the [user guide](docs/user-guide.md#step-1-prepare-a-server-and-set-it-up) before you point it at a server you care about.
 
-**1. Install the CLI** from the [release](https://github.com/fredimachado/berthy/releases/tag/v1.0.1). The files are named `berthy-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `berthy-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
+**1. Install the CLI** from the [release](https://github.com/fredimachado/kedgr/releases/tag/v1.0.1). The files are named `kedgr-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `kedgr-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
 
 ```bash
 VERSION=v1.0.1 OS=linux ARCH=amd64     # OS: linux or darwin. ARCH: amd64 or arm64.
-curl -fsSLO https://github.com/fredimachado/berthy/releases/download/$VERSION/berthy-$OS-$ARCH
-curl -fsSLO https://github.com/fredimachado/berthy/releases/download/$VERSION/checksums.txt
+curl -fsSLO https://github.com/fredimachado/kedgr/releases/download/$VERSION/kedgr-$OS-$ARCH
+curl -fsSLO https://github.com/fredimachado/kedgr/releases/download/$VERSION/checksums.txt
 sha256sum --ignore-missing -c checksums.txt    # on macOS, compare the hash with shasum -a 256
-chmod +x berthy-$OS-$ARCH && sudo mv berthy-$OS-$ARCH /usr/local/bin/berthy
-berthy version
+chmod +x kedgr-$OS-$ARCH && sudo mv kedgr-$OS-$ARCH /usr/local/bin/kedgr
+kedgr version
 ```
 
-With the GitHub CLI: `gh release download v1.0.1 -R fredimachado/berthy -p 'berthy-linux-amd64' -p checksums.txt`.
+With the GitHub CLI: `gh release download v1.0.1 -R fredimachado/kedgr -p 'kedgr-linux-amd64' -p checksums.txt`.
 
 See [Verifying a release](docs/user-guide.md#verifying-a-release) for how setup checks the signature and how to verify a download yourself.
 
-To try a development build instead, clone this repository and run `go build -o berthy ./cmd/berthy`. Pass `--binary` to setup when that CLI is not a Linux build of the server's architecture.
+To try a development build instead, clone this repository and run `go build -o kedgr ./cmd/kedgr`. Pass `--binary` to setup when that CLI is not a Linux build of the server's architecture.
 
-**2. Write a manifest** in your repository. `berthy.yml`:
+**2. Write a manifest** in your repository. `kedgr.yml`:
 
 ```yaml
 project: hello
@@ -86,7 +86,7 @@ apps:
         - DATABASE_URL
 ```
 
-`berthy.prod.yml`, the overlay for the `prod` environment:
+`kedgr.prod.yml`, the overlay for the `prod` environment:
 
 ```yaml
 protected: true
@@ -96,67 +96,67 @@ servers:
     address: 192.168.50.5
 ```
 
-Check both without a server: `berthy config validate -e prod`.
+Check both without a server: `kedgr config validate -e prod`.
 
-**3. Set up the server** from the directory that holds that manifest. Look first with `--dry-run`, which changes nothing, then run it for real. It saves the first admin token in your credential store, or prints it if saving is unavailable or unconfirmed. Use `--show-token` to print it as well. Setup writes the CLI configuration to your user configuration directory (`~/.config/berthy/config.json` on Linux), which the other commands read by default. With no `berthy.yml` in the directory, pass `--project hello` instead.
-
-```bash
-berthy setup -e prod --dry-run
-berthy setup -e prod
-```
-
-Later runs are the same command. `--host ops@192.168.50.5 --listen 192.168.50.5:7710` still works without a `servers` entry. If setup prints the token because it could not confirm a save, keep it privately and set it in the named variable. The default token variable is `BERTHY_<PROJECT>_<ENVIRONMENT>_TOKEN` (here `hello` from the manifest). Run one `berthy setup` at a time against a server.
-
-Remote setup saves a private copy of the encryption key under `~/.berthy/keys`. Check `cli_key` for the saved path. If it says `not saved`, follow the first instruction under `next steps`. Keep another copy in a password manager. You need the key to recover secrets if the server is lost. See the [key backup instructions](docs/user-guide.md#save-three-things).
-
-**4. Set the secrets.** At a terminal, setup generates declared secrets and asks for the remaining values without showing them. Run the guide again with `berthy secret set -e prod`, or set a value by name:
+**3. Set up the server** from the directory that holds that manifest. Look first with `--dry-run`, which changes nothing, then run it for real. It saves the first admin token in your credential store, or prints it if saving is unavailable or unconfirmed. Use `--show-token` to print it as well. Setup writes the CLI configuration to your user configuration directory (`~/.config/kedgr/config.json` on Linux), which the other commands read by default. With no `kedgr.yml` in the directory, pass `--project hello` instead.
 
 ```bash
-berthy secret set GHCR_TOKEN --registry ghcr.io -e prod
-berthy secret set DATABASE_URL -e prod
+kedgr setup -e prod --dry-run
+kedgr setup -e prod
 ```
 
-For the registry token Berthy prints a link that creates a GitHub token with only `read:packages`, and tries the token against `ghcr.io` before it stores it. In CI, pipe the value instead: `printf '%s' "$VALUE" | berthy secret set NAME -e prod`. To replace a token later, run the same `secret set` command again: Berthy keeps the registry, and running services get the new password without a restart.
+Later runs are the same command. `--host ops@192.168.50.5 --listen 192.168.50.5:7710` still works without a `servers` entry. If setup prints the token because it could not confirm a save, keep it privately and set it in the named variable. The default token variable is `KEDGR_<PROJECT>_<ENVIRONMENT>_TOKEN` (here `hello` from the manifest). Run one `kedgr setup` at a time against a server.
+
+Remote setup saves a private copy of the encryption key under `~/.kedgr/keys`. Check `cli_key` for the saved path. If it says `not saved`, follow the first instruction under `next steps`. Keep another copy in a password manager. You need the key to recover secrets if the server is lost. See the [key backup instructions](docs/user-guide.md#save-three-things).
+
+**4. Set the secrets.** At a terminal, setup generates declared secrets and asks for the remaining values without showing them. Run the guide again with `kedgr secret set -e prod`, or set a value by name:
+
+```bash
+kedgr secret set GHCR_TOKEN --registry ghcr.io -e prod
+kedgr secret set DATABASE_URL -e prod
+```
+
+For the registry token Kedgr prints a link that creates a GitHub token with only `read:packages`, and tries the token against `ghcr.io` before it stores it. In CI, pipe the value instead: `printf '%s' "$VALUE" | kedgr secret set NAME -e prod`. To replace a token later, run the same `secret set` command again: Kedgr keeps the registry, and running services get the new password without a restart.
 
 **5. Deploy.** On protected `prod`, CI deploys an explicit digest. At a terminal a human admin can pick a tag instead. After checkout is frozen the CLI resolves it, shows the pinned digest and plan, and waits for confirmation (default no).
 
 ```bash
-berthy versions web -e prod
-berthy deploy web -e prod --version v1.0.7
+kedgr versions web -e prod
+kedgr deploy web -e prod --version v1.0.7
 
-berthy deploy web -e prod --version sha256:<64 hex characters> --dry-run
-berthy deploy web -e prod --version sha256:<64 hex characters> --commit "$(git rev-parse HEAD)"
-berthy ps -e prod
-berthy ui -e prod
+kedgr deploy web -e prod --version sha256:<64 hex characters> --dry-run
+kedgr deploy web -e prod --version sha256:<64 hex characters> --commit "$(git rev-parse HEAD)"
+kedgr ps -e prod
+kedgr ui -e prod
 ```
 
-The [user guide](docs/user-guide.md) goes on from here with a todo app that has a database and a cache, CI deploys, public hostnames, alerts, backups, protected environments and AI agents. The finished files are in [`examples/todo/`](examples/todo/), and a runnable app with its CI is in [berthy-examples](https://github.com/fredimachado/berthy-examples).
+The [user guide](docs/user-guide.md) goes on from here with a todo app that has a database and a cache, CI deploys, public hostnames, alerts, backups, protected environments and AI agents. The finished files are in [`examples/todo/`](examples/todo/), and a runnable app with its CI is in [kedgr-examples](https://github.com/fredimachado/kedgr-examples).
 
 ## How it compares
 
-Berthy's author wrote this section, so read it with that in mind. Every cell below comes from the project's own documentation or repository, checked on 2026-11-17. "—" means the documentation checked does not say, so treat it as unknown, not as "no". Versions change; follow the links under the tables.
+Kedgr's author wrote this section, so read it with that in mind. Every cell below comes from the project's own documentation or repository, checked on 2026-11-17. "—" means the documentation checked does not say, so treat it as unknown, not as "no". Versions change; follow the links under the tables.
 
 ### What they are
 
-| | Berthy | Kamal | Dokploy | Coolify | Dokku | CapRover |
+| | Kedgr | Kamal | Dokploy | Coolify | Dokku | CapRover |
 | --- | --- | --- | --- | --- | --- | --- |
 | Interface | CLI, terminal UI, MCP | CLI | Web UI, CLI, API, MCP | Web UI, API, CLI, MCP | CLI over SSH. A web UI only in the paid Dokku Pro | Web UI, CLI, API |
-| What runs on the server | Berthy's own agent (systemd), plus Docker | Docker and a kamal-proxy container. Kamal itself runs on your machine and works over SSH | A control plane (web app, PostgreSQL, Traefik) | A Coolify instance, which reaches servers over SSH | Dokku on the host | CapRover, nginx and Docker Swarm |
-| Where images are built | In your CI. Berthy only deploys | On your machine or a remote builder, pushed to a registry | On the server or a build server (Nixpacks, Railpack, Dockerfile, buildpacks), or an existing image | On the server or a build server (Nixpacks, Railpack, Dockerfile, Compose), or an existing image | On the server (Dockerfile or buildpacks), or from an image | On the server from a `captain-definition`, or an existing image |
+| What runs on the server | Kedgr's own agent (systemd), plus Docker | Docker and a kamal-proxy container. Kamal itself runs on your machine and works over SSH | A control plane (web app, PostgreSQL, Traefik) | A Coolify instance, which reaches servers over SSH | Dokku on the host | CapRover, nginx and Docker Swarm |
+| Where images are built | In your CI. Kedgr only deploys | On your machine or a remote builder, pushed to a registry | On the server or a build server (Nixpacks, Railpack, Dockerfile, buildpacks), or an existing image | On the server or a build server (Nixpacks, Railpack, Dockerfile, Compose), or an existing image | On the server (Dockerfile or buildpacks), or from an image | On the server from a `captain-definition`, or an existing image |
 | Orchestration | Docker Swarm for image apps, Compose for stateful apps | Plain Docker over SSH | Docker Swarm, Compose or Stack | Docker and Compose. Swarm is deprecated | Plain Docker on one server. An optional k3s scheduler | Docker Swarm |
 | Databases | Compose apps marked `stateful`, from your own Compose file | Accessories, managed separately from the app | Managed MySQL, PostgreSQL, MongoDB, MariaDB, libSQL, Redis | One-click databases | Plugins | Deployed as apps or one-click apps |
-| Multi-server | One agent per server, any number of hosted environments. A Swarm cluster is not set up by Berthy yet | Yes, a list of hosts | Remote servers, or Swarm nodes | Yes, standalone servers. Swarm is deprecated | One server, or the k3s scheduler | Yes, Swarm nodes |
+| Multi-server | One agent per server, any number of hosted environments. A Swarm cluster is not set up by Kedgr yet | Yes, a list of hosts | Remote servers, or Swarm nodes | Yes, standalone servers. Swarm is deprecated | One server, or the k3s scheduler | Yes, Swarm nodes |
 | License | MIT | MIT | Apache-2.0, except a proprietary directory | Apache-2.0 | MIT | Apache-2.0 with an appendix |
 | Written in | Go, one binary | Ruby | TypeScript | PHP | Shell | TypeScript |
 
 ### How they run things
 
-| | Berthy | Kamal | Dokploy | Coolify | Dokku | CapRover |
+| | Kedgr | Kamal | Dokploy | Coolify | Dokku | CapRover |
 | --- | --- | --- | --- | --- | --- | --- |
 | Zero-downtime deploys | New version starts first and must pass its health check | kamal-proxy switches traffic once the new container answers `GET /up` | With a health check you configure, via Swarm | Rolling update. Not for Compose apps, and no guarantee | Health checks, then traffic switches | Documented, with health checks and update settings |
-| Rollback | Automatic when a rollout fails. `berthy rollback` to any recorded release | `kamal rollback VERSION`, from old containers kept for 3 days by default | Swarm rollback on failed health checks, and manual to a stored image | Manual, to a retained image | — | Revert in Version History |
+| Rollback | Automatic when a rollout fails. `kedgr rollback` to any recorded release | `kamal rollback VERSION`, from old containers kept for 3 days by default | Swarm rollback on failed health checks, and manual to a stored image | Manual, to a retained image | — | Revert in Version History |
 | Secrets | Encrypted in the agent, write-only | `.kamal/secrets`, with 1Password, LastPass and Bitwarden helpers | Environment variables, shared or per service, and external secret managers | Environment variables | Environment variables | Environment variables |
-| Public ingress and TLS | No proxy. Optional Cloudflare Tunnel managed by Berthy | kamal-proxy, with Let's Encrypt on a single server | Traefik. Cloudflare Tunnel by a manual guide | Traefik (default), Caddy, or your own. Cloudflare Tunnel by a manual guide | nginx by default. Caddy, HAProxy, OpenResty and Traefik also documented | nginx with Let's Encrypt |
+| Public ingress and TLS | No proxy. Optional Cloudflare Tunnel managed by Kedgr | kamal-proxy, with Let's Encrypt on a single server | Traefik. Cloudflare Tunnel by a manual guide | Traefik (default), Caddy, or your own. Cloudflare Tunnel by a manual guide | nginx by default. Caddy, HAProxy, OpenResty and Traefik also documented | nginx with Let's Encrypt |
 | Backups | Volumes to S3-compatible storage on a schedule, restore, agent state snapshots | — | Database backups to S3 destinations, and volume backups | Scheduled database and volume backups to S3 and others | A documented manual procedure | Documented manual procedures |
 | Health checks and alerts | Probes and built-in conditions. Alerts to Telegram and an HTTP webhook | — | Notifications of deploy results (Slack, Discord, Telegram, email) | Monitoring and notifications (email, Discord, Telegram, Slack, Pushover, webhook) | — | NetData monitoring, with optional alerts |
 | AI agent access | MCP server. Agent tokens, and changes held for approval on protected environments | — | MCP server, with the permissions of its API key | MCP server, with the permissions of its API token | — | — |
@@ -171,8 +171,8 @@ Main documentation and sources:
 
 ### Which one to choose
 
-- **Choose Berthy when** CI already builds your images, you run your own servers behind a VPN (one agent can host several projects or environments), and you want digest-pinned, health-gated deploys, backups, scheduled jobs and AI-agent approvals driven from a CLI and a terminal UI, in one small binary. Berthy has reached v1.0.0 and has seen limited use on real servers.
-- **Do not choose Berthy when** you want a web dashboard, builds on the server (buildpacks, Nixpacks, `git push`), users and roles for a team beyond token scopes, one-click templates, a multi-server cluster set up and shown for you, or an alert channel other than Telegram or an HTTP webhook. It also needs a private network to reach the agent.
+- **Choose Kedgr when** CI already builds your images, you run your own servers behind a VPN (one agent can host several projects or environments), and you want digest-pinned, health-gated deploys, backups, scheduled jobs and AI-agent approvals driven from a CLI and a terminal UI, in one small binary. Kedgr has reached v1.0.0 and has seen limited use on real servers.
+- **Do not choose Kedgr when** you want a web dashboard, builds on the server (buildpacks, Nixpacks, `git push`), users and roles for a team beyond token scopes, one-click templates, a multi-server cluster set up and shown for you, or an alert channel other than Telegram or an HTTP webhook. It also needs a private network to reach the agent.
 - **Choose Kamal when** you want deploys over plain SSH with nothing but Docker on the servers, builds in your own pipeline, and several hosts in one config file. It runs from your machine over SSH, with no agent of its own on the server.
 - **Choose Dokploy when** you want a web UI with builds on the server, managed databases with backups, templates, notifications, and Swarm or remote servers.
 - **Choose Coolify when** you want the broadest self-hosted PaaS: web UI, teams, 300+ one-click services, databases with scheduled backups, monitoring and many notification channels.
@@ -183,15 +183,17 @@ Main documentation and sources:
 
 - [User guide](docs/user-guide.md): every command, flag and manifest key, taught by deploying and managing a todo app.
 - [Todo example](examples/todo/): the manifest and Compose files the guide uses.
-- [berthy-examples](https://github.com/fredimachado/berthy-examples): a small app with its code, manifests, CI and release pipeline.
+- [kedgr-examples](https://github.com/fredimachado/kedgr-examples): a small app with its code, manifests, CI and release pipeline.
 - [v1 spec](docs/spec-v1.md): scope, architecture, deploy lifecycle, backups, guardrails and open questions.
 - [Implementation plan](docs/implementation-plan-v1.md) and the verification records: [phase 1](docs/phase-1-verification.md), [2](docs/phase-2-verification.md), [2b](docs/phase-2b-verification.md), [3a](docs/phase-3a-verification.md), [3c](docs/phase-3c-verification.md), [4](docs/phase-4-verification.md), [5](docs/phase-5-verification.md). Each says what it did not cover.
 
 ## Status
 
-The latest release is [v1.0.1](https://github.com/fredimachado/berthy/releases/tag/v1.0.1). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `berthy setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. This patch release lets an image app's environment variable names contain `-` and `.`, makes the JSON Schema check secret names the way `config validate` does, and retries a file replacement on Windows that an antivirus scan briefly blocks. A deploy of an image role with no health check, from an image without a `HEALTHCHECK`, now names the role and the fix instead of failing with `role preflight failed`. Before upgrading from v0.9.1, run `berthy state-backup` for each environment because an older agent cannot read state that a v1.0 agent has opened, and review the other upgrade actions in the [v1.0.0 release notes](https://github.com/fredimachado/berthy/releases/tag/v1.0.0).
+The latest release is [v1.0.1](https://github.com/fredimachado/kedgr/releases/tag/v1.0.1). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `kedgr setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. This patch release lets an image app's environment variable names contain `-` and `.`, makes the JSON Schema check secret names the way `config validate` does, and retries a file replacement on Windows that an antivirus scan briefly blocks. A deploy of an image role with no health check, from an image without a `HEALTHCHECK`, now names the role and the fix instead of failing with `role preflight failed`. Before upgrading from v0.9.1, run `kedgr state-backup` for each environment because an older agent cannot read state that a v1.0 agent has opened, and review the other upgrade actions in the [v1.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v1.0.0).
 
-Berthy's tests run against a real Docker Swarm, a real registry and fixtures. On 2026-11-17 the owner ran Berthy on an Ubuntu server with Cloudflare and GHCR. On 2026-12-04 the owner ran v1.0.0-rc.1 on two Ubuntu VMs on a LAN, restored encrypted PostgreSQL backups from Cloudflare R2, and rebuilt the second server from an R2 state snapshot. The rebuilt agent reused the existing Cloudflare tunnel and delivered Telegram and webhook alerts. See the [real-service verification record](docs/user-guide.md#not-verified-against-real-services) for the full run and remaining gaps. Try a non-production environment first.
+Kedgr was called Berthy up to v1.0.1. The dated runs below and the verification records under docs/ use the name as it was then.
+
+Kedgr's tests run against a real Docker Swarm, a real registry and fixtures. On 2026-11-17 the owner ran Berthy on an Ubuntu server with Cloudflare and GHCR. On 2026-12-04 the owner ran v1.0.0-rc.1 on two Ubuntu VMs on a LAN, restored encrypted PostgreSQL backups from Cloudflare R2, and rebuilt the second server from an R2 state snapshot. The rebuilt agent reused the existing Cloudflare tunnel and delivered Telegram and webhook alerts. See the [real-service verification record](docs/user-guide.md#not-verified-against-real-services) for the full run and remaining gaps. Try a non-production environment first.
 
 ## License
 

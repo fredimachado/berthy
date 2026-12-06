@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 var (
@@ -180,7 +180,7 @@ func TestSchemaRevertRefusesComposeRollback(t *testing.T) {
 			if err := s.RecordIntent(ctx, cache.ID, state.Intent{Ordinal: composeSourceOrdinal, Kind: "compose_source", Name: "shared", Desired: source}); err != nil {
 				t.Fatal(err)
 			}
-			cacheManifest := json.RawMessage(`{"project":"shop","network":"berthy","apps":{"cache":{"kind":"compose","file":"compose.yaml","project_name":"shared"}}}`)
+			cacheManifest := json.RawMessage(`{"project":"shop","network":"kedgr","apps":{"cache":{"kind":"compose","file":"compose.yaml","project_name":"shared"}}}`)
 			finishRetentionFixture(t, s, cache, state.Outcome{State: "succeeded", Release: &state.Release{App: "cache", Digest: digestOf(cacheFile), Manifest: cacheManifest}})
 			old, err := s.Applied(ctx, "cache")
 			if err != nil {

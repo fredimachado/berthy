@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 func removeCLIConfigStep(ctx context.Context, s *Session) (string, string, error) {
@@ -57,7 +57,7 @@ func removeLocalContext(ctx context.Context, s *Session) (string, string, error)
 		if s.DryRun {
 			verb = "would keep"
 		}
-		return StatusSkipped, fmt.Sprintf("%s the local CLI entry for %s because its URL could not be tied to this server. To remove it explicitly, run berthy context remove --project %s -e %s --config %s", verb, id, id.Project, id.Environment, shellQuote(path)), nil
+		return StatusSkipped, fmt.Sprintf("%s the local CLI entry for %s because its URL could not be tied to this server. To remove it explicitly, run kedgr context remove --project %s -e %s --config %s", verb, id, id.Project, id.Environment, shellQuote(path)), nil
 	}
 	if s.DryRun {
 		return StatusWouldChange, "would remove the local CLI entry for " + id.String(), nil

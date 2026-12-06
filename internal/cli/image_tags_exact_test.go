@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"berthy/internal/api"
 	"encoding/json"
+	"kedgr/internal/api"
 	"testing"
 )
 

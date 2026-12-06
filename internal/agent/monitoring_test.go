@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/dialtest"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 // monitoringToken returns a bearer token of the test environment with the given fill byte.
@@ -33,7 +33,7 @@ func monitoringConfig(telegramURL string) Config {
 		Environment:    "lab",
 		Tokens:         []Token{{Digest: Digest(monitoringToken("a")), Scope: "read"}, {Digest: Digest(monitoringToken("b")), Scope: "deploy"}},
 		TelegramAPIURL: telegramURL,
-		ComposeCommand: []string{"/nonexistent/berthy-test-compose"},
+		ComposeCommand: []string{"/nonexistent/kedgr-test-compose"},
 	}
 }
 
@@ -191,7 +191,7 @@ func TestAlertTestSendsThroughTelegramAndAuditsEveryAttempt(t *testing.T) {
 		t.Fatalf("send: %d %s", w.Code, w.Body.String())
 	}
 	mu.Lock()
-	if len(sent) != 1 || sent[0].Get("chat_id") != "-1001234567890" || sent[0].Get("text") != "🧪 demo/lab test alert from berthy" {
+	if len(sent) != 1 || sent[0].Get("chat_id") != "-1001234567890" || sent[0].Get("text") != "🧪 demo/lab test alert from kedgr" {
 		t.Fatalf("sent: %v", sent)
 	}
 	mu.Unlock()
@@ -408,7 +408,7 @@ func alertAudits(s *state.Store) ([]state.Audit, error) {
 	return out, nil
 }
 
-func TestRestartChecksCoverOnlyTheAppsBerthyManages(t *testing.T) {
+func TestRestartChecksCoverOnlyTheAppsKedgrManages(t *testing.T) {
 	role := func(name string) []api.Role { return []api.Role{{Name: name}} }
 	inventory := []api.App{
 		{Ref: api.AppRef{Kind: "swarm", Name: "p2test-api-web"}, Roles: role("p2test-api-web")},

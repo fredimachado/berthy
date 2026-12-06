@@ -8,11 +8,11 @@ import (
 
 func TestRenderRelease(t *testing.T) {
 	prs := []PR{
-		{Number: 11, Title: "Change the manifest minimum version", URL: "https://github.com/fredimachado/berthy/pull/11",
+		{Number: 11, Title: "Change the manifest minimum version", URL: "https://github.com/fredimachado/kedgr/pull/11",
 			Body: "```release-note\nManifests can require agent v0.10.0.\n```\n\n```upgrade-action\nUpgrade the agent **before** applying the new manifest.\n```"},
-		{Number: 12, Title: "Fix exit status", URL: "https://github.com/fredimachado/berthy/pull/12",
-			Body: "```release-note\n`berthy deploy` exits with status 2 for invalid arguments.\n```"},
-		{Number: 13, Title: "Refactor the controller", URL: "https://github.com/fredimachado/berthy/pull/13",
+		{Number: 12, Title: "Fix exit status", URL: "https://github.com/fredimachado/kedgr/pull/12",
+			Body: "```release-note\n`kedgr deploy` exits with status 2 for invalid arguments.\n```"},
+		{Number: 13, Title: "Refactor the controller", URL: "https://github.com/fredimachado/kedgr/pull/13",
 			Body: "```release-note\nNONE\n```"},
 	}
 	want, err := os.ReadFile("testdata/release.golden")
@@ -25,9 +25,9 @@ func TestRenderRelease(t *testing.T) {
 }
 
 func TestRenderOtherChanges(t *testing.T) {
-	prs := []PR{{Number: 14, Title: "Fix a terminal redraw", URL: "https://github.com/fredimachado/berthy/pull/14",
+	prs := []PR{{Number: 14, Title: "Fix a terminal redraw", URL: "https://github.com/fredimachado/kedgr/pull/14",
 		Body: "Ordinary PR description."}}
-	want := "## Other changes\n\n- Fix a terminal redraw ([#14](https://github.com/fredimachado/berthy/pull/14))\n\n"
+	want := "## Other changes\n\n- Fix a terminal redraw ([#14](https://github.com/fredimachado/kedgr/pull/14))\n\n"
 	if got := Render("v0.1.0", "", prs, nil); got != want {
 		t.Fatalf("fallback mismatch\ngot:\n%s\nwant:\n%s", got, want)
 	}

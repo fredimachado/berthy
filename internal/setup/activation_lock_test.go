@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-const testStatePath = "/run/berthy-activation-guard.state"
-const testLockPath = "/run/berthy-activation-guard.lock"
+const testStatePath = "/run/kedgr-activation-guard.state"
+const testLockPath = "/run/kedgr-activation-guard.lock"
 
 func stateShell(t *testing.T, script, word, mode string, args ...string) (int, string, string, string) {
 	t.Helper()
@@ -40,7 +40,7 @@ func stateShell(t *testing.T, script, word, mode string, args ...string) (int, s
 		ctl = `echo "$*" >> "$CALLS"; case "$1" in stop) exit 42;; show) echo active;; esac`
 	}
 	if mode == "stop-fails" {
-		ctl = `echo "$*" >> "$CALLS"; case "$*" in 'stop berthy') exit 42;; show*) echo failed;; esac`
+		ctl = `echo "$*" >> "$CALLS"; case "$*" in 'stop kedgr') exit 42;; show*) echo failed;; esac`
 	}
 	shellTool(t, tools, "systemctl", ctl)
 	probe := "exit 0"
@@ -100,7 +100,7 @@ func TestLockedRestartReadsCompletedState(t *testing.T) {
 	for _, word := range []string{"confirmed", "kept", "restored", "restored-down", "stopped", "stop-failed", "restore-failed"} {
 		t.Run(word, func(t *testing.T) {
 			code, out, state, calls := stateShell(t, restartScript("x", 1), word, "no-actions")
-			if code != 3 || !strings.Contains(out, "guard="+word) || state != word || strings.Contains(calls, "restart berthy") || strings.Contains(calls, "stop berthy") || strings.Contains(calls, "mv ") {
+			if code != 3 || !strings.Contains(out, "guard="+word) || state != word || strings.Contains(calls, "restart kedgr") || strings.Contains(calls, "stop kedgr") || strings.Contains(calls, "mv ") {
 				t.Fatalf("code=%d output=%q calls=%q", code, out, calls)
 			}
 		})
@@ -108,13 +108,13 @@ func TestLockedRestartReadsCompletedState(t *testing.T) {
 }
 func TestLockedRestartGivesUpWhenLockIsHeld(t *testing.T) {
 	code, out, _, calls := stateShell(t, restartScript("x", 1), "pending", "lock-timeout")
-	if code != 3 || !strings.Contains(out, "guard=running") || !strings.Contains(calls, "flock -w 1 9") || strings.Contains(calls, "restart berthy") {
+	if code != 3 || !strings.Contains(out, "guard=running") || !strings.Contains(calls, "flock -w 1 9") || strings.Contains(calls, "restart kedgr") {
 		t.Fatalf("code=%d output=%q calls=%q", code, out, calls)
 	}
 }
 func TestGuardLeavesConfirmedActivationAlone(t *testing.T) {
 	code, out, state, calls := stateShell(t, guardScript("/nonexistent/bin", "/nonexistent/cfg", Staged{Binary: true}, "x", 1), "confirmed", "no-actions", "yes", "no")
-	if code != 0 || state != "confirmed" || strings.Contains(calls, "restart berthy") || strings.Contains(calls, "stop berthy\n") || strings.Contains(calls, "mv ") {
+	if code != 0 || state != "confirmed" || strings.Contains(calls, "restart kedgr") || strings.Contains(calls, "stop kedgr\n") || strings.Contains(calls, "mv ") {
 		t.Fatalf("code=%d output=%q state=%q calls=%q", code, out, state, calls)
 	}
 }
@@ -122,7 +122,7 @@ func TestGuardDoesNotActOnFinalState(t *testing.T) {
 	for _, word := range []string{"kept", "restored", "restored-down", "stopped", "stop-failed", "restore-failed"} {
 		t.Run(word, func(t *testing.T) {
 			code, out, state, calls := stateShell(t, guardScript("/nonexistent/bin", "/nonexistent/cfg", Staged{Binary: true}, "x", 1), word, "no-actions", "yes", "no")
-			if code != 0 || !strings.Contains(out, "guard="+word) || state != word || strings.Contains(calls, "restart berthy") || strings.Contains(calls, "stop berthy") || strings.Contains(calls, "mv ") {
+			if code != 0 || !strings.Contains(out, "guard="+word) || state != word || strings.Contains(calls, "restart kedgr") || strings.Contains(calls, "stop kedgr") || strings.Contains(calls, "mv ") {
 				t.Fatalf("code=%d out=%q state=%q calls=%q", code, out, state, calls)
 			}
 		})
@@ -157,7 +157,7 @@ func (r *stateResultRunner) Run(_ context.Context, s string, _ io.Reader) (Resul
 	if strings.Contains(s, ".new ") {
 		return Result{Stdout: []byte("prev_bin=yes\nprev_cfg=yes\n")}, nil
 	}
-	if strings.Contains(s, "systemctl restart berthy") {
+	if strings.Contains(s, "systemctl restart kedgr") {
 		return Result{Code: 3, Stdout: []byte("guard=" + r.word + "\n")}, nil
 	}
 	return Result{}, nil
@@ -210,13 +210,13 @@ func (r *ownerResultRunner) Run(_ context.Context, s string, _ io.Reader) (Resul
 		}
 		return Result{}, nil
 	}
-	if strings.Contains(s, "systemctl restart berthy") {
+	if strings.Contains(s, "systemctl restart kedgr") {
 		return Result{Code: 1}, nil
 	}
 	if strings.HasPrefix(s, "journalctl") {
 		return Result{Stdout: []byte("journal detail\n")}, nil
 	}
-	if strings.Contains(s, "/run/berthy-activation-guard.sh") && !strings.Contains(s, ".new ") {
+	if strings.Contains(s, "/run/kedgr-activation-guard.sh") && !strings.Contains(s, ".new ") {
 		if r.fail {
 			return Result{}, errors.New("lost owner")
 		}
@@ -315,7 +315,7 @@ func TestPriorGuardFailureIncludesJournal(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.message) || !strings.Contains(err.Error(), "last agent log") {
 				t.Fatalf("known guard failure lacks journal: %v", err)
 			}
-			if len(r.calls) != 3 || r.calls[2] != "journalctl -u berthy -n 20 --no-pager -o cat 2>&1" {
+			if len(r.calls) != 3 || r.calls[2] != "journalctl -u kedgr -n 20 --no-pager -o cat 2>&1" {
 				t.Fatalf("journal call: %q", r.calls)
 			}
 		})
@@ -324,7 +324,7 @@ func TestPriorGuardFailureIncludesJournal(t *testing.T) {
 
 func TestRestartLeavesRecoveringForGuard(t *testing.T) {
 	code, out, state, calls := stateShell(t, restartScript("x", 1), "recovering", "no-actions")
-	if code != 1 || state != "recovering" || strings.Contains(calls, "restart berthy") || strings.Contains(calls, "stop berthy") || strings.Contains(calls, "mv ") {
+	if code != 1 || state != "recovering" || strings.Contains(calls, "restart kedgr") || strings.Contains(calls, "stop kedgr") || strings.Contains(calls, "mv ") {
 		t.Fatalf("code=%d out=%q state=%q calls=%q", code, out, state, calls)
 	}
 }
@@ -337,7 +337,7 @@ func TestGuardRejectsInvalidState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, _, calls := stateShell(t, guardScript("/nonexistent/bin", "/nonexistent/cfg", Staged{Binary: true}, "x", 1), tc.word, tc.mode, "yes", "no")
-			if code == 0 || !strings.Contains(out, tc.want) || strings.Contains(calls, "restart berthy") || strings.Contains(calls, "stop berthy") || strings.Contains(calls, "mv ") {
+			if code == 0 || !strings.Contains(out, tc.want) || strings.Contains(calls, "restart kedgr") || strings.Contains(calls, "stop kedgr") || strings.Contains(calls, "mv ") {
 				t.Fatalf("code=%d out=%q calls=%q", code, out, calls)
 			}
 		})

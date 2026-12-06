@@ -12,9 +12,9 @@ import (
 	"sort"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 )
 
 // UsageError is a deploy request that the caller got wrong, as opposed to a manifest or file that cannot be used.

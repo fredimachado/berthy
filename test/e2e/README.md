@@ -1,6 +1,6 @@
-# Berthy end-to-end harness
+# Kedgr end-to-end harness
 
-The harness drives the real `berthy` binary against a real agent and a real single-node Docker Swarm, the way a user
+The harness drives the real `kedgr` binary against a real agent and a real single-node Docker Swarm, the way a user
 would. Each scenario is a script that deploys, inspects, or changes something through the CLI and asserts what the user
 sees. Verification runs in WSL (distro `Ubuntu`) against the isolated daemon at `/var/tmp/berthy-phase2/docker.sock`.
 
@@ -42,9 +42,9 @@ The normal harness also needs its configured Go and Docker binaries, `rsync`, `j
 `$E2E_ROOT` is `~/berthy-e2e/harness` in WSL, unless `E2E_ROOT` is set.
 
 - `src/`: a copy of the repo made by `build.sh`, with CR stripped from `*.go`, `go.mod` and `go.sum`.
-- `bin/`: `berthy`, `faketelegram`, `fakeotlp`, `fakewebhook`, `fakes3` and `tuidriver` (a program that runs a command in a pseudo-terminal and drives it with keys; see `test/tuidriver`).
+- `bin/`: `kedgr`, `faketelegram`, `fakeotlp`, `fakewebhook`, `fakes3` and `tuidriver` (a program that runs a command in a pseudo-terminal and drives it with keys; see `test/tuidriver`).
 - `run/`: the agent and CLI configs, `env.sh` (the tokens, mode 0600), the state key, the fake-server files, and pid files. `agent.json` is written from `run/environments.d/*.json`, one fragment per hosted environment.
-- `manifest/`: `berthy.yml`, the manifest that scenarios deploy from.
+- `manifest/`: `kedgr.yml`, the manifest that scenarios deploy from.
 - `logs/`: the agent and fake logs of the current scenario. `setup.sh` clears them for each scenario.
 - `runs/<scenario>/`: a copy of those logs, kept by `run.sh` after each scenario.
 - `docker-config/`: an empty Docker CLI config, so the Windows credential helper is never asked.
@@ -75,7 +75,7 @@ under PREFIX, as JSON, and a request to `/_fake/fail` makes the next one fail (s
   `$E2E_ROOT` in place.
 - `run.sh`: builds (unless `--no-build`), then runs `setup.sh` and one scenario per name, each on a fresh fixture. It stops
   the fixture at the end unless `--keep`, prints a summary, and exits 1 when a scenario failed.
-- `lib.sh`: settings, the `adm` and `ci` wrappers for the CLI, process helpers, `drive` (runs a command in a pseudo-terminal via `tuidriver`), and the assertions. `write_agent_config` joins the fragments of `run/environments.d` into `agent.json`; `add_environment PROJECT ENV` adds a hosted environment (state, key, admin token, fragment, manifest directory `$MAN-PROJECT-ENV`, CLI entry) and restarts the agent; `env_cmd PROJECT ENV CMD [ARGS]` runs berthy as that environment's admin from its manifest directory. `start_agent` waits on `/healthz`, which answers once every hosted environment has started. `start_agent2` starts a second agent process on the same Docker daemon (`AGENT2_LISTEN`, `$RUN/agent2.json`, `$RUN/state2`) with one hosted environment (`$PROJECT`, `${ENVN}c`) and adds it to `admin.json`; `purge_fixture` stops it and removes its journaled network and workloads.
+- `lib.sh`: settings, the `adm` and `ci` wrappers for the CLI, process helpers, `drive` (runs a command in a pseudo-terminal via `tuidriver`), and the assertions. `write_agent_config` joins the fragments of `run/environments.d` into `agent.json`; `add_environment PROJECT ENV` adds a hosted environment (state, key, admin token, fragment, manifest directory `$MAN-PROJECT-ENV`, CLI entry) and restarts the agent; `env_cmd PROJECT ENV CMD [ARGS]` runs kedgr as that environment's admin from its manifest directory. `start_agent` waits on `/healthz`, which answers once every hosted environment has started. `start_agent2` starts a second agent process on the same Docker daemon (`AGENT2_LISTEN`, `$RUN/agent2.json`, `$RUN/state2`) with one hosted environment (`$PROJECT`, `${ENVN}c`) and adds it to `admin.json`; `purge_fixture` stops it and removes its journaled network and workloads.
 - `scenarios/`: one script per scenario. `00-smoke.sh` deploys v1, runs `exec`, lists the history, deploys v2 and rolls back.
   `38-two-agents.sh` starts a second agent and shows one project with an environment on each.
   `41-secret-generate-declared.sh` drives nameless `secret generate` for declared secrets, the deployed-reader and external-volume guards, and the named `--replace` escape hatch.
@@ -85,9 +85,9 @@ under PREFIX, as JSON, and a request to `/_fake/fail` makes the next one fail (s
 
 ## Add a scenario
 
-A scenario that runs `berthy setup` exports `HOME=$FS_HOME`, so the key copy lands in the fixture home. `run.sh` refuses to start otherwise. A snapshot or log that could hold a key or token is written to a private temporary directory first and archived only after it was checked.
+A scenario that runs `kedgr setup` exports `HOME=$FS_HOME`, so the key copy lands in the fixture home. `run.sh` refuses to start otherwise. A snapshot or log that could hold a key or token is written to a private temporary directory first and archived only after it was checked.
 
-Copy `scenarios/00-smoke.sh` to `scenarios/NN-name.sh` and keep its shape: source `../lib.sh`, drive `berthy` through
+Copy `scenarios/00-smoke.sh` to `scenarios/NN-name.sh` and keep its shape: source `../lib.sh`, drive `kedgr` through
 `adm` (admin token) or `ci` (agent token), assert with `expect_eq`, `expect_contains`, `expect_not_contains` or
 `expect_code`, and end with `finish`. A Swarm service is named `<project>-<environment>-<app>-<role>`, so the web role is
 `$PROJECT-$ENVN-web-main`. `adm` and `ci` name only the environment, so they are right while one project has `$ENVN`; a scenario that adds a second project with the same environment name uses `env_cmd` from then on. To change the manifest, pipe a new one into `write_manifest`; `setup.sh` gives each scenario a fresh one.
@@ -96,10 +96,10 @@ Copy `scenarios/00-smoke.sh` to `scenarios/NN-name.sh` and keep its shape: sourc
 
 - The service `p2test-api-web`, the containers `berthy-phase2-proxy` and `berthy-phase2-registry`, and the overlay network
   `berthy-phase2-lab`, which the e2e services only attach to.
-- Any Swarm object not labelled `berthy.environment=e2e`, and any volume not named `e2e_*` or in a compose project `e2e*`.
+- Any Swarm object not labelled `kedgr.environment=e2e`, and any volume not named `e2e_*` or in a compose project `e2e*`.
 - The source images `127.0.0.1:15001/berthy-phase2/web:*`. They are only tagged, and the e2e tags are removed again.
 - Anything under `~/berthy-e2e/` outside `$E2E_ROOT`.
 
-The harness exports `BERTHY_TOKEN_STORE=none` so no scenario accesses the OS credential store.
+The harness exports `KEDGR_TOKEN_STORE=none` so no scenario accesses the OS credential store.
 
 The harness never prints a token. Logs hold no tokens, and `grep -rF` over `logs/` is how to check that.

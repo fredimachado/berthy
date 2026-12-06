@@ -251,7 +251,7 @@ func TestReplaceExistingIsAPublicBoolean(t *testing.T) {
 	}
 }
 
-func TestUpgradeVersionEightKeepsRoutesCreatedByBerthy(t *testing.T) {
+func TestUpgradeVersionEightKeepsRoutesCreatedByKedgr(t *testing.T) {
 	s, dir, key := testStore(t)
 	ctx := context.Background()
 	op := openIngressOp(t, s, "apply")
@@ -274,7 +274,7 @@ func TestUpgradeVersionEightKeepsRoutesCreatedByBerthy(t *testing.T) {
 	}
 	routes, err := upgraded.IngressRoutes(ctx, "")
 	if err != nil || len(routes) != 1 || !routes[0].RouteCreated || !routes[0].DNSCreated || routes[0].DNSPriorComment != "" {
-		t.Fatalf("an existing route must count as created by Berthy: %+v %v", routes, err)
+		t.Fatalf("an existing route must count as created by Kedgr: %+v %v", routes, err)
 	}
 }
 

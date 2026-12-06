@@ -97,7 +97,7 @@ apps:
 
 func TestConfigValidateOffline(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+	os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 	var out, errs bytes.Buffer
 	if code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", dir}, &out, &errs); code != 0 {
 		t.Fatalf("exit %d: %s", code, errs.String())
@@ -115,10 +115,10 @@ func TestDeployDryRunSendsManifest(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+	os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	if code := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "v1", "--dry-run"}, &out, &errs); code != 0 {
 		t.Fatalf("exit %d: %s", code, errs.String())
@@ -149,10 +149,10 @@ func TestDeployWaitsForTerminalAndRejectsExternalEvents(t *testing.T) {
 			}))
 			defer server.Close()
 			dir := t.TempDir()
-			os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+			os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 			cfg := filepath.Join(dir, "config.json")
-			os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-			t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+			os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+			t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 			var out, errs bytes.Buffer
 			got := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "v1"}, &out, &errs)
 			if got != tc.want {
@@ -179,10 +179,10 @@ func TestDeployJSONOutputIsSingleDocument(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+	os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	got := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "v1", "--json"}, &out, &errs)
 	if got != 0 || !json.Valid(out.Bytes()) {
@@ -209,10 +209,10 @@ func TestDeployShowsWhatItsChecksFound(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+	os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	args := []string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "v1"}
 	var out, errs bytes.Buffer
 	if got := Run(args, &out, &errs); got != 0 || !strings.Contains(out.String(), "\n  "+warning+"\n") || strings.Contains(out.String(), "verify") {
@@ -243,8 +243,8 @@ func TestScaleDoesNotLoadCheckoutManifest(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	got := Run([]string{"scale", "api", "-e", "dev", "--config", cfg, "--manifest-dir", filepath.Join(dir, "missing"), "--replicas", "2", "--dry-run"}, &out, &errs)
 	if got != 0 {
@@ -272,8 +272,8 @@ func TestScaleSendsZeroReplicas(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	got := Run([]string{"scale", "api", "-e", "dev", "--config", cfg, "--manifest-dir", filepath.Join(dir, "missing"), "--replicas", "0", "--dry-run"}, &out, &errs)
 	if got != 0 {
@@ -291,8 +291,8 @@ func TestScaleRefusesNegativeReplicasBeforeAnyRequest(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	cases := map[string]string{
 		"-1": "invalid --replicas: must be 0 or more",
 		"x":  "invalid --replicas",
@@ -316,10 +316,10 @@ func refusingAgent(t *testing.T, body string) string {
 	}))
 	t.Cleanup(server.Close)
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 
@@ -361,8 +361,8 @@ func TestRecoveryResolvePostsReason(t *testing.T) {
 		name, body string
 		extra      []string
 	}{
-		{"resolve", `{"dry_run":false,"reason":"service deleted outside berthy"}`, nil},
-		{"dry run", `{"dry_run":true,"reason":"service deleted outside berthy"}`, []string{"--dry-run"}},
+		{"resolve", `{"dry_run":false,"reason":"service deleted outside kedgr"}`, nil},
+		{"dry run", `{"dry_run":true,"reason":"service deleted outside kedgr"}`, []string{"--dry-run"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -374,11 +374,11 @@ func TestRecoveryResolvePostsReason(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+			if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("BERTHY_TEST_TOKEN", "test-token")
-			args := append([]string{"recovery", "resolve", "OPID", "-e", "dev", "--config", cfg, "-m", "service deleted outside berthy"}, tc.extra...)
+			t.Setenv("KEDGR_TEST_TOKEN", "test-token")
+			args := append([]string{"recovery", "resolve", "OPID", "-e", "dev", "--config", cfg, "-m", "service deleted outside kedgr"}, tc.extra...)
 			var out, errs bytes.Buffer
 			if code := Run(args, &out, &errs); code != 0 {
 				t.Fatalf("exit %d: %s", code, errs.String())
@@ -436,8 +436,8 @@ func TestExecShowsWhyItFailedBeforeItRan(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.json")
-	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600)
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600)
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	got := Run([]string{"exec", "db", "-e", "dev", "--config", cfg, "--", "true"}, &out, &errs)
 	if got != 1 || !strings.Contains(out.String(), "name one with --service") || strings.Contains(errs.String(), "exec output unavailable") {
@@ -447,14 +447,14 @@ func TestExecShowsWhyItFailedBeforeItRan(t *testing.T) {
 
 func TestConfigValidateRefusesAServiceNameOver63Characters(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_CONFIG", filepath.Join(dir, "config.json"))
+	t.Setenv("KEDGR_CONFIG", filepath.Join(dir, "config.json"))
 	env := strings.Repeat("a", 51)
 	var out, errs bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", env, "--manifest-dir", dir}, &out, &errs)
-	if code != 1 || !strings.Contains(errs.String(), "is longer than 63 characters; shorten the project, environment, app or role") || !strings.Contains(errs.String(), "berthy.yml:8:") {
+	if code != 1 || !strings.Contains(errs.String(), "is longer than 63 characters; shorten the project, environment, app or role") || !strings.Contains(errs.String(), "kedgr.yml:8:") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 }
@@ -464,15 +464,15 @@ func TestDeployRefusesALongServiceNameBeforeSendingAnything(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer server.Close()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	env := strings.Repeat("a", 51)
 	cfg := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{%q:{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, env, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{%q:{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, env, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	code := Run([]string{"deploy", "api", "-e", env, "--config", cfg, "--manifest-dir", dir, "--version", "v1", "--dry-run"}, &out, &errs)
 	if code != 1 || !strings.Contains(errs.String(), "is longer than 63 characters; shorten the project, environment, app or role") || calls.Load() != 0 {
@@ -498,10 +498,10 @@ func TestStatefulClearCommandSendsItsRequest(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+			if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+			t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 			args := append([]string{"stateful", "clear", "db", "-e", "dev", "--config", cfg}, tc.extra...)
 			var out, errs bytes.Buffer
 			if code := Run(args, &out, &errs); code != 0 {
@@ -528,10 +528,10 @@ func TestTargetCommandsRefuseArgumentsAfterDashes(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	for _, tc := range []struct {
 		args  []string
 		usage string

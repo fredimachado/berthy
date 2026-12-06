@@ -48,8 +48,8 @@ func eventsServer(t *testing.T, lines []string, hold bool) (*Engine, func() []ur
 	}
 }
 
-const dieLine = `{"Type":"container","Action":"die","Actor":{"ID":"c1","Attributes":{"berthy.environment":"lab","exitCode":"137","name":"web.1.x"}},"scope":"local","time":1795061398,"timeNano":1795061398648214300}`
-const healthLine = `{"Type":"container","Action":"health_status: healthy","Actor":{"ID":"c2","Attributes":{"berthy.environment":"lab"}},"scope":"local","time":1795061399,"timeNano":1795061399000000007}`
+const dieLine = `{"Type":"container","Action":"die","Actor":{"ID":"c1","Attributes":{"kedgr.environment":"lab","exitCode":"137","name":"web.1.x"}},"scope":"local","time":1795061398,"timeNano":1795061398648214300}`
+const healthLine = `{"Type":"container","Action":"health_status: healthy","Actor":{"ID":"c2","Attributes":{"kedgr.environment":"lab"}},"scope":"local","time":1795061399,"timeNano":1795061399000000007}`
 const updateLine = `{"Type":"service","Action":"update","Actor":{"ID":"svc","Attributes":{"name":"shop-api-web","replicas.new":"2","replicas.old":"1"}},"scope":"swarm","time":1795061400,"timeNano":1795061400000000000}`
 
 func TestEventsDecodesDockerEvents(t *testing.T) {
@@ -63,7 +63,7 @@ func TestEventsDecodesDockerEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if die.Type != "container" || die.Action != "die" || die.ID != "c1" || die.Attributes["exitCode"] != "137" || die.Attributes["berthy.environment"] != "lab" {
+	if die.Type != "container" || die.Action != "die" || die.ID != "c1" || die.Attributes["exitCode"] != "137" || die.Attributes["kedgr.environment"] != "lab" {
 		t.Fatalf("die event %+v", die)
 	}
 	if !die.Time.Equal(time.Unix(0, 1795061398648214300)) {

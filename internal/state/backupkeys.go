@@ -17,6 +17,8 @@ import (
 // ErrNoBackupKey means the state holds no backup key with the ID asked for.
 var ErrNoBackupKey = errors.New("no backup key with that ID")
 
+// Stored format: the backup key derived using this info, when retired, is written to the state's backup key table and read back later, also by agents restored from a snapshot or backup
+// taken before the rename to Kedgr. Keep these bytes; TestBackupKeyDerivationIsFrozen pins them.
 const backupKeyInfo = "berthy-workload-backup-1"
 
 func deriveBackupKey(raw []byte) ([32]byte, error) {

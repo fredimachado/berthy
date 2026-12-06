@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func removalIdentity(t *testing.T, path string) fileIdentity {

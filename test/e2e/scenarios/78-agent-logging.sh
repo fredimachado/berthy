@@ -104,7 +104,7 @@ deploy_with_logging() {
 
 reject_logged_request() {
   local format=$1 status
-  if ! status=$(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  if ! status=$(printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
     curl_local --header @- --header 'Content-Type: application/json' \
       --data-binary @<(printf '{"%s":"%s"}' "$unknown_key" "$rejected_marker") \
       --output "$RUN/logging-refusal.json" --write-out '%{http_code}' \
@@ -119,7 +119,7 @@ reject_logged_request() {
 
 check_request_privacy() {
   local format=$1 result=0
-  printf '%s\n' "$BERTHY_ADMIN_TOKEN" "$secret_marker" "$request_marker" "$unknown_key" "$rejected_marker" "$response_marker" |
+  printf '%s\n' "$KEDGR_ADMIN_TOKEN" "$secret_marker" "$request_marker" "$unknown_key" "$rejected_marker" "$response_marker" |
     grep -Fq -f - -- "$agent_log" || result=$?
   case "$result" in
     0) fail "$format: agent output omits request secrets and bodies" "" ;;
@@ -185,7 +185,7 @@ if wait_for "text operation lifecycle" text_lifecycle; then
 else
   fail "text: the returned operation ID has one scoped start and succeeded end" "missing or unexpected operation records"
 fi
-if grep -Eq '^time=[^ ]+ level=INFO msg="berthy agent .+ listening on ' "$agent_log"; then
+if grep -Eq '^time=[^ ]+ level=INFO msg="kedgr agent .+ listening on ' "$agent_log"; then
   pass "default settings write a text listening notice"
 else
   fail "default settings write a text listening notice" "no text listening record"
@@ -225,7 +225,7 @@ json_capture() {
     --arg id "$operation_id" --arg project "$PROJECT" --arg environment "$ENVN" '
     split("\n") | map(select(length > 0) | fromjson)
     | all(.[]; type == "object" and (.msg | type == "string"))
-      and any(.[]; .msg | startswith("berthy agent ") and endswith(" listening on " + $listen))
+      and any(.[]; .msg | startswith("kedgr agent ") and endswith(" listening on " + $listen))
       and ([.[] | select(.msg | startswith("telemetry: export failed: ")) | .msg] == [$failure])
       and ([.[] | select(.msg == $recovery)] | length == 1)
       and ([.[] | select(.operation_id == $id and (.msg == "operation started" or .msg == "operation ended"))]

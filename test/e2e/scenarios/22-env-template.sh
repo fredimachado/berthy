@@ -60,7 +60,7 @@ services:
 networks:
   environment:
     external: true
-    name: \${BERTHY_NETWORK}
+    name: \${KEDGR_NETWORK}
 YML
 
 TEMPLATE='postgres://u:${TPL_PASS}@db:5432/x'
@@ -125,7 +125,7 @@ expect_contains "it still runs v1" "$(service_spec "$PROJECT-$ENVN-web-main")" "
 manifest 'postgres://u:$TPL_PASS@db:5432/x' | write_manifest
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 if [ "$code" -ne 0 ]; then pass "config validate exits non-zero on a malformed template (exit $code)"; else fail "config validate exits non-zero on a malformed template" "exit 0"; fi
-expect_contains "the problem names the file and line" "$out" "berthy.yml:19"
+expect_contains "the problem names the file and line" "$out" "kedgr.yml:19"
 expect_contains "the problem names the variable" "$out" "apps.web.env.template.DATABASE_URL"
 expect_contains "the problem says where the reference is wrong" "$out" "malformed reference at offset"
 

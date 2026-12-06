@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestHostedEnvironmentsReturnsOnlySortedNames(t *testing.T) {

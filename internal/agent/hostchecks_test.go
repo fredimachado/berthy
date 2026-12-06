@@ -10,7 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"berthy/internal/monitor"
+	"kedgr/internal/monitor"
 )
 
 // procNetTCP is /proc/net/tcp as the kernel writes it. Its LISTEN lines cover loopback, private, VPN, link-local and public
@@ -221,7 +221,7 @@ func TestPublicPortsNamesTheAgentsOwnPort(t *testing.T) {
 `})
 	e, _ := doctorDocker(t, map[string]string{})
 	res := publicPorts(context.Background(), e, "10.0.0.5:9999")
-	if res.State != monitor.Warning || !strings.Contains(res.Detail, "9999 berthy agent on 0.0.0.0") {
+	if res.State != monitor.Warning || !strings.Contains(res.Detail, "9999 kedgr agent on 0.0.0.0") {
 		t.Fatalf("agent port: %+v", res)
 	}
 }

@@ -58,8 +58,8 @@ PYSQL
   jq -e --arg name "$SERVICE" 'type == "object" and (.ID | type == "string" and length == 25) and (.Spec | type == "object") and .Spec.Name == $name and (.Spec.Labels | type == "object")' <<<"$spec" >/dev/null || { echo 'invalid destination service inspection' >&2; return 1; }
   id=$(jq -er '.ID' <<<"$spec") || return 1
   generation=$(jq -er --arg project "$PROJECT" --arg env "$DEST" --arg name "$SERVICE" '
-    select(.Spec.Name == $name and .Spec.Labels["berthy.project"] == $project and .Spec.Labels["berthy.environment"] == $env and .Spec.Labels["berthy.app"] == "web" and .Spec.Labels["berthy.role"] == "main") |
-    .Spec.Labels["berthy.operation"] | select(type == "string" and length > 0)' <<<"$spec") || return 0
+    select(.Spec.Name == $name and .Spec.Labels["kedgr.project"] == $project and .Spec.Labels["kedgr.environment"] == $env and .Spec.Labels["kedgr.app"] == "web" and .Spec.Labels["kedgr.role"] == "main") |
+    .Spec.Labels["kedgr.operation"] | select(type == "string" and length > 0)' <<<"$spec") || return 0
   if grep -Fxq -- "$generation" <<<"$owned"; then d service rm "$id" >/dev/null || return 1; fi
 }
 cleanup_destination() {
@@ -170,7 +170,7 @@ applied() {
   curl_local -f -H "Authorization: Bearer ${!token_var}" "http://$AGENT2_LISTEN/v1/projects/$PROJECT/environments/$DEST/applied/web"
 }
 
-printf 'apps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: before\n' > "$MAN/berthy.$DEST.yml"
+printf 'apps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: before\n' > "$MAN/kedgr.$DEST.yml"
 out=$(cmd "$ENVN" deploy web --version v1 2>&1); code=$?
 expect_code 'source applies image A under v1' 0 "$code" "$out"
 [ "$code" -eq 0 ] || finish
@@ -263,13 +263,13 @@ try:
                     if other.returncode: raise RuntimeError('concurrent fixture deploy failed')
                 if change == 'collision':
                     env = dict(os.environ, DOCKER_CONFIG=docker_config)
-                    created = subprocess.run([docker, '--host', 'unix://'+socket, 'service', 'create', '--detach', '--name', project+'-'+dest+'-web-main', '--replicas', '0', '--no-resolve-image', '--label', 'fixture.promotion.collision='+marker, '--label', 'berthy.project='+project, '--label', 'berthy.environment='+dest, '--label', 'berthy.app=web', '--label', 'berthy.role=main', '--label', 'berthy.operation=foreign-'+marker, 'busybox:latest'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                    created = subprocess.run([docker, '--host', 'unix://'+socket, 'service', 'create', '--detach', '--name', project+'-'+dest+'-web-main', '--replicas', '0', '--no-resolve-image', '--label', 'fixture.promotion.collision='+marker, '--label', 'kedgr.project='+project, '--label', 'kedgr.environment='+dest, '--label', 'kedgr.app=web', '--label', 'kedgr.role=main', '--label', 'kedgr.operation=foreign-'+marker, 'busybox:latest'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
                     if created.returncode: raise RuntimeError('collision fixture creation failed')
                     service_id = created.stdout.strip()
                     if not re.fullmatch(rb'[a-z0-9]{25}', service_id): raise RuntimeError('invalid collision service ID')
                     with open(collision_file, 'wb') as f: f.write(service_id+b'\n')
                 if change == 'source':
-                    with open(os.path.join(manifest, 'berthy.' + dest + '.yml'), 'w') as f:
+                    with open(os.path.join(manifest, 'kedgr.' + dest + '.yml'), 'w') as f:
                         f.write('apps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: after\n')
                 os.write(master, (answer + '\n').encode())
         if proc.poll() is not None and not ready: break
@@ -283,7 +283,7 @@ finally:
     os.close(master)
     # Only fixture token variables exist in this child; never archive their values.
     for key, value in os.environ.items():
-        if key.startswith('BERTHY_') and 'TOKEN' in key and value:
+        if key.startswith('KEDGR_') and 'TOKEN' in key and value:
             data = data.replace(value.encode(), b'[redacted]')
     with open(log, 'wb') as f: f.write(data)
 PY
@@ -321,7 +321,7 @@ out=$(history)
 if jq -e --arg image "$A" 'any(.[]; .digest == $image and .tag == "v1")' <<<"$out" >/dev/null; then pass 'history records A and v1'; else fail 'history records A and v1' 'release missing'; fi
 spec=$(service_spec "$PROJECT-$DEST-web-main")
 expect_contains 'Swarm pins A' "$spec" "$A"
-expect_contains 'Swarm keeps v1 label' "$spec" 'BERTHY_VERSION=v1'
+expect_contains 'Swarm keeps v1 label' "$spec" 'KEDGR_VERSION=v1'
 expect_contains 'Swarm keeps the previewed overlay' "$spec" 'SNAPSHOT=before'
 
 # Restore source A by digest-independent v1 only after returning the tag to A: rollback preserves
@@ -351,15 +351,15 @@ expect_eq 'stale promotion adds no release beyond concurrent deploy' "$((before 
 
 # Make the destination protected, then use a destination agent token while the source entry
 # continues to use the source admin credential. The ordinary approval path applies the hold.
-printf 'protected: true\napps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: after\n' > "$MAN/berthy.$DEST.yml"
+printf 'protected: true\napps:\n  web:\n    env:\n      plain:\n        SNAPSHOT: after\n' > "$MAN/kedgr.$DEST.yml"
 out=$(cmd "$DEST" deploy web --version "$WEB_V1_DIGEST" 2>&1); code=$?
 expect_code 'protect destination with A' 0 "$code" "$out"
 [ "$code" -eq 0 ] || finish
 created=$(cmd "$DEST" token create promote-agent --scope deploy --agent --json 2>/dev/null) || { fail 'create fixture agent token' 'token creation failed'; finish; }
-BERTHY_PROMOTION_AGENT_TOKEN=$(jq -er '.token' <<<"$created") || { fail 'create fixture agent token' 'invalid response'; finish; }
-export BERTHY_PROMOTION_AGENT_TOKEN
+KEDGR_PROMOTION_AGENT_TOKEN=$(jq -er '.token' <<<"$created") || { fail 'create fixture agent token' 'invalid response'; finish; }
+export KEDGR_PROMOTION_AGENT_TOKEN
 unset created
-jq --arg project "$PROJECT" --arg env "$DEST" '.projects[$project].environments[$env].token_env = "BERTHY_PROMOTION_AGENT_TOKEN"' "$RUN/admin.json" > "$RUN/promote-agent.json" || { fail 'write fixture agent config' 'jq failed'; finish; }
+jq --arg project "$PROJECT" --arg env "$DEST" '.projects[$project].environments[$env].token_env = "KEDGR_PROMOTION_AGENT_TOKEN"' "$RUN/admin.json" > "$RUN/promote-agent.json" || { fail 'write fixture agent config' 'jq failed'; finish; }
 if terminal_promote held y none 3 "$RUN/promote-agent.json"; then pass 'destination agent token holds promotion'; else fail 'destination agent token holds promotion' 'terminal driver failed'; finish; fi
 id=$(sed -n -e "s/$(printf '\033')\\[[0-9;]*m//g" -e 's/.*held for approval: \([^ ]*\) .*/\1/p' "$LOG/promote-held.log" | tr -d '\r' | head -n 1)
 [ -n "$id" ] || { fail 'held promotion names approval' 'approval ID missing'; finish; }

@@ -11,7 +11,7 @@ import (
 func TestMCPCommandIsDispatchedAndKeepsStdoutClean(t *testing.T) {
 	dir := isolatedUserConfig(t)
 	var out, errs bytes.Buffer
-	want := filepath.Join(dir, "berthy", "config.json")
+	want := filepath.Join(dir, "kedgr", "config.json")
 	if code := Run([]string{"mcp", "-e", "dev"}, &out, &errs); code != 1 || !strings.Contains(errs.String(), want) || out.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}

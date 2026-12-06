@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"berthy/internal/scope"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/scope"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,7 +28,7 @@ func TestCLITableColumnsAndPlainBytes(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"lab":{"url":"https://example.invalid","token_env":"SLICE6_MISSING"},"prod":{"url":"https://example.invalid","token_env":""}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	t.Setenv("SLICE6_MISSING", "")
 	cases := []struct {
 		name, raw string

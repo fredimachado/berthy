@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // runEngine is the Docker side of a run that never ends by itself: its container runs until it is stopped or the wait is

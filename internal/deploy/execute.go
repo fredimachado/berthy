@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
 	"github.com/distribution/reference"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type preflightFailure struct {
@@ -114,7 +114,7 @@ func (c *Controller) releaseRoleSpec(prepared preparedPlan, img engine.Image, ro
 }
 
 // releaseSettings is the environment settings that the release of req applies: the environment scope of its manifest. A rollback
-// applies none, since its manifest is an old one, and neither does the ingress connector's deploy, whose manifest Berthy
+// applies none, since its manifest is an old one, and neither does the ingress connector's deploy, whose manifest Kedgr
 // builds and holds nothing of the environment.
 func releaseSettings(req Request, rollback bool) (*state.Settings, error) {
 	if rollback || req.App == manifest.ConnectorAppName {
@@ -250,7 +250,7 @@ func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Im
 
 const (
 	compensationIntents = "compensation: could not read the operation's intents"
-	compensationChanged = "compensation: service changed outside Berthy"
+	compensationChanged = "compensation: service changed outside Kedgr"
 	compensationUpdate  = "compensation: restore update failed"
 	compensationHealth  = "compensation: previous release did not become healthy before the deadline"
 	compensationRemove  = "compensation: created service could not be removed"
@@ -374,7 +374,7 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 				}
 			}
 		}
-		if live.ID == "" || i.Generation == "" || json.Unmarshal(live.Spec, &owner) != nil || owner.Labels["berthy.operation"] != i.Generation || owner.TaskTemplate.ContainerSpec.Labels["berthy.operation"] != i.Generation || !matchesStoredSpec(i.Desired, live.Spec) {
+		if live.ID == "" || i.Generation == "" || json.Unmarshal(live.Spec, &owner) != nil || owner.Labels["kedgr.operation"] != i.Generation || owner.TaskTemplate.ContainerSpec.Labels["kedgr.operation"] != i.Generation || !matchesStoredSpec(i.Desired, live.Spec) {
 			return errors.New(compensationRemove)
 		}
 	}
@@ -394,7 +394,7 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 }
 
 // inspectRestoreTarget reads the service an update intent changed. restored reports that it already holds the intent's
-// before spec; otherwise it holds the desired spec, or the error says it changed outside Berthy.
+// before spec; otherwise it holds the desired spec, or the error says it changed outside Kedgr.
 func (c *Controller) inspectRestoreTarget(ctx context.Context, i state.Intent) (live engine.ServiceSnapshot, restored bool, err error) {
 	live, err = c.inspectCompensationService(ctx, i.Name, "bound service recovery inspection failed")
 	if err != nil {
@@ -470,7 +470,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 	if json.Unmarshal(i.Before, &before) != nil || before.Mode.Replicated == nil {
 		return errors.New("prior service health unavailable")
 	}
-	generation := before.TaskTemplate.ContainerSpec.Labels["berthy.operation"]
+	generation := before.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 	if generation == "" {
 		ref, err := reference.ParseNormalizedNamed(before.TaskTemplate.ContainerSpec.Image)
 		if err != nil {

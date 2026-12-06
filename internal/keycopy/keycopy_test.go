@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 var testID = scope.ID{Project: "shop", Environment: "prod"}
@@ -29,7 +29,7 @@ func TestPresentChecksOnlyTheNamedEntry(t *testing.T) {
 		}
 	}
 	check(false)
-	dir := filepath.Join(home, ".berthy", "keys")
+	dir := filepath.Join(home, ".kedgr", "keys")
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("lookup created directory: %v", err)
 	}
@@ -63,8 +63,8 @@ func TestAppendComponentPreservesRootAndTrailingSeparators(t *testing.T) {
 		if !os.IsPathSeparator(prefix[len(prefix)-1]) {
 			want += sep
 		}
-		want += ".berthy"
-		if got := appendComponent(prefix, ".berthy"); got != want {
+		want += ".kedgr"
+		if got := appendComponent(prefix, ".kedgr"); got != want {
 			t.Errorf("append %q: got %q, want %q", prefix, got, want)
 		}
 	}
@@ -151,11 +151,11 @@ func TestSaveWritesAndRetainsPrivateCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != filepath.Join(home, ".berthy", "keys", "berthy.shop.prod."+id+".key") {
+	if path != filepath.Join(home, ".kedgr", "keys", "kedgr.shop.prod."+id+".key") {
 		t.Fatal("unexpected path")
 	}
-	assertPrivatePath(t, filepath.Join(home, ".berthy"), true)
-	assertPrivatePath(t, filepath.Join(home, ".berthy", "keys"), true)
+	assertPrivatePath(t, filepath.Join(home, ".kedgr"), true)
+	assertPrivatePath(t, filepath.Join(home, ".kedgr", "keys"), true)
 	assertPrivatePath(t, path, false)
 	got, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(got, key) {
@@ -303,15 +303,15 @@ func TestSaveReportsMovedFolder(t *testing.T) {
 	}
 	var hookErr error
 	afterPin = func() {
-		hookErr = os.Rename(filepath.Join(home, ".berthy"), filepath.Join(home, "moved"))
+		hookErr = os.Rename(filepath.Join(home, ".kedgr"), filepath.Join(home, "moved"))
 		if hookErr == nil {
-			hookErr = plantLink(filepath.Join(home, ".berthy"), planted)
+			hookErr = plantLink(filepath.Join(home, ".kedgr"), planted)
 		}
 	}
 	t.Cleanup(func() { afterPin = nil })
 	path, _, err := Save(home, testID, testKey(5))
 	if hookErr != nil {
-		if _, statErr := os.Stat(filepath.Join(home, ".berthy")); statErr == nil {
+		if _, statErr := os.Stat(filepath.Join(home, ".kedgr")); statErr == nil {
 			if err != nil || path == "" {
 				t.Fatalf("rename refused, save failed: %v", err)
 			}
@@ -341,16 +341,16 @@ func TestSaveReportsMovedFolder(t *testing.T) {
 func TestSaveRejectsLinkToMovedFolderDuringVerification(t *testing.T) {
 	home := t.TempDir()
 	var moveErr error
-	afterVerifyBerthy = func() {
-		moveErr = os.Rename(filepath.Join(home, ".berthy"), filepath.Join(home, "moved"))
+	afterVerifyKedgr = func() {
+		moveErr = os.Rename(filepath.Join(home, ".kedgr"), filepath.Join(home, "moved"))
 		if moveErr == nil {
-			moveErr = plantLink(filepath.Join(home, ".berthy"), filepath.Join(home, "moved"))
+			moveErr = plantLink(filepath.Join(home, ".kedgr"), filepath.Join(home, "moved"))
 		}
 	}
-	t.Cleanup(func() { afterVerifyBerthy = nil })
+	t.Cleanup(func() { afterVerifyKedgr = nil })
 	path, _, err := Save(home, testID, testKey(40))
 	if moveErr != nil {
-		if _, e := os.Lstat(filepath.Join(home, ".berthy")); e == nil && err == nil && path != "" {
+		if _, e := os.Lstat(filepath.Join(home, ".kedgr")); e == nil && err == nil && path != "" {
 			return
 		}
 		t.Fatalf("move or link failed: %v, save: %v", moveErr, err)
@@ -365,7 +365,7 @@ func TestSaveDoesNotRemoveAReplacedTemporaryEntry(t *testing.T) {
 	var replacement string
 	var hookErr error
 	beforeCleanup = func() {
-		folder := filepath.Join(home, ".berthy", "keys")
+		folder := filepath.Join(home, ".kedgr", "keys")
 		entries, e := os.ReadDir(folder)
 		if e != nil {
 			hookErr = e
@@ -447,7 +447,7 @@ func TestFileNameAvoidsWindowsDeviceNames(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("save: %v", err)
 	}
-	if !strings.HasPrefix(filepath.Base(path), "berthy.con.nul.") {
+	if !strings.HasPrefix(filepath.Base(path), "kedgr.con.nul.") {
 		t.Fatal("incorrect filename")
 	}
 	fi, err := os.Stat(path)

@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
-// connectorStored is the manifest Berthy stores with each connector release: the connector app, with the tunnel token.
+// connectorStored is the manifest Kedgr stores with each connector release: the connector app, with the tunnel token.
 const connectorStored = `{"project":"demo","network":"demo","apps":{"ingress":{"kind":"image","image":"docker.io/cloudflare/cloudflared","roles":{"connector":{"replicas":1}},"env":{"secret":["TUNNEL_TOKEN"]}}}}`
 
 // Removing managed ingress forgets the connector app's applied release, but keeps its history. Prune must still run. The

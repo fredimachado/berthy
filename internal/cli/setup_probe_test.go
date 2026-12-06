@@ -16,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/monitor"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/monitor"
 )
 
 type setupProbeTransport func(*http.Request) (*http.Response, error)
@@ -67,7 +67,7 @@ func TestAgentSetupProbeHealth(t *testing.T) {
 		withStdin(t, "")
 		var out, errout bytes.Buffer
 		if code := Run([]string{"agent", "setup-probe", "version"}, &out, &errout); code != 0 ||
-			out.String() != "berthy-setup-probe/1\n" || errout.Len() != 0 {
+			out.String() != "kedgr-setup-probe/1\n" || errout.Len() != 0 {
 			t.Fatalf("version: exit %d, stdout %q, stderr %q", code, &out, &errout)
 		}
 	})

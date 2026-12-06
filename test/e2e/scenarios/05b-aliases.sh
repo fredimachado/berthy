@@ -2,7 +2,7 @@
 # 05b-aliases proves manifest aliases on the real agent. The CLI expands an alias before it checks flags, so the agent gets an
 # ordinary request: an exec alias runs in the container, a history alias lists the release, and extra arguments reach the
 # command. The agent accepts the aliases key of the manifest it is sent. An alias that sets -e or takes a built-in name fails
-# config validate by name, and an unknown name is an unknown command. The alias lookup reads berthy.yml from the working
+# config validate by name, and an unknown name is an unknown command. The alias lookup reads kedgr.yml from the working
 # directory, so the scenario runs from the manifest directory, as a person in a checkout does.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
@@ -75,14 +75,14 @@ out=$("$BIN" nosuch -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "an unknown name is an unknown command" 2 "$code" "$out"
 expect_contains "the message names the unknown command" "$out" "unknown command nosuch"
 
-# Bare berthy lists every public command and omits the internal helpers.
-BERTHY_CONFIG="$RUN/admin.json" "$BIN" >"$RUN/bare.out" 2>"$RUN/bare.err"
+# Bare kedgr lists every public command and omits the internal helpers.
+KEDGR_CONFIG="$RUN/admin.json" "$BIN" >"$RUN/bare.out" 2>"$RUN/bare.err"
 code=$?
-expect_code "bare berthy exits 2" 2 "$code" "$(cat "$RUN/bare.err")"
-if [ -s "$RUN/bare.out" ]; then fail "bare berthy stdout is empty" "$(cat "$RUN/bare.out")"; else pass "bare berthy stdout is empty"; fi
+expect_code "bare kedgr exits 2" 2 "$code" "$(cat "$RUN/bare.err")"
+if [ -s "$RUN/bare.out" ]; then fail "bare kedgr stdout is empty" "$(cat "$RUN/bare.out")"; else pass "bare kedgr stdout is empty"; fi
 bare=$(cat "$RUN/bare.err")
-tokens=$(printf '%s' "$bare" | sed -n 's/^usage: berthy <\(.*\)>$/\1/p' | tr '|' '\n')
-expect_eq "bare usage is one usage line" 1 "$(printf '%s' "$bare" | grep -c '^usage: berthy <' || true)"
+tokens=$(printf '%s' "$bare" | sed -n 's/^usage: kedgr <\(.*\)>$/\1/p' | tr '|' '\n')
+expect_eq "bare usage is one usage line" 1 "$(printf '%s' "$bare" | grep -c '^usage: kedgr <' || true)"
 for cmd in deploy config ps backup; do
   if printf '%s\n' "$tokens" | grep -Fxq -- "$cmd"; then
     pass "bare usage lists $cmd"

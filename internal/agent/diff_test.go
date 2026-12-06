@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
 )
 
 // deployBodyWith is a deploy request for app api that adds the plain variable FEATURE_X to the manifest of the fixture.

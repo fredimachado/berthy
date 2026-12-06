@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/stopwatch"
@@ -107,7 +107,7 @@ func (f *fakeAgent) handler(prefix string) http.Handler {
 				}
 				fmt.Fprint(w, plan)
 			case f.hold:
-				w.Header().Set("Berthy-Approval", "pending")
+				w.Header().Set("Kedgr-Approval", "pending")
 				w.WriteHeader(http.StatusAccepted)
 				fmt.Fprint(w, `{"approval_id":"held0001","expires":"2026-11-16T12:15:00Z","plan":{}}`)
 			case f.refuse != 0:
@@ -122,7 +122,7 @@ func (f *fakeAgent) handler(prefix string) http.Handler {
 				w.WriteHeader(http.StatusConflict)
 				fmt.Fprintf(w, `{"code":"cancel_refused","message":%q}`, f.cancelRefuse)
 			case f.hold:
-				w.Header().Set("Berthy-Approval", "pending")
+				w.Header().Set("Kedgr-Approval", "pending")
 				w.WriteHeader(http.StatusAccepted)
 				fmt.Fprint(w, `{"approval_id":"held0002","expires":"2026-11-16T12:15:00Z","plan":{}}`)
 			default:
@@ -535,7 +535,7 @@ func TestFailedOperationShowsReasonAndDiagnostics(t *testing.T) {
 		t.Fatalf("result %+v", o.result)
 	}
 	out := plain(m)
-	for _, want := range []string{"rolled back", "replica web became unhealthy", "berthy diagnostics op1 -e prod", "d open api"} {
+	for _, want := range []string{"rolled back", "replica web became unhealthy", "kedgr diagnostics op1 -e prod", "d open api"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("failure lacks %q:\n%s", want, out)
 		}
@@ -1196,7 +1196,7 @@ func TestFollowReportsUnknownWhenTerminalAndStatusAreUnreadable(t *testing.T) {
 }
 
 func TestImageFactsShowTheRepositoryAndTheWholeDigest(t *testing.T) {
-	facts := planFacts([]byte(`{"app":"api","image":"127.0.0.1:15001/berthy-schema/app@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}`))
+	facts := planFacts([]byte(`{"app":"api","image":"127.0.0.1:15001/kedgr-schema/app@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}`))
 	var image, digest *planFact
 	for i := range facts {
 		switch facts[i].label {
@@ -1206,7 +1206,7 @@ func TestImageFactsShowTheRepositoryAndTheWholeDigest(t *testing.T) {
 			digest = &facts[i]
 		}
 	}
-	if image == nil || image.md != "`127.0.0.1:15001/berthy-schema/app`" {
+	if image == nil || image.md != "`127.0.0.1:15001/kedgr-schema/app`" {
 		t.Fatalf("image fact %+v", image)
 	}
 	if digest == nil || !strings.Contains(digest.md, "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789") || digest.short == "" {

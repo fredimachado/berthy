@@ -12,9 +12,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 type wireWaitEngine struct{ gateEngine }

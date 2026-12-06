@@ -11,7 +11,7 @@ while IFS= read -r path; do
     test/*/testdata/*) go=true e2e=true harness=true ;;
     cmd/*|internal/*|third_party/*|go.mod|go.sum|testdata/*|*/testdata/*|examples/todo/*)
       go=true e2e=true ;;
-    deploy/systemd/berthy.service) go=true e2e=true ;;
+    deploy/systemd/kedgr.service) go=true e2e=true ;;
     deploy/*) e2e=true ;;
     test/e2e/*|test/fake*/*|test/tuidriver/*|test/mcpdriver/*)
       e2e=true harness=true

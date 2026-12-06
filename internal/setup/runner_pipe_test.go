@@ -15,11 +15,11 @@ import (
 )
 
 func TestRunnerProbe(t *testing.T) {
-	mode := os.Getenv("BERTHY_PIPE_PROBE")
+	mode := os.Getenv("KEDGR_PIPE_PROBE")
 	if mode == "" {
 		return
 	}
-	addr := os.Getenv("BERTHY_PIPE_ADDR")
+	addr := os.Getenv("KEDGR_PIPE_ADDR")
 	if mode == "holder" {
 		c, e := net.Dial("tcp", addr)
 		if e != nil {
@@ -34,13 +34,13 @@ func TestRunnerProbe(t *testing.T) {
 	}
 	if mode == "child" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestRunnerProbe$")
-		cmd.Env = append(os.Environ(), "BERTHY_PIPE_PROBE=holder")
+		cmd.Env = append(os.Environ(), "KEDGR_PIPE_PROBE=holder")
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		if cmd.Start() != nil {
 			os.Exit(2)
 		}
-		if os.Getenv("BERTHY_PIPE_CASE") == "cancel" {
+		if os.Getenv("KEDGR_PIPE_CASE") == "cancel" {
 			cmd.Wait()
 		}
 		return
@@ -53,10 +53,10 @@ func TestRunnerProbe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmdargs := []string{"-test.run=^TestRunnerProbe$"}
-	os.Setenv("BERTHY_PIPE_PROBE", "child")
+	os.Setenv("KEDGR_PIPE_PROBE", "child")
 	go func() {
 		bufio.NewReader(c).ReadString('\n')
-		if os.Getenv("BERTHY_PIPE_CASE") == "cancel" {
+		if os.Getenv("KEDGR_PIPE_CASE") == "cancel" {
 			cancel()
 		}
 	}()
@@ -104,7 +104,7 @@ func TestRunnerReturnsWhileChildHoldsPipes(t *testing.T) {
 			defer close(done)
 			defer cleanup()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestRunnerProbe$")
-			cmd.Env = append(os.Environ(), "BERTHY_PIPE_PROBE=probe", "BERTHY_PIPE_ADDR="+ln.Addr().String(), "BERTHY_PIPE_CASE="+mode)
+			cmd.Env = append(os.Environ(), "KEDGR_PIPE_PROBE=probe", "KEDGR_PIPE_ADDR="+ln.Addr().String(), "KEDGR_PIPE_CASE="+mode)
 			mu.Lock()
 			if expired {
 				mu.Unlock()

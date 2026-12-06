@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strconv"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 // maxRunApps bounds the apps a deploy run may announce.

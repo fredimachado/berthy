@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // fakeRestorer is the agent's side of a restore.
@@ -328,14 +328,14 @@ func interruptedRestore(t *testing.T, docker *restoreDocker, label func(opID str
 }
 
 func TestAnInterruptedRestoreKeepsItsPartialVolumeAndRemovesItsHelperAtRecovery(t *testing.T) {
-	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{"other": {"berthy.restore-operation": "someone-else"}, "plain": nil}, containers: []engine.InventoryContainer{
-		{ID: "h1", State: "running", Labels: map[string]string{"berthy.environment": "test", "berthy.helper": "restore"}},
-		{ID: "h2", State: "running", Labels: map[string]string{"berthy.environment": "other-env", "berthy.helper": "restore"}},
-		{ID: "h3", State: "running", Labels: map[string]string{"berthy.environment": "test", "berthy.helper": "archive"}},
-		{ID: "app", State: "running", Labels: map[string]string{"berthy.environment": "test"}},
+	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{"other": {"kedgr.restore-operation": "someone-else"}, "plain": nil}, containers: []engine.InventoryContainer{
+		{ID: "h1", State: "running", Labels: map[string]string{"kedgr.environment": "test", "kedgr.helper": "restore"}},
+		{ID: "h2", State: "running", Labels: map[string]string{"kedgr.environment": "other-env", "kedgr.helper": "restore"}},
+		{ID: "h3", State: "running", Labels: map[string]string{"kedgr.environment": "test", "kedgr.helper": "archive"}},
+		{ID: "app", State: "running", Labels: map[string]string{"kedgr.environment": "test"}},
 	}}
 	_, got := interruptedRestore(t, docker, func(id string) map[string]string {
-		return map[string]string{"berthy.restore-operation": id}
+		return map[string]string{"kedgr.restore-operation": id}
 	})
 	if got.State != "interrupted" || got.Err != string(errRestoreInterrupted) || !PublicMessage(got.Err) {
 		t.Fatalf("recovered: %+v", got)
@@ -362,10 +362,10 @@ func TestRestoreRecoveryKeepsVolumeAndClaimsAndOnlyRemovesItsHelper(t *testing.T
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 1, Kind: restoreKind, Name: "new", Desired: []byte(`{"into":"new"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{"new": {"berthy.restore-operation": op.ID}}, containers: []engine.InventoryContainer{
-		{ID: "mine", Labels: map[string]string{"berthy.project": "shop", "berthy.environment": "test", "berthy.helper": "restore"}},
-		{ID: "other", Labels: map[string]string{"berthy.project": "other", "berthy.environment": "test", "berthy.helper": "restore"}},
-		{ID: "other-env", Labels: map[string]string{"berthy.project": "shop", "berthy.environment": "prod", "berthy.helper": "restore"}},
+	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{"new": {"kedgr.restore-operation": op.ID}}, containers: []engine.InventoryContainer{
+		{ID: "mine", Labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "test", "kedgr.helper": "restore"}},
+		{ID: "other", Labels: map[string]string{"kedgr.project": "other", "kedgr.environment": "test", "kedgr.helper": "restore"}},
+		{ID: "other-env", Labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.helper": "restore"}},
 	}}
 	calls := 0
 	c := Controller{Store: s, Engine: docker, Project: "shop", Environment: "test", Reserve: func(context.Context, []state.Claim) ([]state.Claim, error) { calls++; return nil, nil }, FinishReservation: func(context.Context, []state.Claim, []state.Claim, []state.Claim) error { calls++; return nil }}
@@ -408,7 +408,7 @@ func TestRestoreRecoveryKeepsClaimWhenVolumeIsAbsent(t *testing.T) {
 func TestRecoveryOfARestoreNeverRemovesAVolumeItDidNotCreate(t *testing.T) {
 	for name, label := range map[string]func(string) map[string]string{
 		"no labels":      func(string) map[string]string { return map[string]string{} },
-		"another op":     func(string) map[string]string { return map[string]string{"berthy.restore-operation": "someone-else"} },
+		"another op":     func(string) map[string]string { return map[string]string{"kedgr.restore-operation": "someone-else"} },
 		"no such volume": func(string) map[string]string { return nil },
 	} {
 		docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}}
@@ -428,7 +428,7 @@ func TestRecoveryOfARestoreNeverRemovesAVolumeItDidNotCreate(t *testing.T) {
 
 func TestRecoveryOfARestoreSaysWhenTheVolumeCouldNotBeRemoved(t *testing.T) {
 	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}, volumeErr: &engine.StatusError{Code: 409}}
-	_, got := interruptedRestore(t, docker, func(id string) map[string]string { return map[string]string{"berthy.restore-operation": id} })
+	_, got := interruptedRestore(t, docker, func(id string) map[string]string { return map[string]string{"kedgr.restore-operation": id} })
 	if got.State != "interrupted" || got.Err != string(errRestoreInterrupted) {
 		t.Fatalf("recovered: %+v", got)
 	}
@@ -447,7 +447,7 @@ func TestARestoreThatJournaledItsSuccessIsNotUndoneByRecovery(t *testing.T) {
 	}
 	c.Store.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 1, Kind: "restore", Name: "restored-1", Desired: []byte(`{"key":"k","into":"restored-1"}`)})
 	c.Store.MarkStep(ctx, op.ID, 1, "finished", []byte(`{"ok":true}`))
-	docker.volumes["restored-1"] = map[string]string{"berthy.restore-operation": op.ID}
+	docker.volumes["restored-1"] = map[string]string{"kedgr.restore-operation": op.ID}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}

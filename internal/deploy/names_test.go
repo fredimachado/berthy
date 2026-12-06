@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/scope"
-	"berthy/internal/session"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/scope"
+	"kedgr/internal/session"
 )
 
 // longestID is the longest hosted environment the agent accepts.

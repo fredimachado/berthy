@@ -23,10 +23,10 @@ apps:
         health:
           test: [CMD, curl]
 `
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.prod.yml"), []byte("protected: true\napps:\n  api:\n    roles:\n      web:\n        replicas: 2\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.prod.yml"), []byte("protected: true\napps:\n  api:\n    roles:\n      web:\n        replicas: 2\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "prod")
@@ -55,7 +55,7 @@ apps:
 	}
 	for _, input := range cases {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Load(dir, "dev"); err == nil {
@@ -151,7 +151,7 @@ telemetry:
   headers_secret: OTLP_HEADERS
 `
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "dev")
@@ -281,7 +281,7 @@ func TestDestinationRegionRules(t *testing.T) {
 }
 
 func TestDestinationBucketNameRules(t *testing.T) {
-	for _, bucket := range []string{"abc", "berthy-test", "backups.prod.1", strings.Repeat("a", 63)} {
+	for _, bucket := range []string{"abc", "kedgr-test", "backups.prod.1", strings.Repeat("a", 63)} {
 		if _, err := DecodeJSON([]byte(destinationManifest(s3Destination("", "", bucket)))); err != nil {
 			t.Errorf("bucket %q refused: %v", bucket, err)
 		}
@@ -313,7 +313,7 @@ destinations:
     access_key_secret: S3_ACCESS_KEY
     secret_key_secret: S3_SECRET_KEY
 `
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "prod")
@@ -369,7 +369,7 @@ apps:
     roles:
       web: {}
 `
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, env := range []string{"prod", strings.Repeat("a", 50), "a-1"} {
@@ -387,7 +387,7 @@ apps:
 func TestLoadRefusesAServiceNameOver63CharactersForThatEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	base := "project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadDetailed(dir, "prod"); err != nil {
@@ -397,7 +397,7 @@ func TestLoadRefusesAServiceNameOver63CharactersForThatEnvironment(t *testing.T)
 	_, err := LoadDetailed(dir, env)
 	m := Manifest{Project: "demo"}
 	ps, ok := err.(Problems)
-	if !ok || len(ps) != 1 || ps[0].Message != m.ServiceNameError(env, "api", "web") || ps[0].File != "berthy.yml" || ps[0].Line != 8 || ps[0].Path != "apps.api.roles.web" {
+	if !ok || len(ps) != 1 || ps[0].Message != m.ServiceNameError(env, "api", "web") || ps[0].File != "kedgr.yml" || ps[0].Line != 8 || ps[0].Path != "apps.api.roles.web" {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -405,7 +405,7 @@ func TestLoadRefusesAServiceNameOver63CharactersForThatEnvironment(t *testing.T)
 func TestLoadChecksManagedIngressConnectorServiceName(t *testing.T) {
 	dir := t.TempDir()
 	base := "project: demo\nnetwork: demo\ningress:\n  cloudflare:\n    account_id: acct\n    api_token_secret: CF_TOKEN\n    image: cloudflare/cloudflared:2026.11.0\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m := Manifest{Project: "demo"}
@@ -419,7 +419,7 @@ func TestLoadChecksManagedIngressConnectorServiceName(t *testing.T) {
 			continue
 		}
 		ps, ok := err.(Problems)
-		if !ok || len(ps) != 1 || ps[0].Path != "ingress.cloudflare" || ps[0].File != "berthy.yml" || ps[0].Line != 4 || ps[0].Message != m.ServiceNameError(env, ConnectorAppName, "connector") {
+		if !ok || len(ps) != 1 || ps[0].Path != "ingress.cloudflare" || ps[0].File != "kedgr.yml" || ps[0].Line != 4 || ps[0].Message != m.ServiceNameError(env, ConnectorAppName, "connector") {
 			t.Fatalf("64-character connector: %v (%+v)", err, ps)
 		}
 	}
@@ -431,7 +431,7 @@ func TestLoadChecksScopedVolumeIdentifierAtItsMount(t *testing.T) {
 			dir := t.TempDir()
 			volume := strings.Repeat("v", n)
 			base := fmt.Sprintf("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web:\n        volumes:\n          - %s:/data\n", volume)
-			if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 				t.Fatal(err)
 			}
 			_, err := LoadDetailed(dir, "prod")
@@ -442,7 +442,7 @@ func TestLoadChecksScopedVolumeIdentifierAtItsMount(t *testing.T) {
 				return
 			}
 			ps, ok := err.(Problems)
-			if !ok || len(ps) != 1 || ps[0].Path != "apps.api.roles.web.volumes.0" || ps[0].File != "berthy.yml" || ps[0].Line != 10 || !strings.Contains(ps[0].Message, "shorten the volume, project or environment") || !strings.Contains(ps[0].Message, "demo-prod_"+volume) {
+			if !ok || len(ps) != 1 || ps[0].Path != "apps.api.roles.web.volumes.0" || ps[0].File != "kedgr.yml" || ps[0].Line != 10 || !strings.Contains(ps[0].Message, "shorten the volume, project or environment") || !strings.Contains(ps[0].Message, "demo-prod_"+volume) {
 				t.Fatalf("129-character volume: %v (%+v)", err, ps)
 			}
 		})
@@ -452,7 +452,7 @@ func TestLoadChecksScopedVolumeIdentifierAtItsMount(t *testing.T) {
 func TestAManifestWithoutANetworkLoads(t *testing.T) {
 	dir := t.TempDir()
 	data := "project: shop\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(data), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(dir, "prod"); err != nil {
@@ -485,7 +485,7 @@ func TestLoadRejectsCollidingRoleDNSNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			doc := "project: shop\napps:\n" + tc.apps
-			if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(doc), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(doc), 0600); err != nil {
 				t.Fatal(err)
 			}
 			_, err := LoadDetailed(dir, "prod")
@@ -494,7 +494,7 @@ func TestLoadRejectsCollidingRoleDNSNames(t *testing.T) {
 				t.Fatalf("problems: %v", err)
 			}
 			wantPath := "apps." + strings.Replace(tc.second, "/", ".roles.", 1)
-			if ps[0].Path != wantPath || ps[0].File != "berthy.yml" || !strings.Contains(ps[0].Message, tc.first) || !strings.Contains(ps[0].Message, tc.second) || !strings.Contains(ps[0].Message, tc.clash) {
+			if ps[0].Path != wantPath || ps[0].File != "kedgr.yml" || !strings.Contains(ps[0].Message, tc.first) || !strings.Contains(ps[0].Message, tc.second) || !strings.Contains(ps[0].Message, tc.clash) {
 				t.Fatalf("problem: %+v", ps[0])
 			}
 		})
@@ -504,7 +504,7 @@ func TestLoadRejectsCollidingRoleDNSNames(t *testing.T) {
 func TestLoadAllowsANameThatMayBeABoundConnector(t *testing.T) {
 	dir := t.TempDir()
 	doc := "project: shop\ningress:\n  cloudflare:\n    account_id: acct\n    api_token_secret: CF_TOKEN\n    image: cloudflare/cloudflared:2026.11.0\napps:\n  shop-prod-ingress:\n    kind: image\n    image: alpine\n    roles:\n      connector: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(doc), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := LoadDetailed(dir, "prod")
@@ -533,7 +533,7 @@ func TestNetworkNameProblemsChecksEveryNameAfterAClash(t *testing.T) {
 func TestLoadAllowsAServiceNameThatMayBeBoundElsewhere(t *testing.T) {
 	dir := t.TempDir()
 	doc := "project: shop\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n  shop-prod-api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(doc), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadDetailed(dir, "prod"); err != nil {
@@ -554,7 +554,7 @@ func TestLoadRefusesSharedComposeProjects(t *testing.T) {
 			}
 			src += "  beta:\n    kind: compose\n    file: beta.yml\n    project_name: " + project + "\n"
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(src), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}
 			_, err := LoadDetailed(dir, "prod")

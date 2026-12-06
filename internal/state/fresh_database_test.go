@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/state"
+	"kedgr/internal/state"
 )
 
 func TestOpenRefusesFreshTestDatabase(t *testing.T) {

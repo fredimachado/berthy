@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"

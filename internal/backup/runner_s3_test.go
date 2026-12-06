@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
 
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"

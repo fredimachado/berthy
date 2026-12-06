@@ -1,4 +1,4 @@
-// Package version holds the version of this Berthy build. A release build stamps Version at link time; any other build
+// Package version holds the version of this Kedgr build. A release build stamps Version at link time; any other build
 // keeps "dev".
 package version
 
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Version is set at build time: go build -ldflags "-X berthy/internal/version.Version=v1.0.0". Unset, it is "dev".
+// Version is set at build time: go build -ldflags "-X kedgr/internal/version.Version=v1.0.0". Unset, it is "dev".
 var Version = "dev"
 
 // String is the version to show: Version, and for a dev build the commit it was built from when the build recorded one

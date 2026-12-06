@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 const (
@@ -71,7 +71,7 @@ func capDetail(s string) string {
 	return s
 }
 
-// driftApps are the deployed apps whose drift is checked: every applied app except the ingress connector, which Berthy
+// driftApps are the deployed apps whose drift is checked: every applied app except the ingress connector, which Kedgr
 // itself keeps.
 func driftApps(ctx context.Context, s *state.Store) ([]string, error) {
 	applied, err := s.AppliedApps(ctx)
@@ -87,8 +87,8 @@ func driftApps(ctx context.Context, s *state.Store) ([]string, error) {
 	return out, nil
 }
 
-// appDrift is the drift lines and the scaled roles that berthy describe shows for an app of the inventory, computed now. It
-// returns none for an app that Berthy did not deploy, while an operation runs on the app, and when the comparison cannot be made.
+// appDrift is the drift lines and the scaled roles that kedgr describe shows for an app of the inventory, computed now. It
+// returns none for an app that Kedgr did not deploy, while an operation runs on the app, and when the comparison cannot be made.
 func appDrift(ctx context.Context, d *deploy.Controller, app api.App) (lines, scaled []string) {
 	if d == nil || d.Store == nil {
 		return nil, nil

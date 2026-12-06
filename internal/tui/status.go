@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/lipgloss/v2"
@@ -66,11 +66,11 @@ func (s *statusModel) firstError() string {
 }
 
 // statusError is the refusal shown on the status line. The older-agent sentence is longer than the 60-cell clip, so a short
-// form keeps "berthy setup" on an 80-column startup view.
+// form keeps "kedgr setup" on an 80-column startup view.
 func statusError(s string) string {
 	s = sanitize(s)
 	if strings.Contains(s, agentclient.OlderAgentMessage) {
-		return "older agent; upgrade it with berthy setup"
+		return "older agent; upgrade it with kedgr setup"
 	}
 	return s
 }

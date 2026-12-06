@@ -1,10 +1,10 @@
 # fakeserver
 
-Disposable "fresh Linux servers" for testing `berthy setup`.
+Disposable "fresh Linux servers" for testing `kedgr setup`.
 
 Each server is a privileged systemd container built from `debian:12`. It has
 sshd, an `ops` user with passwordless `sudo`, a private address on a dedicated
-bridge network, and **no Docker**, so `berthy setup`'s "install Docker with the
+bridge network, and **no Docker**, so `kedgr setup`'s "install Docker with the
 official script" step runs for real. Docker and Swarm run nested inside it.
 
 ## Requirements
@@ -61,7 +61,7 @@ a server name made only of hex digits (`f1`, `abc`) could select any container o
 the daemon, including one that is not a fakeserver. The script refuses such names;
 use a name with another letter, e.g. `sf1`.
 
-## Pointing `berthy setup` at it
+## Pointing `kedgr setup` at it
 
 `start` creates a fixture home, `FS_HOME` (default `~/berthy-e2e/p5/home`):
 
@@ -74,12 +74,12 @@ FS_HOME/bin/ssh, FS_HOME/bin/scp wrappers that add -F FS_HOME/.ssh/config
 
 OpenSSH finds `~/.ssh/config` through the passwd entry, not `$HOME`, so setting
 `HOME` alone does not select this config. The wrappers fix that: put them first
-on `PATH` and `berthy setup`, which runs the operator's `ssh`, picks them up.
+on `PATH` and `kedgr setup`, which runs the operator's `ssh`, picks them up.
 
 ```
 export FS_HOME=~/berthy-e2e/p5/home
 export PATH="$FS_HOME/bin:$PATH" HOME="$FS_HOME"
-berthy setup --host ops@s1 ...      # ssh resolves "s1" from the fixture config
+kedgr setup --host ops@s1 ...      # ssh resolves "s1" from the fixture config
 ssh s1 -- sudo docker ps            # same config, by hand
 ```
 

@@ -85,7 +85,7 @@ func (h *Heartbeat) ping(ctx context.Context, target string) error {
 	if err != nil {
 		return errors.New("ping failed: invalid URL")
 	}
-	req.Header.Set("User-Agent", "berthy-heartbeat")
+	req.Header.Set("User-Agent", "kedgr-heartbeat")
 	client := h.Client
 	if client == nil {
 		client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

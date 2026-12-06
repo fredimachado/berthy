@@ -13,26 +13,26 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 const cannedDiagnostics = `{"operation_id":"op1","reason":"role web: task exited with code 1 (2 failed tasks)","diagnostics":[
  {"kind":"task","name":"proj-app-web","role":"web","task_id":"t2","container":"c2","state":"failed","error":"task: non-zero exit (1)","exit_code":1,"health":"unhealthy","health_log":[{"start":"2026-11-16T10:00:01Z","exit_code":1,"output":"connection refused"}],"logs":"2026-11-16T10:00:01Z stderr config: REQUIRED_SETTING is missing\n2026-11-16T10:00:02Z stdout \u001b[31mred\u001b[0m\n","truncated":true,"captured":"2026-11-16T10:00:05Z"},
- {"kind":"oneoff","name":"pre_hook","index":1,"container":"berthy-op1-10000","state":"exited","exit_code":3,"oom_killed":true,"logs":"migration 0042 failed: column exists\n","captured":"2026-11-16T10:00:06Z"}
+ {"kind":"oneoff","name":"pre_hook","index":1,"container":"kedgr-op1-10000","state":"exited","exit_code":3,"oom_killed":true,"logs":"migration 0042 failed: column exists\n","captured":"2026-11-16T10:00:06Z"}
 ]}`
 
 func diagnosticsConfig(t *testing.T, url string) string {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, url)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	return cfg
 }
 
@@ -68,7 +68,7 @@ func TestDiagnosticsCommandShowsFailedComposeUp(t *testing.T) {
 	ctx := context.Background()
 	deployToken := "bty.demo.dev." + strings.Repeat("b", 64)
 	viewToken := "bty.demo.dev." + strings.Repeat("c", 64)
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	for _, tc := range []struct {
 		name, secret, template, stderr, want string
 	}{
@@ -124,7 +124,7 @@ func TestDiagnosticsCommandShowsFailedComposeUp(t *testing.T) {
 			server := httptest.NewServer(agent.NewDeploymentHandler(cfg, nil, nil, c))
 			defer server.Close()
 			args := []string{"diagnostics", op.ID, "-e", "dev", "--config", diagnosticsConfig(t, server.URL)}
-			t.Setenv("BERTHY_TEST_TOKEN", viewToken)
+			t.Setenv("KEDGR_TEST_TOKEN", viewToken)
 			var out, errs bytes.Buffer
 			if code := Run(args, &out, &errs); code != 0 {
 				t.Fatalf("text diagnostics exit %d: %s", code, errs.String())
@@ -261,11 +261,11 @@ func TestFailedDeployPointsToItsDiagnostics(t *testing.T) {
 			}))
 			defer server.Close()
 			dir := t.TempDir()
-			os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
+			os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"), 0600)
 			args := append([]string{"deploy", "api", "-e", "dev", "--config", diagnosticsConfig(t, server.URL), "--manifest-dir", dir, "--version", "v1"}, tc.args...)
 			var out, errs bytes.Buffer
 			code := Run(args, &out, &errs)
-			hint := "diagnostics: berthy diagnostics op1 -e dev --project demo"
+			hint := "diagnostics: kedgr diagnostics op1 -e dev --project demo"
 			if tc.hint != (strings.Contains(out.String(), hint) || strings.Contains(errs.String(), hint)) {
 				t.Fatalf("hint expected %v:\nstdout %q\nstderr %q", tc.hint, out.String(), errs.String())
 			}
@@ -310,7 +310,7 @@ func TestFailedDeployDiagnosticsNamesResolvedProject(t *testing.T) {
 	dir := projectDirOf(t, "demo")
 	var out, errs bytes.Buffer
 	code := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "v1"}, &out, &errs)
-	if code != 1 || !strings.Contains(out.String(), "berthy diagnostics op1 -e dev --project demo") {
+	if code != 1 || !strings.Contains(out.String(), "kedgr diagnostics op1 -e dev --project demo") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 }

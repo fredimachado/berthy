@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestParseFileReadsTwoEnvironmentsOfOneProjectAndOneOfAnother(t *testing.T) {
@@ -15,11 +15,11 @@ func TestParseFileReadsTwoEnvironmentsOfOneProjectAndOneOfAnother(t *testing.T) 
 	b := []byte(`{
 		"listen": "127.0.0.1:9999",
 		"docker_socket": "/var/run/docker.sock",
-		"cluster": {"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},
+		"cluster": {"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},
 		"environments": [
-			{"project":"shop","environment":"prod","state_dir":"/var/lib/berthy/shop-prod","key_file":"/etc/berthy/shop-prod.key","protected":true,"network":"shop-prod","tokens":[{"digest":"` + d1 + `","scope":"admin"}]},
-			{"project":"shop","environment":"dev","state_dir":"/var/lib/berthy/shop-dev","key_file":"/etc/berthy/shop-dev.key","network":"shop-dev","tokens":[{"digest":"` + d2 + `","scope":"admin"}]},
-			{"project":"blog","environment":"prod","state_dir":"/var/lib/berthy/blog-prod","key_file":"/etc/berthy/blog-prod.key","network":"blog-prod","tokens":[{"digest":"` + d3 + `","scope":"admin"}]}
+			{"project":"shop","environment":"prod","state_dir":"/var/lib/kedgr/shop-prod","key_file":"/etc/kedgr/shop-prod.key","protected":true,"network":"shop-prod","tokens":[{"digest":"` + d1 + `","scope":"admin"}]},
+			{"project":"shop","environment":"dev","state_dir":"/var/lib/kedgr/shop-dev","key_file":"/etc/kedgr/shop-dev.key","network":"shop-dev","tokens":[{"digest":"` + d2 + `","scope":"admin"}]},
+			{"project":"blog","environment":"prod","state_dir":"/var/lib/kedgr/blog-prod","key_file":"/etc/kedgr/blog-prod.key","network":"blog-prod","tokens":[{"digest":"` + d3 + `","scope":"admin"}]}
 		]
 	}`)
 	f, err := ParseFile(b)
@@ -30,7 +30,7 @@ func TestParseFileReadsTwoEnvironmentsOfOneProjectAndOneOfAnother(t *testing.T) 
 		t.Fatalf("file %+v", f)
 	}
 	shopProd, shopDev, blogProd := f.Environments[0], f.Environments[1], f.Environments[2]
-	if shopProd.Project != "shop" || shopProd.Environment != "prod" || !shopProd.Protected || shopProd.StateDir != "/var/lib/berthy/shop-prod" || shopProd.KeyFile != "/etc/berthy/shop-prod.key" || shopProd.Network != "shop-prod" || len(shopProd.Tokens) != 1 || shopProd.Tokens[0].Digest != d1 {
+	if shopProd.Project != "shop" || shopProd.Environment != "prod" || !shopProd.Protected || shopProd.StateDir != "/var/lib/kedgr/shop-prod" || shopProd.KeyFile != "/etc/kedgr/shop-prod.key" || shopProd.Network != "shop-prod" || len(shopProd.Tokens) != 1 || shopProd.Tokens[0].Digest != d1 {
 		t.Errorf("shop/prod %+v", shopProd)
 	}
 	if shopDev.Project != "shop" || shopDev.Environment != "dev" || shopDev.Protected || shopDev.Network != "shop-dev" {
@@ -283,8 +283,8 @@ func testHosted(project, env, suffix string) Hosted {
 	return Hosted{
 		Project:     project,
 		Environment: env,
-		StateDir:    "/var/lib/berthy/" + suffix,
-		KeyFile:     "/etc/berthy/" + suffix + ".key",
+		StateDir:    "/var/lib/kedgr/" + suffix,
+		KeyFile:     "/etc/kedgr/" + suffix + ".key",
 		Network:     suffix,
 		Tokens:      []Token{{Digest: Digest(suffix), Scope: "admin"}},
 	}
@@ -294,7 +294,7 @@ func testFile(envs ...Hosted) File {
 	return File{
 		Listen:       "127.0.0.1:9999",
 		DockerSocket: "/var/run/docker.sock",
-		Cluster:      ClusterConfig{StateDir: "/var/lib/berthy/cluster/state", KeyFile: "/var/lib/berthy/cluster/key"},
+		Cluster:      ClusterConfig{StateDir: "/var/lib/kedgr/cluster/state", KeyFile: "/var/lib/kedgr/cluster/key"},
 		Environments: envs,
 	}
 }
@@ -311,11 +311,11 @@ func TestFileValidateRefusesANetworkOver63Characters(t *testing.T) {
 
 func TestFileValidateRefusesOverlappingHostedPaths(t *testing.T) {
 	first := testHosted("other", "prod", "other-prod")
-	first.StateDir = "/var/lib/berthy/other/state"
-	first.KeyFile = "/var/lib/berthy/environments/shop/prod/key.next"
+	first.StateDir = "/var/lib/kedgr/other/state"
+	first.KeyFile = "/var/lib/kedgr/environments/shop/prod/key.next"
 	second := testHosted("shop", "prod", "shop-prod")
-	second.StateDir = "/var/lib/berthy/environments/shop/prod/state"
-	second.KeyFile = "/var/lib/berthy/environments/shop/prod/key"
+	second.StateDir = "/var/lib/kedgr/environments/shop/prod/state"
+	second.KeyFile = "/var/lib/kedgr/environments/shop/prod/key"
 	for _, tc := range []struct {
 		name string
 		a, b Hosted

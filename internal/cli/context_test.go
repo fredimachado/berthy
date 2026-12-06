@@ -16,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
 )
 
 func TestContextAddWritesAnEntryThatTheOtherCommandsUse(t *testing.T) {
@@ -272,7 +272,7 @@ func TestContextCommandsContactNoAgent(t *testing.T) {
 
 func TestContextListReportsNoContexts(t *testing.T) {
 	isolatedUserConfig(t)
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
 	dir := t.TempDir()
 	empty := filepath.Join(dir, "empty.json")
 	if err := os.WriteFile(empty, []byte(`{"projects":{}}`), 0o600); err != nil {

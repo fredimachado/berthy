@@ -170,7 +170,7 @@ func TestConnectionDiagnosticsDoNotFormatErrors(t *testing.T) {
 	}
 	var target types.Object
 	for _, pkg := range loaded {
-		if pkg.PkgPath == "berthy/internal/agentclient" {
+		if pkg.PkgPath == "kedgr/internal/agentclient" {
 			target = pkg.Types.Scope().Lookup("ConnectionMessage")
 		}
 	}

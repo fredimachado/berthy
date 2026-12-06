@@ -6,7 +6,7 @@ import (
 	"os"
 	"sort"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 func names(dir, project, environment, selected string) ([]string, error) {

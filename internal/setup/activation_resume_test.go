@@ -26,7 +26,7 @@ func newResumeFixture(t *testing.T, state string) resumeFixture {
 	}
 	shellClock(t, tools)
 	shellTool(t, tools, "systemctl", `word=$(/bin/cat "$STATE"); echo "systemctl $* state=$word" >> "$CALLS"; case "$1" in show) echo active;; esac`)
-	shellTool(t, tools, "berthy.setup-probe", `[ "$(/bin/cat "$BIN")" = old-bin ] || { `+expireProbe+`; }`)
+	shellTool(t, tools, "kedgr.setup-probe", `[ "$(/bin/cat "$BIN")" = old-bin ] || { `+expireProbe+`; }`)
 	shellTool(t, tools, "mv", `word=$(/bin/cat "$STATE"); echo "mv $* state=$word" >> "$CALLS"; exec /bin/mv "$@"`)
 	return f
 }
@@ -37,7 +37,7 @@ func (f resumeFixture) run(t *testing.T, script string, args ...string) (int, st
 
 func (f resumeFixture) runInput(t *testing.T, script string, input io.Reader, args ...string) (int, string, string, string) {
 	t.Helper()
-	script = strings.NewReplacer(guardState, f.state, guardLock, f.lock, guardProbePath, filepath.Join(f.tools, "berthy.setup-probe")).Replace(script)
+	script = strings.NewReplacer(guardState, f.state, guardLock, f.lock, guardProbePath, filepath.Join(f.tools, "kedgr.setup-probe")).Replace(script)
 	cmd := exec.Command("sh", append([]string{"-c", script, "guard"}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+f.tools+":"+os.Getenv("PATH"), "STATE="+f.state, "CALLS="+f.calls, "BIN="+f.bin, "CLOCK="+filepath.Join(f.dir, "clock"))
 	cmd.Stdin = input
@@ -65,7 +65,7 @@ case "$1" in
       --property=SubState) echo auto-restart ;;
     esac ;;
 esac`)
-	shellTool(t, f.tools, "berthy.setup-probe", `
+	shellTool(t, f.tools, "kedgr.setup-probe", `
 if [ "$(cat "$BIN")" = old-bin ]; then exit 0; fi
 n=0; [ ! -f "$CALLS.restarts" ] || n=$(cat "$CALLS.restarts")
 echo $((n+1)) > "$CALLS.restarts"
@@ -88,7 +88,7 @@ func TestGuardKeepsSlowOrRecoveredAgent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResumeFixture(t, "pending")
 			shellTool(t, f.tools, "systemctl", tc.systemctl)
-			shellTool(t, f.tools, "berthy.setup-probe", tc.probe)
+			shellTool(t, f.tools, "kedgr.setup-probe", tc.probe)
 			code, out, state, _ := f.run(t, guardScript(f.bin, f.cfg, Staged{Binary: true}, "x", 90), "yes", "no")
 			if code != 0 || state != "kept" {
 				t.Fatalf("code=%d output=%q state=%q, want healthy candidate kept", code, out, state)
@@ -100,11 +100,11 @@ func TestGuardKeepsSlowOrRecoveredAgent(t *testing.T) {
 func TestGuardStopsTimerAfterRecordingResult(t *testing.T) {
 	f := newResumeFixture(t, "pending")
 	code, out, state, calls := f.run(t, guardScript(f.bin, f.cfg, Staged{Binary: true, Config: true}, "x", 1), "yes", "yes", "now")
-	if code != 0 || state != "restored" || !strings.Contains(calls, "systemctl stop berthy-activation-guard.timer state=restored") {
+	if code != 0 || state != "restored" || !strings.Contains(calls, "systemctl stop kedgr-activation-guard.timer state=restored") {
 		t.Fatalf("code=%d output=%q state=%q calls=%q", code, out, state, calls)
 	}
 	for _, line := range strings.Split(calls, "\n") {
-		if strings.HasPrefix(line, "systemctl stop berthy-activation-guard.timer ") && !strings.HasSuffix(line, "state=restored") {
+		if strings.HasPrefix(line, "systemctl stop kedgr-activation-guard.timer ") && !strings.HasSuffix(line, "state=restored") {
 			t.Fatalf("timer stopped before final result: %s", line)
 		}
 	}
@@ -115,9 +115,9 @@ func TestGuardResumesInterruptedRecovery(t *testing.T) {
 	os.Remove(f.bin + ".prev")
 	code, out, state, calls := f.run(t, guardScript(f.bin, f.cfg, Staged{Binary: true, Config: true}, "x", 1), "yes", "yes")
 	cfg, _ := os.ReadFile(f.cfg)
-	restart := strings.Index(calls, "systemctl restart berthy")
+	restart := strings.Index(calls, "systemctl restart kedgr")
 	move := strings.Index(calls, "mv -f "+f.cfg+".prev "+f.cfg)
-	if code != 0 || state != "restored" || string(cfg) != "old-cfg" || move < 0 || !strings.Contains(calls, "mv -f "+f.cfg+".prev "+f.cfg+" state=recovering") || restart < move || strings.Count(calls, "systemctl restart berthy") != 1 {
+	if code != 0 || state != "restored" || string(cfg) != "old-cfg" || move < 0 || !strings.Contains(calls, "mv -f "+f.cfg+".prev "+f.cfg+" state=recovering") || restart < move || strings.Count(calls, "systemctl restart kedgr") != 1 {
 		t.Fatalf("code=%d output=%q state=%q cfg=%q calls=%q", code, out, state, cfg, calls)
 	}
 }
@@ -132,11 +132,11 @@ func TestGuardNowRunsRecoveryBeforeRestart(t *testing.T) {
 			code, out, state, calls := f.run(t, guardScript(f.bin, f.cfg, Staged{Binary: true, Config: true}, "x", 1), arg, "no", "now")
 			if previous {
 				move := strings.Index(calls, "mv -f "+f.bin+".prev "+f.bin)
-				restart := strings.Index(calls, "systemctl restart berthy")
-				if code != 0 || state != "restored" || move < 0 || !strings.Contains(calls, "mv -f "+f.bin+".prev "+f.bin+" state=recovering") || restart < move || strings.Count(calls, "systemctl restart berthy") != 1 {
+				restart := strings.Index(calls, "systemctl restart kedgr")
+				if code != 0 || state != "restored" || move < 0 || !strings.Contains(calls, "mv -f "+f.bin+".prev "+f.bin+" state=recovering") || restart < move || strings.Count(calls, "systemctl restart kedgr") != 1 {
 					t.Fatalf("code=%d out=%q state=%q calls=%q", code, out, state, calls)
 				}
-			} else if code != 0 || state != "stopped" || !strings.Contains(calls, "systemctl stop berthy state=recovering") || strings.Contains(calls, "systemctl restart berthy") {
+			} else if code != 0 || state != "stopped" || !strings.Contains(calls, "systemctl stop kedgr state=recovering") || strings.Contains(calls, "systemctl restart kedgr") {
 				t.Fatalf("code=%d out=%q state=%q calls=%q", code, out, state, calls)
 			}
 		})
@@ -152,9 +152,9 @@ func TestGuardNowLeavesFinalStateAlone(t *testing.T) {
 func TestConfirmedWriteFailureHasDistinctExit(t *testing.T) {
 	f := newResumeFixture(t, "pending")
 	shellTool(t, f.tools, "mktemp", "exit 1")
-	shellTool(t, f.tools, "berthy.setup-probe", "exit 0")
+	shellTool(t, f.tools, "kedgr.setup-probe", "exit 0")
 	code, out, state, calls := f.run(t, restartScript("x", 1))
-	if code != 4 || state != "pending" || strings.Contains(calls, "systemctl stop berthy-activation-guard.timer") {
+	if code != 4 || state != "pending" || strings.Contains(calls, "systemctl stop kedgr-activation-guard.timer") {
 		t.Fatalf("code=%d output=%q state=%q calls=%q", code, out, state, calls)
 	}
 }
@@ -173,7 +173,7 @@ func (r *recordFailureRunner) Run(_ context.Context, s string, _ io.Reader) (Res
 		}
 		return Result{}, nil
 	}
-	if strings.Contains(s, "systemctl restart berthy") {
+	if strings.Contains(s, "systemctl restart kedgr") {
 		return Result{Code: 4}, nil
 	}
 	return Result{}, nil
@@ -209,7 +209,7 @@ func TestPriorRecoveryResultsIncludeJournal(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "last agent log") {
 				t.Fatalf("missing journal: %v", err)
 			}
-			if len(r.calls) != 3 || r.calls[2] != "journalctl -u berthy -n 20 --no-pager -o cat 2>&1" {
+			if len(r.calls) != 3 || r.calls[2] != "journalctl -u kedgr -n 20 --no-pager -o cat 2>&1" {
 				t.Fatalf("calls=%q", r.calls)
 			}
 		})

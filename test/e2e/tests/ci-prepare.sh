@@ -21,7 +21,7 @@ fi
 : > "$CALLS"
 bash "$DIR/ci-prepare.sh" 00-smoke 43-guided-setup >/dev/null
 grep -q 'berthy-fakeserver:debian12' "$CALLS"
-for scenario in 79-setup-state-rollback 80-setup-v080-config; do
+for scenario in 79-setup-state-rollback 94-release-skew; do
   : > "$CALLS"
   bash "$DIR/ci-prepare.sh" "$scenario" >/dev/null
   if ! grep -q '^build .*berthy-fakeserver:debian12' "$CALLS"; then

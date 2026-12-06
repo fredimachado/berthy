@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/releasesig"
+	"kedgr/internal/releasesig"
 )
 
 // testReleaseSeed signs the releases of the fake server. It exists only in tests: a release CLI trusts releasesig.Keys.
@@ -36,7 +36,7 @@ type fakeRelease struct {
 var releaseBinary = []byte("\x7fELF the released agent")
 
 func releaseSums(bin []byte) []byte {
-	return []byte(sha256Hex(bin) + "  berthy-linux-amd64\n" + strings.Repeat("5", 64) + "  berthy-linux-arm64\n")
+	return []byte(sha256Hex(bin) + "  kedgr-linux-amd64\n" + strings.Repeat("5", 64) + "  kedgr-linux-arm64\n")
 }
 
 func (r *fakeRelease) checksums() []byte {
@@ -49,7 +49,7 @@ func (r *fakeRelease) checksums() []byte {
 var (
 	releaseURL    = regexp.MustCompile(`'(https?://[^']+)'`)
 	scriptDigest  = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
-	releaseScript = regexp.MustCompile(`curl -fsSLI|--spider|# release file|\.berthy-download\.`)
+	releaseScript = regexp.MustCompile(`curl -fsSLI|--spider|# release file|\.kedgr-download\.`)
 )
 
 // answer serves one release script: an existence probe, a file the CLI reads, or the download.
@@ -79,7 +79,7 @@ func (r *fakeRelease) answer(script string) Result {
 			return Result{Stdout: releasesig.Sign(testReleaseSeed, v, r.checksums())}
 		}
 		return Result{Code: 22, Stderr: []byte("404")}
-	case strings.Contains(script, ".berthy-download."):
+	case strings.Contains(script, ".kedgr-download."):
 		served := releaseBinary
 		if r.served != nil {
 			served = r.served
@@ -131,7 +131,7 @@ func TestReleaseDownloadUsesTheDigestTheCLIVerified(t *testing.T) {
 			t.Errorf("the CLI did not read %s", name)
 		}
 	}
-	c, ok := f.find(".berthy-download.")
+	c, ok := f.find(".kedgr-download.")
 	if !ok {
 		t.Fatal("no download")
 	}
@@ -142,7 +142,7 @@ func TestReleaseDownloadUsesTheDigestTheCLIVerified(t *testing.T) {
 
 func TestReleaseDownloadAcceptsABinaryModeEntry(t *testing.T) {
 	f := setUpAgent(t, elfFile(t, emX86))
-	f.release().sums = []byte(sha256Hex(releaseBinary) + " *berthy-linux-amd64\n")
+	f.release().sums = []byte(sha256Hex(releaseBinary) + " *kedgr-linux-amd64\n")
 	s, got := releaseRun(t, f, false, nil)
 	if r := stepOf(t, got, "binary"); r.Status != StatusChanged || !s.staged.Binary {
 		t.Fatalf("binary = %+v", r)
@@ -163,13 +163,13 @@ func TestReleaseDownloadRefusals(t *testing.T) {
 		{"a binary swapped after the check", fakeRelease{served: []byte("\x7fELF another agent")}, nil, "binary", "downloading v1.2.3: checksum mismatch"},
 		{"a missing signature", fakeRelease{missing: "checksums.txt.sig"}, nil, "check", "cannot fetch release v1.2.3 asset checksums.txt.sig"},
 		{"a missing checksums.txt", fakeRelease{missing: "checksums.txt"}, nil, "check", "cannot fetch release v1.2.3 asset checksums.txt"},
-		{"a signature for another version", fakeRelease{signVersion: "v1.2.2"}, nil, "check", "checksums.txt of release v1.2.3 is not signed by a Berthy release key"},
-		{"a changed checksums.txt", fakeRelease{sums: changed, sig: releasesig.Sign(testReleaseSeed, "v1.2.3", sums)}, nil, "check", "checksums.txt of release v1.2.3 is not signed by a Berthy release key"},
-		{"a signature by another key", fakeRelease{sig: releasesig.Sign(otherKey.Seed(), "v1.2.3", sums)}, nil, "check", "checksums.txt of release v1.2.3 is not signed by a Berthy release key"},
+		{"a signature for another version", fakeRelease{signVersion: "v1.2.2"}, nil, "check", "checksums.txt of release v1.2.3 is not signed by a Kedgr release key"},
+		{"a changed checksums.txt", fakeRelease{sums: changed, sig: releasesig.Sign(testReleaseSeed, "v1.2.3", sums)}, nil, "check", "checksums.txt of release v1.2.3 is not signed by a Kedgr release key"},
+		{"a signature by another key", fakeRelease{sig: releasesig.Sign(otherKey.Seed(), "v1.2.3", sums)}, nil, "check", "checksums.txt of release v1.2.3 is not signed by a Kedgr release key"},
 		{"a malformed signature", fakeRelease{sig: []byte("not a signature\n")}, nil, "check", "checksums.txt.sig of release v1.2.3 is not a signature"},
-		{"no entry for the asset", fakeRelease{sums: []byte(strings.Repeat("5", 64) + "  berthy-linux-arm64\n")}, nil, "check", "the signed checksums.txt of release v1.2.3 has no entry for berthy-linux-amd64"},
-		{"two entries for the asset", fakeRelease{sums: append(bytes.Clone(sums), sums...)}, nil, "check", "the signed checksums.txt of release v1.2.3 has more than one entry for berthy-linux-amd64"},
-		{"a CLI with no release key", fakeRelease{}, func(s *Session) { s.releaseKeys = []ed25519.PublicKey{} }, "check", "this CLI has no release signing key to verify release v1.2.3: pass --binary with a Linux amd64 build of Berthy"},
+		{"no entry for the asset", fakeRelease{sums: []byte(strings.Repeat("5", 64) + "  kedgr-linux-arm64\n")}, nil, "check", "the signed checksums.txt of release v1.2.3 has no entry for kedgr-linux-amd64"},
+		{"two entries for the asset", fakeRelease{sums: append(bytes.Clone(sums), sums...)}, nil, "check", "the signed checksums.txt of release v1.2.3 has more than one entry for kedgr-linux-amd64"},
+		{"a CLI with no release key", fakeRelease{}, func(s *Session) { s.releaseKeys = []ed25519.PublicKey{} }, "check", "this CLI has no release signing key to verify release v1.2.3: pass --binary with a Linux amd64 build of Kedgr"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setUpAgent(t, elfFile(t, emX86))
@@ -205,7 +205,7 @@ func TestBinaryFlagSkipsTheReleaseSignature(t *testing.T) {
 	s.releaseKeys = []ed25519.PublicKey{}
 	var got []StepResult
 	Run(context.Background(), s, []Step{{"connect", connectStep}, {"check", checkStep}, {"binary", binaryStep}}, func(r StepResult) { got = append(got, r) })
-	if r := stepOf(t, got, "binary"); r.Status != StatusChanged || !strings.HasPrefix(r.Detail, "uploaded --binary berthy, sha256 ") {
+	if r := stepOf(t, got, "binary"); r.Status != StatusChanged || !strings.HasPrefix(r.Detail, "uploaded --binary kedgr, sha256 ") {
 		t.Fatalf("binary = %+v", r)
 	}
 	for _, sc := range f.scripts() {
@@ -239,7 +239,7 @@ func TestReleaseWithNoKeyRefusesBeforeAnyReleaseRequest(t *testing.T) {
 	f.release().missing = "checksums.txt.sig"
 	s, got := releaseRun(t, f, false, func(s *Session) { s.releaseKeys = []ed25519.PublicKey{} })
 	r := stepOf(t, got, "check")
-	if r.Status != StatusFailed || r.Detail != "this CLI has no release signing key to verify release v1.2.3: pass --binary with a Linux amd64 build of Berthy" {
+	if r.Status != StatusFailed || r.Detail != "this CLI has no release signing key to verify release v1.2.3: pass --binary with a Linux amd64 build of Kedgr" {
 		t.Fatalf("check = %+v", r)
 	}
 	if s.staged.Binary {
@@ -266,7 +266,7 @@ func TestDownloadScriptStagesOnlyTheVerifiedFile(t *testing.T) {
 	}
 	root := t.TempDir()
 	release := filepath.Join(root, "release", "v1.2.3")
-	bin := filepath.Join(root, "bin", "berthy")
+	bin := filepath.Join(root, "bin", "kedgr")
 	for _, dir := range []string{release, filepath.Dir(bin)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -286,12 +286,12 @@ func TestDownloadScriptStagesOnlyTheVerifiedFile(t *testing.T) {
 		}
 		return b
 	}
-	write(filepath.Join(release, "berthy-linux-amd64"), releaseBinary)
+	write(filepath.Join(release, "kedgr-linux-amd64"), releaseBinary)
 	live := []byte("the live agent")
 	write(bin, live)
 	download := func(digest string) (string, error) {
 		t.Helper()
-		script := downloadScript("file://"+release, "berthy-linux-amd64", "curl", digest)
+		script := downloadScript("file://"+release, "kedgr-linux-amd64", "curl", digest)
 		if strings.Count(script, binPath) < 2 {
 			t.Fatalf("the script no longer names %s twice:\n%s", binPath, script)
 		}
@@ -303,7 +303,7 @@ func TestDownloadScriptStagesOnlyTheVerifiedFile(t *testing.T) {
 	}
 	leftovers := func() {
 		t.Helper()
-		if m, _ := filepath.Glob(filepath.Join(filepath.Dir(bin), ".berthy-download.*")); len(m) != 0 {
+		if m, _ := filepath.Glob(filepath.Join(filepath.Dir(bin), ".kedgr-download.*")); len(m) != 0 {
 			t.Errorf("the download left %v", m)
 		}
 	}

@@ -14,7 +14,7 @@ svc="$PROJECT-$ENVN-web-main"
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy v1" 0 "$code" "$out"
 spec=$(service_spec "$svc")
-expect_not_contains "a service made by Berthy has no user" "$spec" '"User"'
+expect_not_contains "a service made by Kedgr has no user" "$spec" '"User"'
 
 # 2. Someone changes the running service by hand. The task it starts may not become healthy, so the update does not wait.
 out=$(d service update --detach --user 0:0 --hostname handmade "$svc" 2>&1); code=$?
@@ -53,7 +53,7 @@ spec=$(service_spec "$svc")
 expect_not_contains "the user is gone with the key" "$spec" '"User"'
 
 # 7. The plan of an adoption lists what the first deploy drops from a service another tool made.
-# It carries no Berthy label, so the fixture does not remove it: the scenario removes it before it starts and when it ends.
+# It carries no Kedgr label, so the fixture does not remove it: the scenario removes it before it starts and when it ends.
 legacy="$PROJECT-legacy"
 d service rm "$legacy" >/dev/null 2>&1
 trap 'd service rm "$legacy" >/dev/null 2>&1' EXIT

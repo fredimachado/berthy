@@ -35,14 +35,14 @@ out=$(adm deploy db --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy the Compose app" 0 "$code" "$out"
 
 # session_containers: the ids of the containers of run sessions on the daemon, one per line.
-session_containers() { d ps -aq --filter label=berthy.environment=$ENVN --filter label=berthy.session; }
+session_containers() { d ps -aq --filter label=kedgr.environment=$ENVN --filter label=kedgr.session; }
 
 # wait_running_session: waits until a run session's container runs, and then a moment more, so the session is open and its
 # start is recorded.
 wait_running_session() {
   local i
   for i in $(seq 1 40); do
-    [ -n "$(d ps -q --filter label=berthy.environment=$ENVN --filter label=berthy.session --filter status=running)" ] && break
+    [ -n "$(d ps -q --filter label=kedgr.environment=$ENVN --filter label=kedgr.session --filter status=running)" ] && break
     sleep 0.25
   done
   sleep 1
@@ -84,7 +84,7 @@ out=$(drive run "$BIN run web -i -e $ENVN --config $RUN/admin.json -- sh" <<'JSO
 [
   {"wait_text": "#", "timeout": "30s"},
   {"sleep": "500ms"},
-  {"type": "echo role-$BERTHY_ROLE v-$BERTHY_VERSION"}, {"keys": ["enter"]},
+  {"type": "echo role-$KEDGR_ROLE v-$KEDGR_VERSION"}, {"keys": ["enter"]},
   {"wait_text": "role-main v-v1"},
   {"type": "stty size"}, {"keys": ["enter"]},
   {"wait_text": "40 120"},

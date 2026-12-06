@@ -4,7 +4,7 @@ Run on a Linux host with an isolated Swarm manager, a dedicated Docker socket,
 the pinned Alpine and nginx images available locally, Go, Python 3 and Bash.
 This creates and removes a uniquely named service, overlay network and proxy on
 the specified daemon. It writes raw traces and the fixture binary under
-`/var/tmp/berthy-ingress-*`; remove those directories when no longer needed.
+`/var/tmp/kedgr-ingress-*`; remove those directories when no longer needed.
 
 ```sh
 DOCKER_HOST=unix:///var/tmp/berthy-phase1/docker.sock \

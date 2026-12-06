@@ -7,7 +7,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"berthy/internal/metrics"
+	"kedgr/internal/metrics"
 )
 
 // instruments are the observable instruments of one meter provider. Each is read at export time from the collector's
@@ -61,10 +61,10 @@ func newInstruments(meter metric.Meter) (*instruments, []metric.Observable, erro
 	if in.filesystemUsage, err = meter.Int64ObservableGauge("system.filesystem.usage", metric.WithUnit("By"), metric.WithDescription("Bytes used (state used) or available to users (state free) on each mount")); err != nil {
 		return nil, nil, err
 	}
-	if in.filesystemInodesTotal, err = meter.Int64ObservableGauge("berthy.filesystem.inodes.total", metric.WithUnit("{inode}"), metric.WithDescription("Total inodes on each mount")); err != nil {
+	if in.filesystemInodesTotal, err = meter.Int64ObservableGauge("kedgr.filesystem.inodes.total", metric.WithUnit("{inode}"), metric.WithDescription("Total inodes on each mount")); err != nil {
 		return nil, nil, err
 	}
-	if in.filesystemInodesFree, err = meter.Int64ObservableGauge("berthy.filesystem.inodes.free", metric.WithUnit("{inode}"), metric.WithDescription("Free inodes on each mount")); err != nil {
+	if in.filesystemInodesFree, err = meter.Int64ObservableGauge("kedgr.filesystem.inodes.free", metric.WithUnit("{inode}"), metric.WithDescription("Free inodes on each mount")); err != nil {
 		return nil, nil, err
 	}
 	if in.diskIO, err = meter.Int64ObservableCounter("system.disk.io", metric.WithUnit("By"), metric.WithDescription("Bytes read and written by whole physical disks since boot")); err != nil {
@@ -88,7 +88,7 @@ func newInstruments(meter metric.Meter) (*instruments, []metric.Observable, erro
 	if in.containerDisk, err = meter.Int64ObservableCounter("container.disk.io", metric.WithUnit("By"), metric.WithDescription("Block I/O bytes read and written by a container")); err != nil {
 		return nil, nil, err
 	}
-	if in.checkState, err = meter.Int64ObservableGauge("berthy.check.state", metric.WithDescription("State of a check: ok 0, warning 1, critical 2, unknown -1")); err != nil {
+	if in.checkState, err = meter.Int64ObservableGauge("kedgr.check.state", metric.WithDescription("State of a check: ok 0, warning 1, critical 2, unknown -1")); err != nil {
 		return nil, nil, err
 	}
 	observables := []metric.Observable{
@@ -136,7 +136,7 @@ func (e *Exporter) observe(ctx context.Context, o metric.Observer, in *instrumen
 	}
 	for _, c := range states {
 		if v, ok := checkValue(c.State); ok {
-			o.ObserveInt64(in.checkState, v, metric.WithAttributes(attribute.String("berthy.check", c.Name)))
+			o.ObserveInt64(in.checkState, v, metric.WithAttributes(attribute.String("kedgr.check", c.Name)))
 		}
 	}
 }

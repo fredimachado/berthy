@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 binary, mcp_driver, run, project, environment, origin, manifest, digest, progress_driver = sys.argv[1:]
 run = Path(run)
 prefix = f'/v1/projects/{project}/environments/{environment}/'
-token = os.environ['BERTHY_ADMIN_TOKEN']
+token = os.environ['KEDGR_ADMIN_TOKEN']
 watchdog = 120
 
 
@@ -279,7 +279,7 @@ def check_mcp_watch(mode):
         scope = f"{watch.operation} -e {environment} --project {project} --config {config_arg}"
         expected = ('agent returned HTTP 403: watch fixture refused status',
                     f'watch lost; operation {watch.operation} may continue',
-                    f'inspect: berthy diagnostics {scope}', f'cancel: berthy cancel {scope}')
+                    f'inspect: kedgr diagnostics {scope}', f'cancel: kedgr cancel {scope}')
         assert all(line in answer['text'].splitlines() for line in expected), 'MCP refusal lacked scoped recovery guidance'
         print('  PASS  MCP: one refused status GET, unknown outcome with recovery commands', flush=True)
     else:

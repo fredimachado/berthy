@@ -10,29 +10,29 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
 )
 
 // Where the agent lives on the server.
 const (
-	binPath        = "/usr/local/bin/berthy"
+	binPath        = "/usr/local/bin/kedgr"
 	guardProbePath = binPath + ".setup-probe"
-	agentConfigDir = "/etc/berthy"
-	configPath     = "/etc/berthy/agent.json"
-	unitPath       = "/etc/systemd/system/berthy.service"
-	dataDir        = "/var/lib/berthy"
+	agentConfigDir = "/etc/kedgr"
+	configPath     = "/etc/kedgr/agent.json"
+	unitPath       = "/etc/systemd/system/kedgr.service"
+	dataDir        = "/var/lib/kedgr"
 )
 
 // guardUnit names the transient rollback unit.
-const guardUnit = "berthy-activation-guard"
+const guardUnit = "kedgr-activation-guard"
 
 // guardPath holds the root-only guard script on tmpfs.
-const guardPath = "/run/berthy-activation-guard.sh"
+const guardPath = "/run/kedgr-activation-guard.sh"
 
 // guardState and guardLock are shared by setup and the server timer.
-const guardState = "/run/berthy-activation-guard.state"
-const guardLock = "/run/berthy-activation-guard.lock"
+const guardState = "/run/kedgr-activation-guard.state"
+const guardLock = "/run/kedgr-activation-guard.lock"
 
 const guardDecided = 3
 const guardRecordFailed = 4
@@ -47,8 +47,8 @@ const recoveryUncertain = "setup may have started recovery; the server finishes 
 // guardDelay allows time for activation and its own rollback.
 func guardDelay(secs int) int { return 2*secs + 60 }
 
-// Staged says what a run left next to the live files for Activate to put in place: the binary as /usr/local/bin/berthy.new
-// and the configuration as /etc/berthy/agent.json.new.
+// Staged says what a run left next to the live files for Activate to put in place: the binary as /usr/local/bin/kedgr.new
+// and the configuration as /etc/kedgr/agent.json.new.
 type Staged struct {
 	Binary, Config    bool
 	Added             *scope.ID
@@ -79,7 +79,7 @@ func activationFailure(err error, outcome ConfigOutcome) error {
 	return &ActivateError{Message: err.Error(), Cause: err, ConfigOutcome: outcome}
 }
 
-const probeAsAgent = "setpriv --reuid=berthy --regid=berthy --clear-groups "
+const probeAsAgent = "setpriv --reuid=kedgr --regid=kedgr --clear-groups "
 
 func selectProbeScript(staged Staged) string {
 	candidates := shellQuote(binPath) + " " + shellQuote(guardProbePath)
@@ -91,13 +91,13 @@ func selectProbeScript(staged Staged) string {
   trap 'rm -f "$marker"' EXIT
   ulimit -f 1 || exit 1
   timeout --kill-after=1s 3s ` + probeAsAgent + `"$1" agent setup-probe version </dev/null >"$marker" || exit 1
-  printf 'berthy-setup-probe/1\n' | cmp -s - "$marker"
+  printf 'kedgr-setup-probe/1\n' | cmp -s - "$marker"
 )
 for probe_bin in ` + candidates + `; do
   if [ -x "$probe_bin" ] && can_probe "$probe_bin" 2>/dev/null; then break; fi
   probe_bin=
 done
-if [ -z "$probe_bin" ]; then echo 'a probe-capable Berthy build is needed' >&2; exit 1; fi
+if [ -z "$probe_bin" ]; then echo 'a probe-capable Kedgr build is needed' >&2; exit 1; fi
 `
 }
 
@@ -134,7 +134,7 @@ func healthProbeCommand(listen, timeout string) string {
 func waitScriptWithProbe(probe string, secs int, success string) string {
 	return fmt.Sprintf("end=$(( $(date +%%s) + %d ))\n", secs) +
 		"while :; do\n" +
-		"  active_state=$(systemctl show --property=ActiveState --value berthy) || exit 1\n" +
+		"  active_state=$(systemctl show --property=ActiveState --value kedgr) || exit 1\n" +
 		"  case \"$active_state\" in active|activating|reloading) ;; *) exit 1 ;; esac\n" +
 		"  left=$((end - $(date +%s)))\n" +
 		"  [ \"$left\" -gt 0 ] || break\n" +
@@ -156,7 +156,7 @@ func wholeSeconds(d time.Duration) int {
 
 // Activate puts a staged agent in place and restarts the service, then waits until the agent answers /healthz on its listen
 // address. staged says which of the binary and the configuration the caller staged; a service with nothing staged is only
-// restarted. The previous binary and configuration are kept as berthy.prev and agent.json.prev for one generation.
+// restarted. The previous binary and configuration are kept as kedgr.prev and agent.json.prev for one generation.
 // The caller prepares the retained probe unless a binary replacement captures previous state in the swap.
 //
 // If the agent does not answer within timeout, Activate restores the saved state, binary and configuration, restarts the
@@ -254,7 +254,7 @@ func Activate(ctx context.Context, r Runner, listen string, staged Staged, timeo
 		}
 	}
 	if !armed {
-		res, err := r.Run(ctx, "systemctl stop berthy", nil)
+		res, err := r.Run(ctx, "systemctl stop kedgr", nil)
 		if err != nil {
 			return activationFailure(fmt.Errorf("stopping the agent: %w", err), outcome)
 		}
@@ -448,10 +448,10 @@ func guardScript(bin, cfg string, staged Staged, listen string, secs int) string
 	s.WriteString("result() { set_state \"$1\" || exit 1; systemctl stop " + guardUnit + ".timer >/dev/null 2>&1 || true; printf 'guard=%s\\n' \"$1\"; " + report + "}\n")
 	s.WriteString("if [ \"$state\" = pending ] && [ \"${3:-}\" != now ]" + pending + " && candidate_up >/dev/null 2>&1; then result kept; exit 0; fi\n")
 	s.WriteString("set_state recovering || exit 1\n")
-	s.WriteString("if [ \"$1\" != yes ] && [ \"$2\" != yes ]; then if systemctl stop berthy >/dev/null 2>&1; then result stopped; exit 0; else result stop-failed; exit 1; fi; fi\n")
+	s.WriteString("if [ \"$1\" != yes ] && [ \"$2\" != yes ]; then if systemctl stop kedgr >/dev/null 2>&1; then result stopped; exit 0; else result stop-failed; exit 1; fi; fi\n")
 	if staged.prepareProbeInSwap() {
 		s.WriteString("if [ \"$1\" = yes ]; then\n")
-		s.WriteString("systemctl stop berthy >/dev/null 2>&1 || { result stop-failed; exit 1; }\n")
+		s.WriteString("systemctl stop kedgr >/dev/null 2>&1 || { result stop-failed; exit 1; }\n")
 		s.WriteString(stateWork(staged.PreviousStateDirs, restoreState, "result restore-failed; exit 1"))
 		s.WriteString("fi\n")
 	}
@@ -530,22 +530,22 @@ func restartScriptWithCandidateLimit(listen string, secs int, guarded bool, adde
 	probe := healthProbeCommand(listen, `"${probe}s"`)
 	if added != nil {
 		prefix += candidateProbe(listen, *added)
-		prefix += "old_invocation=$(systemctl show --property=InvocationID --value berthy 2>/dev/null) || exit 1\n"
+		prefix += "old_invocation=$(systemctl show --property=InvocationID --value kedgr 2>/dev/null) || exit 1\n"
 		probe = `candidate_health "$probe"`
 	}
 	if candidate {
 		// Bound repeated failed starts without limiting boot-time retries.
 		prefix += "guard_health() {\n  if " + probe + "; then return 0; fi\n" +
-			"  restarts=$(systemctl show --property=NRestarts --value berthy) || exit 1\n" +
+			"  restarts=$(systemctl show --property=NRestarts --value kedgr) || exit 1\n" +
 			"  case \"$restarts\" in ''|*[!0-9]*) return 1;; esac\n" +
 			"  if [ \"$restarts\" -ge 5 ]; then\n" +
-			"    substate=$(systemctl show --property=SubState --value berthy) || exit 1\n" +
+			"    substate=$(systemctl show --property=SubState --value kedgr) || exit 1\n" +
 			"    [ \"$substate\" != auto-restart ] || exit 1\n  fi\n  return 1\n}\n"
 		probe = "guard_health"
 	}
 	wait := "probe_bin=" + shellQuote(guardProbePath) + "\n" + waitScriptWithProbe(probe, secs, success)
-	return prefix + "systemctl reset-failed berthy >/dev/null 2>&1 || true\n" +
-		"systemctl restart berthy >/dev/null 2>&1 || exit 1\n" + wait
+	return prefix + "systemctl reset-failed kedgr >/dev/null 2>&1 || true\n" +
+		"systemctl restart kedgr >/dev/null 2>&1 || exit 1\n" + wait
 }
 
 // activateScripts lists the swap when staged and the restart for a successful activation.
@@ -564,7 +564,7 @@ func activateScripts(staged Staged, listen string, timeout time.Duration) []stri
 
 // journalTail keeps the last public messages for the failure report. -o cat omits journal metadata.
 func journalTail(ctx context.Context, r Runner) (string, error) {
-	res, err := r.Run(ctx, "journalctl -u berthy -n 20 --no-pager -o cat 2>&1", nil)
+	res, err := r.Run(ctx, "journalctl -u kedgr -n 20 --no-pager -o cat 2>&1", nil)
 	if err != nil {
 		return "", fmt.Errorf("reading the agent's log: %w", err)
 	}

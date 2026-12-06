@@ -53,7 +53,7 @@ YML
 
 field_apps() { sed -n "s#^Deploy $PROJECT/$ENVN app ##p"; }
 applied() {
-  printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
     curl_local --fail --header @- "http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN/applied/$1" |
     jq -er .digest
 }

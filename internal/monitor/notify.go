@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 // Alert reports a check or the end of a deploy. Text is the line Telegram sends, ready to show. No field holds application

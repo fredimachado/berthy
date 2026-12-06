@@ -1,12 +1,12 @@
 //go:build unix
 
 // Command tuidriver runs a terminal program in a pseudo-terminal, drives it with keys from a script and takes snapshots of what
-// its screen shows, as plain text and as HTML with the colours. It is how Berthy's terminal interface is checked.
+// its screen shows, as plain text and as HTML with the colours. It is how Kedgr's terminal interface is checked.
 //
-//	tuidriver --command "berthy ui -e prod --config cfg.json" --size 120x40 --script steps.json --out DIR
+//	tuidriver --command "kedgr ui -e prod --config cfg.json" --size 120x40 --script steps.json --out DIR
 //
 // The script is a JSON list of steps: wait_text, wait_gone, keys, type, resize, sleep, snapshot and expect_exit. The values of
-// the BERTHY_*TOKEN* variables and of the variables named with --redact-env never reach a file, and a run fails when one of them
+// the KEDGR_*TOKEN* variables and of the variables named with --redact-env never reach a file, and a run fails when one of them
 // is on the screen.
 package main
 

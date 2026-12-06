@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/state"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/state"
 )
 
 func at(h, m, s int) time.Time { return time.Date(2026, 11, 16, h, m, s, 0, time.UTC) }

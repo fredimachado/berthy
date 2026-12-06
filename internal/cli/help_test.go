@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/mcp"
-	"berthy/internal/tui"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/mcp"
+	"kedgr/internal/tui"
 )
 
 func TestPublicCommandHelp(t *testing.T) {
@@ -26,7 +26,7 @@ func TestPublicCommandHelp(t *testing.T) {
 		for _, name := range publicCommands {
 			for _, args := range [][]string{{"help", name}, {name, "--help"}, {name, "-h"}} {
 				code, out, errs := runCLI(args...)
-				if code != 0 || !strings.HasPrefix(out, "usage: berthy "+name) || errs != "" {
+				if code != 0 || !strings.HasPrefix(out, "usage: kedgr "+name) || errs != "" {
 					t.Errorf("%v with %s: exit %d, stdout %q, stderr %q", args, filepath.Base(cfg), code, out, errs)
 				}
 			}
@@ -73,7 +73,7 @@ func TestHostFlagHelpUsesCommandMeaning(t *testing.T) {
 
 func TestMCPHelpRequiresExplicitEnvironment(t *testing.T) {
 	got := commandFlagDescriptions(t, []string{"help", "mcp"})["-e"]
-	if !strings.Contains(got, "Required explicitly") || strings.Contains(got, "BERTHY_ENV") {
+	if !strings.Contains(got, "Required explicitly") || strings.Contains(got, "KEDGR_ENV") {
 		t.Errorf("help mcp: -e description %q should require an explicit environment", got)
 	}
 }
@@ -328,7 +328,7 @@ func TestSubcommandHelpFormsAgree(t *testing.T) {
 	t.Setenv(agentclient.ConfigEnv, filepath.Join(t.TempDir(), "missing.json"))
 	for _, command := range [][]string{{"job", "logs"}, {"config", "schema"}, {"context", "list"}, {"agent", "token"}, {"secret", "set"}} {
 		code, want, errs := runCLI(append([]string{"help"}, command...)...)
-		if code != 0 || !strings.HasPrefix(want, "usage: berthy "+strings.Join(command, " ")+" ") || errs != "" {
+		if code != 0 || !strings.HasPrefix(want, "usage: kedgr "+strings.Join(command, " ")+" ") || errs != "" {
 			t.Fatalf("%v: exit %d, stdout %q, stderr %q", command, code, want, errs)
 		}
 		for _, arg := range []string{"--help", "-h"} {
@@ -350,7 +350,7 @@ func TestApproveHelpSendsNoRequests(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Errorf("approve help sent %d requests, want 0", n)
 	}
-	if code != 0 || !strings.HasPrefix(out, "usage: berthy approve ") || errs != "" {
+	if code != 0 || !strings.HasPrefix(out, "usage: kedgr approve ") || errs != "" {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
@@ -391,7 +391,7 @@ func TestSecretSetHelpSendsNoRequests(t *testing.T) {
 	t.Setenv(agentclient.ConfigEnv, ingressCLIConfig(t, server.URL))
 	t.Setenv(agentclient.EnvironmentEnv, "dev")
 	code, out, errs := runCLI("secret", "set", "NAME", "--help")
-	if code != 0 || !strings.HasPrefix(out, "usage: berthy secret set NAME ") || errs != "" || calls.Load() != 0 {
+	if code != 0 || !strings.HasPrefix(out, "usage: kedgr secret set NAME ") || errs != "" || calls.Load() != 0 {
 		t.Errorf("exit %d, stdout %q, stderr %q, %d requests", code, out, errs, calls.Load())
 	}
 }
@@ -403,7 +403,7 @@ func TestCommandHelpRefusesUnknownCommandAndFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"help", "nosuch"}, "usage: berthy help"},
+		{[]string{"help", "nosuch"}, "usage: kedgr help"},
 		{[]string{"deploy", "--bogus", "--help"}, "unknown flag --bogus"},
 		{[]string{"deploy", "--help", "--bogus"}, "unknown flag --bogus"},
 		{[]string{"setup", "--help", "--bogus"}, "flag provided but not defined: -bogus"},
@@ -439,7 +439,7 @@ func TestTopLevelHelpWithMissingConfig(t *testing.T) {
 				t.Fatalf("exit %d, stderr %q", code, errs)
 			}
 			lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-			if len(lines) != len(publicCommands)+2 || !strings.HasPrefix(lines[0], "usage: berthy ") {
+			if len(lines) != len(publicCommands)+2 || !strings.HasPrefix(lines[0], "usage: kedgr ") {
 				t.Fatalf("expected usage, one line per public command and a help hint, got %q", out)
 			}
 			for i, name := range publicCommands {
@@ -448,7 +448,7 @@ func TestTopLevelHelpWithMissingConfig(t *testing.T) {
 					t.Errorf("expected %s and a summary, got %q", name, lines[i+1])
 				}
 			}
-			if hint := lines[len(lines)-1]; !strings.Contains(hint, "berthy help <command>") || !strings.Contains(hint, "berthy docs") {
+			if hint := lines[len(lines)-1]; !strings.Contains(hint, "kedgr help <command>") || !strings.Contains(hint, "kedgr docs") {
 				t.Errorf("missing help or manifest reference in %q", hint)
 			}
 		})

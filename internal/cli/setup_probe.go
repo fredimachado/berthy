@@ -11,15 +11,15 @@ import (
 	"strconv"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/monitor"
-	"berthy/internal/scope"
-	"berthy/internal/setup"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/monitor"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
 )
 
 func runSetupProbe(args []string, stdin io.Reader, out, errout io.Writer) int {
 	if len(args) == 1 && args[0] == "version" {
-		if _, err := fmt.Fprintln(out, "berthy-setup-probe/1"); err != nil {
+		if _, err := fmt.Fprintln(out, "kedgr-setup-probe/1"); err != nil {
 			fmt.Fprintln(errout, "setup-probe: cannot write version")
 			return 1
 		}

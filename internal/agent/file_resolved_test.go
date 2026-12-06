@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// srvHosted resolves paths as a server where /srv/hosted is a symlink to /var/lib/berthy/environments. Like the kernel, it
+// srvHosted resolves paths as a server where /srv/hosted is a symlink to /var/lib/kedgr/environments. Like the kernel, it
 // follows the link before a .. that comes after it.
 func srvHosted(p string) (string, error) {
 	resolved := "/"
@@ -22,7 +22,7 @@ func srvHosted(p string) (string, error) {
 			continue
 		}
 		if resolved = path.Join(resolved, c); resolved == "/srv/hosted" {
-			resolved = "/var/lib/berthy/environments"
+			resolved = "/var/lib/kedgr/environments"
 		}
 	}
 	return resolved, nil
@@ -30,8 +30,8 @@ func srvHosted(p string) (string, error) {
 
 func TestFileValidateResolvedRefusesPathsThatAliasThroughASymlink(t *testing.T) {
 	shop := testHosted("shop", "prod", "shop-prod")
-	shop.StateDir = "/var/lib/berthy/environments/shop/prod/state"
-	shop.KeyFile = "/var/lib/berthy/environments/shop/prod/key"
+	shop.StateDir = "/var/lib/kedgr/environments/shop/prod/state"
+	shop.KeyFile = "/var/lib/kedgr/environments/shop/prod/key"
 	keyAlias := testHosted("other", "prod", "other-prod")
 	keyAlias.KeyFile = "/srv/hosted/shop/prod/key.next"
 	stateAlias := testHosted("other", "prod", "other-prod")
@@ -169,9 +169,9 @@ func TestResolveLocalFollowsSymlinksBeforeDotDot(t *testing.T) {
 func TestFileValidateResolvedRefusesADotDotAfterASymlink(t *testing.T) {
 	shop := testHosted("shop", "prod", "shop-prod")
 	other := testHosted("other", "prod", "other-prod")
-	// The kernel reads /var/lib/berthy/hosted/state; cleaned, it is /srv/hosted/state, which is other/prod's state.
+	// The kernel reads /var/lib/kedgr/hosted/state; cleaned, it is /srv/hosted/state, which is other/prod's state.
 	shop.StateDir = "/srv/hosted/../hosted/state"
-	other.StateDir = "/var/lib/berthy/environments/state"
+	other.StateDir = "/var/lib/kedgr/environments/state"
 	keyed := testHosted("shop", "prod", "shop-prod")
 	keyed.KeyFile = "/srv/hosted/../keys/shop.key"
 	cluster := testFile(testHosted("shop", "prod", "shop-prod"))
@@ -196,7 +196,7 @@ func TestFileValidateResolvedRefusesADotDotAfterASymlink(t *testing.T) {
 		})
 	}
 	plain := testHosted("shop", "prod", "shop-prod")
-	plain.StateDir = "/var/lib/berthy/x/../environments/shop/prod/state"
+	plain.StateDir = "/var/lib/kedgr/x/../environments/shop/prod/state"
 	plain.KeyFile = "/srv/hosted/shop/x/../prod/key"
 	if err := testFile(plain).ValidateResolved(srvHosted); err != nil {
 		t.Fatalf("a .. that follows no symlink: %v", err)

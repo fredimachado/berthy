@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 func TestDeployOfRoleWithoutHealthNamesTheRole(t *testing.T) {

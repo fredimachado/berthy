@@ -23,7 +23,7 @@ func TestHeldJobResponseWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.ReplaceAll(string(b), "{{ID}}", held.ID)
-	if w.Code != http.StatusAccepted || w.Header().Get("Berthy-Approval") != "pending" || w.Body.String() != want {
+	if w.Code != http.StatusAccepted || w.Header().Get("Kedgr-Approval") != "pending" || w.Body.String() != want {
 		t.Fatalf("held job: %d %v %q want %q", w.Code, w.Header(), w.Body.String(), want)
 	}
 }

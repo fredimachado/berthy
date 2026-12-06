@@ -1,14 +1,14 @@
 package agent
 
 import (
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 	"net/http"
 	"net/http/httptest"
 	"strings"

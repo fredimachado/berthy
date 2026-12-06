@@ -1,6 +1,6 @@
 #!/bin/bash
-# 08b-run proves `berthy run` on the real Swarm. The command runs in a new container of the applied release with the app's
-# environment, the BERTHY_* variables of its role and the role's memory limit, its output and exit code come back through
+# 08b-run proves `kedgr run` on the real Swarm. The command runs in a new container of the applied release with the app's
+# environment, the KEDGR_* variables of its role and the role's memory limit, its output and exit code come back through
 # the CLI, and the container is gone afterwards. A failing command fails the run, a run past --timeout is stopped and removed
 # and leaves the deploy lock free, a dry run shows the image and the role and runs nothing, and on a protected environment an
 # agent token's run is held until a person approves it.
@@ -35,13 +35,13 @@ YML
 }
 
 # run_containers: the ids of the run containers left on the daemon, one per line.
-run_containers() { d ps -aq --filter label=berthy.environment=$ENVN --filter label=berthy.oneoff=run; }
+run_containers() { d ps -aq --filter label=kedgr.environment=$ENVN --filter label=kedgr.oneoff=run; }
 
 run_manifest | write_manifest
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy v1" 0 "$code" "$out"
 
-out=$(adm run web -- sh -c 'echo $GREETING $BERTHY_ROLE $BERTHY_VERSION; cat /sys/fs/cgroup/memory.max' 2>&1); code=$?
+out=$(adm run web -- sh -c 'echo $GREETING $KEDGR_ROLE $KEDGR_VERSION; cat /sys/fs/cgroup/memory.max' 2>&1); code=$?
 expect_code "run exits 0" 0 "$code" "$out"
 expect_contains "the command sees the app's env, its role and the tag" "$out" "hi main v1"
 expect_contains "the container has the role's memory limit" "$out" "67108864"

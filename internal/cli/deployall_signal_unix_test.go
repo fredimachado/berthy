@@ -17,7 +17,7 @@ import (
 // Ctrl-C during the second app of a run still ends the run's lease: the release is sent on a context the interrupt does not
 // cancel, and the command exits 130.
 func TestDeployAllReleasesTheLeaseOnInterrupt(t *testing.T) {
-	const childMode = "BERTHY_TEST_DEPLOY_ALL_SIGINT"
+	const childMode = "KEDGR_TEST_DEPLOY_ALL_SIGINT"
 	if os.Getenv(childMode) != "1" {
 		// The interrupt goes to the whole process, so it is sent in a child test process.
 		child := exec.Command(os.Args[0], "-test.run=^TestDeployAllReleasesTheLeaseOnInterrupt$")

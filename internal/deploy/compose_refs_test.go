@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 // Resolved config hashes, in the form Compose prints and writes: 64 lowercase hex digits.
@@ -61,7 +61,7 @@ func actions(p ComposePlan) string {
 }
 
 func TestComposeServiceReferencesPlanKeepWhenUnchanged(t *testing.T) {
-	const placeholder = "  \"db-id-1\":\n    image: \"berthy-placeholder\"\n"
+	const placeholder = "  \"db-id-1\":\n    image: \"kedgr-placeholder\"\n"
 	for _, tc := range []struct {
 		name, reader, override string
 	}{
@@ -69,7 +69,7 @@ func TestComposeServiceReferencesPlanKeepWhenUnchanged(t *testing.T) {
 		{"volumes_from a service read-only", `"volumes_from":["db:ro"]`, "    volumes_from: !override [\"db-id-1\"]\n" + placeholder},
 		{"network_mode service", `"network_mode":"service:db"`, "    network_mode: \"container:db-id-1\"\n"},
 		{"ipc and pid service", `"ipc":"service:db","pid":"service:db"`, "    ipc: \"container:db-id-1\"\n    pid: \"container:db-id-1\"\n"},
-		{"volumes_from a container", `"volumes_from":["container:backup:ro"]`, "    volumes_from: !override [\"backup\"]\n  \"backup\":\n    image: \"berthy-placeholder\"\n"},
+		{"volumes_from a container", `"volumes_from":["container:backup:ro"]`, "    volumes_from: !override [\"backup\"]\n  \"backup\":\n    image: \"kedgr-placeholder\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Compose wrote reader's label from the service with its reference resolved, so the plain hash never matches it.
@@ -140,7 +140,7 @@ func TestComposeReferencedServiceWithoutContainerRecreatesItsReferrer(t *testing
 
 func TestComposeScaledReferencedServiceRecreatesItsReferrer(t *testing.T) {
 	// A replica Compose adds or removes can become, or stop being, the first container by canonical name: db-10 sorts
-	// before db-9. Berthy does not predict Compose's choice; a referenced service whose container count changes
+	// before db-9. Kedgr does not predict Compose's choice; a referenced service whose container count changes
 	// recreates the services that reference it.
 	config := `{"services":{"db":{"image":"alpine:3.20","scale":2},"reader":{"image":"alpine:3.20","volumes_from":["db"]}}}`
 	db9 := refsContainer("db-id-9", "db", "hash-db-000000001")
@@ -211,7 +211,7 @@ func TestComposeRefsOverrideResolvesToTheFirstCanonicalName(t *testing.T) {
 		{ID: "run-id", Name: "shop-test-db-db-run-0", Service: "db", OneOff: true},
 	})
 	want := "services:\n  \"reader\":\n    volumes_from: !override [\"db-id-10\", \"backup\"]\n    network_mode: \"container:db-id-10\"\n" +
-		"  \"backup\":\n    image: \"berthy-placeholder\"\n  \"db-id-10\":\n    image: \"berthy-placeholder\"\n"
+		"  \"backup\":\n    image: \"kedgr-placeholder\"\n  \"db-id-10\":\n    image: \"kedgr-placeholder\"\n"
 	if string(override) != want || strings.Join(names, ",") != "reader" {
 		t.Fatalf("override %v\n%s\nwant\n%s", names, override, want)
 	}

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 03b-compose-log-limit proves the doctor's warning about Compose services without a log size limit. Berthy does not rewrite
+# 03b-compose-log-limit proves the doctor's warning about Compose services without a log size limit. Kedgr does not rewrite
 # a Compose file, so a service that sets no max-size logs without a limit. The doctor names that service and not the one
 # that caps its logs, and the warning leaves the doctor's exit code at 0. The services run the e2e web image by its digest,
 # with a command that only waits, because the fixture has no internet access to pull other images.

@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"berthy/internal/scope"
+	"kedgr/internal/scope"
 )
 
 func TestHasAppliedAppsChecksOwnerAndCommittedWAL(t *testing.T) {

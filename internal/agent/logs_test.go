@@ -1,16 +1,16 @@
 package agent
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/logs"
-	"berthy/internal/metrics"
-	"berthy/internal/state"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
+	"kedgr/internal/metrics"
+	"kedgr/internal/state"
 	"net/http"
 	"net/http/httptest"
 	"os"

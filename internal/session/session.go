@@ -15,7 +15,7 @@ import (
 )
 
 // Upgrade is the protocol named in the Upgrade header of a session request.
-const Upgrade = "berthy-session/1"
+const Upgrade = "kedgr-session/1"
 
 // Kind is the type of a frame.
 type Kind byte

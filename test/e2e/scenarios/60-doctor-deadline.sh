@@ -1,5 +1,5 @@
 #!/bin/bash
-# 60-doctor-deadline proves berthy doctor waits for a slow tunnel check instead of printing
+# 60-doctor-deadline proves kedgr doctor waits for a slow tunnel check instead of printing
 # "agent connection failed". A loopback Cloudflare stand-in withholds the tunnel GET until the
 # agent closes that connection (its own TunnelHealth timeout), while answering credential
 # verification promptly. The doctor then returns a noncritical ingress_tunnel warning and a

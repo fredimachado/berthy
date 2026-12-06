@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/manifest"
-	"berthy/internal/schedule"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/schedule"
+	"kedgr/internal/state"
 )
 
 // Scheduler runs the backups of the manifest that have a schedule, once per UTC cron occurrence. Each occurrence runs at most

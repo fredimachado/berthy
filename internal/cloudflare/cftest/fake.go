@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"berthy/internal/cloudflare"
+	"kedgr/internal/cloudflare"
 )
 
 const (
@@ -150,7 +150,7 @@ func (f *Fake) AddZone(name string) string {
 }
 
 // AddTunnel adds an inactive tunnel and returns its id. Remote tunnels are remotely managed. Duplicate
-// names are allowed here so tests can build the ambiguous state Berthy must refuse.
+// names are allowed here so tests can build the ambiguous state Kedgr must refuse.
 func (f *Fake) AddTunnel(name string, remote bool) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

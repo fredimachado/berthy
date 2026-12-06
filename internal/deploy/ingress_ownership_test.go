@@ -7,16 +7,16 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/cloudflare"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/cloudflare"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 const teamComment = "the team's own record"
 
 // adoptedFixture is an environment whose tunnel already routes api.example.com to the api service and whose zone already
-// holds a proxied CNAME to the tunnel, both made by someone else, with api deployed so Berthy adopts them.
+// holds a proxied CNAME to the tunnel, both made by someone else, with api deployed so Kedgr adopts them.
 func adoptedFixture(t *testing.T) (f *ingressFixture, tunnelID, recordID string) {
 	t.Helper()
 	f = newIngressFixture(t)
@@ -82,7 +82,7 @@ func TestIngressReplaceRefusesARecordManagedByAnotherProject(t *testing.T) {
 	}
 }
 
-func TestDeployRecordsWhatBerthyCreatedAsCreated(t *testing.T) {
+func TestDeployRecordsWhatKedgrCreatedAsCreated(t *testing.T) {
 	f := newIngressFixture(t)
 	m := ingressManifest(t, "")
 	f.applyIngress("apply", m)
@@ -94,7 +94,7 @@ func TestDeployRecordsWhatBerthyCreatedAsCreated(t *testing.T) {
 		t.Fatalf("routes %+v %v", routes, err)
 	}
 	if !routes[0].RouteCreated || !routes[0].DNSCreated || routes[0].DNSPriorComment != "" {
-		t.Fatalf("a rule and a record Berthy added are Berthy's to remove: %+v", routes[0])
+		t.Fatalf("a rule and a record Kedgr added are Kedgr's to remove: %+v", routes[0])
 	}
 }
 
@@ -108,7 +108,7 @@ func TestDeployRecordsAdoptedRuleAndRecordAsNotCreated(t *testing.T) {
 	if r.RouteCreated || r.DNSCreated || r.DNSPriorComment != teamComment || r.DNSRecordID != recordID {
 		t.Fatalf("an adopted rule and record must be marked as not created, with the old comment kept: %+v", r)
 	}
-	// Berthy marks the adopted record, so it can tell it from a record it never touched.
+	// Kedgr marks the adopted record, so it can tell it from a record it never touched.
 	records := f.cf.Records(f.zone)
 	if len(records) != 1 || records[0].Comment != cloudflare.RecordComment(ingressID) {
 		t.Fatalf("records %+v", records)
@@ -125,7 +125,7 @@ func TestRepeatDeployKeepsTheAdoptedMarks(t *testing.T) {
 		t.Fatalf("routes %+v %v", routes, err)
 	}
 	if r := routes[0]; r.RouteCreated || r.DNSCreated || r.DNSPriorComment != teamComment {
-		t.Fatalf("a later deploy must not turn an adopted rule or record into one Berthy created: %+v", r)
+		t.Fatalf("a later deploy must not turn an adopted rule or record into one Kedgr created: %+v", r)
 	}
 }
 
@@ -148,7 +148,7 @@ func TestTakeOverCountsAsCreated(t *testing.T) {
 		t.Fatalf("routes %+v %v", routes, err)
 	}
 	if r := routes[0]; !r.RouteCreated || !r.DNSCreated || r.DNSPriorComment != "" {
-		t.Fatalf("a rule and a record that replace foreign ones are Berthy's own: %+v", r)
+		t.Fatalf("a rule and a record that replace foreign ones are Kedgr's own: %+v", r)
 	}
 }
 
@@ -175,7 +175,7 @@ func removeAppRoutes(t *testing.T, f *ingressFixture, app string) IngressPlan {
 	return plan
 }
 
-func TestRemovalDeletesWhatBerthyCreated(t *testing.T) {
+func TestRemovalDeletesWhatKedgrCreated(t *testing.T) {
 	f := newIngressFixture(t)
 	m := ingressManifest(t, "")
 	f.applyIngress("apply", m)
@@ -212,11 +212,11 @@ func TestRemovalReleasesAdoptedRecordAndKeepsAdoptedRule(t *testing.T) {
 		t.Fatalf("the adopted record must stay with its old comment: %+v", records)
 	}
 	if routes, err := f.store.IngressRoutes(context.Background(), "api"); err != nil || len(routes) != 0 {
-		t.Fatalf("Berthy's rows must go: %+v %v", routes, err)
+		t.Fatalf("Kedgr's rows must go: %+v %v", routes, err)
 	}
 }
 
-func TestReleasingARecordWithoutAnOldCommentClearsBerthysMark(t *testing.T) {
+func TestReleasingARecordWithoutAnOldCommentClearsKedgrsMark(t *testing.T) {
 	f := newIngressFixture(t)
 	m := ingressManifest(t, "")
 	f.applyIngress("apply", m)
@@ -232,9 +232,9 @@ func TestReleasingARecordWithoutAnOldCommentClearsBerthysMark(t *testing.T) {
 	}
 }
 
-func TestRemovalLeavesARecordThatLostBerthysMark(t *testing.T) {
+func TestRemovalLeavesARecordThatLostKedgrsMark(t *testing.T) {
 	f, _, recordID := adoptedFixture(t)
-	// Someone edited the record since: it is no longer marked, so Berthy must not touch it.
+	// Someone edited the record since: it is no longer marked, so Kedgr must not touch it.
 	zone := f.zone
 	rec := f.cf.Records(zone)[0]
 	rec.Comment = "edited by hand"
@@ -285,7 +285,7 @@ func TestIngressApplyKeepsRoutesOfADeployedAppMissingFromTheManifest(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "app api is deployed but not in the manifest; run berthy remove api"
+	want := "app api is deployed but not in the manifest; run kedgr remove api"
 	if plan.Ingress == nil || !reflect.DeepEqual(plan.Ingress.Notes, []string{want}) {
 		t.Fatalf("the dry run must say why the routes stay: %+v", plan.Ingress)
 	}
@@ -330,7 +330,7 @@ func TestIngressApplyStillRemovesRoutesOfAnAppWithNoRelease(t *testing.T) {
 	if op := f.deploy("deploy", "api", apiFirst, m); op.State != "succeeded" {
 		t.Fatalf("deploy %s: %s", op.State, op.Err)
 	}
-	// api has no applied release any more, as after berthy remove, though a row is left over.
+	// api has no applied release any more, as after kedgr remove, though a row is left over.
 	ctx := context.Background()
 	op, _, err := f.store.Admit(ctx, state.Admission{RequestID: "forget", ActorID: "admin", Kind: "remove", App: "api", PublicRequest: json.RawMessage(`{}`)})
 	if err != nil {

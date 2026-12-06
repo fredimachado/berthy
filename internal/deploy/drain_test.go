@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // holdingObserver blocks every end until release is closed: the operation's goroutine is still running, after the state

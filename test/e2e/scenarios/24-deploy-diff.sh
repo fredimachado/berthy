@@ -99,7 +99,7 @@ expect_contains "the JSON diff has the replicas" "$out" '"area": "main"'
 
 # Send one dry-run request with and without the field query.
 api_url="http://$AGENT_LISTEN/v1/projects/$PROJECT/environments/$ENVN"
-diff_api() { curl_local --fail --header @- "$@" < <(printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN"); }
+diff_api() { curl_local --fail --header @- "$@" < <(printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN"); }
 preview_body=$(jq -cn --arg p "$PROJECT" --arg n "$NETWORK" --arg img "$REG/e2e/web" '
   {app:"web",version:"v2",dry_run:true,manifest:{project:$p,network:$n,apps:{web:{
     kind:"image",image:$img,roles:{main:{replicas:2,health:{
@@ -238,7 +238,7 @@ cat > "$tui_dir/script.json" <<'JSON'
   {"keys": ["q"]}
 ]
 JSON
-out=$("$TUI_BIN" --command "$BIN ui -e $ENVN --config $RUN/admin.json" --size 120x40 --script "$tui_dir/script.json" --out "$tui_dir/out" --timeout 60s --redact-env BERTHY_ADMIN_TOKEN 2>&1); code=$?
+out=$("$TUI_BIN" --command "$BIN ui -e $ENVN --config $RUN/admin.json" --size 120x40 --script "$tui_dir/script.json" --out "$tui_dir/out" --timeout 60s --redact-env KEDGR_ADMIN_TOKEN 2>&1); code=$?
 expect_code "the terminal interface opens the request" 0 "$code" "$out"
 screen=$(cat "$tui_dir"/out/*detail*.txt 2>/dev/null)
 expect_contains "the detail shows the replicas" "$screen" "main     replicas 1 -> 2"

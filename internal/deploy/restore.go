@@ -1,20 +1,20 @@
 package deploy
 
 import (
-	"berthy/internal/api"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"kedgr/internal/api"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"berthy/internal/backup"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/backup"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 type RestorePlan = api.RestorePlan
@@ -385,7 +385,7 @@ func (c *Controller) cleanRestore(ctx context.Context, intents []state.Intent) b
 		return false
 	}
 	for _, ctr := range containers {
-		if c.id().Owns(ctr.Labels) && ctr.Labels["berthy.helper"] == "restore" {
+		if c.id().Owns(ctr.Labels) && ctr.Labels["kedgr.helper"] == "restore" {
 			if err = de.RemoveContainer(ctx, ctr.ID); err != nil && !statusIs(err, 404) {
 				return false
 			}

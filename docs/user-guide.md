@@ -1,14 +1,14 @@
-# Berthy user guide
+# Kedgr user guide
 
-Berthy deploys and runs apps on Docker servers. This guide teaches it by doing: you deploy and manage one small app, a todo list, from an empty server to a rebuilt one.
+Kedgr deploys and runs apps on Docker servers. This guide teaches it by doing: you deploy and manage one small app, a todo list, from an empty server to a rebuilt one.
 
 Read it from top to bottom once. Every command, flag and manifest key appears at the point in the story where you need it. A complete reference follows the story, so you can come back and look things up.
 
-The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass `berthy config validate` for both environments.
+The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass `kedgr config validate` for both environments.
 
 ## Contents
 
-1. [What Berthy is](#1-what-berthy-is)
+1. [What Kedgr is](#1-what-kedgr-is)
 2. [Words you will see](#2-words-you-will-see)
 3. [The todo app](#3-the-todo-app)
 4. [Step by step](#4-step-by-step)
@@ -32,28 +32,28 @@ The files the guide uses are in [`examples/todo/`](../examples/todo/). They pass
 
 ## How to read the commands
 
-- Run `berthy help`, `berthy -h`, or `berthy --help` on its own to list the commands and see what each one does. These forms work without a manifest or CLI configuration and exit `0`.
+- Run `kedgr help`, `kedgr -h`, or `kedgr --help` on its own to list the commands and see what each one does. These forms work without a manifest or CLI configuration and exit `0`.
 - `prod` is the environment in the story, of the project `todo`. The server is `192.168.50.5`, and its agent listens on `192.168.50.5:7710`.
-- Commands that target one environment need `-e prod`, which names the environment; `ui` can also choose a configured context at startup. Without `-e`, they read `BERTHY_ENV` from the shell (for example `export BERTHY_ENV=prod`). A given `-e` wins, including an empty one. `BERTHY_ENV` lives in the shell only; it is never written to the CLI configuration. `context current` also reads it to inspect the target offline. `context add`, `context list` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `berthy.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
+- Commands that target one environment need `-e prod`, which names the environment; `ui` can also choose a configured context at startup. Without `-e`, they read `KEDGR_ENV` from the shell (for example `export KEDGR_ENV=prod`). A given `-e` wins, including an empty one. `KEDGR_ENV` lives in the shell only; it is never written to the CLI configuration. `context current` also reads it to inspect the target offline. `context add`, `context list` and `context remove`, `agent token`, `state-restore` and `mcp` do not read it. The project comes from `--project`, else the `project` of `kedgr.yml` in the directory you run from, else the only project that has that environment. They find the CLI configuration file on their own, from the first of these that is set:
 
   1. `--config <file>`
-  2. the `BERTHY_CONFIG` environment variable
-  3. `berthy/config.json` in your user configuration directory: `~/.config/berthy/config.json` on Linux (or `$XDG_CONFIG_HOME/berthy/config.json` when that is set), `~/Library/Application Support/berthy/config.json` on macOS, and `%AppData%\berthy\config.json` on Windows
+  2. the `KEDGR_CONFIG` environment variable
+  3. `kedgr/config.json` in your user configuration directory: `~/.config/kedgr/config.json` on Linux (or `$XDG_CONFIG_HOME/kedgr/config.json` when that is set), `~/Library/Application Support/kedgr/config.json` on macOS, and `%AppData%\kedgr\config.json` on Windows
 
-  The file maps each project and environment to its agent and names the variable that holds its token. It never holds a token. Commands use the variable first, then look in the OS credential store when it is empty. A stored token belongs to that agent, project, environment and token variable, so another entry with a different variable cannot use it. Set `BERTHY_TOKEN_STORE=none` to disable the store. When none of the three is set, or the file is missing, the error names the path it looked for.
+  The file maps each project and environment to its agent and names the variable that holds its token. It never holds a token. Commands use the variable first, then look in the OS credential store when it is empty. A stored token belongs to that agent, project, environment and token variable, so another entry with a different variable cannot use it. Set `KEDGR_TOKEN_STORE=none` to disable the store. When none of the three is set, or the file is missing, the error names the path it looked for.
 
 - `<token>`, `<password>` and similar in angle brackets are placeholders. The guide never prints a real token or secret. A secret is typed at a hidden prompt or piped in, so it never appears in a command line or in your shell history.
 - Flags can come in any order, before or after the app name. The one exception is `exec` and `run`: everything after `--` is the command to run.
 - The exit code matters. `0` means done. `1` means the command failed or the agent recorded an unsuccessful operation. `2` means invalid command-line usage. `3` means an AI agent's change is held for approval. `4` means the outcome of an admitted operation is unknown. `130` means you stopped the local command with Ctrl-C. Interactive `exec -i` and `run -i` forward the remote command's exit code.
-- On a terminal, a changing remote command or `setup` prints one line to stderr before it does anything, dry runs included: `berthy: todo/prod at http://192.168.50.5:7710` for a remote command, or `berthy: todo/prod on ops@192.168.50.5` (or `on this server` with `--local`) for `setup`. When `BERTHY_ENV` chose the environment, the line ends with ` (environment from BERTHY_ENV)`. With stderr redirected, or under `--json` on stdout, nothing is added.
-- If the agent cannot be reached, human mode prints the address and reason to stderr. With `--json`, a standalone command or a batch deploy preflight prints an object on stdout with code `agent_connection_failed` and the diagnostic in `reason`. For a failure while submitting an app in a batch deploy, the object is under that app’s `result`, for example `{"apps":[{"app":"api","exit":1,"result":{"code":"agent_connection_failed","reason":"agent connection failed at 192.168.50.5:7710: connection refused"}}]}`. Check `apps[i].result.code` for those failures. When the agent may have admitted a deploy, rollback, restart, restore or promotion whose every answer was lost, the object also has `request_id`, and human mode prints two more lines after the diagnostic: `request id: <id>` and `the agent may have admitted this change: run berthy follow with this request id in the same environment to follow it instead of starting another`. If the id came from `--request-id` and contains the token, it is not printed; the second line then reads `the agent may have admitted this change under the --request-id you gave: run berthy follow with that --request-id in the same environment to follow it instead of starting another`. See [When the answer is lost](#flags-of-deploy). The command exits `1`. Ctrl-C during a read such as `ps` exits `130` without a connection-failure diagnostic.
-- In human-readable mode, longer waits show a delayed spinner on stderr. These include non-streaming reads, selected agent requests and preflights, setup steps, credential and secret operations, backups, job runs, cancellation, approvals and operation followers. Animation requires a supported terminal at least 30 columns wide. Short waits stay quiet. Results, steps, tables and records go to stdout, so `berthy deploy ... > result.txt` shows progress while the file receives plain text. The CLI decides colour independently for each stream. An eligible terminal can show colour at any width. `NO_COLOR` turns colour off while the spinner still animates. Status words remain readable on dumb or unsupported terminals. A redirected stream keeps plain event text and never receives a progress frame. Only deploy and rollback followers with terminal stderr may request role rollout milestones. `--json` prints exactly one JSON object for that command shape, without terminal controls. After an event stream drops, the CLI retries status transport failures for up to two minutes starting when the first status GET begins. The reads and the waits between them count toward this budget. If the operation is still running when the agent answers, the CLI resumes from the last complete event ID. An expired budget, a refused watch request, or an invalid status response leaves the outcome unknown and exits `4`. The CLI emits no operation record when the outcome is unknown. Ctrl-C stops the local follower and exits `130`. SIGTERM exits `143`, and SIGHUP on Unix exits `129`. The CLI prints the operation ID and scoped `diagnostics` and `cancel` commands when it loses or interrupts an active watch. The operation may continue on the agent.
+- On a terminal, a changing remote command or `setup` prints one line to stderr before it does anything, dry runs included: `kedgr: todo/prod at http://192.168.50.5:7710` for a remote command, or `kedgr: todo/prod on ops@192.168.50.5` (or `on this server` with `--local`) for `setup`. When `KEDGR_ENV` chose the environment, the line ends with ` (environment from KEDGR_ENV)`. With stderr redirected, or under `--json` on stdout, nothing is added.
+- If the agent cannot be reached, human mode prints the address and reason to stderr. With `--json`, a standalone command or a batch deploy preflight prints an object on stdout with code `agent_connection_failed` and the diagnostic in `reason`. For a failure while submitting an app in a batch deploy, the object is under that app’s `result`, for example `{"apps":[{"app":"api","exit":1,"result":{"code":"agent_connection_failed","reason":"agent connection failed at 192.168.50.5:7710: connection refused"}}]}`. Check `apps[i].result.code` for those failures. When the agent may have admitted a deploy, rollback, restart, restore or promotion whose every answer was lost, the object also has `request_id`, and human mode prints two more lines after the diagnostic: `request id: <id>` and `the agent may have admitted this change: run kedgr follow with this request id in the same environment to follow it instead of starting another`. If the id came from `--request-id` and contains the token, it is not printed; the second line then reads `the agent may have admitted this change under the --request-id you gave: run kedgr follow with that --request-id in the same environment to follow it instead of starting another`. See [When the answer is lost](#flags-of-deploy). The command exits `1`. Ctrl-C during a read such as `ps` exits `130` without a connection-failure diagnostic.
+- In human-readable mode, longer waits show a delayed spinner on stderr. These include non-streaming reads, selected agent requests and preflights, setup steps, credential and secret operations, backups, job runs, cancellation, approvals and operation followers. Animation requires a supported terminal at least 30 columns wide. Short waits stay quiet. Results, steps, tables and records go to stdout, so `kedgr deploy ... > result.txt` shows progress while the file receives plain text. The CLI decides colour independently for each stream. An eligible terminal can show colour at any width. `NO_COLOR` turns colour off while the spinner still animates. Status words remain readable on dumb or unsupported terminals. A redirected stream keeps plain event text and never receives a progress frame. Only deploy and rollback followers with terminal stderr may request role rollout milestones. `--json` prints exactly one JSON object for that command shape, without terminal controls. After an event stream drops, the CLI retries status transport failures for up to two minutes starting when the first status GET begins. The reads and the waits between them count toward this budget. If the operation is still running when the agent answers, the CLI resumes from the last complete event ID. An expired budget, a refused watch request, or an invalid status response leaves the outcome unknown and exits `4`. The CLI emits no operation record when the outcome is unknown. Ctrl-C stops the local follower and exits `130`. SIGTERM exits `143`, and SIGHUP on Unix exits `129`. The CLI prints the operation ID and scoped `diagnostics` and `cancel` commands when it loses or interrupts an active watch. The operation may continue on the agent.
 
 ---
 
-## 1. What Berthy is
+## 1. What Kedgr is
 
-Berthy is one program with four jobs. It runs on a server as the **agent**. On your laptop and in CI it is the **CLI**. It also has a full-screen **terminal UI** and an **MCP server** for AI agents.
+Kedgr is one program with four jobs. It runs on a server as the **agent**. On your laptop and in CI it is the **CLI**. It also has a full-screen **terminal UI** and an **MCP server** for AI agents.
 
 The agent lives on the server, next to Docker. It deploys apps, checks their health, runs scheduled commands, backs up volumes, and sends alerts. The CLI, the UI and the MCP server only talk to the agent. There is no central server.
 
@@ -65,7 +65,7 @@ The agent lives on the server, next to Docker. It deploys apps, checks their hea
         +-------------+------------+
                       v
   +------------------ Server ------------------------------------------+
-  |  Berthy agent  (systemd service, API on a private address)         |
+  |  Kedgr agent  (systemd service, API on a private address)         |
   |     |                                                              |
   |     +--> hosted environments (project/environment), each with      |
   |     |    its own state, key, tokens, network and Docker names      |
@@ -87,32 +87,32 @@ A few decisions shape everything else:
 - **Private network only.** The agent listens on one private address and speaks plain HTTP. The private network (a VPN such as WireGuard or Tailscale) encrypts it. Every request carries a token.
 - **Swarm is always on.** Image apps run as Docker Swarm services, even on one server. That gives rolling updates and rollback.
 - **Git is the source of truth.** What you want lives in a manifest in your repository. Every deploy sends the manifest of the commit you deploy. Nothing is configured by hand on the server.
-- **Berthy does not build images.** CI builds and pushes them. Berthy deploys images that already exist.
+- **Kedgr does not build images.** CI builds and pushes them. Kedgr deploys images that already exist.
 
 ## 2. Words you will see
 
 | Word | Meaning |
 | --- | --- |
-| **Project** | One application and what supports it, described by one manifest (`berthy.yml`, key `project`). Unrelated to every other project. |
+| **Project** | One application and what supports it, described by one manifest (`kedgr.yml`, key `project`). Unrelated to every other project. |
 | **Environment** | One named target of a project, such as `prod` or `dev`, with its overlay file. Every command names one with `-e`. There is no default. Two projects may both have `prod`. |
 | **Hosted environment** | A (project, environment) pair as an agent runs it, written `project/environment`. It owns its state, key, tokens, network, Docker objects and claimed names. It is the unit of isolation, of the deploy lock, of the state backup and of `destroy`. |
-| **Context** | One entry of the CLI configuration: a project's environment, the URL of its agent, and the variable that holds its token. `berthy setup` writes it on the machine that runs it; `berthy context add` writes it on any other. |
-| **App** | One thing Berthy runs, named in the manifest: `api`, `postgres`, `redis`. |
+| **Context** | One entry of the CLI configuration: a project's environment, the URL of its agent, and the variable that holds its token. `kedgr setup` writes it on the machine that runs it; `kedgr context add` writes it on any other. |
+| **App** | One thing Kedgr runs, named in the manifest: `api`, `postgres`, `redis`. |
 | **Kind** | How an app runs. `image` apps are Swarm services made from a registry image. `compose` apps are `docker compose` projects made from a Compose file in your repository. |
 | **Role** | A part of an image app that runs the same image with its own replica count, command, health check and resources. The API has one role, `web`. You could add a `worker` role later. |
 | **Replica** | One running copy of a role. |
 | **Release** | One recorded deploy of an app: the image digest (or Compose file), the commit, and the manifest at that time. Rollback goes back to a release. |
 | **Operation** | One change run by the agent: a deploy, a rollback, a restart, a restore. It has an id, a state (`running`, `succeeded`, `failed`, `rolled_back`, `interrupted`, `recovery_required`), and events you can follow. |
-| **Digest** | A `sha256:` hash that names one exact image. A tag such as `1.4.2` can move. A digest cannot. Berthy pins every deploy to a digest. |
-| **Stateful** | A Compose app marked `stateful: true`. It holds data, so Berthy never recreates or removes it unless the command says so with `--allow-recreate`. Once a release with it is applied, the environment keeps the mark until an admin runs `berthy stateful clear`. |
+| **Digest** | A `sha256:` hash that names one exact image. A tag such as `1.4.2` can move. A digest cannot. Kedgr pins every deploy to a digest. |
+| **Stateful** | A Compose app marked `stateful: true`. It holds data, so Kedgr never recreates or removes it unless the command says so with `--allow-recreate`. Once a release with it is applied, the environment keeps the mark until an admin runs `kedgr stateful clear`. |
 | **Protected** | An environment marked `protected: true`. The agent admits only an image digest, never a mutable tag. A human admin can still pick a tag in the CLI. The CLI resolves it and submits the digest. Changes that AI agents ask for are held until a person approves them. |
-| **Token** | The secret a client sends to the agent. Each token has one hosted environment and one scope: `read`, `deploy` or `admin`. Setup makes the first `admin` token; every other token is made with `berthy token create`, kept as a digest in that environment's state, and can expire. |
+| **Token** | The secret a client sends to the agent. Each token has one hosted environment and one scope: `read`, `deploy` or `admin`. Setup makes the first `admin` token; every other token is made with `kedgr token create`, kept as a digest in that environment's state, and can expire. |
 | **Agent token** | A token marked as belonging to an AI agent. On a protected environment its changes are held. It can never approve anything, and it can never make or revoke a token. |
 | **Approval** | A change that an agent token asked for on a protected environment. It waits for a person to approve or reject it, and expires after 15 minutes. |
 | **Lock** | The environment's deploy lock. A deploy takes it for its length, and a deploy of every app holds it for the whole run. You can also take it by hand to freeze deploys. |
-| **Manifest** | The YAML that says what you want: `berthy.yml` plus one overlay per environment. |
-| **Overlay** | `berthy.<environment>.yml`. It changes the base manifest for one environment. |
-| **Secret** | A value the agent stores encrypted on the server, set with `berthy secret set`. The manifest names it. It never holds the value. |
+| **Manifest** | The YAML that says what you want: `kedgr.yml` plus one overlay per environment. |
+| **Overlay** | `kedgr.<environment>.yml`. It changes the base manifest for one environment. |
+| **Secret** | A value the agent stores encrypted on the server, set with `kedgr secret set`. The manifest names it. It never holds the value. |
 | **Agent state** | One hosted environment's SQLite file: secrets, releases, history, audit log, claimed Docker names. Secrets are sealed with that environment's key file on the server. |
 
 **Token scopes** in one table (the full list is in the [reference](#token-scopes)):
@@ -141,24 +141,24 @@ The API finds the database at the name `todo-db` and the cache at `todo-redis`. 
 
 ```text
 todo/
-├── berthy.yml              # the base manifest
-├── berthy.dev.yml          # what changes in dev
-├── berthy.prod.yml         # what changes in prod
+├── kedgr.yml              # the base manifest
+├── kedgr.dev.yml          # what changes in dev
+├── kedgr.prod.yml         # what changes in prod
 └── deploy/
     ├── postgres.yml        # the Compose file of the postgres app
     └── redis.yml           # the Compose file of the redis app
 ```
 
-The finished files are in [`examples/todo/`](../examples/todo/). Your API source code, its Dockerfile and its CI workflow live in the same repository or another one. Berthy does not care.
+The finished files are in [`examples/todo/`](../examples/todo/). Your API source code, its Dockerfile and its CI workflow live in the same repository or another one. Kedgr does not care.
 
 ### Why three apps and not one Compose file
 
-You could put all three in one Compose file. Berthy keeps them apart on purpose:
+You could put all three in one Compose file. Kedgr keeps them apart on purpose:
 
 - **`stateful` is per app.** The database is protected from being recreated. The cache and the API are not.
 - **Each app has its own history and rollback.** A bad API deploy rolls back without touching the database.
 - **Backups and restarts are scoped.** You can restart `redis` without touching `postgres`.
-- **Image apps support start-first rollouts.** With a Docker health check, Swarm can verify the replacement before stopping the previous task. With uptime health, Swarm can stop the previous task as soon as its replacement starts, before the uptime threshold passes. A failed update can interrupt traffic until Berthy restores the previous release and verifies its workers.
+- **Image apps support start-first rollouts.** With a Docker health check, Swarm can verify the replacement before stopping the previous task. With uptime health, Swarm can stop the previous task as soon as its replacement starts, before the uptime threshold passes. A failed update can interrupt traffic until Kedgr restores the previous release and verifies its workers.
 
 ### What each environment looks like
 
@@ -171,7 +171,7 @@ You could put all three in one Compose file. Berthy keeps them apart on purpose:
 
 ### Step 1. Prepare a server and set it up
 
-`berthy setup` takes a bare Linux server to a running agent in one command. It deploys nothing.
+`kedgr setup` takes a bare Linux server to a running agent in one command. It deploys nothing.
 
 #### Before you run it
 
@@ -187,7 +187,7 @@ You need:
 #### Look first with a dry run
 
 ```bash
-berthy setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 --dry-run
+kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 --dry-run
 ```
 
 `--dry-run` connects and reports the planned changes. It changes nothing on the server: no package, no service, no setting, no temporary file. Live setup checks release availability when it needs a download and checks whether the listen address is occupied when it needs that address, both before provisioning. A step that would change something reports `would_change`. The last line says how many steps would change.
@@ -199,15 +199,15 @@ To see the commands behind each step, add `--verbose`. Setup prints the commands
 Make the folder for the CLI configuration first, since setup writes the file into it:
 
 ```bash
-mkdir -p ~/.config/berthy
-berthy setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
-  --config ~/.config/berthy/config.json
+mkdir -p ~/.config/kedgr
+kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
+  --config ~/.config/kedgr/config.json
 ```
 
 On the server itself (for provisioning tools and images that already carry the binary) use `--local` instead of `--host`:
 
 ```bash
-sudo berthy setup -e prod --local --listen 192.168.50.5:7710
+sudo kedgr setup -e prod --local --listen 192.168.50.5:7710
 ```
 
 `--listen` is needed on the **first** run only. When setup picks the server from the manifest (no `--host`, no `--local`) and that entry has `address`, the agent listens on `<address>:7710` unless `--listen` says otherwise; `--host` and `--local` still need `--listen` on a first install. After that the server's own agent configuration has the address, and a run with a **different** `--listen` is refused (`the agent listens on …; setup does not move it`).
@@ -221,16 +221,16 @@ The steps run in this order. Each one checks first and only acts when something 
 | `docker` | Confirms Docker Engine is installed (version 25 or newer), enabled at boot and running. Installs it with Docker's official script when it is missing (unless `--no-install-docker`), and starts it when it is stopped. A Docker you did not install is never upgraded or reconfigured. |
 | `swarm` | Turns on Swarm with your private address as the advertise address, with the management port on that address only. A server that already is a manager keeps its Swarm. A worker in another Swarm stops the run. |
 | `network` | Creates the attachable overlay network for this hosted environment (`todo-prod` by default, or the name in the manifest), unless it exists. An existing network that is not an attachable overlay stops the run. Setup also checks the ingress and shared overlay subnets against the host's assigned network prefixes. |
-| `user` | Creates the `berthy` system user and adds it to the `docker` group. |
-| `binary` | Installs the Berthy binary as `/usr/local/bin/berthy` (see "Where the binary comes from"). |
-| `key` | Prepares `/var/lib/berthy/environments/todo/prod/state` and its encryption key at `/var/lib/berthy/environments/todo/prod/key`. It also prepares `/var/lib/berthy/cluster/state` and its independent key at `/var/lib/berthy/cluster/key`. Setup preserves existing keys. |
+| `user` | Creates the `kedgr` system user and adds it to the `docker` group. |
+| `binary` | Installs the Kedgr binary as `/usr/local/bin/kedgr` (see "Where the binary comes from"). |
+| `key` | Prepares `/var/lib/kedgr/environments/todo/prod/state` and its encryption key at `/var/lib/kedgr/environments/todo/prod/key`. It also prepares `/var/lib/kedgr/cluster/state` and its independent key at `/var/lib/kedgr/cluster/key`. Setup preserves existing keys. |
 | `token` | Creates the first `admin` token. The agent keeps only its digest. |
-| `config` | Writes `/etc/berthy/agent.json`. It sets the listen address, `docker_socket` (`/var/run/docker.sock`), the cluster paths, and the hosted environment's state directory, key file, `protected` setting, network and tokens. |
-| `service` | Installs, enables and starts `berthy.service`, and waits until the agent answers. |
+| `config` | Writes `/etc/kedgr/agent.json`. It sets the listen address, `docker_socket` (`/var/run/docker.sock`), the cluster paths, and the hosted environment's state directory, key file, `protected` setting, network and tokens. |
+| `service` | Installs, enables and starts `kedgr.service`, and waits until the agent answers. |
 | `cli_config` | Adds the environment to the CLI configuration file: the one `--config` names, or else the one the CLI finds (see [How to read the commands](#how-to-read-the-commands)). Without any location it is skipped, with a hint of the entry to add yourself. |
 | `cli_token` | Saves the new admin token in this machine's credential store, or shows it when the save is unavailable or unconfirmed. |
 | `verify` | Runs `doctor` on the new agent (see below). |
-| `cli_key` | Saves a copy of the encryption key on this machine, in `~/.berthy/keys` (see [Save three things](#save-three-things)). With `--local` it is skipped. |
+| `cli_key` | Saves a copy of the encryption key on this machine, in `~/.kedgr/keys` (see [Save three things](#save-three-things)). With `--local` it is skipped. |
 
 If setup reports an overlap, the first CIDR in the detail belongs to the named Docker network and the second belongs to the host. Correct the conflicting network before rerunning setup. If setup cannot determine a network's subnet, run `docker network inspect NAME --format '{{json .IPAM.Config}}'` on the manager, replacing `NAME` with the network in the error. Retry once it reports a valid subnet disjoint from the host's networks. If the list stays empty or malformed, correct the named network's Docker IPAM configuration before retrying.
 
@@ -242,36 +242,36 @@ Every step ends with one status, shown as a glyph: `✓` for `ok` (nothing to ch
 ✓ docker      installed 29.10.0 with the official script
 ✓ swarm       turned on Swarm advertising 192.168.50.5
 ✓ network     created network todo-prod
-✓ user        created the berthy user, added it to the docker group
+✓ user        created the kedgr user, added it to the docker group
 ✓ binary      uploaded this CLI (v0.1.0-me), sha256 58eb0c5853b3
-✓ key         prepared /var/lib/berthy, prepared /var/lib/berthy/environments, prepared /var/lib/berthy/environments/todo, prepared /var/lib/berthy/environments/todo/prod, prepared /var/lib/berthy/environments/todo/prod/state, generated an encryption key on the server, prepared the cluster state directory and key
+✓ key         prepared /var/lib/kedgr, prepared /var/lib/kedgr/environments, prepared /var/lib/kedgr/environments/todo, prepared /var/lib/kedgr/environments/todo/prod, prepared /var/lib/kedgr/environments/todo/prod/state, generated an encryption key on the server, prepared the cluster state directory and key
 ✓ token       created an admin token named admin
-✓ config      created /etc/berthy/agent.json (listen 192.168.50.5:7710, 1 environment)
-✓ service     installed, enabled and started berthy.service
-✓ cli_config  wrote prod at http://192.168.50.5:7710 to config.json (token in $BERTHY_TODO_PROD_TOKEN)
-– cli_token   no credential store on this machine: the token is shown below; set it in $BERTHY_TODO_PROD_TOKEN
-✓ verify      agent v0.1.0-me, 10 of 11 checks ok (not ok: cluster_alerts: no cluster alert channel: host problems alert nobody; run berthy setup --cluster-alerts FILE)
-✓ cli_key     saved a copy of the encryption key in /home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key
+✓ config      created /etc/kedgr/agent.json (listen 192.168.50.5:7710, 1 environment)
+✓ service     installed, enabled and started kedgr.service
+✓ cli_config  wrote prod at http://192.168.50.5:7710 to config.json (token in $KEDGR_TODO_PROD_TOKEN)
+– cli_token   no credential store on this machine: the token is shown below; set it in $KEDGR_TODO_PROD_TOKEN
+✓ verify      agent v0.1.0-me, 10 of 11 checks ok (not ok: cluster_alerts: no cluster alert channel: host problems alert nobody; run kedgr setup --cluster-alerts FILE)
+✓ cli_key     saved a copy of the encryption key in /home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key
 ```
 
 The summary and next steps for this example are:
 
-<!-- berthy-output: setup-summary.golden -->
+<!-- kedgr-output: setup-summary.golden -->
 ```text
 setup of todo/prod on ops@192.168.50.5: done
 
 admin token for todo/prod (shown once, store it now): <token>
 
 next steps:
-  1. keep the copy of the encryption key that setup saved in /home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key, and store another in a password manager or vault: without the key, the secrets of a lost server are gone
-  2. store the admin token above, and set it in $BERTHY_TODO_PROD_TOKEN when you run berthy
-  3. set the secrets the manifest names: berthy secret set NAME -e prod --config /home/me/.config/berthy/config.json
-  4. apply the managed ingress: berthy ingress apply -e prod --config /home/me/.config/berthy/config.json
-  5. deploy every app in depends_on order, with --version APP=REF for each image app: berthy deploy -e prod --config /home/me/.config/berthy/config.json --version APP=REF (or one app: berthy deploy APP -e prod --config /home/me/.config/berthy/config.json --version REF)
+  1. keep the copy of the encryption key that setup saved in /home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key, and store another in a password manager or vault: without the key, the secrets of a lost server are gone
+  2. store the admin token above, and set it in $KEDGR_TODO_PROD_TOKEN when you run kedgr
+  3. set the secrets the manifest names: kedgr secret set NAME -e prod --config /home/me/.config/kedgr/config.json
+  4. apply the managed ingress: kedgr ingress apply -e prod --config /home/me/.config/kedgr/config.json
+  5. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e prod --config /home/me/.config/kedgr/config.json --version APP=REF (or one app: kedgr deploy APP -e prod --config /home/me/.config/kedgr/config.json --version REF)
   6. host problems alert nobody yet: run setup again with --cluster-alerts FILE
 ```
 
-This sample is a non-terminal run with no credential store, so the token comes **after** the step lines. When the store confirms the save, setup prints the token only if you pass `--show-token`. An unconfirmed save may still finish later, so setup shows the token to avoid losing it. Setup prints the next steps only after a successful run that is not a dry run. The ingress item appears only when the manifest declares managed ingress. The next steps name `--config` only when you gave it to setup. Without it, the commands find the CLI configuration on their own. The post-setup secret, ingress and deploy commands name `--project` only when setup ran without a manifest. With one, each of those commands reads the project from `berthy.yml` in the directory you run it from, or in `--manifest-dir`. A `--local` key-copy handoff still names `--project` even when a manifest supplied the project. Relative `--manifest-dir` and `--config` resolve from the directory where you ran setup, so return there before the other commands. When the key copy could not be saved, `cli_key` says `not saved` with the reason and the first next step says what to do instead. The exit code stays 0. (The sample above is from a run on a test server, shortened where its details differ.)
+This sample is a non-terminal run with no credential store, so the token comes **after** the step lines. When the store confirms the save, setup prints the token only if you pass `--show-token`. An unconfirmed save may still finish later, so setup shows the token to avoid losing it. Setup prints the next steps only after a successful run that is not a dry run. The ingress item appears only when the manifest declares managed ingress. The next steps name `--config` only when you gave it to setup. Without it, the commands find the CLI configuration on their own. The post-setup secret, ingress and deploy commands name `--project` only when setup ran without a manifest. With one, each of those commands reads the project from `kedgr.yml` in the directory you run it from, or in `--manifest-dir`. A `--local` key-copy handoff still names `--project` even when a manifest supplied the project. Relative `--manifest-dir` and `--config` resolve from the directory where you ran setup, so return there before the other commands. When the key copy could not be saved, `cli_key` says `not saved` with the reason and the first next step says what to do instead. The exit code stays 0. (The sample above is from a run on a test server, shortened where its details differ.)
 
 After a successful text-mode setup with a loaded manifest, terminal input and an available admin token, setup runs the secrets guide after the summary and any token, before printing next steps. It generates declared secrets and asks for the remaining values without echoing them; Enter skips a value. When the guide finishes, next steps name any secrets still missing. If it cannot finish, setup keeps the manual secret commands. A pipe or `--json` skips the guide and prints those commands. A dry run also skips the guide. The guide does not change the setup exit status.
 
@@ -279,10 +279,10 @@ A **second run** keeps the existing token and shows no new token. With a stored 
 
 ```text
 ✓ binary      this CLI (v0.1.0-me) is installed
-✓ token       the tokens of /etc/berthy/agent.json are kept
+✓ token       the tokens of /etc/kedgr/agent.json are kept
 ✓ cli_token   the admin token is in the Secret Service
-✓ verify      agent v0.1.0-me, 10 of 11 checks ok (not ok: cluster_alerts: no cluster alert channel: host problems alert nobody; run berthy setup --cluster-alerts FILE)
-✓ cli_key     the copy of the encryption key is in /home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key
+✓ verify      agent v0.1.0-me, 10 of 11 checks ok (not ok: cluster_alerts: no cluster alert channel: host problems alert nobody; run kedgr setup --cluster-alerts FILE)
+✓ cli_key     the copy of the encryption key is in /home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key
 ```
 
 If you want a machine-readable result, add `--json`. It prints one object and nothing else. An unstored token is in it as `"token"`, and the next steps as `"next_steps"`. A confirmed save adds `"token_stored": true` and omits `token` unless `--show-token` was given. `key_copy` is the path of the key copy on this machine. It is absent when none was saved:
@@ -290,56 +290,56 @@ If you want a machine-readable result, add `--json`. It prints one object and no
 ```json
 {"project": "todo", "environment": "prod", "target": "ops@192.168.50.5", "dry_run": false, "ok": true,
  "steps": [{"step": "docker", "status": "ok", "detail": "Docker 29.9.3, running, enabled"}],
- "token": "<token>", "key_copy": "/home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key", "next_steps": ["..."]}
+ "token": "<token>", "key_copy": "/home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key", "next_steps": ["..."]}
 ```
 
 Exit codes: `0` all steps fine, `1` a step failed (the output names it) or the manifest could not be loaded (before setup starts), `2` the command line is wrong (usage is printed). If a later step fails after the configuration holding the token went live, setup prints the token if the save was not confirmed or `--show-token` was given. If activation is interrupted while installing or rolling back the configuration and setup cannot tell which configuration remains, the failed run also shows the token in case the server kept it. The token is not saved or treated as live in that case. A key copy that could not be saved does not change the exit code.
 
 #### Where the binary comes from
 
-Setup installs the version of Berthy that runs it. It picks the source in this order:
+Setup installs the version of Kedgr that runs it. It picks the source in this order:
 
 1. `--binary <path>`, a Linux build for the server's architecture. Setup checks that it is an ELF executable of that architecture, and nothing else: you vouch for that file.
 2. **This CLI**, when it is a Linux build for the server's architecture. It uploads itself.
-3. **The release download.** During the `check` step, the server fetches `checksums.txt` and `checksums.txt.sig` for the CLI's version from the release site. The CLI checks that the signature covers that `checksums.txt` for exactly its own version, made with a Berthy release key built into the CLI. A CLI with no release key, a missing file or a signature that does not verify stops the `check` step, which names the check, before setup changes anything on the server. Later, in the `binary` step, the server downloads `berthy-linux-<arch>` and compares it with the SHA-256 that the signed file lists. A mismatch stops setup with `checksum mismatch` before it stages or activates the agent. By then the earlier steps may already have installed Docker, initialized the Swarm, created the network and added the `berthy` user. The base URL is GitHub's releases unless `BERTHY_RELEASE_URL` says otherwise (`https`, or `http` on a loopback or private address).
+3. **The release download.** During the `check` step, the server fetches `checksums.txt` and `checksums.txt.sig` for the CLI's version from the release site. The CLI checks that the signature covers that `checksums.txt` for exactly its own version, made with a Kedgr release key built into the CLI. A CLI with no release key, a missing file or a signature that does not verify stops the `check` step, which names the check, before setup changes anything on the server. Later, in the `binary` step, the server downloads `kedgr-linux-<arch>` and compares it with the SHA-256 that the signed file lists. A mismatch stops setup with `checksum mismatch` before it stages or activates the agent. By then the earlier steps may already have installed Docker, initialized the Swarm, created the network and added the `kedgr` user. The base URL is GitHub's releases unless `KEDGR_RELEASE_URL` says otherwise (`https`, or `http` on a loopback or private address).
 
 A development build on macOS or Windows has no release to download, so give it `--binary`.
 
 #### Verifying a release
 
-Every signed release publishes, next to the five `berthy-<os>-<arch>` files:
+Every signed release publishes, next to the five `kedgr-<os>-<arch>` files:
 
 - `checksums.txt`, the SHA-256 of each file.
-- `checksums.txt.sig`, a signature over the line `berthy release <version>` followed by `checksums.txt`. The release workflow makes it with the project's release key. Setup checks it for you when it downloads the agent.
-- A build provenance attestation for each binary. It ties the file's digest to this repository, the release workflow and the tag. To check a file you downloaded yourself, use the GitHub CLI. For example, `gh attestation verify berthy-linux-amd64 --repo fredimachado/berthy` checks that the attestation for that file came from a workflow of this repository. Add `--signer-workflow fredimachado/berthy/.github/workflows/release.yml` and `--source-ref refs/tags/<version>` to require the release workflow and the tag you expect.
+- `checksums.txt.sig`, a signature over the line `kedgr release <version>` followed by `checksums.txt`. The release workflow makes it with the project's release key. Setup checks it for you when it downloads the agent.
+- A build provenance attestation for each binary. It ties the file's digest to this repository, the release workflow and the tag. To check a file you downloaded yourself, use the GitHub CLI. For example, `gh attestation verify kedgr-linux-amd64 --repo fredimachado/kedgr` checks that the attestation for that file came from a workflow of this repository. Add `--signer-workflow fredimachado/kedgr/.github/workflows/release.yml` and `--source-ref refs/tags/<version>` to require the release workflow and the tag you expect.
 
 Releases published before signing began have no `checksums.txt.sig` and no attestation. A CLI of one of those versions still downloads its own release and checks only `checksums.txt`. A newer CLI downloads only its own version, which is signed. To install an unsigned release with a newer CLI, download and check the file yourself and pass it with `--binary`.
 
 #### The `verify` step
 
-`verify` asks the new agent for its `doctor`. It sends the request **from your machine**, with the token this run made, or else the token in the variable the CLI configuration names (`BERTHY_TODO_PROD_TOKEN`), or the token saved for that entry in the credential store. If your machine cannot reach the private address, setup says so and runs a Berthy probe **on the server**, passing the token on standard input. With no token, it uses the same probe to wait up to five seconds for `/healthz` and tells you to run `berthy doctor` yourself. Both checks work without `curl` or `wget`. A critical check that fails also fails the step.
+`verify` asks the new agent for its `doctor`. It sends the request **from your machine**, with the token this run made, or else the token in the variable the CLI configuration names (`KEDGR_TODO_PROD_TOKEN`), or the token saved for that entry in the credential store. If your machine cannot reach the private address, setup says so and runs a Kedgr probe **on the server**, passing the token on standard input. With no token, it uses the same probe to wait up to five seconds for `/healthz` and tells you to run `kedgr doctor` yourself. Both checks work without `curl` or `wget`. A critical check that fails also fails the step.
 
 #### Save three things
 
 1. **The first admin token.** Setup saves it in this machine's credential store when available. Pass `--show-token` to print it as well. If the save is unavailable or unconfirmed, setup prints it after the step lines. Save it privately and set it in your shell:
 
    ```bash
-   export BERTHY_TODO_PROD_TOKEN=<token>
+   export KEDGR_TODO_PROD_TOKEN=<token>
    ```
 
-   Setup writes the token's digest into `/etc/berthy/agent.json`. Every other token you make through the agent (step 6). Lost it? Run setup again with `--new-token`. It adds another `admin` token to the file and leaves the others alone.
+   Setup writes the token's digest into `/etc/kedgr/agent.json`. Every other token you make through the agent (step 6). Lost it? Run setup again with `--new-token`. It adds another `admin` token to the file and leaves the others alone.
 
-2. **The encryption key.** It lives on the server at `/var/lib/berthy/environments/todo/prod/key` (32 bytes). It seals every secret in the agent's state. The agent never uploads it. If the server dies and you do not have it, the secrets are gone.
+2. **The encryption key.** It lives on the server at `/var/lib/kedgr/environments/todo/prod/key` (32 bytes). It seals every secret in the agent's state. The agent never uploads it. If the server dies and you do not have it, the secrets are gone.
 
-   After a successful remote setup (`--host`), setup saves a copy as `~/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key`. On Windows that is `%USERPROFILE%\.berthy\keys\`. Only your account can use the folder and the file. The last part of the name before `.key` is the key's ID. `berthy key rotate` and `state-restore` name keys by that ID. Setup never replaces a copy. After a key rotation, the next setup run saves the new key beside the old one. Keep each copy as long as you keep a state snapshot made with that key. The copy is on one machine. Store another in a password manager or your provisioning tool's vault.
+   After a successful remote setup (`--host`), setup saves a copy as `~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key`. On Windows that is `%USERPROFILE%\.kedgr\keys\`. Only your account can use the folder and the file. The last part of the name before `.key` is the key's ID. `kedgr key rotate` and `state-restore` name keys by that ID. Setup never replaces a copy. After a key rotation, the next setup run saves the new key beside the old one. Keep each copy as long as you keep a state snapshot made with that key. The copy is on one machine. Store another in a password manager or your provisioning tool's vault.
 
    With `--local`, setup saves none. It tells you to run setup for that same project and environment over SSH from your own machine, with `--project` and the same build that is installed on the server: the same released version of the CLI, or the same custom Linux binary given with `--binary`. First resolve any interrupted key rotation on that server. If you are not sure about the build or the rotation, check before you copy.
 
-   If `cli_key` says `not saved`, do what the first next step says: fix the reason, then run the same `berthy setup` command again, from this same directory and with the same environment; leave out `--new-token` if that run used it, because this run already added that admin token. If it says a folder is not private, look at it first with `ls -ld ~/.berthy ~/.berthy/keys` (Windows: `icacls`). Only when it is a real directory that you own, and not a link, make it private on POSIX with `chmod 700 <that directory>`, or move that owned folder aside and let setup create a new one. On macOS an extra access entry shows as `+` in `ls -le`.
+   If `cli_key` says `not saved`, do what the first next step says: fix the reason, then run the same `kedgr setup` command again, from this same directory and with the same environment; leave out `--new-token` if that run used it, because this run already added that admin token. If it says a folder is not private, look at it first with `ls -ld ~/.kedgr ~/.kedgr/keys` (Windows: `icacls`). Only when it is a real directory that you own, and not a link, make it private on POSIX with `chmod 700 <that directory>`, or move that owned folder aside and let setup create a new one. On macOS an extra access entry shows as `+` in `ls -le`.
 
    If `cli_key` says the server did not hand over the key, no copy was saved. A server running an older `--binary` cannot hand it over. Upgrading that agent is an ordinary upgrade that you plan on its own, and only when no hosted environment on the server has an unresolved key rotation failure. If one is known, diagnose and fix it before any restart.
 
-   If the copy leaks, or someone who had it leaves, replace the key with [`berthy key rotate`](#rotate-the-encryption-key).
+   If the copy leaks, or someone who had it leaves, replace the key with [`kedgr key rotate`](#rotate-the-encryption-key).
 
 3. **The CLI configuration file.** The `cli_config` step writes it for you, to the file `--config` names or else to the default file (see [How to read the commands](#how-to-read-the-commands)). It maps each environment to an agent address and **the name of the environment variable that holds the token**. It never contains a token:
 
@@ -347,13 +347,13 @@ Releases published before signing began have no `checksums.txt.sig` and no attes
    {
      "projects": {
        "todo": { "environments": {
-         "prod": { "url": "http://192.168.50.5:7710", "token_env": "BERTHY_TODO_PROD_TOKEN" }
+         "prod": { "url": "http://192.168.50.5:7710", "token_env": "KEDGR_TODO_PROD_TOKEN" }
        } }
      }
    }
    ```
 
-   The default variable name is `BERTHY_<PROJECT>_<ENVIRONMENT>_TOKEN`. An environment that already has a `token_env` keeps it, and other environments in the file are kept as they are. You can edit this file by hand: unknown keys are refused. The commands find this file on their own, so `--config` is only needed for another file.
+   The default variable name is `KEDGR_<PROJECT>_<ENVIRONMENT>_TOKEN`. An environment that already has a `token_env` keeps it, and other environments in the file are kept as they are. You can edit this file by hand: unknown keys are refused. The commands find this file on their own, so `--config` is only needed for another file.
 
    An environment entry can also include a `"host": "rack-1"` display label for the startup picker. Use 1 to 63 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Setup preserves an existing label. Older CLIs refuse a configuration file that contains the `host` key.
 
@@ -362,7 +362,7 @@ Releases published before signing began have no `checksums.txt.sig` and no attes
 Setup never prints a command that copies the key file. When you still need one (for example after `key rotate`, or when you prefer a second off-machine copy), use a POSIX shell. Two things first: `<key>.next` must not exist beside the key on the server, and a sudo that records command output will record the key.
 
 ```bash
-(umask 077; set -C; ssh 'ops@192.168.50.5' 'sudo cat /var/lib/berthy/environments/todo/prod/key' > ~/todo.prod.key.20261122T153012Z)
+(umask 077; set -C; ssh 'ops@192.168.50.5' 'sudo cat /var/lib/kedgr/environments/todo/prod/key' > ~/todo.prod.key.20261122T153012Z)
 chmod 600 ~/todo.prod.key.20261122T153012Z
 ```
 
@@ -370,15 +370,15 @@ Keep the file in a password manager or your provisioning tool's vault as well.
 
 #### Setup is safe to run again
 
-A second run against a working install repairs what is missing. It preserves the existing encryption key, tokens, and data. Any key copy on your machine stays in place, and apps keep running. Run one `berthy setup` at a time against a server: two runs that add different environments can read the same `agent.json` and lose one entry. (A setup lock is planned: #53.)
+A second run against a working install repairs what is missing. It preserves the existing encryption key, tokens, and data. Any key copy on your machine stays in place, and apps keep running. Run one `kedgr setup` at a time against a server: two runs that add different environments can read the same `agent.json` and lose one entry. (A setup lock is planned: #53.)
 
-Running it with a **newer CLI**, or with `--binary`, **upgrades the agent**. An older release CLI refuses to replace a newer agent. Upgrade the CLI or pass `--binary` to install another build. Only the agent restarts. Apps keep running. Setup uses a retained Berthy probe on the server to wait for the agent to answer. It allows one minute per hosted environment in the new configuration, plus 30 seconds per start. An agent hosting one environment gets 90 seconds and an agent hosting two gets 150 seconds. A failed or inactive service ends the wait early.
+Running it with a **newer CLI**, or with `--binary`, **upgrades the agent**. An older release CLI refuses to replace a newer agent. Upgrade the CLI or pass `--binary` to install another build. Only the agent restarts. Apps keep running. Setup uses a retained Kedgr probe on the server to wait for the agent to answer. It allows one minute per hosted environment in the new configuration, plus 30 seconds per start. An agent hosting one environment gets 90 seconds and an agent hosting two gets 150 seconds. A failed or inactive service ends the wait early.
 
-During an upgrade from the previous release to the next, either CLI can use `berthy ps` and preview a deploy against either agent with a manifest both releases support. If `min_version` requires a newer release, upgrade the CLI or run `berthy setup` with the newer CLI to upgrade the agent, as indicated by the refusal. `berthy doctor` advises upgrading whichever side is older.
+During an upgrade from the previous release to the next, either CLI can use `kedgr ps` and preview a deploy against either agent with a manifest both releases support. If `min_version` requires a newer release, upgrade the CLI or run `kedgr setup` with the newer CLI to upgrade the agent, as indicated by the refusal. `kedgr doctor` advises upgrading whichever side is older.
 
 Before swapping the binary on an upgrade, setup stops the agent and saves its cluster and hosted databases, including their WAL files. Setup keeps one generation of the previous binary, configuration, and saved state. **If the new agent does not answer, setup restores the saved state and previous files** before restarting the previous agent. The error includes the agent's last log lines when available. If state restoration fails, the service stays stopped. On a first install setup stops the service and leaves it stopped. If the SSH connection is lost after the swap, setup reports the connection failure and leaves recovery to the server. A transient server-side timer checks the agent and performs the same recovery if it does not answer. Setup and the timer coordinate their recovery on the server, so setup can report the timer’s result if it finishes first. The timer does not survive a reboot.
 
-Put the server name, its SSH destination and its private address in the environment's overlay. See [Manifest keys](#manifest-keys) for the minimum version that accepts `address`. For example, in `berthy.prod.yml`:
+Put the server name, its SSH destination and its private address in the environment's overlay. See [Manifest keys](#manifest-keys) for the minimum version that accepts `address`. For example, in `kedgr.prod.yml`:
 
 ```yaml
 servers:
@@ -387,9 +387,9 @@ servers:
     address: 192.168.50.5
 ```
 
-From the project directory, with one server, run `berthy setup -e prod` to repair or upgrade the agent on it. On a first install the agent listens on `<address>:7710` unless `--listen` says otherwise. With several servers, `--server pg` picks one. `--host` still sets up any destination (and then needs `--listen` on a first install). The SSH destination can also be an alias from your SSH config. A later run refuses when the agent listens on another address than the manifest's.
+From the project directory, with one server, run `kedgr setup -e prod` to repair or upgrade the agent on it. On a first install the agent listens on `<address>:7710` unless `--listen` says otherwise. With several servers, `--server pg` picks one. `--host` still sets up any destination (and then needs `--listen` on a first install). The SSH destination can also be an alias from your SSH config. A later run refuses when the agent listens on another address than the manifest's.
 
-The overlay merges `servers` by name. Define the entries in the overlay when each environment uses different servers. If the base manifest has a shared entry, the overlay can change its `ssh` value or remove the entry with `pg: null` under `servers`. `berthy apply` and deploys store it with the environment settings; `apply` shows a change as `servers: + pg` or `servers: ~ pg`.
+The overlay merges `servers` by name. Define the entries in the overlay when each environment uses different servers. If the base manifest has a shared entry, the overlay can change its `ssh` value or remove the entry with `pg: null` under `servers`. `kedgr apply` and deploys store it with the environment settings; `apply` shows a change as `servers: + pg` or `servers: ~ pg`.
 
 #### The other setup options
 
@@ -400,25 +400,25 @@ The overlay merges `servers` by name. Define the entries in the overlay when eac
 | `--server <name>` | Set up the server of that name from the manifest's `servers`. |
 | `--local` | Set up the server the command runs on. Use at most one of `--host`, `--server` and `--local`. |
 | `--listen <address>:<port>` | The private address the agent's API listens on. Required on the first run unless setup picks the server from the manifest and that entry has `address` (`--host` and `--local` still need it). A later run keeps the agent's own address, and a different one is refused. It must be one specific address of the server, not `0.0.0.0` or `::`. |
-| `--config <file>` | The CLI configuration file to update. Without it, `cli_config` uses `BERTHY_CONFIG`, or else the default file. |
-| `--manifest-dir <dir>` | Read from this directory. By default, look for the base manifest in the current directory, then in its `.berthy` subdirectory. |
+| `--config <file>` | The CLI configuration file to update. Without it, `cli_config` uses `KEDGR_CONFIG`, or else the default file. |
+| `--manifest-dir <dir>` | Read from this directory. By default, look for the base manifest in the current directory, then in its `.kedgr` subdirectory. |
 | `--project <name>` | The project, required when the directory has no manifest. |
 | `--network <name>` | The shared network, when the directory has no manifest. |
 | `--protected` | Mark the environment as protected, when the directory has no manifest. |
 | `--no-install-docker` | Stop if Docker is missing instead of installing it. |
 | `--cluster-alerts FILE\|none` | Replace the server's alert destinations from YAML, or clear them with `none`. Omitting the flag keeps the saved settings. |
-| `--cluster-secret NAME` | Write one server alert credential on an installed agent. This maintenance command uses the setup host selector and briefly stops and starts `berthy.service`. |
+| `--cluster-secret NAME` | Write one server alert credential on an installed agent. This maintenance command uses the setup host selector and briefly stops and starts `kedgr.service`. |
 | `--remove` | Remove one hosted environment after destroying its applied apps. The server must still host another environment. |
 | `--purge` | Delete the removed environment's state instead of archiving it. Requires `--remove`. |
 | `--dry-run` | Check and report what would change, without changing anything. |
 | `--json` | Report as JSON. |
 | `--verbose` | Print each command setup sends, and its exit status, on standard error. With `--dry-run`, also the commands a real run would send. Standard output does not change. |
-| `--binary <path>` | Install this Linux build of Berthy instead of this CLI or the release. |
+| `--binary <path>` | Install this Linux build of Kedgr instead of this CLI or the release. |
 | `--key-file <path>` | Install a saved encryption key (exactly 32 bytes) instead of generating one. Used when you [rebuild a server](#step-15-rebuild-a-server). It never replaces a different key that is already on the server. |
 | `--new-token` | Add another `admin` token, when the first one is lost. |
 | `--show-token` | Print the newly created admin token as well as saving it. |
 
-If the directory has a manifest, setup reads the project, `network`, `protected` and the server's SSH destination (`servers`) from the merged manifest of the environment. A `--project` or `--network` flag that disagrees with the manifest is an error. With no `berthy.yml` and no `--project`, setup stops and asks for `--project NAME`. Without a manifest or `--network`, the network defaults to `<project>-<environment>`.
+If the directory has a manifest, setup reads the project, `network`, `protected` and the server's SSH destination (`servers`) from the merged manifest of the environment. A `--project` or `--network` flag that disagrees with the manifest is an error. With no `kedgr.yml` and no `--project`, setup stops and asks for `--project NAME`. Without a manifest or `--network`, the network defaults to `<project>-<environment>`.
 
 Server alert destinations use a YAML file with the same reminder, Telegram and webhook fields as manifest alerts. The file holds secret names. Set each value separately through SSH or `--local` as an operator who can run setup with root privileges. An agent API token has no access to server alert credentials.
 
@@ -432,9 +432,9 @@ webhook:
 ```
 
 ```sh
-berthy setup -e prod --project todo --host ops@10.0.0.5 --cluster-secret SERVER_TELEGRAM_TOKEN
-berthy setup -e prod --project todo --host ops@10.0.0.5 --cluster-secret SERVER_WEBHOOK_URL
-berthy setup -e prod --project todo --host ops@10.0.0.5 --cluster-alerts server-alerts.yml
+kedgr setup -e prod --project todo --host ops@10.0.0.5 --cluster-secret SERVER_TELEGRAM_TOKEN
+kedgr setup -e prod --project todo --host ops@10.0.0.5 --cluster-secret SERVER_WEBHOOK_URL
+kedgr setup -e prod --project todo --host ops@10.0.0.5 --cluster-alerts server-alerts.yml
 ```
 
 Each `--cluster-secret` command reads one hidden or piped value and can preload or replace a credential. It starts the agent again and verifies startup. Hosted workloads keep running during the service interruption. Add `--dry-run` to preview the operation without reading a value. `--cluster-alerts none` clears the destinations and keeps the cluster state and key.
@@ -443,11 +443,11 @@ Each `--cluster-secret` command reads one hidden or piped value and can preload 
 
 | Item | Location and owner |
 | --- | --- |
-| Binary | `/usr/local/bin/berthy` |
-| Agent configuration | `/etc/berthy/agent.json`, owner `berthy:berthy`, mode `0600`. The folder `/etc/berthy` is `root:berthy`, mode `0750`. |
-| State of one hosted environment | `/var/lib/berthy/environments/<project>/<environment>/state`, `berthy:berthy`, mode `0700` |
-| Encryption key of one hosted environment | `/var/lib/berthy/environments/<project>/<environment>/key`, `berthy:berthy`, mode `0600` |
-| Service | `/etc/systemd/system/berthy.service`, running as the `berthy` user in the `docker` group, with `StateDirectoryMode=0700` |
+| Binary | `/usr/local/bin/kedgr` |
+| Agent configuration | `/etc/kedgr/agent.json`, owner `kedgr:kedgr`, mode `0600`. The folder `/etc/kedgr` is `root:kedgr`, mode `0750`. |
+| State of one hosted environment | `/var/lib/kedgr/environments/<project>/<environment>/state`, `kedgr:kedgr`, mode `0700` |
+| Encryption key of one hosted environment | `/var/lib/kedgr/environments/<project>/<environment>/key`, `kedgr:kedgr`, mode `0600` |
+| Service | `/etc/systemd/system/kedgr.service`, running as the `kedgr` user in the `docker` group, with `StateDirectoryMode=0700` |
 
 The agent's configuration is plain JSON. Its keys are listed in the [reference](#agent-configuration).
 
@@ -455,34 +455,34 @@ The agent's configuration is plain JSON. Its keys are listed in the [reference](
 
 #### More than one project or environment on a server
 
-`berthy setup` on a server that already runs an agent adds another hosted environment with its own state, key, admin token and network. Setup rewrites `agent.json` and restarts the shared agent. It confirms the addition only when the new systemd invocation answers `/healthz` and reports that the new environment started. If the new environment fails, setup reports the reason and restores the previous configuration. It saves the new admin token for a confirmed entry, or prints it if the save is unavailable or unconfirmed.
+`kedgr setup` on a server that already runs an agent adds another hosted environment with its own state, key, admin token and network. Setup rewrites `agent.json` and restarts the shared agent. It confirms the addition only when the new systemd invocation answers `/healthz` and reports that the new environment started. If the new environment fails, setup reports the reason and restores the previous configuration. It saves the new admin token for a confirmed entry, or prints it if the save is unavailable or unconfirmed.
 
 ```bash
-# Another project on the same server (no berthy.yml in this directory):
-berthy setup -e prod --project shop --host ops@192.168.50.5
+# Another project on the same server (no kedgr.yml in this directory):
+kedgr setup -e prod --project shop --host ops@192.168.50.5
 
 # Or, from that project's repository (reads project and network from the manifest):
-berthy setup -e prod --host ops@192.168.50.5
+kedgr setup -e prod --host ops@192.168.50.5
 ```
 
 `--listen` is only needed on the first run for that server. When setup picks the server from the manifest and that entry has `address`, it defaults to `<address>:7710`; `--host` and `--local` still need `--listen`. Later runs keep the agent's address.
 
-**Network.** With a manifest, the network comes from it when set, otherwise from the environment's default `<project>-<environment>`. Without a manifest, `--network` is optional and defaults the same way. Two hosted environments cannot share one network name. The todo example leaves `network` unset, so `todo/dev` uses `todo-dev` and `todo/prod` uses `todo-prod`. A Compose app joins that network with `name: ${BERTHY_NETWORK}`; Berthy writes the value into the Compose project's `.env`. To add another environment such as `stage` on the same agent:
+**Network.** With a manifest, the network comes from it when set, otherwise from the environment's default `<project>-<environment>`. Without a manifest, `--network` is optional and defaults the same way. Two hosted environments cannot share one network name. The todo example leaves `network` unset, so `todo/dev` uses `todo-dev` and `todo/prod` uses `todo-prod`. A Compose app joins that network with `name: ${KEDGR_NETWORK}`; Kedgr writes the value into the Compose project's `.env`. To add another environment such as `stage` on the same agent:
 
 ```bash
-berthy setup -e stage --host ops@192.168.50.5
+kedgr setup -e stage --host ops@192.168.50.5
 ```
 
 Two projects with the same environment name are fine: `todo/prod` and `shop/prod` both work on one agent. So do two environments of one project, such as `todo/prod` and `todo/stage`, once each has its own network. Docker names carry both project and environment (`todo-prod-api-web`, `shop-prod-api-web`), so they do not collide. The CLI picks the project with `--project`, or from the manifest directory you run in.
 
-When an existing environment cannot open its state or complete recovery, the other environments keep serving. A token the agent can still verify for the failed environment gets HTTP 503 with the reason. The setup admin token in `agent.json` still works. The agent can verify state-issued tokens only while it can read the token records. Unverifiable tokens get the same HTTP 401 response as an unknown environment. Run `berthy doctor` on a running environment to see the failed pair. After repairing the state or key, restart the agent to clear the finding. Operations that need ownership evidence from the unreadable state remain unavailable until it can be read.
+When an existing environment cannot open its state or complete recovery, the other environments keep serving. A token the agent can still verify for the failed environment gets HTTP 503 with the reason. The setup admin token in `agent.json` still works. The agent can verify state-issued tokens only while it can read the token records. Unverifiable tokens get the same HTTP 401 response as an unknown environment. Run `kedgr doctor` on a running environment to see the failed pair. After repairing the state or key, restart the agent to clear the finding. Operations that need ownership evidence from the unreadable state remain unavailable until it can be read.
 
 **Remove a hosted environment.** Destroy its applied apps first. Removal checks the agent's state, so an applied release still blocks removal if someone deleted its Docker workload by hand. A fresh environment needs no destroy, and release history can stay.
 
 ```bash
-berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate
-berthy setup --remove --project todo -e prod --host ops@192.168.50.5 --dry-run
-berthy setup --remove --project todo -e prod --host ops@192.168.50.5
+kedgr destroy --project todo -e prod --confirm todo/prod --allow-recreate
+kedgr setup --remove --project todo -e prod --host ops@192.168.50.5 --dry-run
+kedgr setup --remove --project todo -e prod --host ops@192.168.50.5
 ```
 
 Use `--config` consistently if you keep your CLI configuration in a separate file. The usual manifest and destination options also work with removal. The server's `agent.json` supplies the actual state path, key path and network. Setup refuses removal of the last hosted environment.
@@ -493,23 +493,23 @@ An unused environment network is removed. A network still used by a container or
 
 If the live configuration changes before removal was activated and the pair is still hosted, setup checks the recorded resource identities before refreshing the removal record. If a resource was replaced, setup stops and names the record. On the server, verify the pair is still hosted and identify its files and network. If you intend to remove the current resources, move the record to a secure backup before retrying.
 
-If the configuration changes after activation, setup names the pending record under `/etc/berthy` and stops. Keep that record. Retry with the verified post-removal configuration if it is safe to restore, or use the recorded identities to finish cleanup manually before deleting the record.
+If the configuration changes after activation, setup names the pending record under `/etc/kedgr` and stops. Keep that record. Retry with the verified post-removal configuration if it is safe to restore, or use the recorded identities to finish cleanup manually before deleting the record.
 
-To delete an OS-stored token too, run `berthy context remove --project todo -e prod --delete-token` **after destroy and before setup removal**, while the context still identifies the stored credential. Include the same `--config` flag if you used one. Setup removal can finish when the local entry is already gone.
+To delete an OS-stored token too, run `kedgr context remove --project todo -e prod --delete-token` **after destroy and before setup removal**, while the context still identifies the stored credential. Include the same `--config` flag if you used one. Setup removal can finish when the local entry is already gone.
 
 #### Alerts about the server
 
-One monitor per agent checks the server's disk, memory, Docker storage, public ports and reboot status. Configure the server's channels using [setup](#the-other-setup-options). Read its stored host checks with `berthy checks --cluster -e prod` from any environment on the server. Each running environment still sends its own critical `hosted:<project>/<environment>` alert for an environment that failed to start, and a recovery after repair and restart.
+One monitor per agent checks the server's disk, memory, Docker storage, public ports and reboot status. Configure the server's channels using [setup](#the-other-setup-options). Read its stored host checks with `kedgr checks --cluster -e prod` from any environment on the server. Each running environment still sends its own critical `hosted:<project>/<environment>` alert for an environment that failed to start, and a recovery after repair and restart.
 
 #### Another laptop
 
-`berthy setup` writes the CLI configuration on the machine that runs it. On a second laptop, add the same hosted environment without SSH:
+`kedgr setup` writes the CLI configuration on the machine that runs it. On a second laptop, add the same hosted environment without SSH:
 
 ```bash
-berthy context add --project todo -e prod --url "http://192.168.50.5:7710" --token-env BERTHY_TODO_PROD_TOKEN --save-token
+kedgr context add --project todo -e prod --url "http://192.168.50.5:7710" --token-env KEDGR_TODO_PROD_TOKEN --save-token
 ```
 
-That prints `added todo/prod at http://192.168.50.5:7710 to … (token in $BERTHY_TODO_PROD_TOKEN)`. With `--save-token`, it reads the token (hidden at a terminal, or from a pipe) and, when the save succeeds, prints `saved the token of todo/prod in the …`. An unavailable or unconfirmed save keeps the entry, so you can set `$BERTHY_TODO_PROD_TOKEN` without adding it again. Without `--save-token`, set the variable to a token you saved privately. The first machine's credential store is local to it; use `--show-token` when making a new token if you also need a copy. `berthy context list` shows each context, whether its variable is set (`yes` or `no`), and whether a token is `stored`, `not stored`, or `unknown` if the store is unavailable. Add `--check` to ask each configured agent whether it answers for that project and environment. It prints every row and exits 1 if any check fails. It never shows the token. `berthy context remove --project todo -e prod` removes the entry and keeps any stored token. Add `--delete-token` to delete the stored token first. `berthy agent token --project todo -e prod --config /etc/berthy/agent.json` prints a `context add` line for another machine; without `--config` the URL is `http://ADDRESS:PORT` for you to fill in.
+That prints `added todo/prod at http://192.168.50.5:7710 to … (token in $KEDGR_TODO_PROD_TOKEN)`. With `--save-token`, it reads the token (hidden at a terminal, or from a pipe) and, when the save succeeds, prints `saved the token of todo/prod in the …`. An unavailable or unconfirmed save keeps the entry, so you can set `$KEDGR_TODO_PROD_TOKEN` without adding it again. Without `--save-token`, set the variable to a token you saved privately. The first machine's credential store is local to it; use `--show-token` when making a new token if you also need a copy. `kedgr context list` shows each context, whether its variable is set (`yes` or `no`), and whether a token is `stored`, `not stored`, or `unknown` if the store is unavailable. Add `--check` to ask each configured agent whether it answers for that project and environment. It prints every row and exits 1 if any check fails. It never shows the token. `kedgr context remove --project todo -e prod` removes the entry and keeps any stored token. Add `--delete-token` to delete the stored token first. `kedgr agent token --project todo -e prod --config /etc/kedgr/agent.json` prints a `context add` line for another machine; without `--config` the URL is `http://ADDRESS:PORT` for you to fill in.
 
 Add `--host LABEL` to set the context's display label. Omitting the flag keeps any existing label. Pass `--host ""` to clear it and remove the `host` key from the file.
 
@@ -518,35 +518,35 @@ Add `--host LABEL` to set the context's display label. Omitting the flag keeps a
 An `agent.json` of a release before projects cannot be upgraded in place. Setup refuses it and prints the commands that move the old install aside. A CLI configuration of that earlier layout is also refused before setup connects. Do the steps in this order, while the old agent still answers where you need it:
 
 1. **Optional:** remove the old apps with the old CLI's `destroy`, while the old agent and its CLI configuration are both still available.
-2. **Move the old CLI configuration aside**, or pass `--config` with a new path for the rest of this procedure. The default file is `~/.config/berthy/config.json` on Linux.
+2. **Move the old CLI configuration aside**, or pass `--config` with a new path for the rest of this procedure. The default file is `~/.config/kedgr/config.json` on Linux.
 3. **On the server**, stop the agent and move the old install aside (these commands delete nothing):
 
 ```bash
-sudo systemctl stop berthy
-sudo mv /etc/berthy /etc/berthy.pre-projects
-sudo mv /var/lib/berthy /var/lib/berthy.pre-projects
-sudo chmod 0700 /var/lib/berthy.pre-projects
+sudo systemctl stop kedgr
+sudo mv /etc/kedgr /etc/kedgr.pre-projects
+sudo mv /var/lib/kedgr /var/lib/kedgr.pre-projects
+sudo chmod 0700 /var/lib/kedgr.pre-projects
 ```
 
-4. Run `berthy setup` again (with the new CLI configuration path if you chose one). The old state and key stay in `/var/lib/berthy.pre-projects`. If you skipped step 1, the old apps keep running under their old names; remove them by hand.
+4. Run `kedgr setup` again (with the new CLI configuration path if you chose one). The old state and key stay in `/var/lib/kedgr.pre-projects`. If you skipped step 1, the old apps keep running under their old names; remove them by hand.
 
 #### Check that it works
 
 ```bash
-berthy version
-berthy doctor -e prod
-berthy agent-info -e prod
+kedgr version
+kedgr doctor -e prod
+kedgr agent-info -e prod
 ```
 
-`berthy version` needs no agent. It prints the CLI's version and platform (`berthy dev linux/amd64` for a development build). `--json` prints an object with `version`, `release`, `os` and `arch`.
+`kedgr version` needs no agent. It prints the CLI's version and platform (`kedgr dev linux/amd64` for a development build). `--json` prints an object with `version`, `release`, `os` and `arch`.
 
-`berthy doctor` asks the agent to check itself, and prints the CLI's and the agent's versions first. If the agent is an older release, it adds a note that `berthy setup` upgrades the agent; if the agent is newer, it says to upgrade this CLI. It exits `1` when a critical check fails.
+`kedgr doctor` asks the agent to check itself, and prints the CLI's and the agent's versions first. If the agent is an older release, it adds a note that `kedgr setup` upgrades the agent; if the agent is newer, it says to upgrade this CLI. It exits `1` when a critical check fails.
 
-When this machine has no regular file at the current state key's expected setup filename under `~/.berthy/keys`, doctor also prints, for example:
+When this machine has no regular file at the current state key's expected setup filename under `~/.kedgr/keys`, doctor also prints, for example:
 
-<!-- berthy-output: doctor.golden lines=15-15 -->
+<!-- kedgr-output: doctor.golden lines=15-15 -->
 ```text
-warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote berthy setup for todo/prod from this machine without --key-file to save a copy.
+warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote kedgr setup for todo/prod from this machine without --key-file to save a copy.
 ```
 
 The warning does not change the exit code. With `--json`, the report goes to stdout and the warning to stderr. An older agent may omit the key ID, so the CLI cannot check for a local copy.
@@ -570,19 +570,19 @@ The agent's checks are:
 | `orphan_apps` | Apps that are deployed but no longer in the manifest. |
 | `drift:<app>` | A warning, not a failure: what an app runs differs from its applied release. See **Drift** in step 8. |
 | `compose_log_limit` | A warning, not a failure: services of deployed Compose apps whose logs grow without a size limit. See **Log rotation** in step 2. |
-| `public_ports` | A warning, not a failure: TCP ports that listen on an address that is not loopback, private or VPN, and the ports that containers publish on one. Each port says what it is where Berthy knows it, such as `2375 Docker API without TLS` or `5432 PostgreSQL`. Ports 22, 80 and 443 are listed without a warning. A listening port is not proof that it is reachable, because a firewall may sit in front. |
+| `public_ports` | A warning, not a failure: TCP ports that listen on an address that is not loopback, private or VPN, and the ports that containers publish on one. Each port says what it is where Kedgr knows it, such as `2375 Docker API without TLS` or `5432 PostgreSQL`. Ports 22, 80 and 443 are listed without a warning. A listening port is not proof that it is reachable, because a firewall may sit in front. |
 | `reboot_required` | A warning, not a failure: the host has a reboot pending, and the packages that asked for it when the host lists them. A host without the update notifier has no such check. |
 | telemetry | The OTLP exporter, when configured. |
 
 A backup, a credential, an alert or a host warning in trouble does not make `doctor` exit non-zero: that is an alert, not a fault of the agent. The two host checks change nothing on the server. The firewall and the packages stay with your provisioning.
 
-`doctor` evaluates public ports and reboot status live. It also checks whether the server's configured alert credentials are usable, or tells you to run `berthy setup --cluster-alerts FILE` if the server has no destinations. `checks --cluster` shows the last stored results of the monitor.
+`doctor` evaluates public ports and reboot status live. It also checks whether the server's configured alert credentials are usable, or tells you to run `kedgr setup --cluster-alerts FILE` if the server has no destinations. `checks --cluster` shows the last stored results of the monitor.
 
-`berthy agent-info` prints the environment, the host name, whether the agent is protected, and its version. A capable agent also reports `effective_protected` (configured or sticky protection). A legacy agent omits that field.
+`kedgr agent-info` prints the environment, the host name, whether the agent is protected, and its version. A capable agent also reports `effective_protected` (configured or sticky protection). A legacy agent omits that field.
 
 #### The server's address changed
 
-When the server comes back without its old private address, look for the bind error in `journalctl -u berthy`.
+When the server comes back without its old private address, look for the bind error in `journalctl -u kedgr`.
 
 ```text
 level=ERROR msg="cannot listen on 192.168.50.5:7710: this server does not have that address; if its address changed, give it back (see \"The server's address changed\" in the user guide)"
@@ -593,19 +593,19 @@ Systemd retries the agent every five seconds. Docker's Swarm manager also binds 
 Restore the server's old address with a static address or a DHCP reservation. Then restart Docker and the agent.
 
 ```bash
-sudo systemctl restart docker berthy
+sudo systemctl restart docker kedgr
 ```
 
-Berthy cannot move an existing agent to a new address yet.
+Kedgr cannot move an existing agent to a new address yet.
 
 ---
 
 ### Step 2. Write the manifest
 
-The manifest is the YAML in your repository that says what you want. Berthy looks for `./berthy.yml` first, then `./.berthy/berthy.yml`. The selected base file determines the directory for its environment overlay and Compose files. Pass `--manifest-dir DIR` to select an exact directory. The search stays within the working directory and its `.berthy` subdirectory.
+The manifest is the YAML in your repository that says what you want. Kedgr looks for `./kedgr.yml` first, then `./.kedgr/kedgr.yml`. The selected base file determines the directory for its environment overlay and Compose files. Pass `--manifest-dir DIR` to select an exact directory. The search stays within the working directory and its `.kedgr` subdirectory.
 
-- `berthy.yml` holds what every environment shares.
-- `berthy.<environment>.yml` changes it for one environment. It is optional.
+- `kedgr.yml` holds what every environment shares.
+- `kedgr.<environment>.yml` changes it for one environment. It is optional.
 
 The agent never reads your repository. Instead, the CLI **reads the files from the commit you are deploying** and sends the merged manifest in the deploy request.
 
@@ -614,13 +614,13 @@ The agent never reads your repository. Instead, the CLI **reads the files from t
 - A **map** is merged key by key. A key in the overlay replaces the same key in the base, and keys that only one file has are all kept.
 - A **list** or a plain value in the overlay **replaces** the base's. If the overlay has `hooks.pre_deploy`, it replaces the whole base list. When the overlay's list leaves out an entry of the base list, `config validate` warns, for example `apps.api.env.secret replaces the base list and drops JWT_SIGNING_KEY`. The list is still replaced. A command line is the exception: a role's `command` or `entrypoint`, a health check's `test`, and a migration's `version`, `apply` and `revert` are replaced without a note, since their order is their meaning.
 - In an overlay, **`null` removes the key**, so this environment does not have it. `LEGACY_MODE: null` under `env.plain` takes that variable out of the manifest of the environment, and the other environments keep it. A `null` for a key that the base does not set does nothing, and `config validate` warns about it. Write `null` or `~`: an empty value is refused, so a key is never removed by mistake.
-- The file must be one YAML document. **Anchors and aliases are refused**, and so is `null` in `berthy.yml` or in a list. So are duplicate keys, and keys Berthy does not know (a typo is an error, not a silent no-op). A file is at most 1 MiB.
+- The file must be one YAML document. **Anchors and aliases are refused**, and so is `null` in `kedgr.yml` or in a list. So are duplicate keys, and keys Kedgr does not know (a typo is an error, not a silent no-op). A file is at most 1 MiB.
 - **Quote numbers and booleans that you mean as text.** `DB_PORT: "5432"` is right. `DB_PORT: 5432` is refused, because environment values are strings.
 - Names of apps, roles, jobs, backups and so on use lowercase letters, digits, `-` and `_` (up to 63 characters, starting with a letter or digit).
 - Environment variable and secret names start with a letter or `_`. Secret names use letters, digits and `_`. An image app's variable names may also contain `-` and `.` after the first character, as in `discovery.type`. Such names need 1.0.1 or later: set `min_version` to at least 1.0.1. A Compose app's variable names use only letters, digits and `_` because its Compose file reads them as `${NAME}`.
 - Durations are Go-style: `15s`, `2m`, `1h30m`. There is no `d` for days.
 
-#### The top of `berthy.yml`
+#### The top of `kedgr.yml`
 
 ```yaml
 project: todo
@@ -638,16 +638,16 @@ registries:
 | `protected` | `true` for a protected environment. Usually set in an overlay. Default `false`. |
 | `registries.<host>` | A credential for a private registry. `username` is the user, `password_secret` names the secret that holds the token. A registry with no entry is pulled from anonymously. |
 | `aliases` | Short names for command lines, for people at a terminal. See [Aliases](#aliases). |
-| `min_version` | The oldest Berthy release this manifest works with, such as `0.9.0`. Set it when the manifest uses a key that an older release does not know. See the paragraph below. Default: none. |
+| `min_version` | The oldest Kedgr release this manifest works with, such as `0.9.0`. Set it when the manifest uses a key that an older release does not know. See the paragraph below. Default: none. |
 | `timezone` | The IANA time zone every `schedule` is read in, such as `Europe/Lisbon`. Default: `UTC`. See [the time zone of schedules](#the-time-zone-of-schedules). |
 
 **`min_version`** makes an old release say so, instead of refusing the manifest with `invalid request`. Three checks use it:
 
-- The CLI refuses to load a manifest whose `min_version` is above its own release: `this manifest needs Berthy 0.9.0 or newer; this CLI is v0.8.2`. `config validate` makes this check too, without contacting a server.
-- Before the CLI sends a manifest, it asks the agent for its version and refuses an older agent: `this manifest needs Berthy 0.9.0 or newer; the agent of prod runs v0.8.2: upgrade it with berthy setup`. Upgrade that environment's agent with `berthy setup`.
+- The CLI refuses to load a manifest whose `min_version` is above its own release: `this manifest needs Kedgr 0.9.0 or newer; this CLI is v0.8.2`. `config validate` makes this check too, without contacting a server.
+- Before the CLI sends a manifest, it asks the agent for its version and refuses an older agent: `this manifest needs Kedgr 0.9.0 or newer; the agent of prod runs v0.8.2: upgrade it with kedgr setup`. Upgrade that environment's agent with `kedgr setup`.
 - The agent refuses a request whose manifest needs a newer release than the agent's, so a request from another client is refused too. A rollback is not checked, since it runs the manifest the agent stored.
 
-A development build of Berthy has no release version, so it skips every check: a development CLI does not check itself or the agent, and a development agent is not checked. A release CLI does not check a development agent. When an agent refuses a request as invalid and runs an older release than the CLI, the CLI adds the line `the agent runs an older release than this CLI; upgrade it with berthy setup`.
+A development build of Kedgr has no release version, so it skips every check: a development CLI does not check itself or the agent, and a development agent is not checked. A release CLI does not check a development agent. When an agent refuses a request as invalid and runs an older release than the CLI, the CLI adds the line `the agent runs an older release than this CLI; upgrade it with kedgr setup`.
 
 #### Aliases
 
@@ -659,12 +659,12 @@ aliases:
   weblogs: logs api --role web --follow
 ```
 
-`berthy console -e prod` runs `berthy exec api --role web -e prod -- bin/console`. The CLI expands the alias before it checks any flag, so the agent gets an ordinary request, and the scope, the approval and the audit log are those of the command it stands for. Anything else you type after the name is added at the end: `berthy console -e prod ls` runs `bin/console ls`. The aliases are read for the environment you name with `-e`, or else `$BERTHY_ENV` when `-e` is omitted, so an overlay such as `berthy.prod.yml` can hold them. A given `-e` wins. The `-e`, `--config` and `--manifest-dir` given with an alias are used to find it, and `--manifest-dir` is passed on only to commands that take it.
+`kedgr console -e prod` runs `kedgr exec api --role web -e prod -- bin/console`. The CLI expands the alias before it checks any flag, so the agent gets an ordinary request, and the scope, the approval and the audit log are those of the command it stands for. Anything else you type after the name is added at the end: `kedgr console -e prod ls` runs `bin/console ls`. The aliases are read for the environment you name with `-e`, or else `$KEDGR_ENV` when `-e` is omitted, so an overlay such as `kedgr.prod.yml` can hold them. A given `-e` wins. The `-e`, `--config` and `--manifest-dir` given with an alias are used to find it, and `--manifest-dir` is passed on only to commands that take it.
 
 - The words are separated by spaces. Quotes are not interpreted, so a value with a quote is refused.
-- `-e` and `--config` cannot be in an alias. You give the environment on the command line or with `$BERTHY_ENV`.
+- `-e` and `--config` cannot be in an alias. You give the environment on the command line or with `$KEDGR_ENV`.
 - An alias cannot take the name of a built-in command, such as `deploy` or `ps`. Its first word must be a command that talks to the agent, not another alias, `mcp`, `ui` or `setup`.
-- `berthy config validate` checks the aliases and names the one that is wrong. A manifest holds at most 64.
+- `kedgr config validate` checks the aliases and names the one that is wrong. A manifest holds at most 64.
 - An overlay's alias replaces the base alias of the same name.
 
 #### The API: an image app
@@ -706,7 +706,7 @@ apps:
 
 `image` is the repository only, with no tag and no digest. You choose the version at deploy time. `roles` is required for an image app.
 
-`depends_on` names the apps that must be deployed before this one: the database and the cache here. It does one thing: it sets the order of `berthy deploy` run without an app ([step 4](#all-the-apps-in-one-command)). Deploying the API on its own does not deploy or check them. `config validate` refuses a name that is not an app, an app that depends on itself, a name listed twice and a cycle (`depends_on cycle: api -> worker -> api`). An overlay that sets `depends_on` replaces the whole list.
+`depends_on` names the apps that must be deployed before this one: the database and the cache here. It does one thing: it sets the order of `kedgr deploy` run without an app ([step 4](#all-the-apps-in-one-command)). Deploying the API on its own does not deploy or check them. `config validate` refuses a name that is not an app, an app that depends on itself, a name listed twice and a cycle (`depends_on cycle: api -> worker -> api`). An overlay that sets `depends_on` replaces the whole list.
 
 **Roles.** Each role has:
 
@@ -723,9 +723,9 @@ apps:
 | `service` | The name of an existing Swarm service to adopt. See [adoption](#adopting-an-app-that-already-runs). | `<project>-<environment>-<app>-<role>` |
 | `logging` | The log driver and options of the role's containers. See **Log rotation** below. | `json-file` or `local` with `max-size: 10m`, `max-file: 3` |
 
-Berthy names the Swarm service `<project>-<environment>-<app>-<role>`. The API's web role is `todo-prod-api-web`. Other containers on the network can reach it at that name.
+Kedgr names the Swarm service `<project>-<environment>-<app>-<role>`. The API's web role is `todo-prod-api-web`. Other containers on the network can reach it at that name.
 
-**Log rotation.** Docker keeps a container's logs in files. Berthy gives each role's containers a limit, so a chatty app cannot fill the disk: at most 3 files of 10 MB each. This applies when the role sets no `logging` and the server's default log driver is `json-file` or `local`. To choose the driver or the limits, set `logging`:
+**Log rotation.** Docker keeps a container's logs in files. Kedgr gives each role's containers a limit, so a chatty app cannot fill the disk: at most 3 files of 10 MB each. This applies when the role sets no `logging` and the server's default log driver is `json-file` or `local`. To choose the driver or the limits, set `logging`:
 
 ```yaml
         logging:
@@ -735,16 +735,16 @@ Berthy names the Swarm service `<project>-<environment>-<app>-<role>`. The API's
             max-file: "5"
 ```
 
-Quote the number in `max-file`, as the example does. A role with `logging` gets exactly those options, and no default is added to them. Any other driver, such as `journald`, gets nothing from Berthy unless the role sets `logging`. Compose apps keep their own logging settings: set `logging` in the Compose file. Berthy does not rewrite that file, so `doctor` warns (`compose_log_limit`) about each service of a deployed Compose app that logs as json-file with no `max-size`. When the service's driver is the server's default driver, the server's `log-opts` `max-size` counts too, even if the service sets other options.
+Quote the number in `max-file`, as the example does. A role with `logging` gets exactly those options, and no default is added to them. Any other driver, such as `journald`, gets nothing from Kedgr unless the role sets `logging`. Compose apps keep their own logging settings: set `logging` in the Compose file. Kedgr does not rewrite that file, so `doctor` warns (`compose_log_limit`) about each service of a deployed Compose app that logs as json-file with no `max-size`. When the service's driver is the server's default driver, the server's `log-opts` `max-size` counts too, even if the service sets other options.
 
 **The health check** for a Swarm image role takes one of `test` and `uptime`. Omit `health` to inherit the image's check. A role with neither its own `health` nor a `HEALTHCHECK` in its image cannot deploy, and the deploy fails with `role api/web has no health check; set health on the role or add a HEALTHCHECK to its image`.
 
 - Use `test` for a command that runs inside the container and returns exit 0 when healthy. Start the list with `CMD` or `CMD-SHELL`. The image must contain the command (`curl` here).
-- Use `health: {uptime: 20s}` to require each worker's Swarm task to stay running for at least 20 seconds. Berthy reads task state from outside the container and disables Docker's check for that role, including any check in the image. Set `uptime` alone to a positive duration shorter than `deploy.deploy_timeout` (120 seconds by default).
+- Use `health: {uptime: 20s}` to require each worker's Swarm task to stay running for at least 20 seconds. Kedgr reads task state from outside the container and disables Docker's check for that role, including any check in the image. Set `uptime` alone to a positive duration shorter than `deploy.deploy_timeout` (120 seconds by default).
 
-When switching from a command check in an overlay, set `test: null` and clear any inherited `interval`, `timeout`, `start_period`, `start_interval`, and `retries` with `null`. Run `berthy docs roles` for the available fields and defaults.
+When switching from a command check in an overlay, set `test: null` and clear any inherited `interval`, `timeout`, `start_period`, `start_interval`, and `retries` with `null`. Run `kedgr docs roles` for the available fields and defaults.
 
-Use a command check when you need evidence that the worker is making progress. A candidate that exits early spends a `deploy.start_attempts` attempt even when it exits with code 0. If the attempts run out during an update, Berthy restores the previous release and verifies its workers.
+Use a command check when you need evidence that the worker is making progress. A candidate that exits early spends a `deploy.start_attempts` attempt even when it exits with code 0. If the attempts run out during an update, Kedgr restores the previous release and verifies its workers.
 
 A v0.8.0 agent refuses any database schema above 19, including databases upgraded to schema 21 or later. The database upgrade is independent of the role's health check.
 
@@ -757,7 +757,7 @@ env:
     - DATABASE_URL: API_DATABASE_URL   # the variable DATABASE_URL gets the secret API_DATABASE_URL
 ```
 
-So two apps of one environment can each have their own `DATABASE_URL`, each mapped to its own secret. A variable can be listed once, and it cannot also be in `plain`. Two variables may take the value of the same secret. Both kinds of app take the same `env` block. For a Compose app, Berthy writes each variable and its value into the project's `.env` file, where the Compose file reads it as `${NAME}`.
+So two apps of one environment can each have their own `DATABASE_URL`, each mapped to its own secret. A variable can be listed once, and it cannot also be in `plain`. Two variables may take the value of the same secret. Both kinds of app take the same `env` block. For a Compose app, Kedgr writes each variable and its value into the project's `.env` file, where the Compose file reads it as `${NAME}`.
 
 **A value built from secrets.** `env.template` makes a variable out of text that refers to secrets by name, so an app that wants one `DATABASE_URL` does not need a second secret kept in step with the password:
 
@@ -776,29 +776,29 @@ env:
 - The filled value is a secret. `config show` prints the template, which holds no secret value. Plans, diagnostics, `exec` output and logs show the filled value as `[redacted]`, as they show any secret's value, and the secret inside it is redacted too.
 - `config validate` refuses a malformed reference and names its file and line. `secret list --manifest-dir` lists a secret that only a template reads when it is not stored, and a deploy stops before it changes anything when one is missing: `secret POSTGRES_PASSWORD is not set`.
 - A variable is in one of `plain`, `secret` and `template`.
-- A reference cannot ask for URL encoding. A value from `berthy secret generate`, which is hex unless you ask for another format, needs none. A password with `@`, `/` or `:` in it does, so do not use one in a URL template.
+- A reference cannot ask for URL encoding. A value from `kedgr secret generate`, which is hex unless you ask for another format, needs none. A password with `@`, `/` or `:` in it does, so do not use one in a URL template.
 - Setting a secret again does not change the apps that read it. Deploy them again to pick up the new value.
 
-Berthy also sets these variables in every container of an image app, so the app can tag its error reports, traces and metrics:
+Kedgr also sets these variables in every container of an image app, so the app can tag its error reports, traces and metrics:
 
 | Variable | Value |
 | --- | --- |
-| `BERTHY_ENVIRONMENT` | The environment name. |
-| `BERTHY_PROJECT` | The manifest's `project`. |
-| `BERTHY_APP` | The app's name. |
-| `BERTHY_ROLE` | The role's name. Empty in the containers of `run:` hooks and migrations, which belong to the app and not to a role. |
-| `BERTHY_VERSION` | The tag the deploy asked for. Empty for a digest deploy. |
-| `BERTHY_IMAGE_DIGEST` | The digest that runs, as `sha256:…`. |
+| `KEDGR_ENVIRONMENT` | The environment name. |
+| `KEDGR_PROJECT` | The manifest's `project`. |
+| `KEDGR_APP` | The app's name. |
+| `KEDGR_ROLE` | The role's name. Empty in the containers of `run:` hooks and migrations, which belong to the app and not to a role. |
+| `KEDGR_VERSION` | The tag the deploy asked for. Empty for a digest deploy. |
+| `KEDGR_IMAGE_DIGEST` | The digest that runs, as `sha256:…`. |
 
-They change only with the image, so a deploy that keeps the version gives its containers the same variables and replaces none of them for that reason. A rollback sets the tag and digest of the release it returns to. An app deployed before these variables existed gets them at its next deploy, which replaces its tasks once. The containers of a schema revert record no tag, so `BERTHY_VERSION` is empty in them.
+They change only with the image, so a deploy that keeps the version gives its containers the same variables and replaces none of them for that reason. A rollback sets the tag and digest of the release it returns to. An app deployed before these variables existed gets them at its next deploy, which replaces its tasks once. The containers of a schema revert record no tag, so `KEDGR_VERSION` is empty in them.
 
-A variable whose name starts with `BERTHY_` cannot be used in `env.plain`, `env.secret` or `env.template`. A Compose app does not get the role, version or digest. Berthy writes `BERTHY_ENVIRONMENT`, `BERTHY_PROJECT`, `BERTHY_APP` and `BERTHY_NETWORK` into the project's `.env` file, so the Compose file can pass them on:
+A variable whose name starts with `KEDGR_` cannot be used in `env.plain`, `env.secret` or `env.template`. A Compose app does not get the role, version or digest. Kedgr writes `KEDGR_ENVIRONMENT`, `KEDGR_PROJECT`, `KEDGR_APP` and `KEDGR_NETWORK` into the project's `.env` file, so the Compose file can pass them on:
 
 ```yaml
 services:
   web:
     environment:
-      APP_ENVIRONMENT: ${BERTHY_ENVIRONMENT}
+      APP_ENVIRONMENT: ${KEDGR_ENVIRONMENT}
 ```
 
 **Deploy settings.**
@@ -806,7 +806,7 @@ services:
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `deploy_timeout` | How long an image rollout waits for the next gain in healthy replicas. A new high count and moving to the next role after verification each start a fresh window. | `120s` |
-| `drain_timeout` | Swarm's stop grace period for requests in flight. After Berthy confirms candidate health, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. | `30s` |
+| `drain_timeout` | Swarm's stop grace period for requests in flight. After Kedgr confirms candidate health, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. | `30s` |
 | `start_attempts` | How many failed task starts a rollout tolerates before it gives up (1 to 10). | `3` |
 | `retain` | How many recent releases and, separately, terminal operation journals to keep for the app. At least 1. The applied release is kept as well. | `5` |
 | `verify` | Whether the deploy checks, at its end, that each role's port and hostnames answer. A failed check warns and never fails the deploy. | `true` |
@@ -815,7 +815,7 @@ With the example values, Docker marks a container that never becomes healthy as 
 
 Each role gets a full `deploy_timeout` when it starts, including the time to record and apply the service change and inspect the result. Only a new high count of distinct healthy replica slots of the new version renews that window. Once all replicas are healthy, they must stay healthy at each observation for five seconds. The confirmation poll must begin at or after the end of the hold and finish by the last startup cutoff plus five seconds and 15 seconds of grace. If the hold resets, the role has until the last startup cutoff to regain coverage.
 
-For an update, confirmation starts a separate `drain_timeout` plus 15 seconds for Swarm to finish the update, old tasks to drain, and Berthy to record the role as verified. Berthy records a newly created role as verified by its confirmation deadline. After verification, the next role starts with a full window. After the last role, the final service, health, and drain checks and the record of the switch share a fresh `deploy_timeout` plus 15 seconds.
+For an update, confirmation starts a separate `drain_timeout` plus 15 seconds for Swarm to finish the update, old tasks to drain, and Kedgr to record the role as verified. Kedgr records a newly created role as verified by its confirmation deadline. After verification, the next role starts with a full window. After the last role, the final service, health, and drain checks and the record of the switch share a fresh `deploy_timeout` plus 15 seconds.
 
 #### Hooks and migrations
 
@@ -835,7 +835,7 @@ For an update, confirmation starts a separate `drain_timeout` plus 15 seconds fo
 
 These run during a deploy. [Step 6](#step-6-ship-a-new-version-of-the-api) explains them. In short:
 
-- `migrations` runs your migration tool as its own deploy step, never at app start. `version` prints the schema state, `apply` upgrades, `revert` goes back to `{target}`. Berthy knows nothing about your tool. These commands must run from the image.
+- `migrations` runs your migration tool as its own deploy step, never at app start. `version` prints the schema state, `apply` upgrades, `revert` goes back to `{target}`. Kedgr knows nothing about your tool. These commands must run from the image.
 - `hooks.pre_deploy` and `hooks.post_deploy` are lists of steps. A step is either `run: [command]` (run in a container of the new image, with the app's environment) or `backup: <name>` (run a volume backup and wait).
 - `timeout` (from `1s` to `24h`, default `5m`) limits each attempt. `retries` (0 to 5, default `0`) runs a command that exited non-zero again. Only retry a command that is safe to run twice.
 
@@ -864,12 +864,12 @@ These run during a deploy. [Step 6](#step-6-ship-a-new-version-of-the-api) expla
 | Key | Meaning |
 | --- | --- |
 | `file` | The Compose file, relative to the manifest directory. It must be a regular file inside it, not larger than 512 KiB. The CLI reads it and sends it with the deploy. |
-| `stateful` | `true` means a command that would recreate or remove this app is refused unless it carries `--allow-recreate` and an admin token. Once a release with `stateful: true` is applied, a deploy that drops it or changes the app's kind is refused until an admin runs `berthy stateful clear <app>`. |
+| `stateful` | `true` means a command that would recreate or remove this app is refused unless it carries `--allow-recreate` and an admin token. Once a release with `stateful: true` is applied, a deploy that drops it or changes the app's kind is refused until an admin runs `kedgr stateful clear <app>`. |
 | `project_name` | The Compose project name. Default `<project>-<environment>-<app>`, so `todo-prod-postgres`. Compose names volumes after it, so **never change it** once the app holds data. Set it to the existing name when you adopt a running project. |
 
 Compose rules to remember:
 
-- **Join the shared network yourself.** Berthy does not add it. Each environment defaults to `<project>-<environment>`; set `network` in the manifest to adopt an existing network. Declare it as an external network with `name: ${BERTHY_NETWORK}` in the Compose file, and give each service the alias the API uses. Image roles have the alias `<app>-<role>` on the same network.
+- **Join the shared network yourself.** Kedgr does not add it. Each environment defaults to `<project>-<environment>`; set `network` in the manifest to adopt an existing network. Declare it as an external network with `name: ${KEDGR_NETWORK}` in the Compose file, and give each service the alias the API uses. Image roles have the alias `<app>-<role>` on the same network.
 - **Do not publish ports** on all interfaces. A deploy that publishes one is refused with `service … publishes port … on all interfaces; bind it to a private address`. Here nothing is published.
 - A `build:` section is refused. Compose apps deploy images only.
 - Settings that reach into the host (for example, privileged mode, host namespaces, extra capabilities, devices, host bind mounts, `env_file`, secrets or configs read from host files, or sharing a container outside the project) need an `admin` token. The full list is in the [spec](spec-v1.md#compose-app-deploy).
@@ -907,12 +907,12 @@ volumes:
 networks:
   todo:
     external: true
-    name: ${BERTHY_NETWORK}
+    name: ${KEDGR_NETWORK}
 ```
 
 Three details matter:
 
-- `networks.todo.external: true` with `name: ${BERTHY_NETWORK}` joins the environment network setup created. `aliases: [todo-db]` is the name the API's `DB_HOST` uses.
+- `networks.todo.external: true` with `name: ${KEDGR_NETWORK}` joins the environment network setup created. `aliases: [todo-db]` is the name the API's `DB_HOST` uses.
 - `${POSTGRES_PASSWORD}` comes from the manifest's secrets. Postgres reads its password **only when it first initialises an empty data volume**. Changing the secret later does not change the database's password: you must also run `ALTER USER` (see [step 13](#step-13-update-the-database-or-the-cache)).
 - The `db-dumps` volume is where the dump job writes. [Step 10](#step-10-backups-and-restore) backs it up. `$$` in a Compose file is a literal `$`.
 
@@ -930,7 +930,7 @@ Three details matter:
 
 #### The overlays
 
-`berthy.dev.yml`:
+`kedgr.dev.yml`:
 
 ```yaml
 apps:
@@ -940,7 +940,7 @@ apps:
         LOG_LEVEL: debug
 ```
 
-`berthy.prod.yml` begins like this. The rest (hooks, backups, ingress, alerts) is added in later steps:
+`kedgr.prod.yml` begins like this. The rest (hooks, backups, ingress, alerts) is added in later steps:
 
 ```yaml
 protected: true
@@ -958,8 +958,8 @@ apps:
 #### Check it without a server
 
 ```bash
-berthy config validate -e prod
-berthy config validate -e dev
+kedgr config validate -e prod
+kedgr config validate -e dev
 ```
 
 ```text
@@ -968,11 +968,11 @@ manifest valid
 
 Validation reads the files and checks the merged result. It checks that each Compose app's file can be sent to the agent and parses as YAML. For a single-document file, it reports builds and ports published on all interfaces when the file gives enough information. It skips both checks when a service's mapping or a field it checks uses a merge key, an alias or a named YAML tag such as `!reset` or `!override`. It warns when no network declaration matches the environment's network. A declaration with `external: true` and no `name` uses its key as its name. Validation skips the warning if a network's `name` contains `$` or the networks section uses a merge key, alias or named YAML tag. Validation needs no agent and no `--config`. Add `--manifest-dir <dir>` to read another directory. It exits `1` with the reason when something is wrong.
 
-It reports every problem it can find, not only the first, and says where each one is: the file (`berthy.yml` for the base manifest, `berthy.prod.yml` for the overlay), the line and column, the path in the manifest, and what is wrong. Where an overlay sets a key, the problem is placed in the overlay.
+It reports every problem it can find, not only the first, and says where each one is: the file (`kedgr.yml` for the base manifest, `kedgr.prod.yml` for the overlay), the line and column, the path in the manifest, and what is wrong. Where an overlay sets a key, the problem is placed in the overlay.
 
 ```text
-berthy.yml:9:9: apps.api.roles.web.port: app api role web: invalid settings
-berthy.prod.yml:3:5: backups.data.destination: backup data: unknown destination
+kedgr.yml:9:9: apps.api.roles.web.port: app api role web: invalid settings
+kedgr.prod.yml:3:5: backups.data.destination: backup data: unknown destination
 2 problems
 ```
 
@@ -981,8 +981,8 @@ A problem about something that is missing, such as a required key, is placed at 
 To see the merged result, with secret values hidden (the manifest only holds secret names), run:
 
 ```bash
-berthy config show -e prod
-berthy config show -e prod --json
+kedgr config show -e prod
+kedgr config show -e prod --json
 ```
 
 Defaults are filled in, so the output shows `deploy_timeout: 120s` for the image rollout progress window, `retain: 5` and so on.
@@ -990,14 +990,14 @@ Defaults are filled in, so the output shows `deploy_timeout: 120s` for the image
 To see where each value comes from, add `--origin`. It prints one line per value, with the file and line that set it, or `default` for a value that no file sets:
 
 ```bash
-berthy config show -e prod --origin
+kedgr config show -e prod --origin
 ```
 
 ```text
-apps.api.deploy.drain_timeout: 30s                            berthy.yml:44
-apps.api.deploy.retain: 5                                     berthy.yml:46
-apps.api.hooks.pre_deploy: [{"backup":"main-db"}]             berthy.prod.yml:17
-apps.api.roles.web.replicas: 2                                berthy.prod.yml:9
+apps.api.deploy.drain_timeout: 30s                            kedgr.yml:44
+apps.api.deploy.retain: 5                                     kedgr.yml:46
+apps.api.hooks.pre_deploy: [{"backup":"main-db"}]             kedgr.prod.yml:17
+apps.api.roles.web.replicas: 2                                kedgr.prod.yml:9
 apps.postgres.deploy.drain_timeout: 30s                       default
 ```
 
@@ -1009,20 +1009,20 @@ A role that mounts a read-write volume is updated stop-first by default, so the 
 
 #### Look up a key, and check it in your editor
 
-`berthy docs` prints every manifest key with its type, default and meaning, and `berthy docs backups` prints one section. It needs no agent and no manifest. Section names are listed when you give one that does not exist.
+`kedgr docs` prints every manifest key with its type, default and meaning, and `kedgr docs backups` prints one section. It needs no agent and no manifest. Section names are listed when you give one that does not exist.
 
-`berthy config schema` prints a JSON Schema (draft-07) of the manifest, and `berthy config schema --overlay` one for an overlay such as `berthy.prod.yml`, where no key is required and every key may be `null` to remove it. An editor with a YAML language server can use it to complete keys and flag a typo:
+`kedgr config schema` prints a JSON Schema (draft-07) of the manifest, and `kedgr config schema --overlay` one for an overlay such as `kedgr.prod.yml`, where no key is required and every key may be `null` to remove it. An editor with a YAML language server can use it to complete keys and flag a typo:
 
 ```bash
-berthy config schema > berthy.schema.json
-berthy config schema --overlay > berthy.overlay.schema.json
+kedgr config schema > kedgr.schema.json
+kedgr config schema --overlay > kedgr.overlay.schema.json
 ```
 
-Point the editor at the files: with the Red Hat YAML extension for VS Code, put `# yaml-language-server: $schema=berthy.schema.json` on the first line of `berthy.yml`, and the overlay schema on the first line of each overlay. The schema checks the shape of each key. `config validate` is still the check that counts, because it also checks what a schema cannot, such as that a backup names a destination that exists.
+Point the editor at the files: with the Red Hat YAML extension for VS Code, put `# yaml-language-server: $schema=kedgr.schema.json` on the first line of `kedgr.yml`, and the overlay schema on the first line of each overlay. The schema checks the shape of each key. `config validate` is still the check that counts, because it also checks what a schema cannot, such as that a backup names a destination that exists.
 
 #### The finished example
 
-`examples/todo/berthy.prod.yml` is the finished prod overlay: it has everything this guide adds, in one file. Each later step shows the part it adds. If you copy the finished file as it is, set every secret in the next step's table before you deploy.
+`examples/todo/kedgr.prod.yml` is the finished prod overlay: it has everything this guide adds, in one file. Each later step shows the part it adds. If you copy the finished file as it is, set every secret in the next step's table before you deploy.
 
 ---
 
@@ -1034,32 +1034,32 @@ Secrets belong to one environment. `secret` commands need an `admin` token.
 
 #### Set the secrets the first deploy needs
 
-Setup runs this guide at a terminal when it has an admin token. Run `berthy secret set -e prod` at a terminal to generate the declared secrets and enter each remaining value in turn. Enter skips a value; the command exits 1 while anything remains unmet. Add `--manifest-dir DIR` to choose the manifest.
+Setup runs this guide at a terminal when it has an admin token. Run `kedgr secret set -e prod` at a terminal to generate the declared secrets and enter each remaining value in turn. Enter skips a value; the command exits 1 while anything remains unmet. Add `--manifest-dir DIR` to choose the manifest.
 
-`berthy secret set` takes the value in one of two ways. Typed at a terminal, Berthy asks for the value without showing it, and for some secrets checks it first. Piped, the value is read from standard input: one trailing LF or CRLF is stripped, any other line break is refused, an empty value is refused with `no value entered`, and nothing else happens. Type the value yourself; pipe it in CI and scripts. [What Berthy does at a terminal](#what-berthy-does-at-a-terminal) lists each step.
+`kedgr secret set` takes the value in one of two ways. Typed at a terminal, Kedgr asks for the value without showing it, and for some secrets checks it first. Piped, the value is read from standard input: one trailing LF or CRLF is stripped, any other line break is refused, an empty value is refused with `no value entered`, and nothing else happens. Type the value yourself; pipe it in CI and scripts. [What Kedgr does at a terminal](#what-kedgr-does-at-a-terminal) lists each step.
 
 ```bash
 # The registry token: a GitHub token that can read packages. Note --registry.
-berthy secret set GHCR_TOKEN --registry ghcr.io -e prod
+kedgr secret set GHCR_TOKEN --registry ghcr.io -e prod
 
 # Passwords you make up. They never appear on screen.
-openssl rand -hex 24 | berthy secret set POSTGRES_PASSWORD -e prod
-openssl rand -hex 24 | berthy secret set REDIS_PASSWORD -e prod
+openssl rand -hex 24 | kedgr secret set POSTGRES_PASSWORD -e prod
+openssl rand -hex 24 | kedgr secret set REDIS_PASSWORD -e prod
 ```
 
 Two rules about `--registry`:
 
-- A secret that a manifest's `registries.<host>.password_secret` names **must** be set with `--registry <host>` (`ghcr.io` here) when it is first set. A deploy that finds it set without, or for a different host, refuses to use it. Setting it again later needs no `--registry`: Berthy keeps the registry the stored secret has ([rotating a secret](#rotating-a-secret)).
-- A secret listed in an app's `env.secret` **must not** have `--registry`. A secret is one or the other. To turn a registry password into a plain secret, remove it with `berthy secret rm` first, then set it.
+- A secret that a manifest's `registries.<host>.password_secret` names **must** be set with `--registry <host>` (`ghcr.io` here) when it is first set. A deploy that finds it set without, or for a different host, refuses to use it. Setting it again later needs no `--registry`: Kedgr keeps the registry the stored secret has ([rotating a secret](#rotating-a-secret)).
+- A secret listed in an app's `env.secret` **must not** have `--registry`. A secret is one or the other. To turn a registry password into a plain secret, remove it with `kedgr secret rm` first, then set it.
 
 Secrets are limited to 64 KiB. For a Compose app, a value cannot contain a line break.
 
 #### Generate a random secret
 
-`berthy secret generate` makes a random secret on the server, so the value never passes through your terminal or a shell:
+`kedgr secret generate` makes a random secret on the server, so the value never passes through your terminal or a shell:
 
 ```bash
-berthy secret generate POSTGRES_PASSWORD -e prod
+kedgr secret generate POSTGRES_PASSWORD -e prod
 # generated POSTGRES_PASSWORD (32 bytes, hex)
 ```
 
@@ -1078,10 +1078,10 @@ secrets:
       bytes: 20
 ```
 
-Without a name, `berthy secret generate -e ENV` generates every declared secret the agent will accept:
+Without a name, `kedgr secret generate -e ENV` generates every declared secret the agent will accept:
 
 ```bash
-berthy secret generate -e prod --manifest-dir .
+kedgr secret generate -e prod --manifest-dir .
 # generated POSTGRES_PASSWORD (32 bytes, hex)
 # generated REDIS_PASSWORD (20 characters, alnum)
 ```
@@ -1100,17 +1100,17 @@ On a protected environment an AI agent's generate is held for approval, as a `se
 Check what is stored (names only):
 
 ```bash
-berthy secret list -e prod
+kedgr secret list -e prod
 ```
 
-Remove one with `berthy secret rm <NAME> -e prod` (`delete` also works). Add `--dry-run` to `secret set NAME` or `secret rm NAME` to see the plan without changing anything. For a registry password, the plan also shows the registry that is kept and the running services that would get the new password ([rotating a secret](#rotating-a-secret)).
+Remove one with `kedgr secret rm <NAME> -e prod` (`delete` also works). Add `--dry-run` to `secret set NAME` or `secret rm NAME` to see the plan without changing anything. For a registry password, the plan also shows the registry that is kept and the running services that would get the new password ([rotating a secret](#rotating-a-secret)).
 
 #### Set many secrets at once
 
-`berthy secret import` reads `NAME=value` lines from standard input and stores each line as a secret. Berthy has no password-manager integration: anything that prints `NAME=value` lines can feed it, so one command sets twenty secrets as easily as one:
+`kedgr secret import` reads `NAME=value` lines from standard input and stores each line as a secret. Kedgr has no password-manager integration: anything that prints `NAME=value` lines can feed it, so one command sets twenty secrets as easily as one:
 
 ```bash
-<a command that prints NAME=value lines> | berthy secret import -e prod
+<a command that prints NAME=value lines> | kedgr secret import -e prod
 ```
 
 Each line is `NAME=value`. The value is everything after the first `=`, so a value may contain `=`. A blank line, and a line that starts with `#`, is skipped.
@@ -1120,56 +1120,56 @@ The import is **all or nothing**. A line without `=`, a name that is not a secre
 Check an import with `--dry-run` first. It prints the names the import would create and the names it would replace, and it never prints a value:
 
 ```bash
-<a command that prints NAME=value lines> | berthy secret import -e prod --dry-run
+<a command that prints NAME=value lines> | kedgr secret import -e prod --dry-run
 # would create: API_KEY, DATABASE_URL
 # would replace: REDIS_PASSWORD
 ```
 
 - An empty value is refused (`line N: NAME has no value`).
-- A registry password is not imported. A name that is stored as a registry password is refused, so set that one with `berthy secret set NAME --registry HOST`.
+- A registry password is not imported. A name that is stored as a registry password is refused, so set that one with `kedgr secret set NAME --registry HOST`.
 - One import is one request of at most 1 MiB. A bigger file is refused before anything is sent: split it into two imports.
 - On a protected environment an AI agent's import is held for approval, as a `secret set` is. The plan lists the names and no value.
 
 To see what a deploy will need before you run it, list the secrets the manifest names and mark the ones with no value:
 
 ```bash
-berthy secret list -e prod --manifest-dir ./deploy/prod
+kedgr secret list -e prod --manifest-dir ./deploy/prod
 # missing: DATABASE_URL (needed by app api)
 ```
 
 Each `missing:` line identifies a secret the manifest needs that is absent or stored with the wrong registry association. Registry mismatches name the stored and needed registries. A `conflict:` line names registries that share a password secret, or a registry and plain readers that share a name; give them separate secret names. With `--json` the output is one object, with the stored secrets under `secrets` and the missing ones under `missing`.
 
-#### What Berthy does at a terminal
+#### What Kedgr does at a terminal
 
-With no name, `berthy secret set -e prod` first generates declared secrets, then asks for each unmet secret with `Value of NAME (hidden, Enter skips):`. It checks registry passwords and Cloudflare tokens before storing them. A refused value is asked for again; an empty line prints `skipped NAME`. A held request stops the guide. If the agent redacted a required display field of a held secret store, the guide prints the approval ID and expiry with `plan details were redacted`; a held declared generation can still show a plan with masked values. A password stored for the wrong registry is replaced in one set; a registry password needed as a plain secret must first be removed.
+With no name, `kedgr secret set -e prod` first generates declared secrets, then asks for each unmet secret with `Value of NAME (hidden, Enter skips):`. It checks registry passwords and Cloudflare tokens before storing them. A refused value is asked for again; an empty line prints `skipped NAME`. A held request stops the guide. If the agent redacted a required display field of a held secret store, the guide prints the approval ID and expiry with `plan details were redacted`; a held declared generation can still show a plan with masked values. A password stored for the wrong registry is replaced in one set; a registry password needed as a plain secret must first be removed.
 
-When given a name and standard input is a terminal, `berthy secret set` does the steps below in this order. A piped value skips all of them: it makes one request, with no guide, no prompt and no check, and the agent keeps the stored registry.
+When given a name and standard input is a terminal, `kedgr secret set` does the steps below in this order. A piped value skips all of them: it makes one request, with no guide, no prompt and no check, and the agent keeps the stored registry.
 
-- **Agent.** First, Berthy asks the agent which secrets it holds. If the agent cannot be reached (`agent connection failed at 192.168.50.5:7710: connection refused`) or refuses the agent token (for example `agent returned HTTP 401: unauthorized`), the command stops with exit code `1` before the prompt, so you never type a value for nothing.
-- **Replaces.** If NAME is already stored, Berthy says so before the guide. For a registry password it prints `NAME is stored as the password for ghcr.io. The new value replaces it.` For any other secret it prints `NAME is already stored. The new value replaces it.` When `--registry` is omitted, Berthy uses the stored registry for the guide and the check.
-- **Manifest.** Berthy reads the selected manifest to recognise the secret. `--manifest-dir DIR` reads another directory instead. With no manifest there, it still asks for the value. If `berthy.yml` is there but does not load, Berthy prints `manifest not loaded: <reason>`, still asks for the value, and skips the check, which needs the manifest.
-- **Guide.** For `--registry ghcr.io`, Berthy says the secret is the password it uses to pull images from ghcr.io, and prints a link to GitHub's form for a classic token with only `read:packages` selected and the note `berthy-<project>-<env>`. GitHub's container registry accepts only classic tokens, not fine-grained ones. For any other `--registry HOST` it prints one line saying what the secret is, with no link. For the secret that `ingress.cloudflare.api_token_secret` names, it prints a link to Cloudflare's token form with the permissions filled in ([step 7](#step-7-put-it-on-the-internet)).
+- **Agent.** First, Kedgr asks the agent which secrets it holds. If the agent cannot be reached (`agent connection failed at 192.168.50.5:7710: connection refused`) or refuses the agent token (for example `agent returned HTTP 401: unauthorized`), the command stops with exit code `1` before the prompt, so you never type a value for nothing.
+- **Replaces.** If NAME is already stored, Kedgr says so before the guide. For a registry password it prints `NAME is stored as the password for ghcr.io. The new value replaces it.` For any other secret it prints `NAME is already stored. The new value replaces it.` When `--registry` is omitted, Kedgr uses the stored registry for the guide and the check.
+- **Manifest.** Kedgr reads the selected manifest to recognise the secret. `--manifest-dir DIR` reads another directory instead. With no manifest there, it still asks for the value. If `kedgr.yml` is there but does not load, Kedgr prints `manifest not loaded: <reason>`, still asks for the value, and skips the check, which needs the manifest.
+- **Guide.** For `--registry ghcr.io`, Kedgr says the secret is the password it uses to pull images from ghcr.io, and prints a link to GitHub's form for a classic token with only `read:packages` selected and the note `kedgr-<project>-<env>`. GitHub's container registry accepts only classic tokens, not fine-grained ones. For any other `--registry HOST` it prints one line saying what the secret is, with no link. For the secret that `ingress.cloudflare.api_token_secret` names, it prints a link to Cloudflare's token form with the permissions filled in ([step 7](#step-7-put-it-on-the-internet)).
 - **Hidden prompt.** It prints `Value of NAME (hidden):` and reads the value without showing it. The CLI restores the terminal before exiting on Ctrl-C, SIGTERM, or Unix SIGHUP. The exit codes are `130` for Ctrl-C, `143` for SIGTERM, and `129` for SIGHUP. The interrupted prompt stores nothing. An empty value is refused with `no value entered`.
-- **Check.** Before it stores the value, Berthy tries the value against the service, from your machine:
-  - A registry password, for a registry the manifest lists under `registries`: for each image app that pulls from that host, Berthy asks the registry whether the credential can read that app's repository. A line such as `checked: ghcr.io lets this credential pull acme/todo-api` says what it found.
-  - The Cloudflare token: Berthy checks that Cloudflare accepts it, that it can read tunnels in the account and, when DNS is on, that it sees the zone of each hostname in the manifest. The lines look like `checked: Cloudflare accepts the token, and it can read tunnels in account …` and `checked: the token sees the zone of todo.example.com`. The check only reads, so it cannot prove the edit rights. `ingress apply --dry-run` is still the next test.
-  - If the service **refuses** the value, Berthy prints `not stored: <reason>`, exits with status `1` and sends nothing to the agent.
-  - If the service **cannot be reached** from this machine (a registry on a private network, or no internet), Berthy prints a `not checked: …` line and stores the value anyway.
+- **Check.** Before it stores the value, Kedgr tries the value against the service, from your machine:
+  - A registry password, for a registry the manifest lists under `registries`: for each image app that pulls from that host, Kedgr asks the registry whether the credential can read that app's repository. A line such as `checked: ghcr.io lets this credential pull acme/todo-api` says what it found.
+  - The Cloudflare token: Kedgr checks that Cloudflare accepts it, that it can read tunnels in the account and, when DNS is on, that it sees the zone of each hostname in the manifest. The lines look like `checked: Cloudflare accepts the token, and it can read tunnels in account …` and `checked: the token sees the zone of todo.example.com`. The check only reads, so it cannot prove the edit rights. `ingress apply --dry-run` is still the next test.
+  - If the service **refuses** the value, Kedgr prints `not stored: <reason>`, exits with status `1` and sends nothing to the agent.
+  - If the service **cannot be reached** from this machine (a registry on a private network, or no internet), Kedgr prints a `not checked: …` line and stores the value anyway.
   - Other secrets, such as database passwords, are not checked.
 
-Unless it refuses the value, Berthy then stores it on the agent. Everything the prompt prints goes to standard error, so the command's result still goes to standard output. For the GHCR token, the terminal shows this:
+Unless it refuses the value, Kedgr then stores it on the agent. Everything the prompt prints goes to standard error, so the command's result still goes to standard output. For the GHCR token, the terminal shows this:
 
 ```text
-$ berthy secret set GHCR_TOKEN --registry ghcr.io -e prod
-GHCR_TOKEN is the password Berthy uses to pull images from ghcr.io.
+$ kedgr secret set GHCR_TOKEN --registry ghcr.io -e prod
+GHCR_TOKEN is the password Kedgr uses to pull images from ghcr.io.
 Create a GitHub token (classic) that can only read packages:
-  https://github.com/settings/tokens/new?description=berthy-todo-prod&scopes=read%3Apackages
+  https://github.com/settings/tokens/new?description=kedgr-todo-prod&scopes=read%3Apackages
 Value of GHCR_TOKEN (hidden):
 checked: ghcr.io lets this credential pull acme/todo-api
 ok: true
 ```
 
-On Windows the prompt needs a real console: PowerShell, Windows Terminal or cmd. Git Bash's default window (mintty) does not give standard input a console, so Berthy reads the value as piped input there. Pipe the value in that window instead: `printf '%s' "$VALUE" | berthy secret set NAME -e prod`.
+On Windows the prompt needs a real console: PowerShell, Windows Terminal or cmd. Git Bash's default window (mintty) does not give standard input a console, so Kedgr reads the value as piped input there. Pipe the value in that window instead: `printf '%s' "$VALUE" | kedgr secret set NAME -e prod`.
 
 #### Which secret is needed when
 
@@ -1191,37 +1191,37 @@ The name `TUNNEL_TOKEN` is reserved for managed ingress. You cannot use it for y
 
 #### How the values reach the app
 
-- For `api`, Berthy passes plain and secret values as container environment variables, so `POSTGRES_PASSWORD` is an environment variable of the `web` containers.
-- For `postgres` and `redis`, Berthy writes them into the project's `.env` file (readable only by the agent). The Compose file reads them as `${POSTGRES_PASSWORD}` and passes them on in `environment:`.
+- For `api`, Kedgr passes plain and secret values as container environment variables, so `POSTGRES_PASSWORD` is an environment variable of the `web` containers.
+- For `postgres` and `redis`, Kedgr writes them into the project's `.env` file (readable only by the agent). The Compose file reads them as `${POSTGRES_PASSWORD}` and passes them on in `environment:`.
 - Secret values are replaced by `[redacted]` in logs the agent returns, in deploy records, in diagnostics and in plans.
 
 #### Rotating a secret
 
-Rotate a secret by running `berthy secret set` again with the new value. At a terminal, Berthy first says that the new value replaces the stored one. What else happens depends on the kind of secret.
+Rotate a secret by running `kedgr secret set` again with the new value. At a terminal, Kedgr first says that the new value replaces the stored one. What else happens depends on the kind of secret.
 
-Berthy tells you first when a credential is refused or about to expire. `berthy doctor` and a Telegram alert name the check, such as `registry:ghcr.io` or `cloudflare_token`, and the command that replaces the value. The checks and their messages are explained in [step 8](#step-8-keep-it-healthy). After you run `secret set` with a working value, `doctor` shows `accepted` at once, and the recovery alert follows within 10 minutes. The failures below are what happens when a check is missed.
+Kedgr tells you first when a credential is refused or about to expire. `kedgr doctor` and a Telegram alert name the check, such as `registry:ghcr.io` or `cloudflare_token`, and the command that replaces the value. The checks and their messages are explained in [step 8](#step-8-keep-it-healthy). After you run `secret set` with a working value, `doctor` shows `accepted` at once, and the recovery alert follows within 10 minutes. The failures below are what happens when a check is missed.
 
-**A registry password.** If a tag deploy prints `error: deployment preflight failed`, run the `berthy diagnostics` command it prints. The `deployment image resolution` check can show `error: check failed` for a missing tag too. Run `berthy doctor`. If the `registry:ghcr.io` check's detail starts with `refused:`, replace the password with `berthy secret set`. Berthy keeps the stored registry, so you can omit `--registry`. If the service's tasks are rejected, the restart-loop check in `berthy doctor` reports it.
+**A registry password.** If a tag deploy prints `error: deployment preflight failed`, run the `kedgr diagnostics` command it prints. The `deployment image resolution` check can show `error: check failed` for a missing tag too. Run `kedgr doctor`. If the `registry:ghcr.io` check's detail starts with `refused:`, replace the password with `kedgr secret set`. Kedgr keeps the stored registry, so you can omit `--registry`. If the service's tasks are rejected, the restart-loop check in `kedgr doctor` reports it.
 
 ```bash
-berthy secret set GHCR_TOKEN -e prod
+kedgr secret set GHCR_TOKEN -e prod
 ```
 
 At a terminal, the output looks like this:
 
 ```text
-$ berthy secret set GHCR_TOKEN -e prod
+$ kedgr secret set GHCR_TOKEN -e prod
 GHCR_TOKEN is stored as the password for ghcr.io. The new value replaces it.
-GHCR_TOKEN is the password Berthy uses to pull images from ghcr.io.
+GHCR_TOKEN is the password Kedgr uses to pull images from ghcr.io.
 Create a GitHub token (classic) that can only read packages:
-  https://github.com/settings/tokens/new?description=berthy-todo-prod&scopes=read%3Apackages
+  https://github.com/settings/tokens/new?description=kedgr-todo-prod&scopes=read%3Apackages
 Value of GHCR_TOKEN (hidden):
 checked: ghcr.io lets this credential pull acme/todo-api
 ok: true
 todo-prod-api-web: now pulls from ghcr.io with the new password
 ```
 
-Berthy gives the new password to each running service that pulls from ghcr.io. Swarm keeps its own copy of the pull password with each service, and uses it whenever a server has to pull the image, for example when a second server starts a replica. Berthy updates that copy and restarts nothing: the tasks keep running. A service whose tasks were failing to pull with the old password recovers by itself within seconds. Compose apps are not touched. Nothing runs with their copy of the password, so they get the new one at their next deploy.
+Kedgr gives the new password to each running service that pulls from ghcr.io. Swarm keeps its own copy of the pull password with each service, and uses it whenever a server has to pull the image, for example when a second server starts a replica. Kedgr updates that copy and restarts nothing: the tasks keep running. A service whose tasks were failing to pull with the old password recovers by itself within seconds. Compose apps are not touched. Nothing runs with their copy of the password, so they get the new one at their next deploy.
 
 The service lines say:
 
@@ -1235,19 +1235,19 @@ When a service is not updated, or the services could not be looked at, the last 
 **The Cloudflare API token.** Set the new token under the same name:
 
 ```bash
-berthy secret set CLOUDFLARE_API_TOKEN -e prod
+kedgr secret set CLOUDFLARE_API_TOKEN -e prod
 ```
 
-Nothing else needs to change. The agent reads the token from its store on every Cloudflare call and keeps no copy, so `ingress apply`, a deploy of an app with `hostnames`, `ingress status` and the tunnel health check use the new token from their next call. At a terminal, Berthy checks the new token with Cloudflare before it stores it. A token that Cloudflare refuses is not stored: `not stored: Cloudflare does not accept this token: it is wrong, expired or disabled`. If Cloudflare cannot be reached from your machine, Berthy prints a `not checked: …` line and stores the token anyway. Replace the token when `berthy doctor` or an alert reports `cloudflare_token` as refused, or as about to expire. If you miss that, `ingress apply` or a deploy of an app with `hostnames` fails with `Cloudflare token check failed`, or `ingress status` shows Cloudflare as `unavailable`.
+Nothing else needs to change. The agent reads the token from its store on every Cloudflare call and keeps no copy, so `ingress apply`, a deploy of an app with `hostnames`, `ingress status` and the tunnel health check use the new token from their next call. At a terminal, Kedgr checks the new token with Cloudflare before it stores it. A token that Cloudflare refuses is not stored: `not stored: Cloudflare does not accept this token: it is wrong, expired or disabled`. If Cloudflare cannot be reached from your machine, Kedgr prints a `not checked: …` line and stores the token anyway. Replace the token when `kedgr doctor` or an alert reports `cloudflare_token` as refused, or as about to expire. If you miss that, `ingress apply` or a deploy of an app with `hostnames` fails with `Cloudflare token check failed`, or `ingress status` shows Cloudflare as `unavailable`.
 
-The running connector is not affected. It runs with the tunnel's own token (`TUNNEL_TOKEN`), not the API token. To replace the tunnel's token, rotate it in Cloudflare's dashboard, then run `berthy ingress apply` to pick up the new one.
+The running connector is not affected. It runs with the tunnel's own token (`TUNNEL_TOKEN`), not the API token. To replace the tunnel's token, rotate it in Cloudflare's dashboard, then run `kedgr ingress apply` to pick up the new one.
 
-**An app secret, such as `POSTGRES_PASSWORD`.** Set the new value with `berthy secret set`, then redeploy the apps that use it so they pick it up. For `POSTGRES_PASSWORD` that is not enough: the database keeps its old password. You must change it in the database too, with `berthy exec` into the Compose service:
+**An app secret, such as `POSTGRES_PASSWORD`.** Set the new value with `kedgr secret set`, then redeploy the apps that use it so they pick it up. For `POSTGRES_PASSWORD` that is not enough: the database keeps its old password. You must change it in the database too, with `kedgr exec` into the Compose service:
 
 ```bash
-berthy secret set POSTGRES_PASSWORD -e prod
-berthy exec postgres -e prod --service postgres -- psql -U todo -d todo -c "ALTER USER todo PASSWORD '<new password>'"
-berthy deploy api -e prod --version <version>
+kedgr secret set POSTGRES_PASSWORD -e prod
+kedgr exec postgres -e prod --service postgres -- psql -U todo -d todo -c "ALTER USER todo PASSWORD '<new password>'"
+kedgr deploy api -e prod --version <version>
 ```
 
 Set the secret, change the password, then redeploy `api`, in a quiet moment: from the `ALTER USER` until `api` is redeployed, `api` cannot connect to the database.
@@ -1260,7 +1260,7 @@ Deploy in this order: **redis, postgres, then the API.** The API reads from both
 Every deploy starts the same way: look at the plan first.
 
 ```bash
-berthy deploy redis -e prod --dry-run
+kedgr deploy redis -e prod --dry-run
 ```
 
 `--dry-run` prints the plan and acts on nothing. Many commands that change something accept it (the [reference](#commands) lists which). For a Compose app the plan lists the Compose project (`todo-prod-redis`), each service with its action (`create`, `keep`, `recreate` or `remove`) and each volume with `create` or `keep`.
@@ -1268,13 +1268,13 @@ berthy deploy redis -e prod --dry-run
 Then run it for real:
 
 ```bash
-berthy deploy redis    -e prod
-berthy deploy postgres -e prod
+kedgr deploy redis    -e prod
+kedgr deploy postgres -e prod
 ```
 
-A Compose app takes **no** `--version`: the version is whatever its Compose file says. For example, `berthy deploy redis --version 7` is refused with:
+A Compose app takes **no** `--version`: the version is whatever its Compose file says. For example, `kedgr deploy redis --version 7` is refused with:
 
-<!-- berthy-output: compose-version.golden -->
+<!-- kedgr-output: compose-version.golden -->
 ```text
 --version does not apply to a compose app
 ```
@@ -1296,7 +1296,7 @@ state: succeeded
 
 1. Takes the environment's deploy lock and checks the manifest.
 2. Works out which services would be recreated and which volumes created, and prints that plan.
-3. **Stops if a `stateful` app's service would be recreated** (because its configuration, image, networks or named volumes changed, or because a service whose volumes or namespace it shares through `volumes_from`, `network_mode`, `ipc` or `pid` is created, recreated or scaled), **removed or scaled down**, unless the command carries `--allow-recreate` (and an `admin` token), which lifts this for that one deploy. An existing service with references whose resolved configuration hash cannot be read (the extra `docker compose config --hash` run fails or answers anything but one SHA-256 digest per service) plans `recreate` too, in deploy previews and drift checks alike, so for a `stateful` app it counts as a planned recreate: the deploy stops unless it carries `--allow-recreate` with an `admin` token. A first deploy creates things, so it needs neither. Once a release with `stateful: true` is applied, a deploy that drops `stateful: true` or changes the app's kind is refused until an admin runs `berthy stateful clear APP`, even after `remove` or `destroy`. While the app has an applied release, a deploy that moves it to another Compose project (`project_name`) is refused the same way. After `remove` or `destroy` the app has none, so it can return under another project name, with new, empty volumes beside the old ones.
+3. **Stops if a `stateful` app's service would be recreated** (because its configuration, image, networks or named volumes changed, or because a service whose volumes or namespace it shares through `volumes_from`, `network_mode`, `ipc` or `pid` is created, recreated or scaled), **removed or scaled down**, unless the command carries `--allow-recreate` (and an `admin` token), which lifts this for that one deploy. An existing service with references whose resolved configuration hash cannot be read (the extra `docker compose config --hash` run fails or answers anything but one SHA-256 digest per service) plans `recreate` too, in deploy previews and drift checks alike, so for a `stateful` app it counts as a planned recreate: the deploy stops unless it carries `--allow-recreate` with an `admin` token. A first deploy creates things, so it needs neither. Once a release with `stateful: true` is applied, a deploy that drops `stateful: true` or changes the app's kind is refused until an admin runs `kedgr stateful clear APP`, even after `remove` or `destroy`. While the app has an applied release, a deploy that moves it to another Compose project (`project_name`) is refused the same way. After `remove` or `destroy` the app has none, so it can return under another project name, with new, empty volumes beside the old ones.
 4. Writes the Compose file and the `.env` file, then runs `docker compose up -d --remove-orphans`. For a `stateful` app without `--allow-recreate`, it runs `docker compose up -d --no-recreate --remove-orphans=false` instead, then checks that every container is still there and matches the file. If not, the deploy fails and records no release.
 5. Waits for five seconds of ready observations, then confirms readiness with a fresh poll before recording the release and releasing the lock.
 
@@ -1306,16 +1306,16 @@ Compose creates a named volume once and never changes it afterwards. If you chan
 volume db-dumps keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name
 ```
 
-Berthy refuses the deploy rather than record a configuration that Docker does not hold. You have two choices:
+Kedgr refuses the deploy rather than record a configuration that Docker does not hold. You have two choices:
 
 - Put the volume's previous driver, options and labels back in the file. The volume and its data stay as they are.
 - Give the volume a new name. Compose creates a new volume and does not copy the old one's data into it; the old volume stays in Docker, with its data, until you remove it. A new volume is not always empty: an NFS export, or a local volume the image fills on first mount, can already hold data, so check what the new mount holds before you copy anything into it.
 
-Berthy has no command that moves data into a volume with a new configuration, and `berthy restore` cannot do it either: it refuses an existing volume, and a volume it creates carries Berthy's labels, not the file's. Moving the data is a maintenance task for the app. Back the volume up first (`berthy backup run`), keep everything that writes to it stopped until the new mount is in place, and check the copy before you switch. A new volume name changes the service's mounts, so for a `stateful` app that deploy needs `--allow-recreate` and an admin token. Only volumes Compose created for the app are compared; a volume that `berthy restore` or you created by hand is not. A label or driver option the file sets with a variable, such as `${HOME}`, is not compared, because Compose fills it in differently for the plan and for the deploy.
+Kedgr has no command that moves data into a volume with a new configuration, and `kedgr restore` cannot do it either: it refuses an existing volume, and a volume it creates carries Kedgr's labels, not the file's. Moving the data is a maintenance task for the app. Back the volume up first (`kedgr backup run`), keep everything that writes to it stopped until the new mount is in place, and check the copy before you switch. A new volume name changes the service's mounts, so for a `stateful` app that deploy needs `--allow-recreate` and an admin token. Only volumes Compose created for the app are compared; a volume that `kedgr restore` or you created by hand is not. A label or driver option the file sets with a variable, such as `${HOME}`, is not compared, because Compose fills it in differently for the plan and for the deploy.
 
-A container is ready when it runs and is healthy if it has a health check, or when Berthy observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Berthy reports `Compose project did not stay ready long enough`.
+A container is ready when it runs and is healthy if it has a health check, or when Kedgr observes it exit with code 0. The five-second hold and confirmation must fit within `deploy_timeout`, which starts before `up`. A service still waiting when the budget expires fails the deploy with `service web not ready after 120s`. If the project reads ready but the hold cannot finish within the budget, Kedgr reports `Compose project did not stay ready long enough`.
 
-The deploy fails as soon as Berthy observes a container exit with a nonzero code, turn unhealthy, or restart during this deploy. The message names the service, for example `service worker exited with code 3` or `service web is unhealthy`. A confirmed restart fails even when its last exit code was 0. If Berthy cannot recover that code from Docker, it reports `service worker restarted (last exit code unavailable)`.
+The deploy fails as soon as Kedgr observes a container exit with a nonzero code, turn unhealthy, or restart during this deploy. The message names the service, for example `service worker exited with code 3` or `service web is unhealthy`. A confirmed restart fails even when its last exit code was 0. If Kedgr cannot recover that code from Docker, it reports `service worker restarted (last exit code unavailable)`.
 
 A Compose file can have a one-shot service, such as a migration or a seed, that runs and exits. A standalone one-shot can still be running when the project passes the hold. To make the deploy wait for it to finish, make a service depend on it with `condition: service_completed_successfully`, which Compose waits for during `up`.
 
@@ -1325,12 +1325,12 @@ A failed `up` is reported. There is no automatic rollback for Compose apps: the 
 
 The prod overlay says `protected: true`. The agent admits only a digest for that environment. A tag never reaches admission, even a unique one such as a git SHA, because a tag can move.
 
-**At a terminal, with a human admin token,** list the tags the registry knows, then deploy one. The project still comes from `--project`, else `berthy.yml` in the directory you run from, else the only project that has that environment. The CLI captures checkout identity before it reads deploy files. That capture compares the frozen identity, not a later working-tree status. A revision or worktree change during the capture is refused before any registry lookup or mutation. It freezes the checkout and Compose attribution, then asks the agent to resolve each protected mutable tag once, shows the destination, the tag, the full repository-qualified digest and the plan, and asks you to confirm. The default answer is no. Cancel, blank, EOF or interrupt admit nothing.
+**At a terminal, with a human admin token,** list the tags the registry knows, then deploy one. The project still comes from `--project`, else `kedgr.yml` in the directory you run from, else the only project that has that environment. The CLI captures checkout identity before it reads deploy files. That capture compares the frozen identity, not a later working-tree status. A revision or worktree change during the capture is refused before any registry lookup or mutation. It freezes the checkout and Compose attribution, then asks the agent to resolve each protected mutable tag once, shows the destination, the tag, the full repository-qualified digest and the plan, and asks you to confirm. The default answer is no. Cancel, blank, EOF or interrupt admit nothing.
 
 ```bash
-berthy versions api -e prod
-berthy deploy api -e prod --version 1.4.2 --dry-run
-berthy deploy api -e prod --version 1.4.2
+kedgr versions api -e prod
+kedgr deploy api -e prod --version 1.4.2 --dry-run
+kedgr deploy api -e prod --version 1.4.2
 ```
 
 `versions` prints one tag per line. Add `--json` for one document with `repository` and `tags`. A denied lookup asks for a human admin token. The CLI never falls back to local Docker credentials. For a private registry the agent also needs the named password secret bound with `--registry` to that image host. Listing and resolution share one registry trust policy. They talk to the registry over HTTPS, or loopback HTTP, with no redirects. A Bearer realm must match that exact origin, except Docker Hub's documented `https://auth.docker.io/token` for the standard Hub hostnames. Resolution uses a manifest HEAD, accepts the usual OCI and Docker manifest and index types, and needs one canonical `sha256:` digest. That scoped lookup does not hand credentials to Docker. Ordinary pulls stay on the deploy path.
@@ -1341,7 +1341,7 @@ berthy deploy api -e prod --version 1.4.2
 
 ```bash
 docker buildx imagetools inspect ghcr.io/acme/todo-api:1.4.2
-berthy deploy api -e prod --dry-run \
+kedgr deploy api -e prod --dry-run \
   --version sha256:<64 hex characters>
 ```
 
@@ -1355,12 +1355,12 @@ An **agent token** on a protected environment still submits a digest. A held req
 
 In **dev**, which is not protected, `--version 1.4.2` (a tag) works without confirmation or a new lookup when the capable agent reports the environment unprotected. A new CLI can still deploy an ordinary tag to a working v0.5.0 agent that way. A protected old agent stops before mutation and points at an upgrade or an explicit digest. An old CLI can still send a digest or a dev tag to a new agent. `--version` also accepts a full reference such as `ghcr.io/acme/todo-api:1.4.2` as long as the repository matches the app's `image`. An image app without `--version` is refused with:
 
-<!-- berthy-output: image-version-required.golden -->
+<!-- kedgr-output: image-version-required.golden -->
 ```text
 deploy requires --version
 ```
 
-The same digest with a different label can change `BERTHY_VERSION` in the task spec. The image and `BERTHY_IMAGE_DIGEST` stay the digest. The plan shows that difference.
+The same digest with a different label can change `KEDGR_VERSION` in the task spec. The image and `KEDGR_IMAGE_DIGEST` stay the digest. The plan shows that difference.
 
 The dry run says what the deploy changes compared with the release the app runs now:
 
@@ -1383,12 +1383,12 @@ Each line is one difference. What is compared is the image (digest and tag), eac
 Add `--diff` to see the old and new field values under their app, role, and setting. A removed value starts with `-` and an added value starts with `+`. A replacement shows the old line directly above the new line. Terminals that support color use red and green. Redirected output and `NO_COLOR=1` keep the signs in plain text. Compose plans also show service actions and any blockers, with the planner's instructions for resolving them.
 
 ```sh
-berthy deploy api -e dev --version 1.4.2 --dry-run --diff
-berthy deploy api -e dev --version 1.4.2 --diff
-berthy deploy -e dev --version api=1.4.2 --diff
+kedgr deploy api -e dev --version 1.4.2 --dry-run --diff
+kedgr deploy api -e dev --version 1.4.2 --diff
+kedgr deploy -e dev --version api=1.4.2 --diff
 ```
 
-The first command previews a single app. The second prints the field comparison before rollout and then reports the deploy outcome. An unchanged comparison still deploys and records a release. The third deploys the project in dependency order and shows each app's field comparison when it reaches that app. Add `--dry-run` to preview every app. If execution fails or is held for approval, Berthy stops and names the remaining apps.
+The first command previews a single app. The second prints the field comparison before rollout and then reports the deploy outcome. An unchanged comparison still deploys and records a release. The third deploys the project in dependency order and shows each app's field comparison when it reaches that app. Add `--dry-run` to preview every app. If execution fails or is held for approval, Kedgr stops and names the remaining apps.
 
 For CI, add `--detailed-exitcode` to `--dry-run`. It requests the field comparison and exits `0` when every selected app has an applied release with no field changes, `5` when all comparisons succeed and at least one app is new or changed, and `1` when a comparison fails, is unavailable or invalid, or has blockers. A failure takes precedence over changes in another app. It cannot be used with `--adopt`. Ordinary previews keep their existing exit status. With `--json`, the preview keeps its existing plan shape; each successfully planned app in a project has `exit: 0`, even when the process exits `5`.
 
@@ -1396,12 +1396,12 @@ For example, with `IMAGE_DIGEST` set to the pipeline's image digest:
 
 ```sh
 status=0
-berthy deploy api -e prod --version "$IMAGE_DIGEST" \
+kedgr deploy api -e prod --version "$IMAGE_DIGEST" \
   --dry-run --detailed-exitcode || status=$?
 
 case "$status" in
   0) echo "Already up to date" ;;
-  5) berthy deploy api -e prod --version "$IMAGE_DIGEST" ;;
+  5) kedgr deploy api -e prod --version "$IMAGE_DIGEST" ;;
   *) echo "Deploy comparison failed (exit $status)" >&2; exit "$status" ;;
 esac
 ```
@@ -1410,7 +1410,7 @@ A protected project deploy using tags checks every app before asking for one con
 
 When an older agent returns only the compact plan, an ordinary `--diff` dry run shows that plan and says field detail is unavailable. A detailed preview fails because it cannot establish the comparison. To deploy with the field diff, upgrade the agent. You can also run the deploy without `--diff`. With `--json`, adding `--diff` preserves the existing JSON output. `--diff` cannot be combined with `--adopt`.
 
-`berthy rollback <app> --dry-run` shows the same lines for the release that runs now and the one it returns to. An `--adopt` dry run keeps its own list of differences.
+`kedgr rollback <app> --dry-run` shows the same lines for the release that runs now and the one it returns to. An `--adopt` dry run keeps its own list of differences.
 
 The dry run for an image app prints the plan as JSON when you add `--json`. The diff is its `diff` key, as a list of `{"area", "change"}` entries:
 
@@ -1435,33 +1435,33 @@ The dry run for an image app prints the plan as JSON when you add `--json`. The 
 The plan shows the image **pinned by digest**. A CI or scripted deploy names that digest with the commit:
 
 ```bash
-berthy deploy api -e prod \
+kedgr deploy api -e prod \
   --version sha256:<64 hex characters> \
   --commit "$(git rev-parse HEAD)"
 ```
 
 `--commit` is recorded with the release. It shows in `history`, and it is how you find which code a release was. Without `--commit`, the CLI records `HEAD` of the manifest directory's git checkout, so a deploy from a clean checkout needs no flag. A `--commit` that is not `HEAD` is kept, with a warning.
 
-**Local changes.** When the manifest directory is inside a git work tree, the CLI asks git whether `berthy.yml`, the overlay for the environment (`berthy.prod.yml`) and the app's Compose file are modified, staged, deleted or untracked. Files that git ignores do not count. If one of them has changes, the CLI prints a warning that names it:
+**Local changes.** When the manifest directory is inside a git work tree, the CLI asks git whether `kedgr.yml`, the overlay for the environment (`kedgr.prod.yml`) and the app's Compose file are modified, staged, deleted or untracked. Files that git ignores do not count. If one of them has changes, the CLI prints a warning that names it:
 
 ```text
-warning: the manifest has local changes: berthy.prod.yml
+warning: the manifest has local changes: kedgr.prod.yml
 ```
 
-The release is recorded as not clean, and `history` shows it next to the commit: `commit: <sha> (modified)`. A **protected** environment refuses such a deploy before anything is sent, and names the files: `the manifest has local changes: commit them first: berthy.prod.yml`. Commit the files and deploy again. Outside a git work tree, and where git is not installed, nothing changes.
+The release is recorded as not clean, and `history` shows it next to the commit: `commit: <sha> (modified)`. A **protected** environment refuses such a deploy before anything is sent, and names the files: `the manifest has local changes: commit them first: kedgr.prod.yml`. Commit the files and deploy again. Outside a git work tree, and where git is not installed, nothing changes.
 
 #### All the apps in one command
 
 Deploying app by app shows what each deploy does. Once the project is set up, one command deploys every app of the manifest, in the order `depends_on` gives: an app after the apps it depends on, and among the apps that are ready, the first by name. Here that is `postgres`, `redis`, then `api`. The todo manifest has one image app, so a plain `--version` names its version. Checkout identity is captured first. That capture compares the frozen identity, not a later working-tree status. A revision or worktree change during the capture is refused before resolution or mutation. Compose files are frozen with it. Only protected mutable tags are resolved. For an interactive protected selection, including `--dry-run`, every plan is fetched and checked before admission, then one default-no confirmation covers the batch. A plain or digest batch still submits in dependency order after local and kept-version preflight.
 
 ```bash
-berthy deploy -e prod --version 1.4.2 --dry-run
-berthy deploy -e prod --version sha256:<64 hex characters> --dry-run
-berthy deploy -e prod --version sha256:<64 hex characters> \
+kedgr deploy -e prod --version 1.4.2 --dry-run
+kedgr deploy -e prod --version sha256:<64 hex characters> --dry-run
+kedgr deploy -e prod --version sha256:<64 hex characters> \
   --commit "$(git rev-parse HEAD)"
 ```
 
-Each app is deployed exactly as `berthy deploy <app>` would, and the output has a header before each one and a summary at the end:
+Each app is deployed exactly as `kedgr deploy <app>` would, and the output has a header before each one and a summary at the end:
 
 ```text
 ==> deploy postgres
@@ -1478,11 +1478,11 @@ api  succeeded
 - **Everything is prepared first.** The CLI captures checkout identity, freezes the manifest and Compose bytes, and refuses a switched checkout before any registry lookup. That capture compares the frozen identity, not a later working-tree status. Protected mutable tags are resolved next. An interactive protected selection, including `--dry-run`, fetches and checks every plan before admission. A plain or digest batch submits in dependency order after local and kept-version preflight. A missing Compose file or a bad version for the last app leaves the first apps undeployed.
 - **It stops at the first failure.** The command exits with that app's code, prints `deploy stopped at <app>; not run: <the apps after it>` and runs nothing more. With `--dry-run` it plans every app, goes on past a plan that fails, and exits `1` if any failed.
 - **Versions.** A plain `--version` is for a manifest with exactly one image app. With several, name each one: `--version api=sha256:...`, once for each app. A plain version together with `app=version`, an `app=` that names an unknown app or a Compose app, and a repeated app are refused with exit `2` before anything is sent.
-- **An image app given no version keeps the one it runs now.** Berthy deploys the digest of its last release, and the tag it was deployed with, and applies the new manifest, migrations and hooks as in any deploy. This is how a change to the manifest alone reaches every app. An app that was never deployed has no version to keep: the command refuses it with `image app api is not deployed yet: give --version api=REF` and exit `2`, before anything is deployed. A first deploy names a version for every image app. The command reads each version before it deploys anything. On a plain or digest-only batch it sends that reading along as a keep, so a digest that changed since it was read is refused with `app api changed since its version was read: it runs sha256:… now, not sha256:…; deploy it again`, and that app is not deployed. On an interactive protected batch that also names a tag, a kept image is pinned to the release id, digest and tag already read. A change of that release id, including only the tag while the digest stays the same, conflicts at that app's preview or admission. Earlier apps in the batch may already have run.
+- **An image app given no version keeps the one it runs now.** Kedgr deploys the digest of its last release, and the tag it was deployed with, and applies the new manifest, migrations and hooks as in any deploy. This is how a change to the manifest alone reaches every app. An app that was never deployed has no version to keep: the command refuses it with `image app api is not deployed yet: give --version api=REF` and exit `2`, before anything is deployed. A first deploy names a version for every image app. The command reads each version before it deploys anything. On a plain or digest-only batch it sends that reading along as a keep, so a digest that changed since it was read is refused with `app api changed since its version was read: it runs sha256:… now, not sha256:…; deploy it again`, and that app is not deployed. On an interactive protected batch that also names a tag, a kept image is pinned to the release id, digest and tag already read. A change of that release id, including only the tag while the digest stays the same, conflicts at that app's preview or admission. Earlier apps in the batch may already have run.
 - **Flags that need an app** (`--adopt`, `--replace-existing`, `--allow-recreate`, `--request-id`) are refused with exit `2`.
-- **`--json`** prints one document, `{"apps": [...]}`, with an entry for each app in order: its `app`, its `exit` code and its `result`, which is what `berthy deploy <app> --json` prints. An app that did not run has `"state": "not_run"`.
+- **`--json`** prints one document, `{"apps": [...]}`, with an entry for each app in order: its `app`, its `exit` code and its `result`, which is what `kedgr deploy <app> --json` prints. An app that did not run has `"state": "not_run"`.
 
-`depends_on` is a manifest key like the others: an agent that does not know it refuses the manifest. Upgrade the agent with `berthy setup` before you deploy a manifest that uses it. Set `min_version` in the manifest too, to the release that added the key, so that an old agent is named instead of refusing the manifest with `invalid request` (see [the top of `berthy.yml`](#the-top-of-berthyyml)).
+`depends_on` is a manifest key like the others: an agent that does not know it refuses the manifest. Upgrade the agent with `kedgr setup` before you deploy a manifest that uses it. Set `min_version` in the manifest too, to the release that added the key, so that an old agent is named instead of refusing the manifest with `invalid request` (see [the top of `kedgr.yml`](#the-top-of-kedgryml)).
 
 #### What an image deploy does
 
@@ -1492,8 +1492,8 @@ A deploy verifies the new version before recording the switch. If a rollout fail
 2. **Check.** Validates the manifest. Confirms every secret has a value. Pulls the image by digest. On a protected path the request already carries a digest. On an unprotected path the agent may still resolve a tag here.
 3. **Pre-deploy hooks.** Runs them in order. A failure stops the deploy with nothing changed.
 4. **Migrations.** Runs `version`, then `apply`, then `version` again (see step 6).
-5. **Start new.** Starts the new version *beside* the old one, or after the old one has stopped for a role that mounts a read-write volume, so two versions never write the volume at once. Each role starts with its own `deploy_timeout`. A new high count of healthy candidate replica slots renews the window. Full coverage starts the five-second hold. Lost coverage, an unreadable observation that prevents confirming coverage, or a newly observed failed start resets the hold. Docker's health-check `start_period` controls when failed probes count toward the container's unhealthy status. Berthy counts failed starts during the hold too, and gives up as soon as they reach `start_attempts` (3 by default).
-6. **Switch and drain.** Swarm switches traffic and gives the old version a stop signal and `drain_timeout` to finish requests in flight. Once Berthy confirms candidate health after the hold, it allows a separate `drain_timeout` plus 15 seconds for Swarm to complete the update, old tasks to drain, and the role to be recorded as verified. After the last role is verified, Berthy checks the live services, health and drain again. Each role that sets `readiness` must then answer on the shared network (see "Reachability checks" below). Berthy records the switch within a fresh `deploy_timeout` plus 15 seconds.
+5. **Start new.** Starts the new version *beside* the old one, or after the old one has stopped for a role that mounts a read-write volume, so two versions never write the volume at once. Each role starts with its own `deploy_timeout`. A new high count of healthy candidate replica slots renews the window. Full coverage starts the five-second hold. Lost coverage, an unreadable observation that prevents confirming coverage, or a newly observed failed start resets the hold. Docker's health-check `start_period` controls when failed probes count toward the container's unhealthy status. Kedgr counts failed starts during the hold too, and gives up as soon as they reach `start_attempts` (3 by default).
+6. **Switch and drain.** Swarm switches traffic and gives the old version a stop signal and `drain_timeout` to finish requests in flight. Once Kedgr confirms candidate health after the hold, it allows a separate `drain_timeout` plus 15 seconds for Swarm to complete the update, old tasks to drain, and the role to be recorded as verified. After the last role is verified, Kedgr checks the live services, health and drain again. Each role that sets `readiness` must then answer on the shared network (see "Reachability checks" below). Kedgr records the switch within a fresh `deploy_timeout` plus 15 seconds.
 7. **Publish.** With managed ingress, updates the app's routes and DNS records. A failure here is reported and the command exits non-zero, but the new version stays running.
 8. **Post-deploy hooks.** Runs them in order. A failure is reported, but does not undo the deploy.
 9. **Reachability.** For each role with a `port`, checks that the port answers on the shared network, and for each of its `hostnames` that the hostname answers from outside. A check that fails only warns. See "Reachability checks" below.
@@ -1520,7 +1520,7 @@ A role's health check runs inside its container, usually against `localhost`. It
 - **On the shared network.** For each role with a `port`, the overlay helper opens a TCP connection to `<service>:<port>`. If it answers, the deploy prints `role web: port 8080 answers on the network`. If not, it prints `role web: healthy, but port 8080 does not answer on the network; is the app listening on 127.0.0.1?`. If the helper cannot run (the agent is not a static Linux binary, or Docker does not answer), the line says the port could not be checked. A role scaled to zero is not checked.
 - **From outside.** For each hostname of a role that managed ingress published, the agent makes one HTTPS request to `https://<hostname>/`, with up to four tries about five seconds apart while DNS and the route settle. A status below 500 counts as an answer, and the deploy prints it: `role web: https://app.example.com answers with status 200 from outside`. If the last try got a 5xx status or nothing at all, it prints a warning that says so.
 
-The lines are events of the operation. `berthy deploy` and `berthy rollback` print them as they arrive, `--json` carries them as `checks` in its one document, the terminal UI shows them, and the MCP `execute_resource_command` result lists them as `checks`. The overlay helper that the network check starts stays for five minutes after the last check, and longer while a service probe needs it.
+The lines are events of the operation. `kedgr deploy` and `kedgr rollback` print them as they arrive, `--json` carries them as `checks` in its one document, the terminal UI shows them, and the MCP `execute_resource_command` result lists them as `checks`. The overlay helper that the network check starts stays for five minutes after the last check, and longer while a service probe needs it.
 
 **Readiness before the release.** Those checks warn because the new version already serves. To fail a deploy whose role does not answer, give the role a `readiness` check:
 
@@ -1550,19 +1550,19 @@ To turn the network and outside checks off for an app, set `deploy.verify: false
 | --- | --- |
 | `--version <ref>` | Image apps only. A tag, a digest (`sha256:...`) or a full reference. Required for image apps, refused for Compose apps. On a protected environment a human admin may give a tag. After checkout is frozen the CLI resolves that protected mutable tag before admission. Without an app, `--version <app>=<ref>` for each image app (repeatable), or a plain `<ref>` when the manifest has one image app. |
 | `--commit <sha>` | The commit the manifest and the image come from. Recorded with the release. Default: `HEAD` of the manifest directory's git checkout, when there is one. |
-| `--manifest-dir <dir>` | Where `berthy.yml`, the overlay and the Compose files are. Defaults to manifest discovery. |
+| `--manifest-dir <dir>` | Where `kedgr.yml`, the overlay and the Compose files are. Defaults to manifest discovery. |
 | `--dry-run` | Print the plan. Change nothing. |
 | `--allow-recreate` | Allow recreating, removing or scaling down a `stateful` Compose app's containers. Needs an `admin` token. |
 | `--adopt` | Take over a service or Compose project that already runs, instead of creating one. Needs an `admin` token. |
-| `--replace-existing` | With managed ingress, take over a route or DNS record that Berthy did not create. Needs an `admin` token. |
-| `--request-id <id>` | A retry key: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit; any other value is refused with exit `2`. The CLI makes a random one. If every answer is lost, it prints the id; `berthy follow <id>` then follows the operation it admitted instead of starting another. Passing the same id again also retries the same request safely. |
+| `--replace-existing` | With managed ingress, take over a route or DNS record that Kedgr did not create. Needs an `admin` token. |
+| `--request-id <id>` | A retry key: 1 to 128 letters, digits, `.`, `_` or `-`, starting with a letter or digit; any other value is refused with exit `2`. The CLI makes a random one. If every answer is lost, it prints the id; `kedgr follow <id>` then follows the operation it admitted instead of starting another. Passing the same id again also retries the same request safely. |
 | `--json` | Print JSON. |
 
-**When the answer is lost.** A change can reach the agent and still lose its answer, for example when the connection drops. The CLI then sends the same request again, at most twice, and the agent answers with the operation it already admitted instead of starting another. If every answer is lost, the CLI prints the connection error, then `request id: <id>` and how to follow it, and exits `1`; with `--json` the object gets a `request_id` member. Run `berthy follow <id> -e <env>` with the same token to find that operation and follow it to its end. It admits nothing again, so it also recovers a promotion or a `deploy --diff`. Only a failure that may have come after the request reached the agent is resent: the connection closed or reset, or the answer timed out. A request that could not connect, or that failed before it was written, reached nothing: the CLI sends it once and prints only the connection error. A token that holds a line break or other control character is refused before any request is sent: the CLI prints `<VAR> holds a line break: remove it` (or `holds a control character`), or for a stored token `the token saved for <project>/<env> holds a line break: save it again with berthy setup --new-token`.
+**When the answer is lost.** A change can reach the agent and still lose its answer, for example when the connection drops. The CLI then sends the same request again, at most twice, and the agent answers with the operation it already admitted instead of starting another. If every answer is lost, the CLI prints the connection error, then `request id: <id>` and how to follow it, and exits `1`; with `--json` the object gets a `request_id` member. Run `kedgr follow <id> -e <env>` with the same token to find that operation and follow it to its end. It admits nothing again, so it also recovers a promotion or a `deploy --diff`. Only a failure that may have come after the request reached the agent is resent: the connection closed or reset, or the answer timed out. A request that could not connect, or that failed before it was written, reached nothing: the CLI sends it once and prints only the connection error. A token that holds a line break or other control character is refused before any request is sent: the CLI prints `<VAR> holds a line break: remove it` (or `holds a control character`), or for a stored token `the token saved for <project>/<env> holds a line break: save it again with kedgr setup --new-token`.
 
 #### Adopting an app that already runs
 
-If a server already runs an app another tool deployed, Berthy can take it over without recreating it. Name the Swarm service in the role (`service: <existing name>`), or for Compose set `project_name` to the name it already runs under. Then run `berthy deploy <app> --adopt --dry-run`. Berthy compares what runs with the manifest and prints the differences or a refusal before it changes anything. Adopt the least critical environment first.
+If a server already runs an app another tool deployed, Kedgr can take it over without recreating it. Name the Swarm service in the role (`service: <existing name>`), or for Compose set `project_name` to the name it already runs under. Then run `kedgr deploy <app> --adopt --dry-run`. Kedgr compares what runs with the manifest and prints the differences or a refusal before it changes anything. Adopt the least critical environment first.
 
 An image service whose existing named volume differs from the manifest's scoped Docker name is refused: `adoption would change volume <name>; align the manifest first`. For a mount `data:/data`, the scoped name is `<project>-<environment>_data`. Stop writes, back up the old volume with your existing backup tool, restore it into a new volume with the scoped name, and verify the data before deploying. To adopt the existing service, switch it to the scoped volume and confirm it is healthy first; alternatively, stop the old service and deploy a new one without the `service` override.
 
@@ -1589,15 +1589,15 @@ Read [Step 6](#step-6-ship-a-new-version-of-the-api): `history` and `diagnostics
 All of these are read-only, and work with a `read` token.
 
 ```bash
-berthy ps       -e prod
-berthy describe api -e prod
+kedgr ps       -e prod
+kedgr describe api -e prod
 ```
 
-`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Berthy app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). When a name is ambiguous (a Swarm service and a Compose project with the same name), write `image:api`, `swarm:api` or `compose:api`.
+`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Kedgr app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). When a name is ambiguous (a Swarm service and a Compose project with the same name), write `image:api`, `swarm:api` or `compose:api`.
 
 For example, this table shows an image app named `web` scaled to zero:
 
-<!-- berthy-output: ps.golden -->
+<!-- kedgr-output: ps.golden -->
 ```text
 App  Kind   Roles  Docker name        Replicas  Health  Running image  Backup age
 web  image  main   demo-dev-web-main  0/0       -       -              -
@@ -1608,8 +1608,8 @@ Scripts that parsed the former `ps` key-value output can use `ps --json` for man
 #### Logs
 
 ```bash
-berthy logs api -e prod --follow
-berthy logs api -e prod --since 10m --grep 'ERROR|panic' --role web --tail 500
+kedgr logs api -e prod --follow
+kedgr logs api -e prod --since 10m --grep 'ERROR|panic' --role web --tail 500
 ```
 
 Each line is the time in UTC, the source and the message. The source is the role and the first 12 characters of the container's id, the ones `docker ps` shows, so you can tell replicas apart. A line from stderr is marked `[stderr]`:
@@ -1630,15 +1630,15 @@ Each line is the time in UTC, the source and the message. The source is the role
 | `--role <name>` | Show logs for one image app role, Compose service, or Swarm service. |
 | `--replica <id>` | Only one replica. Use the task id or the container id that `describe` shows, or a prefix of at least 6 characters of either, such as the 12 characters a log line shows. A prefix that matches more than one replica is refused: give more characters. |
 
-Berthy reads logs straight from Docker and stores none. Anything that looks like a managed secret value is shown as `[redacted]`. For history and search, send logs to a log backend from your apps.
+Kedgr reads logs straight from Docker and stores none. Anything that looks like a managed secret value is shown as `[redacted]`. For history and search, send logs to a log backend from your apps.
 
 #### Server and Docker numbers
 
 ```bash
-berthy stats -e prod            # one sample
-berthy stats -e prod --watch    # a live stream, Ctrl-C to stop
-berthy stats -e prod --since 5m # the last 5 minutes (at most 1h)
-berthy df    -e prod
+kedgr stats -e prod            # one sample
+kedgr stats -e prod --watch    # a live stream, Ctrl-C to stop
+kedgr stats -e prod --since 5m # the last 5 minutes (at most 1h)
+kedgr df    -e prod
 ```
 
 `stats` shows CPU, memory, swap, load, network and disk I/O for the server, and CPU, memory against limit, block and network I/O and restarts for each container. The agent samples every 10 seconds and keeps the last hour in memory. `df` shows disk space per mount and what Docker's images, containers, volumes and build cache use. Both commands include each mount's total and free inode counts as `inodes_total` and `inodes_free`, including zero values.
@@ -1646,7 +1646,7 @@ berthy df    -e prod
 #### History
 
 ```bash
-berthy history api -e prod
+kedgr history api -e prod
 ```
 
 `history` lists the app's releases newest first. Each row has an `id` (the release id you can roll back to), the digest, the commit and the time. A release deployed with `--version v1.0.2` also shows its `tag` (`tag: v1.0.2`), so you can tell which version it is without matching digests. A deploy by digest has no `tag` line, and a rollback shows the tag of the release it returns to. **Failed** deploys appear too, with their `operation_id`, `state` and a one-line `reason` such as `role web: container never became healthy (last check: exit 1)`. A release or a failed deploy from a checkout with local changes shows `(modified)` after its commit.
@@ -1656,16 +1656,16 @@ Each app keeps its newest `deploy.retain` release IDs (default 5) and its applie
 To see what a release changed, compare it with another:
 
 ```bash
-berthy history api -e prod --diff <release id>
-berthy history api -e prod --diff <release id> <other release id>
+kedgr history api -e prod --diff <release id>
+kedgr history api -e prod --diff <release id> <other release id>
 ```
 
-The first form compares the release with the one before it. The app's first-ever release shows `new app`. The second form compares the two releases you choose, whichever is older. If either comparison needs an expired release, it reports `rollback release is outside retained history; choose a release from berthy history`. The output uses the same lines as a dry run and shows no secret values. `--json` prints `{"changes": [{"area", "change"}]}`.
+The first form compares the release with the one before it. The app's first-ever release shows `new app`. The second form compares the two releases you choose, whichever is older. If either comparison needs an expired release, it reports `rollback release is outside retained history; choose a release from kedgr history`. The output uses the same lines as a dry run and shows no secret values. `--json` prints `{"changes": [{"area", "change"}]}`.
 
 #### Wait for health
 
 ```bash
-berthy wait api --healthy -e prod --timeout 5m
+kedgr wait api --healthy -e prod --timeout 5m
 ```
 
 It blocks until the app (or one `--role`) is healthy, or the timeout passes. The default is 2 minutes, the most is 10. Exit `0` means healthy. A role scaled to 0 has nothing to wait for, so it counts as ready at once. CI uses it after a restart or a scale.
@@ -1673,7 +1673,7 @@ It blocks until the app (or one `--role`) is healthy, or the timeout passes. The
 #### Who did what
 
 ```bash
-berthy audit -e prod
+kedgr audit -e prod
 ```
 
 `audit` prints the last 100 entries: time, who (the token's name and the caller's address), the action, and the outcome. Scheduled jobs and backups appear with themselves as the caller (`job:cleanup`, `backup:main-db`).
@@ -1682,16 +1682,16 @@ berthy audit -e prod
 
 | Command | Shows |
 | --- | --- |
-| `berthy checks` | The stored state of the selected environment's probes and conditions, and since when. |
-| `berthy jobs` | Every scheduled or on-demand job and its last run. |
-| `berthy lock status` | Whether the deploy lock is held, by whom and why, and, for a deploy of every app, its progress. |
-| `berthy backup list` | The backups in object storage. |
-| `berthy ingress status` | The tunnel, its connectors, hostnames and DNS records. |
-| `berthy approvals` | Changes waiting for a person. |
-| `berthy authorization deploy` | What the agent would decide for a deploy by this token (see "Ask before you deploy"). |
-| `berthy agent-info` | Environment, host, protected flag and version. |
-| `berthy checks --cluster` | Stored host checks for the server that hosts the selected environment. |
-| `berthy doctor` | Live diagnosis of the agent, server and selected environment. |
+| `kedgr checks` | The stored state of the selected environment's probes and conditions, and since when. |
+| `kedgr jobs` | Every scheduled or on-demand job and its last run. |
+| `kedgr lock status` | Whether the deploy lock is held, by whom and why, and, for a deploy of every app, its progress. |
+| `kedgr backup list` | The backups in object storage. |
+| `kedgr ingress status` | The tunnel, its connectors, hostnames and DNS records. |
+| `kedgr approvals` | Changes waiting for a person. |
+| `kedgr authorization deploy` | What the agent would decide for a deploy by this token (see "Ask before you deploy"). |
+| `kedgr agent-info` | Environment, host, protected flag and version. |
+| `kedgr checks --cluster` | Stored host checks for the server that hosts the selected environment. |
+| `kedgr doctor` | Live diagnosis of the agent, server and selected environment. |
 
 ---
 
@@ -1700,9 +1700,9 @@ berthy audit -e prod
 This is the daily loop. CI builds the image, pushes it, and deploys a digest. At a terminal a human admin can list tags, deploy one with confirmation, or promote what another environment already runs.
 
 ```bash
-berthy versions api -e prod
-berthy deploy api -e prod --version 1.4.3
-berthy promote api --from dev -e prod
+kedgr versions api -e prod
+kedgr deploy api -e prod --version 1.4.3
+kedgr promote api --from dev -e prod
 ```
 
 `promote` reads the same project's applied source release with the source token. That applied pointer can name a verified release even when a later source operation ended differently. It shows the release id and full digest, captures destination checkout identity the same way a protected tag deploy does, and after confirmation submits an ordinary destination deploy of that snapshot. Admission matches the destination's applied release id observed at preview. Each environment keeps its own URL, token and store. A later move of the source tag cannot retarget it. An incompatible repository, a Compose app, a missing source, an equal destination digest or a stale destination preview admits nothing. `--dry-run` and `--dry-run --json` preview without admission. Scripts can take the image from that JSON and deploy the digest under normal CI semantics.
@@ -1714,7 +1714,7 @@ CI needs a `deploy` token for `prod`. It can deploy, roll back and restart, but 
 Make it from your laptop, with your `admin` token. There is no shell on the server and no restart:
 
 ```bash
-berthy token create ci -e prod --scope deploy --expires 90d
+kedgr token create ci -e prod --scope deploy --expires 90d
 ```
 
 ```text
@@ -1730,8 +1730,8 @@ token ci (deploy, expires 2027-02-16), shown once, store it now: bty.<project>.p
 See who has access, and revoke a token you no longer want:
 
 ```bash
-berthy token list -e prod
-berthy token revoke ci -e prod
+kedgr token list -e prod
+kedgr token revoke ci -e prod
 ```
 
 ```text
@@ -1740,15 +1740,15 @@ admin   admin   no     config  -           never       2m ago
 ci      deploy  no     api     2026-11-18  2027-02-16  1h ago
 ```
 
-`ORIGIN` says where the token is defined. `api` tokens are the ones `berthy token create` made. `config` tokens are in `/etc/berthy/agent.json`: the first `admin` token that setup wrote. A `config` token cannot be revoked through the API; the agent says which file to edit. `LAST USED` is kept to the minute.
+`ORIGIN` says where the token is defined. `api` tokens are the ones `kedgr token create` made. `config` tokens are in `/etc/kedgr/agent.json`: the first `admin` token that setup wrote. A `config` token cannot be revoked through the API; the agent says which file to edit. `LAST USED` is kept to the minute.
 
 Rules that keep access safe:
 
 - `create` and `revoke` need an `admin` token that is **not** an agent token. An agent token is refused at once, on any environment, and its request is never held for approval. `list` needs `admin`; an agent's admin token may list.
-- Revoking the last `admin` token is refused. If every admin token is lost, `berthy setup --new-token` is the way back.
+- Revoking the last `admin` token is refused. If every admin token is lost, `kedgr setup --new-token` is the way back.
 - The audit log records `token_create:<name>` and `token_revoke:<name>` with the name of the token that asked.
 
-`berthy agent token` still exists. It makes a token offline and prints the object for the `tokens` list of `agent.json`, for a token you want written there by hand.
+`kedgr agent token` still exists. It makes a token offline and prints the object for the `tokens` list of `agent.json`, for a token you want written there by hand.
 
 #### The CI script
 
@@ -1756,22 +1756,22 @@ Rules that keep access safe:
 
 ```sh
 commit=$(git rev-parse --verify HEAD)
-"$BERTHY_BIN" config validate -e "$BERTHY_ENV" --manifest-dir "$PWD"
-"$BERTHY_BIN" deploy "$APP" -e "$BERTHY_ENV" --config "$BERTHY_CONFIG" \
+"$KEDGR_BIN" config validate -e "$KEDGR_ENV" --manifest-dir "$PWD"
+"$KEDGR_BIN" deploy "$APP" -e "$KEDGR_ENV" --config "$KEDGR_CONFIG" \
   --manifest-dir "$PWD" --version "$IMAGE_DIGEST" --commit "$commit"
 ```
 
 A clean CI checkout needs no `--commit`: without one, the deploy records `HEAD` of the checkout, which the script passes anyway. If the checkout has local changes to the manifest or the app's Compose file (a generated file, say), the release is recorded as modified, and a protected environment refuses the deploy.
 
-Its inputs are environment variables: `BERTHY_ENV` (`prod`), `BERTHY_CONFIG` (a CLI configuration file), `IMAGE_DIGEST`, `BERTHY_TOKEN`, and optionally `APP` (default `api`) and `BERTHY_BIN`. The script still passes `-e "$BERTHY_ENV"`; the CLI now reads the same variable when `-e` is omitted, so a shell that exports `BERTHY_ENV` can drop the flag. The CLI configuration in CI names the variable that holds the token:
+Its inputs are environment variables: `KEDGR_ENV` (`prod`), `KEDGR_CONFIG` (a CLI configuration file), `IMAGE_DIGEST`, `KEDGR_TOKEN`, and optionally `APP` (default `api`) and `KEDGR_BIN`. The script still passes `-e "$KEDGR_ENV"`; the CLI now reads the same variable when `-e` is omitted, so a shell that exports `KEDGR_ENV` can drop the flag. The CLI configuration in CI names the variable that holds the token:
 
 ```json
-{ "projects": { "todo": { "environments": { "prod": { "url": "http://192.168.50.5:7710", "token_env": "BERTHY_TOKEN" } } } } }
+{ "projects": { "todo": { "environments": { "prod": { "url": "http://192.168.50.5:7710", "token_env": "KEDGR_TOKEN" } } } } }
 ```
 
 The command waits for the result and exits non-zero if the deploy fails or rolls back. Steps after it, such as tagging a release, run only after a deploy that succeeded.
 
-The agent is on a private network and a CI runner usually is not. The deploy job has to join the private network for its length, for example as a short-lived tagged node (with Tailscale, its official GitHub Action does this). Give that node access to the agent's port and nothing else, with a separate network credential per environment. The Berthy token is still required: reaching the agent grants nothing by itself. In outline:
+The agent is on a private network and a CI runner usually is not. The deploy job has to join the private network for its length, for example as a short-lived tagged node (with Tailscale, its official GitHub Action does this). Give that node access to the agent's port and nothing else, with a separate network credential per environment. The Kedgr token is still required: reaching the agent grants nothing by itself. In outline:
 
 ```yaml
 # .github/workflows/deploy.yml (an outline, not run here)
@@ -1782,13 +1782,13 @@ jobs:
       - uses: actions/checkout@v4
       # 1. Build and push ghcr.io/acme/todo-api; keep the digest it prints.
       # 2. Join the private network (for example with the Tailscale GitHub Action).
-      # 3. Install the berthy binary on the runner.
+      # 3. Install the kedgr binary on the runner.
       - run: sh examples/ci/deploy.sh
         env:
-          BERTHY_ENV: prod
-          BERTHY_CONFIG: ci-config.json
+          KEDGR_ENV: prod
+          KEDGR_CONFIG: ci-config.json
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-          BERTHY_TOKEN: ${{ secrets.BERTHY_PROD_DEPLOY_TOKEN }}
+          KEDGR_TOKEN: ${{ secrets.KEDGR_PROD_DEPLOY_TOKEN }}
 ```
 
 CI deploys **only the API**, on every push. The database and the cache change rarely, and you deploy them by hand (step 13).
@@ -1799,11 +1799,11 @@ Migrations run as their own deploy step, **not** when your app starts. An app th
 
 One rule makes a failed deploy safe: **every migration must work with the previous version of the app.** A rolling deploy already runs old and new versions against the same database for a moment, so this is needed anyway. Then a failed deploy needs no schema rollback: the old version keeps running on the new schema. Add columns and tables in one release, and remove or rename them in a later one.
 
-Berthy does not know your migration tool. You give it three commands, which run in one-off containers of the image, with the app's environment:
+Kedgr does not know your migration tool. You give it three commands, which run in one-off containers of the image, with the app's environment:
 
 | Command | What it does | Runs from |
 | --- | --- | --- |
-| `version` | Prints one line that identifies the schema state, such as the last migration's name. Berthy stores it and never interprets it. | the new image |
+| `version` | Prints one line that identifies the schema state, such as the last migration's name. Kedgr stores it and never interprets it. | the new image |
 | `apply` | Brings the schema to the latest state the image knows. | the new image |
 | `revert` | Brings the schema back to the state passed as `{target}`. Optional. | the image you roll back **from** |
 
@@ -1812,7 +1812,7 @@ During a deploy: the pre-deploy hooks run, then `version` (the state before), th
 To undo a schema on purpose, with an `admin` token:
 
 ```bash
-berthy rollback api -e prod --revert-schema
+kedgr rollback api -e prod --revert-schema
 ```
 
 It runs `revert` with `{target}` set to the state recorded before the failed deploy. It is never automatic, because reverting a migration can delete data.
@@ -1831,9 +1831,9 @@ It runs `revert` with `{target}` set to the state recorded before the failed dep
 A deploy takes the environment's lock automatically. You can also take it by hand to freeze deploys, for example during a database maintenance window:
 
 ```bash
-berthy lock acquire -m "postgres maintenance until 14:00" -e prod
-berthy lock status -e prod
-berthy lock release -e prod
+kedgr lock acquire -m "postgres maintenance until 14:00" -e prod
+kedgr lock status -e prod
+kedgr lock release -e prod
 ```
 
 `acquire` needs `-m` (a message). While the lock is held, every deploy, from CI or an AI agent, is refused with the holder and the message. `lock status` is a read; `acquire` and `release` need a `deploy` token.
@@ -1841,8 +1841,8 @@ berthy lock release -e prod
 `deploy` with no app holds one lock for the whole run, from its first app to its end, so no other deploy starts between two of its apps. `lock status` shows the run's progress, such as `run: deploy of 3 apps, 1 done`, and a deploy refused by the run says `deploy lock held by ci: deploy (deploy of 3 apps, 1 done)`. A dry run takes no lock. An older agent, which has no run leases, locks each app on its own.
 
 - Between two apps, a run's lock is an idle run lease. It ends one minute after the run's last operation ended, when no new app starts. So if the CLI dies in the middle of a run, the lock frees itself a minute after the last app's operation ends.
-- An operation that needs recovery keeps the lock until `berthy recovery resolve`.
-- If a run ends with `the deploy lock of this run could not be released; check it with berthy lock status`, the run's lock may still be held. `berthy lock status` shows whether it is and why.
+- An operation that needs recovery keeps the lock until `kedgr recovery resolve`.
+- If a run ends with `the deploy lock of this run could not be released; check it with kedgr lock status`, the run's lock may still be held. `kedgr lock status` shows whether it is and why.
 - `lock release` ends a manual lock. Only an `admin` token's `lock release` also ends another run's idle lock; with a `deploy` token it is refused.
 
 Use `--lock-wait 2m` on `deploy`, `rollback`, `restart`, `scale`, `ingress apply`, `remove`, or `restore` to wait for an operation or a deploy run holding the lock. The CLI follows that operation, or reads the lock again every second while a run is between two apps, and retries until admitted or the duration expires. A manual lock still refuses immediately. With `deploy` and no app, the wait is for the run's lock before its first app; a wait also covers the gap between two apps of another run. `--json` suppresses the waiting line.
@@ -1850,8 +1850,8 @@ Use `--lock-wait 2m` on `deploy`, `rollback`, `restart`, `scale`, `ingress apply
 If the agent crashes in the middle of an operation, the lock stays and the operation goes to `recovery_required`. The agent tries to finish it by itself at start. If it cannot, look first, then resolve it:
 
 ```bash
-berthy recovery resolve <operation id> -m "checked: nothing half-done" --dry-run -e prod
-berthy recovery resolve <operation id> -m "checked: nothing half-done" -e prod
+kedgr recovery resolve <operation id> -m "checked: nothing half-done" --dry-run -e prod
+kedgr recovery resolve <operation id> -m "checked: nothing half-done" -e prod
 ```
 
 `recovery resolve` needs an `admin` token. It ends the operation as failed and releases the lock; `--dry-run` shows the journaled steps first.
@@ -1861,11 +1861,11 @@ berthy recovery resolve <operation id> -m "checked: nothing half-done" -e prod
 A deploy with a slow pre-deploy command, or a new version that will never become healthy, holds the lock until its own time limit. `cancel` stops it sooner, while it can still be undone cleanly:
 
 ```bash
-berthy cancel <operation id> -e prod --dry-run
-berthy cancel <operation id> -e prod
+kedgr cancel <operation id> -e prod --dry-run
+kedgr cancel <operation id> -e prod
 ```
 
-The operation id of the one that holds the lock is in `berthy lock status`. `cancel` needs a `deploy` token. It waits until the operation has ended, and prints how: `operation <id> ended: rolled_back (cancelled by ci)`. `--dry-run` says whether the cancel would be accepted, and if not why, and changes nothing.
+The operation id of the one that holds the lock is in `kedgr lock status`. `cancel` needs a `deploy` token. It waits until the operation has ended, and prints how: `operation <id> ended: rolled_back (cancelled by ci)`. `--dry-run` says whether the cancel would be accepted, and if not why, and changes nothing.
 
 | Where a deploy is | What a cancel does |
 | --- | --- |
@@ -1875,7 +1875,7 @@ The operation id of the one that holds the lock is in `berthy lock status`. `can
 | Waiting for the new version to become healthy | Puts the previous version back, as a failed rollout does. The deploy ends `rolled_back`. A migration that already ran stays applied. |
 | After traffic switched (publishing routes, post-deploy commands) | Refused: `the deploy already switched traffic`. The deploy is done in every way that matters. |
 
-Every operation has one **point of no return**. Before it, a cancel wins; after it, the cancel is refused with the reason, and nothing changes. Berthy records the point with the operation, so the answer never depends on timing: if a cancel and the point meet, one of them comes first and the other sees it.
+Every operation has one **point of no return**. Before it, a cancel wins; after it, the cancel is refused with the reason, and nothing changes. Kedgr records the point with the operation, so the answer never depends on timing: if a cancel and the point meet, one of them comes first and the other sees it.
 
 - The operation ends as `failed` or `rolled_back`, with the reason `cancelled by <token name>`, and the lock is released. A cancelled deploy is alerted like a failed one.
 - A Compose deploy can be cancelled until it starts changing the project (before `compose up`). Compose cannot take a change back, so after that the cancel is refused with `the Compose project is being changed`.
@@ -1883,11 +1883,11 @@ Every operation has one **point of no return**. Before it, a cancel wins; after 
 - `restore`, `remove`, `destroy`, `exec`, `restart`, `scale`, `prune` and `ingress apply` cannot be cancelled, and `rollback --revert-schema` is refused as a migration. The answer says so: `a restore cannot be cancelled`.
 - On a protected environment, an AI agent's cancel is held until a person approves it, like any change, and the plan says whether it would be accepted. The cancel is audited as `cancel:<operation id>`, with the outcome `accepted` or `refused`.
 
-A run of a job is not an operation, and a job has one run at a time, so `berthy job cancel <name> -e prod` names it. It stops the job's container and records the run as failed with `cancelled by <token name>`; `berthy job logs <name>` shows the last lines it wrote. The command of a Compose app's job runs as an exec, which Docker cannot stop, so the cancel only ends the wait there, as a time limit does. The run has then ended, so a second cancel says `job is not running`, but until the command ends `berthy job run` is refused with `job is already running`. `job cancel` is for jobs only: a backup that takes the output of a command, and `restore --exec`, cannot be cancelled.
+A run of a job is not an operation, and a job has one run at a time, so `kedgr job cancel <name> -e prod` names it. It stops the job's container and records the run as failed with `cancelled by <token name>`; `kedgr job logs <name>` shows the last lines it wrote. The command of a Compose app's job runs as an exec, which Docker cannot stop, so the cancel only ends the wait there, as a time limit does. The run has then ended, so a second cancel says `job is not running`, but until the command ends `kedgr job run` is refused with `job is already running`. `job cancel` is for jobs only: a backup that takes the output of a command, and `restore --exec`, cannot be cancelled.
 
 #### When a deploy fails
 
-A new version can fail for reasons only its own output explains: a missing setting, a migration that did not apply, a health check that never passed. With uptime health, Swarm can stop the previous task when the replacement starts, before the uptime threshold passes. When an update fails and Berthy reports `rolled_back`, it has restored the previous release and verified its workers. Berthy keeps the evidence before cleaning up.
+A new version can fail for reasons only its own output explains: a missing setting, a migration that did not apply, a health check that never passed. With uptime health, Swarm can stop the previous task when the replacement starts, before the uptime threshold passes. When an update fails and Kedgr reports `rolled_back`, it has restored the previous release and verified its workers. Kedgr keeps the evidence before cleaning up.
 
 1. The deploy command prints a one-line reason and where to look:
 
@@ -1895,7 +1895,7 @@ A new version can fail for reasons only its own output explains: a missing setti
    ...
    state: rolled_back
    reason: role web: task exited with code 1 (gave up after 3 failed starts)
-   diagnostics: berthy diagnostics <operation id> -e prod --project <project>
+   diagnostics: kedgr diagnostics <operation id> -e prod --project <project>
    ```
 
    Other reasons read `role web: container never became healthy (last check: exit 1)`, `pre-deploy command 1 exited with code 3`, `migration apply exited with code 2 (after 3 attempts)` and `pre-deploy backup main-db failed: upload failed`. A reason never carries the app's output, so it is safe in history.
@@ -1905,13 +1905,13 @@ A new version can fail for reasons only its own output explains: a missing setti
 3. `diagnostics` shows the evidence:
 
    ```bash
-   berthy diagnostics <operation id> -e prod
-   berthy diagnostics <operation id> -e prod --json
+   kedgr diagnostics <operation id> -e prod
+   kedgr diagnostics <operation id> -e prod --json
    ```
 
    For a failed `docker compose up`, look for `compose up` in the diagnostics to see the last lines of stderr with secrets redacted.
 
-   Berthy skips tasks that are ready when it captures diagnostics and keeps evidence of exited tasks. For each role of the new version, diagnostics show the newest tasks with evidence (at most 5 per role), including Swarm state and error, exit code, whether the container was killed for lack of memory, the health state and the last five health-check results, and the last 200 lines of its output. A failed hook or migration leaves the same for its container. Secret values are replaced by `[redacted]`. The evidence of the newest 50 operations is kept, at most 1 MiB each. It needs a `deploy` token, not `read`, because application output can hold personal data.
+   Kedgr skips tasks that are ready when it captures diagnostics and keeps evidence of exited tasks. For each role of the new version, diagnostics show the newest tasks with evidence (at most 5 per role), including Swarm state and error, exit code, whether the container was killed for lack of memory, the health state and the last five health-check results, and the last 200 lines of its output. A failed hook or migration leaves the same for its container. Secret values are replaced by `[redacted]`. The evidence of the newest 50 operations is kept, at most 1 MiB each. It needs a `deploy` token, not `read`, because application output can hold personal data.
 
    If a container or its logs cannot be read, the diagnostic's error text includes a capture note. Docker 404 responses show as `container not found`. Read deadlines show as `container inspect timed out` or `logs timed out`. Other read errors show as `container unavailable` or `logs unavailable`.
 
@@ -1920,12 +1920,12 @@ A new version can fail for reasons only its own output explains: a missing setti
 #### Roll back
 
 ```bash
-berthy rollback api -e prod --dry-run
-berthy rollback api -e prod
-berthy rollback api -e prod --to <release id>
+kedgr rollback api -e prod --dry-run
+kedgr rollback api -e prod
+kedgr rollback api -e prod --to <release id>
 ```
 
-`rollback` redeploys the previous digest with its saved manifest. Use a release ID from `history` with `--to`. With `retain: 1`, there is no previous release for an ordinary rollback. If the requested or previous release has expired, the command exits unsuccessfully with `rollback release is outside retained history; choose a release from berthy history` and leaves the app running its current release. **Secrets stay at their current values.** Prune keeps the images of retained releases for apps that are still applied.
+`rollback` redeploys the previous digest with its saved manifest. Use a release ID from `history` with `--to`. With `retain: 1`, there is no previous release for an ordinary rollback. If the requested or previous release has expired, the command exits unsuccessfully with `rollback release is outside retained history; choose a release from kedgr history` and leaves the app running its current release. **Secrets stay at their current values.** Prune keeps the images of retained releases for apps that are still applied.
 
 A rollback takes back the app, with its jobs, its backups and its service probes, and nothing else. The environment's settings (the alerts, the peers, the other probes, the destinations, telemetry and the rest, see [Apply environment settings](#apply-environment-settings)) stay as the last deploy or `apply` left them, and so does every other app.
 
@@ -1938,8 +1938,8 @@ Rollback works for Compose apps too: it redeploys the Compose file stored with t
 Some settings belong to the environment, not to an app: `registries`, `destinations`, `state_backup`, `telemetry`, `peers`, `alerts`, and the probes that name no app. A deploy of any app applies them from its manifest. To change one without deploying an app, run:
 
 ```bash
-berthy apply -e prod --dry-run
-berthy apply -e prod
+kedgr apply -e prod --dry-run
+kedgr apply -e prod
 ```
 
 ```text
@@ -1959,10 +1959,10 @@ The project of a hosted environment is fixed when setup creates it. When the CLI
 #### Restart and scale
 
 ```bash
-berthy restart api -e prod
-berthy restart api -e prod --role web
-berthy scale api  -e prod --replicas 3 --role web
-berthy scale api -e prod --replicas 0 --role web
+kedgr restart api -e prod
+kedgr restart api -e prod --role web
+kedgr scale api  -e prod --replicas 3 --role web
+kedgr scale api -e prod --replicas 0 --role web
 ```
 
 - `restart` restarts the tasks of an image app, one role at a time (pass `--role` when the app has several). It restarts a Compose app's containers without recreating them (`--role` does not apply to a Compose app).
@@ -1974,8 +1974,8 @@ Both need a `deploy` token and accept `--dry-run`.
 #### Run a command in a container
 
 ```bash
-berthy exec api -e prod -- /app/bin/migrate version
-berthy exec api -e prod --role web -- sh -c 'echo "$LOG_LEVEL"'
+kedgr exec api -e prod -- /app/bin/migrate version
+kedgr exec api -e prod --role web -- sh -c 'echo "$LOG_LEVEL"'
 ```
 
 Everything after `--` is the command. `exec` runs it in a running container, prints its output, and exits non-zero when the command did. It needs an **`admin`** token. On a protected environment, an AI agent's `exec` is held like any other change.
@@ -1983,7 +1983,7 @@ Everything after `--` is the command. `exec` runs it in a running container, pri
 For a Compose app, name the service with `--service`. The command runs in one of that service's running containers. An app with one service does not need the name. A Compose app with a database, for example:
 
 ```bash
-berthy exec postgres -e prod --service postgres -- psql -U todo -d todo -c "select 1"
+kedgr exec postgres -e prod --service postgres -- psql -U todo -d todo -c "select 1"
 ```
 
 `--role` is for image apps, and `--service` is refused for them. `--dry-run` prints where the command would run, the Swarm service of the role or the Compose project and service, and runs nothing.
@@ -1991,16 +1991,16 @@ berthy exec postgres -e prod --service postgres -- psql -U todo -d todo -c "sele
 **An interactive command.** Add `-i` (`--interactive`) to connect standard input, so a prompt works from your laptop with no shell on the server: an application console, a database shell, a restore.
 
 ```bash
-berthy exec api -e prod -i -- /app/bin/console
-berthy exec postgres -e prod --service postgres -i -- psql -U todo -d todo
-berthy exec postgres -e prod --service postgres -i -- pg_restore -U todo -d todo --clean --if-exists --no-owner < latest.dump
+kedgr exec api -e prod -i -- /app/bin/console
+kedgr exec postgres -e prod --service postgres -i -- psql -U todo -d todo
+kedgr exec postgres -e prod --service postgres -i -- pg_restore -U todo -d todo --clean --if-exists --no-owner < latest.dump
 ```
 
-- **With a terminal.** When your own standard input and standard output are both terminals, Berthy gives the command a terminal too, puts yours in raw mode (and restores it when the command ends), and sends its size and every change of it. Ctrl-C and the other control keys reach the command.
-- **Piped.** When either is not a terminal, there is no terminal: standard input streams to the command and ends when yours does, and the command's standard output and standard error arrive on yours, apart. `< latest.dump` and `| berthy exec ... -i` are this case.
+- **With a terminal.** When your own standard input and standard output are both terminals, Kedgr gives the command a terminal too, puts yours in raw mode (and restores it when the command ends), and sends its size and every change of it. Ctrl-C and the other control keys reach the command.
+- **Piped.** When either is not a terminal, there is no terminal: standard input streams to the command and ends when yours does, and the command's standard output and standard error arrive on yours, apart. `< latest.dump` and `| kedgr exec ... -i` are this case.
 - **Exit code.** An `-i` command ends with the command's own exit code, so `exit 5` in the shell gives 5. (Without `-i`, `exec` exits 1 when the command failed.) If the agent cannot start the command, or the connection is lost, the message is on standard error and the exit code is 1.
 - **Leaving.** The session ends when the command does. If your connection drops first, the session ends, but the command may keep running in the container, as it does with `docker exec`.
-- **Not an operation.** A session takes no deploy lock and is not journaled, so it never blocks a deploy, and it can last as long as you need. It needs an **`admin`** token. The audit log records its start with the command, and its end with the exit code (`berthy audit`); never what you typed or what it printed. The command is shortened to about 200 characters and managed secret values in it are replaced by `[redacted]`.
+- **Not an operation.** A session takes no deploy lock and is not journaled, so it never blocks a deploy, and it can last as long as you need. It needs an **`admin`** token. The audit log records its start with the command, and its end with the exit code (`kedgr audit`); never what you typed or what it printed. The command is shortened to about 200 characters and managed secret values in it are replaced by `[redacted]`.
 - **No approval.** A session cannot wait for a person, so on a protected environment an AI agent's token is refused one: `an interactive session cannot be held for approval; use a person's token`. On an unprotected environment an agent token with `admin` scope may open one. An agent has no interactive session through MCP.
 - An agent holds at most 16 sessions at once; the 17th is refused with `too many interactive sessions`.
 - `--dry-run` ignores `-i` and prints the plan of the command.
@@ -2008,13 +2008,13 @@ berthy exec postgres -e prod --service postgres -i -- pg_restore -U todo -d todo
 #### Run a one-off command
 
 ```bash
-berthy run api -e prod -- /app/bin/rake db:seed
-berthy run api -e prod --role worker --timeout 30m -- /app/bin/reindex
+kedgr run api -e prod -- /app/bin/rake db:seed
+kedgr run api -e prod --role worker --timeout 30m -- /app/bin/reindex
 ```
 
 `exec` runs a command in a serving replica, so it shares that replica's memory. `run` is for a one-off task that should not: it starts a **new container** from the image of the app's applied release (by digest), runs the command in it, prints the output, and exits non-zero when the command did. It is what a `run:` hook or a migration does during a deploy, without a deploy around it.
 
-The container gets the app's environment (`env.plain`, `env.secret` and `env.template`) and the `BERTHY_*` variables of the role, the shared overlay network, the role's `resources` limits (`cpu` and `memory`) and the role's named `volumes`. An app with several roles needs `--role`; an app with one does not. The output is redacted of managed secret values, as `exec`'s is, and is kept with the operation.
+The container gets the app's environment (`env.plain`, `env.secret` and `env.template`) and the `KEDGR_*` variables of the role, the shared overlay network, the role's `resources` limits (`cpu` and `memory`) and the role's named `volumes`. An app with several roles needs `--role`; an app with one does not. The output is redacted of managed secret values, as `exec`'s is, and is kept with the operation.
 
 - `--timeout` is the time limit of the command, from `1s` to `24h`, `1h` by default. A command that runs past it is stopped and removed, and the run fails with `run timed out after <timeout>`.
 - A run is an operation. It holds the environment's deploy lock while it runs, so no deploy starts under it, and it needs an **`admin`** token. On a protected environment, an AI agent's `run` is held until a person approves it, and the plan shows the command, the image digest and the role.
@@ -2025,33 +2025,33 @@ The container gets the app's environment (`env.plain`, `env.secret` and `env.tem
 **An interactive one-off.** `run -i` starts the same new container and connects standard input, with a terminal when yours is one, as `exec -i` does above:
 
 ```bash
-berthy run api -e prod -i -- /app/bin/rails console
-berthy run api -e prod --role worker -i -- sh
+kedgr run api -e prod -i -- /app/bin/rails console
+kedgr run api -e prod --role worker -i -- sh
 ```
 
 - A session is not an operation. It does not take the deploy lock, so a deploy can start while it is open, and it is not journaled. It needs an **`admin`** token, an agent token is refused on a protected environment, and the audit log records its start and end only ([see `exec -i`](#run-a-command-in-a-container)).
 - With no `--timeout`, an interactive run has no time limit: it ends when the command does, or when you leave. With `--timeout`, a session past it is stopped and the run fails with `run timed out after <timeout>`.
 - The CLI exits with the command's own exit code.
 - When your connection drops, or the agent stops, the container is stopped and removed. So is it when the command ends. If the agent itself dies, the next agent removes the container at its start.
-- The container is labelled `berthy.session`, and not `berthy.operation`, so `prune` and recovery do not touch it.
+- The container is labelled `kedgr.session`, and not `kedgr.operation`, so `prune` and recovery do not touch it.
 
 ---
 
 ### Step 7. Put it on the internet
 
-Without ingress the API is reachable only by name, from inside the Docker network. **Managed ingress** makes Berthy own the whole path from a public hostname to the API, through a Cloudflare Tunnel: the tunnel, the connector that runs on the server, the hostname routes and the DNS records. It is optional, and it uses Cloudflare's API throughout.
+Without ingress the API is reachable only by name, from inside the Docker network. **Managed ingress** makes Kedgr own the whole path from a public hostname to the API, through a Cloudflare Tunnel: the tunnel, the connector that runs on the server, the hostname routes and the DNS records. It is optional, and it uses Cloudflare's API throughout.
 
 Without it, publishing an app means creating a tunnel in a dashboard, copying a token command to the server, and pointing a hostname at a Docker service by hand. With it, the hostname is one line in the manifest.
 
 #### What you need
 
-- A Cloudflare account, with the domain (`example.com`) already in it. Berthy finds the zone from the hostname and does not add domains.
-- A Cloudflare **API token** with two permissions: *Cloudflare Tunnel: Edit* on the account, and *DNS: Edit* on the zones with your hostnames. Limit it to those zones. When you set the secret, Berthy prints a link that opens Cloudflare's token form with both permissions filled in.
+- A Cloudflare account, with the domain (`example.com`) already in it. Kedgr finds the zone from the hostname and does not add domains.
+- A Cloudflare **API token** with two permissions: *Cloudflare Tunnel: Edit* on the account, and *DNS: Edit* on the zones with your hostnames. Limit it to those zones. When you set the secret, Kedgr prints a link that opens Cloudflare's token form with both permissions filled in.
 - The server must reach Cloudflare's API over HTTPS (outbound). The connector makes outbound connections to Cloudflare on port 7844, and publishes no port.
 
 #### Configure it
 
-In `berthy.prod.yml`:
+In `kedgr.prod.yml`:
 
 ```yaml
 ingress:
@@ -2078,25 +2078,25 @@ apps:
 | `image` | The connector image. It needs a tag or digest, and is pinned by digest at deploy like any image. | required |
 | `replicas` | How many connectors. Two let an update start the new one before the old one stops. | `1` |
 | `tunnel` | The tunnel's name in Cloudflare. | `<project>-<environment>` |
-| `dns` | Whether Berthy creates DNS records. | `true` |
+| `dns` | Whether Kedgr creates DNS records. | `true` |
 | `hostnames` (on a role) | Public hostnames that route to that role's `port`. Only on image apps, and the role needs a `port`. | none |
 
 Store the token, then apply:
 
 ```bash
-berthy secret set CLOUDFLARE_API_TOKEN -e prod
-berthy ingress apply -e prod --dry-run
-berthy ingress apply -e prod
-berthy ingress status -e prod
+kedgr secret set CLOUDFLARE_API_TOKEN -e prod
+kedgr ingress apply -e prod --dry-run
+kedgr ingress apply -e prod
+kedgr ingress status -e prod
 ```
 
-When you set the token, Berthy prints a link to Cloudflare's form for an account-owned token, with both permissions filled in and the name `berthy-<project>-<env>`, and reminds you to limit the token to the zones that hold your hostnames. The form needs the Super Administrator role on the account; without that role, create a user token by hand with the same two permissions. Before it stores the token, Berthy checks that Cloudflare accepts it, that it can read tunnels in the account and, when `dns` is on, that it sees the zone of each hostname. That check only reads, so `ingress apply --dry-run` is still the test of the edit rights. To replace the token later, see [rotating a secret](#rotating-a-secret).
+When you set the token, Kedgr prints a link to Cloudflare's form for an account-owned token, with both permissions filled in and the name `kedgr-<project>-<env>`, and reminds you to limit the token to the zones that hold your hostnames. The form needs the Super Administrator role on the account; without that role, create a user token by hand with the same two permissions. Before it stores the token, Kedgr checks that Cloudflare accepts it, that it can read tunnels in the account and, when `dns` is on, that it sees the zone of each hostname. That check only reads, so `ingress apply --dry-run` is still the test of the edit rights. To replace the token later, see [rotating a secret](#rotating-a-secret).
 
 `ingress apply` creates or repairs the tunnel, deploys the connector, and brings every route and DNS record in line with the manifest. Run it once per environment, and again to change the connector's image or replicas. It needs a `deploy` token. `ingress status` shows the tunnel's health as Cloudflare reports it, the connectors, and each hostname with its target and DNS record.
 
-After that, **`berthy deploy api` keeps the routes in step**: as the last step of a deploy, once the new version is healthy, it updates that app's routes and DNS records. A new hostname goes live only after the app can answer it. Before it changes anything, the deploy checks that the API token works, each hostname's zone is in the account, and no hostname is taken.
+After that, **`kedgr deploy api` keeps the routes in step**: as the last step of a deploy, once the new version is healthy, it updates that app's routes and DNS records. A new hostname goes live only after the app can answer it. Before it changes anything, the deploy checks that the API token works, each hostname's zone is in the account, and no hostname is taken.
 
-#### What Berthy creates
+#### What Kedgr creates
 
 | Item | How |
 | --- | --- |
@@ -2107,28 +2107,28 @@ After that, **`berthy deploy api` keeps the routes in step**: as the last step o
 
 The name `ingress` is reserved: you cannot name an app that.
 
-#### What Berthy removes, and what it leaves alone
+#### What Kedgr removes, and what it leaves alone
 
-- **Berthy only touches what it created.** It reads the tunnel's route document, changes its own rules, and writes it back with every other rule kept. It marks the DNS records it creates and never edits or deletes one without the mark.
-- **A conflict stops the run.** If a hostname is already routed elsewhere, or its DNS name is used by a record Berthy did not create, the run stops and reports it. `--replace-existing` takes it over (it needs an `admin` token). A route or record that already matches is **adopted** with no change. Berthy remembers the old comment on an adopted record and puts it back when the route goes away.
+- **Kedgr only touches what it created.** It reads the tunnel's route document, changes its own rules, and writes it back with every other rule kept. It marks the DNS records it creates and never edits or deletes one without the mark.
+- **A conflict stops the run.** If a hostname is already routed elsewhere, or its DNS name is used by a record Kedgr did not create, the run stops and reports it. `--replace-existing` takes it over (it needs an `admin` token). A route or record that already matches is **adopted** with no change. Kedgr remembers the old comment on an adopted record and puts it back when the route goes away.
 - **Remove a hostname** from the manifest, and its route and DNS record are removed at the next `ingress apply` or deploy of that app.
-- **An app dropped from the manifest keeps its routes** while it is still deployed. The plan says `app <name> is deployed but not in the manifest; run berthy remove <name>`, and `doctor` lists it as `orphan_apps`.
-- **Remove the `ingress` block** and Berthy removes its routes and records and stops the connector. The tunnel stays; only `berthy destroy --tunnel` deletes it (step 14).
+- **An app dropped from the manifest keeps its routes** while it is still deployed. The plan says `app <name> is deployed but not in the manifest; run kedgr remove <name>`, and `doctor` lists it as `orphan_apps`.
+- **Remove the `ingress` block** and Kedgr removes its routes and records and stops the connector. The tunnel stays; only `kedgr destroy --tunnel` deletes it (step 14).
 - Edit managed hostnames in the manifest, **not** in the dashboard. A dashboard edit to a managed route is overwritten at the next apply, and the dry run shows it first.
 
 #### Adopting a tunnel you already have
 
-Set `tunnel` to its name and run `berthy ingress apply --dry-run`. Routes and records that already match the manifest are adopted as they are. Only a **remotely managed** tunnel (created in the dashboard and run with a token) can be adopted. A connector you started by hand keeps working beside Berthy's. Remove it once `ingress status` shows Berthy's connector as healthy, so traffic never drops.
+Set `tunnel` to its name and run `kedgr ingress apply --dry-run`. Routes and records that already match the manifest are adopted as they are. Only a **remotely managed** tunnel (created in the dashboard and run with a token) can be adopted. A connector you started by hand keeps working beside Kedgr's. Remove it once `ingress status` shows Kedgr's connector as healthy, so traffic never drops.
 
-To avoid granting DNS edit, create one wildcard record by hand that points at the tunnel, set `dns: false`, and Berthy manages routes only.
+To avoid granting DNS edit, create one wildcard record by hand that points at the tunnel, set `dns: false`, and Kedgr manages routes only.
 
-Cloudflare's standard certificate covers one level of subdomain, such as `todo.example.com`. A name like `api.dev.example.com` needs an advanced certificate, which Berthy does not order. Compose services cannot have `hostnames`; publish them with a rule you add in Cloudflare, which Berthy keeps.
+Cloudflare's standard certificate covers one level of subdomain, such as `todo.example.com`. A name like `api.dev.example.com` needs an advanced certificate, which Kedgr does not order. Compose services cannot have `hostnames`; publish them with a rule you add in Cloudflare, which Kedgr keeps.
 
 ---
 
 ### Step 8. Keep it healthy
 
-Berthy checks three kinds of things.
+Kedgr checks three kinds of things.
 
 | Kind | What it checks | What happens |
 | --- | --- | --- |
@@ -2140,7 +2140,7 @@ A check changes state after it fails the configured number of times in a row. Di
 
 #### Probes
 
-In `berthy.prod.yml`:
+In `kedgr.prod.yml`:
 
 ```yaml
 probes:
@@ -2158,7 +2158,7 @@ probes:
     expect_status: [200, 204]
 ```
 
-A probe that names no app is an environment setting: a deploy of any app applies it, and so does [`berthy apply`](#apply-environment-settings), which deploys nothing. A `service` probe belongs to its app and comes with that app's deploy.
+A probe that names no app is an environment setting: a deploy of any app applies it, and so does [`kedgr apply`](#apply-environment-settings), which deploys nothing. A `service` probe belongs to its app and comes with that app's deploy.
 
 Exactly one of `http`, `tcp` and `service` per probe:
 
@@ -2200,12 +2200,12 @@ alerts:
 | `webhook.headers_secret` | The name of the secret that holds request headers, `name=value,name=value`. A value may be percent-encoded. | none |
 
 ```bash
-berthy secret set TELEGRAM_BOT_TOKEN -e prod
-berthy secret set ALERT_WEBHOOK_URL -e prod
-berthy alerts test -e prod
+kedgr secret set TELEGRAM_BOT_TOKEN -e prod
+kedgr secret set ALERT_WEBHOOK_URL -e prod
+kedgr alerts test -e prod
 ```
 
-`alerts test` sends a test message to each of the selected environment's configured channels and prints one line for each, `telegram: ok` or `webhook: failed: webhook returned HTTP 502`. It exits 1 when any channel failed. It needs a `deploy` token and has no dry run: it refuses `--dry-run`. An alert goes out when a check **changes state**. Its first symbol says which way: a red circle for critical, an orange one for warning, a green check for recovered, and a repeat arrow for a reminder. Hosted alerts name the project and environment immediately after the symbol. For example, a reminder reads `🔁 todo/prod still failing: probe:site: HTTP 503`, and a test reads `🧪 todo/prod test alert from berthy`.
+`alerts test` sends a test message to each of the selected environment's configured channels and prints one line for each, `telegram: ok` or `webhook: failed: webhook returned HTTP 502`. It exits 1 when any channel failed. It needs a `deploy` token and has no dry run: it refuses `--dry-run`. An alert goes out when a check **changes state**. Its first symbol says which way: a red circle for critical, an orange one for warning, a green check for recovered, and a repeat arrow for a reminder. Hosted alerts name the project and environment immediately after the symbol. For example, a reminder reads `🔁 todo/prod still failing: probe:site: HTTP 503`, and a test reads `🧪 todo/prod test alert from kedgr`.
 
 If a check recovers before any configured channel receives its failure alert, the agent sends a recovery summary with the worst state and the start and end times, such as `✅ todo/prod probe:site was critical from 2026-11-16T10:00:01Z to 2026-11-16T10:00:31Z`. If more incidents end while the summary is waiting for delivery, it gives the number of incidents, their worst state, and the time from the first failure to the last recovery. The agent discards pending summaries when no alert channel is configured.
 
@@ -2254,12 +2254,12 @@ alerts:
 ```
 
 ```bash
-berthy secret set HEARTBEAT_URL -e prod
+kedgr secret set HEARTBEAT_URL -e prod
 ```
 
 - The agent sends one `GET` to the URL every `interval` while it runs and Docker answers. Nothing else decides it: the health of your apps has its own checks. When Docker does not answer, no ping is sent.
 - A ping has a 5-second timeout and is never retried. A missed ping is simply missed, which is the signal. Any `2xx` answer counts as accepted. A redirect does not.
-- `berthy checks` and `berthy doctor` show a `heartbeat` entry with the time of the last ping that was accepted, such as `last ping accepted at 2026-11-19T10:00:00Z`. It is `unknown` when the URL cannot be reached, with the reason (`ping failed: unreachable`, `ping failed: timeout`, `ping not accepted: HTTP 503`, or `Docker unavailable: no ping sent`) and when a ping was last accepted. It never alerts, because the channel it would use may be down for the same reason.
+- `kedgr checks` and `kedgr doctor` show a `heartbeat` entry with the time of the last ping that was accepted, such as `last ping accepted at 2026-11-19T10:00:00Z`. It is `unknown` when the URL cannot be reached, with the reason (`ping failed: unreachable`, `ping failed: timeout`, `ping not accepted: HTTP 503`, or `Docker unavailable: no ping sent`) and when a ping was last accepted. It never alerts, because the channel it would use may be down for the same reason.
 - The URL is a secret. It appears in no log line, check or error. `doctor` fails the `heartbeat` entry while the secret is not stored.
 - A change of `interval` applies within a minute, with the next read of the manifest.
 
@@ -2273,14 +2273,14 @@ A check is not the only thing that sends a message. Nobody hears about a deploy 
 | `all` | the same, and `succeeded` |
 | `none` | never |
 
-A message names the project and environment, the app, the tag (or the short digest), who asked (the name of the token) and how long it took. A failure also gives the reason Berthy recorded, the same line `berthy history` shows, and the command to run next. It never holds output of your application. A message goes out in the background, so a channel that is down never delays a deploy.
+A message names the project and environment, the app, the tag (or the short digest), who asked (the name of the token) and how long it took. A failure also gives the reason Kedgr recorded, the same line `kedgr history` shows, and the command to run next. It never holds output of your application. A message goes out in the background, so a channel that is down never delays a deploy.
 
 ```
 ✅ todo/prod: api v1.4.2 deployed by ci in 48s
 
 🔴 todo/prod: api v1.4.3 rolled back: role web: container never became healthy (last check: exit 1)
 by ci in 48s
-berthy diagnostics 4f2c0a8e19b64d37a1c5e90b7d3f6a21 -e prod --project todo
+kedgr diagnostics 4f2c0a8e19b64d37a1c5e90b7d3f6a21 -e prod --project todo
 ```
 
 `rolled back` here means the new version failed and the previous one runs again. A rollback you ask for reads `✅ todo/prod: api rolled back to v1.0.1 by ci in 12s`. Which manifest decides: for a deploy, the one you just sent, so the first deploy of an app can alert too; for a rollback and after an agent restart, the alert settings the environment stores, which a rollback never changes. Only deploys and rollbacks send these messages, once each. An operation that stopped as `recovery_required` and is closed later with `recovery resolve` is not sent again. If a channel cannot be reached, the agent logs it and the deploy is not affected.
@@ -2289,26 +2289,26 @@ berthy diagnostics 4f2c0a8e19b64d37a1c5e90b7d3f6a21 -e prod --project todo
 
 They always run:
 
-- **Disk** and **Docker disk**: bytes warn from 80 percent used and become critical from 90 percent; inodes warn from 95 percent used and become critical when none remain free. The check reports the more severe result, using bytes when both have the same severity. A mount reporting zero total inodes is judged by bytes alone. They cover `/`, the mount that holds Docker's data, and every mount of at least 1 GiB. View these server checks with `berthy checks --cluster -e prod`; their alerts go to the server channels configured by `berthy setup --cluster-alerts`, not the environment channels.
+- **Disk** and **Docker disk**: bytes warn from 80 percent used and become critical from 90 percent; inodes warn from 95 percent used and become critical when none remain free. The check reports the more severe result, using bytes when both have the same severity. A mount reporting zero total inodes is judged by bytes alone. They cover `/`, the mount that holds Docker's data, and every mount of at least 1 GiB. View these server checks with `kedgr checks --cluster -e prod`; their alerts go to the server channels configured by `kedgr setup --cluster-alerts`, not the environment channels.
 - **Memory**: warning below 10 percent available, critical below 5 percent.
-- **Restart loops** of the apps Berthy manages: three restarts of one replica, or three failed or rejected Swarm tasks, within 10 minutes, or an out-of-memory kill. For ten minutes after the agent first reads the Docker inventory, a role with no issue found is unknown (`watching restarts since agent start`), so an agent restart cannot send a false recovery for a service that is still looping. A role that already shows a loop, task failures or an out-of-memory kill warns at once.
+- **Restart loops** of the apps Kedgr manages: three restarts of one replica, or three failed or rejected Swarm tasks, within 10 minutes, or an out-of-memory kill. For ten minutes after the agent first reads the Docker inventory, a role with no issue found is unknown (`watching restarts since agent start`), so an agent restart cannot send a false recovery for a service that is still looping. A role that already shows a loop, task failures or an out-of-memory kill warns at once.
 - **Down**: each role of an image app and each service of a Compose app, named `down:<app>/<role or service>`. It is critical when fewer replicas run and are healthy than the app should run, for two minutes. An image role should run the replicas its service is set to, so a scale to 0 is fine. A Compose service should run the containers it has, so a container that is stopped by hand is down, and so is a service whose containers are gone. A container that runs and is unhealthy is not healthy. The app is named as its restart checks name it: a Compose app by its Compose project. Nothing is judged while a deploy, rollback, restart, scale, remove or ingress change of that app runs, or for two minutes after it ends. The detail says what was seen, for example `0 of 2 replicas running for 2m`, `1 of 2 replicas healthy (1 unhealthy) for 2m` or `exited with code 137 for 2m`. The exit code is read from the status of an exited Compose container; when the status gives none, the detail says `container exited`. A Compose container that exited with code 0 is a finished job, the same notion a Compose deploy accepts a one-shot by: the service does not want it running, so it is neither wanted nor down. For the first two minutes of a shortfall the check is unknown, with `not yet confirmed` in its detail, so an alert is never undone by a short gap.
 - **Backups**: failed, overdue, suspiciously small or taken while files changed size (step 10), and jobs that fail (step 9).
 - **The tunnel**, when managed ingress is set up.
-- **Credentials**: the registry password of each registry that a deployed image app pulls from, and the Cloudflare API token when managed ingress is set up. `doctor` asks each time it runs, and the monitor asks every 10 minutes. A check changes state after two answers in a row that are not ok, so an alert comes 10 to 20 minutes after a credential stops working. A refused or missing credential is critical. The Cloudflare token warns when it expires within 14 days. A registry does not say when its password expires, so Berthy finds an expired password only when the registry refuses it. A check that could not be asked is unknown and never alerts: an outage of the registry or of Cloudflare is not a refused credential.
+- **Credentials**: the registry password of each registry that a deployed image app pulls from, and the Cloudflare API token when managed ingress is set up. `doctor` asks each time it runs, and the monitor asks every 10 minutes. A check changes state after two answers in a row that are not ok, so an alert comes 10 to 20 minutes after a credential stops working. A refused or missing credential is critical. The Cloudflare token warns when it expires within 14 days. A registry does not say when its password expires, so Kedgr finds an expired password only when the registry refuses it. A check that could not be asked is unknown and never alerts: an outage of the registry or of Cloudflare is not a refused credential.
 
-A refused registry password, and a Cloudflare token that expires in five days, look like this in `berthy doctor`:
+A refused registry password, and a Cloudflare token that expires in five days, look like this in `kedgr doctor`:
 
 ```text
 checks:
   ...
   critical: false
-  detail: refused: ghcr.io does not let it pull acme/todo-api: run berthy secret set GHCR_TOKEN --registry ghcr.io -e prod
+  detail: refused: ghcr.io does not let it pull acme/todo-api: run kedgr secret set GHCR_TOKEN --registry ghcr.io -e prod
   name: registry:ghcr.io
   ok: false
 
   critical: false
-  detail: expires in 5d (2026-11-23): replace it with berthy secret set CLOUDFLARE_API_TOKEN -e prod
+  detail: expires in 5d (2026-11-23): replace it with kedgr secret set CLOUDFLARE_API_TOKEN -e prod
   name: cloudflare_token
   ok: false
 ```
@@ -2316,20 +2316,20 @@ checks:
 Telegram sends these alerts for them, and a recovery alert once the registry password is replaced:
 
 ```text
-🔴 todo/prod registry:ghcr.io: refused: ghcr.io does not let it pull acme/todo-api: run berthy secret set GHCR_TOKEN --registry ghcr.io -e prod
-🟠 todo/prod cloudflare_token: expires in 5d (2026-11-23): replace it with berthy secret set CLOUDFLARE_API_TOKEN -e prod
+🔴 todo/prod registry:ghcr.io: refused: ghcr.io does not let it pull acme/todo-api: run kedgr secret set GHCR_TOKEN --registry ghcr.io -e prod
+🟠 todo/prod cloudflare_token: expires in 5d (2026-11-23): replace it with kedgr secret set CLOUDFLARE_API_TOKEN -e prod
 ✅ todo/prod registry:ghcr.io recovered
 ```
 
 `ingress_tunnel` in `doctor` says `unavailable`, and `ingress status` shows Cloudflare as `unavailable`, both when Cloudflare refuses the token and when Cloudflare cannot be reached. `cloudflare_token` tells the two apart: `refused: ...` means replace the token, and `could not be asked: ...` means Cloudflare could not be reached.
 
-A token with an expiry has a check too, named `token:<name>` (`berthy checks` lists it). It warns 14 days before the token expires, and keeps warning after it has expired, until you revoke it:
+A token with an expiry has a check too, named `token:<name>` (`kedgr checks` lists it). It warns 14 days before the token expires, and keeps warning after it has expired, until you revoke it:
 
 ```text
-🟠 todo/prod token:ci: token ci expires in 13d (2027-02-16): create a new one with berthy token create
+🟠 todo/prod token:ci: token ci expires in 13d (2027-02-16): create a new one with kedgr token create
 ```
 
-Make the new token, give it to CI, then `berthy token revoke` the old one.
+Make the new token, give it to CI, then `kedgr token revoke` the old one.
 
 #### How fast an alert arrives
 
@@ -2337,14 +2337,14 @@ The agent follows Docker's event feed. A container of your apps that dies, runs 
 
 #### Drift
 
-Berthy knows what each app should run: its applied release. Every five minutes the check `drift:<app>` compares that with what Docker runs, and raises a warning when they differ. It only reports. `berthy deploy` brings the app back, and nothing else changes it.
+Kedgr knows what each app should run: its applied release. Every five minutes the check `drift:<app>` compares that with what Docker runs, and raises a warning when they differ. It only reports. `kedgr deploy` brings the app back, and nothing else changes it.
 
 - **Image apps.** For each role, the live Swarm service is compared with the service a deploy of the applied release would send: the image, replicas, user, entrypoint and command, volumes, health check, limits, logging, labels and environment. One line says what differs, such as `api/web: replicas 3, release says 2` or `api/web: user "1000", release says none`. A variable is only named, as in `api/web: env DATABASE_URL differs`; a value is never shown.
-- **Compose apps.** Berthy runs the plan that a deploy of the stored Compose file runs, and reports the services it would recreate, create or remove, and the volumes it would create, such as `postgres: service postgres would be recreated` or `postgres: volume pgdata would be created`. When the hash Compose computes for a service with references cannot be read (the extra hash run fails or answers invalid output), an existing service with references is reported as `would be recreated`, as a deploy preview shows it.
-- **Scaled roles are not drift.** A role that `berthy scale` set to another count shows as `api/web: scaled to 3 with berthy scale`, and the check stays ok. A deploy puts the count of the manifest back.
+- **Compose apps.** Kedgr runs the plan that a deploy of the stored Compose file runs, and reports the services it would recreate, create or remove, and the volumes it would create, such as `postgres: service postgres would be recreated` or `postgres: volume pgdata would be created`. When the hash Compose computes for a service with references cannot be read (the extra hash run fails or answers invalid output), an existing service with references is reported as `would be recreated`, as a deploy preview shows it.
+- **Scaled roles are not drift.** A role that `kedgr scale` set to another count shows as `api/web: scaled to 3 with kedgr scale`, and the check stays ok. A deploy puts the count of the manifest back.
 - **When it does not judge.** The check is unknown, and never alerts, while an operation runs on the app, and while Docker or the release cannot be read.
 
-A change made by hand, such as `docker service update --replicas 3` on a service, shows in `berthy checks`, in `berthy doctor` (which compares when you ask) and in `berthy describe <app>`:
+A change made by hand, such as `docker service update --replicas 3` on a service, shows in `kedgr checks`, in `kedgr doctor` (which compares when you ask) and in `kedgr describe <app>`:
 
 ```text
 NAME         STATE    SINCE                 DETAIL
@@ -2365,7 +2365,7 @@ Each peer is another agent's base URL (no path). Every 30 seconds the agent asks
 #### See the state
 
 ```bash
-berthy checks -e prod
+kedgr checks -e prod
 ```
 
 Example output:
@@ -2388,19 +2388,19 @@ telemetry:
   headers_secret: OTLP_HEADERS
 ```
 
-Per mount, `berthy.filesystem.inodes.total` and `berthy.filesystem.inodes.free` report inode counts with unit `{inode}` and the `system.filesystem.mountpoint` attribute. Mounts reporting zero total inodes have no inode measurements; a counted mount with no free inodes reports zero free.
+Per mount, `kedgr.filesystem.inodes.total` and `kedgr.filesystem.inodes.free` report inode counts with unit `{inode}` and the `system.filesystem.mountpoint` attribute. Mounts reporting zero total inodes have no inode measurements; a counted mount with no free inodes reports zero free.
 
 `headers_secret` names a secret that holds request headers in the standard `OTEL_EXPORTER_OTLP_HEADERS` form (`name=value,name=value`), for backends that need authorization. The agent runs on the host, so the endpoint must be an address the host can reach, such as a port published on a private address. A Docker service name does not resolve there. `doctor` shows a `telemetry` check.
 
-Metrics and logs both carry the resource attributes `service.name=berthy-agent`, `berthy.project`, `deployment.environment.name` (the bare environment name), and `host.name`.
+Metrics and logs both carry the resource attributes `service.name=kedgr-agent`, `kedgr.project`, `deployment.environment.name` (the bare environment name), and `host.name`.
 
-With an endpoint, the agent also sends two log records for every operation, of every kind: one when it starts and one when it ends. They go to `<otlp_endpoint>/v1/logs` with the same headers. A record has the body `deploy started` or `deploy succeeded` (`<kind> <state>`), and the attributes `berthy.project`, `berthy.environment`, `berthy.app`, `berthy.operation.id`, `berthy.operation.kind`, `berthy.version`, `berthy.image.digest`, `berthy.operation.state` and `berthy.actor`; the end record adds `berthy.operation.duration_ms`. An end that is not a success has the severity WARN. A value that is not known, such as the version of a restart, is left out. Records never wait for the backend: they are queued, and dropped, with a line in the agent's log, when the backend does not answer. The endpoint is read from the environment's settings, so the deploy that first turns telemetry on sends its end record only.
+With an endpoint, the agent also sends two log records for every operation, of every kind: one when it starts and one when it ends. They go to `<otlp_endpoint>/v1/logs` with the same headers. A record has the body `deploy started` or `deploy succeeded` (`<kind> <state>`), and the attributes `kedgr.project`, `kedgr.environment`, `kedgr.app`, `kedgr.operation.id`, `kedgr.operation.kind`, `kedgr.version`, `kedgr.image.digest`, `kedgr.operation.state` and `kedgr.actor`; the end record adds `kedgr.operation.duration_ms`. An end that is not a success has the severity WARN. A value that is not known, such as the version of a restart, is left out. Records never wait for the backend: they are queued, and dropped, with a line in the agent's log, when the backend does not answer. The endpoint is read from the environment's settings, so the deploy that first turns telemetry on sends its end record only.
 
 ---
 
 ### Step 9. Scheduled commands
 
-A **job** is a named command that runs inside an app's container, on a schedule or on demand. The todo app has two, both in `berthy.yml`:
+A **job** is a named command that runs inside an app's container, on a schedule or on demand. The todo app has two, both in `kedgr.yml`:
 
 ```yaml
 jobs:
@@ -2449,30 +2449,30 @@ With that line, `schedule: "0 2 * * *"` runs at 02:00 in Lisbon, in winter and i
 - A time that **does not exist** on a day, because the clocks go forward, is skipped that day. `30 1 * * *` does not run on the day Lisbon goes from 01:00 to 02:00.
 - A time that **happens twice**, because the clocks go back, runs **once**, the first time.
 - An occurrence is still recorded by its instant in UTC, so "at most once" does not change. Run records, logs and the audit log stay in UTC.
-- `berthy config validate` refuses a name that is not a zone, and names the file and line. Write the name as the IANA database does (`Europe/Lisbon`, not `europe/lisbon`); it is refused on every system, whatever the system does with case. The binary carries its own zone data, so the result does not depend on the server.
-- A change of `timezone` takes effect within a minute of its `berthy apply` or deploy, and `berthy apply --dry-run` shows it as `timezone: UTC -> Europe/Lisbon`.
+- `kedgr config validate` refuses a name that is not a zone, and names the file and line. Write the name as the IANA database does (`Europe/Lisbon`, not `europe/lisbon`); it is refused on every system, whatever the system does with case. The binary carries its own zone data, so the result does not depend on the server.
+- A change of `timezone` takes effect within a minute of its `kedgr apply` or deploy, and `kedgr apply --dry-run` shows it as `timezone: UTC -> Europe/Lisbon`.
 
-`berthy jobs` shows the next occurrence in the zone and in UTC, and `berthy describe` and `--json` give both `next` (UTC) and `next_local`, with the `timezone`.
+`kedgr jobs` shows the next occurrence in the zone and in UTC, and `kedgr describe` and `--json` give both `next` (UTC) and `next_local`, with the `timezone`.
 
 How a job runs:
 
-- The command runs **once** per occurrence. A job of an **image app** runs in a **new container of its own**, of the app's applied release, the way `berthy run` does. The container has the role's environment, the shared network, the role's resource limits and the role's named volumes, so a job that reads files the replica wrote sees them. It is labelled with the job and removed when the command ends. A job of a **Compose app** runs as an exec in the service's container, and uses that container's environment and mounts. That is why `dump-db` can read `$POSTGRES_PASSWORD`: the Compose file passes it in. There is no way to make an image app's job run inside a replica.
+- The command runs **once** per occurrence. A job of an **image app** runs in a **new container of its own**, of the app's applied release, the way `kedgr run` does. The container has the role's environment, the shared network, the role's resource limits and the role's named volumes, so a job that reads files the replica wrote sees them. It is labelled with the job and removed when the command ends. A job of a **Compose app** runs as an exec in the service's container, and uses that container's environment and mounts. That is why `dump-db` can read `$POSTGRES_PASSWORD`: the Compose file passes it in. There is no way to make an image app's job run inside a replica.
 - An image app's job needs no running replica, so it runs while the role is scaled to 0 or restarting. A deploy of the app does not touch it: the job finishes on the release it started with. A job that writes a volume that the role's replica writes shares it with the replica while it runs.
 - The agent re-reads the manifest every minute, so a changed schedule takes effect within a minute of its deploy. An occurrence is recorded **before** it runs, so a restart in the same minute cannot run it twice. Occurrences that pass while the agent is down are **not** made up.
-- A run that exceeds `timeout` fails with `timed out after <timeout>`. For an image app Berthy stops the job's container and removes it, so nothing of the command is left running. Docker cannot stop an exec, so a Compose job's command may still be running. Until Docker says it has ended, the job counts as running: a scheduled occurrence is skipped with `previous run still running`, or with `previous run may still be running` when Docker cannot be asked, and `berthy job run` is refused with `job is already running`. A backup whose `before` job is held this way does not wait: it fails at once, and `backup run` and the `backup:<name>` check say `preparation failed: previous run may still be running`. A deploy with a `backup:` hook for that backup fails with `pre-deploy backup <name> failed: preparation failed` (or `post-deploy`); `berthy checks` shows the full reason. Run it again once the command has ended. The agent keeps this in memory, so after a restart such a command no longer holds the job.
+- A run that exceeds `timeout` fails with `timed out after <timeout>`. For an image app Kedgr stops the job's container and removes it, so nothing of the command is left running. Docker cannot stop an exec, so a Compose job's command may still be running. Until Docker says it has ended, the job counts as running: a scheduled occurrence is skipped with `previous run still running`, or with `previous run may still be running` when Docker cannot be asked, and `kedgr job run` is refused with `job is already running`. A backup whose `before` job is held this way does not wait: it fails at once, and `backup run` and the `backup:<name>` check say `preparation failed: previous run may still be running`. A deploy with a `backup:` hook for that backup fails with `pre-deploy backup <name> failed: preparation failed` (or `post-deploy`); `kedgr checks` shows the full reason. Run it again once the command has ended. The agent keeps this in memory, so after a restart such a command no longer holds the job.
 - If a run is still going at the next scheduled time, that occurrence is skipped and recorded. A skip never alerts. A recorded skip counts as handled for the missed-run check.
 - If a scheduled occurrence has no record, the `job:<name>` check warns after a grace period and names the first unhandled slot in UTC. The grace is the time until the next slot, capped at one hour. A later recorded scheduled occurrence clears the warning; manual and backup-triggered runs do not. A failed finished run remains critical. The check starts from the latest retained scheduled occurrence if it matches the current schedule and time zone. Otherwise it starts from when this agent first saw that schedule. Changing the schedule or time zone starts a new sighting. The agent does not run missed slots to catch up.
-- The output of a run that **succeeds** is thrown away. The output of a run that **fails or times out** is kept: its last 200 lines (at most 64 KiB), with every secret value replaced by `[redacted]`, sealed in the agent's state. The record keeps the exit code and a fixed reason such as `exit status 3` or `timed out after 5s`. Read the output with `berthy job logs <name>`.
-- A non-zero exit, a missing container, a run that could not start or a timeout **fails the run and raises an alert** through the `job:<name>` check, which stays critical until a later run succeeds. When the run kept output, the alert ends with `berthy job logs <name> shows its output`. A backup's `before` job works the same way.
+- The output of a run that **succeeds** is thrown away. The output of a run that **fails or times out** is kept: its last 200 lines (at most 64 KiB), with every secret value replaced by `[redacted]`, sealed in the agent's state. The record keeps the exit code and a fixed reason such as `exit status 3` or `timed out after 5s`. Read the output with `kedgr job logs <name>`.
+- A non-zero exit, a missing container, a run that could not start or a timeout **fails the run and raises an alert** through the `job:<name>` check, which stays critical until a later run succeeds. When the run kept output, the alert ends with `kedgr job logs <name> shows its output`. A backup's `before` job works the same way.
 - Jobs do not take the deploy lock, so they can run during a deploy. Every run is written to the audit log with `job:<name>` as the caller.
 
 #### See and run them
 
 ```bash
-berthy jobs -e prod
-berthy job run dump-db -e prod
-berthy job logs dump-db -e prod
-berthy job cancel dump-db -e prod
+kedgr jobs -e prod
+kedgr job run dump-db -e prod
+kedgr job logs dump-db -e prod
+kedgr job cancel dump-db -e prod
 ```
 
 Example output:
@@ -2492,7 +2492,7 @@ With the default zone, NEXT shows only the UTC time, as in `2026-11-17 02:30 UTC
 ---
 ### Step 10. Backups and restore
 
-Berthy backs up **named Docker volumes**, and the **output of a command**, to S3-compatible object storage. A backup of a volume is a compressed archive of it, and a backup of a command is the command's compressed standard output. Either comes with a small description file. Backups are opt-in: you declare each one.
+Kedgr backs up **named Docker volumes**, and the **output of a command**, to S3-compatible object storage. A backup of a volume is a compressed archive of it, and a backup of a command is the command's compressed standard output. Either comes with a small description file. Backups are opt-in: you declare each one.
 
 The todo app backs up the database by dumping it and uploading the dump:
 
@@ -2505,7 +2505,7 @@ A database does not need a dump volume. A backup can take the dump command's out
 
 #### Configure
 
-In `berthy.prod.yml`:
+In `kedgr.prod.yml`:
 
 ```yaml
 destinations:
@@ -2537,7 +2537,7 @@ backups:
 | `bucket` | The bucket name. | required |
 | `access_key_secret`, `secret_key_secret` | Names of the secrets that hold the credentials. | required |
 | `backups.<name>.app` | The app that mounts the volume, or that the command runs in. | required |
-| `volume` | For a Compose app, the key in the Compose file's top-level `volumes` (here `db-dumps`; Berthy works out the real Docker name). For an image app, the name of a volume one of its roles mounts (`volumes: ["uploads:/app/uploads"]`). A backup has exactly one of `volume` and `command`. | one of the two |
+| `volume` | For a Compose app, the key in the Compose file's top-level `volumes` (here `db-dumps`; Kedgr works out the real Docker name). For an image app, the name of a volume one of its roles mounts (`volumes: ["uploads:/app/uploads"]`). A backup has exactly one of `volume` and `command`. | one of the two |
 | `command`, `service`, `role`, `timeout` | A backup of a command's output instead of a volume: see [below](#back-up-the-output-of-a-command). | |
 | `destination` | A key of `destinations`. | required |
 | `schedule` | Five-field cron, read in the manifest's `timezone` (UTC by default). Leave it out to run only on demand or from a deploy hook. | on demand |
@@ -2548,8 +2548,8 @@ backups:
 Create a storage credential limited to the backup bucket, store it, and consider a retention lock on the bucket so a compromised server cannot delete the history:
 
 ```bash
-berthy secret set S3_ACCESS_KEY -e prod
-berthy secret set S3_SECRET_KEY -e prod
+kedgr secret set S3_ACCESS_KEY -e prod
+kedgr secret set S3_SECRET_KEY -e prod
 ```
 
 A backup of a volume the app does not mount is refused, and a backup of an app that is not deployed is not part of the configuration.
@@ -2581,14 +2581,14 @@ There is no dump volume and no `before` job. The agent runs the command, compres
 #### Run, list, watch
 
 ```bash
-berthy backup run main-db -e prod
-berthy backup list -e prod
-berthy backup list --backup main-db -e prod
+kedgr backup run main-db -e prod
+kedgr backup list -e prod
+kedgr backup list --backup main-db -e prod
 ```
 
 `backup run` (a `deploy` token) runs the backup now, waits for it, prints the run and **exits 0 only when it succeeded**. Backups of the same volume run one at a time: a second is refused with `409`. `backup list` (a `read` token) shows what is in storage:
 
-<!-- berthy-output: backup-list.golden -->
+<!-- kedgr-output: backup-list.golden -->
 ```text
 BACKUP   APP  VOLUME   SIZE     FINISHED              SHA256                                                            CHANGED  KEY
 uploads  api  uploads  1.5 KiB  2026-11-16T10:00:03Z  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  2        api/uploads/uploads/20261116T100000Z-2.tar.gz
@@ -2601,7 +2601,7 @@ How a run goes: the `before` job runs and must succeed (a run of it already in p
 
 A successful volume backup warns when files change size while the helper reads them. `backup run` prints the count in `detail`, and `backup list` shows it under `CHANGED`. The column is blank when there is no count, including for older backups.
 
-<!-- berthy-output: backup-run.golden lines=7-7 -->
+<!-- kedgr-output: backup-run.golden lines=7-7 -->
 ```text
 detail: 2 files changed while archiving
 ```
@@ -2638,17 +2638,17 @@ The `ps` table summarizes backup ages. `describe` shows each backup’s `last_su
 #### Restore into a new volume
 
 ```bash
-berthy restore todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz --into todo-restore \
+kedgr restore todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz --into todo-restore \
   -e prod --dry-run
-berthy restore todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz --into todo-restore \
+kedgr restore todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz --into todo-restore \
   -e prod
 ```
 
 `restore` needs an **`admin`** token. It streams the archive from storage into a **new** Docker volume, preserving permissions and ownership, and compares the SHA-256 and size to the description file. A mismatch fails the operation with `backup checksum mismatch` and removes the volume. A volume that already exists is refused, and so is a key without a description file. `--dry-run` shows what it would restore: the key, the new volume, the backup, app and volume, when it was taken, its size and checksum.
 
-Restore never overwrites a live volume. It always makes a new one, and you decide what to do with it. `backup list` and `restore` read the backups of every app that was ever deployed, even after `berthy remove`, so backups stay restorable.
+Restore never overwrites a live volume. It always makes a new one, and you decide what to do with it. `backup list` and `restore` read the backups of every app that was ever deployed, even after `kedgr remove`, so backups stay restorable.
 
-If the agent stops during a restore, the operation ends `interrupted`, and at its next start the agent removes the half-built volume (it carries the label `berthy.restore-operation=<operation id>`).
+If the agent stops during a restore, the operation ends `interrupted`, and at its next start the agent removes the half-built volume (it carries the label `kedgr.restore-operation=<operation id>`).
 
 `restore --into` refuses a backup of a command, and `restore --exec` below refuses a backup of a volume, each with a message that names the other.
 
@@ -2657,9 +2657,9 @@ If the agent stops during a restore, the operation ends `interrupted`, and at it
 A backup of a command is restored by giving its output to a command, in a running container, with no download and no recovery volume:
 
 ```bash
-berthy restore postgres/command/main-db/20261116T010000Z-7.gz -e prod --dry-run \
+kedgr restore postgres/command/main-db/20261116T010000Z-7.gz -e prod --dry-run \
   --exec postgres --service postgres -- pg_restore -U todo -d todo_check --no-owner
-berthy restore postgres/command/main-db/20261116T010000Z-7.gz -e prod \
+kedgr restore postgres/command/main-db/20261116T010000Z-7.gz -e prod \
   --exec postgres --service postgres -- pg_restore -U todo -d todo_check --no-owner
 ```
 
@@ -2689,9 +2689,9 @@ backups:
     encrypt: true
 ```
 
-- **The key.** The agent encrypts with a key derived from the environment's state key. The object's key ends in `.enc` (`.tar.gz.enc` or `.gz.enc`), and its description file names the state key in `key_id`: the ID that `berthy key rotate` prints and that the file name of your saved key copy carries. `backup list --json` shows it too.
+- **The key.** The agent encrypts with a key derived from the environment's state key. The object's key ends in `.enc` (`.tar.gz.enc` or `.gz.enc`), and its description file names the state key in `key_id`: the ID that `kedgr key rotate` prints and that the file name of your saved key copy carries. `backup list --json` shows it too.
 - **Restore.** `restore --into` and `restore --exec` work as for any backup: the agent decrypts on the way, and the new volume or the command gets only data that passed the check. You cannot open a downloaded encrypted backup with `tar` or `gzip`; it restores only through the agent.
-- **Keeping it restorable.** Your saved copy of the current state key and the latest state snapshot restore every encrypted backup. After `key rotate` the state keeps the backup key of the old state key, sealed with the new one, and state snapshots carry it, so run `berthy state-backup` right after `key rotate`. A state lost with no snapshot can restore only the backups of the key you still hold.
+- **Keeping it restorable.** Your saved copy of the current state key and the latest state snapshot restore every encrypted backup. After `key rotate` the state keeps the backup key of the old state key, sealed with the new one, and state snapshots carry it, so run `kedgr state-backup` right after `key rotate`. A state lost with no snapshot can restore only the backups of the key you still hold.
 - **Errors.** A backup whose description file names a key the state does not hold is refused before anything is read, `--dry-run` included, with `backup key unavailable`. A backup that was altered, cut short, or encrypted for another object fails with `backup could not be decrypted`: no partial volume is left, and the command never starts. A command that fails while it makes or restores an encrypted backup is reported only by how it ended, such as `exited with code N` or `timed out after ...`, and never with its output, which could hold the backup's data.
 
 Backups taken before you set `encrypt` stay as they are and still restore.
@@ -2702,7 +2702,7 @@ An encrypted backup (`encrypt: true`, a key ending in `.enc`) cannot be opened w
 
 The restored volume holds `latest.dump`. Load it into a **scratch** database first, and look at it, before you touch the real one. Everything below runs from your laptop, through the agent, with an `admin` token; none of it needs a shell on the server.
 
-`restore` has checked the archive against its description file and made the volume, but the dump has to reach the machine you run `berthy` on. Download the same archive from your bucket with your own tool, and take the dump out of it (this works only for an archive that is not encrypted):
+`restore` has checked the archive against its description file and made the volume, but the dump has to reach the machine you run `kedgr` on. Download the same archive from your bucket with your own tool, and take the dump out of it (this works only for an archive that is not encrypted):
 
 ```bash
 aws s3 cp s3://acme-backups/todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz .
@@ -2712,19 +2712,19 @@ tar -xzf 20261116T010000Z-7.tar.gz latest.dump
 Then load it into a scratch database of the running Postgres and look at it:
 
 ```bash
-berthy exec postgres -e prod --service postgres -i -- createdb -U todo todo_check
-berthy exec postgres -e prod --service postgres -i -- pg_restore -U todo -d todo_check --no-owner < latest.dump
-berthy exec postgres -e prod --service postgres -i -- psql -U todo -d todo_check -c '\dt'
-berthy exec postgres -e prod --service postgres -i -- dropdb -U todo todo_check
+kedgr exec postgres -e prod --service postgres -i -- createdb -U todo todo_check
+kedgr exec postgres -e prod --service postgres -i -- pg_restore -U todo -d todo_check --no-owner < latest.dump
+kedgr exec postgres -e prod --service postgres -i -- psql -U todo -d todo_check -c '\dt'
+kedgr exec postgres -e prod --service postgres -i -- dropdb -U todo todo_check
 ```
 
-If it looks right, load it into the real database. Stop the writers first, with Berthy:
+If it looks right, load it into the real database. Stop the writers first, with Kedgr:
 
 ```bash
-berthy scale api -e prod --replicas 0 --role web
-berthy exec postgres -e prod --service postgres -i -- \
+kedgr scale api -e prod --replicas 0 --role web
+kedgr exec postgres -e prod --service postgres -i -- \
   pg_restore -U todo -d todo --clean --if-exists --no-owner < latest.dump
-berthy scale api -e prod --replicas 2 --role web
+kedgr scale api -e prod --replicas 2 --role web
 ```
 
 The last command brings the API back once the restore has finished and you have checked it, and a `deploy` of the app brings it back to the manifest's count.
@@ -2748,16 +2748,16 @@ state_backup:
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `destination` | A key of `destinations`. | required |
-| `prefix` | Object prefix under `<project>/<environment>/`. Each segment may hold letters, digits and `._@+=-`. | `berthy-state` |
+| `prefix` | Object prefix under `<project>/<environment>/`. Each segment may hold letters, digits and `._@+=-`. The default retains the name Berthy because existing snapshots use it. | `berthy-state` |
 | `schedule` | Cron, read in the `timezone`. | `17 3 * * *` |
 | `keep` | Snapshots to keep, 1 to 1000. | `14` |
 
-A snapshot is a consistent copy taken while the agent keeps running, stored as `<project>/<environment>/<prefix>/<UTC time>.db` with a description file. The block belongs to the environment, so it stays in force whatever apps are deployed. A `state_backup` check alerts on a failed or overdue snapshot, and shows in `berthy checks`.
+A snapshot is a consistent copy taken while the agent keeps running, stored as `<project>/<environment>/<prefix>/<UTC time>.db` with a description file. The block belongs to the environment, so it stays in force whatever apps are deployed. A `state_backup` check alerts on a failed or overdue snapshot, and shows in `kedgr checks`.
 
 Take one now (an `admin` token). It waits and exits 0 only on success:
 
 ```bash
-berthy state-backup -e prod
+kedgr state-backup -e prod
 ```
 
 ```text
@@ -2775,41 +2775,41 @@ Restoring a snapshot needs neither the agent nor its server (step 15). The descr
 Every sealed value in the state says which key sealed it, so the key can be replaced without losing anything. Run, with an `admin` token that is not an agent token:
 
 ```bash
-berthy key rotate -e prod
+kedgr key rotate -e prod
 ```
 
 ```text
 rotated the state key: 12 values resealed, key 3f2a9c01e4b7d210 replaces 91c0aa11bb22cc33
 the previous key is kept on the server until the next state snapshot succeeds
-run berthy setup for this environment again from your machine: it saves the new key in its key folder
-or, on the server, in a POSIX shell, copy it by hand and then move the file to another machine: (umask 077; set -C; sudo cat /var/lib/berthy/environments/todo/prod/key > ~/todo.prod.key.20261122T153012Z)
+run kedgr setup for this environment again from your machine: it saves the new key in its key folder
+or, on the server, in a POSIX shell, copy it by hand and then move the file to another machine: (umask 077; set -C; sudo cat /var/lib/kedgr/environments/todo/prod/key > ~/todo.prod.key.20261122T153012Z)
 ```
 
-The agent makes a new key on the server, seals every secret, held request and diagnostic again in one transaction, and records `key_rotate` in the audit log with the token that asked. It never prints a key: the IDs only name keys. Then run `berthy setup` again from your machine: it saves the new key in `~/.berthy/keys`, beside the copy of the old one. The last line is the way to copy it by hand (see [Copying by hand](#copying-by-hand)). Keep the old copy as long as you keep a state snapshot from before the rotation, because that snapshot opens only with the old key.
+The agent makes a new key on the server, seals every secret, held request and diagnostic again in one transaction, and records `key_rotate` in the audit log with the token that asked. It never prints a key: the IDs only name keys. Then run `kedgr setup` again from your machine: it saves the new key in `~/.kedgr/keys`, beside the copy of the old one. The last line is the way to copy it by hand (see [Copying by hand](#copying-by-hand)). Keep the old copy as long as you keep a state snapshot from before the rotation, because that snapshot opens only with the old key.
 
-Until a regular file with the new key's expected setup filename exists under `~/.berthy/keys`, `berthy doctor` prints, for example:
+Until a regular file with the new key's expected setup filename exists under `~/.kedgr/keys`, `kedgr doctor` prints, for example:
 
-<!-- berthy-output: doctor.golden lines=15-15 -->
+<!-- kedgr-output: doctor.golden lines=15-15 -->
 ```text
-warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote berthy setup for todo/prod from this machine without --key-file to save a copy.
+warning: this machine has no saved copy of the current state key 3f2a9c01e4b7d210. Run remote kedgr setup for todo/prod from this machine without --key-file to save a copy.
 ```
 
 The warning clears when a regular file exists at that filename. Doctor cannot detect a manually named copy. Leave out `--key-file`: it supplies a key to setup, and the old copy will not match the rotated server's key.
 
-The old key stays on the server as `/var/lib/berthy/environments/todo/prod/key.prev` until the next state snapshot succeeds with the new key. Then the agent deletes it. Until then `berthy doctor` shows a `state_key` check. Without a `state_backup` block no snapshot runs, so the previous key stays; delete it yourself when you no longer need it. Deleting it does not cost the [encrypted backups](#encrypted-backups) made with it: the state keeps their backup key, sealed with the new key.
+The old key stays on the server as `/var/lib/kedgr/environments/todo/prod/key.prev` until the next state snapshot succeeds with the new key. Then the agent deletes it. Until then `kedgr doctor` shows a `state_key` check. Without a `state_backup` block no snapshot runs, so the previous key stays; delete it yourself when you no longer need it. Deleting it does not cost the [encrypted backups](#encrypted-backups) made with it: the state keeps their backup key, sealed with the new key.
 
 `key_rotation_incomplete` means the agent could not settle its key files. Keep the key file and any `<key>.next` beside it as they are: either can hold the only copy of the key the state is sealed with. Run every command in these steps, the first `--dry-run` included, with the same `-e`, `--project` and `--config` as the rotation that failed; the examples use `-e prod`. Look on the server for `<key>.next`:
 
-- **`<key>.next` exists, or the agent could not check whether it does.** A rotation committed, or may have committed, and the agent could not put its key files in place. Every `key rotate`, `--dry-run` included, is refused with the same answer and changes nothing until the files are settled, and setup saves no copy. Find and fix what kept it from doing so (for example a leftover `<key>.prev.tmp` it cannot remove, a full disk, or wrong ownership). Do not restart the agent before that: it settles the key files when it starts, and it cannot start while the cause remains. Then restart it and run the same `berthy setup` command again, from this same directory and with the same environment; leave out `--new-token` if that run used it, because this run already added that admin token. If that earlier command used `--key-file`, leave `--key-file` out of this retry only: after the agent settles the rotation the saved file can still hold the old key.
+- **`<key>.next` exists, or the agent could not check whether it does.** A rotation committed, or may have committed, and the agent could not put its key files in place. Every `key rotate`, `--dry-run` included, is refused with the same answer and changes nothing until the files are settled, and setup saves no copy. Find and fix what kept it from doing so (for example a leftover `<key>.prev.tmp` it cannot remove, a full disk, or wrong ownership). Do not restart the agent before that: it settles the key files when it starts, and it cannot start while the cause remains. Then restart it and run the same `kedgr setup` command again, from this same directory and with the same environment; leave out `--new-token` if that run used it, because this run already added that admin token. If that earlier command used `--key-file`, leave `--key-file` out of this retry only: after the agent settles the rotation the saved file can still hold the old key.
 - **No `<key>.next`.** The agent could not write or sync its key's folder (for example a full disk or wrong ownership), or a file from an earlier rotation is in the way of the `<key>.displaced` file described below, or the key file is a directory or a symlink. The key file can hold the only copy of the key the state is sealed with, so keep it and do not restart the agent. Fix the cause; move a file that is in the way somewhere else, never delete it. Then rotate again as described below.
 
 Never replace the key file of a running agent: rotate through the agent. Setup copies the key file, and cannot tell that it was swapped underneath a running agent.
 
-If the key file was replaced or deleted under a running agent anyway, do not restart the agent: it cannot open the state without the key it uses. A copy that setup saves now holds only the key that is on disk. Write the key in use back with a rotation: run `berthy key rotate -e prod --dry-run`, then `berthy key rotate -e prod`. The rotation first puts the key the agent uses back in `<key>`, so a rotation that fails after that leaves key files the agent settles when it starts; once it succeeds, the key the agent used is in `<key>.prev` and the new key in `<key>`. Before it replaces a file it finds in the key's place, it copies that file to `<key>.displaced.<id>`, named by the ID of the key it holds, or to `<key>.displaced` when the agent could not read it as its key. Such a file may still hold a key, even the one in use (for example the right bytes with another owner or mode): keep it and protect it like a key. The rotation never deletes it. Then save a copy of the new key: run remote `berthy setup` for this environment again from this machine, without `--key-file` and without `--new-token`, and check that its `cli_key` step says `saved a copy of the encryption key in` or `the copy of the encryption key is in`.
+If the key file was replaced or deleted under a running agent anyway, do not restart the agent: it cannot open the state without the key it uses. A copy that setup saves now holds only the key that is on disk. Write the key in use back with a rotation: run `kedgr key rotate -e prod --dry-run`, then `kedgr key rotate -e prod`. The rotation first puts the key the agent uses back in `<key>`, so a rotation that fails after that leaves key files the agent settles when it starts; once it succeeds, the key the agent used is in `<key>.prev` and the new key in `<key>`. Before it replaces a file it finds in the key's place, it copies that file to `<key>.displaced.<id>`, named by the ID of the key it holds, or to `<key>.displaced` when the agent could not read it as its key. Such a file may still hold a key, even the one in use (for example the right bytes with another owner or mode): keep it and protect it like a key. The rotation never deletes it. Then save a copy of the new key: run remote `kedgr setup` for this environment again from this machine, without `--key-file` and without `--new-token`, and check that its `cli_key` step says `saved a copy of the encryption key in` or `the copy of the encryption key is in`.
 
-The rotation is refused with a conflict while an operation runs or the deploy lock is held. `--dry-run` checks the same and says how many values would be sealed again, and changes nothing. Once the rotation has written the key in use to `<key>`, a crash leaves a state that one of the two keys opens completely, and the agent settles the key files when it starts again. A crash before that leaves the key files as they were, plus any displaced copy: a key file that was replaced or deleted still keeps the agent from starting, as it would have before the rotation. `berthy setup --key-file` never replaces the key of a server: rotate through the agent.
+The rotation is refused with a conflict while an operation runs or the deploy lock is held. `--dry-run` checks the same and says how many values would be sealed again, and changes nothing. Once the rotation has written the key in use to `<key>`, a crash leaves a state that one of the two keys opens completely, and the agent settles the key files when it starts again. A crash before that leaves the key files as they were, plus any displaced copy: a key file that was replaced or deleted still keeps the agent from starting, as it would have before the rotation. `kedgr setup --key-file` never replaces the key of a server: rotate through the agent.
 
-A snapshot taken before the rotation needs the old key. `state-restore` names the key it needs before it downloads anything: `the snapshot needs key 91c0aa11bb22cc33; berthy.todo.prod.3f2a9c01e4b7d210.key is key 3f2a9c01e4b7d210`.
+A snapshot taken before the rotation needs the old key. `state-restore` names the key it needs before it downloads anything: `the snapshot needs key 91c0aa11bb22cc33; kedgr.todo.prod.3f2a9c01e4b7d210.key is key 3f2a9c01e4b7d210`.
 
 ---
 
@@ -2817,41 +2817,41 @@ A snapshot taken before the rotation needs the old key. `state-restore` names th
 
 The agent can control Docker, which is as good as root on the server. You may want an AI agent to **look at** production, and even **ask for** changes, but not to make them unreviewed. A protected environment does that.
 
-#### Install the Berthy skill
+#### Install the Kedgr skill
 
-Run `berthy skill install` from your project root to give your AI agent the
-Berthy workflows that ship with your CLI.
+Run `kedgr skill install` from your project root to give your AI agent the
+Kedgr workflows that ship with your CLI.
 
-<!-- berthy-output: skill-install.golden -->
+<!-- kedgr-output: skill-install.golden -->
 ```text
-Installed Berthy skill at .agents/skills/berthy/SKILL.md
+Installed Kedgr skill at .agents/skills/kedgr/SKILL.md
 For Claude Code, use --dir .claude/skills.
 ```
 
-`--dir DIR` writes to `DIR/berthy/SKILL.md`. `--user` writes to
-`~/.agents/skills/berthy/SKILL.md` on every platform. Use
-`berthy skill print` to read the same version-stamped skill on stdout.
+`--dir DIR` writes to `DIR/kedgr/SKILL.md`. `--user` writes to
+`~/.agents/skills/kedgr/SKILL.md` on every platform. Use
+`kedgr skill print` to read the same version-stamped skill on stdout.
 
-Run install again after upgrading Berthy to replace a stamped file. An
+Run install again after upgrading Kedgr to replace a stamped file. An
 unstamped file stays in place and install exits 1.
 
-<!-- berthy-output: skill-install-refusal.golden -->
+<!-- kedgr-output: skill-install-refusal.golden -->
 ```text
-refusing to replace .agents/skills/berthy/SKILL.md because it was not written by berthy skill install
+refusing to replace .agents/skills/kedgr/SKILL.md because it was not written by kedgr skill install
 ```
 
 #### What `protected: true` does
 
 - It **admits only image digests.** A human admin can pick a tag in the CLI. The agent still receives the resolved digest (step 4).
 - It **holds the changes an AI agent asks for** until a person approves them. An agent token cannot list tags or resolve them, and a held deploy still carries a digest.
-- It **refuses a deploy from a checkout with local changes** to `berthy.yml`, the overlay or the app's Compose file. The release would not record what was deployed. Commit the files first.
+- It **refuses a deploy from a checkout with local changes** to `kedgr.yml`, the overlay or the app's Compose file. The release would not record what was deployed. Commit the files first.
 
-Set it in the overlay (`protected: true` in `berthy.prod.yml`), or in the agent's configuration (`"protected": true`, which setup writes from the manifest). Once a deploy of a protected manifest has succeeded, the agent remembers the environment as protected, even if the line is later removed.
+Set it in the overlay (`protected: true` in `kedgr.prod.yml`), or in the agent's configuration (`"protected": true`, which setup writes from the manifest). Once a deploy of a protected manifest has succeeded, the agent remembers the environment as protected, even if the line is later removed.
 
 #### Make a token for an AI agent
 
 ```bash
-berthy token create claude -e prod --agent --scope deploy
+kedgr token create claude -e prod --agent --scope deploy
 ```
 
 The `--agent` flag marks it as an agent token. It works at once, as for any token (step 6). Give the token to the AI agent's tool through an environment variable; never write it into a file. An agent token cannot make or revoke tokens, so an AI agent cannot give itself, or anyone, more access.
@@ -2874,13 +2874,13 @@ Not held: reads; `--dry-run` (it changes nothing, so an agent gets the plan at o
 What an agent token's CLI sees:
 
 ```bash
-BERTHY_TODO_PROD_TOKEN=<claude's token> \
-  berthy deploy api -e prod --version sha256:<digest>
+KEDGR_TODO_PROD_TOKEN=<claude's token> \
+  kedgr deploy api -e prod --version sha256:<digest>
 ```
 
 The opening of a held plan looks like this:
 
-<!-- berthy-output: held-deploy.golden lines=1-5 -->
+<!-- kedgr-output: held-deploy.golden lines=1-5 -->
 ```text
 held for approval: 5f1c0d2a1234567890abcdef12345678 (expires 2026-11-16T12:15:00Z)
 plan:
@@ -2898,7 +2898,7 @@ The exit code is **`3`**: not done, not failed. With `--json` it prints the answ
 A pipeline or an AI agent can ask what the agent would do with a deploy before it sends one. This needs the release that ships it, on the CLI and on the agent:
 
 ```bash
-berthy authorization deploy -e prod --json
+kedgr authorization deploy -e prod --json
 ```
 
 ```json
@@ -2926,10 +2926,10 @@ The exit code is `0` for every decision, `1` when there is none (the agent canno
 A person with an `admin` token (not an agent token) lists, reviews and decides:
 
 ```bash
-berthy approvals -e prod
-berthy approvals --all -e prod
-berthy approve 5f1c0d2a1234567890abcdef12345678 -e prod
-berthy reject  5f1c0d2a1234567890abcdef12345678 -m "not during the freeze" -e prod
+kedgr approvals -e prod
+kedgr approvals --all -e prod
+kedgr approve 5f1c0d2a1234567890abcdef12345678 -e prod
+kedgr reject  5f1c0d2a1234567890abcdef12345678 -m "not during the freeze" -e prod
 ```
 
 `approvals` lists what is waiting: id, age, time left, who asked, and a one-line summary such as `deploy api sha256:...`, `restart api/web` or `secret set DATABASE_URL`. Under the table, each deploy or rollback that has a diff lists what it changes (`<id>: changes of <app>`, then the lines of a dry run). `--all` adds the decided and expired ones, with their status and who decided. A `read` token sees each request without its plan. The **plan**, which can repeat a command line, shows only to a `deploy` token or above.
@@ -2946,32 +2946,32 @@ The plan is the same object that `--dry-run` of the same request prints. Read it
 - If the agent's token was removed or lost its scope since the request, `approve` runs nothing and marks it `failed`.
 - A secret's value is **never** in a plan. Every managed secret value in a request is replaced by `[redacted]` before it is stored or shown. The request itself, which can hold a value, is stored sealed.
 
-The audit log records `approval_request:<summary>` (by the agent), then `approval_approve` or `approval_reject` (by you) or `approval_expired` (by `berthy`).
+The audit log records `approval_request:<summary>` (by the agent), then `approval_approve` or `approval_reject` (by you) or `approval_expired` (by `kedgr`).
 
 #### Connect an AI agent through MCP
 
-`berthy mcp` runs an MCP server over standard input and output. A client such as Claude Code or Claude Desktop starts it itself. It calls the agent API with the token it was given, so an AI agent sees what a person sees, with the same errors and the same holds.
+`kedgr mcp` runs an MCP server over standard input and output. A client such as Claude Code or Claude Desktop starts it itself. It calls the agent API with the token it was given, so an AI agent sees what a person sees, with the same errors and the same holds.
 
 Put this in the client's `.mcp.json` (adjust the paths):
 
 ```json
 {
   "mcpServers": {
-    "berthy": {
-      "command": "berthy",
+    "kedgr": {
+      "command": "kedgr",
       "args": ["mcp", "-e", "prod", "--manifest-dir", "/home/me/todo"],
-      "env": { "BERTHY_TODO_PROD_TOKEN": "${BERTHY_TODO_PROD_TOKEN}" }
+      "env": { "KEDGR_TODO_PROD_TOKEN": "${KEDGR_TODO_PROD_TOKEN}" }
     }
   }
 }
 ```
 
-The CLI configuration file is the same one as everywhere (`token_env` names the variable). The token comes only from the environment the client runs in; MCP never reads the credential store. Use an agent token made with `berthy token create --agent` so changes can be held for approval. It is never printed and never in a tool result. `--manifest-dir` (otherwise discovered from the working directory) is where `deploy` reads the manifest and a Compose app's file. The AI agent's `version` for `api` on prod must be a digest.
+The CLI configuration file is the same one as everywhere (`token_env` names the variable). The token comes only from the environment the client runs in; MCP never reads the credential store. Use an agent token made with `kedgr token create --agent` so changes can be held for approval. It is never printed and never in a tool result. `--manifest-dir` (otherwise discovered from the working directory) is where `deploy` reads the manifest and a Compose app's file. The AI agent's `version` for `api` on prod must be a digest.
 
 At startup, the server lists `execute_resource_command` only when `GET whoami` describes an agent token with the `deploy` or `admin` scope. Otherwise the server offers ten read-only tools and prints one line to stderr explaining why. For example, an older agent may produce this line.
 
 ```text
-berthy mcp offers read tools only: the agent cannot describe the token; it may run an older release (upgrade it with berthy setup)
+kedgr mcp offers read tools only: the agent cannot describe the token; it may run an older release (upgrade it with kedgr setup)
 ```
 
 For example, the v0.8.0 agent still answers `list_resources` in this mode. Restart the MCP server after upgrading the agent or changing the token so it checks write access again.
@@ -2999,7 +2999,7 @@ Its result is one of:
 - **Done or failed.** For an admitted deploy, rollback, restart, or restore, the tool follows the operation for up to 10 minutes and returns `operation_id`, `state`, and any `reason`. A recorded unsuccessful state is a tool error. Failed deploys and rollbacks also point to `get_deploy_diagnostics`.
 - **Still running.** If the 10-minute limit ends while waiting for the next healthy poll, the result reports `state: "running"`.
 - **Outcome unknown.** The tool retries status transport failures for up to two minutes from the start of the first status GET, within the overall 10-minute limit. If the wait ends during an unresolved read, or the agent refuses a watch request or sends an invalid status response, the tool returns an error with the admitted `operation_id`, `state: "unknown"`, and scoped `diagnostics` and `cancel` commands. The operation may continue.
-- **Held.** On a protected environment: `{"status": "held for approval", "approval_id", "expires", "plan"}`. It is not an error. The AI agent must tell the person to run `berthy approve <id>`, and must not retry. The plan of a deploy or rollback has a `diff`, and the text of the answer lists its lines (`changes of <app>:` and one line each), as the text of a `dry_run` of a deploy or rollback does. `list_approvals` shows later whether it was approved, rejected or expired.
+- **Held.** On a protected environment: `{"status": "held for approval", "approval_id", "expires", "plan"}`. It is not an error. The AI agent must tell the person to run `kedgr approve <id>`, and must not retry. The plan of a deploy or rollback has a `diff`, and the text of the answer lists its lines (`changes of <app>:` and one line each), as the text of a `dry_run` of a deploy or rollback does. `list_approvals` shows later whether it was approved, rejected or expired.
 - **Plan.** With `dry_run`: `{"dry_run": true, "plan": ...}`. Never held.
 - **Answer lost.** When the connection drops after a deploy, rollback, restart or restore was sent, the tool sends the same request again, at most twice, and the agent answers with the operation it already admitted. If every answer is lost, the result is an error with `state: "unknown"` and a `request_id`. The AI agent calls the tool again with the same arguments and that `request_id`, which follows the same operation instead of starting another. A `request_id` the AI agent gave that contains the token is not returned; it calls again with the one it gave.
 - **Refused.** The wrong scope, a held deploy lock, an unknown app: a tool error with the agent's message.
@@ -3014,19 +3014,19 @@ The server also offers three prompts. A client lists them and a person or an age
 | `troubleshoot_resource` | `resource_name` | `describe_resource`, recent `list_console_logs`, `doctor`, `get_stats` |
 | `health_report` | none | `list_resources`, `doctor`, `list_backups` and the pending approvals: one summary of the environment |
 
-A prompt that suggests a fix names a separate `execute_resource_command` call when the tool is available, with its usual holds. In read-only mode it names the `berthy` command a person can run. Each prompt says what to do when a tool answers 403: the token's scope is too low, and the person decides whether the token gets the scope. For example, `get_deploy_diagnostics` needs a `deploy` token, so a `read` token gets a 403 there. A prompt with an unknown name or a missing argument is refused with an `invalid params` error.
+A prompt that suggests a fix names a separate `execute_resource_command` call when the tool is available, with its usual holds. In read-only mode it names the `kedgr` command a person can run. Each prompt says what to do when a tool answers 403: the token's scope is too low, and the person decides whether the token gets the scope. For example, `get_deploy_diagnostics` needs a `deploy` token, so a `read` token gets a 403 there. A prompt with an unknown name or a missing argument is refused with an `invalid params` error.
 
 ---
 
 ### Step 12. The terminal UI
 
 ```bash
-berthy ui -e prod
+kedgr ui -e prod
 ```
 
 A full-screen live view, built for reading first. It needs a real terminal (it refuses to start without one), works at 80×24 and up, and follows your terminal's light or dark colours. `NO_COLOR=1` turns colours off; every state also has a glyph and a word, so nothing depends on colour. It uses the same configuration and token as every other command. A `read` token shows every view. The token is never drawn, logged or written.
 
-Without `-e`, `berthy ui` opens the only eligible configured context or offers a picker when there are several. `--project` and `BERTHY_ENV` filter the choices; when `BERTHY_ENV` is set, a project in the current manifest selects that project. The picker lists names not in the config with a suggestion to use `berthy context add`. If a name is configured at another URL, the notice names that URL instead. Use Page Up and Page Down to scroll the notices. Configure a name before selecting it. An older agent without hosted listing leaves the configured choices available. An explicit `-e` opens its resolved context directly.
+Without `-e`, `kedgr ui` opens the only eligible configured context or offers a picker when there are several. `--project` and `KEDGR_ENV` filter the choices; when `KEDGR_ENV` is set, a project in the current manifest selects that project. The picker lists names not in the config with a suggestion to use `kedgr context add`. If a name is configured at another URL, the notice names that URL instead. Use Page Up and Page Down to scroll the notices. Configure a name before selecting it. An older agent without hosted listing leaves the configured choices available. An explicit `-e` opens its resolved context directly.
 
 The picker groups configured contexts by their `host` label, or by their agent URL including its path prefix. Each row shows managed app health and the latest operation named in its audit history, including the outcome. An empty audit history shows `no operations`. A failed apps read shows `health unknown`, and an unavailable operation shows `last operation unavailable`. A context that cannot be checked shows `no token`, `invalid context`, `unreachable`, `HTTP <status>`, or `invalid agent response`.
 
@@ -3037,7 +3037,7 @@ The header shows the environment, a badge when it is protected, and the host. Fo
 | Tab | What it shows |
 | --- | --- |
 | **Apps** | Managed apps appear by default; `a` toggles all visible workloads. The scope is shared with the Logs picker, and the pane title shows it. App is the managed key or the Docker name for an unmanaged workload; the wide table also shows Docker name, kind, roles, replicas (running/desired), health (`●` healthy, `◐` starting, `✖` unhealthy, `○` none), version and backup age. `/` filters by app or Docker name. `enter` opens details with the full service names or Compose project, replicas, deploys, jobs and backups. Scroll to see long names at narrow widths. `l` follows logs. Older agents without ownership metadata show all workloads. |
-| **Logs** | A picker of apps shares the Apps scope; `a` toggles managed apps and all visible workloads in the picker. Selecting an app follows its logs: the last 200 lines and what comes, with time, source (role and the first 6 characters of the container id, such as `web.f77449`) and stream (stderr is tinted). `f` pauses and resumes following. `p` shows one replica's lines, then the next one's, then all of them. The pane shows up to the first 2 KiB of each message's sanitized text, followed by `…[truncated]` if it cuts the text. `/` greps the full retained message with a regular expression (smart case) over the last 5,000 lines. To copy the full retained text, use `berthy logs <app> --json`. A dropped stream reconnects by itself. |
+| **Logs** | A picker of apps shares the Apps scope; `a` toggles managed apps and all visible workloads in the picker. Selecting an app follows its logs: the last 200 lines and what comes, with time, source (role and the first 6 characters of the container id, such as `web.f77449`) and stream (stderr is tinted). `f` pauses and resumes following. `p` shows one replica's lines, then the next one's, then all of them. The pane shows up to the first 2 KiB of each message's sanitized text, followed by `…[truncated]` if it cuts the text. `/` greps the full retained message with a regular expression (smart case) over the last 5,000 lines. To copy the full retained text, use `kedgr logs <app> --json`. A dropped stream reconnects by itself. |
 | **Server** | Meters for CPU, memory, swap and every mount, load, network and disk traffic, a CPU sparkline, Docker's disk usage, and containers sorted by CPU. |
 | **Approvals** | The changes AI agents asked for, those that wait first, with who asked and the time left. `enter` shows the request and its plan, and a countdown. |
 
@@ -3067,7 +3067,7 @@ The views only read. A change goes through one overlay, and **nothing is sent un
 1. **Plan.** A restart or rollback asks the agent for the same plan `--dry-run` prints. A rollback first asks which release, from the earlier successful ones.
 2. **Confirm.** The plan is drawn in a scrolling pane: the facts (app, image and its whole digest, roles, what will happen) and the full plan. A confirmation follows, with **Cancel** as the default. On a **protected** environment, a rollback and an approval also ask you to **type the environment's name** (`prod`, exactly, case-sensitive) before the confirmation can be reached. A rejection asks for an optional reason.
 3. **Run.** The real request is sent. The answer is an operation (followed live), a held request ("Held for approval <id>", with the command a person runs), a result, or a refusal with the agent's message and the scope it needs (`deploy` to restart and roll back, `admin` to approve and reject).
-4. **Follow.** The operation's events stream in with a spinner and the time elapsed. It ends with the result ("Restarted api in 12s"), or for a failure, the reason and the command `berthy diagnostics <operation> -e prod`. `esc` while it runs closes the overlay and leaves a note on the status line, `operation <id> continues on the agent`: closing the view does not cancel the operation. For a roll back, and for an approved deploy, rollback or run, `c` offers to cancel it: a confirmation asks "Cancel operation <id>?" and nothing is sent until you answer "Cancel it". The agent says whether it accepted (the operation then ends as `cancelled by <you>`), held it for approval, or refused it with the reason, such as `the deploy already switched traffic`; a refusal leaves the operation going.
+4. **Follow.** The operation's events stream in with a spinner and the time elapsed. It ends with the result ("Restarted api in 12s"), or for a failure, the reason and the command `kedgr diagnostics <operation> -e prod`. `esc` while it runs closes the overlay and leaves a note on the status line, `operation <id> continues on the agent`: closing the view does not cancel the operation. For a roll back, and for an approved deploy, rollback or run, `c` offers to cancel it: a confirmation asks "Cancel operation <id>?" and nothing is sent until you answer "Cancel it". The agent says whether it accepted (the operation then ends as `cancelled by <you>`), held it for approval, or refused it with the reason, such as `the deploy already switched traffic`; a refusal leaves the operation going.
 
 `esc` cancels at any time before the confirmation and sends nothing.
 
@@ -3082,9 +3082,9 @@ CI deploys only the API. The other two apps change when you decide, usually to t
 A CVE is announced for Redis. Edit `deploy/redis.yml`, bump the tag (for example to `redis:7.4.2-alpine`), commit, and:
 
 ```bash
-berthy deploy redis -e prod --dry-run
-berthy deploy redis -e prod
-berthy ps -e prod
+kedgr deploy redis -e prod --dry-run
+kedgr deploy redis -e prod
+kedgr ps -e prod
 ```
 
 The dry run shows `redis` as `recreate`. That is fine: `redis` is not `stateful`, and a cache can start empty. The API reconnects when it is back. A `deploy` token is enough.
@@ -3094,14 +3094,14 @@ The dry run shows `redis` as `recreate`. That is fine: `redis` is not `stateful`
 The same fix for Postgres is a deliberate act, because `postgres` is `stateful`. Edit `deploy/postgres.yml`, bump the **minor** tag (for example `postgres:17.2-alpine` to `postgres:17.4-alpine`), commit, and look:
 
 ```bash
-berthy deploy postgres -e prod --dry-run
+kedgr deploy postgres -e prod --dry-run
 ```
 
-The plan shows `postgres` as `recreate` and a **blocker** that says the stateful app would be recreated and needs `--allow-recreate` and an admin token. Berthy refuses to go on without them. Take a backup first, then say you mean it:
+The plan shows `postgres` as `recreate` and a **blocker** that says the stateful app would be recreated and needs `--allow-recreate` and an admin token. Kedgr refuses to go on without them. Take a backup first, then say you mean it:
 
 ```bash
-berthy backup run main-db -e prod
-berthy deploy postgres -e prod --allow-recreate     # needs an admin token
+kedgr backup run main-db -e prod
+kedgr deploy postgres -e prod --allow-recreate     # needs an admin token
 ```
 
 The container is replaced and starts on the same `pgdata` volume, so the data stays. A **major** version change (17 to 18) cannot start on the old data directory. Plan that as a dump and restore instead.
@@ -3111,8 +3111,8 @@ Only an `admin` token can pass `--allow-recreate`. On a protected environment an
 Dropping `stateful: true` from `postgres`, or changing its kind, is refused too, and `--allow-recreate` does not lift that. The environment keeps the designation until an admin clears it:
 
 ```bash
-berthy stateful clear postgres -e prod --dry-run
-berthy stateful clear postgres -e prod     # needs an admin token
+kedgr stateful clear postgres -e prod --dry-run
+kedgr stateful clear postgres -e prod     # needs an admin token
 ```
 
 ---
@@ -3122,37 +3122,37 @@ berthy stateful clear postgres -e prod     # needs an admin token
 #### Prune
 
 ```bash
-berthy prune -e prod
+kedgr prune -e prod
 ```
 
-`prune` needs an `admin` token. It removes images Berthy acquired when they are unused by containers and services and unneeded by any applied app's retained releases. A removed app keeps bounded history and protects no image. Prune also removes stopped, journaled hooks and migration containers, including ones whose operation journal has expired. It leaves volumes alone.
+`prune` needs an `admin` token. It removes images Kedgr acquired when they are unused by containers and services and unneeded by any applied app's retained releases. A removed app keeps bounded history and protects no image. Prune also removes stopped, journaled hooks and migration containers, including ones whose operation journal has expired. It leaves volumes alone.
 
 #### Remove one app
 
 ```bash
-berthy remove redis -e prod --dry-run
-berthy remove redis -e prod
+kedgr remove redis -e prod --dry-run
+kedgr remove redis -e prod
 ```
 
-`remove <app>` takes an app down and removes what Berthy created for it. It needs an `admin` token, takes the deploy lock, and needs no manifest: it works from the app's recorded release. In order:
+`remove <app>` takes an app down and removes what Kedgr created for it. It needs an `admin` token, takes the deploy lock, and needs no manifest: it works from the app's recorded release. In order:
 
-1. **Routes and DNS records** for the app are removed. Ones Berthy *adopted* are released, not deleted.
+1. **Routes and DNS records** for the app are removed. Ones Kedgr *adopted* are released, not deleted.
 2. **Services.** An image app's services are deleted one by one. A Compose app is brought down (`compose down --remove-orphans`) and its project directory deleted.
 3. **Volumes, only with `--volumes`.** An image app's named volumes, or a Compose app's non-external named volumes and attached anonymous volumes. A volume another container still uses is kept and reported.
 4. **State.** The app's bindings and release are forgotten.
 
-It **keeps** volumes by default. It also keeps the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `berthy stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
+It **keeps** volumes by default. It also keeps the release history, the audit log and job and backup history (so `history <app>` still works), and the tunnel. A `stateful` app such as `postgres` needs `--allow-recreate` too, and its stateful designation stays after `remove` and `destroy` alike, until an admin runs `kedgr stateful clear <app>`. Removing an app that is already gone succeeds and changes nothing. A removal that stops partway is finished by running it again. `--dry-run` lists what would be deleted and what kept. The ingress connector cannot be removed this way: remove the `ingress` block from the manifest and run `ingress apply`.
 
 An app that you delete from the manifest keeps running. `doctor` lists it as `orphan_apps`, and `remove` is how you take it down.
 
 #### Destroy an environment
 
 ```bash
-berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate --dry-run
-berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate
+kedgr destroy --project todo -e prod --confirm todo/prod --allow-recreate --dry-run
+kedgr destroy --project todo -e prod --confirm todo/prod --allow-recreate
 ```
 
-`destroy` removes everything Berthy created in the environment, as one operation under the lock (an `admin` token). `--confirm` must name the project and the environment, as `project/environment`, or the CLI refuses before it sends anything. `--allow-recreate` is required when a `stateful` app such as `postgres` is among them; without it the dry run shows a blocker and the real destroy removes nothing. In order: every app (as `remove` does, with the same `--volumes` and `--allow-recreate` rules; if any cannot be removed the whole destroy is refused up front and removes nothing); managed ingress (routes, DNS records, the connector); helper containers (not helper images: those belong to the agent); stopped one-off containers; and images this environment pulled that nothing else on the agent retains.
+`destroy` removes everything Kedgr created in the environment, as one operation under the lock (an `admin` token). `--confirm` must name the project and the environment, as `project/environment`, or the CLI refuses before it sends anything. `--allow-recreate` is required when a `stateful` app such as `postgres` is among them; without it the dry run shows a blocker and the real destroy removes nothing. In order: every app (as `remove` does, with the same `--volumes` and `--allow-recreate` rules; if any cannot be removed the whole destroy is refused up front and removes nothing); managed ingress (routes, DNS records, the connector); helper containers (not helper images: those belong to the agent); stopped one-off containers; and images this environment pulled that nothing else on the agent retains.
 
 | Flag | Meaning |
 | --- | --- |
@@ -3162,7 +3162,7 @@ berthy destroy --project todo -e prod --confirm todo/prod --allow-recreate
 | `--tunnel` | Also delete the Cloudflare tunnel, but only when nothing else uses it (no hostname rules, no DNS record pointing at it, no active connection). The result names each reason it was kept. |
 | `--dry-run` | Print the whole plan. Change nothing. |
 
-**What it keeps:** every secret (including the Cloudflare token), the state database and history, the shared network, Docker objects Berthy did not create, routes and records that are not Berthy's, and volumes by default. It does not remove the agent or Docker: stop and remove those yourself.
+**What it keeps:** every secret (including the Cloudflare token), the state database and history, the shared network, Docker objects Kedgr did not create, routes and records that are not Kedgr's, and volumes by default. It does not remove the agent or Docker: stop and remove those yourself.
 
 ---
 
@@ -3176,19 +3176,19 @@ A server dies. Because Git holds the manifest, and object storage holds the volu
 
 The order:
 
-1. **Provision** a new server with the same private address (or a new one, and change `--listen` and the CLI configuration). Berthy does not do this part: the server, its users, its firewall and its VPN are yours.
+1. **Provision** a new server with the same private address (or a new one, and change `--listen` and the CLI configuration). Kedgr does not do this part: the server, its users, its firewall and its VPN are yours.
 
-2. **Restore the agent's state.** It needs neither an agent nor the old server. Put the Berthy binary and your saved key (`berthy.todo.prod.91c0aa11bb22cc33.key`, from `~/.berthy/keys` in step 1) on the new server, find a snapshot (`todo/prod/berthy-state/<time>.db` in the bucket), and run the commands below as root. The key must belong to the user who runs `state-restore` (root here); otherwise it stops with `key file must belong to the user running this command (uid 0); it belongs to uid <owner>`.
+2. **Restore the agent's state.** It needs neither an agent nor the old server. Put the Kedgr binary and your saved key (`kedgr.todo.prod.91c0aa11bb22cc33.key`, from `~/.kedgr/keys` in step 1) on the new server, find a snapshot (`todo/prod/berthy-state/<time>.db` in the bucket), and run the commands below as root. The key must belong to the user who runs `state-restore` (root here); otherwise it stops with `key file must belong to the user running this command (uid 0); it belongs to uid <owner>`.
 
    ```bash
-   install -d -m 0700 /var/lib/berthy
-   chown root:root berthy.todo.prod.91c0aa11bb22cc33.key
-   chmod 600 berthy.todo.prod.91c0aa11bb22cc33.key
-   BERTHY_S3_ACCESS_KEY=<access key> BERTHY_S3_SECRET_KEY=<secret key> \
-     berthy state-restore --project todo \
+   install -d -m 0700 /var/lib/kedgr
+   chown root:root kedgr.todo.prod.91c0aa11bb22cc33.key
+   chmod 600 kedgr.todo.prod.91c0aa11bb22cc33.key
+   KEDGR_S3_ACCESS_KEY=<access key> KEDGR_S3_SECRET_KEY=<secret key> \
+     kedgr state-restore --project todo \
        --endpoint https://s3.example.com --bucket acme-todo-backups --region eu-central-1 \
        --object todo/prod/berthy-state/20261116T031700Z.db \
-       --out /var/lib/berthy/environments/todo/prod/state --key-file ./berthy.todo.prod.91c0aa11bb22cc33.key
+       --out /var/lib/kedgr/environments/todo/prod/state --key-file ./kedgr.todo.prod.91c0aa11bb22cc33.key
    ```
 
    | Flag | Meaning |
@@ -3202,35 +3202,35 @@ The order:
    | `--out <dir>` | Where to write the state. Created (mode `0700`) when missing, otherwise it must be empty. |
    | `--key-file <path>` | Your saved key. |
 
-   The credentials come from `BERTHY_S3_ACCESS_KEY` and `BERTHY_S3_SECRET_KEY`. **Flags never carry them**, so they stay out of your shell history and the process list. The command downloads the snapshot and its description file, checks the size and SHA-256, and opens the result with the key. It prints the environment, the schema version, and the **names** of the stored secrets, never their values. A key that is not the one the snapshot needs exits non-zero before the download, with `the snapshot needs key <ID>; <file> is key <ID>`, and leaves nothing behind.
+   The credentials come from `KEDGR_S3_ACCESS_KEY` and `KEDGR_S3_SECRET_KEY`. **Flags never carry them**, so they stay out of your shell history and the process list. The command downloads the snapshot and its description file, checks the size and SHA-256, and opens the result with the key. It prints the environment, the schema version, and the **names** of the stored secrets, never their values. A key that is not the one the snapshot needs exits non-zero before the download, with `the snapshot needs key <ID>; <file> is key <ID>`, and leaves nothing behind.
 
 3. **Set up the server with the saved key.**
 
    ```bash
-   berthy setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
-     --key-file ~/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key --config ~/.config/berthy/config.json
+   kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
+     --key-file ~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key --config ~/.config/kedgr/config.json
    ```
 
    Automatic remote setup wraps the key for the `cli_key` download. This rebuild's `--key-file` path is different: setup sends the key bytes themselves over SSH. On the server your login user stages them in a private folder in the memory-backed `/dev/shm`, and setup removes the folder when the step ends. sudo never receives the key on its input, so a sudo that records input (`log_input`) does not record it.
 
-   Setup makes the managed parent directories traversable by the `berthy` user, installs your key instead of making one, gives the restored state to that user, installs the agent and starts it on that state. Secrets, history and the audit log are back. If a state directory exists but no key, setup stops and tells you to pass `--key-file`; it never replaces a key that is there.
+   Setup makes the managed parent directories traversable by the `kedgr` user, installs your key instead of making one, gives the restored state to that user, installs the agent and starts it on that state. Secrets, history and the audit log are back. If a state directory exists but no key, setup stops and tells you to pass `--key-file`; it never replaces a key that is there.
 
-   **The tokens you made with `berthy token create` are part of the state.** The snapshot holds their digests, so your CI and AI agent tokens work again as soon as the restored agent starts, with the values you already gave them. Only the first `admin` token lives in the agent's configuration, so setup makes a new one. A confirmed credential-store save suppresses it by default. If the save is unavailable or unconfirmed, setup prints it; `--show-token` prints it as well. A token whose expiry has passed is still refused.
+   **The tokens you made with `kedgr token create` are part of the state.** The snapshot holds their digests, so your CI and AI agent tokens work again as soon as the restored agent starts, with the values you already gave them. Only the first `admin` token lives in the agent's configuration, so setup makes a new one. A confirmed credential-store save suppresses it by default. If the save is unavailable or unconfirmed, setup prints it; `--show-token` prints it as well. A token whose expiry has passed is still refused.
 
-4. **Check:** `berthy doctor -e prod`.
+4. **Check:** `kedgr doctor -e prod`.
 
-5. **Redeploy the apps.** The new server has no containers. Deploy `redis`, then `postgres`, then `api`, as in step 4. `api` needs a digest as before. The restored state already holds the manifest, so schedules, probes and backups resume as soon as the apps exist. If you use managed ingress, run `berthy ingress apply` to bring the connector back.
+5. **Redeploy the apps.** The new server has no containers. Deploy `redis`, then `postgres`, then `api`, as in step 4. `api` needs a digest as before. The restored state already holds the manifest, so schedules, probes and backups resume as soon as the apps exist. If you use managed ingress, run `kedgr ingress apply` to bring the connector back.
 
 6. **Restore the data.** The new `postgres` starts with an empty database. List the backups, restore the newest dump into a new volume, and load it, as in step 10:
 
    ```bash
-   berthy backup list -e prod
-   berthy restore <key> --into todo-restore -e prod
+   kedgr backup list -e prod
+   kedgr restore <key> --into todo-restore -e prod
    ```
 
-   Then follow the PostgreSQL recovery recipe, and run `berthy wait api --healthy -e prod` once the API is back.
+   Then follow the PostgreSQL recovery recipe, and run `kedgr wait api --healthy -e prod` once the API is back.
 
-Volumes come back **separately** from the agent's state, with `berthy restore`. Check that the apps recovered, deploys work, alerts reach you, and the next scheduled backup runs.
+Volumes come back **separately** from the agent's state, with `kedgr restore`. Check that the apps recovered, deploys work, alerts reach you, and the next scheduled backup runs.
 
 Practise this on a test server before you need it.
 
@@ -3239,23 +3239,23 @@ Practise this on a test server before you need it.
 
 ### Commands
 
-`berthy help`, `berthy -h`, and `berthy --help` print the same command list without contacting the agent or reading credentials. The list starts like this.
+`kedgr help`, `kedgr -h`, and `kedgr --help` print the same command list without contacting the agent or reading credentials. The list starts like this.
 
-<!-- berthy-output: help.golden lines=1-4 -->
+<!-- kedgr-output: help.golden lines=1-4 -->
 ```text
-usage: berthy <command> [arguments]
+usage: kedgr <command> [arguments]
   help           List commands and their summaries
   version        Print the CLI version and platform
   docs           Print the manifest reference
 ```
 
-Use `berthy help <command> [subcommand]` to see its usage and flags without running it. `-h` and `--help` request help only in a Berthy flag position before `--`. For example, `berthy help run` shows help for `run`.
+Use `kedgr help <command> [subcommand]` to see its usage and flags without running it. `-h` and `--help` request help only in a Kedgr flag position before `--`. For example, `kedgr help run` shows help for `run`.
 
-<!-- berthy-output: help-deploy.golden lines=1-8 -->
+<!-- kedgr-output: help-deploy.golden lines=1-8 -->
 ```text
-usage: berthy deploy [APP] [flags]
+usage: kedgr deploy [APP] [flags]
 Flags:
-  -e VALUE              Select the environment (defaults to BERTHY_ENV)
+  -e VALUE              Select the environment (defaults to KEDGR_ENV)
   --project VALUE       Select the project
   --config VALUE        Use this CLI configuration file
   --json                Print output as JSON
@@ -3263,9 +3263,9 @@ Flags:
   --dry-run             Preview what would happen without making changes
 ```
 
-Commands that target one environment need `-e <env>`, or else `$BERTHY_ENV` when `-e` is not given; `ui` can also choose a configured context at startup. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
+Commands that target one environment need `-e <env>`, or else `$KEDGR_ENV` when `-e` is not given; `ui` can also choose a configured context at startup. A given `-e` wins. It picks the project with `--project`, else from the manifest directory, else the only project that has that environment. It reads the CLI configuration file that [How to read the commands](#how-to-read-the-commands) describes; `--config <file>` names another. The tables list only the other flags. Most commands take `--json`. `context current` uses the same environment and project selection offline. `context list --check` checks every configured entry with that entry's own URL and credential; it takes no environment selector.
 
-A name from the manifest's `aliases` runs the command line it stands for; see [Aliases](#aliases). It is expanded before any flag is checked. Quotes are not interpreted, `-e` and `--config` are not allowed in it, the environment comes from `-e` or `$BERTHY_ENV` as for other agent commands, the arguments you give after the name are appended, and the MCP server does not offer it.
+A name from the manifest's `aliases` runs the command line it stands for; see [Aliases](#aliases). It is expanded before any flag is checked. Quotes are not interpreted, `-e` and `--config` are not allowed in it, the environment comes from `-e` or `$KEDGR_ENV` as for other agent commands, the arguments you give after the name are appended, and the MCP server does not offer it.
 
 Scope is the least token that may run the command. `read` < `deploy` < `admin`.
 
@@ -3293,7 +3293,7 @@ Scope is the least token that may run the command. `read` < `deploy` < `admin`.
 
 #### Change
 
-Every one of these also reads `-e` and `--config`. All accept `--json` except `secret set` with no name. **A change command refuses any other flag it does not read.** It exits `2` with `<flag> is not a flag of <command>` before anything is sent. So `berthy approve <id> --dry-run` does not approve for real: it is refused. The last column is the flags each command reads, exactly.
+Every one of these also reads `-e` and `--config`. All accept `--json` except `secret set` with no name. **A change command refuses any other flag it does not read.** It exits `2` with `<flag> is not a flag of <command>` before anything is sent. So `kedgr approve <id> --dry-run` does not approve for real: it is refused. The last column is the flags each command reads, exactly.
 
 | Command | Scope | Flags it reads | What it does |
 | --- | --- | --- | --- |
@@ -3318,9 +3318,9 @@ Every one of these also reads `-e` and `--config`. All accept `--json` except `s
 | `exec <app> -- <command>` | admin | `--dry-run`, `--request-id`, `--role`, `--service` | Run a command in a running container: of an image app's role (`--role`), or of a Compose app's service (`--service`). |
 | `run <app> -- <command>` | admin | `--dry-run`, `--request-id`, `--role`, `--timeout` | Run a command in a new container of the app's applied release, with its environment and the role's limits and named volumes, and remove the container afterwards. Image apps only. `--timeout` defaults to `1h` and runs from `1s` to `24h`. |
 | `prune` | admin | `--dry-run`, `--request-id` | Remove old images and stopped containers now. |
-| `remove <app>` | admin | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--volumes`, `--allow-recreate` | Take an app down and remove what Berthy created for it. |
+| `remove <app>` | admin | `--dry-run`, `--lock-wait <duration>`, `--request-id`, `--volumes`, `--allow-recreate` | Take an app down and remove what Kedgr created for it. |
 | `stateful clear <app>` | admin | `--dry-run` | Remove the app's stateful designation, so a deploy may drop `stateful: true` or change its kind. Audited as `stateful_clear:<app>`; `--dry-run` shows whether the app is designated. |
-| `destroy` | admin | `--dry-run`, `--request-id`, `--confirm` (required), `--volumes`, `--allow-recreate`, `--tunnel` | Remove everything Berthy created in the environment. |
+| `destroy` | admin | `--dry-run`, `--request-id`, `--confirm` (required), `--volumes`, `--allow-recreate`, `--tunnel` | Remove everything Kedgr created in the environment. |
 | `secret set <NAME>` | admin | `--dry-run`, `--registry`, `--manifest-dir`; the value is typed at a hidden prompt or piped on standard input | Store a secret. Setting a registry password again keeps its registry and updates the running services. |
 | `secret set` (no name) | admin | `--manifest-dir`; terminal input required, no `--json` or `--dry-run` | Generate declared secrets and ask for each unmet value. |
 | `secret generate <NAME>` | admin | `--dry-run`, `--replace`, `--bytes` (16 to 256, default 32), `--format` (`hex`, `base64` or `alnum`), `--manifest-dir` | Make a random secret on the server and store it. The value is never shown. A stored name is refused unless `--replace`. A registry password is refused. |
@@ -3360,10 +3360,10 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | `config show` | `-e`, `--manifest-dir`, `--json`, `--origin` | Print the merged manifest. With `--origin`, one line per value with the file and line that set it, or `default`. |
 | `config schema` | `--overlay` | Print a JSON Schema (draft-07) of the manifest, or with `--overlay` of an overlay, for an editor. Needs no `-e`. |
 | `docs` | an optional section name | Print the manifest reference, or one section of it, such as `docs backups`. |
-| `skill print`, `skill install` | `--dir DIR` or `--user` for install | Print the version-stamped Berthy skill or install it under `.agents/skills` by default. |
+| `skill print`, `skill install` | `--dir DIR` or `--user` for install | Print the version-stamped Kedgr skill or install it under `.agents/skills` by default. |
 | `agent token` | `--project`, `-e`, `--agent`, `--name`, `--scope read\|deploy\|admin`, `--config` | Make a token offline and print it once, with its digest and the object for the `tokens` list of `agent.json`, and a `context add` line for another machine. No agent, no network. To make a token on a running agent, use `token create`. |
-| `state-restore` | `--project`, `--manifest-dir`, `--endpoint`, `--bucket`, `--region`, `--object`, `--out`, `--key-file` | Rebuild the agent's state from a snapshot. `--project` may be omitted when the manifest or the bucket names one project for the snapshot's environment. Credentials from `BERTHY_S3_ACCESS_KEY` and `BERTHY_S3_SECRET_KEY`. |
-| `agent` | `--config <file>` | Run the agent (Linux only). `berthy.service` runs this. |
+| `state-restore` | `--project`, `--manifest-dir`, `--endpoint`, `--bucket`, `--region`, `--object`, `--out`, `--key-file` | Rebuild the agent's state from a snapshot. `--project` may be omitted when the manifest or the bucket names one project for the snapshot's environment. Credentials from `KEDGR_S3_ACCESS_KEY` and `KEDGR_S3_SECRET_KEY`. |
+| `agent` | `--config <file>` | Run the agent (Linux only). `kedgr.service` runs this. |
 | `ui` | `-e`, `--project`, `--config` | The terminal UI. Without `-e`, opens one eligible context or offers a picker. |
 | `mcp` | `-e`, `--config`, `--manifest-dir` | The MCP server on standard input and output. |
 
@@ -3382,7 +3382,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 
 ### Manifest keys
 
-The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "Required" means the manifest is refused without the key, once the section that holds it is there. The tables below are generated from one definition, `internal/manifest/keys.go`: do not edit them here. `berthy docs [section]` prints the same reference in a terminal, and `berthy config schema` prints a JSON Schema of the manifest for your editor (see [Look up a key](#look-up-a-key-and-check-it-in-your-editor)).
+The manifest is `kedgr.yml` plus `kedgr.<env>.yml`. Unknown keys are errors. "Required" means the manifest is refused without the key, once the section that holds it is there. The tables below are generated from one definition, `internal/manifest/keys.go`: do not edit them here. `kedgr docs [section]` prints the same reference in a terminal, and `kedgr config schema` prints a JSON Schema of the manifest for your editor (see [Look up a key](#look-up-a-key-and-check-it-in-your-editor)).
 
 <!-- BEGIN GENERATED: manifest reference. Edit internal/manifest/keys.go and run: go generate ./internal/manifest -->
 
@@ -3391,13 +3391,13 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `project` | name | required | The project's name, which prefixes service and Compose project names. Lowercase letters, digits, `_` and `-`, at most 63 characters, starting with a letter or digit. |
-| `network` | name | `<project>-<environment>` | Override the environment network to adopt an existing overlay network. `berthy setup` creates it when it does not exist. |
+| `network` | name | `<project>-<environment>` | Override the environment network to adopt an existing overlay network. `kedgr setup` creates it when it does not exist. |
 | `servers` | map | none | Servers by name. Define them in the environment overlay when environments use different servers. Needs 0.7.0 or later: set `min_version` to at least 0.7.0. |
-| `servers.<name>.ssh` | string | required | The SSH destination `berthy setup` connects to, such as `ops@10.0.0.5` or an alias from your SSH config. Setup uses it when the manifest names only this server, or with `--server <name>`. Needs 0.7.0 or later: set `min_version` to at least 0.7.0. |
+| `servers.<name>.ssh` | string | required | The SSH destination `kedgr setup` connects to, such as `ops@10.0.0.5` or an alias from your SSH config. Setup uses it when the manifest names only this server, or with `--server <name>`. Needs 0.7.0 or later: set `min_version` to at least 0.7.0. |
 | `servers.<name>.address` | string | none | The server's private or VPN IP address. When setup picks this server from the manifest (no `--host`, no `--local`), a first install listens on `<address>:7710` unless `--listen` says otherwise; `--host` and `--local` still need `--listen`. A later run refuses when the agent listens on another address. Needs 0.8.0 or later: set `min_version` to at least 0.8.0. |
 | `protected` | boolean | `false` | Protect the environment: digest-only deploys, and changes that an AI agent's token asks for are held for approval. |
 | `registries` | map | none | Registry credentials, by registry host. |
-| `secrets` | map | none | Secrets Berthy may generate, by name. Each must be read by an app. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
+| `secrets` | map | none | Secrets Kedgr may generate, by name. Each must be read by an app. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
 | `apps` | map | required | The apps, by name. At least one. |
 | `jobs` | map | none | Scheduled or on-demand commands, by name. |
 | `backups` | map | none | Volume backups, by name. |
@@ -3410,7 +3410,7 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `ingress` | map | none | Managed Cloudflare Tunnel. |
 | `aliases` | map | none | Short names for command lines, for people at a terminal. At most 64. The MCP server does not offer them. See [Aliases](#aliases). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `aliases.<alias>` | string | none | The command line the alias stands for: a command that talks to an agent, then its arguments, separated by spaces. Quotes are not interpreted, and `-e` and `--config` are not allowed. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
-| `min_version` | version | none | The oldest Berthy release the manifest works with, such as `0.9.0`. The CLI and the agent refuse a manifest that needs a newer release. See [the top of `berthy.yml`](#the-top-of-berthyyml). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `min_version` | version | none | The oldest Kedgr release the manifest works with, such as `0.9.0`. The CLI and the agent refuse a manifest that needs a newer release. See [the top of `kedgr.yml`](#the-top-of-kedgryml). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `timezone` | string | `UTC` | The time zone every `schedule` is read in, as an IANA name such as `Europe/Lisbon`. A time that does not exist on a day, because the clocks go forward, is skipped. A time that happens twice, because they go back, runs once, the first time. See [Scheduled commands](#step-9-scheduled-commands). Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 
 #### `registries.<host>`
@@ -3418,13 +3418,13 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `username` | string | required | The user name for the registry. |
-| `password_secret` | secret name | required | The secret that holds the password. Store it with `berthy secret set NAME --registry <host>`. |
+| `password_secret` | secret name | required | The secret that holds the password. Store it with `kedgr secret set NAME --registry <host>`. |
 
 #### `secrets.<SECRET>`
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `generate` | map | required | Generated by `berthy setup` at a terminal and by `berthy secret generate` without a name, only while the secret is not stored and no app that reads it was ever deployed. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
+| `generate` | map | required | Generated by `kedgr setup` at a terminal and by `kedgr secret generate` without a name, only while the secret is not stored and no app that reads it was ever deployed. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
 | `generate.format` | string | required | How the value is encoded: `hex`, URL-safe `base64` without padding, or `alnum`. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. One of `hex`, `base64`, `alnum`. |
 | `generate.bytes` | integer | `32` | How many random bytes (for hex and base64) or characters (for alnum), from 16 to 256. Needs 0.4.0 or later: set `min_version` to at least 0.4.0. |
 
@@ -3437,17 +3437,17 @@ The manifest is `berthy.yml` plus `berthy.<env>.yml`. Unknown keys are errors. "
 | `roles` | image | map | required | The app's roles, by name, at least one. A role is a set of containers that run the image with a command, replicas and health check of its own. |
 | `file` | compose | string | required | The Compose file's path, relative to the manifest directory. No `..`. |
 | `project_name` | compose | name | `<project>-<environment>-<app>` | The Compose project name. Never change it once the app holds data. |
-| `stateful` | compose | boolean | `false` | Recreating, removing or scaling down the app's containers needs `--allow-recreate` and an `admin` token. Once a release with `stateful: true` is applied, a deploy, rollback or adoption that drops it or changes the app's kind is refused until an admin runs `berthy stateful clear APP`. |
-| `depends_on` | both | list | none | The apps that `berthy deploy` without an app deploys before this one. Each must be another app of the manifest, listed once, with no cycle. It orders nothing else. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `stateful` | compose | boolean | `false` | Recreating, removing or scaling down the app's containers needs `--allow-recreate` and an `admin` token. Once a release with `stateful: true` is applied, a deploy, rollback or adoption that drops it or changes the app's kind is refused until an admin runs `kedgr stateful clear APP`. |
+| `depends_on` | both | list | none | The apps that `kedgr deploy` without an app deploys before this one. Each must be another app of the manifest, listed once, with no cycle. It orders nothing else. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `env` | both | map | none | The environment of the app's containers. A variable's name starts with a letter or `_` and holds letters, digits and `_`. An image app's names may also hold hyphens and dots, as in `services__product-api__http__0` or `discovery.type`. A Compose app's may not, because its Compose file reads them as `${NAME}`. A secret's name holds only letters, digits and `_`. Hyphens and dots need 1.0.1 or later: set `min_version` to at least 1.0.1. |
-| `env.plain` | both | map | none | Variables with a value written in the manifest, which is reviewed like code. Names that start with `BERTHY_` are reserved. |
+| `env.plain` | both | map | none | Variables with a value written in the manifest, which is reviewed like code. Names that start with `KEDGR_` are reserved. |
 | `env.plain.<VAR>` | both | string | none | The variable's value. |
 | `env.secret` | both | list | none | Secrets whose values the containers get, kept in the agent. An entry is a secret's name, which is also the variable's name, or a one-key map from a variable to a secret's name, such as `DATABASE_URL: API_DATABASE_URL`. No variable twice, and none that is also in `plain`. |
-| `env.template` | both | map | none | Variables whose value is built from secrets. The agent fills a template in when it deploys. The manifest and the release keep the template, and the filled value is a secret: it is redacted like one. A variable is in one of `plain`, `secret` and `template`. Names that start with `BERTHY_` are reserved. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
-| `env.template.<VAR>` | both | string | none | The variable's template: text with `${NAME}` where the value of the secret NAME goes, such as `postgres://app:${DB_PASSWORD}@db:5432/app`. `$$` writes one `$`, and any other `$` is an error. There are no defaults, no nesting and no references to variables. A reference cannot ask for URL encoding: the hex value `berthy secret generate` makes by default needs none, but a password with `@` or `/` does, so use one that has none. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `env.template` | both | map | none | Variables whose value is built from secrets. The agent fills a template in when it deploys. The manifest and the release keep the template, and the filled value is a secret: it is redacted like one. A variable is in one of `plain`, `secret` and `template`. Names that start with `KEDGR_` are reserved. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `env.template.<VAR>` | both | string | none | The variable's template: text with `${NAME}` where the value of the secret NAME goes, such as `postgres://app:${DB_PASSWORD}@db:5432/app`. `$$` writes one `$`, and any other `$` is an error. There are no defaults, no nesting and no references to variables. A reference cannot ask for URL encoding: the hex value `kedgr secret generate` makes by default needs none, but a password with `@` or `/` does, so use one that has none. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `deploy` | image | map | none | How a rollout of a new version runs. |
 | `deploy.deploy_timeout` | image | duration | `120s` | Maximum time an image rollout waits for another replica of the new version to become healthy. Each increase in healthy replicas and each verified role starts a fresh window. Only a new high count of distinct healthy replicas renews the current role's window. |
-| `deploy.drain_timeout` | image | duration | `30s` | Time the old version gets to finish its requests. Once Berthy confirms the new replicas are healthy, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. |
+| `deploy.drain_timeout` | image | duration | `30s` | Time the old version gets to finish its requests. Once Kedgr confirms the new replicas are healthy, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. |
 | `deploy.start_attempts` | image | integer | `3` | Failed task starts that a rollout tolerates before it gives up, from 1 to 10. |
 | `deploy.order` | image | string | none | How an update replaces each role's old version. `start-first` starts the new one beside the old one. `stop-first` stops the old one before the new one starts, so two versions never write a volume at once. Empty: `stop-first` for a role that mounts a read-write volume, and `start-first` for any other role. `config validate` warns about `start-first` on a role with a read-write volume, and about more than one replica of one. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. One of `start-first`, `stop-first`. |
 | `deploy.verify` | image | boolean | `true` | Whether a deploy checks, once the new version serves, that each role with a `port` answers on the shared network and that each of its `hostnames` answers from outside. A check that fails only warns: the deploy still succeeds. `false` turns both off. It does not turn off a role's `readiness`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
@@ -3471,7 +3471,7 @@ Roles belong to image apps.
 | `port` | integer | none | The port the role listens on, from 0 to 65535. Needed for `hostnames`. |
 | `health` | map | the image's | Readiness for a Swarm image role. Set exactly one of `test` and `uptime`. |
 | `health.test` | list | none | The command, as a list that starts with `CMD` or `CMD-SHELL`. Exit code 0 means healthy. The image must contain the command. |
-| `health.uptime` | duration | none | How long each Swarm task must stay running before Berthy counts it as ready. Use a positive duration shorter than `deploy.deploy_timeout`, such as `20s`. Set uptime alone. Berthy disables Docker health checks for the role. Needs 0.9.0 or later: set `min_version` to at least 0.9.0. |
+| `health.uptime` | duration | none | How long each Swarm task must stay running before Kedgr counts it as ready. Use a positive duration shorter than `deploy.deploy_timeout`, such as `20s`. Set uptime alone. Kedgr disables Docker health checks for the role. Needs 0.9.0 or later: set `min_version` to at least 0.9.0. |
 | `health.interval` | duration | 30s for test | Time between Docker command checks. |
 | `health.timeout` | duration | 30s for test | The longest one Docker command check may take. |
 | `health.start_period` | duration | 0s for test | Grace time after the container starts. Docker ignores command check failures during this time. |
@@ -3486,7 +3486,7 @@ Roles belong to image apps.
 | `resources.cpu` | string | no limit | Cores, as a string such as `"0.5"`. |
 | `resources.memory` | string | no limit | Memory, such as `512M`, `1G` or `256MiB`. |
 | `hostnames` | list | none | Public hostnames of the role. They need `ingress` and `port`. A hostname belongs to one role. |
-| `logging` | map | none | The log driver and options of the role's containers. They replace Berthy's default log rotation, which is `max-size: 10m` and `max-file: 3` on `json-file` or `local`; any other driver gets nothing from Berthy unless the role sets `logging`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `logging` | map | none | The log driver and options of the role's containers. They replace Kedgr's default log rotation, which is `max-size: 10m` and `max-file: 3` on `json-file` or `local`; any other driver gets nothing from Kedgr unless the role sets `logging`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `logging.driver` | string | required | The Docker log driver, such as `json-file`, `local` or `journald`, or a plugin image. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `logging.options` | map | none | Driver options, as strings, such as `max-size: 50m` and `max-file: "5"`. The role gets exactly these options. Quote a number. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `logging.options.<option>` | string | none | The option's value, at most 1024 bytes. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
@@ -3505,9 +3505,9 @@ Hooks and migrations belong to image apps. A step is either `backup` or `run`, n
 | `hooks.post_deploy[].run` | list | none | The step runs this command, as a list, in a container of the new image with the app's environment. |
 | `hooks.post_deploy[].timeout` | duration | `5m` | A `run` step: the time limit of each attempt, from `1s` to `24h`. A command that runs past it is never retried, because it may still be running. |
 | `hooks.post_deploy[].retries` | integer | `0` | A `run` step: how many more times the command runs after it exits non-zero, from 0 to 5. Set it only for a command that is safe to run again. |
-| `migrations.version` | list | required | The command that prints one line naming the current schema state. Berthy stores the line and never interprets it. |
+| `migrations.version` | list | required | The command that prints one line naming the current schema state. Kedgr stores the line and never interprets it. |
 | `migrations.apply` | list | required | The command that brings the schema to the latest state the image knows. |
-| `migrations.revert` | list | none | The command that brings the schema back to a given state, which `berthy rollback --revert-schema` uses. Exactly one argument must be the standalone word `{target}`. |
+| `migrations.revert` | list | none | The command that brings the schema back to a given state, which `kedgr rollback --revert-schema` uses. Exactly one argument must be the standalone word `{target}`. |
 | `migrations.timeout` | duration | `5m` | The time limit of each migration command, from `1s` to `24h`. |
 | `migrations.retries` | integer | `0` | How many times a failed `apply` runs again, from 0 to 5. `version` and `revert` are never retried. |
 
@@ -3527,8 +3527,8 @@ Hooks and migrations belong to image apps. A step is either `backup` or `run`, n
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `app` | name | required | The app that mounts the volume, or that the command runs in. |
-| `volume` | string | none | What to back up: a volume, archived whole. For a Compose app, the key in the Compose file's top-level `volumes`; Berthy works out the real Docker name. For an image app, the name of a volume one of its roles mounts. A backup has exactly one of `volume` and `command`. |
-| `command` | list | none | What to back up instead of a volume: a command whose standard output is the backup, such as a database dump. The output is compressed and sent to the destination as it is produced, with nothing written to the server's disk. A command that exits non-zero, or writes nothing, fails the backup and nothing is kept. Restore it with `berthy restore KEY --exec`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `volume` | string | none | What to back up: a volume, archived whole. For a Compose app, the key in the Compose file's top-level `volumes`; Kedgr works out the real Docker name. For an image app, the name of a volume one of its roles mounts. A backup has exactly one of `volume` and `command`. |
+| `command` | list | none | What to back up instead of a volume: a command whose standard output is the backup, such as a database dump. The output is compressed and sent to the destination as it is produced, with nothing written to the server's disk. A command that exits non-zero, or writes nothing, fails the backup and nothing is kept. Restore it with `kedgr restore KEY --exec`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `service` | name | none | For a command backup of a Compose app: the service whose running container runs the command. Not with `role`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `role` | name | none | For a command backup of an image app: the role whose environment, limits and named volumes the command's new container takes. Needed when the app has several roles. Not with `service`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `timeout` | duration | `1h` | For a command backup: the time limit of the command, from `1s` to `24h`. A command past it is stopped and the backup fails. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
@@ -3595,7 +3595,7 @@ A probe has exactly one of `http`, `tcp` and `service`.
 | `telegram.chat_id` | string | required | A numeric chat ID, or `@channel_name`. Quote it. |
 | `webhook` | map | none | Alerts as an HTTP POST of a small JSON document: `project`, `environment`, `kind` (`check`, `deploy` or `test`), `name`, `state`, `detail`, `since` and `text`, the line Telegram would get. It holds no application output and no secret value. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `webhook.url_secret` | secret name | required | The secret that holds the URL, an `http` or `https` URL with a host. The URL is often the credential, so it is never in the manifest. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
-| `heartbeat` | map | none | Dead man's switch: the agent sends one `GET` to a URL every `interval` while it runs and Docker answers, with a 5-second timeout and no retries. A service that watches for the pings raises the alarm when they stop. `berthy checks` and `doctor` show a `heartbeat` entry with the time of the last accepted ping. It is `unknown` when the URL cannot be reached, and it never alerts. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `heartbeat` | map | none | Dead man's switch: the agent sends one `GET` to a URL every `interval` while it runs and Docker answers, with a 5-second timeout and no retries. A service that watches for the pings raises the alarm when they stop. `kedgr checks` and `doctor` show a `heartbeat` entry with the time of the last accepted ping. It is `unknown` when the URL cannot be reached, and it never alerts. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `heartbeat.url_secret` | secret name | required | The secret that holds the URL, an `http` or `https` URL with a host. A 2xx answer counts as accepted. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `heartbeat.interval` | duration | `1m` | Time between pings. At least `10s`. A change applies within a minute. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `webhook.headers_secret` | secret name | none | The secret that holds request headers, `name=value,name=value`, for example an `Authorization` header. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
@@ -3611,13 +3611,13 @@ A probe has exactly one of `http`, `tcp` and `service`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `cloudflare` | map | required | Managed ingress: Berthy owns the tunnel, the connector that runs on the server, the hostname routes and the DNS records. |
+| `cloudflare` | map | required | Managed ingress: Kedgr owns the tunnel, the connector that runs on the server, the hostname routes and the DNS records. |
 | `cloudflare.account_id` | string | required | The Cloudflare account that owns the tunnel. |
 | `cloudflare.api_token_secret` | secret name | required | The secret that holds the Cloudflare API token. |
 | `cloudflare.image` | string | required | The connector's image, with a tag or a digest. |
 | `cloudflare.replicas` | integer | `1` | The number of connectors, at least 1. |
 | `cloudflare.tunnel` | name | `<project>-<environment>` | The tunnel's name in Cloudflare. |
-| `cloudflare.dns` | boolean | `true` | Whether Berthy creates the DNS records. |
+| `cloudflare.dns` | boolean | `true` | Whether Kedgr creates the DNS records. |
 
 <!-- END GENERATED: manifest reference -->
 
@@ -3626,12 +3626,12 @@ A probe has exactly one of `http`, `tcp` and `service`.
 - The manifest, and each overlay, are at most 1 MiB. YAML nesting at most 64 levels.
 - A Compose file is at most 512 KiB, UTF-8, with no NUL.
 - The secret name `TUNNEL_TOKEN` and the app name `ingress` (with managed ingress) are reserved.
-- Environment names that start with `BERTHY_` are reserved for the variables Berthy sets (see Environment in step 2).
+- Environment names that start with `KEDGR_` are reserved for the variables Kedgr sets (see Environment in step 2).
 - A secret value is at most 64 KiB.
 
 ### Agent configuration
 
-The agent reads one JSON file, `/etc/berthy/agent.json`, which `berthy setup` writes. It must not be readable by group or others (mode `0600`). Unknown keys are errors. You normally do not edit it: tokens are made with `berthy token create`. An `agent.json` of a release before projects (one environment at the top level, no `environments` list) is refused: set the server up again with `berthy setup` after [moving the old install aside](#a-server-set-up-before-projects).
+The agent reads one JSON file, `/etc/kedgr/agent.json`, which `kedgr setup` writes. It must not be readable by group or others (mode `0600`). Unknown keys are errors. You normally do not edit it: tokens are made with `kedgr token create`. An `agent.json` of a release before projects (one environment at the top level, no `environments` list) is refused: set the server up again with `kedgr setup` after [moving the old install aside](#a-server-set-up-before-projects).
 
 | Key | Required | Meaning |
 | --- | --- | --- |
@@ -3643,10 +3643,10 @@ The agent reads one JSON file, `/etc/berthy/agent.json`, which `berthy setup` wr
 | `log_level` | no | `info` (default) shows info and higher levels. `debug` also shows Docker API timing records. |
 | `cloudflare_api_url` | no | Overrides the Cloudflare API base URL. `https`, or `http` on a loopback host. For tests. |
 | `telegram_api_url` | no | Overrides the Telegram Bot API base URL. Same rule. For tests. |
-| `cluster` | yes | The server's `state_dir` and `key_file` plus optional `alerts`. Setup uses `/var/lib/berthy/cluster/state` and `/var/lib/berthy/cluster/key`. These paths must be separate from all hosted state directories, keys and key rotation files. |
+| `cluster` | yes | The server's `state_dir` and `key_file` plus optional `alerts`. Setup uses `/var/lib/kedgr/cluster/state` and `/var/lib/kedgr/cluster/key`. These paths must be separate from all hosted state directories, keys and key rotation files. |
 | `environments` | yes, at least one | List of hosted environments. Each entry is below. A (project, environment) pair, a `state_dir`, a `key_file` and a `network` each appear once in the file. |
 
-Restart `berthy.service` after changing `log_format` or `log_level`. Setup preserves explicit logging settings on subsequent runs.
+Restart `kedgr.service` after changing `log_format` or `log_level`. Setup preserves explicit logging settings on subsequent runs.
 
 Search the agent's journal for the `operation_id` printed by the CLI. The `operation started` and `operation ended` records include `project`, `environment`, `operation_id`, `operation_kind`, and `actor`. The end record includes the committed `state`.
 
@@ -3658,11 +3658,11 @@ Each entry of `environments`:
 | --- | --- | --- |
 | `project` | yes | The project name. |
 | `environment` | yes | The environment name, such as `prod`. |
-| `state_dir` | yes | Directory of this environment's state (SQLite). Setup uses `/var/lib/berthy/environments/<project>/<environment>/state`. |
-| `key_file` | yes | The 32-byte encryption key for that state. Setup uses `/var/lib/berthy/environments/<project>/<environment>/key`. Every hosted environment has state and a key. |
+| `state_dir` | yes | Directory of this environment's state (SQLite). Setup uses `/var/lib/kedgr/environments/<project>/<environment>/state`. |
+| `key_file` | yes | The 32-byte encryption key for that state. Setup uses `/var/lib/kedgr/environments/<project>/<environment>/key`. Every hosted environment has state and a key. |
 | `protected` | no | `true` marks the environment as protected from the first start. |
 | `network` | no | The shared network of this hosted environment. `doctor` checks it. Setup writes it from the manifest, or defaults it to `<project>-<environment>`. |
-| `tokens` | yes, at least one | List of `{"name": ..., "digest": <64 hex>, "scope": "read"\|"deploy"\|"admin", "agent": true\|false}`. `name` and `agent` are optional. Digests must be unique across the whole file, and so must names within one entry (letters, digits, `.`, `-`, `_`). Setup writes the first `admin` token here, and `--new-token` adds one. A token here never expires and cannot be revoked through the API: remove it from the file and restart the agent. Every token made with `berthy token create` is in that environment's state instead, and the agent accepts both. A token name is unique across the two for that environment. |
+| `tokens` | yes, at least one | List of `{"name": ..., "digest": <64 hex>, "scope": "read"\|"deploy"\|"admin", "agent": true\|false}`. `name` and `agent` are optional. Digests must be unique across the whole file, and so must names within one entry (letters, digits, `.`, `-`, `_`). Setup writes the first `admin` token here, and `--new-token` adds one. A token here never expires and cannot be revoked through the API: remove it from the file and restart the agent. Every token made with `kedgr token create` is in that environment's state instead, and the agent accepts both. A token name is unique across the two for that environment. |
 
 Example (the digest is a placeholder):
 
@@ -3672,15 +3672,15 @@ Example (the digest is a placeholder):
   "docker_socket": "/var/run/docker.sock",
   "approval_ttl": "15m",
   "cluster": {
-    "state_dir": "/var/lib/berthy/cluster/state",
-    "key_file": "/var/lib/berthy/cluster/key"
+    "state_dir": "/var/lib/kedgr/cluster/state",
+    "key_file": "/var/lib/kedgr/cluster/key"
   },
   "environments": [
     {
       "project": "todo",
       "environment": "prod",
-      "state_dir": "/var/lib/berthy/environments/todo/prod/state",
-      "key_file": "/var/lib/berthy/environments/todo/prod/key",
+      "state_dir": "/var/lib/kedgr/environments/todo/prod/state",
+      "key_file": "/var/lib/kedgr/environments/todo/prod/key",
       "protected": true,
       "network": "todo",
       "tokens": [
@@ -3714,44 +3714,46 @@ See [step 11](#connect-an-ai-agent-through-mcp). The ten read-only tools are `li
 
 See [step 12](#step-12-the-terminal-ui).
 
-### Files Berthy leaves on the server
+### Files Kedgr leaves on the server
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/berthy` | The binary. |
-| `/etc/berthy/agent.json` | The agent's configuration. Owner `berthy:berthy`, mode `0600`. `/etc/berthy` is `root:berthy`, mode `0750`. |
-| `/etc/systemd/system/berthy.service` | The service. It runs `berthy agent --config /etc/berthy/agent.json` as the `berthy` user in the `docker` group, with `StateDirectoryMode=0700`. |
-| `/var/lib/berthy/environments/<project>/<environment>/state/` | One hosted environment's state: `state.db` (SQLite), and `compose/<app>/` with each Compose app's stored files and `.env`. |
-| `state.db.prev`, `state.db-wal.prev`, and `state.db.prev.manifest` in each previous state directory | Setup keeps one generation of the database and its WAL when present, along with a manifest of what existed. Owner `berthy`, mode `0600`. The copies can hold encrypted secrets. |
-| `/var/lib/berthy/environments/<project>/<environment>/key` | That environment's encryption key. `berthy:berthy`, mode `0600`. Never uploaded. |
-| `/var/lib/berthy/environments/<project>/<environment>/key.prev` | The key from before the last rotation, kept until the next state snapshot succeeds. `key.next` exists only while a rotation runs. |
+| `/usr/local/bin/kedgr` | The binary. |
+| `/etc/kedgr/agent.json` | The agent's configuration. Owner `kedgr:kedgr`, mode `0600`. `/etc/kedgr` is `root:kedgr`, mode `0750`. |
+| `/etc/systemd/system/kedgr.service` | The service. It runs `kedgr agent --config /etc/kedgr/agent.json` as the `kedgr` user in the `docker` group, with `StateDirectoryMode=0700`. |
+| `/var/lib/kedgr/environments/<project>/<environment>/state/` | One hosted environment's state: `state.db` (SQLite), and `compose/<app>/` with each Compose app's stored files and `.env`. |
+| `state.db.prev`, `state.db-wal.prev`, and `state.db.prev.manifest` in each previous state directory | Setup keeps one generation of the database and its WAL when present, along with a manifest of what existed. Owner `kedgr`, mode `0600`. The copies can hold encrypted secrets. |
+| `/var/lib/kedgr/environments/<project>/<environment>/key` | That environment's encryption key. `kedgr:kedgr`, mode `0600`. Never uploaded. |
+| `/var/lib/kedgr/environments/<project>/<environment>/key.prev` | The key from before the last rotation, kept until the next state snapshot succeeds. `key.next` exists only while a rotation runs. |
 
-Besides these, Berthy creates Docker objects: Swarm services named `<project>-<environment>-<app>-<role>`, Compose projects named `<project>-<environment>-<app>`, role volumes named `<project>-<environment>_<volume>`, one attachable overlay network per hosted environment (default `<project>-<environment>`), a probe helper container and image (`berthy-helper:<hash>`) when a service probe needs it, and the connector service `<project>-<environment>-ingress-connector` when managed ingress is on. Objects it created carry `berthy.project` and `berthy.environment` labels.
+Besides these, Kedgr creates Docker objects: Swarm services named `<project>-<environment>-<app>-<role>`, Compose projects named `<project>-<environment>-<app>`, role volumes named `<project>-<environment>_<volume>`, one attachable overlay network per hosted environment (default `<project>-<environment>`), a probe helper container and image (`kedgr-helper:<hash>`) when a service probe needs it, and the connector service `<project>-<environment>-ingress-connector` when managed ingress is on. Objects it created carry `kedgr.project` and `kedgr.environment` labels.
 
 ---
 
 ## 6. Limits and what is not there yet
 
-- **One agent per server, any number of hosted environments.** Image apps are Swarm services, so a three-server Swarm cluster needs no redesign, but v1 does not set one up. `berthy setup` starts a single-node Swarm. Joining servers, placement settings and merged views are a later, optional phase.
+- **One agent per server, any number of hosted environments.** Image apps are Swarm services, so a three-server Swarm cluster needs no redesign, but v1 does not set one up. `kedgr setup` starts a single-node Swarm. Joining servers, placement settings and merged views are a later, optional phase.
 - **No upgrade in place from a release before projects.** Move the old configuration, state and key aside, then run setup again ([A server set up before projects](#a-server-set-up-before-projects)).
 - **The agent needs at least one hosted environment.** After `destroy`, [use setup to remove a hosted environment](#more-than-one-project-or-environment-on-a-server) when the server still hosts another pair. Removing the final pair requires decommissioning the server separately.
 - **Host ports are shared** by everything on a server. Two hosted environments cannot both publish the same host port.
 - **No finer grant than `admin` for host access through Compose.** A deploy that reaches the host with an `admin` token is root-equivalent on its server (see [Token scopes](#token-scopes)); on a protected environment, a token marked `agent` still waits for a person's approval and cannot approve its own deploy.
 - **Plain HTTP over a private network.** The agent has no TLS. It relies on the private network for encryption and authenticates every request with a token. Do not expose its port to the internet.
-- **No proxy and no certificates.** Berthy ships no reverse proxy. Public traffic enters through Cloudflare Tunnel (managed) or an app you run yourself.
-- **Limited secret interpolation.** A template (`env.template`) joins secrets into one value with `${NAME}` only: no defaults, no nesting, no URL encoding and no references to variables. Berthy can make a random secret on the server with `berthy secret generate`. See step 2 and [generating a random secret](#generate-a-random-secret).
-- **Secrets live in the agent's store.** There is no external secret manager. Remote `berthy setup` saves a copy of the encryption key under `~/.berthy/keys`; store another in a password manager or vault.
-- **No `berthy update`.** Upgrade the agent by running `berthy setup` again with a newer CLI.
-- **No starter manifest.** There is no command that writes one. Start from `examples/todo` and check it with `berthy config validate`.
-- **No web UI, and no long-term logs or metrics.** Berthy keeps the last hour of metrics in memory and stores no logs. Export metrics over OpenTelemetry and send logs to a backend of your choice.
+- **No proxy and no certificates.** Kedgr ships no reverse proxy. Public traffic enters through Cloudflare Tunnel (managed) or an app you run yourself.
+- **Limited secret interpolation.** A template (`env.template`) joins secrets into one value with `${NAME}` only: no defaults, no nesting, no URL encoding and no references to variables. Kedgr can make a random secret on the server with `kedgr secret generate`. See step 2 and [generating a random secret](#generate-a-random-secret).
+- **Secrets live in the agent's store.** There is no external secret manager. Remote `kedgr setup` saves a copy of the encryption key under `~/.kedgr/keys`; store another in a password manager or vault.
+- **No `kedgr update`.** Upgrade the agent by running `kedgr setup` again with a newer CLI.
+- **No starter manifest.** There is no command that writes one. Start from `examples/todo` and check it with `kedgr config validate`.
+- **No web UI, and no long-term logs or metrics.** Kedgr keeps the last hour of metrics in memory and stores no logs. Export metrics over OpenTelemetry and send logs to a backend of your choice.
 - **Telegram and one HTTP webhook are the only alert channels.** Email, Slack and the others are reached through the webhook.
 - **Images are not built.** CI builds and pushes them.
 - **A Compose app has no automatic rollback, no `scale` and no `--version`.** `exec` works on a Compose app with `--service`. A Compose `build:` is refused.
 - **`hostnames` only on image apps.** Compose services are published by a rule you add in Cloudflare.
-- **Release downloads need a published release of that version.** The repository's release workflow publishes one when a version tag (`v*`) is pushed, with the `berthy-<os>-<arch>` CLIs, `checksums.txt`, its signature `checksums.txt.sig` and a provenance attestation for each binary. A release publishes only a commit whose CI run succeeded, and the workflow can also be run by hand as a dry run that signs with a key made for that run and publishes nothing. A Linux CLI of the server's architecture uploads itself. A release CLI on another platform downloads its own version from the release site (`BERTHY_RELEASE_URL` overrides it) and installs it only when its signed checksum matches (see "Verifying a release"). A development build on another platform, or a version with no published release, uses `--binary <path>` instead.
+- **Release downloads need a published release of that version.** The repository's release workflow publishes one when a version tag (`v*`) is pushed, with the `kedgr-<os>-<arch>` CLIs, `checksums.txt`, its signature `checksums.txt.sig` and a provenance attestation for each binary. A release publishes only a commit whose CI run succeeded, and the workflow can also be run by hand as a dry run that signs with a key made for that run and publishes nothing. A Linux CLI of the server's architecture uploads itself. A release CLI on another platform downloads its own version from the release site (`KEDGR_RELEASE_URL` overrides it) and installs it only when its signed checksum matches (see "Verifying a release"). A development build on another platform, or a version with no published release, uses `--binary <path>` instead.
 - **A scheduled restore drill is not built.** You verify restores by hand (steps 10 and 15).
 
 #### Not verified against real services
+
+The runs below predate the rename to Kedgr and name commands and files as they were then.
 
 Berthy's own tests and the phase verification records (`docs/phase-*-verification.md`) ran against a real Docker Swarm, a real registry and fixtures. On 2026-11-17 the owner also ran Berthy by hand against real services:
 

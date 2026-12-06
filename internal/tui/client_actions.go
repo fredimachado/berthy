@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -131,7 +131,7 @@ func (c *client) send(id int, path string, body any) tea.Cmd {
 			return c.actionFail(id, err)
 		}
 		switch {
-		case status == http.StatusAccepted && (header.Get("Berthy-Approval") == "pending" || hasApprovalMarker(data)):
+		case status == http.StatusAccepted && (header.Get("Kedgr-Approval") == "pending" || hasApprovalMarker(data)):
 			var held api.ApprovalHeld
 			if json.Unmarshal(data, &held) != nil || held.ID == "" {
 				return actionErrMsg{id: id, text: "invalid agent response"}
@@ -161,7 +161,7 @@ func (c *client) cancelOperation(id int, opID string) tea.Cmd {
 			return cancelMsg{id: id, kind: cancelUnreachable, text: "the agent cannot be reached: nothing was cancelled that the agent has not confirmed"}
 		}
 		switch {
-		case status == http.StatusAccepted && (header.Get("Berthy-Approval") == "pending" || hasApprovalMarker(data)):
+		case status == http.StatusAccepted && (header.Get("Kedgr-Approval") == "pending" || hasApprovalMarker(data)):
 			var held api.ApprovalHeld
 			if json.Unmarshal(data, &held) != nil || held.ID == "" {
 				return cancelMsg{id: id, kind: cancelUnreachable, text: "invalid agent response"}

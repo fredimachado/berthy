@@ -5,23 +5,23 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export E2E_ROOT=$tmp PROJECT=shop ENVN=stage
 mkdir -p "$tmp/bin" "$tmp/logs"
-cat >"$tmp/bin/berthy" <<'STUB'
+cat >"$tmp/bin/kedgr" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$E2E_ROOT/calls"
 if [ "${FAIL_CAPTURE:-0}" = 1 ]; then exit 1; fi
 printf '{"diagnostics":[]}\n'
 STUB
-chmod +x "$tmp/bin/berthy"
+chmod +x "$tmp/bin/kedgr"
 . "$root/test/e2e/lib.sh"
 id=0123456789abcdef0123456789abcdef
-out=$'failed\ndiagnostics: berthy diagnostics '"$id"' -e other --project store'
+out=$'failed\ndiagnostics: kedgr diagnostics '"$id"' -e other --project store'
 expect_code failure 0 1 "$out"
 expect_contains repeated "$out" missing
 [ "$(wc -l <"$tmp/calls")" -eq 1 ]
 [ "$(cat "$tmp/calls")" = "diagnostics -e other --config $tmp/run/admin.json $id --project store --json" ]
 [ "$(cat "$tmp/logs/diagnostics-$id.json")" = '{"diagnostics":[]}' ]
 eq_id=22222222222222222222222222222222
-eq_out=$'failed\ndiagnostics: berthy diagnostics '"$eq_id"' -e stage --project shop'
+eq_out=$'failed\ndiagnostics: kedgr diagnostics '"$eq_id"' -e stage --project shop'
 expect_eq equality expected "$eq_out"
 last=$(tail -n 1 "$tmp/calls")
 if [ "$last" != "diagnostics -e stage --config $tmp/run/admin.json $eq_id --project shop --json" ]; then
@@ -30,7 +30,7 @@ if [ "$last" != "diagnostics -e stage --config $tmp/run/admin.json $eq_id --proj
 fi
 [ "$(cat "$tmp/logs/diagnostics-$eq_id.json")" = '{"diagnostics":[]}' ]
 export FAIL_CAPTURE=1
-fail capture "diagnostics: berthy diagnostics 11111111111111111111111111111111 -e stage --project shop"
+fail capture "diagnostics: kedgr diagnostics 11111111111111111111111111111111 -e stage --project shop"
 [ "$E2E_FAILS" -eq 4 ]
 [ "$(wc -l <"$tmp/calls")" -eq 3 ]
 cat >"$tmp/bin/docker" <<'STUB'

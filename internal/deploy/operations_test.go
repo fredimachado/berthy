@@ -1,18 +1,18 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -23,7 +23,7 @@ import (
 )
 
 func TestRuntimeChangePreservesSpecAndSetsGeneration(t *testing.T) {
-	original := json.RawMessage(`{"Name":"app-web","Labels":{"berthy.app":"app","custom":"keep"},"TaskTemplate":{"ForceUpdate":7,"ContainerSpec":{"Image":"image@sha256:aa","Env":["TOKEN=hidden"],"Labels":{"berthy.app":"app"}}},"Mode":{"Replicated":{"Replicas":2}}}`)
+	original := json.RawMessage(`{"Name":"app-web","Labels":{"kedgr.app":"app","custom":"keep"},"TaskTemplate":{"ForceUpdate":7,"ContainerSpec":{"Image":"image@sha256:aa","Env":["TOKEN=hidden"],"Labels":{"kedgr.app":"app"}}},"Mode":{"Replicated":{"Replicas":2}}}`)
 	binding := state.Binding{App: "app", Role: "web", Name: "app-web", ServiceID: "id"}
 	desired, n, err := runtimeSpec(original, binding, "shop", "stage", "op", "restart", nil)
 	if err != nil || n != 2 {
@@ -34,7 +34,7 @@ func TestRuntimeChangePreservesSpecAndSetsGeneration(t *testing.T) {
 		t.Fatal("invalid spec")
 	}
 	task := v["TaskTemplate"].(map[string]any)
-	if task["ForceUpdate"] != float64(8) || task["ContainerSpec"].(map[string]any)["Labels"].(map[string]any)["berthy.operation"] != "op" || v["Labels"].(map[string]any)["custom"] != "keep" {
+	if task["ForceUpdate"] != float64(8) || task["ContainerSpec"].(map[string]any)["Labels"].(map[string]any)["kedgr.operation"] != "op" || v["Labels"].(map[string]any)["custom"] != "keep" {
 		t.Fatalf("lost values: %s", desired)
 	}
 	count := 3
@@ -88,7 +88,7 @@ func TestRuntimeRejectsForeignIdentityAndBadCount(t *testing.T) {
 
 func TestRuntimeRejectsAServiceOfAnotherProject(t *testing.T) {
 	b := state.Binding{App: "app", Role: "web", Name: "name"}
-	spec := json.RawMessage(`{"Name":"name","Labels":{"berthy.project":"other"},"TaskTemplate":{"ContainerSpec":{}},"Mode":{"Replicated":{"Replicas":1}}}`)
+	spec := json.RawMessage(`{"Name":"name","Labels":{"kedgr.project":"other"},"TaskTemplate":{"ContainerSpec":{}},"Mode":{"Replicated":{"Replicas":1}}}`)
 	one := 1
 	if _, _, err := runtimeSpec(spec, b, "shop", "stage", "op", "scale", &one); err == nil {
 		t.Fatal("accepted service of another project")
@@ -168,7 +168,7 @@ func (f *runtimeEngine) ServiceTasks(context.Context, string) ([]engine.ServiceT
 		if i > 0 {
 			container = fmt.Sprintf("container%d", i+1)
 		}
-		tasks[i] = engine.ServiceTask{ServiceID: "id", DesiredState: "running", State: "running", Slot: uint64(i + 1), ContainerID: container, Labels: map[string]string{"berthy.operation": f.op}}
+		tasks[i] = engine.ServiceTask{ServiceID: "id", DesiredState: "running", State: "running", Slot: uint64(i + 1), ContainerID: container, Labels: map[string]string{"kedgr.operation": f.op}}
 	}
 	return tasks, nil
 }
@@ -485,7 +485,7 @@ func TestRestartRefusesAServiceOfAnotherProjectThanTheAppliedRelease(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec := `{"Name":"app-web","Labels":{"berthy.project":"` + label + `"},"TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`
+			spec := `{"Name":"app-web","Labels":{"kedgr.project":"` + label + `"},"TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`
 			f := &runtimeEngine{store: s, op: op.ID, spec: json.RawMessage(spec)}
 			c := Controller{Store: s, Engine: f, Environment: "stage"}
 			out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
@@ -547,7 +547,7 @@ func TestPruneKeepsReferencedImages(t *testing.T) {
 	}
 }
 func (f *runtimeEngine) InspectContainer(context.Context, string) (engine.ContainerSnapshot, error) {
-	return engine.ContainerSnapshot{ID: "container", Running: true, Labels: map[string]string{"berthy.operation": f.op}}, nil
+	return engine.ContainerSnapshot{ID: "container", Running: true, Labels: map[string]string{"kedgr.operation": f.op}}, nil
 }
 func (f *runtimeEngine) Exec(context.Context, string, []string) (engine.ExecResult, error) {
 	return engine.ExecResult{Output: []byte("token=secret-value"), ExitCode: 7}, nil
@@ -580,7 +580,7 @@ func TestExecStoresRedactedOutputPrivately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":%q}}}}`, op.ID)
+	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":%q}}}}`, op.ID)
 	f := &runtimeEngine{store: s, op: op.ID, spec: []byte(spec)}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
 	out := c.runExec(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{App: "app", Command: []string{"echo", "one arg"}}})
@@ -760,7 +760,7 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Berthy records an image only while the operation that pulled it runs.
+	// Kedgr records an image only while the operation that pulled it runs.
 	if err = s.RecordImageAcquired(ctx, "old", "id-old"); err != nil {
 		t.Fatal(err)
 	}
@@ -773,9 +773,9 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 	}
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{
 		{ID: "id-old", RepoDigests: []string{"old"}},
-		{ID: "id-helper", RepoTags: []string{"berthy-helper:7da690fcc280"}},
+		{ID: "id-helper", RepoTags: []string{"kedgr-helper:7da690fcc280"}},
 	}, containers: []engine.InventoryContainer{
-		{ID: "helper", ImageID: "id-helper", Labels: map[string]string{"berthy.helper": "probe", "berthy.environment": "stage"}},
+		{ID: "helper", ImageID: "id-helper", Labels: map[string]string{"kedgr.helper": "probe", "kedgr.environment": "stage"}},
 	}}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
 	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
@@ -786,7 +786,7 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 
 func TestPruneOnlyStoppedMatchingHook(t *testing.T) {
 	h := state.CompletedOneOff{ID: "one", OperationID: "op", Role: "pre_hook"}
-	good := engine.ContainerSnapshot{ID: "one", Labels: map[string]string{"berthy.environment": "stage", "berthy.operation": "op", "berthy.oneoff": "pre_hook"}}
+	good := engine.ContainerSnapshot{ID: "one", Labels: map[string]string{"kedgr.environment": "stage", "kedgr.operation": "op", "kedgr.oneoff": "pre_hook"}}
 	if !ownedFinishedHook(good, h, scope.ID{Environment: "stage"}) {
 		t.Fatal("owned stopped hook rejected")
 	}
@@ -804,8 +804,8 @@ func TestPruneOnlyStoppedMatchingHook(t *testing.T) {
 func TestAFinishedHookOfAnotherEnvironmentIsNotOurs(t *testing.T) {
 	h := state.CompletedOneOff{ID: "one", OperationID: "op", Role: "pre_hook"}
 	for _, labels := range []map[string]string{
-		{"berthy.project": "blog", "berthy.environment": "stage", "berthy.operation": "op", "berthy.oneoff": "pre_hook"},
-		{"berthy.project": "shop", "berthy.environment": "prod", "berthy.operation": "op", "berthy.oneoff": "pre_hook"},
+		{"kedgr.project": "blog", "kedgr.environment": "stage", "kedgr.operation": "op", "kedgr.oneoff": "pre_hook"},
+		{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.operation": "op", "kedgr.oneoff": "pre_hook"},
 	} {
 		if ownedFinishedHook(engine.ContainerSnapshot{ID: "one", Labels: labels}, h, scope.ID{Project: "shop", Environment: "stage"}) {
 			t.Errorf("foreign hook accepted: %v", labels)
@@ -857,7 +857,7 @@ func TestPruneRemovesOnlyJournaledStoppedHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &hookPruneEngine{pruneEngine: &pruneEngine{runtimeEngine: &runtimeEngine{}}, container: engine.ContainerSnapshot{ID: "hook", Labels: map[string]string{"berthy.environment": "stage", "berthy.operation": previous.ID, "berthy.oneoff": "pre_hook"}}}
+	f := &hookPruneEngine{pruneEngine: &pruneEngine{runtimeEngine: &runtimeEngine{}}, container: engine.ContainerSnapshot{ID: "hook", Labels: map[string]string{"kedgr.environment": "stage", "kedgr.operation": previous.ID, "kedgr.oneoff": "pre_hook"}}}
 	c := Controller{Store: s, Engine: f, Environment: "stage"}
 	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.deleted) != 1 || f.deleted[0] != "hook" {
@@ -886,7 +886,7 @@ func TestWaitWithoutRoleChecksAllBindings(t *testing.T) {
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "app", Manifest: []byte(`{"apps":{"app":{"kind":"image","roles":{"a":{},"b":{}}}}}`), Bindings: bindings}}); err != nil {
 		t.Fatal(err)
 	}
-	fake := &runtimeEngine{op: "generation", spec: []byte(`{"Name":"one","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":"generation"}}},"Mode":{"Replicated":{"Replicas":1}}}`)}
+	fake := &runtimeEngine{op: "generation", spec: []byte(`{"Name":"one","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"generation"}}},"Mode":{"Replicated":{"Replicas":1}}}`)}
 	c := Controller{Store: s, Engine: fake}
 	deadline, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
@@ -911,7 +911,7 @@ func waitFixture(t *testing.T) *state.Store {
 	return s
 }
 
-// A role stopped by scale --replicas 0 has no replicas and no berthy.operation label, and is ready at once.
+// A role stopped by scale --replicas 0 has no replicas and no kedgr.operation label, and is ready at once.
 func TestWaitReturnsAtOnceForStoppedRole(t *testing.T) {
 	c := Controller{Store: waitFixture(t), Engine: &runtimeEngine{spec: []byte(`{"Name":"one","TaskTemplate":{"ContainerSpec":{}},"Mode":{"Replicated":{"Replicas":0}}}`)}}
 	deadline, cancel := context.WithTimeout(context.Background(), testWait)
@@ -1029,7 +1029,7 @@ func TestExecPlanNamesTheCommandSoAPersonCanReviewIt(t *testing.T) {
 	if err = s.Finish(ctx, first.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "app", Manifest: []byte(runtimeTestManifest), Bindings: []state.Binding{{App: "app", Role: "web", Name: "app-web", ServiceID: "id"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"berthy.operation":%q}}}}`, first.ID)
+	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":%q}}}}`, first.ID)
 	c := Controller{Store: s, Engine: &runtimeEngine{store: s, op: first.ID, spec: []byte(spec)}, Environment: "stage"}
 	plan, err := c.Plan(ctx, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "exec", App: "app", Command: []string{"rm", "-rf", "/data"}}})
 	if err != nil {

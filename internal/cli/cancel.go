@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 // cancelPoll is how often "cancel" asks whether the operation it cancelled has ended, and cancelWait how long it waits: taking a
@@ -63,7 +63,7 @@ func reportCancel(ctx context.Context, client *http.Client, base *url.URL, prefi
 		}
 		if time.Now().After(deadline) {
 			progress.Close()
-			fmt.Fprintf(errout, "operation %s has not ended yet; see berthy lock status\n", terminalSafe(plan.OperationID))
+			fmt.Fprintf(errout, "operation %s has not ended yet; see kedgr lock status\n", terminalSafe(plan.OperationID))
 			return 1
 		}
 		select {

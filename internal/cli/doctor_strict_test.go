@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/keycopy"
-	"berthy/internal/scope"
+	"kedgr/internal/keycopy"
+	"kedgr/internal/scope"
 )
 
 func TestDoctorJSONRejectsRepeatedKeyID(t *testing.T) {
@@ -31,7 +31,7 @@ func TestDoctorDoesNotTreatKEYIDAsKeyID(t *testing.T) {
 	oldHome := KeyHome
 	KeyHome = func() (string, error) { return home, nil }
 	t.Cleanup(func() { KeyHome = oldHome })
-	dir := filepath.Join(home, ".berthy", "keys")
+	dir := filepath.Join(home, ".kedgr", "keys")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ meminfo="$RUN/meminfo"
 
 cleanup() {
   local label
-  label=$(d inspect -f '{{index .Config.Labels "berthy.e2e.fixture"}}' "$name" 2>/dev/null) || return 0
+  label=$(d inspect -f '{{index .Config.Labels "kedgr.e2e.fixture"}}' "$name" 2>/dev/null) || return 0
   [ "$label" = "$owner" ] || return 0
   d rm -f "$name" >/dev/null 2>&1 || echo "could not remove memory agent fixture" >&2
 }
@@ -43,7 +43,7 @@ groups=()
 for group in $(id -G); do groups+=(--group-add "$group"); done
 socket_group=$(stat -c '%g' "$SOCK") || exit 1
 groups+=(--group-add "$socket_group")
-out=$(d create --name "$name" --label "berthy.e2e.fixture=$owner" --network host \
+out=$(d create --name "$name" --label "kedgr.e2e.fixture=$owner" --network host \
   --user "$(id -u):$(id -g)" "${groups[@]}" \
   --mount "type=bind,src=$BIN,dst=$BIN,readonly" \
   --mount "type=bind,src=$RUN,dst=$RUN" \
@@ -78,7 +78,7 @@ out=$(adm checks --cluster --json 2>&1); code=$?
 expect_code "read checks after passing memory sample" 0 "$code" "$out"
 expect_eq "memory retains its warning and detail" 'warning 9.9% available' \
   "$(jq -r '.[] | select(.name == "memory") | "\(.state) \(.detail)"' <<< "$out")"
-label=$(d inspect -f '{{index .Config.Labels "berthy.e2e.fixture"}}' "$name" 2>/dev/null) || label=
+label=$(d inspect -f '{{index .Config.Labels "kedgr.e2e.fixture"}}' "$name" 2>/dev/null) || label=
 if [ "$label" != "$owner" ]; then
   fail "remove memory agent fixture" "container label is missing or foreign"
 elif d rm -f "$name" >/dev/null; then

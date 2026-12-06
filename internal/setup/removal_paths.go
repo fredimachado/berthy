@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"berthy/internal/agent"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 type fileIdentity struct {
@@ -191,7 +191,7 @@ owned_entry() {
   [ "$4" = 700 ] || [ "$5" -eq 1 ]
   printf '%s %s\n' "$1" "$2"
 }
-owner=$(id -u berthy)
+owner=$(id -u kedgr)
 `
 	script += "owned_entry " + shellQuote(rec.StateDir) + " 700 directory required\n"
 	for i, p := range paths[1:] {

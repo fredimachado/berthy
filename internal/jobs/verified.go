@@ -3,7 +3,7 @@ package jobs
 import (
 	"context"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // VerifiedRelease identifies the image release already verified by an ongoing deployment.

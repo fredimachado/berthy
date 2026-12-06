@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 )
 
 var errLockWaitTerminal = errors.New("terminal event")

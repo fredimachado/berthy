@@ -12,15 +12,15 @@ import (
 )
 
 const Bits = 3072
-const UnsettledLine = "berthy-key-wrap/1 unsettled\n"
-const answerPrefix = "berthy-key-wrap/1 ok "
+const UnsettledLine = "kedgr-key-wrap/1 unsettled\n"
+const answerPrefix = "kedgr-key-wrap/1 ok "
 
 var (
 	ErrPublicKey = errors.New("not a wrapping key")
 	ErrAnswer    = errors.New("not a wrapped key")
 	ErrUnsettled = errors.New("the server's key rotation is not finished")
 )
-var label = []byte("berthy key copy v1")
+var label = []byte("kedgr key copy v1")
 
 type Private struct{ key *rsa.PrivateKey }
 
@@ -102,7 +102,7 @@ func (p *Private) Unwrap(answer []byte) ([]byte, error) {
 	if !ok {
 		return nil, ErrAnswer
 	}
-	if string(b) == "berthy-key-wrap/1 unsettled" {
+	if string(b) == "kedgr-key-wrap/1 unsettled" {
 		return nil, ErrUnsettled
 	}
 	if !bytes.HasPrefix(b, []byte(answerPrefix)) {

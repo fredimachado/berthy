@@ -14,10 +14,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // cancelFake is the diagnostics fake with the waits a cancel interrupts: a pull that never ends, a command that runs until it is
@@ -502,7 +502,7 @@ func TestCancelAfterTheMigrationStillRestoresWhileWaitingForHealth(t *testing.T)
 	var once sync.Once
 	f.tasksFor = func(generation, image string) []engine.ServiceTask {
 		if generation == first.ID {
-			return []engine.ServiceTask{{ID: "old", ContainerID: "old-c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
+			return []engine.ServiceTask{{ID: "old", ContainerID: "old-c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: image}}
 		}
 		once.Do(func() { close(waiting) })
 		return nil
@@ -536,7 +536,7 @@ func TestCancelWhileWaitingForHealthRestoresThePreviousVersion(t *testing.T) {
 	var once sync.Once
 	f.tasksFor = func(generation, image string) []engine.ServiceTask {
 		if generation == first.ID {
-			return []engine.ServiceTask{{ID: "old", ContainerID: "old-c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
+			return []engine.ServiceTask{{ID: "old", ContainerID: "old-c", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: image}}
 		}
 		once.Do(func() { close(waiting) })
 		return nil
@@ -754,7 +754,7 @@ func (f *cancelRaceEngine) ServiceTasks(ctx context.Context, id string) ([]engin
 		return nil, ctx.Err()
 	}
 	for _, task := range tasks {
-		if task.Labels["berthy.operation"] == f.want {
+		if task.Labels["kedgr.operation"] == f.want {
 			f.once.Do(func() {
 				close(f.entered)
 				select {

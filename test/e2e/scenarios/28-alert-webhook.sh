@@ -171,14 +171,14 @@ req=$(printf '%s' "$requests" | jq -c '.[0]')
 first_test=$(printf '%s' "$req" | jq -c '.body | fromjson')
 expect_eq "the test alert names the project" "$PROJECT" "$(printf '%s' "$first_test" | jq -r '.project')"
 expect_eq "the test alert names the environment" "$ENVN" "$(printf '%s' "$first_test" | jq -r '.environment')"
-expect_eq "the test alert text names its identity" "🧪 $PROJECT/$ENVN test alert from berthy" "$(printf '%s' "$first_test" | jq -r '.text')"
+expect_eq "the test alert text names its identity" "🧪 $PROJECT/$ENVN test alert from kedgr" "$(printf '%s' "$first_test" | jq -r '.text')"
 expect_eq "the test alert uses POST" POST "$(printf '%s' "$req" | jq -r '.method')"
 expect_eq "the POST goes to the path of the URL secret" "$hook_path" "$(printf '%s' "$req" | jq -r '.path')"
 expect_eq "the POST carries the header of the headers secret" "$hook_header" "$(printf '%s' "$req" | jq -r '.headers.Authorization[0]')"
 expect_eq "the POST is JSON" application/json "$(printf '%s' "$req" | jq -r '.headers["Content-Type"][0]')"
 expect_eq "the test alert says kind test" test "$(printf '%s' "$req" | jq -r '.body | fromjson | .kind')"
-expect_eq "the test alert gives the same text as Telegram" "$(tg_messages | jq -r '[.[] | select(.text | contains("test alert from berthy"))][0].text')" "$(printf '%s' "$req" | jq -r '.body | fromjson | .text')"
-expect_tg_count "Telegram got one test alert" 1 "test alert from berthy"
+expect_eq "the test alert gives the same text as Telegram" "$(tg_messages | jq -r '[.[] | select(.text | contains("test alert from kedgr"))][0].text')" "$(printf '%s' "$req" | jq -r '.body | fromjson | .text')"
+expect_tg_count "Telegram got one test alert" 1 "test alert from kedgr"
 
 # 3. A deploy that fails is one POST of kind deploy and one Telegram message.
 tg_reset
@@ -323,7 +323,7 @@ done
 # Both projects send test alerts to the same destination with the same environment name.
 peer="$PROJECT-two"
 add_environment "$peer" "$ENVN" || exit 1
-cat > "$(env_dir "$peer" "$ENVN")/berthy.yml" <<YML
+cat > "$(env_dir "$peer" "$ENVN")/kedgr.yml" <<YML
 project: $peer
 alerts:
   webhook:

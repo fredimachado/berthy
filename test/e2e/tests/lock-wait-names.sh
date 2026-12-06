@@ -8,7 +8,7 @@ export E2E_ROOT=$test_root
 . "$(dirname "$0")/../lib.sh"
 mkdir -p "$E2E_ROOT/bin" "$MAN"
 "$go_bin" build -o "$NAMES_BIN" "$REPO/test/e2e/fixture-names" || exit 1
-cat > "$MAN/berthy.yml" <<'YML'
+cat > "$MAN/kedgr.yml" <<'YML'
 project: shop
 network: net
 apps:

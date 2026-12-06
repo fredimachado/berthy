@@ -119,7 +119,7 @@ apps:
     env:
 ` + env
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(input), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return Load(dir, "dev")
@@ -150,7 +150,7 @@ func TestAMalformedTemplateIsRefusedWithItsLocation(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	p := ps[0]
-	if p.Path != "apps.api.env.template.BAD" || p.File != "berthy.yml" || p.Line != 12 || !strings.Contains(p.Message, "offset 1") {
+	if p.Path != "apps.api.env.template.BAD" || p.File != "kedgr.yml" || p.Line != 12 || !strings.Contains(p.Message, "offset 1") {
 		t.Fatalf("problem %+v", p)
 	}
 }
@@ -159,7 +159,7 @@ func TestAMalformedTemplateIsRefusedWithItsLocation(t *testing.T) {
 // rules of a secret name, including the reserved ones.
 func TestATemplateChecksItsVariableAndItsSecrets(t *testing.T) {
 	for name, env := range map[string]string{
-		"reserved variable":   "      template:\n        BERTHY_X: \"${A}\"\n",
+		"reserved variable":   "      template:\n        KEDGR_X: \"${A}\"\n",
 		"bad variable":        "      template:\n        1X: \"${A}\"\n",
 		"tunnel token secret": "      template:\n        X: \"${TUNNEL_TOKEN}\"\n",
 		"NUL":                 "      template:\n        X: \"a\\0${A}\"\n",

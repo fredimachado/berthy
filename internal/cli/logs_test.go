@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/logs"
+	"kedgr/internal/logs"
 )
 
 func TestMalformedResponseDoesNotRevealToken(t *testing.T) {
 	token := "bty.demo.lab." + strings.Repeat("a", 64)
-	t.Setenv("BERTHY_TEST_SECRET", token)
+	t.Setenv("KEDGR_TEST_SECRET", token)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestMalformedResponseDoesNotRevealToken(t *testing.T) {
 		}
 	}()
 	path := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(path, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"lab":{"url":"http://%s","token_env":"BERTHY_TEST_SECRET"}}}}}`, ln.Addr())), 0600)
+	os.WriteFile(path, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"lab":{"url":"http://%s","token_env":"KEDGR_TEST_SECRET"}}}}}`, ln.Addr())), 0600)
 	var out, errout bytes.Buffer
 	if Run([]string{"ps", "-e", "lab", "--config", path}, &out, &errout) == 0 {
 		t.Fatal("expected error")
@@ -152,9 +152,9 @@ func TestLogsPrintsLogLinesUnlessJSON(t *testing.T) {
 		fmt.Fprint(w, body)
 	}))
 	defer srv.Close()
-	t.Setenv("BERTHY_TEST_LOGS_TOKEN", "bty.demo.lab."+strings.Repeat("a", 64))
+	t.Setenv("KEDGR_TEST_LOGS_TOKEN", "bty.demo.lab."+strings.Repeat("a", 64))
 	path := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(path, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"lab":{"url":%q,"token_env":"BERTHY_TEST_LOGS_TOKEN"}}}}}`, srv.URL)), 0600)
+	os.WriteFile(path, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"lab":{"url":%q,"token_env":"KEDGR_TEST_LOGS_TOKEN"}}}}}`, srv.URL)), 0600)
 	var out, errout bytes.Buffer
 	if code := Run([]string{"logs", "api", "-e", "lab", "--config", path}, &out, &errout); code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())

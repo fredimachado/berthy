@@ -29,7 +29,7 @@ done
 for version in v1 v2; do
   "$DOCKER_BIN" build --pull=false --tag "127.0.0.1:15001/berthy-phase2/web:$version" - <<EOF
 FROM nginx:alpine
-LABEL berthy.test.version=$version
+LABEL kedgr.test.version=$version
 EOF
 done
 if "$needs_fakeserver"; then

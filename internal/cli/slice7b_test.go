@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 func TestOriginPathsAreTerminalSafe(t *testing.T) {
@@ -24,7 +24,7 @@ func TestOriginPathsAreTerminalSafe(t *testing.T) {
 func TestUsageStyleAfterModeResolution(t *testing.T) {
 	var out, errs bytes.Buffer
 	slice5Destination(t, &errs)
-	t.Setenv("BERTHY_ENV", "")
+	t.Setenv("KEDGR_ENV", "")
 	for _, args := range [][]string{{"ps", "--bad", "--json"}, {"ps", "--json", "--bad"}, {"deploy", "--bad", "--json"}, {"deploy", "--json", "--bad"}} {
 		errs.Reset()
 		if code := Run(args, &out, &errs); code != 2 || errs.String() != "unknown flag --bad\n" {
@@ -35,12 +35,12 @@ func TestUsageStyleAfterModeResolution(t *testing.T) {
 		errs.Reset()
 		code := Run(args, &out, &errs)
 		want := "flag provided but not defined: -bad\n" +
-			"usage: berthy setup -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME] [--listen ADDRESS:PORT] [--network NAME] [--protected]\n" +
+			"usage: kedgr setup -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME] [--listen ADDRESS:PORT] [--network NAME] [--protected]\n" +
 			"                    [--manifest-dir DIR] [--binary PATH] [--key-file PATH] [--new-token] [--show-token] [--config PATH]\n" +
 			"                    [--no-install-docker] [--cluster-alerts FILE|none] [--dry-run] [--json] [--verbose]\n" +
-			"       berthy setup --cluster-secret NAME -e ENV [--host USER@SERVER | --server NAME | --local]\n" +
+			"       kedgr setup --cluster-secret NAME -e ENV [--host USER@SERVER | --server NAME | --local]\n" +
 			"                    [--project NAME] [--manifest-dir DIR] [--dry-run] [--json] [--verbose]\n" +
-			"       berthy setup --remove -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME]\n" +
+			"       kedgr setup --remove -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME]\n" +
 			"                    [--manifest-dir DIR] [--config PATH] [--purge] [--dry-run] [--json] [--verbose]\n"
 		if code != 2 || errs.String() != want {
 			t.Fatalf("%v: %d %q", args, code, errs.String())
@@ -140,7 +140,7 @@ func TestChildJSONArgumentAndBanner(t *testing.T) {
 	if code != exitHeld || !strings.Contains(out.String(), "held for approval") {
 		t.Fatalf("exit %d: %q %q", code, out.String(), errs.String())
 	}
-	if !strings.Contains(errs.String(), "\x1b[35mberthy:\x1b[0m \x1b[1mdemo/dev\x1b[0m") {
+	if !strings.Contains(errs.String(), "\x1b[35mkedgr:\x1b[0m \x1b[1mdemo/dev\x1b[0m") {
 		t.Fatalf("banner %q", errs.String())
 	}
 }

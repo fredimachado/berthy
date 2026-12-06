@@ -26,7 +26,7 @@ func loadWorkerHealth(t *testing.T, role, timeout string) (*Manifest, error) {
 	if timeout != "" {
 		base += "\n    deploy:\n      deploy_timeout: " + timeout
 	}
-	return Load(writeFiles(t, map[string]string{"berthy.yml": base}), "prod")
+	return Load(writeFiles(t, map[string]string{"kedgr.yml": base}), "prod")
 }
 
 func requireHealthProblem(t *testing.T, err error, path, message string) {
@@ -83,15 +83,15 @@ func TestUptimeHealthFormsAndBudget(t *testing.T) {
 	})
 	t.Run("Compose role", func(t *testing.T) {
 		base := strings.Replace(healthApp, "kind: image\n    image: ghcr.io/acme/api", "kind: compose\n    file: compose.yml", 1)
-		_, err := Load(writeFiles(t, map[string]string{"berthy.yml": base + "        health: {uptime: 20s}"}), "prod")
+		_, err := Load(writeFiles(t, map[string]string{"kedgr.yml": base + "        health: {uptime: 20s}"}), "prod")
 		requireHealthProblem(t, err, workerPath+".health.uptime", "image apps")
 	})
 }
 
 func TestUptimeHealthRoundTripAndOverlay(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"berthy.yml": healthApp + `        health: {test: [CMD, 'true'], timeout: 500ms, retries: 4}`,
-		"berthy.prod.yml": `apps:
+		"kedgr.yml": healthApp + `        health: {test: [CMD, 'true'], timeout: 500ms, retries: 4}`,
+		"kedgr.prod.yml": `apps:
   api:
     roles:
       worker:
@@ -151,7 +151,7 @@ func TestUptimeHealthThresholdAndCommandOptions(t *testing.T) {
 }
 
 func TestUptimeAllowsNamedVolumeAtFormerProbePath(t *testing.T) {
-	_, err := loadWorkerHealth(t, "        health: {uptime: 20s}\n        volumes: ['data:/.berthy:ro']", "")
+	_, err := loadWorkerHealth(t, "        health: {uptime: 20s}\n        volumes: ['data:/.kedgr:ro']", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,10 +18,10 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/manifest"
 )
 
 func TestPromotionSourceLookupCancelsBlockedStore(t *testing.T) {
@@ -291,7 +291,7 @@ func TestRunPromotePreview(t *testing.T) {
 			if err := os.WriteFile(config, []byte(cfg), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: demo\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			target, err := agentclient.Resolve(config, agentclient.Selector{Project: "demo", Environment: "prod"})
@@ -396,11 +396,11 @@ func TestPromotionSubmissionRedactsDecodedResponse(t *testing.T) {
 
 func TestPromoteRefusesCheckoutSwitchDuringCapture(t *testing.T) {
 	manifestText := "project: demo\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
-	dir, first := checkoutRepo(t, map[string]string{"berthy.yml": manifestText})
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestText+"# another revision\n"), 0600); err != nil {
+	dir, first := checkoutRepo(t, map[string]string{"kedgr.yml": manifestText})
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestText+"# another revision\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gitRunIn(t, dir, "add", "berthy.yml")
+	gitRunIn(t, dir, "add", "kedgr.yml")
 	gitRunIn(t, dir, "commit", "-q", "-m", "second")
 	second := gitRunIn(t, dir, "rev-parse", "HEAD")
 	gitRunIn(t, dir, "checkout", "-q", "--detach", first)

@@ -1,16 +1,16 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
-	"berthy/internal/manifest"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/manifest"
 	"net/http"
 	"net/http/httptest"
 	"net/url"

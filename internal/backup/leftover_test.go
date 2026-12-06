@@ -7,17 +7,17 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/engine"
+	"kedgr/internal/engine"
 )
 
 func TestRemoveLeftoversRemovesOnlyThisEnvironmentsBackupHelpers(t *testing.T) {
 	f := newFakeDocker()
 	f.inventory = []engine.InventoryContainer{
-		{ID: "a1", State: "running", Names: []string{"/berthy-archive-prod-1"}, Labels: map[string]string{"berthy.environment": "prod", "berthy.helper": "archive"}},
-		{ID: "r1", State: "exited", Labels: map[string]string{"berthy.environment": "prod", "berthy.helper": "restore"}},
-		{ID: "x1", State: "running", Labels: map[string]string{"berthy.environment": "staging", "berthy.helper": "archive"}},
-		{ID: "p1", State: "running", Labels: map[string]string{"berthy.environment": "prod", "berthy.helper": "probe"}},
-		{ID: "u1", State: "running", Labels: map[string]string{"berthy.environment": "prod"}},
+		{ID: "a1", State: "running", Names: []string{"/kedgr-archive-prod-1"}, Labels: map[string]string{"kedgr.environment": "prod", "kedgr.helper": "archive"}},
+		{ID: "r1", State: "exited", Labels: map[string]string{"kedgr.environment": "prod", "kedgr.helper": "restore"}},
+		{ID: "x1", State: "running", Labels: map[string]string{"kedgr.environment": "staging", "kedgr.helper": "archive"}},
+		{ID: "p1", State: "running", Labels: map[string]string{"kedgr.environment": "prod", "kedgr.helper": "probe"}},
+		{ID: "u1", State: "running", Labels: map[string]string{"kedgr.environment": "prod"}},
 		{ID: "u2", State: "running"},
 	}
 	a, logged := newArchiver(f)
@@ -38,7 +38,7 @@ func TestRemoveLeftoversRemovesOnlyThisEnvironmentsBackupHelpers(t *testing.T) {
 	if !slices.Equal(gone, []string{"a1", "r1"}) {
 		t.Fatalf("removed %v", gone)
 	}
-	if len(*logged) != 2 || !strings.Contains((*logged)[0], "berthy-archive-prod-1") {
+	if len(*logged) != 2 || !strings.Contains((*logged)[0], "kedgr-archive-prod-1") {
 		t.Fatalf("log %v", *logged)
 	}
 }
@@ -46,8 +46,8 @@ func TestRemoveLeftoversRemovesOnlyThisEnvironmentsBackupHelpers(t *testing.T) {
 func TestRemoveLeftoversReportsFailuresAndKeepsGoing(t *testing.T) {
 	f := newFakeDocker()
 	f.inventory = []engine.InventoryContainer{
-		{ID: "a1", Labels: map[string]string{"berthy.environment": "prod", "berthy.helper": "archive"}},
-		{ID: "a2", Labels: map[string]string{"berthy.environment": "prod", "berthy.helper": "archive"}},
+		{ID: "a1", Labels: map[string]string{"kedgr.environment": "prod", "kedgr.helper": "archive"}},
+		{ID: "a2", Labels: map[string]string{"kedgr.environment": "prod", "kedgr.helper": "archive"}},
 	}
 	f.containers["a2"] = &fakeContainer{name: "a2"}
 	a, _ := newArchiver(f)

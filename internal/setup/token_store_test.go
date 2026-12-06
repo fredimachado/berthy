@@ -7,9 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore"
-	"berthy/internal/credstore/credtest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore"
+	"kedgr/internal/credstore/credtest"
 )
 
 func TestTokenStoreStepDryRunSavesNothing(t *testing.T) {

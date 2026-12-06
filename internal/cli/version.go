@@ -7,15 +7,15 @@ import (
 	"runtime"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/version"
 )
 
 func versionFlags(jsonOutput *bool) localFlags {
 	return localFlags{localBoolFlag("--json", jsonOutput)}
 }
 
-// runVersion prints the version of this CLI and its platform: "berthy <version> <os>/<arch>", or with --json an object that
+// runVersion prints the version of this CLI and its platform: "kedgr <version> <os>/<arch>", or with --json an object that
 // also says whether the build is a release. It takes no argument and no flag but --json. It needs no agent.
 func runVersion(args []string, out, errout io.Writer) int {
 	var jsonOutput bool
@@ -32,7 +32,7 @@ func runVersion(args []string, out, errout io.Writer) int {
 		return 2
 	}
 	if !jsonOutput {
-		fmt.Fprintf(out, "berthy %s %s/%s\n", version.String(), runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintf(out, "kedgr %s %s/%s\n", version.String(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	}
 	b, err := json.MarshalIndent(struct {
@@ -76,5 +76,5 @@ func versionNote(agent string) string {
 			return fmt.Sprintf("note: the agent runs %s, this CLI is %s; upgrade this CLI", agent, cliVersion)
 		}
 	}
-	return fmt.Sprintf("note: the agent runs %s, this CLI is %s; berthy setup upgrades the agent", agent, cliVersion)
+	return fmt.Sprintf("note: the agent runs %s, this CLI is %s; kedgr setup upgrades the agent", agent, cliVersion)
 }

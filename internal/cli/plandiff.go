@@ -13,10 +13,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/strictjson"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/strictjson"
 
 	"github.com/distribution/reference"
 )

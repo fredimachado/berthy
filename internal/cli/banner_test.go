@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 // expectedReadOnlyCommands is the approved set that must print no banner. It is independent of production's
@@ -60,7 +60,7 @@ func TestBannerNamesProjectEnvironmentAndAgentBeforeAChange(t *testing.T) {
 	forceStderrTerminal(t, true)
 	var out, errout bytes.Buffer
 	w := writeCatch{Writer: &errout, onWrite: func(p []byte) {
-		if strings.Contains(string(p), "berthy:") {
+		if strings.Contains(string(p), "kedgr:") {
 			askedAtBanner = calls.Load()
 		}
 	}}
@@ -68,7 +68,7 @@ func TestBannerNamesProjectEnvironmentAndAgentBeforeAChange(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())
 	}
-	want := "berthy: demo/dev at " + server.URL
+	want := "kedgr: demo/dev at " + server.URL
 	if !strings.HasPrefix(errout.String(), want+"\n") {
 		t.Fatalf("stderr %q, want prefix %q", errout.String(), want)
 	}
@@ -80,8 +80,8 @@ func TestBannerNamesProjectEnvironmentAndAgentBeforeAChange(t *testing.T) {
 	}
 }
 
-// TestBannerSaysWhenBerthyEnvChoseTheEnvironment: the banner notes when BERTHY_ENV chose the environment.
-func TestBannerSaysWhenBerthyEnvChoseTheEnvironment(t *testing.T) {
+// TestBannerSaysWhenKedgrEnvChoseTheEnvironment: the banner notes when KEDGR_ENV chose the environment.
+func TestBannerSaysWhenKedgrEnvChoseTheEnvironment(t *testing.T) {
 	var calls atomic.Int32
 	server := countingAgent(&calls)
 	defer server.Close()
@@ -90,7 +90,7 @@ func TestBannerSaysWhenBerthyEnvChoseTheEnvironment(t *testing.T) {
 	forceStderrTerminal(t, true)
 	var out, errout bytes.Buffer
 	Run([]string{"lock", "acquire", "-m", "from-env", "--config", cfg}, &out, &errout)
-	want := "berthy: demo/dev at " + server.URL + " (environment from BERTHY_ENV)"
+	want := "kedgr: demo/dev at " + server.URL + " (environment from KEDGR_ENV)"
 	if !strings.HasPrefix(errout.String(), want+"\n") {
 		t.Fatalf("stderr %q, want prefix %q", errout.String(), want)
 	}
@@ -108,10 +108,10 @@ func TestBannerStaysOffStdoutWithJSON(t *testing.T) {
 	if code := Run([]string{"lock", "release", "-e", "dev", "--config", cfg, "--json"}, &out, &errout); code != 0 {
 		t.Fatalf("exit %d: %s", code, errout.String())
 	}
-	if !strings.HasPrefix(errout.String(), "berthy: demo/dev at "+server.URL+"\n") {
+	if !strings.HasPrefix(errout.String(), "kedgr: demo/dev at "+server.URL+"\n") {
 		t.Fatalf("stderr %q", errout.String())
 	}
-	if strings.Contains(out.String(), "berthy:") {
+	if strings.Contains(out.String(), "kedgr:") {
 		t.Fatalf("banner leaked to stdout: %q", out.String())
 	}
 	var obj map[string]any
@@ -129,7 +129,7 @@ func TestNoBannerWhenStderrIsNotATerminal(t *testing.T) {
 	forceStderrTerminal(t, false)
 	var out, errout bytes.Buffer
 	Run([]string{"lock", "acquire", "-m", "quiet", "-e", "dev", "--config", cfg}, &out, &errout)
-	if strings.Contains(errout.String(), "berthy:") || strings.Contains(out.String(), "berthy:") {
+	if strings.Contains(errout.String(), "kedgr:") || strings.Contains(out.String(), "kedgr:") {
 		t.Fatalf("banner appeared without a terminal: out=%q err=%q", out.String(), errout.String())
 	}
 }
@@ -158,7 +158,7 @@ func TestReadOnlyCommandsPrintNoBanner(t *testing.T) {
 			args = append(args, "--manifest-dir", dir)
 		}
 		Run(args, &out, &errout)
-		if strings.Contains(errout.String(), "berthy:") {
+		if strings.Contains(errout.String(), "kedgr:") {
 			t.Errorf("%s printed a banner: %q", name, errout.String())
 		}
 	}
@@ -172,7 +172,7 @@ func TestEveryOtherChangeCommandPrintsOne(t *testing.T) {
 	cfg := ingressCLIConfig(t, server.URL)
 	forceStderrTerminal(t, true)
 	withStdin(t, "postgres://db\n")
-	wantPrefix := "berthy: demo/dev at " + server.URL
+	wantPrefix := "kedgr: demo/dev at " + server.URL
 	for _, cc := range bannerCoverageCommands() {
 		if slices.Contains(expectedReadOnlyCommands, cc.name) {
 			continue
@@ -182,7 +182,7 @@ func TestEveryOtherChangeCommandPrintsOne(t *testing.T) {
 		lines := strings.Split(strings.TrimSuffix(errout.String(), "\n"), "\n")
 		bannerLines := 0
 		for _, line := range lines {
-			if strings.HasPrefix(line, "berthy:") {
+			if strings.HasPrefix(line, "kedgr:") {
 				bannerLines++
 				if line != wantPrefix {
 					t.Errorf("%s banner %q, want %q", cc.name, line, wantPrefix)

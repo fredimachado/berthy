@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 func TestProtectedTagDryRunPinsBeforePreview(t *testing.T) {
@@ -221,8 +221,8 @@ func TestProtectedDirtyTagStopsBeforeAnyAgentRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(a.serve))
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
-	dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": "protected: true\n" + versionsManifest})
-	editFile(t, dir, "berthy.yml")
+	dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": "protected: true\n" + versionsManifest})
+	editFile(t, dir, "kedgr.yml")
 	var out, errs bytes.Buffer
 	code := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "stable", "--dry-run"}, &out, &errs)
 	if code == 0 || len(a.calls) != 0 || !strings.Contains(errs.String(), "commit them first") {
@@ -250,7 +250,7 @@ func TestProtectedTagReleaseVersionPreflightRedactsToken(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := ingressCLIConfig(t, server.URL)
-	t.Setenv("BERTHY_TEST_TOKEN", "v0.8.2")
+	t.Setenv("KEDGR_TEST_TOKEN", "v0.8.2")
 	dir := writeAliasDir(t, "protected: true\nmin_version: 0.9.0\n"+versionsManifest)
 	var out, errs bytes.Buffer
 	code := Run([]string{"deploy", "api", "-e", "dev", "--config", cfg, "--manifest-dir", dir, "--version", "stable", "--dry-run"}, &out, &errs)
@@ -322,7 +322,7 @@ func TestProtectedTagPreviewRefusesRedactionCollisions(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(a.serve))
 			defer server.Close()
 			cfg := ingressCLIConfig(t, server.URL)
-			t.Setenv("BERTHY_TEST_TOKEN", tc.token)
+			t.Setenv("KEDGR_TEST_TOKEN", tc.token)
 			dir := writeAliasDir(t, "protected: true\n"+versionsManifest)
 			for _, extra := range [][]string{{}, {"--json"}} {
 				var out, errs bytes.Buffer
@@ -426,11 +426,11 @@ func TestImagePlanAcceptsAdoptionAndIngressShapes(t *testing.T) {
 }
 
 func TestProtectedTagRefusesCheckoutSwitchDuringCapture(t *testing.T) {
-	dir, aHead := checkoutRepo(t, map[string]string{"berthy.yml": "protected: true\n" + versionsManifest, "berthy.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
-	if err := os.WriteFile(filepath.Join(dir, "berthy.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
+	dir, aHead := checkoutRepo(t, map[string]string{"kedgr.yml": "protected: true\n" + versionsManifest, "kedgr.dev.yml": "apps:\n  api:\n    env:\n      plain:\n        MARKER: before\n"})
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.dev.yml"), []byte("apps:\n  api:\n    env:\n      plain:\n        MARKER: after\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gitRunIn(t, dir, "add", "berthy.dev.yml")
+	gitRunIn(t, dir, "add", "kedgr.dev.yml")
 	gitRunIn(t, dir, "commit", "-q", "-m", "second")
 	bHead := gitRunIn(t, dir, "rev-parse", "HEAD")
 	gitRunIn(t, dir, "checkout", "-q", "--detach", aHead)
@@ -488,7 +488,7 @@ func TestSingleTagRejectsMalformedIngressBeforeMutation(t *testing.T) {
 func TestQualifiedSha256HostTagCapturesCheckout(t *testing.T) {
 	image := "sha256:5000/acme/api@sha256:" + strings.Repeat("a", 64)
 	manifestText := strings.Replace(versionsManifest, "image: alpine", "image: sha256:5000/acme/api", 1)
-	dir, head := checkoutRepo(t, map[string]string{"berthy.yml": "protected: true\n" + manifestText})
+	dir, head := checkoutRepo(t, map[string]string{"kedgr.yml": "protected: true\n" + manifestText})
 	a := &selectionAgent{policy: `{"project":"demo","environment":"dev","protected":true,"effective_protected":true}`, resolved: fmt.Sprintf(`{"image":%q,"tag":"stable"}`, image), plan: fmt.Sprintf(`{"app":"api","image":%q,"tag":"stable","roles":["web"]}`, image)}
 	server := httptest.NewServer(http.HandlerFunc(a.serve))
 	defer server.Close()
@@ -533,8 +533,8 @@ func TestGuardedDeployRejectsRestoredCapturedOverlay(t *testing.T) {
 		{"promote absent overlay", "prod", []string{"promote", "api", "--from", "staging", "--dry-run"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			overlay := "berthy." + tc.env + ".yml"
-			dir, _ := checkoutRepo(t, map[string]string{"berthy.yml": "protected: true\n" + versionsManifest, overlay: clean})
+			overlay := "kedgr." + tc.env + ".yml"
+			dir, _ := checkoutRepo(t, map[string]string{"kedgr.yml": "protected: true\n" + versionsManifest, overlay: clean})
 			file := filepath.Join(dir, overlay)
 			var err error
 			if tc.absent {
@@ -552,11 +552,11 @@ func TestGuardedDeployRejectsRestoredCapturedOverlay(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := filepath.Join(t.TempDir(), "config.json")
-			config := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"},"prod":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"},"staging":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL, server.URL, server.URL)
+			config := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"},"prod":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"},"staging":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL, server.URL, server.URL)
 			if err := os.WriteFile(cfg, []byte(config), 0600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("BERTHY_TEST_TOKEN", "fixture-token")
+			t.Setenv("KEDGR_TEST_TOKEN", "fixture-token")
 			old := loadDeployManifest
 			called := false
 			loadDeployManifest = func(dir, env string) (*manifest.Loaded, error) {

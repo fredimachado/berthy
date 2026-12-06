@@ -24,13 +24,13 @@ func TestACommandOnAnAgentWithoutProjectsSaysToUpgradeIt(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	var out, errs bytes.Buffer
 	code := Run([]string{"ps", "-e", "dev", "--config", cfg}, &out, &errs)
-	if code != 1 || !strings.Contains(errs.String(), "the agent runs an older release than this CLI; upgrade it with berthy setup") {
+	if code != 1 || !strings.Contains(errs.String(), "the agent runs an older release than this CLI; upgrade it with kedgr setup") {
 		t.Fatalf("exit %d: %s", code, errs.String())
 	}
 }

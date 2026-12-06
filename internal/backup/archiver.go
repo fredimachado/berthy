@@ -18,10 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/scope"
-	"berthy/internal/volarchive"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/scope"
+	"kedgr/internal/volarchive"
 )
 
 const (
@@ -221,7 +221,7 @@ func (a *Archiver) create(ctx context.Context, kind, volume string) (string, err
 	if _, err = rand.Read(suffix); err != nil {
 		return "", err
 	}
-	name := "berthy-" + kind + "-" + id.Slug() + "-" + hex.EncodeToString(suffix)
+	name := "kedgr-" + kind + "-" + id.Slug() + "-" + hex.EncodeToString(suffix)
 	containerID, err := a.Engine.CreateContainer(ctx, name, spec)
 	if err != nil {
 		return "", fmt.Errorf("helper create failed: %w", err)
@@ -244,7 +244,7 @@ func (a *Archiver) RemoveLeftovers(ctx context.Context) (int, error) {
 	}
 	removed := 0
 	for _, c := range containers {
-		if !(scope.ID{Project: a.Project, Environment: a.Env}).Owns(c.Labels) || (c.Labels["berthy.helper"] != "archive" && c.Labels["berthy.helper"] != "restore") {
+		if !(scope.ID{Project: a.Project, Environment: a.Env}).Owns(c.Labels) || (c.Labels["kedgr.helper"] != "archive" && c.Labels["kedgr.helper"] != "restore") {
 			continue
 		}
 		name := c.ID
@@ -258,7 +258,7 @@ func (a *Archiver) RemoveLeftovers(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		a.log(ctx, "removed leftover helper container %s (%s, %s)", name, c.Labels["berthy.helper"], c.State)
+		a.log(ctx, "removed leftover helper container %s (%s, %s)", name, c.Labels["kedgr.helper"], c.State)
 		removed++
 	}
 	return removed, nil
@@ -295,7 +295,7 @@ func (a *Archiver) removeVolume(ctx context.Context, volume string) bool {
 // in it. The volume is mounted without copying the image's content into it.
 func helperSpec(kind string, id scope.ID, image, volume string) (json.RawMessage, error) {
 	labels := id.Labels()
-	labels["berthy.helper"] = kind
+	labels["kedgr.helper"] = kind
 	mount := map[string]any{
 		"Type":          "volume",
 		"Source":        volume,
@@ -305,7 +305,7 @@ func helperSpec(kind string, id scope.ID, image, volume string) (json.RawMessage
 	}
 	spec := map[string]any{
 		"Image":        image,
-		"Entrypoint":   []string{"/berthy", "volume-archive"},
+		"Entrypoint":   []string{"/kedgr", "volume-archive"},
 		"User":         "0:0",
 		"AttachStdout": true,
 		"AttachStderr": true,
@@ -326,7 +326,7 @@ func helperSpec(kind string, id scope.ID, image, volume string) (json.RawMessage
 	switch kind {
 	case "archive":
 	case "restore":
-		spec["Entrypoint"] = []string{"/berthy", "volume-extract"}
+		spec["Entrypoint"] = []string{"/kedgr", "volume-extract"}
 		spec["AttachStdin"], spec["OpenStdin"], spec["StdinOnce"] = true, true, true
 		host["CapAdd"] = []string{"CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID"}
 		mount["Target"], mount["ReadOnly"] = volarchive.TargetDir, false

@@ -14,10 +14,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/engine"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func openTestStore(t *testing.T) (*state.Store, string, string) {
@@ -1086,7 +1086,7 @@ func TestATimedOutRunThatLeavesNoExecFreesTheJob(t *testing.T) {
 	started := 0
 	r.sched.Runner = runnerFunc(func(context.Context, manifest.Job) (Outcome, error) {
 		started++
-		return Outcome{TimedOut: true, Container: "berthy-job-1"}, nil
+		return Outcome{TimedOut: true, Container: "kedgr-job-1"}, nil
 	})
 	r.settle(ctx)
 	r.clock.Add(time.Minute)

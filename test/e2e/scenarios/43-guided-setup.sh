@@ -12,8 +12,8 @@ export PATH="$FS_HOME/bin:/usr/bin:/bin"
 cfg="$RUN/guided-setup.json"
 bad_dir="$RUN/guided-invalid-manifest"
 mkdir -p "$bad_dir" || exit 1
-base_manifest | awk 'NR == 1 { print; print ""; print "bogus_knob: true"; next } { print }' > "$bad_dir/berthy.yml"
-printf '%s\n' 'berthy.yml:3:1: bogus_knob: unknown field "bogus_knob"' '1 problem' >"$RUN/guided-invalid.want"
+base_manifest | awk 'NR == 1 { print; print ""; print "bogus_knob: true"; next } { print }' > "$bad_dir/kedgr.yml"
+printf '%s\n' 'kedgr.yml:3:1: bogus_knob: unknown field "bogus_knob"' '1 problem' >"$RUN/guided-invalid.want"
 "$BIN" setup --local --dry-run -e "$ENVN" --manifest-dir "$bad_dir" --config "$cfg" >"$RUN/guided-invalid.out" 2>"$RUN/guided-invalid.err"
 code=$?
 expect_code "setup refuses an invalid manifest before connecting" 1 "$code" "$(cat "$RUN/guided-invalid.err")"
@@ -26,7 +26,7 @@ expect_code "config validate refuses the same invalid manifest" 1 "$code" "$(cat
 if cmp -s "$RUN/guided-invalid.want" "$RUN/guided-validate.err"; then pass "config validate names the same location"; else fail "config validate names the same location" "$(cat "$RUN/guided-validate.err")"; fi
 
 fixture="$REPO/test/fakeserver/fakeserver.sh"
-private=$(mktemp -d /dev/shm/berthy-guided.XXXXXXXX) || exit 1
+private=$(mktemp -d /dev/shm/kedgr-guided.XXXXXXXX) || exit 1
 trap 'rm -rf "$private"' EXIT
 chmod 700 "$private" || exit 1
 scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
@@ -66,7 +66,7 @@ secrets:
     generate:
       format: hex
 YML
-printf 'servers:\n  primary:\n    ssh: ops@%s\n    address: %s\n' "$server" "$ip" > "$MAN/berthy.$ENVN.yml" || exit 1
+printf 'servers:\n  primary:\n    ssh: ops@%s\n    address: %s\n' "$server" "$ip" > "$MAN/kedgr.$ENVN.yml" || exit 1
 cmd="$BIN setup -e $ENVN --manifest-dir $MAN --config $cfg"
 mkdir -p "$private/gate" "$LOG/tui-guided-setup" || exit 1
 mkfifo "$private/ssh-gate" || exit 1
@@ -201,7 +201,7 @@ for step in 'set the secrets the manifest names:' 'set the secrets still missing
 done
 pass "fresh guided setup"
 token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env | strings' "$cfg") || { fail "token variable" "missing token_env"; exit 1; }
-expected_env=$(printf 'BERTHY_%s_%s_TOKEN' "$PROJECT" "$ENVN" | tr '[:lower:]-' '[:upper:]_')
+expected_env=$(printf 'KEDGR_%s_%s_TOKEN' "$PROJECT" "$ENVN" | tr '[:lower:]-' '[:upper:]_')
 if [[ ! $token_env =~ ^[A-Za-z_][A-Za-z0-9_]*$ || $token_env != "$expected_env" ]]; then fail "token variable" "unexpected token_env"; exit 1; fi
 export "$token_env=$token"
 out=$("$BIN" secret list -e "$ENVN" --config "$cfg" --manifest-dir "$MAN" 2>&1); code=$?
@@ -212,7 +212,7 @@ cat > "$private/repeat.json" <<'JSON'
 JSON
 if "$TUI_BIN" --command "$cmd" --size 300x100 --script "$private/repeat.json" --out "$private/repeat" --timeout 180s --redact-env "$token_env" >"$private/repeat.err" 2>&1; then
  repeat="$private/repeat/complete.txt"
- keyfile=$(find "$FS_HOME/.berthy/keys" -type f -name "berthy.$PROJECT.$ENVN.*.key" -print) || exit 1
+ keyfile=$(find "$FS_HOME/.kedgr/keys" -type f -name "kedgr.$PROJECT.$ENVN.*.key" -print) || exit 1
  if ! key_absent "$keyfile" "$private/repeat" "$token_env"; then fail "repeat capture" "private data check failed"; exit 1; fi
  mkdir -p "$LOG/tui-guided-setup" || exit 1
  cp "$repeat" "$LOG/tui-guided-setup/complete.txt" || exit 1

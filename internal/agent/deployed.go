@@ -10,11 +10,11 @@ import (
 	"slices"
 	"strings"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // settingsManifest is the environment's stored settings as a manifest without apps. It returns sql.ErrNoRows while nothing was
@@ -56,7 +56,7 @@ func assembled(ctx context.Context, s *state.Store, keep func(app string) bool) 
 }
 
 // runningManifest is the manifest the agent runs from: the environment's settings and, for each app that has an applied
-// release, the app's part of that release. An app that has none runs nothing, because it was never deployed or berthy remove
+// release, the app's part of that release. An app that has none runs nothing, because it was never deployed or kedgr remove
 // took it down, so its jobs, backups and probes are not here. Monitoring, scheduling and the app listings read it. It returns
 // sql.ErrNoRows while nothing was ever applied.
 func runningManifest(ctx context.Context, s *state.Store) (manifest.Manifest, error) {
@@ -68,7 +68,7 @@ func runningManifest(ctx context.Context, s *state.Store) (manifest.Manifest, er
 }
 
 // recordedManifest is runningManifest with the app part of every app ever deployed, whether or not it is applied now. Listing
-// and restoring read it, so that a backup stays restorable after berthy remove or destroy. Running a backup needs the app, and
+// and restoring read it, so that a backup stays restorable after kedgr remove or destroy. Running a backup needs the app, and
 // reads runningManifest instead. It is empty when nothing was ever applied.
 func recordedManifest(ctx context.Context, s *state.Store) (manifest.Manifest, error) {
 	m, err := assembled(ctx, s, func(string) bool { return true })
@@ -79,7 +79,7 @@ func recordedManifest(ctx context.Context, s *state.Store) (manifest.Manifest, e
 }
 
 // orphanAppsCheck is the doctor's check of apps that are deployed but that the last apply or deploy did not name. They
-// keep running and keep their routes until berthy remove takes them down. It reports nothing when there are none.
+// keep running and keep their routes until kedgr remove takes them down. It reports nothing when there are none.
 func orphanAppsCheck(ctx context.Context, s *state.Store) (api.Check, bool) {
 	applied, err := s.AppliedApps(ctx)
 	if err != nil {
@@ -121,7 +121,7 @@ func daemonLogMaxSize() string {
 	return cfg.LogOpts["max-size"]
 }
 
-// composeLogCheck is the doctor's warning about the services of deployed Compose apps whose logs have no size limit. Berthy
+// composeLogCheck is the doctor's warning about the services of deployed Compose apps whose logs have no size limit. Kedgr
 // does not rewrite a Compose file, so the operator sets the limit there or in the daemon's log-opts. It reports nothing
 // when no Compose app is deployed, when every service has a limit, or when the Compose configuration or the daemon cannot
 // be read. The check is never critical.

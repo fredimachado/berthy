@@ -8,7 +8,7 @@ mkdir -p "$FS_HOME/bin" "$RUN/setup-empty"
 ln -sf "$DOCKER_BIN" "$FS_HOME/bin/docker"
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
 fixture="$REPO/test/fakeserver/fakeserver.sh"
-private=$(mktemp -d /dev/shm/berthy-lost.XXXXXXXX) || exit 1
+private=$(mktemp -d /dev/shm/kedgr-lost.XXXXXXXX) || exit 1
 chmod 700 "$private" || exit 1
 scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
 nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
@@ -67,7 +67,7 @@ setup_failure() {
 out=$("$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server" --listen "$ip:7710" --manifest-dir "$RUN/setup-empty" --config "$cfg" --binary "$BIN" --json 2>"$private/initial.stderr"); code=$?
 if [ "$code" -ne 0 ]; then fail "initial setup" "setup failed"; setup_failure "$private/initial.stderr"; exit 1; fi
 unset out
-old=$(d exec "$server" sha256sum /usr/local/bin/berthy) || exit 1
+old=$(d exec "$server" sha256sum /usr/local/bin/kedgr) || exit 1
 # Make the timer finish before setup's restart, with a different but valid agent binary.
 cp "$BIN" "$private/agent-next" || exit 1
 printf '\nfixture upgrade\n' >> "$private/agent-next"
@@ -76,16 +76,16 @@ cat > "$FS_HOME/bin/ssh" <<'SH'
 #!/bin/sh
 if [ -f "$GUARD_STATE.swap" ] && [ ! -f "$GUARD_STATE.fired" ]; then
  case "$*" in
-  *'systemctl restart berthy'*)
-   "$GUARD_DOCKER" --host "unix://$GUARD_SOCKET" exec "$GUARD_SERVER" systemctl stop berthy-activation-guard.timer || exit 255
-   "$GUARD_DOCKER" --host "unix://$GUARD_SOCKET" exec "$GUARD_SERVER" /bin/sh /run/berthy-activation-guard.sh yes no || exit 255
+  *'systemctl restart kedgr'*)
+   "$GUARD_DOCKER" --host "unix://$GUARD_SOCKET" exec "$GUARD_SERVER" systemctl stop kedgr-activation-guard.timer || exit 255
+   "$GUARD_DOCKER" --host "unix://$GUARD_SOCKET" exec "$GUARD_SERVER" /bin/sh /run/kedgr-activation-guard.sh yes no || exit 255
    touch "$GUARD_STATE.fired" || exit 255
    ;;
   *) touch "$GUARD_STATE.wrong"; exit 255;;
  esac
 fi
 case "$*" in
- *'mv -f /usr/local/bin/berthy.new'*) /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"; rc=$?; [ "$rc" -ne 0 ] || touch "$GUARD_STATE.swap"; exit "$rc";;
+ *'mv -f /usr/local/bin/kedgr.new'*) /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"; rc=$?; [ "$rc" -ne 0 ] || touch "$GUARD_STATE.swap"; exit "$rc";;
 esac
 exec /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"
 SH
@@ -95,12 +95,12 @@ expect_code "guard finishes before restart" 0 "$code"
 if [ "$code" -ne 0 ]; then setup_failure "$private/delayed.stderr"; fi
 if [ ! -f "$GUARD_STATE.fired" ] || [ -f "$GUARD_STATE.wrong" ]; then fail "guard ran before restart" "unexpected SSH call order"; fi
 expected=$(sha256sum "$private/agent-next" | cut -d' ' -f1)
-actual=$(d exec "$server" sha256sum /usr/local/bin/berthy | cut -d' ' -f1)
+actual=$(d exec "$server" sha256sum /usr/local/bin/kedgr | cut -d' ' -f1)
 expect_eq "healthy upgrade retained" "$expected" "$actual"
 if d exec "$server" curl -fsS "http://$ip:7710/healthz" >/dev/null; then pass "healthy upgraded agent answers"; else fail "healthy upgraded agent answers" "health check failed"; fi
 unset out
 # Record the installed generation for the connection-loss case.
-old=$(d exec "$server" sha256sum /usr/local/bin/berthy) || exit 1
+old=$(d exec "$server" sha256sum /usr/local/bin/kedgr) || exit 1
 # A connected failed upgrade runs recovery synchronously on the server.
 cat > "$FS_HOME/bin/ssh" <<'SH'
 #!/bin/sh
@@ -111,22 +111,22 @@ out=$("$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server" --listen
 expect_code "connected failed upgrade" 1 "$code"
 if [[ $out == *"the new agent did not come up; the previous one was put back"* ]]; then pass "connected rollback reported"; else fail "connected rollback reported" "missing rollback message"; setup_failure "$private/connected.stderr"; fi
 unset out
-current=$(d exec "$server" sha256sum /usr/local/bin/berthy) || exit 1
+current=$(d exec "$server" sha256sum /usr/local/bin/kedgr) || exit 1
 expect_eq "connected rollback restored binary" "$old" "$current"
-state=$(d exec "$server" cat /run/berthy-activation-guard.state) || exit 1
+state=$(d exec "$server" cat /run/kedgr-activation-guard.state) || exit 1
 expect_eq "connected rollback state" "restored" "$state"
 if d exec "$server" curl -fsS "http://$ip:7710/healthz" >/dev/null; then pass "connected rollback answers"; else fail "connected rollback answers" "health check failed"; fi
 export SSH_STATE="$private/state"
 cat > "$FS_HOME/bin/ssh" <<'SH'
 #!/bin/sh
 if [ -f "$SSH_STATE.dropped" ]; then
- case "$*" in *journalctl*) echo journal >> "$SSH_STATE.calls";; *berthy-activation-guard.sh*) echo guard >> "$SSH_STATE.calls";; *) echo other >> "$SSH_STATE.calls";; esac
+ case "$*" in *journalctl*) echo journal >> "$SSH_STATE.calls";; *kedgr-activation-guard.sh*) echo guard >> "$SSH_STATE.calls";; *) echo other >> "$SSH_STATE.calls";; esac
  exec /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"
 fi
 if [ -f "$SSH_STATE.swapped" ]; then
- case "$*" in *'systemctl restart berthy'*) touch "$SSH_STATE.dropped"; exit 255;; *) touch "$SSH_STATE.wrong"; exit 255;; esac
+ case "$*" in *'systemctl restart kedgr'*) touch "$SSH_STATE.dropped"; exit 255;; *) touch "$SSH_STATE.wrong"; exit 255;; esac
 fi
-case "$*" in *'mv -f /usr/local/bin/berthy.new'*) /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"; rc=$?; [ "$rc" -ne 0 ] || touch "$SSH_STATE.swapped"; exit "$rc";; esac
+case "$*" in *'mv -f /usr/local/bin/kedgr.new'*) /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"; rc=$?; [ "$rc" -ne 0 ] || touch "$SSH_STATE.swapped"; exit "$rc";; esac
 exec /usr/bin/ssh -F "$FS_HOME/.ssh/config" "$@"
 SH
 chmod 700 "$FS_HOME/bin/ssh"
@@ -140,15 +140,15 @@ unset out
 rm -f "$SSH_STATE.dropped"
 deadline=$((SECONDS+300))
 while :; do
- active=$(d exec "$server" systemctl is-active berthy-activation-guard.service 2>/dev/null || true)
+ active=$(d exec "$server" systemctl is-active kedgr-activation-guard.service 2>/dev/null || true)
  timers=$(d exec "$server" systemctl list-timers --all --no-legend 2>/dev/null) || { fail "guard completion" "cannot list timers"; break; }
- if [ "$active" != active ] && [[ $timers != *berthy-activation-guard* ]]; then break; fi
+ if [ "$active" != active ] && [[ $timers != *kedgr-activation-guard* ]]; then break; fi
  if [ "$SECONDS" -ge "$deadline" ]; then fail "guard completion" "timed out"; break; fi
  sleep 3
 done
-current=$(d exec "$server" sha256sum /usr/local/bin/berthy) || exit 1
+current=$(d exec "$server" sha256sum /usr/local/bin/kedgr) || exit 1
 expect_eq "previous binary restored" "$old" "$current"
-state=$(d exec "$server" cat /run/berthy-activation-guard.state) || exit 1
+state=$(d exec "$server" cat /run/kedgr-activation-guard.state) || exit 1
 expect_eq "guard recorded restoration" "restored" "$state"
-if d exec "$server" systemctl restart berthy && d exec "$server" sh -c 'i=0; while [ "$i" -lt 30 ]; do curl -fsS http://"$1":7710/healthz >/dev/null && exit 0; sleep 1; i=$((i+1)); done; exit 1' sh "$ip"; then pass "restored agent answers"; else fail "restored agent answers" "health check failed"; fi
+if d exec "$server" systemctl restart kedgr && d exec "$server" sh -c 'i=0; while [ "$i" -lt 30 ]; do curl -fsS http://"$1":7710/healthz >/dev/null && exit 0; sleep 1; i=$((i+1)); done; exit 1' sh "$ip"; then pass "restored agent answers"; else fail "restored agent answers" "health check failed"; fi
 finish

@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"sort"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // secretMessage matches the refusal that names a secret an app's variables read but cannot get. A secret's name is not

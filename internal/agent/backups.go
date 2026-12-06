@@ -11,15 +11,15 @@ import (
 	"strconv"
 	"sync"
 
-	"berthy/internal/api"
-	"berthy/internal/backup"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/jobs"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
-	"berthy/internal/statebackup"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
+	"kedgr/internal/statebackup"
 )
 
 // Backups is the agent's backups of volumes and of the output of commands: the runner, the credentials and volume resolution it needs, and the runs started

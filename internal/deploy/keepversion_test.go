@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 func keepDigest(c string) string { return "sha256:" + strings.Repeat(c, 64) }

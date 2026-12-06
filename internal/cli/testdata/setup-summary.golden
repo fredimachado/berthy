@@ -3,9 +3,9 @@ setup of todo/prod on ops@192.168.50.5: done
 admin token for todo/prod (shown once, store it now): <token>
 
 next steps:
-  1. keep the copy of the encryption key that setup saved in /home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key, and store another in a password manager or vault: without the key, the secrets of a lost server are gone
-  2. store the admin token above, and set it in $BERTHY_TODO_PROD_TOKEN when you run berthy
-  3. set the secrets the manifest names: berthy secret set NAME -e prod --config /home/me/.config/berthy/config.json
-  4. apply the managed ingress: berthy ingress apply -e prod --config /home/me/.config/berthy/config.json
-  5. deploy every app in depends_on order, with --version APP=REF for each image app: berthy deploy -e prod --config /home/me/.config/berthy/config.json --version APP=REF (or one app: berthy deploy APP -e prod --config /home/me/.config/berthy/config.json --version REF)
+  1. keep the copy of the encryption key that setup saved in /home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key, and store another in a password manager or vault: without the key, the secrets of a lost server are gone
+  2. store the admin token above, and set it in $KEDGR_TODO_PROD_TOKEN when you run kedgr
+  3. set the secrets the manifest names: kedgr secret set NAME -e prod --config /home/me/.config/kedgr/config.json
+  4. apply the managed ingress: kedgr ingress apply -e prod --config /home/me/.config/kedgr/config.json
+  5. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e prod --config /home/me/.config/kedgr/config.json --version APP=REF (or one app: kedgr deploy APP -e prod --config /home/me/.config/kedgr/config.json --version REF)
   6. host problems alert nobody yet: run setup again with --cluster-alerts FILE

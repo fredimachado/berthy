@@ -19,11 +19,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/manifest"
-	"berthy/internal/session"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
+	"kedgr/internal/session"
+	"kedgr/internal/state"
 )
 
 type commandPlanRestorer struct{ deploy.VolumeRestorer }

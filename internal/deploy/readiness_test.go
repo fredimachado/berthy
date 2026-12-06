@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 var webReadiness = manifest.ReadinessPolicy{Path: "/healthz", Status: 200, Timeout: 5 * time.Second}

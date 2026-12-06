@@ -20,11 +20,11 @@ apps:
       web: {}
 `
 
-// loadAliasManifest writes berthy.yml with text into a new directory and loads it for the environment prod.
+// loadAliasManifest writes kedgr.yml with text into a new directory and loads it for the environment prod.
 func loadAliasManifest(t *testing.T, text string) (*Manifest, error) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return Load(dir, "prod")
@@ -86,10 +86,10 @@ func TestManifestWithoutAliasesHasNoAliasesKey(t *testing.T) {
 func TestOverlayAliasReplacesTheBaseAliasOfTheSameName(t *testing.T) {
 	dir := t.TempDir()
 	base := aliasBase + "aliases:\n  console: exec api -- true\n  weblogs: logs api --follow\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(base), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "berthy.prod.yml"), []byte("aliases:\n  console: exec api -- date\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.prod.yml"), []byte("aliases:\n  console: exec api -- date\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := Load(dir, "prod")

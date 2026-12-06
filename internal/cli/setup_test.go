@@ -21,16 +21,16 @@ import (
 	"testing"
 	"time"
 
-	"berthy/deploy/systemd"
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/dialtest"
-	"berthy/internal/keywrap"
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/setup"
-	"berthy/internal/setuptest"
+	"kedgr/deploy/systemd"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/dialtest"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
+	"kedgr/internal/setuptest"
 )
 
 var probedNetwork = regexp.MustCompile(`docker network inspect -f '[^']*' '([^']+)'`)
@@ -85,15 +85,15 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 	case setuptest.IsResolveScript(script):
 		return setup.Result{Stdout: setuptest.RealpathAnswer(script, nil)}, nil
 	case strings.Contains(script, "# hosted path probe"):
-		if strings.Contains(script, "s='/var/lib/berthy/cluster/state'") {
+		if strings.Contains(script, "s='/var/lib/kedgr/cluster/state'") {
 			if s.config == "" {
 				return setup.Result{}, nil
 			}
-			return setup.Result{Stdout: []byte("state_dir_stat=berthy:berthy 700\nstate_db=yes\nkey_stat=32 berthy:berthy 600\nparent_0=berthy:berthy 700\n")}, nil
+			return setup.Result{Stdout: []byte("state_dir_stat=kedgr:kedgr 700\nstate_db=yes\nkey_stat=32 kedgr:kedgr 600\nparent_0=kedgr:kedgr 700\n")}, nil
 		}
 		out := s.nextProbe()
 		if strings.Contains(out, "state_dir_stat=") && !strings.Contains(out, "parent_0=") {
-			out += "\nparent_0=root:berthy 750\nparent_1=root:berthy 750\nparent_2=berthy:berthy 700\n"
+			out += "\nparent_0=root:kedgr 750\nparent_1=root:kedgr 750\nparent_2=kedgr:kedgr 700\n"
 		}
 		return setup.Result{Stdout: []byte(out)}, nil
 	case strings.Contains(script, "uname -s"):
@@ -104,15 +104,15 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		return setup.Result{Stdout: []byte(out)}, nil
 	case strings.Contains(script, "agent setup-probe doctor"):
 		return setup.Result{Stdout: []byte(`{"checks":[{"name":"agent","ok":true,"critical":true,"detail":"v0.0.1-test"}]}`)}, nil
-	case script == "cat /etc/berthy/agent.json":
+	case script == "cat /etc/kedgr/agent.json":
 		return setup.Result{Stdout: []byte(s.config)}, nil
-	case strings.Contains(script, "cat > /usr/local/bin/berthy.new"):
+	case strings.Contains(script, "cat > /usr/local/bin/kedgr.new"):
 		sum := sha256.Sum256(in)
-		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /usr/local/bin/berthy.new\n")}, nil
+		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /usr/local/bin/kedgr.new\n")}, nil
 	case strings.Contains(script, "sha256sum ") && strings.Contains(script, "/key"):
 		sum := sha256.Sum256(in)
-		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /var/lib/berthy/key\n")}, nil
-	case strings.Contains(script, "systemctl restart berthy"):
+		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /var/lib/kedgr/key\n")}, nil
+	case strings.Contains(script, "systemctl restart kedgr"):
 		code := 0
 		if len(s.waits) > 0 {
 			code, s.waits = s.waits[0], s.waits[1:]
@@ -151,7 +151,7 @@ func elfBinary(t *testing.T) string {
 		}
 	}
 	b.WriteString("agent")
-	path := filepath.Join(t.TempDir(), "berthy")
+	path := filepath.Join(t.TempDir(), "kedgr")
 	if err := os.WriteFile(path, b.Bytes(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -172,8 +172,8 @@ func withSetupBuild(t *testing.T, exe string) {
 	setupDoctor = func(context.Context, string, string, string, string) ([]api.Check, error) {
 		return []api.Check{{Name: "agent", OK: true, Critical: true, Detail: "v0.0.1-test"}}, nil
 	}
-	t.Setenv("BERTHY_SHOP_P5_TOKEN", "")
-	t.Setenv("BERTHY_RELEASE_URL", "")
+	t.Setenv("KEDGR_SHOP_P5_TOKEN", "")
+	t.Setenv("KEDGR_RELEASE_URL", "")
 }
 
 // installedServer is a server whose agent is set up with the CLI of withSetupBuild.
@@ -187,8 +187,8 @@ func installedServer(t *testing.T, target string) *setupServer {
 	}
 	cfg, err := json.MarshalIndent(agent.File{
 		Listen: "172.31.250.10:7710", DockerSocket: "/var/run/docker.sock",
-		Cluster:      agent.ClusterConfig{StateDir: "/var/lib/berthy/cluster/state", KeyFile: "/var/lib/berthy/cluster/key"},
-		Environments: []agent.Hosted{{Project: "shop", Environment: "p5", StateDir: "/var/lib/berthy/environments/shop/p5/state", KeyFile: "/var/lib/berthy/environments/shop/p5/key", Network: "p5net", Tokens: []agent.Token{{Name: "admin", Digest: strings.Repeat("a", 64), Scope: "admin"}}}},
+		Cluster:      agent.ClusterConfig{StateDir: "/var/lib/kedgr/cluster/state", KeyFile: "/var/lib/kedgr/cluster/key"},
+		Environments: []agent.Hosted{{Project: "shop", Environment: "p5", StateDir: "/var/lib/kedgr/environments/shop/p5/state", KeyFile: "/var/lib/kedgr/environments/shop/p5/key", Network: "p5net", Tokens: []agent.Token{{Name: "admin", Digest: strings.Repeat("a", 64), Scope: "admin"}}}},
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +267,7 @@ func projectDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	text := "project: shop\nnetwork: p5net\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -276,7 +276,7 @@ func projectDir(t *testing.T) string {
 func writeManifest(t *testing.T, dir, network string) {
 	t.Helper()
 	text := "project: demo\nnetwork: " + network + "\nprotected: true\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -295,12 +295,12 @@ func TestSetupReadsTheNetworkFromTheManifest(t *testing.T) {
 		t.Fatalf("the manifest's network was not used:\n%s", out)
 	}
 	// The manifest says protected: the configuration is rewritten with it.
-	if !strings.Contains(out, `"config"`) || !server.ran("cat > /etc/berthy/agent.json.new") {
+	if !strings.Contains(out, `"config"`) || !server.ran("cat > /etc/kedgr/agent.json.new") {
 		t.Fatalf("the configuration was not updated:\n%s", out)
 	}
 	var written []byte
 	for i, sc := range server.scripts {
-		if strings.Contains(sc, "cat > /etc/berthy/agent.json.new") {
+		if strings.Contains(sc, "cat > /etc/kedgr/agent.json.new") {
 			written = server.stdins[i]
 		}
 	}
@@ -320,7 +320,7 @@ func TestSetupReadsTheNetworkFromTheManifest(t *testing.T) {
 
 func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 	dir := projectDir(t)
-	base := filepath.Join(dir, "berthy.yml")
+	base := filepath.Join(dir, "kedgr.yml")
 	data, err := os.ReadFile(base)
 	if err != nil {
 		t.Fatal(err)
@@ -330,20 +330,20 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseOnly := t.TempDir()
-	if err := os.WriteFile(filepath.Join(baseOnly, "berthy.yml"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(baseOnly, "kedgr.yml"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	multi := t.TempDir()
-	if err := os.WriteFile(filepath.Join(multi, "berthy.yml"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(multi, "kedgr.yml"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(multi, "berthy.p5.yml"), []byte("servers:\n  api1:\n    ssh: ops@api1\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(multi, "kedgr.p5.yml"), []byte("servers:\n  api1:\n    ssh: ops@api1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for file, contents := range map[string]string{
-		"berthy.p5.yml":      "servers:\n  pg:\n    ssh: ops@p5\n",
-		"berthy.cleared.yml": "servers:\n  pg: null\n",
-		"berthy.invalid.yml": "servers:\n  pg:\n    ssh: -oProxyCommand=x\n",
+		"kedgr.p5.yml":      "servers:\n  pg:\n    ssh: ops@p5\n",
+		"kedgr.cleared.yml": "servers:\n  pg: null\n",
+		"kedgr.invalid.yml": "servers:\n  pg:\n    ssh: -oProxyCommand=x\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
@@ -399,12 +399,12 @@ func TestSetupRefusesAnInvalidManifest(t *testing.T) {
 	dir := t.TempDir()
 	// projectDir shape with bogus_knob on line 3, after network: and before apps:.
 	text := "project: shop\nnetwork: p5net\nbogus_knob: true\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	made := withSetupRunner(t, &setupServer{})
 	code, out, errout := runSetupCmd("--local", "--dry-run", "-e", "scratch", "--manifest-dir", dir)
-	wantErr := "berthy.yml:3:1: bogus_knob: unknown field \"bogus_knob\"\n1 problem\n"
+	wantErr := "kedgr.yml:3:1: bogus_knob: unknown field \"bogus_knob\"\n1 problem\n"
 	if code != 1 || out != "" || errout != wantErr || made[0] != nil {
 		t.Fatalf("exit %d, stdout %q, stderr %q, runner %v", code, out, errout, made)
 	}
@@ -426,21 +426,21 @@ func TestSetupTextOutputOfASetUpServer(t *testing.T) {
 		"✓ docker      Docker 29.9.3, running, enabled\n" +
 		"✓ swarm       manager\n" +
 		"✓ network     p5net (attachable overlay)\n" +
-		"✓ user        berthy, in the docker group\n" +
+		"✓ user        kedgr, in the docker group\n" +
 		"✓ binary      this CLI (v0.0.1-test) is installed\n" +
 		"✓ key         the key and the state directory are in place\n" +
-		"✓ token       the tokens of /etc/berthy/agent.json are kept\n" +
-		"✓ config      /etc/berthy/agent.json (listen 172.31.250.10:7710, 1 environment)\n" +
-		"✓ service     berthy.service is running and enabled\n" +
-		"✓ cli_config  wrote p5 at http://172.31.250.10:7710 to config.json (token in $BERTHY_SHOP_P5_TOKEN)\n" +
-		"– cli_token   no admin token on this machine: set $BERTHY_SHOP_P5_TOKEN, or run setup with --new-token\n" +
-		"✓ verify      the agent answers; run berthy doctor with an admin token to check it fully\n" +
+		"✓ token       the tokens of /etc/kedgr/agent.json are kept\n" +
+		"✓ config      /etc/kedgr/agent.json (listen 172.31.250.10:7710, 1 environment)\n" +
+		"✓ service     kedgr.service is running and enabled\n" +
+		"✓ cli_config  wrote p5 at http://172.31.250.10:7710 to config.json (token in $KEDGR_SHOP_P5_TOKEN)\n" +
+		"– cli_token   no admin token on this machine: set $KEDGR_SHOP_P5_TOKEN, or run setup with --new-token\n" +
+		"✓ verify      the agent answers; run kedgr doctor with an admin token to check it fully\n" +
 		"– cli_key     not saved: this machine has no home folder; run setup again once that is fixed\n" +
 		"setup of shop/p5 on ops@s1: done\n" +
 		"\nnext steps:\n" +
-		"  1. " + setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "p5"}, config: "", local: false, tokenEnv: "BERTHY_SHOP_P5_TOKEN", storeToken: false, ingress: false, manifestDir: dir})[0] + "\n" +
-		"  2. set the secrets the manifest names: berthy secret set NAME -e p5 --manifest-dir " + shellWord(dir) + "\n" +
-		"  3. deploy every app in depends_on order, with --version APP=REF for each image app: berthy deploy -e p5 --manifest-dir " + shellWord(dir) + " --version APP=REF (or one app: berthy deploy APP -e p5 --manifest-dir " + shellWord(dir) + " --version REF)\n" +
+		"  1. " + setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "p5"}, config: "", local: false, tokenEnv: "KEDGR_SHOP_P5_TOKEN", storeToken: false, ingress: false, manifestDir: dir})[0] + "\n" +
+		"  2. set the secrets the manifest names: kedgr secret set NAME -e p5 --manifest-dir " + shellWord(dir) + "\n" +
+		"  3. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e p5 --manifest-dir " + shellWord(dir) + " --version APP=REF (or one app: kedgr deploy APP -e p5 --manifest-dir " + shellWord(dir) + " --version REF)\n" +
 		"  4. host problems alert nobody yet: run setup again with --cluster-alerts FILE\n"
 	if out != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out, want)
@@ -470,12 +470,12 @@ func TestSetupWithoutAStorePrintsTheTokenAsBefore(t *testing.T) {
 	if !strings.HasPrefix(token, "bty.shop.p5.") || len(token) != len("bty.shop.p5.")+64 || strings.Count(out, token) != 1 {
 		t.Fatalf("token = %q, output:\n%s", token, out)
 	}
-	for _, want := range []string{"✓ user        created the berthy user, added it to the docker group", "✓ token       created an admin token named admin",
-		"✓ service     installed, enabled and started berthy.service", "✓ cli_config  wrote p5 at http://172.31.250.10:7710 to cli.json (token in $BERTHY_SHOP_P5_TOKEN)",
-		"– cli_token   no credential store on this machine: the token is shown below; set it in $BERTHY_SHOP_P5_TOKEN",
-		"2. store the admin token above, and set it in $BERTHY_SHOP_P5_TOKEN when you run berthy",
-		"3. set the secrets the manifest names: berthy secret set NAME -e p5 --config " + shellWord(cfgPath),
-		"4. deploy every app in depends_on order, with --version APP=REF for each image app: berthy deploy -e p5 --config " + shellWord(cfgPath)} {
+	for _, want := range []string{"✓ user        created the kedgr user, added it to the docker group", "✓ token       created an admin token named admin",
+		"✓ service     installed, enabled and started kedgr.service", "✓ cli_config  wrote p5 at http://172.31.250.10:7710 to cli.json (token in $KEDGR_SHOP_P5_TOKEN)",
+		"– cli_token   no credential store on this machine: the token is shown below; set it in $KEDGR_SHOP_P5_TOKEN",
+		"2. store the admin token above, and set it in $KEDGR_SHOP_P5_TOKEN when you run kedgr",
+		"3. set the secrets the manifest names: kedgr secret set NAME -e p5 --config " + shellWord(cfgPath),
+		"4. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e p5 --config " + shellWord(cfgPath)} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -487,7 +487,7 @@ func TestSetupWithoutAStorePrintsTheTokenAsBefore(t *testing.T) {
 		}
 	}
 	data, err := os.ReadFile(cfgPath)
-	if err != nil || bytes.Contains(data, []byte(token)) || !bytes.Contains(data, []byte(`"token_env": "BERTHY_SHOP_P5_TOKEN"`)) {
+	if err != nil || bytes.Contains(data, []byte(token)) || !bytes.Contains(data, []byte(`"token_env": "KEDGR_SHOP_P5_TOKEN"`)) {
 		t.Fatalf("CLI config %s: %v", data, err)
 	}
 	found := false
@@ -512,13 +512,13 @@ func TestSetupWritesTheDefaultConfigWhenNotTold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "berthy", "config.json")
+	path := filepath.Join(dir, "kedgr", "config.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("the default CLI configuration was not written: %v\n%s", err, out)
 	}
 	c, err := agentclient.ParseConfig(data)
-	if err != nil || c.Projects["shop"].Environments["p5"] != (agentclient.Environment{URL: "http://172.31.250.10:7710", TokenEnv: "BERTHY_SHOP_P5_TOKEN"}) {
+	if err != nil || c.Projects["shop"].Environments["p5"] != (agentclient.Environment{URL: "http://172.31.250.10:7710", TokenEnv: "KEDGR_SHOP_P5_TOKEN"}) {
 		t.Fatalf("configuration %s: %v", data, err)
 	}
 	if strings.Contains(out, "--config") {
@@ -541,7 +541,7 @@ func TestSetupSkipsTheConfigWhenThereIsNoDefaultLocation(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("AppData", "")
 	code, out, errout := runSetupCmd("-e", "p5", "--host", "ops@s1", "--listen", "172.31.250.10:7710", "--network", "p5net", "--manifest-dir", projectDir(t))
-	if code != 0 || errout != "" || !strings.Contains(out, "– cli_config  add {") || !strings.Contains(out, "give --config or set BERTHY_CONFIG") {
+	if code != 0 || errout != "" || !strings.Contains(out, "– cli_config  add {") || !strings.Contains(out, "give --config or set KEDGR_CONFIG") {
 		t.Fatalf("exit %d: %s\n%s", code, errout, out)
 	}
 }
@@ -560,11 +560,11 @@ func TestSetupJSONHasTheTokenAndTheNextSteps(t *testing.T) {
 	if !got.OK || !strings.HasPrefix(got.Token, "bty.shop.p5.") || strings.Count(out, got.Token) != 1 || len(got.NextSteps) != 5 || len(got.Steps) != 15 {
 		t.Fatalf("report = %+v", got)
 	}
-	if !strings.Contains(got.NextSteps[0], "run the same berthy setup command again") {
+	if !strings.Contains(got.NextSteps[0], "run the same kedgr setup command again") {
 		t.Errorf("next step = %q", got.NextSteps[0])
 	}
 	steps := strings.Join(got.NextSteps, "\n")
-	if !strings.Contains(steps, "berthy secret set NAME -e p5") || !strings.Contains(steps, "berthy deploy APP -e p5 --manifest-dir") || strings.Contains(steps, " --project ") {
+	if !strings.Contains(steps, "kedgr secret set NAME -e p5") || !strings.Contains(steps, "kedgr deploy APP -e p5 --manifest-dir") || strings.Contains(steps, " --project ") {
 		t.Errorf("next steps = %q", got.NextSteps)
 	}
 	if strings.Contains(steps, "--config") {
@@ -585,8 +585,8 @@ func TestSetupJSONHasTheTokenAndTheNextSteps(t *testing.T) {
 }
 
 func TestSetupNextStepsMentionTheIngressOnlyWhenTheManifestHasOne(t *testing.T) {
-	steps := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: "", local: false, tokenEnv: "BERTHY_PROD_TOKEN", storeToken: true, ingress: true, manifestDir: ""})
-	if len(steps) != 5 || !strings.Contains(steps[3], "berthy ingress apply -e prod") || strings.Contains(steps[3], "--config") {
+	steps := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: "", local: false, tokenEnv: "KEDGR_PROD_TOKEN", storeToken: true, ingress: true, manifestDir: ""})
+	if len(steps) != 5 || !strings.Contains(steps[3], "kedgr ingress apply -e prod") || strings.Contains(steps[3], "--config") {
 		t.Fatalf("steps = %q", steps)
 	}
 	local := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: "", local: true, tokenEnv: "X", storeToken: false, ingress: false, manifestDir: ""})
@@ -596,10 +596,10 @@ func TestSetupNextStepsMentionTheIngressOnlyWhenTheManifestHasOne(t *testing.T) 
 }
 
 func TestSetupNextStepsNameTheConfigGivenToSetup(t *testing.T) {
-	steps := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: "/etc/berthy/cli.json", local: false, tokenEnv: "BERTHY_PROD_TOKEN", storeToken: false, ingress: false, manifestDir: ""})
+	steps := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: "/etc/kedgr/cli.json", local: false, tokenEnv: "KEDGR_PROD_TOKEN", storeToken: false, ingress: false, manifestDir: ""})
 	want := []string{
-		"berthy secret set NAME -e prod --project shop --config /etc/berthy/cli.json",
-		"berthy deploy APP -e prod --project shop --config /etc/berthy/cli.json",
+		"kedgr secret set NAME -e prod --project shop --config /etc/kedgr/cli.json",
+		"kedgr deploy APP -e prod --project shop --config /etc/kedgr/cli.json",
 	}
 	if len(steps) != 3 || !strings.Contains(steps[1], want[0]) || !strings.Contains(steps[2], want[1]) {
 		t.Fatalf("steps = %q", steps)
@@ -613,8 +613,8 @@ func TestSetupNextStepsNameTheConfigGivenToSetup(t *testing.T) {
 
 func TestSetupNextStepsQuoteTheConfigWhenItNeedsIt(t *testing.T) {
 	tests := map[string]string{
-		"/etc/berthy/cli.json": "/etc/berthy/cli.json",
-		"~/berthy/cli.json":    "~/berthy/cli.json",
+		"/etc/kedgr/cli.json":  "/etc/kedgr/cli.json",
+		"~/kedgr/cli.json":     "~/kedgr/cli.json",
 		"my cli.json":          "'my cli.json'",
 		"/tmp/my dir/cli.json": "'/tmp/my dir/cli.json'",
 		`C:\Users\me\cli.json`: `'C:\Users\me\cli.json'`,
@@ -623,7 +623,7 @@ func TestSetupNextStepsQuoteTheConfigWhenItNeedsIt(t *testing.T) {
 	}
 	for cfg, want := range tests {
 		// The ingress step is among the steps: it takes the config too.
-		steps := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: cfg, local: false, tokenEnv: "BERTHY_PROD_TOKEN", storeToken: false, ingress: true, manifestDir: ""})
+		steps := setupNextSteps(nextSteps{id: scope.ID{Project: "shop", Environment: "prod"}, config: cfg, local: false, tokenEnv: "KEDGR_PROD_TOKEN", storeToken: false, ingress: true, manifestDir: ""})
 		if len(steps) != 4 {
 			t.Fatalf("steps = %q", steps)
 		}
@@ -661,7 +661,7 @@ func TestSetupListenIsOptionalWhenTheServerHasAConfiguration(t *testing.T) {
 
 func TestSetupDefaultsListenFromTheManifestAddress(t *testing.T) {
 	dir := projectDir(t)
-	if err := os.WriteFile(filepath.Join(dir, "berthy.p5.yml"), []byte("servers:\n  pg:\n    ssh: ops@s1\n    address: 172.31.250.10\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.p5.yml"), []byte("servers:\n  pg:\n    ssh: ops@s1\n    address: 172.31.250.10\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := freshServer(t, "ops@s1")
@@ -710,12 +710,12 @@ func TestSetupPassesItsFlagsToTheSteps(t *testing.T) {
 	if code != 0 || errout != "" {
 		t.Fatalf("exit %d: %s\n%s", code, errout, out)
 	}
-	if !strings.Contains(out, "uploaded --binary berthy") || !strings.Contains(out, "installed the key from --key-file") {
+	if !strings.Contains(out, "uploaded --binary kedgr") || !strings.Contains(out, "installed the key from --key-file") {
 		t.Errorf("output:\n%s", out)
 	}
 	var cfg []byte
 	for i, sc := range server.scripts {
-		if strings.Contains(sc, "cat > /etc/berthy/agent.json.new") {
+		if strings.Contains(sc, "cat > /etc/kedgr/agent.json.new") {
 			cfg = server.stdins[i]
 		}
 		if bytes.Contains([]byte(sc), bytes.Repeat([]byte{7}, 32)) {
@@ -747,7 +747,7 @@ func TestSetupPrintsTheBannerBeforeTheFirstStep(t *testing.T) {
 		}
 	}}
 	errW := writeCatch{Writer: &errout, onWrite: func(p []byte) {
-		if strings.Contains(string(p), "berthy: shop/p5 on ops@s1") {
+		if strings.Contains(string(p), "kedgr: shop/p5 on ops@s1") {
 			order = append(order, "banner")
 			scriptsAtBanner = len(server.scripts)
 		}
@@ -757,7 +757,7 @@ func TestSetupPrintsTheBannerBeforeTheFirstStep(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: out=%q err=%q", code, out.String(), errout.String())
 	}
-	if errout.String() != "berthy: shop/p5 on ops@s1\n" {
+	if errout.String() != "kedgr: shop/p5 on ops@s1\n" {
 		t.Fatalf("stderr %q", errout.String())
 	}
 	if !strings.Contains(out.String(), "connect") {
@@ -780,7 +780,7 @@ func TestSetupPrintsTheBannerBeforeTheFirstStep(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("json exit %d: %s", code, errout.String())
 	}
-	if errout.String() != "berthy: shop/p5 on ops@s1\n" {
+	if errout.String() != "kedgr: shop/p5 on ops@s1\n" {
 		t.Fatalf("json stderr %q", errout.String())
 	}
 	dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
@@ -805,7 +805,7 @@ func TestSetupPrintsNoBannerWhenStderrIsNotATerminal(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s %s", code, out, errout)
 	}
-	if strings.Contains(errout, "berthy:") || strings.Contains(out, "berthy:") {
+	if strings.Contains(errout, "kedgr:") || strings.Contains(out, "kedgr:") {
 		t.Fatalf("banner appeared without a terminal: out=%q err=%q", out, errout)
 	}
 }
@@ -952,14 +952,14 @@ func TestSetupUsageNamesTheNewFlags(t *testing.T) {
 func TestSetupJSONContainsNoRawKeyCommand(t *testing.T) {
 	withSetupRunner(t, installedServer(t, "ops@s1"))
 	_, out, _ := runSetupCmd("-e", "p5", "--host", "ops@s1", "--network", "p5net", "--manifest-dir", projectDir(t), "--json")
-	if strings.Contains(out, "sudo cat") || !strings.Contains(out, "run the same berthy setup command again") {
+	if strings.Contains(out, "sudo cat") || !strings.Contains(out, "run the same kedgr setup command again") {
 		t.Fatal("incorrect fallback")
 	}
 }
 
 func TestSetupRefusesAPairOverTheLengthBoundBeforeAnyServerStep(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(longPairManifest), 0o600)
+	os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(longPairManifest), 0o600)
 	made := withSetupRunner(t, &setupServer{})
 	code, out, errout := runSetupCmd("-e", strings.Repeat("e", 30), "--host", "ops@s1", "--listen", "172.31.250.10:7710", "--manifest-dir", dir)
 	if code != 1 || out != "" || !strings.Contains(errout, longPairMessage) || made[0] != nil {
@@ -969,7 +969,7 @@ func TestSetupRefusesAPairOverTheLengthBoundBeforeAnyServerStep(t *testing.T) {
 
 func TestSetupWithAManifestWithoutANetworkUsesTheDefault(t *testing.T) {
 	dir := projectDir(t)
-	p := filepath.Join(dir, "berthy.yml")
+	p := filepath.Join(dir, "kedgr.yml")
 	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
@@ -1000,7 +1000,7 @@ func TestSetupWithAManifestWithoutANetworkUsesTheDefault(t *testing.T) {
 func TestSetupWithoutAManifestNeedsAProject(t *testing.T) {
 	dir := t.TempDir()
 	_, err := setupSettings(dir, "prod", "", "", false, nil)
-	if err == nil || err.Error() != "there is no berthy.yml in "+dir+": pass --project NAME" {
+	if err == nil || err.Error() != "there is no kedgr.yml in "+dir+": pass --project NAME" {
 		t.Fatalf("error: %v", err)
 	}
 }
@@ -1077,7 +1077,7 @@ func TestSetupReportNamesTheProject(t *testing.T) {
 
 func TestSetupNextStepsDoNotRevealExistingKeyPath(t *testing.T) {
 	server := installedServer(t, "ops@s1")
-	server.config = strings.Replace(server.config, "/var/lib/berthy/environments/shop/p5/key", "/srv/keys/my key", 1)
+	server.config = strings.Replace(server.config, "/var/lib/kedgr/environments/shop/p5/key", "/srv/keys/my key", 1)
 	withSetupRunner(t, server)
 	code, out, _ := runSetupCmd("-e", "p5", "--host", "ops@s1", "--manifest-dir", projectDir(t))
 	if code != 0 || strings.Contains(out, "/srv/keys/my key") || strings.Contains(out, "sudo cat") {
@@ -1089,7 +1089,7 @@ func TestSetupRefusesTokenVariableUsedByAnotherProjectBeforeChanges(t *testing.T
 	server := freshServer(t, "ops@s1")
 	withSetupRunner(t, server)
 	cfg := filepath.Join(t.TempDir(), "cli.json")
-	original := `{"projects":{"my-shop":{"environments":{"prod":{"url":"http://127.0.0.1:7710","token_env":"BERTHY_MY_SHOP_PROD_TOKEN"}}}}}`
+	original := `{"projects":{"my-shop":{"environments":{"prod":{"url":"http://127.0.0.1:7710","token_env":"KEDGR_MY_SHOP_PROD_TOKEN"}}}}}`
 	if err := os.WriteFile(cfg, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1110,7 +1110,7 @@ func TestSetupRefusesTokenVariableUsedByAnotherProjectBeforeChanges(t *testing.T
 
 func TestSetupPreflightFailuresAreReportedAsJSONWithoutRunner(t *testing.T) {
 	for _, tc := range []struct{ name, content, want string }{
-		{"collision", `{"projects":{"my-shop":{"environments":{"prod":{"url":"http://127.0.0.1:7710","token_env":"BERTHY_MY_SHOP_PROD_TOKEN"}}}}}`, "my-shop/prod"},
+		{"collision", `{"projects":{"my-shop":{"environments":{"prod":{"url":"http://127.0.0.1:7710","token_env":"KEDGR_MY_SHOP_PROD_TOKEN"}}}}}`, "my-shop/prod"},
 		{"earlier layout", `{"environments":{"prod":{"url":"http://127.0.0.1:7710","token_env":"OLD"}}}`, "move it aside, or give --config with a new file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1166,12 +1166,12 @@ func TestSetupAtATerminalRunsTheSecretsGuide(t *testing.T) {
 	}))
 	defer agent.Close()
 	dir := declaredManifestDir(t)
-	b, err := os.ReadFile(filepath.Join(dir, "berthy.yml"))
+	b, err := os.ReadFile(filepath.Join(dir, "kedgr.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	b = bytes.ReplaceAll(b, []byte("project: demo"), []byte("project: shop"))
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), b, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), b, 0600); err != nil {
 		t.Fatal(err)
 	}
 	code := Run([]string{"setup", "-e", "p5", "--host", "ops@s1", "--listen", strings.TrimPrefix(agent.URL, "http://"), "--manifest-dir", dir, "--config", filepath.Join(t.TempDir(), "config.json")}, &output, &output)
@@ -1199,11 +1199,11 @@ func TestSetupDryRunAtATerminalDoesNotRunTheSecretsGuide(t *testing.T) {
 	server.probe = strings.ReplaceAll(server.probe, "172.31.250.10", "127.0.0.1")
 	server.config = strings.ReplaceAll(server.config, "172.31.250.10:7710", addr)
 	withSetupRunner(t, server)
-	t.Setenv("BERTHY_TOKEN_STORE", "none")
-	t.Setenv("BERTHY_SHOP_P5_TOKEN", "synthetic-admin-token")
+	t.Setenv("KEDGR_TOKEN_STORE", "none")
+	t.Setenv("KEDGR_SHOP_P5_TOKEN", "synthetic-admin-token")
 	reads := fakeTerminal(t, "unused")
 	dir := declaredManifestDir(t)
-	path := filepath.Join(dir, "berthy.yml")
+	path := filepath.Join(dir, "kedgr.yml")
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1214,7 +1214,7 @@ func TestSetupDryRunAtATerminalDoesNotRunTheSecretsGuide(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, stderr := runSetupCmd("-e", "p5", "--host", "ops@s1", "--listen", addr, "--manifest-dir", dir, "--config", filepath.Join(t.TempDir(), "config.json"), "--dry-run")
-	if code != 0 || requests.Load() != 0 || reads.Load() != 0 || !strings.Contains(out, "the admin token is in $BERTHY_SHOP_P5_TOKEN") || strings.Contains(out, "\nsecrets:") {
+	if code != 0 || requests.Load() != 0 || reads.Load() != 0 || !strings.Contains(out, "the admin token is in $KEDGR_SHOP_P5_TOKEN") || strings.Contains(out, "\nsecrets:") {
 		t.Fatalf("exit %d requests %d reads %d stdout %q stderr %q", code, requests.Load(), reads.Load(), out, stderr)
 	}
 }
@@ -1257,7 +1257,7 @@ func TestSetupGuideOutcomes(t *testing.T) {
 			}))
 			defer agent.Close()
 			dir := declaredManifestDir(t)
-			path := filepath.Join(dir, "berthy.yml")
+			path := filepath.Join(dir, "kedgr.yml")
 			b, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

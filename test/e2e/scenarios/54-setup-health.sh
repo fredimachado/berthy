@@ -8,7 +8,7 @@ mkdir -p "$FS_HOME/bin" "$RUN/setup-empty" || exit 1
 ln -sf "$DOCKER_BIN" "$FS_HOME/bin/docker" || exit 1
 export PATH="$FS_HOME/bin:/usr/bin:/bin"
 fixture="$REPO/test/fakeserver/fakeserver.sh"
-private=$(mktemp -d /dev/shm/berthy-setup-health.XXXXXXXX) || exit 1
+private=$(mktemp -d /dev/shm/kedgr-setup-health.XXXXXXXX) || exit 1
 trap 'rm -rf "$private"' EXIT
 scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
 nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
@@ -90,23 +90,23 @@ if jq -e 'any(.steps[]; .step == "verify" and .status == "ok")' "$private/initia
 else
   fail "setup verifies the agent" "verify step did not succeed"
 fi
-active=$(remote systemctl is-active berthy) || true
-expect_eq "berthy.service is active" active "$active"
+active=$(remote systemctl is-active kedgr) || true
+expect_eq "kedgr.service is active" active "$active"
 http_code=$(operator_health) || true
 expect_eq "agent answers /healthz from the operator" 200 "$http_code"
 if [ "$E2E_FAILS" -ne 0 ]; then finish; fi
 
-cluster_dir=/var/lib/berthy/cluster
+cluster_dir=/var/lib/kedgr/cluster
 cluster_layout() {
-  remote cat /etc/berthy/agent.json | jq -e --arg dir "$cluster_dir" '
+  remote cat /etc/kedgr/agent.json | jq -e --arg dir "$cluster_dir" '
     .cluster == {state_dir: ($dir + "/state"), key_file: ($dir + "/key")}' >/dev/null
 }
 cluster_identity() { remote stat -c '%d:%i' "$cluster_dir/state/state.db" "$cluster_dir/key"; }
 if cluster_layout; then
   pass "setup without alert flags configures the cluster paths"
-  expect_eq "the cluster directory and key are private" $'700 berthy:berthy\n600 berthy:berthy' \
+  expect_eq "the cluster directory and key are private" $'700 kedgr:kedgr\n600 kedgr:kedgr' \
     "$(remote stat -c '%a %U:%G' "$cluster_dir/state" "$cluster_dir/key")"
-  env_key="/var/lib/berthy/environments/$PROJECT/$ENVN/key"
+  env_key="/var/lib/kedgr/environments/$PROJECT/$ENVN/key"
   remote cmp -s "$env_key" "$cluster_dir/key"; code=$?
   expect_eq "the cluster key differs from the environment key" 1 "$code"
   cluster_before=$(cluster_identity) || die "setup did not open the cluster database"
@@ -119,7 +119,7 @@ token=$(jq -er '.token | strings' "$private/initial.json") || die "initial setup
 case $token in bty."$PROJECT"."$ENVN".?*) ;; *) die "unexpected token shape";; esac
 token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env | strings' "$cfg") ||
   die "missing token_env"
-expected_env=$(printf 'BERTHY_%s_%s_TOKEN' "$PROJECT" "$ENVN" | tr '[:lower:]-' '[:upper:]_')
+expected_env=$(printf 'KEDGR_%s_%s_TOKEN' "$PROJECT" "$ENVN" | tr '[:lower:]-' '[:upper:]_')
 if [[ ! $token_env =~ ^[A-Za-z_][A-Za-z0-9_]*$ || $token_env != "$expected_env" ]]; then die "unexpected token_env"; fi
 export "$token_env=$token"
 unset token
@@ -132,7 +132,7 @@ remote iptables -w -I INPUT "${rule[@]}" || die "could not block operator HTTP"
 blocked=1
 if operator_health >/dev/null 2>&1; then die "operator can still reach the agent"; fi
 ssh_server true || die "operator cannot reach SSH"
-remote /usr/local/bin/berthy agent setup-probe health --listen "$ip:7710" --timeout 3s ||
+remote /usr/local/bin/kedgr agent setup-probe health --listen "$ip:7710" --timeout 3s ||
   die "the agent does not answer inside the fixture"
 pass "operator HTTP is blocked while SSH and fixture-local health work"
 
@@ -150,7 +150,7 @@ run_setup tokenless -e "$ENVN"
 expect_code "setup without an admin token" 0 "$?"
 if jq -e '(.token == null) and any(.steps[]; .step == "token" and .status == "ok") and
   any(.steps[]; .step == "verify" and .status == "ok" and
-  .detail == "the agent answers; run berthy doctor with an admin token to check it fully")' "$private/tokenless.json" >/dev/null; then
+  .detail == "the agent answers; run kedgr doctor with an admin token to check it fully")' "$private/tokenless.json" >/dev/null; then
   pass "setup verified /healthz on the server without a token"
 else
   fail "setup verified /healthz on the server without a token" "missing successful tokenless verification"

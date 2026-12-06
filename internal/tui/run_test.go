@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
+	"kedgr/internal/agentclient"
 )
 
 // isolatedUserConfig points the user configuration directory at a new directory for the rest of the test, clears
-// BERTHY_CONFIG, and returns that directory as os.UserConfigDir reports it.
+// KEDGR_CONFIG, and returns that directory as os.UserConfigDir reports it.
 func isolatedUserConfig(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -40,33 +40,33 @@ func TestRunRefusesBadArguments(t *testing.T) {
 	}
 }
 
-func TestRunTakesTheEnvironmentFromBerthyEnv(t *testing.T) {
+func TestRunTakesTheEnvironmentFromKedgrEnv(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "cli.json")
-	t.Setenv("BERTHY_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
+	t.Setenv("KEDGR_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
 	t.Setenv(agentclient.EnvironmentEnv, "prod")
-	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"BERTHY_TEST_UI_TOKEN"}}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"KEDGR_TEST_UI_TOKEN"}}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	if code := Run(t.Context(), []string{"--config", cfg}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
+	if code := Run(t.Context(), []string{"--config", cfg}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "kedgr ui needs a terminal") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 }
 
 func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 	dir := isolatedUserConfig(t)
-	t.Setenv("BERTHY_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
-	if err := os.MkdirAll(filepath.Join(dir, "berthy"), 0o700); err != nil {
+	t.Setenv("KEDGR_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
+	if err := os.MkdirAll(filepath.Join(dir, "kedgr"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := `{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"BERTHY_TEST_UI_TOKEN"}}}}}`
-	if err := os.WriteFile(filepath.Join(dir, "berthy", "config.json"), []byte(cfg), 0o600); err != nil {
+	cfg := `{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"KEDGR_TEST_UI_TOKEN"}}}}}`
+	if err := os.WriteFile(filepath.Join(dir, "kedgr", "config.json"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Without a terminal the UI stops after the configuration is read, so the message shows that the file was found.
 	var out, errs bytes.Buffer
-	if code := Run(t.Context(), []string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
+	if code := Run(t.Context(), []string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), "kedgr ui needs a terminal") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 }
@@ -74,7 +74,7 @@ func TestRunFindsTheDefaultConfigFile(t *testing.T) {
 func TestRunNamesTheMissingDefaultFile(t *testing.T) {
 	dir := isolatedUserConfig(t)
 	var out, errs bytes.Buffer
-	want := filepath.Join(dir, "berthy", "config.json")
+	want := filepath.Join(dir, "kedgr", "config.json")
 	if code := Run(t.Context(), []string{"-e", "prod"}, strings.NewReader(""), &out, &errs); code != 1 || !strings.Contains(errs.String(), want) {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
@@ -83,13 +83,13 @@ func TestRunNamesTheMissingDefaultFile(t *testing.T) {
 func TestRunNeedsATerminal(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "cli.json")
-	t.Setenv("BERTHY_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
-	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"BERTHY_TEST_UI_TOKEN"}}}}}`), 0o600); err != nil {
+	t.Setenv("KEDGR_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
+	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"KEDGR_TEST_UI_TOKEN"}}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
 	code := Run(t.Context(), []string{"-e", "prod", "--config", cfg}, strings.NewReader(""), &out, &errs)
-	if code != 1 || !strings.Contains(errs.String(), "berthy ui needs a terminal") {
+	if code != 1 || !strings.Contains(errs.String(), "kedgr ui needs a terminal") {
 		t.Fatalf("code %d, stderr %q", code, errs.String())
 	}
 	if out.Len() != 0 || strings.Contains(errs.String(), "secretsecret") {
@@ -99,12 +99,12 @@ func TestRunNeedsATerminal(t *testing.T) {
 
 func TestRunLooksForTheProjectInTheCurrentDirectory(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "cli.json")
-	t.Setenv("BERTHY_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
-	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"BERTHY_TEST_UI_TOKEN"}}}}}`), 0o600); err != nil {
+	t.Setenv("KEDGR_TEST_UI_TOKEN", "bty.prod.secretsecretsecret")
+	if err := os.WriteFile(cfg, []byte(`{"projects":{"demo":{"environments":{"prod":{"url":"http://127.0.0.1:1","token_env":"KEDGR_TEST_UI_TOKEN"}}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte("project: other\nnetwork: demo\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte("project: other\nnetwork: demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)

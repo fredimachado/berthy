@@ -13,13 +13,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // outOfSequence is the error engine.UpdateService returns when Swarm refuses an update because the service version moved
-// between Berthy's inspection and its update.
+// between Kedgr's inspection and its update.
 func outOfSequence() error {
 	return errors.Join(engine.ErrServiceVersionConflict, &engine.StatusError{Code: http.StatusInternalServerError})
 }
@@ -73,7 +73,7 @@ func (e *restoreConflictEngine) UpdateService(ctx context.Context, id string, ve
 }
 
 // failSecondRelease deploys release a, then release b, whose task fails its start attempts, with the engine wrap returns:
-// Berthy restores a's spec over b's. The drain's watchdog is failure-only.
+// Kedgr restores a's spec over b's. The drain's watchdog is failure-only.
 func failSecondRelease(t *testing.T, wrap func(*diagFake) Engine, logger *slog.Logger, watchdog time.Duration) (state.Operation, *state.Store, *diagFake) {
 	t.Helper()
 	f := newDiagFake()
@@ -81,7 +81,7 @@ func failSecondRelease(t *testing.T, wrap func(*diagFake) Engine, logger *slog.L
 		if strings.Contains(image, strings.Repeat("b", 64)) {
 			return failedTasks(generation, 2)
 		}
-		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"berthy.operation": generation}, Image: image}}
+		return []engine.ServiceTask{{ID: "good", ContainerID: "c-good", State: "running", DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": generation}, Image: image}}
 	}
 	f.diagnose = exitedContainers(2, "starting")
 	c, s := diagControllerWithStore(f, openDurableStore(t))
@@ -172,7 +172,7 @@ func TestRestoreStopsRetryingWhenTheServiceIsNoLongerOurs(t *testing.T) {
 					t.Fatalf("operation %s %q, compensation %q", op.State, op.Err, got)
 				}
 				if e.restores != 1 {
-					t.Fatalf("restore attempts = %d: Berthy updated a service that is no longer its own", e.restores)
+					t.Fatalf("restore attempts = %d: Kedgr updated a service that is no longer its own", e.restores)
 				}
 			})
 		})

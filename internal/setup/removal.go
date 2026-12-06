@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/scope"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/scope"
 )
 
 // RemovalSteps verifies, unhosts and cleans up the selected environment.
@@ -29,14 +29,14 @@ func RemovalSteps(purge bool) []Step {
 // The install probe asks Docker about the manifest network. Removal uses only the socket and network in agent.json.
 func loadRemovalConfig(ctx context.Context, s *Session) (*agent.File, error) {
 	script := "# inspect removal configuration\nset -eu\n" + removalStat + `
-owner=$(id -u berthy)
-group=$(id -g berthy)
-dir=/etc/berthy
+owner=$(id -u kedgr)
+group=$(id -g kedgr)
+dir=/etc/kedgr
 [ "$(realpath -e -- "$dir")" = "$dir" ]
 [ "$(stat -c '%u %g %a %F' -- "$dir")" = "0 $group 750 directory" ]
-stat_entry /etc/berthy/agent.json
+stat_entry /etc/kedgr/agent.json
 case "$entry" in *" $owner 600 1 regular file") ;; *) exit 1;; esac
-for file in /etc/berthy/agent.json.new /etc/berthy/agent.json.prev; do
+for file in /etc/kedgr/agent.json.new /etc/kedgr/agent.json.prev; do
   stat_entry "$file"
   case "$entry" in absent|*" $owner 600 1 regular file"|*" 0 600 1 regular file") ;; *) exit 1;; esac
 done
@@ -215,7 +215,7 @@ func resumeLiveRemoval(ctx context.Context, s *Session, cfg *agent.File, rec *re
 		if err != nil {
 			return "", "", err
 		}
-		raw, err := readRemovalFile(ctx, s.R, "previous removal configuration", configPath+".prev", "$(id -u berthy)")
+		raw, err := readRemovalFile(ctx, s.R, "previous removal configuration", configPath+".prev", "$(id -u kedgr)")
 		var transport *SSHTransportError
 		if errors.As(err, &transport) {
 			return "", "", err
@@ -230,7 +230,7 @@ func resumeLiveRemoval(ctx context.Context, s *Session, cfg *agent.File, rec *re
 		}
 		if guard == "" {
 			return "", "", errors.New("the activation decision is missing. Restore the verified previous configuration before retrying: " +
-				"sudo cp -p -- " + configPath + ".prev " + configPath + ".new && sudo mv -fT -- " + configPath + ".new " + configPath + " && sudo systemctl restart berthy")
+				"sudo cp -p -- " + configPath + ".prev " + configPath + ".new && sudo mv -fT -- " + configPath + ".new " + configPath + " && sudo systemctl restart kedgr")
 		}
 		if guard != "confirmed" && guard != "kept" {
 			return "", "", errors.New("the activation guard did not confirm this removal")
@@ -287,7 +287,7 @@ func activateRemoval(ctx context.Context, s *Session) (string, string, error) {
 		for _, script := range activateScripts(staged, s.Opts.listen(), wait) {
 			s.Log.Would(script)
 		}
-		return StatusWouldChange, "would restart berthy.service with the reduced configuration", nil
+		return StatusWouldChange, "would restart kedgr.service with the reduced configuration", nil
 	}
 	if s.removalCandidate != nil {
 		if _, err := s.change(ctx, "preparing the setup probe", prepareProbeScript(staged)); err != nil {

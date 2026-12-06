@@ -9,20 +9,20 @@ import (
 )
 
 func TestOSStoreRoundTrip(t *testing.T) {
-	if os.Getenv("BERTHY_TEST_OS_STORE") != "1" {
-		t.Skip("set BERTHY_TEST_OS_STORE=1 to exercise the OS credential store")
+	if os.Getenv("KEDGR_TEST_OS_STORE") != "1" {
+		t.Skip("set KEDGR_TEST_OS_STORE=1 to exercise the OS credential store")
 	}
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		t.Fatal(err)
 	}
-	service := "berthy-test-" + hex.EncodeToString(b[:])
+	service := "kedgr-test-" + hex.EncodeToString(b[:])
 	s := OS(service)
 	key := Key{
 		URL:         "http://127.0.0.1:7710",
 		Project:     "todo",
 		Environment: "dev",
-		Variable:    "BERTHY_TODO_DEV_TOKEN",
+		Variable:    "KEDGR_TODO_DEV_TOKEN",
 	}
 	t.Cleanup(func() {
 		_, _ = s.Delete(key)

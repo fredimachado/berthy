@@ -1,5 +1,5 @@
 #!/bin/bash
-# build.sh copies the repo into WSL's native filesystem and builds the binaries the harness runs: berthy, the fake Telegram,
+# build.sh copies the repo into WSL's native filesystem and builds the binaries the harness runs: kedgr, the fake Telegram,
 # the fake OTLP receiver, the fake webhook, the fake S3, the terminal driver and the MCP driver. Each binary is built to a .new
 # file and moved into place, so a failed build leaves nothing half-written and keeps the previous binary.
 set -uo pipefail
@@ -26,7 +26,7 @@ find "$SRC" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -exec sed
 
 cd "$SRC" || exit 1
 # The documented build is static (CGO_ENABLED=0). The overlay helper is made from the agent's own binary and needs it static.
-CGO_ENABLED=0 build_to "$BIN" ./cmd/berthy || exit 1
+CGO_ENABLED=0 build_to "$BIN" ./cmd/kedgr || exit 1
 build_to "$TG_BIN" ./test/faketelegram || exit 1
 build_to "$OTLP_BIN" ./test/fakeotlp || exit 1
 build_to "$HOOK_BIN" ./test/fakewebhook || exit 1

@@ -22,18 +22,20 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/backupcrypt"
-	"berthy/internal/jobs"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/backupcrypt"
+	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // The formats of a backup, which the sidecar names so a restore knows what an object is: a gzip-compressed tar of a volume, and
 // the gzip-compressed standard output of a command, each either as it is or sealed (internal/backupcrypt) before upload.
+// Stored format: these four identifiers are written to the backup sidecar's format field and read back later, also by agents
+// restored from a snapshot or backup taken before the rename to Kedgr. Keep these bytes; TestSidecarFormatNamesAreFrozen pins them.
 const (
 	SidecarFormat                 = "berthy-volume-tar-gzip-1"
 	CommandSidecarFormat          = "berthy-command-gzip-1"
@@ -1083,7 +1085,7 @@ func matchesSidecar(c *countingHash, h hash.Hash, sc Sidecar) bool {
 
 // RestoreOperationLabel names the operation that created a restored volume. A recovery removes a volume that carries the ID of
 // the interrupted operation, and no other volume.
-const RestoreOperationLabel = "berthy.restore-operation"
+const RestoreOperationLabel = "kedgr.restore-operation"
 
 // Restore fills a new volume from the backup with this key. The volume is labelled with operationID. It refuses a key without a sidecar, and a volume that exists. The
 // archive is streamed from storage through a hash, and once the extraction has ended the digest and size are compared with
@@ -1117,7 +1119,7 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 		return nil
 	}
 	labels := (scope.ID{Project: r.Project, Environment: r.Env}).Labels()
-	labels["berthy.restored-from"], labels[RestoreOperationLabel] = key, operationID
+	labels["kedgr.restored-from"], labels[RestoreOperationLabel] = key, operationID
 	// A sealed archive reaches the helper only chunk by authenticated chunk; one that does not open fails the copy, and the new
 	// volume is removed.
 	return r.Archiver.Restore(ctx, intoVolume, r.plaintext(io.TeeReader(body, counted), loc, key), labels, verify)

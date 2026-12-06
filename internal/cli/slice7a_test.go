@@ -14,8 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/manifest"
 )
 
 func TestHumanDiagnosticsStyleAfterRedaction(t *testing.T) {

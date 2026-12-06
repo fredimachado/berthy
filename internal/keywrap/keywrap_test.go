@@ -36,7 +36,7 @@ func TestWrapAndUnwrap(t *testing.T) {
 			t.Fatal("answer disclosed a key form")
 		}
 	}
-	if !bytes.HasPrefix(answer, []byte("berthy-key-wrap/1 ok ")) {
+	if !bytes.HasPrefix(answer, []byte("kedgr-key-wrap/1 ok ")) {
 		t.Fatal("invalid wrapped answer")
 	}
 }
@@ -53,7 +53,7 @@ func TestMalformedWire(t *testing.T) {
 			t.Fatal("accepted answer")
 		}
 	}
-	for _, v := range []string{UnsettledLine, "berthy-key-wrap/1 unsettled\r\n"} {
+	for _, v := range []string{UnsettledLine, "kedgr-key-wrap/1 unsettled\r\n"} {
 		if _, err := p.Unwrap([]byte(v)); !errors.Is(err, ErrUnsettled) {
 			t.Fatal("unsettled not reported")
 		}
@@ -260,7 +260,7 @@ func FuzzKeywrap(f *testing.F) {
 	}
 	for _, wire := range [][]byte{
 		nil, []byte("\n"), []byte("\r\n"), []byte("bad\nline\n"), []byte("!!!!"), bytes.Repeat([]byte{'a'}, 1024), bytes.Repeat([]byte{'a'}, 1025),
-		publicLine, answer, []byte(UnsettledLine), []byte("berthy-key-wrap/1 unsettled\r\n"), []byte("berthy-key-wrap/1 unsettled"),
+		publicLine, answer, []byte(UnsettledLine), []byte("kedgr-key-wrap/1 unsettled\r\n"), []byte("kedgr-key-wrap/1 unsettled"),
 		[]byte(answerPrefix), []byte(answerPrefix + "!!!!\n"), []byte("private wire content"),
 		append(bytes.Clone(publicLine), 'x'), append(bytes.Clone(bytes.TrimSpace(publicLine)), '\r'),
 		[]byte(base64.StdEncoding.EncodeToString(smallDER)), []byte(base64.StdEncoding.EncodeToString(append(bytes.Clone(der), 0))),
@@ -358,7 +358,7 @@ func FuzzKeywrap(f *testing.F) {
 		if answer != nil {
 			got, err := priv.Unwrap(answer)
 			s, single := onlyLine(answer)
-			unsettled := single && string(s) == "berthy-key-wrap/1 unsettled"
+			unsettled := single && string(s) == "kedgr-key-wrap/1 unsettled"
 			switch {
 			case err == nil:
 				if len(got) != 32 || got == nil {

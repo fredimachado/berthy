@@ -70,7 +70,7 @@ manifest true "$vol:/data" "" | write_manifest
 out=$(adm deploy web --version v1 --dry-run --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "a dry run with a read-write mount exits 0" 0 "$code" "$out"
 expect_contains "the dry run says the role stops first, and why" "$out" "role main: stop-first, because it mounts volume $vol"
-expect_eq "the dry run creates no service" "0" "$(d service ls -q --filter label=berthy.environment=$ENVN | wc -l)"
+expect_eq "the dry run creates no service" "0" "$(d service ls -q --filter label=kedgr.environment=$ENVN | wc -l)"
 
 # 3. Deploying v1 creates the service with stop-first in both its update and its rollback config.
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
@@ -110,7 +110,7 @@ expect_eq "one container runs after the rollback" "1" "$(running_count)"
 manifest true "$vol:/data" start-first | write_manifest
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "config validate passes with a start-first warning" 0 "$code" "$out"
-expect_contains "config validate warns with the file, line and setting" "$out" "warning: berthy.yml:"
+expect_contains "config validate warns with the file, line and setting" "$out" "warning: kedgr.yml:"
 expect_contains "the warning names the setting and the volume" "$out" \
   "apps.web.deploy.order: start-first lets two versions of role main write volume $vol at once"
 expect_contains "config validate still says the manifest is valid" "$out" "manifest valid"

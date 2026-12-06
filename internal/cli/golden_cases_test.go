@@ -12,15 +12,15 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/setup"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/setup"
 )
 
 func goldenSkillInstall(t *testing.T, refuse bool) string {
 	relative := filepath.Join(".agents", "skills")
 	dir := filepath.Join(t.TempDir(), relative)
-	path := filepath.Join(dir, "berthy", "SKILL.md")
+	path := filepath.Join(dir, "kedgr", "SKILL.md")
 	wantCode := 0
 	if refuse {
 		wantCode = 1
@@ -35,7 +35,7 @@ func goldenSkillInstall(t *testing.T, refuse bool) string {
 	if code != wantCode || (refuse && out != "") || (!refuse && errs != "") {
 		t.Fatalf("skill install exit %d, stdout %q, stderr %q", code, out, errs)
 	}
-	return strings.ReplaceAll(out+errs, path, filepath.ToSlash(filepath.Join(relative, "berthy", "SKILL.md")))
+	return strings.ReplaceAll(out+errs, path, filepath.ToSlash(filepath.Join(relative, "kedgr", "SKILL.md")))
 }
 
 func goldenSetup(t *testing.T) string {
@@ -43,10 +43,10 @@ func goldenSetup(t *testing.T) string {
 	old := hiddenInput
 	hiddenInput = func() (func(context.Context) ([]byte, error), bool) { return nil, false }
 	t.Cleanup(func() { hiddenInput = old })
-	f := setupFlags{env: "prod", config: "/home/me/.config/berthy/config.json"}
+	f := setupFlags{env: "prod", config: "/home/me/.config/kedgr/config.json"}
 	from := setupFrom{project: "todo", manifest: &manifest.Manifest{}, ingress: true}
 	report := setupReport{Project: "todo", Environment: "prod", Target: "ops@192.168.50.5", OK: true}
-	session := &setup.Session{KeyCopyPath: "/home/me/.berthy/keys/berthy.todo.prod.91c0aa11bb22cc33.key", Token: "<token>", TokenLive: true, TokenEnv: "BERTHY_TODO_PROD_TOKEN"}
+	session := &setup.Session{KeyCopyPath: "/home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key", Token: "<token>", TokenLive: true, TokenEnv: "KEDGR_TODO_PROD_TOKEN"}
 	var out, errs bytes.Buffer
 	code := writeSetupReport(context.Background(), f, from, report, session, &out, &errs)
 	if code != 0 || errs.Len() != 0 {
@@ -70,10 +70,10 @@ func goldenDoctor(t *testing.T) string {
 	}))
 	defer server.Close()
 	cfg := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"todo":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(`{"projects":{"todo":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, server.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BERTHY_TEST_TOKEN", "test-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
 	code, out, errs := runCLI("doctor", "-e", "prod", "--config", cfg)
 	if code != 0 || errs != "" {
 		t.Fatalf("doctor exit %d, stderr %q", code, errs)
@@ -91,7 +91,7 @@ func goldenHeldDeploy(t *testing.T) string {
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/deploys") {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
-		w.Header().Set("Berthy-Approval", "pending")
+		w.Header().Set("Kedgr-Approval", "pending")
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, held)
 	}))

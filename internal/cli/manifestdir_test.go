@@ -10,13 +10,13 @@ import (
 func TestManifestDirectoryDiscovery(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
-	t.Setenv("BERTHY_CONFIG", filepath.Join(root, "config.json"))
-	if err := os.Mkdir(".berthy", 0o700); err != nil {
+	t.Setenv("KEDGR_CONFIG", filepath.Join(root, "config.json"))
+	if err := os.Mkdir(".kedgr", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeManifest(t, ".berthy", "hidden-network")
+	writeManifest(t, ".kedgr", "hidden-network")
 	overlay := []byte("aliases:\n  inspect-config: config show\n")
-	if err := os.WriteFile(filepath.Join(".berthy", "berthy.prod.yml"), overlay, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(".kedgr", "kedgr.prod.yml"), overlay, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	check := func(want string, args ...string) {
@@ -40,14 +40,14 @@ func TestManifestDirectoryDiscovery(t *testing.T) {
 	if code, _, _ := runCLI("inspect-config", "-e", "prod"); code != 2 {
 		t.Fatalf("root manifest used the hidden overlay: exit %d", code)
 	}
-	check("hidden-network", "--manifest-dir", ".berthy")
+	check("hidden-network", "--manifest-dir", ".kedgr")
 	if err := os.Mkdir("child", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir("child")
 	check("")
 	t.Chdir(root)
-	if err := os.WriteFile("berthy.yml", []byte("bad: ["), 0o600); err != nil {
+	if err := os.WriteFile("kedgr.yml", []byte("bad: ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	check("")

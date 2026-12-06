@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/scope"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/scope"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -489,7 +489,7 @@ func TestStartupPickerNoticeForUnconfiguredPair(t *testing.T) {
 		{id: scope.ID{Project: "remote", Environment: "dev"}, url: "http://agent/a"},
 	}
 	m, _ := reviewPicker(t, choices, nil)
-	want := "remote/dev at http://agent/a: not configured; add it with berthy context add"
+	want := "remote/dev at http://agent/a: not configured; add it with kedgr context add"
 	if len(m.noticeText) != 1 || m.noticeText[0] != want {
 		t.Fatalf("notice = %q, want %q", m.noticeText, want)
 	}

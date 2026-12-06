@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/monitor"
-	"berthy/internal/schedule"
-	"berthy/internal/state"
-	"berthy/internal/statebackup"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/monitor"
+	"kedgr/internal/schedule"
+	"kedgr/internal/state"
+	"kedgr/internal/statebackup"
 )
 
 // stateBackupGrace is how late the state backup may be after its next occurrence before its check is critical.

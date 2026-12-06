@@ -65,7 +65,7 @@ func serveFake() {
 		return nil, nil, fmt.Errorf("refused: nothing to see")
 	})
 	sdk.AddTool(s, &sdk.Tool{Name: "leak", Description: "returns its own environment token"}, func(context.Context, *sdk.CallToolRequest, in) (*sdk.CallToolResult, any, error) {
-		token := os.Getenv("BERTHY_FAKE_TOKEN")
+		token := os.Getenv("KEDGR_FAKE_TOKEN")
 		fmt.Fprintln(os.Stderr, "server log mentions", token)
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "token is " + token}}, StructuredContent: map[string]any{"t": token}}, nil, nil
 	})
@@ -82,9 +82,9 @@ func serveFake() {
 	}
 	switch os.Getenv("MCPDRIVER_FAKE_STRAY") {
 	case "line":
-		fmt.Fprintln(os.Stdout, "stray", os.Getenv("BERTHY_FAKE_TOKEN"))
+		fmt.Fprintln(os.Stdout, "stray", os.Getenv("KEDGR_FAKE_TOKEN"))
 	case "fragment":
-		fmt.Fprint(os.Stdout, "tail ", os.Getenv("BERTHY_FAKE_TOKEN"))
+		fmt.Fprint(os.Stdout, "tail ", os.Getenv("KEDGR_FAKE_TOKEN"))
 	case "diagnostic":
 		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","diagnostic":"finished"}`)
 	case "diagnostic-with-id":
@@ -259,7 +259,7 @@ func TestDriverKeepsMalformedFrameTextOutOfProtocolErrors(t *testing.T) {
 func requirePrivateStrayOutput(t *testing.T, mode, prefix string) {
 	t.Helper()
 	t.Setenv("MCPDRIVER_FAKE_STRAY", mode)
-	t.Setenv("BERTHY_FAKE_TOKEN", "bty.dev.straysecret")
+	t.Setenv("KEDGR_FAKE_TOKEN", "bty.dev.straysecret")
 	raw, stdout, stderr := runFakeScript(t, `[{"tool":"echo","args":{"text":"last"}}]`)
 	requireStdoutNonFrames(t, raw, 1)
 	for name, output := range map[string]string{"results": string(raw), "stdout": stdout, "stderr": stderr} {
@@ -340,7 +340,7 @@ func TestDriverRunsPromptsAndRecordsWhatTheServerAnswers(t *testing.T) {
 
 func TestDriverNeverWritesATokenValue(t *testing.T) {
 	t.Setenv(fakeServerEnv, "1")
-	t.Setenv("BERTHY_FAKE_TOKEN", "bty.dev.supersecretvalue")
+	t.Setenv("KEDGR_FAKE_TOKEN", "bty.dev.supersecretvalue")
 	t.Setenv("OTHER_SECRET", "another-secret-value")
 	script := writeScript(t, `[{"tool":"leak"}]`)
 	out := filepath.Join(t.TempDir(), "results.json")
@@ -392,8 +392,8 @@ func TestDriverRefusesBadUsage(t *testing.T) {
 }
 
 func TestSplitCommand(t *testing.T) {
-	got, err := splitCommand(`/bin/berthy mcp -e "my env" --config 'C:\a b\c.json'  x`)
-	want := []string{"/bin/berthy", "mcp", "-e", "my env", "--config", `C:\a b\c.json`, "x"}
+	got, err := splitCommand(`/bin/kedgr mcp -e "my env" --config 'C:\a b\c.json'  x`)
+	want := []string{"/bin/kedgr", "mcp", "-e", "my env", "--config", `C:\a b\c.json`, "x"}
 	if err != nil || strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("%q %v", got, err)
 	}

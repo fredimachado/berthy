@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 	"testing"
 )
 

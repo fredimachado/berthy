@@ -20,7 +20,7 @@ scope_path="/v1/projects/$PROJECT/environments/$ENVN"
 manifest_json=$("$BIN" config show -e "$ENVN" --manifest-dir "$MAN" --json) || exit 1
 
 request() {
-  printf 'Authorization: Bearer %s\n' "$BERTHY_ADMIN_TOKEN" |
+  printf 'Authorization: Bearer %s\n' "$KEDGR_ADMIN_TOKEN" |
     curl_local --header @- "$@"
 }
 

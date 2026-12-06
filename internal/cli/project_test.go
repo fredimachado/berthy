@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"berthy/internal/agentclient"
 	"bytes"
 	"context"
 	"fmt"
+	"kedgr/internal/agentclient"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,10 +29,10 @@ func twoProjectsServers(t *testing.T) (cfg string, cardio, slice *atomic.Int32) 
 	}
 	cardio, slice = new(atomic.Int32), new(atomic.Int32)
 	a, b := serve(cardio), serve(slice)
-	t.Setenv("BERTHY_TEST_CT", "ct")
-	t.Setenv("BERTHY_TEST_SU", "su")
+	t.Setenv("KEDGR_TEST_CT", "ct")
+	t.Setenv("KEDGR_TEST_SU", "su")
 	cfg = filepath.Join(t.TempDir(), "config.json")
-	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_TEST_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"BERTHY_TEST_SU"}}}}}`, a.URL, b.URL)
+	body := fmt.Sprintf(`{"projects":{"cardiotennis":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_TEST_CT"}}},"sliceup":{"environments":{"prod":{"url":%q,"token_env":"KEDGR_TEST_SU"}}}}}`, a.URL, b.URL)
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func projectDirOf(t *testing.T, project string) string {
 	t.Helper()
 	dir := t.TempDir()
 	text := "project: " + project + "\nnetwork: demo\napps:\n  api:\n    kind: image\n    image: alpine\n    roles:\n      web: {}\n"
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir

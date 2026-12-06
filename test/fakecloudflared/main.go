@@ -1,7 +1,7 @@
 // Command cloudflared stands in for the Cloudflare connector in the end-to-end verification of managed ingress. It is a
 // test tool. The agent does not import it, and it is built as a static binary and packaged as the connector image.
 //
-// It accepts the two invocations Berthy makes, and refuses every other one with exit code 2:
+// It accepts the two invocations Kedgr makes, and refuses every other one with exit code 2:
 //
 //	cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:20241 run   the connector; needs TUNNEL_TOKEN
 //	cloudflared tunnel --metrics 127.0.0.1:20241 ready               the readiness check; exits 0 on HTTP 200
@@ -53,7 +53,7 @@ func parse(args []string) (invocation, error) {
 		a := args[i]
 		switch {
 		case a == "--no-autoupdate":
-			// Accepted for compatibility with Berthy's invocation; it changes nothing here.
+			// Accepted for compatibility with Kedgr's invocation; it changes nothing here.
 		case a == "--metrics":
 			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
 				return invocation{}, errUsage

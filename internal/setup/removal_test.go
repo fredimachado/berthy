@@ -35,7 +35,7 @@ type removalRunner struct {
 
 func newRemovalRunner(t *testing.T) (*removalRunner, Options) {
 	t.Helper()
-	config := `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},"environments":[` +
+	config := `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[` +
 		strings.Replace(removalHostedJSON("alpha", "dev", "/custom/target", "1"), `"tokens"`, `"network":"alpha-dev","tokens"`, 1) +
 		",\n" + removalHostedJSON("peer", "dev", "/peer", "2") + "]}\n"
 	cli := filepath.Join(t.TempDir(), "config.json")
@@ -177,7 +177,7 @@ func (r *removalRunner) Run(_ context.Context, script string, stdin io.Reader) (
 		r.live, r.previous = r.previous, nil
 		r.guard = "restored"
 		return result("guard=restored\n")
-	case strings.Contains(script, "systemctl restart berthy"):
+	case strings.Contains(script, "systemctl restart kedgr"):
 		r.mutations = append(r.mutations, "restart")
 		if !strings.Contains(script, "agent setup-probe health --listen '127.0.0.1:7710'") ||
 			strings.Contains(script, "candidate_health") {
@@ -190,7 +190,7 @@ func (r *removalRunner) Run(_ context.Context, script string, stdin io.Reader) (
 			r.guard = "confirmed"
 		}
 		return Result{Code: r.restartCode}, nil
-	case strings.HasPrefix(script, "journalctl -u berthy "):
+	case strings.HasPrefix(script, "journalctl -u kedgr "):
 		return result("fixture journal\n")
 	default:
 		r.t.Fatalf("unexpected remote command: %q", script)
@@ -226,7 +226,7 @@ func (r *removalRunner) checkMutations(want string) {
 func TestRemovalStagesOnlyConfigAndConfirmsProcessHealth(t *testing.T) {
 	r, opts := newRemovalRunner(t)
 	original := bytes.Clone(r.live)
-	want := `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/berthy/cluster/state","key_file":"/var/lib/berthy/cluster/key"},"environments":[` + removalHostedJSON("peer", "dev", "/peer", "2") + "]}\n"
+	want := `{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[` + removalHostedJSON("peer", "dev", "/peer", "2") + "]}\n"
 	if _, failure := runRemoval(r, opts, false, true); failure != "" || !bytes.Equal(r.live, original) {
 		t.Fatalf("preview: %q, config changed=%t", failure, !bytes.Equal(r.live, original))
 	}

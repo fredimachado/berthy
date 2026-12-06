@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net/http"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // ErrLastOperationUnknown means the bounded audit window holds entries but none names an operation.

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 func refuseFinishedReceipt(t *testing.T, dir, kind string) *sql.DB {

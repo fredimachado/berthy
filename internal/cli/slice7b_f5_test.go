@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/gitcheck"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/gitcheck"
+	"kedgr/internal/manifest"
 )
 
 func TestLegacyApprovalAndBackupRefusals(t *testing.T) {
@@ -41,7 +41,7 @@ func TestLegacyApprovalAndBackupRefusals(t *testing.T) {
 						t.Setenv("NO_COLOR", "1")
 					}
 					if mode == "overlap" {
-						t.Setenv("BERTHY_TEST_TOKEN", "release")
+						t.Setenv("KEDGR_TEST_TOKEN", "release")
 					}
 					args := append(append([]string{}, cmd...), "-e", "dev", "--config", cfg)
 					if mode == "json" {
@@ -51,7 +51,7 @@ func TestLegacyApprovalAndBackupRefusals(t *testing.T) {
 					lead := "agent returned HTTP 404: "
 					hint := agentclient.OlderAgentMessage
 					if mode == "overlap" {
-						hint = "the agent runs an older [redacted] than this CLI; upgrade it with berthy setup"
+						hint = "the agent runs an older [redacted] than this CLI; upgrade it with kedgr setup"
 					}
 					want := lead + hint + "\n"
 					if mode == "terminal" {
@@ -151,7 +151,7 @@ func TestLegacyOperationStreamRefusal(t *testing.T) {
 				want = "\x1b[31m" + lead + "\x1b[0m\x1b[36m" + agentclient.OlderAgentMessage + "\x1b[0m\n"
 			}
 			want += "watch lost; operation op1 may continue\n" +
-				"inspect: berthy diagnostics op1 -e dev --project demo\ncancel: berthy cancel op1 -e dev --project demo\n"
+				"inspect: kedgr diagnostics op1 -e dev --project demo\ncancel: kedgr cancel op1 -e dev --project demo\n"
 			if code != 4 || out.Len() != 0 || errs.String() != want {
 				t.Fatalf("exit %d out %q err %q want %q", code, out.String(), errs.String(), want)
 			}

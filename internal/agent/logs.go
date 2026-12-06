@@ -1,14 +1,14 @@
 package agent
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/deploy"
-	"berthy/internal/engine"
-	"berthy/internal/logs"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kedgr/internal/api"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
 	"net/http"
 	"regexp"
 	"strconv"

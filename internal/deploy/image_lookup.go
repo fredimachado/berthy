@@ -1,12 +1,12 @@
 package deploy
 
 import (
-	"berthy/internal/api"
-	"berthy/internal/registrycheck"
 	"context"
 	"errors"
 	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
+	"kedgr/internal/api"
+	"kedgr/internal/registrycheck"
 )
 
 func (c *Controller) lookupImage(ctx context.Context, q api.ImageLookup) (reference.Named, registrycheck.Probe, error) {

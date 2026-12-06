@@ -9,9 +9,9 @@ import (
 	"slices"
 	"sort"
 
-	"berthy/internal/agentclient"
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 // declaredCall is how asking the agent to generate the declared secrets ended.
@@ -114,7 +114,7 @@ func generateDeclared(ctx context.Context, client *http.Client, target *agentcli
 		return res, declaredFailed
 	}
 	if status == http.StatusMethodNotAllowed {
-		fmt.Fprintln(errout, "the agent does not know this command: upgrade it with berthy setup")
+		fmt.Fprintln(errout, "the agent does not know this command: upgrade it with kedgr setup")
 		return res, declaredFailed
 	}
 	if status != http.StatusOK {
@@ -209,11 +209,11 @@ func printDeclared(out io.Writer, res api.SecretsDeclared, dry bool) {
 			case s.Volume != "" && dry:
 				fmt.Fprintf(out, "would not generate %s: the volume %s of app %s exists and may hold the old value\n", name, terminalSafe(s.Volume), terminalSafe(s.App))
 			case s.Volume != "":
-				fmt.Fprintf(out, "not generated %s: the volume %s of app %s exists and may hold the old value; set the current one with berthy secret set %s\n", name, terminalSafe(s.Volume), terminalSafe(s.App), name)
+				fmt.Fprintf(out, "not generated %s: the volume %s of app %s exists and may hold the old value; set the current one with kedgr secret set %s\n", name, terminalSafe(s.Volume), terminalSafe(s.App), name)
 			case dry:
 				fmt.Fprintf(out, "would not generate %s: app %s was deployed here and may hold the old value\n", name, terminalSafe(s.App))
 			default:
-				fmt.Fprintf(out, "not generated %s: app %s was deployed here and may hold the old value; set the current one with berthy secret set %s\n", name, terminalSafe(s.App), name)
+				fmt.Fprintf(out, "not generated %s: app %s was deployed here and may hold the old value; set the current one with kedgr secret set %s\n", name, terminalSafe(s.App), name)
 			}
 		}
 	}

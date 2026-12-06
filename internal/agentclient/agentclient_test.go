@@ -18,8 +18,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
 )
 
 const composeManifest = `project: demo
@@ -43,7 +43,7 @@ apps:
 func writeComposeProject(t *testing.T, manifestText, file string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(manifestText), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(manifestText), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if file != "" {
@@ -63,11 +63,11 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
-// cfgDev is the CLI configuration of one project with one environment, dev, whose token is in BERTHY_TEST_TOKEN.
-const cfgDev = `{"projects":{"demo":{"environments":{"dev":{"url":"http://127.0.0.1:9000/base/","token_env":"BERTHY_TEST_TOKEN"}}}}}`
+// cfgDev is the CLI configuration of one project with one environment, dev, whose token is in KEDGR_TEST_TOKEN.
+const cfgDev = `{"projects":{"demo":{"environments":{"dev":{"url":"http://127.0.0.1:9000/base/","token_env":"KEDGR_TEST_TOKEN"}}}}}`
 
 func TestResolveReadsTargetAndToken(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "secret-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "secret-token")
 	got, err := Resolve(writeConfig(t, cfgDev), Selector{Environment: "dev"})
 	if err != nil {
 		t.Fatal(err)
@@ -78,8 +78,8 @@ func TestResolveReadsTargetAndToken(t *testing.T) {
 }
 
 func TestResolveBuildsTheProjectPath(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "secret-token")
-	cfg := writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":"http://127.0.0.1:9000/base/","token_env":"BERTHY_TEST_TOKEN"}}},"other-app":{"environments":{"dev":{"url":"http://127.0.0.1:9000","token_env":"BERTHY_TEST_TOKEN"}}}}}`)
+	t.Setenv("KEDGR_TEST_TOKEN", "secret-token")
+	cfg := writeConfig(t, `{"projects":{"demo":{"environments":{"dev":{"url":"http://127.0.0.1:9000/base/","token_env":"KEDGR_TEST_TOKEN"}}},"other-app":{"environments":{"dev":{"url":"http://127.0.0.1:9000","token_env":"KEDGR_TEST_TOKEN"}}}}}`)
 	for project, want := range map[string]string{"demo": "/base/v1/projects/demo/environments/dev/", "other-app": "/v1/projects/other-app/environments/dev/"} {
 		got, err := Resolve(cfg, Selector{Project: project, Environment: "dev"})
 		if err != nil || got.Prefix != want {
@@ -89,18 +89,18 @@ func TestResolveBuildsTheProjectPath(t *testing.T) {
 }
 
 func TestResolveRefusesWithoutEchoingValues(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "secret-token")
-	t.Setenv("BERTHY_EMPTY_TOKEN", "")
+	t.Setenv("KEDGR_TEST_TOKEN", "secret-token")
+	t.Setenv("KEDGR_EMPTY_TOKEN", "")
 	one := func(entry string) string {
 		return `{"projects":{"demo":{"environments":{"dev":` + entry + `}}}}`
 	}
-	good := one(`{"url":"http://127.0.0.1:9000","token_env":"BERTHY_TEST_TOKEN"}`)
+	good := one(`{"url":"http://127.0.0.1:9000","token_env":"KEDGR_TEST_TOKEN"}`)
 	for _, tc := range []struct{ name, body, env, want string }{
 		{"unknown env", good, "prod", "unknown environment or missing token_env"},
 		{"no token_env", one(`{"url":"http://127.0.0.1:9000"}`), "dev", "unknown environment or missing token_env"},
-		{"empty token", one(`{"url":"http://127.0.0.1:9000","token_env":"BERTHY_EMPTY_TOKEN"}`), "dev", "no token for demo/dev: its token variable is empty"},
-		{"https", one(`{"url":"https://127.0.0.1:9000","token_env":"BERTHY_TEST_TOKEN"}`), "dev", "invalid agent URL"},
-		{"credentials in URL", one(`{"url":"http://user:pw@127.0.0.1:9000","token_env":"BERTHY_TEST_TOKEN"}`), "dev", "invalid agent URL"},
+		{"empty token", one(`{"url":"http://127.0.0.1:9000","token_env":"KEDGR_EMPTY_TOKEN"}`), "dev", "no token for demo/dev: its token variable is empty"},
+		{"https", one(`{"url":"https://127.0.0.1:9000","token_env":"KEDGR_TEST_TOKEN"}`), "dev", "invalid agent URL"},
+		{"credentials in URL", one(`{"url":"http://user:pw@127.0.0.1:9000","token_env":"KEDGR_TEST_TOKEN"}`), "dev", "invalid agent URL"},
 		{"unknown field", `{"projects":{},"extra":1}`, "dev", "invalid config"},
 		{"trailing JSON", good + `{}`, "dev", "invalid trailing JSON"},
 	} {
@@ -110,11 +110,11 @@ func TestResolveRefusesWithoutEchoingValues(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(t.TempDir(), "missing.json")
-	wantMissing := "no context for demo/dev in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	wantMissing := "no context for demo/dev in " + missing + ": kedgr setup writes one, or add it with kedgr context add"
 	if _, err := Resolve(missing, Selector{Project: "demo", Environment: "dev"}); err == nil || err.Error() != wantMissing {
 		t.Errorf("missing file: %v", err)
 	}
-	if _, err := Resolve(missing, Selector{Environment: "prod"}); err == nil || err.Error() != "no context for prod in "+missing+": berthy setup writes one, or add it with berthy context add" {
+	if _, err := Resolve(missing, Selector{Environment: "prod"}); err == nil || err.Error() != "no context for prod in "+missing+": kedgr setup writes one, or add it with kedgr context add" {
 		t.Errorf("missing file without a project: %v", err)
 	}
 	dir := t.TempDir()
@@ -127,7 +127,7 @@ func TestMissingContextEscapesThePath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "missing\n\x1b[31m.json")
 	err := missingContext(path, Selector{Project: "notes", Environment: "prod"})
-	want := "no context for notes/prod in " + filepath.Join(dir, "missing") + ` \x1b[31m.json` + ": berthy setup writes one, or add it with berthy context add"
+	want := "no context for notes/prod in " + filepath.Join(dir, "missing") + ` \x1b[31m.json` + ": kedgr setup writes one, or add it with kedgr context add"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -149,7 +149,7 @@ func TestResolveEscapesAnUnreadableControlPath(t *testing.T) {
 func TestResolveMissingConfigUsesManifestProject(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	dir := writeComposeProject(t, strings.Replace(imageManifest, "project: demo", "project: notes", 1), "")
-	want := "no context for notes/prod in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	want := "no context for notes/prod in " + missing + ": kedgr setup writes one, or add it with kedgr context add"
 	if _, err := Resolve(missing, Selector{Environment: "prod", ManifestDir: dir}); err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -158,7 +158,7 @@ func TestResolveMissingConfigUsesManifestProject(t *testing.T) {
 func TestResolveMissingConfigIgnoresABadManifest(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	bad := writeComposeProject(t, "network: demo\n", "")
-	want := "no context for prod in " + missing + ": berthy setup writes one, or add it with berthy context add"
+	want := "no context for prod in " + missing + ": kedgr setup writes one, or add it with kedgr context add"
 	if _, err := Resolve(missing, Selector{Environment: "prod", ManifestDir: bad}); err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -218,7 +218,7 @@ func TestResolveReadsTheProjectOfTheManifestDirectory(t *testing.T) {
 	// A manifest without a valid project is an error, whatever the file holds.
 	bad := writeComposeProject(t, "network: demo\n", "")
 	_, err = Resolve(cfg, Selector{Environment: "dev", ManifestDir: bad})
-	if want := "cannot read the project of " + filepath.Join(bad, "berthy.yml") + ": give --project"; err == nil || err.Error() != want {
+	if want := "cannot read the project of " + filepath.Join(bad, "kedgr.yml") + ": give --project"; err == nil || err.Error() != want {
 		t.Errorf("a manifest without a project: %v, want %q", err, want)
 	}
 }
@@ -252,7 +252,7 @@ func TestResolveRefusesAnEnvironmentThatSeveralProjectsHave(t *testing.T) {
 
 func TestParseConfigRefusesTheLayoutOfAnEarlierRelease(t *testing.T) {
 	_, err := ParseConfig([]byte(`{"environments":{"dev":{"url":"http://127.0.0.1:9000","token_env":"SECRET_VAR"}}}`))
-	want := "the CLI configuration is in the layout of an earlier release: run berthy setup again, or write it as projects.<project>.environments.<environment>"
+	want := "the CLI configuration is in the layout of an earlier release: run kedgr setup again, or write it as projects.<project>.environments.<environment>"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -285,7 +285,7 @@ func TestConfigPathDefaultsToTheUserConfigDirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	got, err := ConfigPath("")
-	if want := filepath.Join(dir, "berthy", "config.json"); err != nil || got != want {
+	if want := filepath.Join(dir, "kedgr", "config.json"); err != nil || got != want {
 		t.Fatalf("ConfigPath: %q %v, want %s", got, err, want)
 	}
 }
@@ -446,7 +446,7 @@ func preProjectsAgent(t *testing.T) *httptest.Server {
 func TestARequestToAnAgentWithoutProjectsSaysToUpgradeIt(t *testing.T) {
 	srv := preProjectsAgent(t)
 	base := mustParse(t, srv.URL)
-	const hint = "agent returned HTTP 404: the agent runs an older release than this CLI; upgrade it with berthy setup"
+	const hint = "agent returned HTTP 404: the agent runs an older release than this CLI; upgrade it with kedgr setup"
 	data, status, err := Do(t.Context(), NewHTTPClient(), base, "/base/v1/projects/demo/environments/dev/", "tok", "GET", "apps", "", nil)
 	if err != nil || status != http.StatusNotFound || Message(status, data) != hint {
 		t.Fatalf("Do: %d %s %v", status, data, err)
@@ -489,9 +489,9 @@ func TestA404FromAnAgentWithProjectsIsLeftAlone(t *testing.T) {
 
 // A CLI configuration edited by hand can hold a pair the agent would refuse; Resolve refuses it too.
 func TestResolveRefusesAPairOverTheLengthBound(t *testing.T) {
-	t.Setenv("BERTHY_TEST_TOKEN", "secret-token")
+	t.Setenv("KEDGR_TEST_TOKEN", "secret-token")
 	project, env := strings.Repeat("p", 30), strings.Repeat("e", 30)
-	cfg := writeConfig(t, `{"projects":{"`+project+`":{"environments":{"`+env+`":{"url":"http://127.0.0.1:9000","token_env":"BERTHY_TEST_TOKEN"}}}}}`)
+	cfg := writeConfig(t, `{"projects":{"`+project+`":{"environments":{"`+env+`":{"url":"http://127.0.0.1:9000","token_env":"KEDGR_TEST_TOKEN"}}}}}`)
 	for _, sel := range []Selector{{Environment: env}, {Project: project, Environment: env}} {
 		_, err := Resolve(cfg, sel)
 		if err == nil || !strings.Contains(err.Error(), "longer than 59 characters; shorten the project or environment") {

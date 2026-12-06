@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/agent"
-	"berthy/internal/agentclient"
-	"berthy/internal/credstore/credtest"
-	"berthy/internal/setup"
+	"kedgr/internal/agent"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/setup"
 )
 
 const fixtureRemovalNetworkID = "wcxk9hlk7pka26iwkly94laa0"
@@ -32,7 +32,7 @@ type setupRemovalFixture struct {
 
 func newSetupRemovalFixture(t *testing.T) (*setupRemovalFixture, string) {
 	t.Helper()
-	f := agent.File{Listen: "127.0.0.1:7710", Cluster: agent.ClusterConfig{StateDir: "/var/lib/berthy/cluster/state", KeyFile: "/var/lib/berthy/cluster/key"}, Environments: []agent.Hosted{
+	f := agent.File{Listen: "127.0.0.1:7710", Cluster: agent.ClusterConfig{StateDir: "/var/lib/kedgr/cluster/state", KeyFile: "/var/lib/kedgr/cluster/key"}, Environments: []agent.Hosted{
 		{Project: "alpha", Environment: "dev", StateDir: "/custom/target/state", KeyFile: "/custom/target/key", Network: "alpha-dev",
 			Tokens: []agent.Token{{Digest: strings.Repeat("a", 64), Scope: "admin"}}},
 		{Project: "peer", Environment: "dev", StateDir: "/peer/state", KeyFile: "/peer/key",
@@ -68,7 +68,7 @@ func (r *setupRemovalFixture) Run(_ context.Context, script string, stdin io.Rea
 		return answer("0\nroot\n")
 	case strings.HasPrefix(script, "# inspect removal configuration\n"):
 		return answer("present\n")
-	case script == "cat /etc/berthy/agent.json":
+	case script == "cat /etc/kedgr/agent.json":
 		return answer(string(r.live))
 	case strings.HasPrefix(script, "# read removal record\n"), strings.HasPrefix(script, "# read removal guard state\n"):
 		return setup.Result{Code: 3}, nil
@@ -106,7 +106,7 @@ func (r *setupRemovalFixture) Run(_ context.Context, script string, stdin io.Rea
 		r.writes = append(r.writes, "record")
 		r.record = read()
 		return answer("")
-	case strings.Contains(script, "cat > /etc/berthy/agent.json.new"):
+	case strings.Contains(script, "cat > /etc/kedgr/agent.json.new"):
 		if r.stageTransport {
 			return setup.Result{}, &setup.SSHTransportError{Target: r.target}
 		}
@@ -119,11 +119,11 @@ func (r *setupRemovalFixture) Run(_ context.Context, script string, stdin io.Rea
 	case strings.HasPrefix(script, "# prepare setup probe\n"):
 		r.writes = append(r.writes, "probe")
 		return answer("")
-	case strings.Contains(script, "mv -f /etc/berthy/agent.json.new /etc/berthy/agent.json"):
+	case strings.Contains(script, "mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json"):
 		r.writes = append(r.writes, "swap")
 		r.live, r.previous, r.staged = r.staged, r.live, nil
 		return answer("prev_cfg=yes\n")
-	case strings.Contains(script, "systemctl restart berthy"):
+	case strings.Contains(script, "systemctl restart kedgr"):
 		r.restarts++
 		if r.failRestart {
 			return setup.Result{Code: 1}, nil
@@ -131,7 +131,7 @@ func (r *setupRemovalFixture) Run(_ context.Context, script string, stdin io.Rea
 		return answer("")
 	case strings.HasPrefix(script, "journalctl "):
 		return answer("fixture journal\n")
-	case strings.HasPrefix(script, "/bin/sh /run/berthy-activation-guard.sh "):
+	case strings.HasPrefix(script, "/bin/sh /run/kedgr-activation-guard.sh "):
 		r.live, r.previous = r.previous, nil
 		return answer("guard=restored\n")
 	case strings.HasPrefix(script, "# remove state and keys\n"):
@@ -212,7 +212,7 @@ func TestSetupRemoveFlagContract(t *testing.T) {
 			if tt.manifest {
 				body := "project: alpha\nservers:\n  primary:\n    ssh: ops@fixture\n    address: 10.0.0.5\n" +
 					"apps:\n  web:\n    kind: image\n    image: example.com/web\n    roles:\n      main: {}\n"
-				if err := os.WriteFile(filepath.Join(dir, "berthy.yml"), []byte(body), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(body), 0600); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -255,7 +255,7 @@ func TestSetupRemoveDryRunOnlyReads(t *testing.T) {
 		{name: "archive", want: "would archive state at"},
 		{name: "purge", want: "would purge /custom/target/state", purge: true},
 		{name: "attached", want: "would keep network alpha-dev", attached: true},
-		{name: "applied", want: "berthy destroy --project alpha -e dev --confirm alpha/dev --allow-recreate", applied: true},
+		{name: "applied", want: "kedgr destroy --project alpha -e dev --confirm alpha/dev --allow-recreate", applied: true},
 		{name: "inactive socket", want: "cannot establish the disposition of network alpha-dev", inactive: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestSetupRemoveDryRunOnlyReads(t *testing.T) {
 			}
 			report := removalReport(t, out)
 			after, err := os.ReadFile(cfg)
-			if report.OK != (wantCode == 0) || !report.DryRun || !slices.Contains(r.scripts, "cat /etc/berthy/agent.json") || err != nil || !bytes.Equal(before, after) ||
+			if report.OK != (wantCode == 0) || !report.DryRun || !slices.Contains(r.scripts, "cat /etc/kedgr/agent.json") || err != nil || !bytes.Equal(before, after) ||
 				!bytes.Equal(original, r.live) || len(r.writes) != 0 || r.restarts != 0 || store.Calls() != 0 {
 				t.Fatalf("preview changed the fixture: writes %v, restarts %d, store calls %d, config error %v", r.writes, r.restarts, store.Calls(), err)
 			}
@@ -372,7 +372,7 @@ func TestRemovalConfigWriteReportsSSHFailure(t *testing.T) {
 					t.Fatal("service ran after config failure")
 				}
 			}
-			want := "could not stage /etc/berthy/agent.json"
+			want := "could not stage /etc/kedgr/agent.json"
 			if transport {
 				want = "SSH connection to ops@s1 failed"
 			}

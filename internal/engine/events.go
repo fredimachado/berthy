@@ -14,7 +14,7 @@ import (
 
 // Event is one thing Docker reported through GET /events.
 type Event struct {
-	// Type is the kind of object: "container" or "service". The hub also uses "berthy" for its own resync event.
+	// Type is the kind of object: "container" or "service". The hub also uses "kedgr" for its own resync event.
 	Type string
 	// Action is what happened, such as "die", "oom", "health_status", "update" or "remove".
 	Action string

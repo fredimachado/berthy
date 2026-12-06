@@ -184,14 +184,14 @@ first_credential=$setup_token
 export "$first_token_env"
 unset -n first_credential
 unset setup_token
-remote cat /etc/berthy/agent.json > "$private/previous.json" || exit 1
+remote cat /etc/kedgr/agent.json > "$private/previous.json" || exit 1
 
-pair=/var/lib/berthy/environments/$SECOND/$ENVN
+pair=/var/lib/kedgr/environments/$SECOND/$ENVN
 remote sh -ec '
-  install -d -o berthy -g berthy -m 0700 "$1" "$1/state"
-  install -o berthy -g berthy -m 0600 /dev/null "$1/key"
+  install -d -o kedgr -g kedgr -m 0700 "$1" "$1/state"
+  install -o kedgr -g kedgr -m 0600 /dev/null "$1/key"
   head -c 32 /dev/urandom > "$1/key"
-  install -o berthy -g berthy -m 0600 /dev/null "$1/state/state.db"
+  install -o kedgr -g kedgr -m 0600 /dev/null "$1/state/state.db"
   printf "invalid SQLite database\n" > "$1/state/state.db"
 ' sh "$pair" || exit 1
 out=$("${setup_cmd[@]}" --project "$SECOND" </dev/null); code=$?
@@ -205,7 +205,7 @@ else
   fail "setup does not report a live token for the rolled-back addition" "failed setup returned a token"
 fi
 unset setup_token
-if cmp -s "$private/previous.json" <(remote cat /etc/berthy/agent.json); then
+if cmp -s "$private/previous.json" <(remote cat /etc/kedgr/agent.json); then
   pass "setup restores the previous server configuration byte for byte"
 else
   fail "setup restores the previous server configuration byte for byte" "configuration differs"
@@ -218,14 +218,14 @@ fi
 out=$("$BIN" agent-info -e "$ENVN" --project "$PROJECT" --config "$cfg" 2>&1); code=$?
 expect_code "the first pair's credential still works after rollback" 0 "$code" "$out"
 
-startup_dir=/run/berthy-startup
-group=$(remote id -g berthy) || exit 1
+startup_dir=/run/kedgr-startup
+group=$(remote id -g kedgr) || exit 1
 expect_eq "startup directory ownership and mode" "0:$group:750" "$(remote stat -c '%u:%g:%a' "$startup_dir")"
 expect_eq "startup result ownership and mode" "0:$group:620" "$(remote stat -c '%u:%g:%a' "$startup_dir/result")"
-invocation=$(remote systemctl show --property=InvocationID --value berthy) || exit 1
+invocation=$(remote systemctl show --property=InvocationID --value kedgr) || exit 1
 snapshot=$(remote cat "$startup_dir/result") || exit 1
 expect_eq "restored service writes its invocation and started pair" \
-  "$(printf 'berthy-startup-v1\t%s\t1\n%s/%s\tstarted\t\ncomplete' "$invocation" "$PROJECT" "$ENVN")" "$snapshot"
+  "$(printf 'kedgr-startup-v1\t%s\t1\n%s/%s\tstarted\t\ncomplete' "$invocation" "$PROJECT" "$ENVN")" "$snapshot"
 
 remote rm -- "$pair/state/state.db" || exit 1
 out=$("${setup_cmd[@]}" --project "$SECOND" </dev/null); code=$?

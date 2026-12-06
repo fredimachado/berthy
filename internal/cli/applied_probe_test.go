@@ -11,19 +11,19 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func TestHasAppliedAppsDispatchValidatesArguments(t *testing.T) {
 	for _, args := range [][]string{
 		nil,
-		{"Alpha", "dev", "/var/lib/berthy/state"},
-		{"alpha", "DEV", "/var/lib/berthy/state"},
-		{strings.Repeat("a", 55), "development", "/var/lib/berthy/state"},
+		{"Alpha", "dev", "/var/lib/kedgr/state"},
+		{"alpha", "DEV", "/var/lib/kedgr/state"},
+		{strings.Repeat("a", 55), "development", "/var/lib/kedgr/state"},
 		{"alpha", "dev", "C:/state"},
 		{"alpha", "dev", "/var/lib/../lib/state"},
-		{"alpha", "dev", "/var/lib/berthy/state\x00"},
+		{"alpha", "dev", "/var/lib/kedgr/state\x00"},
 	} {
 		var out, diag bytes.Buffer
 		code := Run(append([]string{"agent", "has-applied-apps"}, args...), &out, &diag)

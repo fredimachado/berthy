@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // redactDiagnosticJSON preserves the original JSON and any trailing bytes, changing only selected string values.

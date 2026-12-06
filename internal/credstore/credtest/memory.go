@@ -5,7 +5,7 @@ package credtest
 import (
 	"sync"
 
-	"berthy/internal/credstore"
+	"kedgr/internal/credstore"
 )
 
 // Memory is a Store in memory for tests.

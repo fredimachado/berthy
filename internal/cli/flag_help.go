@@ -2,14 +2,14 @@ package cli
 
 // Command-specific descriptions use the help key followed by the flag name.
 var flagHelp = map[string]string{
-	"-e":                  "Select the environment (defaults to BERTHY_ENV)",
+	"-e":                  "Select the environment (defaults to KEDGR_ENV)",
 	"-h, --help":          "Show this help",
 	"--adopt":             "Take over an existing service or Compose project (admin)",
 	"--agent":             "Mark the token as an AI agent token",
 	"--all":               "Include other visible workloads",
 	"--allow-recreate":    "Allow recreating, removing or scaling down stateful app containers (admin)",
 	"--backup":            "List backups for this backup name",
-	"--binary":            "Install this Linux build of Berthy",
+	"--binary":            "Install this Linux build of Kedgr",
 	"--bucket":            "Object storage bucket holding the snapshot",
 	"--bytes":             "Random bytes (hex/base64) or characters (alnum), 16–256, default 32",
 	"--check":             "Ask each agent to confirm its project and environment",
@@ -117,7 +117,7 @@ var flagHelp = map[string]string{
 	"state-restore --manifest-dir":            "Manifest directory used when --project is omitted",
 	"state-restore --project":                 "Project the snapshot belongs to",
 	"stats --since":                           "Show metrics from the last duration (up to 1h)",
-	"ui -e":                                   "Open this environment directly (BERTHY_ENV filters the picker)",
+	"ui -e":                                   "Open this environment directly (KEDGR_ENV filters the picker)",
 	"ui --project":                            "Select the project or filter the context picker",
 	"wait --timeout":                          "Time limit for waiting for health (up to 10m)",
 }

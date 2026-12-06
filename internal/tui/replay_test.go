@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/logs"
+	"kedgr/internal/logs"
 
 	tea "charm.land/bubbletea/v2"
 )

@@ -13,10 +13,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"berthy/internal/api"
-	"berthy/internal/manifest"
-	"berthy/internal/strictjson"
-	"berthy/internal/version"
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/strictjson"
+	"kedgr/internal/version"
 )
 
 // Protection describes the agent's effective policy or the configured policy of a legacy agent.
@@ -266,7 +266,7 @@ func AgentVersion(ctx context.Context, c *http.Client, t *Target) (string, error
 }
 
 // CheckAgentVersion refuses, before anything is sent, a manifest whose min_version is above the agent's release: "this manifest
-// needs Berthy 0.9.0 or newer; the agent of prod runs v0.8.2: upgrade it with berthy setup". It asks the agent only when the
+// needs Kedgr 0.9.0 or newer; the agent of prod runs v0.8.2: upgrade it with kedgr setup". It asks the agent only when the
 // manifest has a min_version and this CLI is a release build. A failed lookup or a development agent passes, so the agent's own
 // check decides.
 func CheckAgentVersion(ctx context.Context, c *http.Client, t *Target, m manifest.Manifest) error {
@@ -279,7 +279,7 @@ func CheckAgentVersion(ctx context.Context, c *http.Client, t *Target, m manifes
 	}
 	var old *manifest.TooOld
 	if errors.As(m.CheckVersion(agent), &old) {
-		return errors.New(t.Redact(fmt.Sprintf("this manifest needs Berthy %s or newer; the agent of %s runs %s: upgrade it with berthy setup", old.Need, t.Env, old.Have)))
+		return errors.New(t.Redact(fmt.Sprintf("this manifest needs Kedgr %s or newer; the agent of %s runs %s: upgrade it with kedgr setup", old.Need, t.Env, old.Have)))
 	}
 	return nil
 }

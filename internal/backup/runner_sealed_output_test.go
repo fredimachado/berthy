@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/jobs"
+	"kedgr/internal/jobs"
 )
 
 // plaintextMarker stands for backup data a failing command prints: the dump it was writing, or the input it echoes back.

@@ -22,7 +22,7 @@ start_private_registry() {
   fi
   PRIVATE_PASSWORD="$PRIVATE_PASSWORD" python3 -W ignore::DeprecationWarning -c 'import crypt, os; print("fixture:" + crypt.crypt(os.environ["PRIVATE_PASSWORD"], crypt.mksalt(crypt.METHOD_BLOWFISH)))' > "$PRIVATE_DIR/htpasswd" || return 1
   PRIVATE_CREATE_PENDING=1
-  PRIVATE_ID=$(d create --name "$PRIVATE_NAME" --label "berthy.e2e.fixture=$PRIVATE_OWNER" \
+  PRIVATE_ID=$(d create --name "$PRIVATE_NAME" --label "kedgr.e2e.fixture=$PRIVATE_OWNER" \
     --log-driver none -p 127.0.0.1::5000 --tmpfs /var/lib/registry \
     -v "$PRIVATE_DIR:/auth:ro" -e REGISTRY_AUTH=htpasswd \
     -e REGISTRY_AUTH_HTPASSWD_REALM=fixture -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
@@ -110,7 +110,7 @@ stop_private_registry() {
   target=${PRIVATE_ID:-}
   if [ -z "$target" ] && [ -n "${PRIVATE_CREATE_PENDING:-}" ]; then target=$PRIVATE_NAME; fi
   if [ -n "$target" ]; then
-    info=$(d container inspect -f '{{.Id}} {{index .Config.Labels "berthy.e2e.fixture"}}' "$target" 2>/dev/null) || { info=; failed=1; }
+    info=$(d container inspect -f '{{.Id}} {{index .Config.Labels "kedgr.e2e.fixture"}}' "$target" 2>/dev/null) || { info=; failed=1; }
     read -r id label <<< "$info"
     if [ -z "$id" ] || [ "$label" != "$PRIVATE_OWNER" ]; then
       [ "$mode" = trap ] || echo 'private registry ownership mismatch; left untouched' >&2

@@ -72,8 +72,8 @@ func inspect(t *testing.T, dir string, files ...string) Checkout {
 
 func TestOutsideAWorkTreeReportsNoCheckout(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, "berthy.yml", "project: demo\n")
-	co := inspect(t, dir, "berthy.yml")
+	write(t, dir, "kedgr.yml", "project: demo\n")
+	co := inspect(t, dir, "kedgr.yml")
 	if co.InWorkTree || co.Head != "" || co.Changed != nil {
 		t.Fatalf("outside a work tree: %+v", co)
 	}
@@ -81,11 +81,11 @@ func TestOutsideAWorkTreeReportsNoCheckout(t *testing.T) {
 
 func TestMissingGitReportsNoCheckout(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
 	commit(t, dir)
-	write(t, dir, "berthy.yml", "project: edited\n")
+	write(t, dir, "kedgr.yml", "project: edited\n")
 	t.Setenv("PATH", t.TempDir())
-	co := inspect(t, dir, "berthy.yml")
+	co := inspect(t, dir, "kedgr.yml")
 	if co.InWorkTree || co.Head != "" || co.Changed != nil {
 		t.Fatalf("without git: %+v", co)
 	}
@@ -93,10 +93,10 @@ func TestMissingGitReportsNoCheckout(t *testing.T) {
 
 func TestCleanCheckoutReportsHeadAndNoChanges(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
 	write(t, dir, "notes.txt", "scratch\n")
 	head := commit(t, dir)
-	co := inspect(t, dir, "berthy.yml", "berthy.prod.yml")
+	co := inspect(t, dir, "kedgr.yml", "kedgr.prod.yml")
 	if !co.InWorkTree || co.Head != head || len(co.Changed) != 0 {
 		t.Fatalf("clean checkout: %+v, want head %s", co, head)
 	}
@@ -104,22 +104,22 @@ func TestCleanCheckoutReportsHeadAndNoChanges(t *testing.T) {
 
 func TestEditedOverlayIsChanged(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
-	write(t, dir, "berthy.prod.yml", "env: {plain: {A: \"1\"}}\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
+	write(t, dir, "kedgr.prod.yml", "env: {plain: {A: \"1\"}}\n")
 	commit(t, dir)
-	write(t, dir, "berthy.prod.yml", "env: {plain: {A: \"2\"}}\n")
-	co := inspect(t, dir, "berthy.yml", "berthy.prod.yml")
-	if !reflect.DeepEqual(co.Changed, []string{"berthy.prod.yml"}) {
+	write(t, dir, "kedgr.prod.yml", "env: {plain: {A: \"2\"}}\n")
+	co := inspect(t, dir, "kedgr.yml", "kedgr.prod.yml")
+	if !reflect.DeepEqual(co.Changed, []string{"kedgr.prod.yml"}) {
 		t.Fatalf("changed = %v, want the overlay only", co.Changed)
 	}
 }
 
 func TestUntrackedComposeFileIsChanged(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
 	commit(t, dir)
 	write(t, dir, "compose.yaml", "services: {}\n")
-	co := inspect(t, dir, "berthy.yml", "compose.yaml")
+	co := inspect(t, dir, "kedgr.yml", "compose.yaml")
 	if !reflect.DeepEqual(co.Changed, []string{"compose.yaml"}) {
 		t.Fatalf("changed = %v, want the untracked Compose file", co.Changed)
 	}
@@ -127,12 +127,12 @@ func TestUntrackedComposeFileIsChanged(t *testing.T) {
 
 func TestUnrelatedChangesAreNotReported(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
 	write(t, dir, "README.md", "readme\n")
 	commit(t, dir)
 	write(t, dir, "README.md", "edited\n")
 	write(t, dir, "scratch.txt", "new\n")
-	co := inspect(t, dir, "berthy.yml")
+	co := inspect(t, dir, "kedgr.yml")
 	if !co.InWorkTree || len(co.Changed) != 0 {
 		t.Fatalf("unrelated changes reported: %+v", co)
 	}
@@ -141,40 +141,40 @@ func TestUnrelatedChangesAreNotReported(t *testing.T) {
 func TestPathsAreRelativeToTheManifestDir(t *testing.T) {
 	root := newRepo(t)
 	manifestDir := filepath.Join(root, "deploy", "prod")
-	write(t, root, "berthy.yml", "project: root\n")
-	write(t, manifestDir, "berthy.yml", "project: demo\n")
+	write(t, root, "kedgr.yml", "project: root\n")
+	write(t, manifestDir, "kedgr.yml", "project: demo\n")
 	write(t, manifestDir, "compose/app.yaml", "services: {}\n")
 	commit(t, root)
 	// A change at the repository root, outside the manifest directory, is not the manifest's change.
-	write(t, root, "berthy.yml", "project: edited\n")
-	co := inspect(t, manifestDir, "berthy.yml", "compose/app.yaml")
+	write(t, root, "kedgr.yml", "project: edited\n")
+	co := inspect(t, manifestDir, "kedgr.yml", "compose/app.yaml")
 	if !co.InWorkTree || len(co.Changed) != 0 {
 		t.Fatalf("root change reported for a subdirectory manifest: %+v", co)
 	}
 	write(t, manifestDir, "compose/app.yaml", "services: {x: {}}\n")
-	write(t, manifestDir, "berthy.yml", "project: edited\n")
-	co = inspect(t, manifestDir, "berthy.yml", "compose/app.yaml")
-	if !reflect.DeepEqual(co.Changed, []string{"berthy.yml", "compose/app.yaml"}) {
+	write(t, manifestDir, "kedgr.yml", "project: edited\n")
+	co = inspect(t, manifestDir, "kedgr.yml", "compose/app.yaml")
+	if !reflect.DeepEqual(co.Changed, []string{"compose/app.yaml", "kedgr.yml"}) {
 		t.Fatalf("changed = %v, want the two manifest files relative to the manifest directory", co.Changed)
 	}
 }
 
 func TestRepositoryWithoutCommitsReportsUntrackedFiles(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
-	co := inspect(t, dir, "berthy.yml")
-	if !co.InWorkTree || co.Head != "" || !reflect.DeepEqual(co.Changed, []string{"berthy.yml"}) {
+	write(t, dir, "kedgr.yml", "project: demo\n")
+	co := inspect(t, dir, "kedgr.yml")
+	if !co.InWorkTree || co.Head != "" || !reflect.DeepEqual(co.Changed, []string{"kedgr.yml"}) {
 		t.Fatalf("no commit yet: %+v", co)
 	}
 }
 
 func TestIgnoredFilesDoNotCount(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, ".gitignore", "berthy.prod.yml\n")
-	write(t, dir, "berthy.yml", "project: demo\n")
+	write(t, dir, ".gitignore", "kedgr.prod.yml\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
 	commit(t, dir)
-	write(t, dir, "berthy.prod.yml", "env: {}\n")
-	co := inspect(t, dir, "berthy.yml", "berthy.prod.yml")
+	write(t, dir, "kedgr.prod.yml", "env: {}\n")
+	co := inspect(t, dir, "kedgr.yml", "kedgr.prod.yml")
 	if len(co.Changed) != 0 {
 		t.Fatalf("ignored overlay reported: %v", co.Changed)
 	}
@@ -182,26 +182,26 @@ func TestIgnoredFilesDoNotCount(t *testing.T) {
 
 func TestDeletedTrackedFileCounts(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
-	write(t, dir, "berthy.prod.yml", "env: {}\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
+	write(t, dir, "kedgr.prod.yml", "env: {}\n")
 	commit(t, dir)
-	if err := os.Remove(filepath.Join(dir, "berthy.prod.yml")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "kedgr.prod.yml")); err != nil {
 		t.Fatal(err)
 	}
-	co := inspect(t, dir, "berthy.yml", "berthy.prod.yml")
-	if !reflect.DeepEqual(co.Changed, []string{"berthy.prod.yml"}) {
+	co := inspect(t, dir, "kedgr.yml", "kedgr.prod.yml")
+	if !reflect.DeepEqual(co.Changed, []string{"kedgr.prod.yml"}) {
 		t.Fatalf("changed = %v, want the deleted overlay", co.Changed)
 	}
 }
 
 func TestNamesAreTakenLiterally(t *testing.T) {
 	dir := newRepo(t)
-	write(t, dir, "berthy.yml", "project: demo\n")
-	write(t, dir, "berthy[1].yml", "a\n")
-	write(t, dir, "berthy1.yml", "b\n")
+	write(t, dir, "kedgr.yml", "project: demo\n")
+	write(t, dir, "kedgr[1].yml", "a\n")
+	write(t, dir, "kedgr1.yml", "b\n")
 	commit(t, dir)
-	write(t, dir, "berthy1.yml", "edited\n")
-	co := inspect(t, dir, "berthy[1].yml")
+	write(t, dir, "kedgr1.yml", "edited\n")
+	co := inspect(t, dir, "kedgr[1].yml")
 	if len(co.Changed) != 0 {
 		t.Fatalf("a glob matched another file: %v", co.Changed)
 	}
@@ -291,7 +291,7 @@ func TestCheckoutFilterHelper(t *testing.T) {
 
 func TestConfigResultCancellationAndNoMatch(t *testing.T) {
 	dir := newRepo(t)
-	cmd := exec.Command("git", "-C", dir, "config", "--get", "berthy-nonexistent.value")
+	cmd := exec.Command("git", "-C", dir, "config", "--get", "kedgr-nonexistent.value")
 	noMatch := cmd.Run()
 	if exit, ok := noMatch.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("expected absent config: %v", noMatch)

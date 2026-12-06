@@ -1,13 +1,5 @@
 #!/bin/bash
-# Shared disposable setup fixture for the tagged upgrade and rollback scenarios.
-
-build_v080() {
-  local old=$1 source="$build_dir/old-src"
-  mkdir "$source"
-  git -c safe.directory="$REPO" -C "$REPO" archive v0.8.0 | tar -x -C "$source"
-  find "$source" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -exec sed -i 's/\r$//' {} +
-  stamped "$old" v0.8.0 "$source"
-}
+# Shared disposable SSH fixture for state rollback and release skew.
 
 started=0
 cleanup() {
@@ -23,7 +15,7 @@ cleanup() {
 trap cleanup EXIT
 start_setup_fixture() {
   export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
-  export HOME="$FS_HOME" BERTHY_TOKEN_STORE=none
+  export HOME="$FS_HOME" KEDGR_TOKEN_STORE=none
   export PATH="$FS_HOME/bin:/usr/bin:/bin"
   fixture="$REPO/test/fakeserver/fakeserver.sh"
   scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)

@@ -9,10 +9,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/api"
-	"berthy/internal/engine"
-	"berthy/internal/manifest"
-	"berthy/internal/state"
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func TestBarrierDeadlinePersistsRecoveryRequired(t *testing.T) {
@@ -118,7 +118,7 @@ func TestUnwindIgnoresUntouchedUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := json.RawMessage(`{"Name":"proj-test-web-b","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"berthy.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
+	old := json.RawMessage(`{"Name":"proj-test-web-b","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"kedgr.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
 	if err = s.Finish(ctx, prior.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "web", Digest: digestOfLetter("b"), Manifest: raw, Bindings: []state.Binding{{App: "web", Role: "b", Name: "proj-test-web-b", ServiceID: "old-b"}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestUnwindIgnoresUpdateStoppedBeforeMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldB := json.RawMessage(`{"Name":"proj-test-web-b","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"berthy.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
+	oldB := json.RawMessage(`{"Name":"proj-test-web-b","TaskTemplate":{"ContainerSpec":{"Image":"example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Labels":{"kedgr.operation":"previous"}}},"Mode":{"Replicated":{"Replicas":1}}}`)
 	oldA, err := renamed(oldB, "proj-test-web-a")
 	if err != nil {
 		t.Fatal(err)

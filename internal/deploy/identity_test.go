@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/api"
+	"kedgr/internal/api"
 )
 
 // specEnv returns the environment of the container of a service spec.
@@ -27,7 +27,7 @@ func specEnv(t *testing.T, spec json.RawMessage) []string {
 
 func TestIdentityEnvOfARoleIsSortedAndComplete(t *testing.T) {
 	id := identity{Environment: "stage", Project: "shop", App: "web", Version: "v1", Digest: "sha256:abc"}
-	want := []string{"BERTHY_APP=web", "BERTHY_ENVIRONMENT=stage", "BERTHY_IMAGE_DIGEST=sha256:abc", "BERTHY_PROJECT=shop", "BERTHY_ROLE=main", "BERTHY_VERSION=v1"}
+	want := []string{"KEDGR_APP=web", "KEDGR_ENVIRONMENT=stage", "KEDGR_IMAGE_DIGEST=sha256:abc", "KEDGR_PROJECT=shop", "KEDGR_ROLE=main", "KEDGR_VERSION=v1"}
 	if got := id.env("main"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("env(main) = %q, want %q", got, want)
 	}
@@ -35,7 +35,7 @@ func TestIdentityEnvOfARoleIsSortedAndComplete(t *testing.T) {
 
 func TestIdentityEnvOfAOneOffHasAnEmptyRoleAndVersion(t *testing.T) {
 	id := identity{Environment: "stage", Project: "shop", App: "web", Digest: "sha256:abc"}
-	want := []string{"BERTHY_APP=web", "BERTHY_ENVIRONMENT=stage", "BERTHY_IMAGE_DIGEST=sha256:abc", "BERTHY_PROJECT=shop", "BERTHY_ROLE=", "BERTHY_VERSION="}
+	want := []string{"KEDGR_APP=web", "KEDGR_ENVIRONMENT=stage", "KEDGR_IMAGE_DIGEST=sha256:abc", "KEDGR_PROJECT=shop", "KEDGR_ROLE=", "KEDGR_VERSION="}
 	if got := id.env(""); !reflect.DeepEqual(got, want) {
 		t.Fatalf("env(\"\") = %q, want %q", got, want)
 	}
@@ -46,7 +46,7 @@ func TestContainerEnvIsTheAppsVariablesAndTheIdentitySorted(t *testing.T) {
 		Env:      []string{"MODE=fast", "TOKEN=secret"},
 		Identity: identity{Environment: "stage", Project: "shop", App: "web", Version: "v1", Digest: "sha256:abc"},
 	}
-	want := []string{"BERTHY_APP=web", "BERTHY_ENVIRONMENT=stage", "BERTHY_IMAGE_DIGEST=sha256:abc", "BERTHY_PROJECT=shop", "BERTHY_ROLE=web", "BERTHY_VERSION=v1", "MODE=fast", "TOKEN=secret"}
+	want := []string{"KEDGR_APP=web", "KEDGR_ENVIRONMENT=stage", "KEDGR_IMAGE_DIGEST=sha256:abc", "KEDGR_PROJECT=shop", "KEDGR_ROLE=web", "KEDGR_VERSION=v1", "MODE=fast", "TOKEN=secret"}
 	if got := p.containerEnv("web"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("containerEnv = %q, want %q", got, want)
 	}
@@ -70,13 +70,13 @@ func TestTagDeployGivesItsServiceTheIdentity(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("%d services created", len(created))
 	}
-	want := []string{"BERTHY_APP=web", "BERTHY_ENVIRONMENT=test", "BERTHY_IMAGE_DIGEST=" + digest, "BERTHY_PROJECT=proj", "BERTHY_ROLE=web", "BERTHY_VERSION=v1.0.2", "MODE=fast"}
+	want := []string{"KEDGR_APP=web", "KEDGR_ENVIRONMENT=test", "KEDGR_IMAGE_DIGEST=" + digest, "KEDGR_PROJECT=proj", "KEDGR_ROLE=web", "KEDGR_VERSION=v1.0.2", "MODE=fast"}
 	if got := specEnv(t, created[0]); !reflect.DeepEqual(got, want) {
 		t.Fatalf("service env %q, want %q", got, want)
 	}
 }
 
-// TestDigestDeployHasAnEmptyVersion: a digest deploy asks for no tag, so BERTHY_VERSION is empty.
+// TestDigestDeployHasAnEmptyVersion: a digest deploy asks for no tag, so KEDGR_VERSION is empty.
 func TestDigestDeployHasAnEmptyVersion(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
@@ -90,7 +90,7 @@ func TestDigestDeployHasAnEmptyVersion(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("%d services created", len(created))
 	}
-	want := []string{"BERTHY_APP=web", "BERTHY_ENVIRONMENT=test", "BERTHY_IMAGE_DIGEST=" + digest, "BERTHY_PROJECT=proj", "BERTHY_ROLE=web", "BERTHY_VERSION="}
+	want := []string{"KEDGR_APP=web", "KEDGR_ENVIRONMENT=test", "KEDGR_IMAGE_DIGEST=" + digest, "KEDGR_PROJECT=proj", "KEDGR_ROLE=web", "KEDGR_VERSION="}
 	if got := specEnv(t, created[0]); !reflect.DeepEqual(got, want) {
 		t.Fatalf("service env %q, want %q", got, want)
 	}
@@ -112,7 +112,7 @@ func TestRollbackGivesTheIdentityOfTheReleaseItReturnsTo(t *testing.T) {
 		t.Fatalf("%d services created", len(created))
 	}
 	env := specEnv(t, created[0])
-	for _, want := range []string{"BERTHY_VERSION=v1.0.1", "BERTHY_IMAGE_DIGEST=sha256:" + strings.Repeat("a", 64)} {
+	for _, want := range []string{"KEDGR_VERSION=v1.0.1", "KEDGR_IMAGE_DIGEST=sha256:" + strings.Repeat("a", 64)} {
 		if !slices.Contains(env, want) {
 			t.Fatalf("rollback env %q lacks %s", env, want)
 		}
@@ -133,7 +133,7 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 				t.Fatalf("first deploy %s: %s", first.State, first.Err)
 			}
 			before := liveEnv(t, e)
-			if !slices.Contains(before, "BERTHY_VERSION=v1.0.2") {
+			if !slices.Contains(before, "KEDGR_VERSION=v1.0.2") {
 				t.Fatalf("first deploy environment %q lacks its version", before)
 			}
 			applied, err := s.Applied(context.Background(), "web")
@@ -154,7 +154,7 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 	}
 }
 
-// TestExecutionRefusesAnImageWithoutADigest: an image with no digest has no BERTHY_IMAGE_DIGEST to give, so it is refused
+// TestExecutionRefusesAnImageWithoutADigest: an image with no digest has no KEDGR_IMAGE_DIGEST to give, so it is refused
 // rather than run with an empty one.
 func TestExecutionRefusesAnImageWithoutADigest(t *testing.T) {
 	c := &Controller{Engine: &boundFake{}, Environment: "test"}

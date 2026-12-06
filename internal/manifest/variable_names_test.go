@@ -43,7 +43,7 @@ func TestNamesThatStayStrict(t *testing.T) {
 		{"colon", imageAppWithEnv + `{"plain":{"a:b":"x"}}}}}`, invalidEnv},
 		{"slash", imageAppWithEnv + `{"plain":{"a/b":"x"}}}}}`, invalidEnv},
 		{"non-ASCII", imageAppWithEnv + `{"plain":{"é":"x"}}}}}`, invalidEnv},
-		{"reserved prefix", imageAppWithEnv + `{"plain":{"BERTHY_A-B":"x"}}}}}`, "names starting with BERTHY_ are reserved for Berthy"},
+		{"reserved prefix", imageAppWithEnv + `{"plain":{"KEDGR_A-B":"x"}}}}}`, "names starting with KEDGR_ are reserved for Kedgr"},
 		{"short secret with hyphen", secretApp(`["api-key"]`), "invalid secret"},
 		{"short secret with dot", secretApp(`["a.b"]`), "invalid secret"},
 		{"mapped secret with hyphen", secretApp(`[{"API_KEY":"api-key"}]`), "invalid secret"},
@@ -66,7 +66,7 @@ func TestNamesThatStayStrict(t *testing.T) {
 func TestComposeAppVariableNamesRefuseHyphensAndDots(t *testing.T) {
 	ps := loadProblems(t, map[string]string{
 		"compose.yml": "services:\n  web:\n    image: alpine:3.20\n",
-		"berthy.yml": `project: demo
+		"kedgr.yml": `project: demo
 network: demo
 apps:
   shop:
@@ -94,8 +94,8 @@ apps:
 		{"apps.shop.env.template.ConnectionStrings__shop-db", 13},
 	} {
 		got := ps[i]
-		if got.Path != want.path || got.File != "berthy.yml" || got.Line != want.line || got.Message != message {
-			t.Errorf("got %s, want berthy.yml line %d, path %s, message %q", got, want.line, want.path, message)
+		if got.Path != want.path || got.File != "kedgr.yml" || got.Line != want.line || got.Message != message {
+			t.Errorf("got %s, want kedgr.yml line %d, path %s, message %q", got, want.line, want.path, message)
 		}
 	}
 }

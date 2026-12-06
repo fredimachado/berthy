@@ -1,4 +1,4 @@
-# The todo cache. Berthy deploys this file as the Compose app "redis".
+# The todo cache. Kedgr deploys this file as the Compose app "redis".
 # It reads REDIS_PASSWORD from env.secret of the manifest.
 services:
   redis:
@@ -21,9 +21,9 @@ services:
         aliases:
           - todo-redis
 
-# The environment network that berthy setup created. Berthy writes its name into
-# the Compose .env as BERTHY_NETWORK. A Compose app must join it itself.
+# The environment network that kedgr setup created. Kedgr writes its name into
+# the Compose .env as KEDGR_NETWORK. A Compose app must join it itself.
 networks:
   todo:
     external: true
-    name: ${BERTHY_NETWORK}
+    name: ${KEDGR_NETWORK}

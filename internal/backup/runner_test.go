@@ -18,11 +18,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"berthy/internal/jobs"
-	"berthy/internal/logctx"
-	"berthy/internal/manifest"
-	"berthy/internal/objectstore"
-	"berthy/internal/state"
+	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
+	"kedgr/internal/objectstore"
+	"kedgr/internal/state"
 )
 
 // memStore is an in-memory object store. A Put reads its whole body, so a failing source fails the upload as it would
@@ -501,7 +501,7 @@ func TestAFailedBeforeJobThatKeptItsOutputNamesTheCommandThatShowsIt(t *testing.
 	g.m.Backups["uploads"] = b
 	g.jobs.run = state.JobRun{ID: 9, Status: "failed", Detail: "exit status 3", HasOutput: true}
 	res := g.run("uploads")
-	if want := "preparation failed: exit status 3: berthy job logs dump shows its output"; res.Run.Detail != want {
+	if want := "preparation failed: exit status 3: kedgr job logs dump shows its output"; res.Run.Detail != want {
 		t.Fatalf("detail %q, want %q", res.Run.Detail, want)
 	}
 }
@@ -789,7 +789,7 @@ func TestRestoreFillsANewVolumeFromTheArchive(t *testing.T) {
 		t.Fatalf("the helper was fed %q", got)
 	}
 	labels, ok := g.docker.volumes["restored-1"]
-	if !ok || labels["berthy.environment"] != "prod" || labels["berthy.restored-from"] != res.Key || labels[RestoreOperationLabel] != "op-1" {
+	if !ok || labels["kedgr.environment"] != "prod" || labels["kedgr.restored-from"] != res.Key || labels[RestoreOperationLabel] != "op-1" {
 		t.Fatalf("volume %v %v", ok, labels)
 	}
 	g.docker.assertNoContainerLeft(t)
@@ -812,7 +812,7 @@ func TestRestoredVolumeCarriesTheProjectLabel(t *testing.T) {
 	if err := g.runner.Restore(context.Background(), g.m, res.Key, "restored-1", "op-1"); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	if labels := g.docker.volumes["restored-1"]; labels["berthy.project"] != "shop" || labels["berthy.environment"] != "prod" {
+	if labels := g.docker.volumes["restored-1"]; labels["kedgr.project"] != "shop" || labels["kedgr.environment"] != "prod" {
 		t.Fatalf("volume labels %v", labels)
 	}
 }
@@ -1097,5 +1097,32 @@ func TestTwoEnvironmentsWithOnePrefixNeverWriteOneArchiveKey(t *testing.T) {
 	wantA, wantB := "demo/prod/shared/uploads/20261116T100100Z-1.tar.gz", "demo/stage/shared/uploads/20261116T100100Z-1.tar.gz"
 	if first.Key != wantA || second.Key != wantB {
 		t.Fatalf("keys\n got %q and %q\nwant %q and %q", first.Key, second.Key, wantA, wantB)
+	}
+}
+
+func TestSidecarFormatNamesAreFrozen(t *testing.T) {
+	// Confirmed with parseFormat and objectFormat.name at f31d9cfb on 2026-12-06.
+	for _, tc := range []struct {
+		name   string
+		hex    string
+		format objectFormat
+	}{
+		{"sealed volume", "6265727468792d766f6c756d652d7461722d677a69702d7365616c65642d31", objectFormat{sealed: true}},
+		{"volume", "6265727468792d766f6c756d652d7461722d677a69702d31", objectFormat{}},
+		{"sealed command", "6265727468792d636f6d6d616e642d677a69702d7365616c65642d31", objectFormat{command: true, sealed: true}},
+		{"command", "6265727468792d636f6d6d616e642d677a69702d31", objectFormat{command: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := hex.DecodeString(tc.hex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := parseFormat(string(want)); !ok || got != tc.format {
+				t.Errorf("parseFormat(%x) = %+v, %t, want %+v, true", want, got, ok, tc.format)
+			}
+			if got := tc.format.name(); got != string(want) {
+				t.Errorf("format name = %x, want %x", got, want)
+			}
+		})
 	}
 }

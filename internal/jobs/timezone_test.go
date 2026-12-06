@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"berthy/internal/manifest"
+	"kedgr/internal/manifest"
 )
 
 // A job at 02:00 with a timezone runs at 02:00 local time, so its occurrence is a different UTC instant on each side of a

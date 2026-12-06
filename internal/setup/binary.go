@@ -15,24 +15,24 @@ import (
 	"regexp"
 	"strings"
 
-	"berthy/internal/releasesig"
-	"berthy/internal/version"
+	"kedgr/internal/releasesig"
+	"kedgr/internal/version"
 )
 
-// DefaultReleaseURL is where releases are downloaded from. A release has berthy-linux-amd64, berthy-linux-arm64,
+// DefaultReleaseURL is where releases are downloaded from. A release has kedgr-linux-amd64, kedgr-linux-arm64,
 // checksums.txt (in sha256sum format) and checksums.txt.sig (see internal/releasesig) under <base>/<version>/.
-const DefaultReleaseURL = "https://github.com/fredimachado/berthy/releases/download"
+const DefaultReleaseURL = "https://github.com/fredimachado/kedgr/releases/download"
 
 var versionTag = regexp.MustCompile(`^v[0-9][0-9A-Za-z.+_-]*$`)
 
-// ReleaseBase checks the base URL of releases: raw is BERTHY_RELEASE_URL, or empty for the default. It accepts https, and http
+// ReleaseBase checks the base URL of releases: raw is KEDGR_RELEASE_URL, or empty for the default. It accepts https, and http
 // only on a loopback or private address, so a checksum file is never fetched in the clear from the internet. The error never
 // repeats the value.
 func ReleaseBase(raw string) (string, error) {
 	if raw == "" {
 		return DefaultReleaseURL, nil
 	}
-	bad := errors.New("BERTHY_RELEASE_URL must be an https URL, or an http URL on a loopback or private address")
+	bad := errors.New("KEDGR_RELEASE_URL must be an https URL, or an http URL on a loopback or private address")
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", bad
@@ -122,7 +122,7 @@ func (s *Session) source(arch string) (*binarySource, error) {
 		return &binarySource{local: o.Build.Path, sha: sha, version: o.Build.Version, desc: "this CLI (" + o.Build.Version + ")"}, nil
 	case o.Build.Release:
 		if !versionTag.MatchString(o.Build.Version) {
-			return nil, errors.New("this CLI has no usable release version: pass --binary with a Linux " + arch + " build of Berthy")
+			return nil, errors.New("this CLI has no usable release version: pass --binary with a Linux " + arch + " build of Kedgr")
 		}
 		base, err := ReleaseBase(o.ReleaseURL)
 		if err != nil {
@@ -130,7 +130,7 @@ func (s *Session) source(arch string) (*binarySource, error) {
 		}
 		return &binarySource{version: o.Build.Version, desc: o.Build.Version, url: base + "/" + o.Build.Version}, nil
 	}
-	return nil, fmt.Errorf("this CLI is a development build for %s/%s: pass --binary with a Linux %s build of Berthy",
+	return nil, fmt.Errorf("this CLI is a development build for %s/%s: pass --binary with a Linux %s build of Kedgr",
 		orUnknown(o.Build.OS), orUnknown(o.Build.Arch), arch)
 }
 
@@ -146,8 +146,8 @@ func (s *Session) serverVersion(ctx context.Context) (string, error) {
 	}
 	v := ""
 	if res.Code == 0 {
-		// "berthy v1.2.0 linux/amd64"
-		if fields := strings.Fields(string(res.Stdout)); len(fields) >= 2 && fields[0] == "berthy" {
+		// "kedgr v1.2.0 linux/amd64"
+		if fields := strings.Fields(string(res.Stdout)); len(fields) >= 2 && fields[0] == "kedgr" {
 			v = clean(fields[1])
 		}
 	}
@@ -195,7 +195,7 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 				return plan, err
 			}
 			if c, ok := version.Compare(server, src.version); ok && c > 0 {
-				return plan, fmt.Errorf("the server runs berthy %s, newer than this CLI (%s): upgrade this CLI, or pass --binary to install another build", server, src.version)
+				return plan, fmt.Errorf("the server runs kedgr %s, newer than this CLI (%s): upgrade this CLI, or pass --binary to install another build", server, src.version)
 			}
 		}
 	}
@@ -210,7 +210,7 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 		}
 		return plan, err
 	}
-	asset := "berthy-linux-" + arch
+	asset := "kedgr-linux-" + arch
 	digest, err := s.checkRelease(ctx, src, arch, asset, fetch)
 	if err != nil {
 		return plan, err
@@ -234,7 +234,7 @@ func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, ass
 	}
 	// Before any request: no answer from the release site could make it verifiable.
 	if len(keys) == 0 && !s.DryRun {
-		return "", fmt.Errorf("this CLI has no release signing key to verify release %s: pass --binary with a Linux %s build of Berthy", src.version, arch)
+		return "", fmt.Errorf("this CLI has no release signing key to verify release %s: pass --binary with a Linux %s build of Kedgr", src.version, arch)
 	}
 	quoted := func(name string) string { return shellQuote(src.url + "/" + name) }
 	probe := "curl -fsSLI " + quoted(asset) + " >/dev/null 2>&1"
@@ -269,7 +269,7 @@ func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, ass
 	case errors.Is(err, releasesig.ErrMalformed):
 		return "", fmt.Errorf("checksums.txt.sig of release %s is not a signature", src.version)
 	case err != nil:
-		return "", fmt.Errorf("checksums.txt of release %s is not signed by a Berthy release key", src.version)
+		return "", fmt.Errorf("checksums.txt of release %s is not signed by a Kedgr release key", src.version)
 	}
 	var digests []string
 	for _, line := range strings.Split(string(sums), "\n") {
@@ -334,7 +334,7 @@ func installedText(src *binarySource) string {
 	return src.desc + " is installed"
 }
 
-// uploadScript installs the binary that arrives on the script's standard input as berthy.new, and prints its SHA-256.
+// uploadScript installs the binary that arrives on the script's standard input as kedgr.new, and prints its SHA-256.
 func uploadScript() string {
 	return "set -e\numask 022\n" +
 		"cat > " + binPath + ".new\n" +
@@ -353,7 +353,7 @@ func fetchTool(f *Facts) (string, error) {
 	return "", errors.New("neither curl nor wget is available on the server to download the release: pass --binary")
 }
 
-// uploadBinary streams the local file through the runner's standard input into berthy.new, and compares its SHA-256 with the
+// uploadBinary streams the local file through the runner's standard input into kedgr.new, and compares its SHA-256 with the
 // local one.
 func uploadBinary(ctx context.Context, s *Session, src *binarySource, script string) error {
 	file, err := os.Open(src.local)
@@ -380,7 +380,7 @@ func uploadBinary(ctx context.Context, s *Session, src *binarySource, script str
 }
 
 // downloadScript downloads a release next to the live binary, checks it against digest, the SHA-256 this CLI took from the
-// release's signed checksums.txt, and leaves it as berthy.new. The download goes to a directory of /usr/local/bin, so the
+// release's signed checksums.txt, and leaves it as kedgr.new. The download goes to a directory of /usr/local/bin, so the
 // final move is a rename on one filesystem. The server never compares it with a checksums.txt it fetches itself: the release
 // site can replace that file, and the binary with it, after the CLI verified the signed one.
 func downloadScript(base, asset, fetch, digest string) string {
@@ -392,7 +392,7 @@ func downloadScript(base, asset, fetch, digest string) string {
 	}
 	return "set -e\numask 022\n" +
 		"dir=$(dirname " + binPath + ")\n" +
-		"tmp=$(mktemp -d \"$dir/.berthy-download.XXXXXX\")\n" +
+		"tmp=$(mktemp -d \"$dir/.kedgr-download.XXXXXX\")\n" +
 		"trap 'rm -rf \"$tmp\"' EXIT\n" +
 		get(base+"/"+asset, "\"$tmp/"+asset+"\"") + "\n" +
 		"cd \"$tmp\"\n" +

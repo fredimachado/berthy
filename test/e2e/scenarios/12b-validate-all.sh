@@ -14,10 +14,10 @@ set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
 
-OVERLAY=berthy.$ENVN.yml
+OVERLAY=kedgr.$ENVN.yml
 
 # The base is written so that the lines are known: the role's port is on line 9 and the unknown key on line 12.
-cat > "$MAN/berthy.yml" <<YML
+cat > "$MAN/kedgr.yml" <<YML
 project: $PROJECT
 network: $NETWORK
 apps:
@@ -42,8 +42,8 @@ nope: 1
 YML
 
 want="$OVERLAY:6:1: nope: unknown field \"nope\"
-berthy.yml:12:1: wat: unknown field \"wat\"
-berthy.yml:9:9: apps.web.roles.main.port: app web role main: invalid settings
+kedgr.yml:12:1: wat: unknown field \"wat\"
+kedgr.yml:9:9: apps.web.roles.main.port: app web role main: invalid settings
 $OVERLAY:5:5: backups.data.destination: backup data: unknown destination
 4 problems"
 
@@ -60,7 +60,7 @@ expect_eq "config show prints the first problem's message only" 'unknown field "
 out=$(adm deploy web --version v1 --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "deploy of the broken manifest exits 1" 1 "$code" "$out"
 expect_contains "deploy is refused with the first problem" "$out" 'unknown field "nope"'
-services=$(d service ls -q --filter "label=berthy.environment=$ENVN")
+services=$(d service ls -q --filter "label=kedgr.environment=$ENVN")
 expect_eq "the refused deploy created no service" "" "$services"
 out=$(adm history web 2>&1)
 expect_not_contains "the refused deploy recorded no release" "$out" "$WEB_V1_DIGEST"
@@ -83,7 +83,7 @@ project: other
 YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "config validate refuses an overlay with another project" 1 "$code" "$out"
-expect_eq "the refusal names the overlay, the line and the rule" "$OVERLAY:2:1: project is set in berthy.yml only: an environment cannot have another project
+expect_eq "the refusal names the overlay, the line and the rule" "$OVERLAY:2:1: project is set in kedgr.yml only: an environment cannot have another project
 1 problem" "$out"
 rm -f "$MAN/$OVERLAY"
 
@@ -94,13 +94,13 @@ long_env=${long_env// /a}
 out=$("$BIN" config validate -e "$long_env" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "offline validation refuses a long service name" 1 "$code" "$out"
 expect_contains "the refusal names the service limit" "$out" "is longer than 63 characters; shorten the project, environment, app or role"
-expect_contains "the refusal names the role's file and line" "$out" "berthy.yml:7:"
+expect_contains "the refusal names the role's file and line" "$out" "kedgr.yml:7:"
 
 # The generated connector is 64 characters, while the ordinary web service still fits.
 connector_suffix=-ingress-connector
 printf -v connector_env '%*s' "$((64 - ${#PROJECT} - ${#connector_suffix}))" ''
 connector_env=${connector_env// /a}
-cat > "$MAN/berthy.yml" <<YML
+cat > "$MAN/kedgr.yml" <<YML
 project: $PROJECT
 network: $NETWORK
 ingress:
@@ -118,13 +118,13 @@ YML
 out=$("$BIN" config validate -e "$connector_env" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "offline validation refuses a long ingress connector" 1 "$code" "$out"
 expect_contains "the connector refusal gives the service limit" "$out" "is longer than 63 characters; shorten the project, environment, app or role"
-expect_contains "the connector refusal names its file and line" "$out" "berthy.yml:4:"
+expect_contains "the connector refusal names its file and line" "$out" "kedgr.yml:4:"
 
 # The scoped role volume is 129 characters, while the service name still fits.
 volume_prefix="$PROJECT-${ENVN}_"
 printf -v volume '%*s' "$((129 - ${#volume_prefix}))" ''
 volume=${volume// /v}
-cat > "$MAN/berthy.yml" <<YML
+cat > "$MAN/kedgr.yml" <<YML
 project: $PROJECT
 network: $NETWORK
 apps:
@@ -139,6 +139,6 @@ YML
 out=$("$BIN" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "offline validation refuses a long scoped volume" 1 "$code" "$out"
 expect_contains "the volume refusal says what to shorten" "$out" "shorten the volume, project or environment"
-expect_contains "the volume refusal names its file and line" "$out" "berthy.yml:10:"
+expect_contains "the volume refusal names its file and line" "$out" "kedgr.yml:10:"
 
 finish

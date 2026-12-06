@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"berthy/internal/manifest"
-	"berthy/internal/scope"
-	"berthy/internal/state"
+	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 func clusterFileJSON(t *testing.T, f File, cluster any) []byte {
@@ -47,11 +47,11 @@ func TestFileRequiresIndependentClusterState(t *testing.T) {
 		cluster any
 		want    string
 	}{
-		{"valid without alerts", map[string]string{"state_dir": "/var/lib/berthy/cluster/state", "key_file": "/var/lib/berthy/cluster/key"}, ""},
+		{"valid without alerts", map[string]string{"state_dir": "/var/lib/kedgr/cluster/state", "key_file": "/var/lib/kedgr/cluster/key"}, ""},
 		{"absent", nil, "needs state_dir and key_file"},
 		{"missing paths", map[string]string{"state_dir": "/cluster/state"}, "needs state_dir and key_file"},
 		{"nested state", map[string]string{"state_dir": h.StateDir + "/sub", "key_file": "/cluster/key"}, "paths overlap"},
-		{"hosted key inside cluster state", map[string]string{"state_dir": "/etc/./berthy", "key_file": "/cluster/key"}, "paths overlap"},
+		{"hosted key inside cluster state", map[string]string{"state_dir": "/etc/./kedgr", "key_file": "/cluster/key"}, "paths overlap"},
 		{"rotation sibling", map[string]string{"state_dir": "/cluster/state", "key_file": h.KeyFile + state.KeyNextSuffix}, "paths overlap"},
 		{"manifest-only field", json.RawMessage(`{"state_dir":"/cluster/state","key_file":"/cluster/key","alerts":{"deploys":"all"}}`), `$["cluster"]["alerts"]["deploys"]`},
 	} {

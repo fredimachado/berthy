@@ -37,14 +37,14 @@ func TestSaveReturnsPathThroughResolvedHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("returned path: %v", err)
 	}
-	actual, err := os.Stat(filepath.Join(actualHome, ".berthy", "keys", name))
+	actual, err := os.Stat(filepath.Join(actualHome, ".kedgr", "keys", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !os.SameFile(returned, actual) {
 		t.Fatal("returned path names a different file")
 	}
-	if _, err := os.Lstat(filepath.Join(decoyHome, ".berthy")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(decoyHome, ".kedgr")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("decoy home changed: %v", err)
 	}
 	again, made, err := Save(home+"/", testID, key)
@@ -59,7 +59,7 @@ func TestSavePublishesFromItsPinnedStage(t *testing.T) {
 	var replacement string
 	var hookErr error
 	afterStageCheck = func() {
-		folder := filepath.Join(home, ".berthy", "keys")
+		folder := filepath.Join(home, ".kedgr", "keys")
 		entries, e := os.ReadDir(folder)
 		if e != nil {
 			hookErr = e
@@ -130,16 +130,16 @@ func TestSaveRefusesInexactUnixModes(t *testing.T) {
 	}
 }
 func TestSaveRefusesUnixLinks(t *testing.T) {
-	for _, component := range []string{"berthy", "berthy-outside", "keys", "file"} {
+	for _, component := range []string{"kedgr", "kedgr-outside", "keys", "file"} {
 		t.Run(component, func(t *testing.T) {
 			home := t.TempDir()
 			target := filepath.Join(home, "target")
-			if component == "berthy-outside" {
+			if component == "kedgr-outside" {
 				target = t.TempDir()
 			} else if err := os.Mkdir(target, 0700); err != nil {
 				t.Fatal(err)
 			}
-			link := filepath.Join(home, ".berthy")
+			link := filepath.Join(home, ".kedgr")
 			if component == "keys" || component == "file" {
 				path, _, err := Save(home, testID, testKey(31))
 				if err != nil {
