@@ -35,9 +35,17 @@ import (
 // The formats of a backup, which the sidecar names so a restore knows what an object is: a gzip-compressed tar of a volume, and
 // the gzip-compressed standard output of a command, each either as it is or sealed (internal/backupcrypt) before upload.
 const (
-	SidecarFormat                 = "berthy-volume-tar-gzip-1"
-	CommandSidecarFormat          = "berthy-command-gzip-1"
-	EncryptedSidecarFormat        = "berthy-volume-tar-gzip-sealed-1"
+	// Stored format: the unsealed volume format identifier is written to the backup sidecar's format field and read back later, also by agents restored from a snapshot or backup
+	// taken before the rename to Kedgr. Keep these bytes; TestSidecarFormatNamesAreFrozen pins them.
+	SidecarFormat = "berthy-volume-tar-gzip-1"
+	// Stored format: the unsealed command format identifier is written to the backup sidecar's format field and read back later, also by agents restored from a snapshot or backup
+	// taken before the rename to Kedgr. Keep these bytes; TestSidecarFormatNamesAreFrozen pins them.
+	CommandSidecarFormat = "berthy-command-gzip-1"
+	// Stored format: the sealed volume format identifier is written to the backup sidecar's format field and read back later, also by agents restored from a snapshot or backup
+	// taken before the rename to Kedgr. Keep these bytes; TestSidecarFormatNamesAreFrozen pins them.
+	EncryptedSidecarFormat = "berthy-volume-tar-gzip-sealed-1"
+	// Stored format: the sealed command format identifier is written to the backup sidecar's format field and read back later, also by agents restored from a snapshot or backup
+	// taken before the rename to Kedgr. Keep these bytes; TestSidecarFormatNamesAreFrozen pins them.
 	EncryptedCommandSidecarFormat = "berthy-command-gzip-sealed-1"
 )
 

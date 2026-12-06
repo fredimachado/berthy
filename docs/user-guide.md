@@ -2748,7 +2748,7 @@ state_backup:
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `destination` | A key of `destinations`. | required |
-| `prefix` | Object prefix under `<project>/<environment>/`. Each segment may hold letters, digits and `._@+=-`. | `berthy-state` |
+| `prefix` | Object prefix under `<project>/<environment>/`. Each segment may hold letters, digits and `._@+=-`. The default retains the name Berthy because existing snapshots use it. | `berthy-state` |
 | `schedule` | Cron, read in the `timezone`. | `17 3 * * *` |
 | `keep` | Snapshots to keep, 1 to 1000. | `14` |
 

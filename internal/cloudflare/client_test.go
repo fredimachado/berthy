@@ -3,6 +3,7 @@ package cloudflare_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -547,5 +548,20 @@ func TestRefusedCountsOnlyAnAnswer(t *testing.T) {
 		if got := cloudflare.Refused(tc.err); got != tc.want {
 			t.Errorf("Refused(%s) = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestTheRecordCommentIsFrozen(t *testing.T) {
+	// Confirmed with RecordComment and ManagedBy at f31d9cfb on 2026-12-06.
+	comment, err := hex.DecodeString("6d616e6167656420627920626572746879202873686f702f70726f6429")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := scope.ID{Project: "shop", Environment: "prod"}
+	if got := cloudflare.RecordComment(id); got != string(comment) {
+		t.Errorf("record comment = %x, want %x", got, comment)
+	}
+	if got, ok := cloudflare.ManagedBy(cloudflare.DNSRecord{Comment: string(comment)}); !ok || got != id {
+		t.Errorf("owner of frozen comment = %+v, %t, want %+v, true", got, ok, id)
 	}
 }

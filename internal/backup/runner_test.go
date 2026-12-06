@@ -1099,3 +1099,30 @@ func TestTwoEnvironmentsWithOnePrefixNeverWriteOneArchiveKey(t *testing.T) {
 		t.Fatalf("keys\n got %q and %q\nwant %q and %q", first.Key, second.Key, wantA, wantB)
 	}
 }
+
+func TestSidecarFormatNamesAreFrozen(t *testing.T) {
+	// Confirmed with parseFormat and objectFormat.name at f31d9cfb on 2026-12-06.
+	for _, tc := range []struct {
+		name   string
+		hex    string
+		format objectFormat
+	}{
+		{"sealed volume", "6265727468792d766f6c756d652d7461722d677a69702d7365616c65642d31", objectFormat{sealed: true}},
+		{"volume", "6265727468792d766f6c756d652d7461722d677a69702d31", objectFormat{}},
+		{"sealed command", "6265727468792d636f6d6d616e642d677a69702d7365616c65642d31", objectFormat{command: true, sealed: true}},
+		{"command", "6265727468792d636f6d6d616e642d677a69702d31", objectFormat{command: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := hex.DecodeString(tc.hex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := parseFormat(string(want)); !ok || got != tc.format {
+				t.Errorf("parseFormat(%x) = %+v, %t, want %+v, true", want, got, ok, tc.format)
+			}
+			if got := tc.format.name(); got != string(want) {
+				t.Errorf("format name = %x, want %x", got, want)
+			}
+		})
+	}
+}

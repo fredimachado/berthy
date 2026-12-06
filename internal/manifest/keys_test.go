@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -599,5 +600,17 @@ func TestDefaultsAgreeWithTheManifest(t *testing.T) {
 				t.Errorf("%s: the decoded manifest fills in %q, and Keys documents no default", k.Path, f)
 			}
 		}
+	}
+}
+
+func TestStateBackupPrefixDefaultIsFrozen(t *testing.T) {
+	// Confirmed by hex-encoding the manifest default at f31d9cfb on 2026-12-06.
+	const want = "6265727468792d7374617465"
+	key, ok := keyAt("state_backup.prefix")
+	if !ok {
+		t.Fatal("missing state_backup.prefix")
+	}
+	if got := hex.EncodeToString([]byte(key.Default)); got != want {
+		t.Fatalf("state_backup.prefix default hex = %s, want %s", got, want)
 	}
 }

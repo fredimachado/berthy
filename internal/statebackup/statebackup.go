@@ -26,6 +26,8 @@ import (
 )
 
 // SidecarFormat names the sidecar document and the snapshot it describes.
+// Stored format: the snapshot format identifier is written to the snapshot sidecar's format field and read back later, also by agents restored from a snapshot or backup
+// taken before the rename to Kedgr. Keep these bytes; TestSidecarFormatIsFrozen pins them.
 const SidecarFormat = "berthy-state-sqlite-2"
 
 const (
@@ -101,6 +103,8 @@ func Keep(sb manifest.StateBackup) int {
 func Prefix(sb manifest.StateBackup, project, environment string) string {
 	base := strings.Trim(sb.Prefix, "/")
 	if base == "" {
+		// Stored format: the default state snapshot prefix is written to snapshot object keys and read back later, also by agents restored from a snapshot or backup
+		// taken before the rename to Kedgr. Keep these bytes; TestDefaultSnapshotPrefixIsFrozen pins them.
 		base = "berthy-state"
 	}
 	return project + "/" + environment + "/" + base

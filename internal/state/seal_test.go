@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -152,5 +153,54 @@ func TestKeyIDOfFileNamesAKeyWithoutRevealingIt(t *testing.T) {
 	}
 	if _, err = KeyIDOfFile(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("a missing file has a key id")
+	}
+}
+
+func formatPinKey() []byte {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	return key
+}
+
+func TestKeyIDLabelIsFrozen(t *testing.T) {
+	// Confirmed with keyIDOf and key bytes 0 through 31 at f31d9cfb on 2026-12-06.
+	const want = "84dc794baebdcdb2"
+	if got := keyIDOf(formatPinKey()).String(); got != want {
+		t.Fatalf("key ID = %s, want %s", got, want)
+	}
+}
+
+func TestAKeyCheckSealedBeforeTheRenameOpens(t *testing.T) {
+	// Sealed at f31d9cfb on 2026-12-06 with sealWith(key, "", keyCheckName, []byte(keyCheckPlain))
+	// and key bytes 0 through 31. The blob includes the header, random nonce and sealed key check.
+	const sealed = "0184dc794baebdcdb2f44b4abb463734bbd5ae3ee98ae93361ecfa5f2c94ff9fb6deaf5a781406da7319736de64a7ba8cf"
+	check, err := hex.DecodeString(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	keyFile := writeKey(t, filepath.Join(dir, "key"), formatPinKey())
+	if err := CopyTestDatabase(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, updateErr := db.ExecContext(t.Context(),
+		`INSERT INTO metadata(name,value) VALUES('key_check',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`, check)
+
+	if err := errors.Join(updateErr, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatalf("open state with the pre-rename key check: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

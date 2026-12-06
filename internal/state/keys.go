@@ -98,6 +98,8 @@ func chooseKeys(kf keyFiles, check []byte) (ring keyring, finish bool, err error
 	return ring, finish, nil
 }
 
+// Stored format: this plaintext, sealed, is written to the state's key check and read back later, also by agents restored from a snapshot or backup
+// taken before the rename to Kedgr. Keep these bytes; TestAKeyCheckSealedBeforeTheRenameOpens pins them.
 const keyCheckPlain = "berthy-state"
 
 // settleKeyFiles puts the key files in the state the key check says they are in. When the check was sealed with the key file,

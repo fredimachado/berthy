@@ -3,6 +3,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"testing"
 )
@@ -97,5 +98,17 @@ func TestRetiredBackupKeysSurviveASecondRotationAndAReopen(t *testing.T) {
 		if got, err := reopened.BackupKey(ctx, id); err != nil || got != secret {
 			t.Fatalf("BackupKey(%s) after two rotations and a reopen: error %v, want the retired backup key", id, err)
 		}
+	}
+}
+
+func TestBackupKeyDerivationIsFrozen(t *testing.T) {
+	// Confirmed with deriveBackupKey and key bytes 0 through 31 at f31d9cfb on 2026-12-06.
+	const want = "9fb189ffc3e001ce6c620472d1b73ed16cac519330c9971abbdef9387036d36d"
+	got, err := deriveBackupKey(formatPinKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hex.EncodeToString(got[:]) != want {
+		t.Fatalf("derived backup key = %x, want %s", got, want)
 	}
 }

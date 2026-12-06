@@ -187,6 +187,8 @@ var Keys = slices.Concat(
 		{Path: "destinations.<name>.secret_key_secret", Since: "0.1.0", Section: "destinations", Type: "secret name", Required: true, Description: "The secret that holds the secret key."},
 
 		{Path: "state_backup.destination", Since: "0.1.0", Section: "state_backup", Type: "name", Required: true, Description: "A key of `destinations`."},
+		// Stored format: the default snapshot prefix documented here is written to snapshot object keys and read back later, also by agents restored from a snapshot or backup
+		// taken before the rename to Kedgr. Keep these bytes; TestStateBackupPrefixDefaultIsFrozen pins them.
 		{Path: "state_backup.prefix", Since: "0.1.0", Section: "state_backup", Type: "string", Default: "berthy-state", Description: "The object prefix of the snapshots, under `<project>/<environment>/`."},
 		{Path: "state_backup.schedule", Since: "0.1.0", Section: "state_backup", Type: "string", Default: DefaultStateBackupSchedule, Description: "A five-field cron expression, read in the manifest's `timezone`, UTC by default. The default is daily at 03:17."},
 		{Path: "state_backup.keep", Since: "0.1.0", Section: "state_backup", Type: "integer", Default: "14", Description: "The number of snapshots kept, from 1 to 1000."},

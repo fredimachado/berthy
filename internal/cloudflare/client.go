@@ -22,6 +22,8 @@ import (
 const DefaultBaseURL = "https://api.cloudflare.com/client/v4"
 
 // ManagedComment marks the DNS records Kedgr creates. RecordComment adds the hosted environment to it.
+// Stored format: the ownership marker is written to Cloudflare DNS record comments and read back later, also by agents restored from a snapshot or backup
+// taken before the rename to Kedgr. Keep these bytes; TestTheRecordCommentIsFrozen pins them.
 const ManagedComment = "managed by berthy"
 
 // ErrZoneNotFound means no zone in the account holds the hostname.
