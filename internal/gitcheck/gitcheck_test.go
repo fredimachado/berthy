@@ -154,7 +154,7 @@ func TestPathsAreRelativeToTheManifestDir(t *testing.T) {
 	write(t, manifestDir, "compose/app.yaml", "services: {x: {}}\n")
 	write(t, manifestDir, "kedgr.yml", "project: edited\n")
 	co = inspect(t, manifestDir, "kedgr.yml", "compose/app.yaml")
-	if !reflect.DeepEqual(co.Changed, []string{"kedgr.yml", "compose/app.yaml"}) {
+	if !reflect.DeepEqual(co.Changed, []string{"compose/app.yaml", "kedgr.yml"}) {
 		t.Fatalf("changed = %v, want the two manifest files relative to the manifest directory", co.Changed)
 	}
 }

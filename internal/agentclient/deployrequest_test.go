@@ -118,7 +118,7 @@ func TestPrepareDeployChecksTheOverlayAndTheComposeFileOfTheApp(t *testing.T) {
 	}
 	req = api.DeployRequest{App: "db"}
 	co, err = PrepareDeploy(context.Background(), dir, "dev", &req)
-	if err != nil || !reflect.DeepEqual(co.Changed, []string{"kedgr.dev.yml", "compose.yaml"}) || req.ComposeFile != "services: {x: {}}\n" {
+	if err != nil || !reflect.DeepEqual(co.Changed, []string{"compose.yaml", "kedgr.dev.yml"}) || req.ComposeFile != "services: {x: {}}\n" {
 		t.Fatalf("compose file: %v %+v %+v", err, req, co)
 	}
 }
