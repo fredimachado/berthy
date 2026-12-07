@@ -179,6 +179,28 @@ func (rt *routeRuntime) handlePark(call routeCall, read readRouteBody[api.Handof
 	rt.writeAccepted(call, op)
 }
 
+// handlePull admits the pull of a move's images on its parked target and answers with the operation at once; the pull may
+// take minutes.
+func (rt *routeRuntime) handlePull(call routeCall, read readRouteBody[api.HandoffPull]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !api.ValidRequestID(body.RequestID) {
+		writeError(w, 400, "bad_request", "invalid request id")
+		return
+	}
+	req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: body.RequestID}}.InRun(call.run)
+	op, err := rt.d.HandoffPull(call.r.Context(), call.actor, req, body.Attempt)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	rt.writeAccepted(call, op)
+}
+
 // handleResume gives up a move that has not passed its fence: the apps start again through handoff starts, and the service
 // workers run again.
 func (rt *routeRuntime) handleResume(call routeCall, read readRouteBody[api.HandoffAttempt]) {

@@ -536,7 +536,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if req.AllowRecreate && !actor.Admin {
 		return state.Operation{}, false, errAllowRecreateAdmin
 	}
-	if req.Kind == "park" && !actor.Admin {
+	if (req.Kind == "park" || req.Kind == handoffPullKind) && !actor.Admin {
 		return state.Operation{}, false, errors.New("administrator required")
 	}
 	sum, err := requestSum(req)
@@ -760,6 +760,10 @@ func (c *Controller) Recover(ctx context.Context) error {
 	if op.Kind == "park" && op.State == "running" {
 		// A park changes nothing it cannot do again: the move's next run parks again from the recorded list.
 		return c.finishRecovery(ctx, op, state.Outcome{State: "failed", Err: string(errParkInterrupted)})
+	}
+	if op.Kind == handoffPullKind && op.State == "running" {
+		// A pull changes nothing but the images Docker holds: the move's next run pulls again what is not marked pulled.
+		return c.finishRecovery(ctx, op, state.Outcome{State: "failed", Err: string(errPullInterrupted)})
 	}
 	before, after := recordedSchema(op, intents)
 	reason := ""

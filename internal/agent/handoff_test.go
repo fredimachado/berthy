@@ -140,6 +140,44 @@ func TestResumeFromFailedPark(t *testing.T) {
 	}
 }
 
+// POST handoff/images/pull admits the move's pull on its parked target and answers at once with the operation; any other
+// row is refused with fixed text, and only an admin token may ask.
+func TestHandoffPullRoute(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443"}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"attempt":"` + attempt + `","request_id":"pull-1"}`
+	if w := f.call("POST", "/handoff/images/pull", apAdminToken, body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the move is not waiting for its images here") {
+		t.Fatalf("pull on a source = %d %s", w.Code, w.Body)
+	}
+	row.Side = state.HandoffTarget
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("POST", "/handoff/images/pull", apDeployToken, body); w.Code != http.StatusForbidden {
+		t.Fatalf("pull with a deploy token = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/images/pull", apAdminToken, `{"attempt":"`+attempt+`","request_id":"pull-1","extra":1}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("pull with an unknown key = %d %s", w.Code, w.Body)
+	}
+	w := f.call("POST", "/handoff/images/pull", apAdminToken, body)
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
+		t.Fatalf("pull = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if op, err := f.s.Operation(ctx, accepted.OperationID); err != nil || op.Kind != "handoff_pull" || op.State != "succeeded" {
+		t.Fatalf("pull operation %+v %v, want a succeeded handoff_pull", op, err)
+	}
+}
+
 // A park closes the open sessions without stopping their admission: once the move is given up and the app is back, an
 // interactive session opens again.
 // pinnedWebDocker is the session Docker whose web container runs an image with a registry digest, so a park can pin it.

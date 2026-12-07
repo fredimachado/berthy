@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
 	"kedgr/internal/manifest"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
@@ -27,6 +29,9 @@ const (
 	errParkContainers  Refusal = "containers of the environment are still running"
 	errParkVolumes     Refusal = "the volumes of the environment could not be read"
 	errParkInterrupted Refusal = "the move's stop was interrupted: run kedgr migrate again"
+	errPullState       Refusal = "the move's image pull could not be recorded"
+	errPullImage       Refusal = "image pull failed"
+	errPullInterrupted Refusal = "the move's image pull was interrupted: run kedgr migrate again"
 )
 
 // containersGoneWait is how long a park waits for the environment's containers to go once its apps are stopped.
@@ -358,6 +363,70 @@ func (c *Controller) Park(ctx context.Context, actor Actor, req Request, from, t
 	closed()
 	op, _, err := c.Admit(ctx, actor, req.ForMove(h.Attempt, from, to))
 	return op, err
+}
+
+// handoffPullKind is the operation that pulls a move's images on its parked target. The gate admits it in any phase; the
+// controller admits it only on the parked target of its attempt.
+const handoffPullKind = "handoff_pull"
+
+// HandoffPull admits the pull of the images of the move attempt, on its parked target. The request id is bound to the
+// attempt, so one resent for another move is another request. The operation pulls each recorded image the target lacks.
+func (c *Controller) HandoffPull(ctx context.Context, actor Actor, req Request, attempt string) (state.Operation, error) {
+	req.Kind, req.move = handoffPullKind, attempt
+	h, ok, err := c.Store.Handoff(ctx)
+	if err != nil {
+		return state.Operation{}, err
+	}
+	if !ok || h.Phase != state.HandoffParked || h.Side != state.HandoffTarget || h.Attempt != attempt {
+		return state.Operation{}, api.NewError(409, "conflict", "the move is not waiting for its images here", nil)
+	}
+	op, _, err := c.Admit(ctx, actor, req)
+	return op, err
+}
+
+// runHandoffPull makes every image of the move's recorded apps present on its parked target, app by app in the recorded
+// order, and marks each app pulled. An app already marked is skipped, and an image Docker holds is not pulled again. The
+// registry credentials are those of the app's recorded manifest.
+func (c *Controller) runHandoffPull(ctx context.Context, req Request) state.Outcome {
+	h, ok, err := c.Store.Handoff(ctx)
+	if err != nil || !ok || h.Phase != state.HandoffParked || h.Side != state.HandoffTarget || h.Attempt != req.move {
+		return state.Outcome{State: "failed", Err: string(errPullState)}
+	}
+	apps, err := c.Store.HandoffApps(ctx)
+	if err != nil {
+		return state.Outcome{State: "failed", Err: string(errPullState)}
+	}
+	for _, a := range apps {
+		if a.Pulled {
+			continue
+		}
+		m, err := c.recordedManifest(ctx, a)
+		if err != nil {
+			return state.Outcome{State: "failed", Err: string(errPullState)}
+		}
+		refs := slices.Sorted(maps.Values(a.Pins))
+		if a.Image != "" {
+			refs = append(refs, a.Image)
+		}
+		for _, ref := range refs {
+			named, err := reference.ParseNormalizedNamed(ref)
+			if err != nil {
+				return state.Outcome{State: "failed", Err: string(errPullImage)}
+			}
+			auth, err := c.registryAuth(ctx, m, reference.Domain(named), false)
+			if err != nil {
+				return state.Outcome{State: "failed", Err: string(errPullImage)}
+			}
+			if _, failure, err := c.ensureReference(ctx, ref, auth); err != nil {
+				logctx.From(ctx, c.Log).WarnContext(ctx, "handoff image unavailable", "failure", failure)
+				return state.Outcome{State: "failed", Err: string(errPullImage)}
+			}
+		}
+		if err := c.Store.MarkPulled(ctx, req.move, a.Name); err != nil {
+			return state.Outcome{State: "failed", Err: string(errPullState)}
+		}
+	}
+	return state.Outcome{State: "succeeded"}
 }
 
 // HandoffStartable reports, for each recorded app, whether its recorded release can be started again here.

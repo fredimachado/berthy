@@ -83,6 +83,12 @@ type HandoffPark struct {
 	RequestID string `json:"request_id"`
 }
 
+// HandoffPull is POST handoff/images/pull: pull the images of the move Attempt on its parked target, as an operation.
+type HandoffPull struct {
+	Attempt   string `json:"attempt"`
+	RequestID string `json:"request_id"`
+}
+
 // HandoffAttempt names the move a request acts on: resume, and later discard and purge.
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`

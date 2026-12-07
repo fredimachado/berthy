@@ -258,6 +258,9 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	if req.Kind == "park" {
 		return c.runPark(ctx)
 	}
+	if req.Kind == handoffPullKind {
+		return c.runHandoffPull(ctx, req)
+	}
 	if req.Kind == "prune" {
 		if !actor.Admin {
 			return state.Outcome{State: "failed", Err: "administrator required"}
