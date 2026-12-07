@@ -61,12 +61,19 @@ type Options struct {
 	ClusterAlertsGiven bool
 	ClusterAlerts      *agent.ClusterAlerts
 
-	Binary     string // --binary: the Linux build of Kedgr to install instead of this CLI or the release
-	KeyFile    string // --key-file: the saved encryption key to install
-	NewToken   bool   // --new-token: add another admin token
-	CLIConfig  string // --config: the CLI configuration to write the environment into; empty means the one the CLI finds
-	Build      Build
-	ReleaseURL string // KEDGR_RELEASE_URL: where releases are downloaded from; empty means GitHub
+	Binary  string // --binary: the Linux build of Kedgr to install instead of this CLI or the release
+	KeyFile string // --key-file: the saved encryption key to install
+	// State is a moved environment's state.db, read from the source, to install in place of a new one. It is never logged,
+	// and Run clears it when it ends, as it clears the supplied key. StateAttempt is the move it belongs to, StateSHA256
+	// its SHA-256 in hex, and StateKeyID the id of the key that seals it.
+	State        []byte
+	StateAttempt string
+	StateSHA256  string
+	StateKeyID   string
+	NewToken     bool   // --new-token: add another admin token
+	CLIConfig    string // --config: the CLI configuration to write the environment into; empty means the one the CLI finds
+	Build        Build
+	ReleaseURL   string // KEDGR_RELEASE_URL: where releases are downloaded from; empty means GitHub
 
 	// HealthTimeout overrides the wait of one minute per hosted environment plus 30 seconds.
 	HealthTimeout time.Duration
@@ -223,7 +230,12 @@ func VerifyStep() Step {
 
 // Run runs steps in order and reports each result as it happens. It stops at the first step that fails and returns false.
 func Run(ctx context.Context, s *Session, steps []Step, report func(StepResult)) bool {
-	defer func() { clear(s.suppliedKey); s.suppliedKey = nil }()
+	defer func() {
+		clear(s.suppliedKey)
+		s.suppliedKey = nil
+		clear(s.Opts.State)
+		s.Opts.State = nil
+	}()
 	for _, step := range steps {
 		s.Log.begin(step.Name)
 		if s.Opts.StepStarted != nil {
