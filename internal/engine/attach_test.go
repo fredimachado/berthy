@@ -281,7 +281,7 @@ func TestAttachReportsADockerRefusal(t *testing.T) {
 	if _, _, _, err = e.Attach(attachCtx(t), "bad id/..", false); err == nil {
 		t.Fatal("invalid identifier accepted")
 	}
-	if _, _, _, err = New(filepath.Join(t.TempDir(), "none.sock")).Attach(attachCtx(t), "c1", false); err == nil {
+	if _, _, _, err = New(filepath.Join(t.TempDir(), "none.sock"), "test").Attach(attachCtx(t), "c1", false); err == nil {
 		t.Fatal("missing socket accepted")
 	}
 }

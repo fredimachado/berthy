@@ -22,7 +22,7 @@ func dockerSessionEngine(t *testing.T) (*Engine, context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	return New(sock), ctx
+	return New(sock, "test"), ctx
 }
 
 // sessionContainer creates a container that is removed when the test ends. stdin makes it a console container: a terminal with

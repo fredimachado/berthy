@@ -241,7 +241,7 @@ func TestAppsMarksUninspectableReplicaNotLocal(t *testing.T) {
 }
 
 func TestNewTransportKeepsIdleConnections(t *testing.T) {
-	e := New("/nonexistent.sock")
+	e := New("/nonexistent.sock", "test")
 	tr, ok := e.client.Transport.(*http.Transport)
 	if !ok || tr.MaxIdleConnsPerHost != inspectWorkers {
 		t.Fatalf("transport %#v, want *http.Transport with MaxIdleConnsPerHost %d", e.client.Transport, inspectWorkers)

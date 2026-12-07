@@ -346,7 +346,7 @@ func TestNativeRegistryRead(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	e := New(socket)
+	e := New(socket, "test")
 	auth := &RegistryAuth{Username: "deploy-test", Password: strings.TrimSpace(string(password)), ServerAddress: "127.0.0.1:15001"}
 	digest, err := e.ResolveImage(ctx, "127.0.0.1:15001/berthy-phase2/alpine:v1", auth)
 	if err != nil || !strings.HasPrefix(digest, "sha256:") {

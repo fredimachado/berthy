@@ -547,7 +547,7 @@ func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 		handlers.Wait()
 		_ = os.RemoveAll(dir)
 	}()
-	engine2 := engine.New(path)
+	engine2 := engine.New(path, "test")
 	c.Engine = engine2
 	c.Hosts = hostOf(engine2)
 

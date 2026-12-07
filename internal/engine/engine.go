@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,9 +32,11 @@ type Engine struct {
 	// lookup shares it, including an Engine built without New.
 	hostsOnce sync.Once
 	hosts     *Hosts
+	// server names the agent's server, the one this Engine is the host of. New sets it.
+	server string
 }
 
-// agentServerName names the agent's server in an Engine that New builds, until New is given the server's name.
+// agentServerName names the agent's server in an Engine built without New, as the tests of this package build one.
 const agentServerName = "agent"
 
 // inspectWorkers is the number of concurrent container inspects in FillReplicaDetails.
@@ -41,13 +44,16 @@ const agentServerName = "agent"
 // connection. The metrics collector's four concurrent stats calls fit within it too.
 const inspectWorkers = 8
 
-func New(socket string) *Engine {
+// New builds the Engine of the Docker socket of the agent's server, which is named server.
+func New(socket, server string) *Engine {
 	if socket == "" {
 		socket = "/var/run/docker.sock"
 	}
-	return newEngine(func(ctx context.Context) (net.Conn, error) {
+	e := newEngine(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	})
+	e.server = server
+	return e
 }
 
 // Cluster is the engine's Swarm manager API. A nil Engine has none.
@@ -64,7 +70,8 @@ func (e *Engine) Hosts() *Hosts {
 		return nil
 	}
 	e.hostsOnce.Do(func() {
-		e.hosts = &Hosts{agent: agentServerName, byName: map[string]Host{agentServerName: e}}
+		server := cmp.Or(e.server, agentServerName)
+		e.hosts = &Hosts{agent: server, byName: map[string]Host{server: e}}
 	})
 	return e.hosts
 }

@@ -105,10 +105,13 @@ func TestEngineMethodsAreClassified(t *testing.T) {
 }
 
 func TestNewEngineIsTheHostOfItsAgentServer(t *testing.T) {
-	e := New(filepath.Join(t.TempDir(), "none.sock"))
+	e := New(filepath.Join(t.TempDir(), "none.sock"), "box")
 	hs := e.Hosts()
 	if hs == nil {
-		t.Fatal("New(socket).Hosts() is nil")
+		t.Fatal("New(socket, server).Hosts() is nil")
+	}
+	if got := hs.Servers(); !slices.Equal(got, []string{"box"}) || hs.AgentServer() != "box" {
+		t.Fatalf("servers %v, agent server %q; want [box], box", got, hs.AgentServer())
 	}
 	if h, err := hs.Host(hs.AgentServer()); err != nil || h != Host(e) {
 		t.Fatalf("the agent server's host is %v, %v; want the engine", h, err)

@@ -697,7 +697,7 @@ func TestBackupsNeedStateAndDocker(t *testing.T) {
 	if b := NewBackups(Config{Project: "demo", Environment: "lab"}, nil, nil, nil, nil, nil); b != nil {
 		t.Fatal("backups without Docker or state")
 	}
-	if b := NewBackups(Config{Project: "demo", Environment: "lab"}, engine.New("/nonexistent.sock"), &deploy.Controller{}, nil, nil, nil); b != nil {
+	if b := NewBackups(Config{Project: "demo", Environment: "lab"}, engine.New("/nonexistent.sock", "test"), &deploy.Controller{}, nil, nil, nil); b != nil {
 		t.Fatal("backups without state")
 	}
 	var none *Backups

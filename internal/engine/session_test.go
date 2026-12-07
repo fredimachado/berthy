@@ -322,7 +322,7 @@ func TestStartExecSessionStopsWhenTheExecCannotBeCreated(t *testing.T) {
 		"empty command": func() error { _, _, err := e.StartExecSession(attachCtx(t), "c1", nil, true); return err },
 		"empty program": func() error { _, _, err := e.StartExecSession(attachCtx(t), "c1", []string{""}, true); return err },
 		"no socket": func() error {
-			_, _, err := New(filepath.Join(t.TempDir(), "none.sock")).StartExecSession(attachCtx(t), "c1", []string{"sh"}, true)
+			_, _, err := New(filepath.Join(t.TempDir(), "none.sock"), "test").StartExecSession(attachCtx(t), "c1", []string{"sh"}, true)
 			return err
 		},
 	} {
@@ -383,7 +383,7 @@ func TestExecExitCode(t *testing.T) {
 			t.Errorf("%s: %d %v", name, code, err)
 		}
 	}
-	if _, err := New("").ExecExitCode(attachCtx(t), "bad id/.."); err == nil {
+	if _, err := New("", "test").ExecExitCode(attachCtx(t), "bad id/.."); err == nil {
 		t.Error("invalid exec id accepted")
 	}
 }
@@ -506,7 +506,7 @@ func TestExecRunning(t *testing.T) {
 			t.Errorf("%s: %v %v", name, running, err)
 		}
 	}
-	if _, err := New("").ExecRunning(attachCtx(t), "bad id/.."); err == nil {
+	if _, err := New("", "test").ExecRunning(attachCtx(t), "bad id/.."); err == nil {
 		t.Error("invalid exec id accepted")
 	}
 }

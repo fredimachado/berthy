@@ -37,7 +37,7 @@ func itestEngine(t *testing.T) *engine.Engine {
 	if socket == "" {
 		t.Skip("KEDGR_DOCKER_SOCKET is not set")
 	}
-	return engine.New(socket)
+	return engine.New(socket, "test")
 }
 
 func itestCtx(t *testing.T) context.Context {
