@@ -175,9 +175,13 @@ note_eligible() {
   printf '%s' "$found_item" | jq -e '.type == 2 and .organizationId == null' >/dev/null
 }
 
-resolve_folder() {
+# find_folder looks the folder up without writing. It sets folder_id (null with --no-folder), or
+# folder_count 0 when the folder must be created, or folder_err; a second call keeps the result.
+find_folder() {
   [ -z "$folder_err" ] || return 1
   [ -z "$folder_id" ] || return 0
+  # keys leaves folder_count unset until the first lookup.
+  [ "${folder_count:-}" != 0 ] || return 0
   if [ "$no_folder" = true ]; then
     folder_id=null
     return 0
@@ -189,15 +193,7 @@ resolve_folder() {
   folder_matches=$bw_checked
   folder_count=$(printf '%s' "$folder_matches" | jq 'length')
   case "$folder_count" in
-    0)
-      bw_in=$(jq -nc --arg name "$folder" '{name: $name}')
-      if ! bw_create 'create the folder' create folder ||
-        ! bw_shape 'create the folder' 'select(type == "object" and (.id | type) == "string") | .id' ||
-        ! bw_id 'create the folder' "$bw_checked" '.'; then
-        folder_err=$bw_msg
-        return 1
-      fi
-      ;;
+    0) return 0 ;;
     1)
       if ! bw_id 'list folders' "$folder_matches" '.[0].id'; then
         folder_err=$bw_msg
@@ -206,6 +202,20 @@ resolve_folder() {
       ;;
     *) folder_err="the vault has $folder_count folders named \"$folder\""; return 1 ;;
   esac
+  folder_id="\"$bw_checked_id\""
+}
+
+# resolve_folder sets folder_id, creating the folder when find_folder did not find it.
+resolve_folder() {
+  find_folder || return 1
+  [ -z "$folder_id" ] || return 0
+  bw_in=$(jq -nc --arg name "$folder" '{name: $name}')
+  if ! bw_create 'create the folder' create folder ||
+    ! bw_shape 'create the folder' 'select(type == "object" and (.id | type) == "string") | .id' ||
+    ! bw_id 'create the folder' "$bw_checked" '.'; then
+    folder_err=$bw_msg
+    return 1
+  fi
   folder_id="\"$bw_checked_id\""
 }
 
@@ -607,6 +617,9 @@ secret_new_main() {
     0)
       find_items "$note" --archived || die "$bw_msg"
       [ "$found_count" -eq 0 ] || die "the vault item \"$note\" is archived: unarchive it, then run this again"
+      # Only the lookup here; a missing folder is created after the value checks.
+      folder=${folder:-Kedgr} folder_id='' folder_err='' folder_count=''
+      find_folder || die "$folder_err"
       ;;
     1)
       note_eligible || die "the vault item \"$note\" is not a personal Secure Note"
@@ -643,7 +656,6 @@ secret_new_main() {
     bw_shape 'update the note' 'select(type == "object" and (.id | type) == "string")' || die "$bw_msg"
     response=$bw_checked
   else
-    folder=${folder:-Kedgr} folder_id='' folder_err=''
     resolve_folder || die "$folder_err"
     note_fields=$(printf '"%s"\n' "$value_b64" | jq -c --arg n "$name" '[{name: $n, value: @base64d, type: 1}]')
     create_note "$note" "Copies of the secrets of the Kedgr environment $project/$environment, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr." ||

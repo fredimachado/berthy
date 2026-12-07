@@ -916,17 +916,38 @@ func TestNewFolderOptions(t *testing.T) {
 			})
 		})
 	}
-	t.Run("duplicate", func(t *testing.T) {
-		t.Parallel()
-		testKeysScripts(t, func(t *testing.T, s script) {
-			e := newEnv(t, fakeState{
-				Folders: []fakeFolder{{ID: "folder-1", Name: "Kedgr"}, {ID: "folder-2", Name: "Kedgr"}},
-				Kedgr:   fake.Kedgr{Project: "shop"},
+	// The folder lookup refuses before the value is made or read: pasted input that would itself be
+	// refused for its line break must not decide the message.
+	for _, tc := range []struct {
+		name    string
+		folders []fakeFolder
+		paste   bool
+		stderr  string
+	}{
+		{"duplicate", []fakeFolder{{ID: "folder-1", Name: "Kedgr"}, {ID: "folder-2", Name: "Kedgr"}}, false,
+			`kedgr-vault: the vault has 2 folders named "Kedgr"` + "\n"},
+		{"duplicate before the paste", []fakeFolder{{ID: "folder-1", Name: "Kedgr"}, {ID: "folder-2", Name: "Kedgr"}}, true,
+			`kedgr-vault: the vault has 2 folders named "Kedgr"` + "\n"},
+		{"bad folder id before the paste", []fakeFolder{{ID: "x&calc", Name: "Kedgr"}}, true,
+			"kedgr-vault: bw could not list folders (unexpected output)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{Folders: tc.folders, Kedgr: fake.Kedgr{Project: "shop"}})
+				args := []string{"secret", "new", "DB_PASSWORD", "-e", "prod"}
+				if tc.paste {
+					e.stdin = "a\nb\n"
+					args = append(args, "--paste")
+				}
+				got := e.runSecret(t, s, args...)
+				checkSecretRefused(t, got, tc.stderr)
+				if len(got.state.Items) != 0 || len(got.state.Folders) != len(tc.folders) {
+					t.Fatalf("vault changed: items %v, folders %v", got.state.Items, got.state.Folders)
+				}
 			})
-			got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
-			checkSecretRefused(t, got, `kedgr-vault: the vault has 2 folders named "Kedgr"`+"\n")
 		})
-	})
+	}
 }
 
 func TestNewRefusesAnArchivedNote(t *testing.T) {

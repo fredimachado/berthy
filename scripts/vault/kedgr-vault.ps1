@@ -155,7 +155,9 @@ function Test-PersonalNote([hashtable]$Item) {
     return ($type -is [long] -or $type -is [double]) -and $type -eq 2 -and $null -eq $Item['organizationId']
 }
 
-function Resolve-Folder {
+# Looks the folder up without writing. Sets $folderState.Id ($null with --no-folder), or Missing
+# when the folder must be created, or Error; a second call keeps the result.
+function Find-Folder {
     if (-not $folderState.Resolved) {
         $folderState.Resolved = $true
         try {
@@ -166,11 +168,7 @@ function Resolve-Folder {
                     -not [string]::IsNullOrEmpty($_['id']) -and [string]::Equals($_['name'], $folder, [StringComparison]::Ordinal)
                 })
                 switch ($matches.Count) {
-                    0 {
-                        $json = ConvertTo-Json -InputObject @{name = $folder} -Compress
-                        $created = Invoke-BwCreate 'create the folder' 'folder' $json
-                        $folderState.Id = $created['id']
-                    }
+                    0 { $folderState.Missing = $true }
                     1 {
                         Assert-BwId 'list folders' $matches[0]['id']
                         $folderState.Id = $matches[0]['id']
@@ -183,6 +181,23 @@ function Resolve-Folder {
         }
     }
     if ($null -ne $folderState.Error) { throw [VaultFailure]::new($folderState.Error) }
+}
+
+# Returns the folder id, creating the folder when Find-Folder did not find it.
+function Resolve-Folder {
+    Find-Folder
+    # Index access: the keys state has no Missing key until Find-Folder sets one.
+    if ($folderState['Missing']) {
+        try {
+            $json = ConvertTo-Json -InputObject @{name = $folder} -Compress
+            $created = Invoke-BwCreate 'create the folder' 'folder' $json
+            $folderState.Id = $created['id']
+            $folderState.Missing = $false
+        } catch [VaultFailure] {
+            $folderState.Error = $_.Exception.Message
+            throw
+        }
+    }
     return $folderState.Id
 }
 
@@ -656,6 +671,10 @@ function Invoke-SecretNew([string[]]$Rest) {
                 if (@(Find-Items $note -Archived).Count -ne 0) {
                     throw [VaultFailure]::new("the vault item `"$note`" is archived: unarchive it, then run this again")
                 }
+                # Only the lookup here; a missing folder is created after the value checks.
+                if ($folder -eq '') { $folder = 'Kedgr' }
+                $folderState = @{Resolved = $false; Id = $null; Missing = $false; Error = $null}
+                Find-Folder
             }
             1 {
                 if (-not (Test-PersonalNote $items[0])) {
@@ -703,8 +722,6 @@ function Invoke-SecretNew([string[]]$Rest) {
             $response = ConvertFrom-BwJson 'update the note' $text 'object'
             if ($response['id'] -isnot [string]) { throw [VaultFailure]::new('bw could not update the note (unexpected output)') }
         } else {
-            if ($folder -eq '') { $folder = 'Kedgr' }
-            $folderState = @{Resolved = $false; Id = $null; Error = $null}
             $response = New-Note $note "Copies of the secrets of the Kedgr environment $project/$environment, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr." @($field)
         }
         $kept = @(if ($response['fields'] -is [array]) {
