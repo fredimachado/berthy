@@ -643,8 +643,17 @@ func TestImportEndClearsTheFrameDeadlineBeforeTheRestoreEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := <-restored; string(b) != "abc" {
-		t.Fatalf("restore read %q", b)
+	select {
+	case b := <-restored:
+		if string(b) != "abc" {
+			t.Fatalf("restore read %q", b)
+		}
+	case <-time.After(time.Minute): // a failure-only watchdog: the declared end must close the pipe
+		_ = pw.CloseWithError(errors.New("watchdog")) //nolint:errcheck // Releasing the restore's reader; the test has failed.
+		_ = peer.Close()                              //nolint:errcheck // Releasing the frame reader, as below.
+		<-restored
+		<-s.received
+		t.Fatalf("the restore's input did not end after the declared end: events %v", log.list())
 	}
 	_ = peer.Close() //nolint:errcheck // The client leaves; the drain ends.
 	<-s.received
