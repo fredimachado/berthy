@@ -36,7 +36,7 @@ newer_sample() {
   newer_json=$(jq -ce --arg first "$first_time" 'select((.time | type == "string") and .time != $first)' <<<"$sample")
 }
 
-if first_uptime=$(jq -er --argjson now "${now%%.*}" +    '.host.uptime_seconds | numbers | select(. > 0 and . <= $now and . == floor)' <<<"$stats_json"); then
+if first_uptime=$(jq -er --argjson now "${now%%.*}" '.host.uptime_seconds | numbers | select(. > 0 and . <= $now and . == floor)' <<<"$stats_json"); then
   pass 'stats uptime is a positive whole second no later than /proc/uptime'
   if first_time=$(jq -er '.time | strings | select(length > 0)' <<<"$stats_json") &&
      wait_for 'new host sample' newer_sample &&
@@ -46,7 +46,7 @@ if first_uptime=$(jq -er --argjson now "${now%%.*}" +    '.host.uptime_seconds |
     fail 'uptime advances in a newer sample' "first uptime $first_uptime; next uptime $(jq -r '.host.uptime_seconds' <<<"${newer_json:-null}")"
   fi
 else
-  fail 'stats uptime is a positive whole second no later than /proc/uptime' +    "stats uptime $(jq -r '.host.uptime_seconds' <<<"$stats_json"); /proc/uptime $now"
+  fail 'stats uptime is a positive whole second no later than /proc/uptime' "stats uptime $(jq -r '.host.uptime_seconds' <<<"$stats_json"); /proc/uptime $now"
 fi
 
 out=$(drive host-facts "\"$BIN\" ui -e \"$ENVN\" --project \"$PROJECT\" --config \"$RUN/admin.json\"" <<'JSON'
