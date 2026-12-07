@@ -148,9 +148,9 @@ type actionOverlay struct {
 	stage     actionStage
 
 	// What it acts on: an app (restart, roll back) or an approval (approve, reject).
-	app, appPath, appKind string
-	roles                 []string
-	role                  string
+	app, appKind string
+	roles        []string
+	role         string
 	// roleLabel is the one role of an app that has one, which the plan names.
 	roleLabel string
 	release   int64
@@ -196,18 +196,19 @@ type actionOverlay struct {
 	result  actionResult
 }
 
-// newActionOverlay makes an action ready and returns the command that starts it. app and appPath are the app of a restart or
-// roll back; row is the approval of an approve or reject.
-func newActionOverlay(m *Model, kind actionKind, app api.App, appPath string, row approvalRow) (*actionOverlay, tea.Cmd) {
+// newActionOverlay prepares a restart or rollback of app, or a decision on the approval row.
+func newActionOverlay(m *Model, kind actionKind, app api.App, row approvalRow) (*actionOverlay, tea.Cmd) {
 	o := &actionOverlay{
 		id: int(actionSeq.Add(1)), c: m.c, now: m.now, st: m.st, env: m.env, protected: m.secure, kind: kind,
-		app: app.Ref.Name, appPath: appPath, appKind: app.Ref.Kind, appr: row,
+		appKind: app.Ref.Kind, appr: row,
 		spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(m.st.accent)),
 	}
 	o.plan = viewport.New()
 	o.plan.MouseWheelEnabled = false
 	if kind == actApprove || kind == actReject {
 		o.app = approvalApp(row)
+	} else {
+		o.app, _ = actionTarget(app)
 	}
 	for _, r := range app.Roles {
 		o.roles = append(o.roles, r.Name)
@@ -221,7 +222,7 @@ func newActionOverlay(m *Model, kind actionKind, app api.App, appPath string, ro
 		return o, o.startPlan()
 	case kind == actRollback:
 		o.stage, o.loading = stagePick, true
-		return o, tea.Batch(o.spin.Tick, o.c.fetchReleases(o.id, appPath))
+		return o, tea.Batch(o.spin.Tick, o.c.fetchReleases(o.id, o.app))
 	}
 	o.stage, o.loading = stagePlan, true
 	return o, tea.Batch(o.spin.Tick, o.c.fetchApprovalRows(o.id))
@@ -580,7 +581,7 @@ func (o *actionOverlay) retry() tea.Cmd {
 		return o.run()
 	case stagePick:
 		o.stage, o.loading = stagePick, true
-		return tea.Batch(o.spin.Tick, o.c.fetchReleases(o.id, o.appPath))
+		return tea.Batch(o.spin.Tick, o.c.fetchReleases(o.id, o.app))
 	}
 	if o.kind == actApprove || o.kind == actReject {
 		o.stage, o.loading = stagePlan, true

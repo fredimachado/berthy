@@ -156,7 +156,16 @@ func roleLabel(app api.App) string {
 }
 
 // appKey identifies an app across refreshes.
-func appKey(a api.App) string { return a.Ref.Kind + ":" + a.Ref.Name }
+func appRef(a api.App) string { return a.Ref.Kind + ":" + a.Ref.Name }
+
+// actionTarget is the app key used by history, restart and rollback.
+// For older agents without ownership metadata, DisplayName falls back to the reference name.
+func actionTarget(a api.App) (string, bool) {
+	if a.Managed != nil && !*a.Managed {
+		return "", false
+	}
+	return a.DisplayName(), true
+}
 
 // appsModel is the apps tab: the table of apps and its filter.
 type appsModel struct {
@@ -200,7 +209,7 @@ func (a *appsModel) refilterAndRestore(prev api.App, had, all bool) {
 	a.refilter(all)
 	if had {
 		for i, idx := range a.shown {
-			if appKey(a.apps[idx]) == appKey(prev) {
+			if appRef(a.apps[idx]) == appRef(prev) {
 				a.table.SetCursor(i)
 				break
 			}

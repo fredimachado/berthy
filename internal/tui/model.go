@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -308,11 +309,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastRefresh = m.now()
 		m.apps.setApps(msg.apps, m.allApps)
 		m.server.setNames(msg.apps)
-		add(m.logs.setApps(msg.apps, m.allApps, m.appPath, m.now()))
-		if m.detail != nil {
+		add(m.logs.setApps(msg.apps, m.allApps, m.now()))
+		if d := m.detail; d != nil {
 			for _, a := range msg.apps {
-				if appKey(a) == m.detail.key {
-					m.detail.app = a
+				if appRef(a) == d.key {
+					d.app = a
+					if path, _ := actionTarget(a); path != d.path {
+						d.path, d.hist, d.histLoaded, d.histErr = path, nil, false, ""
+					}
 				}
 			}
 		}
@@ -445,8 +449,8 @@ func (m *Model) poll(now time.Time) tea.Cmd {
 	if m.active == tabServer && due("df", dfEvery) {
 		cmds = append(cmds, m.start("df", m.c.fetchDF()))
 	}
-	if m.detail != nil && m.active == tabApps && due("history", historyEvery) {
-		cmds = append(cmds, m.start("history", m.c.fetchHistory(m.detail.path)))
+	if m.active == tabApps && due("history", historyEvery) {
+		cmds = append(cmds, m.detailHistory())
 	}
 	return tea.Batch(cmds...)
 }
@@ -458,38 +462,43 @@ const noteFor = 20 * time.Second
 // of the app that is open.
 func (m *Model) refreshAll() tea.Cmd {
 	cmds := []tea.Cmd{m.start("apps", m.c.fetchApps()), m.start("lock", m.c.fetchLock()), m.start("pending", m.c.fetchPending()),
-		m.start("approvals", m.c.fetchApprovals())}
-	if m.detail != nil {
-		cmds = append(cmds, m.start("history", m.c.fetchHistory(m.detail.path)))
-	}
+		m.start("approvals", m.c.fetchApprovals()), m.detailHistory()}
 	return tea.Batch(cmds...)
+}
+
+func (m *Model) detailHistory() tea.Cmd {
+	if m.detail == nil || m.detail.path == "" {
+		return nil
+	}
+	return m.start("history", m.c.fetchHistory(m.detail.path))
 }
 
 // openApp shows the detail of an app, on the apps tab.
 func (m *Model) openApp(name string) tea.Cmd {
-	for _, a := range m.apps.apps {
-		if a.Ref.Name != name {
-			continue
-		}
-		cmd := m.setTab(tabApps)
-		m.detail = newDetail(a, m.appPath(a))
-		m.layout()
-		return tea.Batch(cmd, m.start("history", m.c.fetchHistory(m.detail.path)))
+	a, code := api.Select(m.apps.apps, name)
+	if code != http.StatusOK {
+		return nil
 	}
-	return nil
+	cmd := m.setTab(tabApps)
+	m.detail = newDetail(a)
+	m.layout()
+	return tea.Batch(cmd, m.detailHistory())
 }
 
 // startAction opens the overlay of an action on the app or the approval that the view shows.
 func (m *Model) startAction(kind actionKind) tea.Cmd {
 	var app api.App
-	var path string
 	var row approvalRow
 	if kind == actRestart || kind == actRollback {
 		a, ok := m.SelectedApp()
 		if !ok {
 			return nil
 		}
-		app, path = a, m.appPath(a)
+		if _, ok := actionTarget(a); !ok {
+			m.status.note, m.status.noteUntil = "restart and roll back act only on apps Kedgr deploys", m.now().Add(noteFor)
+			return nil
+		}
+		app = a
 	} else {
 		r, ok := m.selectedApproval()
 		if !ok || !m.decidable(r) {
@@ -497,7 +506,7 @@ func (m *Model) startAction(kind actionKind) tea.Cmd {
 		}
 		row = r
 	}
-	o, cmd := newActionOverlay(m, kind, app, path, row)
+	o, cmd := newActionOverlay(m, kind, app, row)
 	m.overlay = o
 	return cmd
 }
@@ -520,25 +529,13 @@ func (m *Model) refreshNow() tea.Cmd {
 	cmds := []tea.Cmd{m.start("apps", m.c.fetchApps()), m.start("lock", m.c.fetchLock()), m.start("pending", m.c.fetchPending())}
 	switch m.active {
 	case tabApps:
-		if m.detail != nil {
-			cmds = append(cmds, m.start("history", m.c.fetchHistory(m.detail.path)))
-		}
+		cmds = append(cmds, m.detailHistory())
 	case tabApprovals:
 		cmds = append(cmds, m.start("approvals", m.c.fetchApprovals()))
 	case tabServer:
 		cmds = append(cmds, m.start("df", m.c.fetchDF()))
 	}
 	return tea.Batch(cmds...)
-}
-
-// appPath is the name the API takes for an app: its name, or kind:name when two kinds share it.
-func (m *Model) appPath(a api.App) string {
-	for _, o := range m.apps.apps {
-		if o.Ref.Name == a.Ref.Name && o.Ref.Kind != a.Ref.Kind {
-			return a.Ref.Kind + ":" + a.Ref.Name
-		}
-	}
-	return a.Ref.Name
 }
 
 // stream handles what a stream delivered: the lines or samples, and its state.
@@ -769,9 +766,9 @@ func (m *Model) keyApps(msg tea.KeyPressMsg) tea.Cmd {
 			return m.toggleScope()
 		case key.Matches(msg, k.Open):
 			if app, ok := m.apps.selected(); ok {
-				m.detail = newDetail(app, m.appPath(app))
+				m.detail = newDetail(app)
 				m.layout()
-				return m.start("history", m.c.fetchHistory(m.detail.path))
+				return m.detailHistory()
 			}
 			return nil
 		case key.Matches(msg, k.Logs):
@@ -793,12 +790,12 @@ func (m *Model) toggleScope() tea.Cmd {
 	prev, had := m.apps.selected()
 	m.allApps = !m.allApps
 	m.apps.refilterAndRestore(prev, had, m.allApps)
-	return m.logs.setApps(m.logs.apps, m.allApps, m.appPath, m.now())
+	return m.logs.setApps(m.logs.apps, m.allApps, m.now())
 }
 
 // openLogs goes to the logs tab with an app chosen.
 func (m *Model) openLogs(app api.App) tea.Cmd {
-	m.logs.app, m.logs.label = m.appPath(app), sanitize(app.Ref.Name)
+	m.logs.app, m.logs.label = appRef(app), sanitize(app.DisplayName())
 	m.logs.pattern, m.logs.re, m.logs.reErr = "", nil, false
 	m.logs.grep.Reset()
 	if m.active == tabLogs {

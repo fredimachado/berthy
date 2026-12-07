@@ -300,7 +300,7 @@ func expand(cmd tea.Cmd) []tea.Msg {
 
 func TestModelFollowsLogsThroughTheStream(t *testing.T) {
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
-		"/v1/projects/demo/environments/prod/apps/api/logs": func(w http.ResponseWriter, r *http.Request) {
+		"/v1/projects/demo/environments/prod/apps/image:api/logs": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "event: log\ndata: {\"role\":\"web\",\"replica\":\"1\",\"timestamp\":\"2026-11-16T12:00:00Z\",\"stream\":\"stdout\",\"message\":\"from the stream\"}\n\n")
 			w.(http.Flusher).Flush()
@@ -312,7 +312,7 @@ func TestModelFollowsLogsThroughTheStream(t *testing.T) {
 	send(m, tea.WindowSizeMsg{Width: 120, Height: 40}, appsMsg{apps: fixtureApps()})
 	m.Update(keypress("2"))
 	_, cmd := m.Update(keypress("enter"))
-	if m.logs.app != "api" {
+	if m.logs.app != "image:api" {
 		t.Fatalf("app %q", m.logs.app)
 	}
 	deadline := time.Now().Add(10 * time.Second)

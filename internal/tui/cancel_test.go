@@ -15,7 +15,7 @@ func followingARollback(t *testing.T) (*Model, *fakeAgent, *actionOverlay) {
 func following(t *testing.T, kind actionKind) (*Model, *fakeAgent, *actionOverlay) {
 	t.Helper()
 	m, agent := actionModel(t, 120, 40)
-	o, _ := newActionOverlay(m, kind, fixtureApps()[0], "api", approvalRow{})
+	o, _ := newActionOverlay(m, kind, fixtureApps()[0], approvalRow{})
 	m.overlay = o
 	o.stage, o.opID, o.form, o.loading, o.release = stageFollow, "op1", nil, false, 2
 	return m, agent, o

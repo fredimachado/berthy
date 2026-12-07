@@ -528,8 +528,8 @@ func TestLogsPickerFilterOpensMatch(t *testing.T) {
 		deliverPickerCommands(m, cmd)
 	}
 	m.Update(keypress("enter"))
-	if m.logs.app != "beta" {
-		t.Fatalf("opened %q, want beta", m.logs.app)
+	if m.logs.app != "image:beta" {
+		t.Fatalf("opened %q, want image:beta", m.logs.app)
 	}
 }
 
@@ -538,8 +538,8 @@ func TestLogsPickerScopeClampsSelection(t *testing.T) {
 	yes, no := true, false
 	send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "image", Name: "alpha"}, Managed: &yes}, {Ref: api.AppRef{Kind: "swarm", Name: "zulu"}, Managed: &no}}})
 	keys(m, "2", "a", "down", "a", "enter")
-	if m.logs.app != "alpha" {
-		t.Fatalf("opened %q, want alpha", m.logs.app)
+	if m.logs.app != "image:alpha" {
+		t.Fatalf("opened %q, want image:alpha", m.logs.app)
 	}
 }
 
@@ -557,7 +557,7 @@ func TestLogsPickerFilteredScopePagination(t *testing.T) {
 		deliverPickerCommands(m, cmd)
 	}
 	for _, item := range m.logs.picker.VisibleItems() {
-		if item.FilterValue() == "aaa-other" {
+		if item.(appItem).path == "swarm:aaa-other" {
 			t.Fatal("nonmatching workload appeared after toggle")
 		}
 	}
@@ -570,7 +570,7 @@ func TestLogsPickerFilteredScopePagination(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m.Update(keypress("enter"))
-	want := fmt.Sprintf("match-%02d", perPage)
+	want := fmt.Sprintf("swarm:match-%02d", perPage)
 	if m.logs.app != want {
 		t.Fatalf("opened %q, want %q on page two", m.logs.app, want)
 	}

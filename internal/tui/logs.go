@@ -33,12 +33,12 @@ const maxLogDisplayBytes = 2 << 10
 
 // appItem is an app in the picker of the logs tab.
 type appItem struct {
-	name, path, desc string
+	name, docker, path, desc string
 }
 
 func (i appItem) Title() string       { return i.name }
 func (i appItem) Description() string { return i.desc }
-func (i appItem) FilterValue() string { return i.name }
+func (i appItem) FilterValue() string { return i.name + " " + i.docker }
 
 // logLine is one line of the logs view, drawn once when it arrives.
 type logLine struct {
@@ -136,18 +136,26 @@ func pickerItemStyles(st styles) list.DefaultItemStyles {
 	return d
 }
 
-// setApps fills the picker with the apps. apiName maps an app to the name the API takes.
-func (l *logsModel) setApps(apps []api.App, all bool, apiName func(api.App) string, now time.Time) tea.Cmd {
+// setApps fills the picker with the apps in scope.
+func (l *logsModel) setApps(apps []api.App, all bool, now time.Time) tea.Cmd {
 	l.apps = apps
 	prev, _ := l.selectedItem()
 	l.restore = &pickerSelection{path: prev.path, index: l.picker.Index()}
 	indices, _ := api.InventoryRows(apps, all)
-	sort.SliceStable(indices, func(i, j int) bool { return apps[indices[i]].Ref.Name < apps[indices[j]].Ref.Name })
+	sort.SliceStable(indices, func(i, j int) bool { return apps[indices[i]].DisplayName() < apps[indices[j]].DisplayName() })
 	items := make([]list.Item, 0, len(indices))
 	for _, i := range indices {
 		a := apps[i]
 		sum := summarize(a, now)
-		items = append(items, appItem{name: sanitize(a.Ref.Name), path: apiName(a), desc: fmt.Sprintf("%s %s %d/%d %s %s", a.Ref.Kind, glyphDot, sum.running, sum.desired, glyphDot, sum.health.glyph()+" "+sum.health.label())})
+		name, docker := a.DisplayName(), a.DisplayDockerName()
+		kind := a.Ref.Kind
+		if kind == "compose" && docker != name {
+			kind += " " + glyphDot + " " + sanitize(docker)
+		}
+		items = append(items, appItem{
+			name: sanitize(name), docker: sanitize(docker), path: appRef(a),
+			desc: fmt.Sprintf("%s %s %d/%d %s %s", kind, glyphDot, sum.running, sum.desired, glyphDot, sum.health.glyph()+" "+sum.health.label()),
+		})
 	}
 	cmd := l.picker.SetItems(items)
 	if cmd == nil {
