@@ -596,6 +596,9 @@ function Read-PastedValue([string]$Name) {
         return $text
     }
     $secure = Read-Host -Prompt "Value of $Name (hidden)" -AsSecureString
+    # ConvertFrom-SecureString refuses an empty SecureString, so a bare Enter returns '' here and
+    # gets the "no value entered" refusal.
+    if ($secure.Length -eq 0) { return '' }
     return ConvertFrom-SecureString -SecureString $secure -AsPlainText
 }
 
