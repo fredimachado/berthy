@@ -391,3 +391,11 @@
 - Proven: Returning the path escape error for `fs.ErrNotExist` failed the missing-file case.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-07: Keep action feedback visible in the TUI
+
+- Rule: In the TUI status line, keep an active action note when it cannot fit beside the connection diagnostic, because the note may explain why a keypress had no effect.
+- Level: 2. `TestUnmanagedActionRefusalStaysVisibleAt80Columns` drives both action keys and checks the rendered status line and note expiry.
+- Proven: Restoring the previous drop order hides the refusal for both keys at 80 columns.
+- Existing violations: 1 status renderer fixed, 0 baselined.
+- Follow-up: none.
