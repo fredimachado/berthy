@@ -189,10 +189,12 @@ You need:
 **On a Raspberry Pi**, the firmware starts the kernel with `cgroup_disable=memory`, so the kernel's memory cgroup is off. Docker then cannot enforce an app's `resources.memory`, and `kedgr doctor` (and setup's last step) warns `memory_limit`. Check on the server: `grep -w memory /sys/fs/cgroup/cgroup.controllers` prints the controllers line when memory is on and nothing when it is off. Keep a copy of `/boot/firmware/cmdline.txt`, append ` cgroup_enable=memory cgroup_memory=1` to its single line (it must stay one line), reboot, and check again. Checked on a Raspberry Pi 4 running Debian 13 (trixie), arm64:
 
 ```bash
-sudo cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.bak
+[ -e /boot/firmware/cmdline.txt.bak ] || sudo cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.bak
 grep -q cgroup_memory=1 /boot/firmware/cmdline.txt || sudo sed -i '1 s/$/ cgroup_enable=memory cgroup_memory=1/' /boot/firmware/cmdline.txt
-sudo reboot
+cat /boot/firmware/cmdline.txt
 ```
+
+The output must be one line ending with `cgroup_enable=memory cgroup_memory=1`. Only then reboot with `sudo reboot` and run the `grep -w memory /sys/fs/cgroup/cgroup.controllers` check again.
 
 #### Log in with a key, and sudo without a password
 
