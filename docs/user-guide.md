@@ -2166,7 +2166,7 @@ When you set the token, Kedgr prints a link to Cloudflare's form for an account-
 
 After that, **`kedgr deploy api` keeps the routes in step**: as the last step of a deploy, once the new version is healthy, it updates that app's routes and DNS records. A new hostname goes live only after the app can answer it. Before it changes anything, the deploy checks that the API token works, each hostname's zone is in the account, and no hostname is taken.
 
-**Deploying before `ingress apply`.** You can deploy an app with `hostnames` before managed ingress is applied, for example before Cloudflare is set up or when a pipeline applies ingress in its own step. The deploy runs, records the release with its hostnames, publishes nothing, and prints `role web: hostnames not published: managed ingress is not applied; run ingress apply`. It exits 0, and `--dry-run` shows the same line under `notes`. `ingress apply` then publishes the hostnames of every deployed app. Until then the app is reachable only on the environment network.
+**Deploying before `ingress apply`.** You can deploy an app with `hostnames` before managed ingress is applied, for example before Cloudflare is set up or when a pipeline applies ingress in its own step. The deploy runs, records the release with its hostnames, publishes nothing, and prints `role web: hostnames not published: managed ingress is not applied; run ingress apply`. It exits 0, and `--dry-run` shows the same line under `notes`. For each app with an applied release, the next `ingress apply` publishes the hostnames in the manifest it receives. Until then the app is reachable only on the environment network.
 
 #### What Kedgr creates
 
