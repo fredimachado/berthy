@@ -1409,6 +1409,12 @@ func TestGuideQuotesTheScriptOutput(t *testing.T) {
 			e.keyFile(t, "todo", "prod", newKeyID, randomKey(32))
 			return e.run(t, s, "keys")
 		},
+		// The fake kedgr prints nothing, so the sample is the script's own line; the guide says
+		// Kedgr's output follows it.
+		"secret-new": func(t *testing.T, s script) runResult {
+			e := newEnv(t, fakeState{Kedgr: fake.Kedgr{Project: "todo"}})
+			return e.runSecret(t, s, "secret", "new", "POSTGRES_PASSWORD", "-e", "prod")
+		},
 	}
 	guide, err := os.ReadFile("../../docs/user-guide.md")
 	if err != nil {
