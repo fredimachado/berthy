@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"kedgr/internal/api"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -130,10 +131,25 @@ func TestAppsReadsTheEnginesHosts(t *testing.T) {
 	if h, err := hs.Host(hs.AgentServer()); err != nil || h != Host(e) {
 		t.Fatalf("the agent server's host is %v, %v; want the engine", h, err)
 	}
-	if _, err := e.Apps(context.Background()); err != nil {
+	// The cached lookup's host is swapped for one with an inventory of its own. Only an Apps that reads this lookup sees it.
+	hs.byName[hs.AgentServer()] = markedHost{Host: e}
+	apps, err := e.Apps(context.Background())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Ref != (api.AppRef{Kind: "compose", Name: "marked"}) {
+		t.Fatalf("apps %+v; want only the marked host's Compose app", apps)
 	}
 	if e.Hosts() != hs {
 		t.Fatal("Apps built its own lookup")
 	}
 }
+
+// markedHost is a host whose inventory holds one Compose app, marked, that no other host has.
+type markedHost struct{ Host }
+
+func (markedHost) ReplicaInventory(context.Context) (HostReplicas, error) {
+	return HostReplicas{Compose: []api.App{{Ref: api.AppRef{Kind: "compose", Name: "marked"}, Roles: []api.Role{{Name: "web", Replicas: []api.Replica{{ContainerID: "marked-1"}}}}}}}, nil
+}
+
+func (markedHost) FillReplicaDetails(context.Context, []*api.Replica) error { return nil }
