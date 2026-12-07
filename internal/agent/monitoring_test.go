@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kedgr/internal/api"
@@ -437,4 +438,32 @@ func TestRestartChecksCoverOnlyTheAppsKedgrManages(t *testing.T) {
 	if got, want := names(managedRestartApps(inventory, nil, "test")), "image:ingress,image:api"; got != want {
 		t.Fatalf("managed apps without a manifest %s, want %s", got, want)
 	}
+}
+
+func TestMonitoringWithoutDockerKeepsPolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := openIngressStore(t)
+		recordRelease(t, s, "polling", monitoredManifest(""))
+		w := NewMonitoring(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.Run(ctx)
+		}()
+		// The monitor rebuilds its checks, and asks for the inventory, on its own clock while Docker is absent.
+		<-time.After(monitor.InventoryFallbackEvery + time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+		start := time.Now()
+		w.readNow.Store(false)
+		w.read = &inventoryRead{at: start}
+		if w.readDue(start.Add(monitor.InventoryFallbackEvery - time.Second)) {
+			t.Error("the inventory was due before the fallback cadence")
+		}
+		if !w.readDue(start.Add(monitor.InventoryFallbackEvery)) {
+			t.Errorf("the inventory was not due after %v without Docker's events", monitor.InventoryFallbackEvery)
+		}
+	})
 }
