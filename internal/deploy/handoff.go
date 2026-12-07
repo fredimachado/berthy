@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"kedgr/internal/api"
@@ -44,7 +45,9 @@ type appliedApp struct {
 	app     manifest.App
 }
 
-// appliedApps reads every applied app, in the order a deploy of all of them runs, the connector last.
+// appliedApps reads every applied app, in the order a deploy of all of them runs, the connector last. Each release was
+// checked on its own, so the order uses only the dependencies among the applied apps: one on an app with no applied release
+// orders nothing. Dependencies that form a cycle across the releases are refused with fixed text.
 func (c *Controller) appliedApps(ctx context.Context) ([]string, map[string]appliedApp, error) {
 	names, err := c.Store.AppliedApps(ctx)
 	if err != nil {
@@ -66,16 +69,43 @@ func (c *Controller) appliedApps(ctx context.Context) ([]string, map[string]appl
 			all.Apps[name] = m.Apps[name]
 		}
 	}
-	var order []string
-	for _, name := range all.DeployOrder() {
-		if _, ok := out[name]; ok {
-			order = append(order, name)
-		}
+	for name, app := range all.Apps {
+		app.DependsOn = slices.DeleteFunc(slices.Clone(app.DependsOn), func(dep string) bool { _, ok := all.Apps[dep]; return !ok })
+		all.Apps[name] = app
+	}
+	order := all.DeployOrder()
+	if len(order) != len(all.Apps) {
+		return nil, nil, dependencyCycle(all.Apps, order)
 	}
 	if _, ok := out[manifest.ConnectorAppName]; ok {
 		order = append(order, manifest.ConnectorAppName)
 	}
+	seen := map[string]bool{}
+	for _, name := range order {
+		if _, ok := out[name]; seen[name] || !ok {
+			return nil, nil, errors.New("applied apps unavailable")
+		}
+		seen[name] = true
+	}
+	if len(seen) != len(out) {
+		return nil, nil, errors.New("applied apps unavailable")
+	}
 	return order, out, nil
+}
+
+// dependencyCycle is the refusal of applied apps whose dependencies form a cycle: the apps the order could not place. It
+// names them only when every name is a valid app name.
+func dependencyCycle(apps map[string]manifest.App, placed []string) error {
+	var stuck []string
+	for _, name := range sortedKeys(apps) {
+		if !slices.Contains(placed, name) {
+			if !manifest.ValidAppName(name) {
+				return api.NewError(409, "conflict", "apps of the environment depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again", nil)
+			}
+			stuck = append(stuck, name)
+		}
+	}
+	return api.NewError(409, "conflict", "apps "+strings.Join(stuck, ", ")+" depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again", nil)
 }
 
 // HandoffApps is the app list a first park records, read live: every applied app at its applied release, in deploy order with

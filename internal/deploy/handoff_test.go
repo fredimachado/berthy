@@ -410,3 +410,58 @@ func TestParkFailsAtOnceWhenDockerCannotListContainers(t *testing.T) {
 		}
 	})
 }
+
+// seedAppRelease records a succeeded deploy of app whose release manifest is manifestJSON.
+func seedAppRelease(t *testing.T, s *state.Store, app, manifestJSON string) {
+	t.Helper()
+	ctx := context.Background()
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "seed-" + app, ActorID: "admin", Kind: "deploy", App: app, PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: app, Digest: "digest-" + app, Manifest: json.RawMessage(manifestJSON)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dependentApp(app string, deps ...string) string {
+	raw, _ := json.Marshal(deps) //nolint:errcheck // A string slice always encodes.
+	return `{"project":"demo","apps":{"` + app + `":{"kind":"image","image":"ghcr.io/acme/` + app + `","depends_on":` + string(raw) + `,"roles":{"web":{}}}}}`
+}
+
+// The applied releases are ordered by the dependencies among them only: a dependency with no applied release orders
+// nothing, and every applied app is listed once. Dependencies that form a cycle across releases are refused with fixed text.
+func TestHandoffAppsOrderAppliedDependencies(t *testing.T) {
+	ctx := context.Background()
+	c := &Controller{Store: openStore(t), Engine: &positiveEngine{}, Project: "demo", Environment: ingressEnv}
+	seedAppRelease(t, c.Store, "web", dependentApp("web", "db", "cache"))
+	seedAppRelease(t, c.Store, "cache", dependentApp("cache"))
+	seedAppRelease(t, c.Store, "api", dependentApp("api", "web"))
+	apps, err := c.HandoffApps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, a := range apps {
+		names = append(names, a.Name)
+	}
+	if !slices.Equal(names, []string{"cache", "web", "api"}) {
+		t.Fatalf("apps %v, want every applied app once, after the applied apps it depends on", names)
+	}
+
+	cyclic := &Controller{Store: openStore(t), Engine: &positiveEngine{}, Project: "demo", Environment: ingressEnv}
+	seedAppRelease(t, cyclic.Store, "a", dependentApp("a", "b"))
+	seedAppRelease(t, cyclic.Store, "b", dependentApp("b", "a"))
+	seedAppRelease(t, cyclic.Store, "c", dependentApp("c"))
+	_, err = cyclic.HandoffApps(ctx)
+	var public *api.Error
+	if !errors.As(err, &public) || public.Status != 409 || public.Message != "apps a, b depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again" {
+		t.Fatalf("cyclic apps: %v, want the fixed refusal naming a and b", err)
+	}
+	if _, err := cyclic.BeginPark(ctx, parkActor, parkFrom, parkTo, nil); !errors.As(err, &public) {
+		t.Fatalf("park of cyclic apps: %v, want the refusal", err)
+	}
+	if _, ok, err := cyclic.Store.Handoff(ctx); err != nil || ok {
+		t.Fatalf("a refused park left a row: %v %v", ok, err)
+	}
+}

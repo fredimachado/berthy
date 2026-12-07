@@ -306,3 +306,26 @@ func TestWorkersRestartAfterResume(t *testing.T) {
 	}
 	waitLooks("after the resume")
 }
+
+// Applied releases whose dependencies form a cycle cannot move: the status answers with the fixed refusal, not as if the
+// apps could not be read.
+func TestHandoffStatusRefusesADependencyCycle(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	// Each release was checked with the other app present; the store keeps only the applied app's own entry.
+	for app, dep := range map[string]string{"a": "b", "b": "a"} {
+		op, _, err := f.s.Admit(t.Context(), state.Admission{RequestID: "cycle-" + app, ActorID: "ci", Kind: "deploy", App: app, PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := `{"project":"demo","apps":{"` + app + `":{"kind":"image","image":"ghcr.io/acme/` + app + `","depends_on":["` + dep + `"],"roles":{"web":{}}}}}`
+		if err = f.s.Finish(t.Context(), op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: app, Manifest: []byte(m)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := f.call("GET", "/handoff", apAdminToken, "")
+	var got struct{ Code, Message string }
+	want := "apps a, b depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again"
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != want {
+		t.Fatalf("GET handoff = %d %s, want 409 %q", w.Code, w.Body, want)
+	}
+}

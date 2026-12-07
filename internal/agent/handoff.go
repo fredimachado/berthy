@@ -72,6 +72,11 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true, Status: v.Status, Size: v.Size, SHA256: v.SHA256})
 		}
 	} else if apps, err = d.HandoffApps(ctx); err != nil {
+		var refusal *api.Error
+		if errors.As(err, &refusal) {
+			writeAPIError(w, refusal)
+			return
+		}
 		writeError(w, 503, "unavailable", "the apps could not be read")
 		return
 	}
