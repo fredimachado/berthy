@@ -356,8 +356,8 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 }
 
 // composeWorkloads checks the containers of a Compose project's pinned services as they are now, and with ready that
-// they are ready: compose ps must show every container counted against a pin, and each must be ready. With no pin there
-// is nothing a move started, so nothing to check.
+// they are ready: compose ps must show exactly the containers counted against each pin, and each must be ready. With
+// no pin there is nothing a move started, so nothing to check.
 func (c *Controller) composeWorkloads(ctx context.Context, project string, pins map[string]string, ready bool) error {
 	if len(pins) == 0 {
 		return nil
@@ -423,12 +423,18 @@ func (c *Controller) composeWorkloads(ctx context.Context, project string, pins 
 			delete(services, name)
 		}
 	}
-	// ps is a later read than the containers counted above: each of them must be in it, or nothing says it is ready.
-	for name, ids := range counted {
-		for _, id := range ids {
-			if !slices.ContainsFunc(services[name], func(r api.Replica) bool { return r.ContainerID == id }) {
-				return errNotRunning
-			}
+	// ps is a later read than the containers counted above. For each pinned service it must show exactly those containers:
+	// one missing has nothing saying it is ready, and one added was never checked against the pin.
+	for _, name := range names {
+		shown := make([]string, 0, len(services[name]))
+		for _, r := range services[name] {
+			shown = append(shown, r.ContainerID)
+		}
+		slices.Sort(shown)
+		ids := slices.Clone(counted[name])
+		slices.Sort(ids)
+		if !slices.Equal(shown, ids) {
+			return errNotRunning
 		}
 	}
 	// A restart counts only from now: this is a read of what runs, not of a deploy that just started it.

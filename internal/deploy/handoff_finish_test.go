@@ -116,6 +116,9 @@ func TestReadinessCoversThePinnedContainers(t *testing.T) {
 		"without the worker":  psRunning,
 		"without the db":      psJobDone,
 		"another db instance": `{"ID":"database-2","Service":"database","State":"running"}` + "\n" + psJobDone,
+		// A healthy replica that ComposeContainers never showed, so its image was never checked against the pin; the fake
+		// Docker inspects "web" as running and healthy (S5-F7).
+		"an extra db instance": psRunning + "\n" + `{"ID":"web","Service":"database","State":"running","Health":"healthy"}` + "\n" + psJobDone,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newStartFixture(t, false)
