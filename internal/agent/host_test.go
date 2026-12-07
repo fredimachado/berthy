@@ -652,7 +652,7 @@ func TestHostStartsLaterWorkersAfterRecoveryFailure(t *testing.T) {
 	if err = h.Start(ctx); err != nil {
 		t.Fatalf("recovery failure stopped the host: %v", err)
 	}
-	if later.monitorDone == nil {
+	if later.service.monitorDone == nil {
 		t.Fatal("later monitor did not start")
 	}
 	<-recorded
@@ -664,7 +664,7 @@ func TestHostStartsLaterWorkersAfterRecoveryFailure(t *testing.T) {
 	default:
 		t.Error("failed environment's reports were not joined")
 	}
-	if failed.recoveryDone != nil || failed.monitorDone != nil || failed.jobsDone != nil || failed.exportDone != nil {
+	if failed.recoveryDone != nil || failed.service.monitorDone != nil || failed.service.jobsDone != nil || failed.exportDone != nil {
 		t.Error("failed environment started ordinary workers")
 	}
 	if _, err = h.foreignClaims(ctx, b); err != nil {

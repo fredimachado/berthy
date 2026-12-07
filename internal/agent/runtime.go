@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"kedgr/internal/deploy"
@@ -46,9 +47,18 @@ type Runtime struct {
 	peerClaims func(context.Context) (map[state.Claim]bool, error)
 
 	// Set by Start. Close waits for each worker that was started.
-	cancel                                                       context.CancelFunc
-	reportsDone, recoveryDone, monitorDone, jobsDone, exportDone chan struct{}
-	opsEnded                                                     bool
+	cancel                                context.CancelFunc
+	reportsDone, recoveryDone, exportDone chan struct{}
+	opsEnded                              bool
+	service                               serviceWorkers
+}
+
+// serviceWorkers are the monitor, the scheduler and the backups. They have their own cancel, so they can stop and start
+// again while the rest of the environment runs.
+type serviceWorkers struct {
+	mu                    sync.Mutex
+	cancel                context.CancelFunc
+	monitorDone, jobsDone chan struct{}
 }
 
 // OpenRuntime opens the environment's state and builds its controller, its workers and its handler. It starts nothing: no
@@ -227,17 +237,7 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 		defer close(r.recoveryDone)
 		retryRecovery(ctx, 10*time.Second, r.deployment.Store.Active, r.deployment.Recover)
 	}()
-	r.monitorDone = make(chan struct{})
-	go func() {
-		defer close(r.monitorDone)
-		r.monitoring.Run(ctx)
-	}()
-	r.jobsDone = make(chan struct{})
-	go func() {
-		defer close(r.jobsDone)
-		r.scheduler.Run(ctx)
-	}()
-	r.backups.Start(ctx)
+	r.startServiceWorkers(ctx)
 	if r.exporter != nil {
 		r.exportDone = make(chan struct{})
 		go func() {
@@ -245,6 +245,45 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 			r.exporter.Run(ctx)
 		}()
 	}
+}
+
+// startServiceWorkers starts the monitor, the scheduler and the backups under a context of their own, derived from ctx. It
+// does nothing while they run.
+func (r *Runtime) startServiceWorkers(ctx context.Context) {
+	w := &r.service
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancel != nil {
+		return
+	}
+	ctx, w.cancel = context.WithCancel(ctx)
+	w.monitorDone = make(chan struct{})
+	go func() {
+		defer close(w.monitorDone)
+		r.monitoring.Run(ctx)
+	}()
+	w.jobsDone = make(chan struct{})
+	go func() {
+		defer close(w.jobsDone)
+		r.scheduler.Run(ctx)
+	}()
+	r.backups.Start(ctx)
+}
+
+// stopServiceWorkers cancels the monitor, the scheduler and the backups, and waits for them to end and record their runs.
+// It does nothing when they do not run.
+func (r *Runtime) stopServiceWorkers() {
+	w := &r.service
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancel == nil {
+		return
+	}
+	w.cancel()
+	r.backups.Wait()
+	awaitWorker(w.jobsDone)
+	awaitWorker(w.monitorDone)
+	w.cancel, w.jobsDone, w.monitorDone = nil, nil, nil
 }
 
 // CloseSessions closes the open interactive sessions: http.Server.Shutdown does not track a connection a handler took over.
@@ -273,9 +312,7 @@ func (r *Runtime) wait() {
 	// The workers stop before the store closes. The last export is flushed after the monitor's stop, and the runs of the
 	// scheduler and the backups end and are recorded.
 	awaitWorker(r.exportDone)
-	r.backups.Wait()
-	awaitWorker(r.jobsDone)
-	awaitWorker(r.monitorDone)
+	r.stopServiceWorkers()
 	awaitWorker(r.recoveryDone)
 	// Requests have stopped. Give running operations time to record their outcomes and queue their alerts.
 	if r.deployment != nil {
