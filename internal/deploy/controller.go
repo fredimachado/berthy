@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -45,6 +46,25 @@ type Request struct {
 	// move binds a park admission to its move: the attempt and the addresses are in the request hash, so a park's request
 	// id resent for another move is another request. It is unexported, so it is not public and not persisted.
 	move string
+
+	// handoffServices and handoffPins make a rollback a handoff start (plan-39 slice 4, R5-1, R6-1, A6-6). The run starts
+	// only handoffServices, the app's services that had a container at park, sorted, with up --no-deps --pull never; an
+	// override sets the image of each such service that has no container now, or one an earlier override made, to its pin
+	// in handoffPins. handoffServices is non-nil for a handoff start, even when no service had a container. Only the
+	// handoff start sets them, after its own checks; they are unexported, so they are not public, not in the request hash
+	// and not persisted.
+	handoffServices []string
+	handoffPins     map[string]string
+}
+
+// forHandoff returns req as a handoff start of an app whose park recorded pins: one per service that had a container.
+func (req Request) forHandoff(pins map[string]string) Request {
+	req.handoffServices = sortedKeys(pins)
+	if req.handoffServices == nil {
+		req.handoffServices = []string{}
+	}
+	req.handoffPins = maps.Clone(pins)
+	return req
 }
 
 // ForMove returns req as the park of the move attempt from from to to. Only Controller.Park sets it.

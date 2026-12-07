@@ -429,6 +429,82 @@ func (c *Controller) runHandoffPull(ctx context.Context, req Request) state.Outc
 	return state.Outcome{State: "succeeded"}
 }
 
+// handoffOverride returns the pins the override of a handoff start of req sets: those of the named services that have no
+// container in project now. A container whose image is already its pin was made by an earlier handoff start, so its
+// service stays in the override and keeps the hash it was created with (plan-39 R5-1, n2). Any other container keeps
+// its service out: its plan keeps the hash it was created with. A container gone by its inspect counts as none.
+func (c *Controller) handoffOverride(ctx context.Context, project string, req Request) (map[string]string, error) {
+	ce, ok := c.agentHostOr().(interface {
+		ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error)
+		ComposeContainerImages(context.Context, []engine.ComposeContainer) ([]engine.ComposeContainer, error)
+	})
+	if !ok {
+		return nil, errComposeUnavailable
+	}
+	containers, err := ce.ComposeContainers(ctx, project)
+	if err != nil {
+		return nil, errComposePlan
+	}
+	containers = slices.DeleteFunc(slices.Clone(containers), func(ct engine.ComposeContainer) bool {
+		_, named := req.handoffPins[ct.Service]
+		return ct.OneOff || !named
+	})
+	if containers, err = ce.ComposeContainerImages(ctx, containers); err != nil {
+		return nil, errComposePlan
+	}
+	kept := map[string]bool{}
+	for _, ct := range containers {
+		if ct.Image != req.handoffPins[ct.Service] {
+			kept[ct.Service] = true
+		}
+	}
+	pins := map[string]string{}
+	for _, name := range req.handoffServices {
+		if !kept[name] {
+			pins[name] = req.handoffPins[name]
+		}
+	}
+	return pins, nil
+}
+
+// namedContainers returns the containers of the services in names.
+func namedContainers(cs []engine.ComposeContainer, names []string) []engine.ComposeContainer {
+	return slices.DeleteFunc(slices.Clone(cs), func(ct engine.ComposeContainer) bool { return !slices.Contains(names, ct.Service) })
+}
+
+// pinsOverride is the Compose override that sets the image of each service in pins to its pin, and nothing else.
+func pinsOverride(pins map[string]string) []byte {
+	var b strings.Builder
+	b.WriteString("services:\n")
+	for _, name := range sortedKeys(pins) {
+		n, _ := json.Marshal(name)         //nolint:errcheck // A string always marshals.
+		ref, _ := json.Marshal(pins[name]) //nolint:errcheck // As above.
+		b.WriteString("  " + string(n) + ":\n    image: " + string(ref) + "\n")
+	}
+	return []byte(b.String())
+}
+
+// ensureHandoffImages makes the pin of every service a handoff start names present, pulling only an absent one, with
+// the registry credentials of the request's manifest.
+func (c *Controller) ensureHandoffImages(ctx context.Context, req Request) error {
+	for _, name := range req.handoffServices {
+		ref := req.handoffPins[name]
+		named, err := reference.ParseNormalizedNamed(ref)
+		if err != nil {
+			return errPullImage
+		}
+		auth, err := c.registryAuth(ctx, req.Manifest, reference.Domain(named), false)
+		if err != nil {
+			return errPullImage
+		}
+		if _, failure, err := c.ensureReference(ctx, ref, auth); err != nil {
+			logctx.From(ctx, c.Log).WarnContext(ctx, "handoff image unavailable", "failure", failure)
+			return errPullImage
+		}
+	}
+	return nil
+}
+
 // HandoffStartable reports, for each recorded app, whether its recorded release can be started again here.
 func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]bool {
 	out := map[string]bool{}
