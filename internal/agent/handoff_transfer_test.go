@@ -480,7 +480,9 @@ func TestHandoffArchiveRefusesAReplacedVolume(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newTransferFixture(t, state.HandoffSource)
 			f.docker.replace(movedVolume, change)
-			wantRefusal(t, "archive of a replaced volume", f.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusConflict, volumeReplaced)
+			// A retry keeps the parked volume record and meets the same refusal, so the text names the two ways out.
+			wantRefusal(t, "archive of a replaced volume", f.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusConflict,
+				"the volume is not the one the move recorded: put the original volume back, or run kedgr migrate --abort")
 			if got := f.exports(); len(got) != 0 {
 				t.Fatalf("exports %+v, want none", got)
 			}

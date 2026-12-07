@@ -25,7 +25,7 @@ const (
 	exportFailed     = "the copy could not be made"
 	archiveFailed    = "the volume could not be archived"
 	archivesDisabled = "volume archives are unavailable on this agent"
-	volumeReplaced   = "the volume is not the one the move recorded: run kedgr migrate again"
+	volumeReplaced   = "the volume is not the one the move recorded: put the original volume back, or run kedgr migrate --abort"
 )
 
 // parkedSource reads the environment's move and answers with a refusal unless it is parked on this, its source, server.
