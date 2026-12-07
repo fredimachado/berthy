@@ -261,10 +261,14 @@ func TestUnstagedRunsKeepTheirCommand(t *testing.T) {
 	}
 }
 
-// An input marked StageOnDisk, a moved state, is staged under diskStageParent instead of memory: in a private folder (0700)
-// as a private file (0600), removed when the script ends, whether it succeeds or fails, and never seen by sudo. Nothing is
-// staged in memory (slice 6 Q1).
+// An input marked StageOnDisk, a moved state, is staged under diskStageParent instead of memory, as a private file (0600)
+// that has no name left by the time the script reads it: a killed stager cannot leave it behind (review S6-F5). Nothing
+// is named under the parent when the script ends, whether it succeeds or fails, sudo never sees the input, and nothing
+// is staged in memory (slice 6 Q1).
 func TestDiskStagedInputIsPrivateAndRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the disk stager hands the root script its input through /proc")
+	}
 	runs := map[string]func(context.Context, string, io.Reader) (Result, error){
 		"local": func(ctx context.Context, script string, in io.Reader) (Result, error) {
 			return (&Local{sudo: true}).Run(ctx, script, in)
@@ -277,9 +281,10 @@ func TestDiskStagedInputIsPrivateAndRemoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			record, memory := stagingFixture(t)
 			disk := diskStageParent
-			// The script reports the staged folder and file modes as the root shell sees them, then the input.
-			script := "d=$(find " + shellQuote(disk) + " -mindepth 1 -maxdepth 1 -type d -perm 0700 | wc -l)\n" +
-				"f=$(find " + shellQuote(disk) + " -mindepth 2 -type f -perm 0600 | wc -l)\n" +
+			// The script reports what is named under the parent, the mode and link count of its input as the root shell
+			// sees them, what is in memory, then the input.
+			script := "d=$(find " + shellQuote(disk) + " -mindepth 1 | wc -l)\n" +
+				"f=$(stat -L -c '%a/%h' /dev/stdin)\n" +
 				"m=$(find " + shellQuote(memory) + " -mindepth 1 | wc -l)\n" +
 				"echo $d $f $m $(cat)\n"
 			for code, tail := range map[int]string{0: "", 3: "exit 3\n"} {
@@ -287,8 +292,8 @@ func TestDiskStagedInputIsPrivateAndRemoved(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := strings.Fields(string(res.Stdout)); !slices.Equal(got, []string{"1", "1", "0", "moved-state"}) || res.Code != code {
-					t.Errorf("script %q: exit %d, printed %q, want one private folder and file on disk, none in memory", tail, res.Code, got)
+				if got := strings.Fields(string(res.Stdout)); !slices.Equal(got, []string{"0", "600/0", "0", "moved-state"}) || res.Code != code {
+					t.Errorf("script %q: exit %d, printed %q, want an unnamed private file, nothing in memory", tail, res.Code, got)
 				}
 				for _, dir := range []string{disk, memory} {
 					if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {

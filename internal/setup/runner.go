@@ -91,19 +91,34 @@ const stageFailed = 125
 // The root shell opens the staged file by path, so no other user may be able to rename the private folder away and put their
 // own in its place: the parent must belong to root or the login user, and be sticky or writable only by its owner. The
 // checks use find, not stat, because GNU and BSD stat differ.
+//
+// A moved state staged on disk would outlive a stager killed before its EXIT trap runs, so on diskStageParent the stager
+// opens the private file, then removes it and its folder before it copies anything in: the state lives only in an unnamed
+// file the kernel frees with the stager. The root shell opens it as /proc/<stager>/fd/3 (review S6-F5).
 func stagedCommand(parent, script string) string {
+	fail := func(text string) string {
+		return "{ echo " + shellQuote(text) + " >&2; exit " + strconv.Itoa(stageFailed) + "; }"
+	}
 	stager := "p=" + shellQuote(parent) + "\n" +
 		"if [ -d \"$p\" ] && [ -z \"$(find -H \"$p\" -maxdepth 0 \\( -user 0 -o -user \"$(id -u)\" \\) " +
 		"\\( -perm -1000 -o \\( ! -perm -020 ! -perm -002 \\) \\) -print 2>/dev/null)\" ]; then\n" +
 		"  echo " + shellQuote("setup will not stage its input in "+parent+": it must belong to root or the login user, and be sticky or writable only by its owner") + " >&2\n" +
 		"  exit " + strconv.Itoa(stageFailed) + "\n" +
 		"fi\n" +
-		"d=$(umask 077 && mktemp -d \"$p/kedgr-in.XXXXXXXX\" 2>/dev/null) || " +
-		"{ echo " + shellQuote("setup could not stage its input in "+parent) + " >&2; exit " + strconv.Itoa(stageFailed) + "; }\n" +
+		"d=$(umask 077 && mktemp -d \"$p/kedgr-in.XXXXXXXX\" 2>/dev/null) || " + fail("setup could not stage its input in "+parent) + "\n" +
 		"trap 'rm -rf \"$d\"' EXIT\n" +
-		"trap 'exit 129' HUP INT TERM\n" +
-		"(umask 077 && cat >\"$d/in\") 2>/dev/null || { echo 'setup could not stage its input' >&2; exit " + strconv.Itoa(stageFailed) + "; }\n" +
-		"sudo -n sh -c \"$1\" sh \"$d/in\" </dev/null\n"
+		"trap 'exit 129' HUP INT TERM\n"
+	if parent == diskStageParent {
+		stager += "(umask 077 && : >\"$d/in\") 2>/dev/null || " + fail("setup could not stage its input") + "\n" +
+			"exec 3>>\"$d/in\"\n" +
+			"rm -f \"$d/in\" && rmdir \"$d\" || " + fail("setup could not stage its input") + "\n" +
+			"[ -e \"/proc/$$/fd/3\" ] || " + fail("setup could not stage its input") + "\n" +
+			"cat >&3 2>/dev/null || " + fail("setup could not stage its input") + "\n" +
+			"sudo -n sh -c \"$1\" sh \"/proc/$$/fd/3\" </dev/null\n"
+	} else {
+		stager += "(umask 077 && cat >\"$d/in\") 2>/dev/null || " + fail("setup could not stage its input") + "\n" +
+			"sudo -n sh -c \"$1\" sh \"$d/in\" </dev/null\n"
+	}
 	root := "exec <\"$1\"\nshift\n" + script
 	return "sh -c " + shellQuote(stager) + " sh " + shellQuote(root)
 }
