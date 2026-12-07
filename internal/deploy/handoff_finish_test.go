@@ -224,11 +224,30 @@ func wantConflict(t *testing.T, what string, err error, want string) {
 func TestHandoffStartIsAttemptBound(t *testing.T) {
 	t.Run("refusals", func(t *testing.T) {
 		f := newStartFixture(t, false)
+		earlier, err := f.ctrl.Store.Applied(context.Background(), "db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A second deploy of the same file from another commit makes a later release with the same digest: only the recorded
+		// one is the target.
+		again := composeReq("deploy", composeFileOne, f.m)
+		again.RequestID, again.Commit = "deploy-again", "0123456789abcdef0123456789abcdef01234567"
+		if failed := f.run(again); failed != "" {
+			t.Fatalf("second deploy: %s", failed)
+		}
+		f.runner.mu.Lock()
+		f.runner.runs = nil
+		f.runner.mu.Unlock()
 		a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
-		_, err := f.handoffStart("ffeeddccbbaa9988", a.Release, "start-1")
+		if a.Release == earlier.ID || a.Digest != earlier.Digest {
+			t.Fatalf("recorded release %d %s, want a later one than %d with its digest", a.Release, a.Digest, earlier.ID)
+		}
+		_, err = f.handoffStart("ffeeddccbbaa9988", a.Release, "start-1")
 		wantConflict(t, "another attempt", err, string(errStartState))
 		_, err = f.handoffStart(moveAttempt, a.Release+100, "start-2")
 		wantConflict(t, "another release", err, string(errStartRelease))
+		_, err = f.handoffStart(moveAttempt, earlier.ID, "start-2b")
+		wantConflict(t, "an earlier release with the recorded digest", err, string(errStartRelease))
 
 		a.Done = true
 		if err := f.ctrl.Store.SetHandoffAppForTest(context.Background(), a); err != nil {
