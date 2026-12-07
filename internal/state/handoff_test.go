@@ -1498,6 +1498,53 @@ func TestResetAppDoneIgnoresCopiedClock(t *testing.T) {
 	}
 }
 
+// History retention keeps the newest start of an app whose restart window is open, even when a start copied from a source
+// whose clock ran ahead outranks it by time (review F7).
+func TestRetentionKeepsNewestHandoffStart(t *testing.T) {
+	ctx := context.Background()
+	m := readyMove(t)
+	m.arrive(t)
+	// A second move: the copy holds the start that brought web up on the source, stamped an hour in this host's future.
+	// The app keeps one release in its history.
+	const retainOne = `{"project":"demo","apps":{"web":{"kind":"image","image":"alpine","roles":{"web":{}},"deploy":{"retain":1}}}}`
+	for _, q := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE operations SET kind='handoff_start', started=? WHERE environment=? AND app='web'`, []any{time.Now().Add(time.Hour).UnixMilli(), m.dst.env}},
+		{`UPDATE releases SET manifest=? WHERE environment=? AND app='web'`, []any{[]byte(retainOne), m.dst.env}},
+	} {
+		if _, err := m.dst.db.ExecContext(ctx, q.query, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	web := appNamed(t, m.dst, "web")
+	start := func(id string) Operation {
+		t.Helper()
+		op, _, err := m.dst.Admit(ctx, Admission{RequestID: id, ActorID: "a", Kind: "handoff_start", App: "web", PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.dst.Finish(ctx, op.ID, Outcome{State: "failed", Err: "start failed"}); err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	first := start("start-web-1")
+	latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.StartMark)
+	if err != nil || !found || latest.ID != first.ID || latest.State != "failed" {
+		t.Fatalf("the newest start after history cleanup = %+v, %t, %v, want the failed %s", latest, found, err, first.ID)
+	}
+	// Only the newest start is pinned: an earlier one still ages out, though another app of the row has no start yet.
+	second := start("start-web-2")
+	if n := counted(t, m.dst, `SELECT count(*) FROM operations WHERE id=?`, first.ID); n != 0 {
+		t.Fatalf("the earlier start is kept %d time(s), want it aged out", n)
+	}
+	if latest, found, err = m.dst.LatestOperation(ctx, "web", "handoff_start", web.StartMark); err != nil || !found || latest.ID != second.ID {
+		t.Fatalf("the newest start = %+v, %t, %v, want %s", latest, found, err, second.ID)
+	}
+}
+
 // A stale import step of an earlier attempt changes nothing of the current attempt's volume (review F5).
 func TestStaleImportStepKeepsCurrentVolume(t *testing.T) {
 	ctx := context.Background()
