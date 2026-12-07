@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -518,6 +519,36 @@ func TestPinCaptureRefusesReferenceToServiceWithoutContainer(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// GET handoff/images reports, by app, whether a move can reproduce it, before anything is parked. Any pull_policy counts:
+// the handoff up passes --pull never (plan-39 R6-1). A Compose app that cannot be moved has its fixed reason.
+func TestHandoffImagesAcceptsAnyPullPolicy(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []string{"always", "every_1s", "missing"} {
+		f := newParkFixture(t)
+		f.setConfig(`{"services":{"database":{"image":"ghcr.io/acme/db:1","pull_policy":"` + policy + `"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`)
+		got, err := f.ctrl.HandoffImages(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "api", Reproducible: true}, {Name: "db", Reproducible: true}, {Name: manifest.ConnectorAppName, Reproducible: true}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("pull_policy %s: images %+v, want %+v", policy, got, want)
+		}
+	}
+	f := newParkFixture(t)
+	f.docker.dbDigests = []string{}
+	got, err := f.ctrl.HandoffImages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Apps) != 3 || got.Apps[1] != (api.HandoffAppImages{Name: "db", Reason: reasonNoRegistryDigest}) {
+		t.Fatalf("images %+v, want db not reproducible with the fixed reason", got)
+	}
+	if _, ok, err := f.store.Handoff(ctx); err != nil || ok {
+		t.Fatalf("reading the images left a row: %v %v", ok, err)
+	}
 }
 
 // A retry after the Compose project is gone reads nothing live: it parks from the recorded list and pins.

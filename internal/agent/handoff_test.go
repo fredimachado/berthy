@@ -85,6 +85,11 @@ func TestHandoffQueryRecordsNoTokenUse(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("status\n got %+v\nwant %+v", got, want)
 	}
+	w = f.call("GET", "/handoff/images", apAdminToken, "")
+	var images api.HandoffImages
+	if err := json.Unmarshal(w.Body.Bytes(), &images); err != nil || w.Code != http.StatusOK || images.Apps == nil || len(images.Apps) != 0 {
+		t.Fatalf("GET handoff/images = %d %s", w.Code, w.Body)
+	}
 	after, err := f.s.TokenUse(t.Context())
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("token use before %v, after %v (%v)", before, after, err)

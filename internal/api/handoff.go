@@ -64,6 +64,18 @@ type HandoffVolumeStatus struct {
 	SHA256  string `json:"sha256,omitempty"`
 }
 
+// HandoffImages is GET handoff/images: whether a move can reproduce each applied app on the target, read live.
+type HandoffImages struct {
+	Apps []HandoffAppImages `json:"apps"`
+}
+
+// HandoffAppImages is one app of HandoffImages. Reason is fixed text when the app is not reproducible.
+type HandoffAppImages struct {
+	Name         string `json:"name"`
+	Reproducible bool   `json:"reproducible"`
+	Reason       string `json:"reason,omitempty"`
+}
+
 // HandoffPark is POST handoff/park: stop the environment for a move from the agent at From to the one at To.
 type HandoffPark struct {
 	From      string `json:"from"`

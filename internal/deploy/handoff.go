@@ -165,6 +165,21 @@ func (c *Controller) handoffApps(ctx context.Context) (apps []state.HandoffApp, 
 	return apps, reasons, nil
 }
 
+// HandoffImages reports, for each applied app, whether a move can reproduce it on the target: a Compose app needs a
+// registry digest for each service that has a container, and no such service may use a service that has none. It is read
+// live and changes nothing.
+func (c *Controller) HandoffImages(ctx context.Context) (api.HandoffImages, error) {
+	apps, reasons, err := c.handoffApps(ctx)
+	if err != nil {
+		return api.HandoffImages{}, err
+	}
+	out := api.HandoffImages{Apps: make([]api.HandoffAppImages, 0, len(apps))}
+	for _, a := range apps {
+		out.Apps = append(out.Apps, api.HandoffAppImages{Name: a.Name, Reproducible: reasons[a.Name] == "", Reason: reasons[a.Name]})
+	}
+	return out, nil
+}
+
 // HandoffInventory is what a park would record if it began now, read live: the apps HandoffApps lists, the volumes the park
 // would record, and the claimed volumes a move leaves where they are, each with its fixed reason.
 func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, []state.HandoffVolume, []UnmovableVolume, error) {

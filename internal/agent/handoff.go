@@ -122,6 +122,27 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
+// handleHandoffImages answers GET handoff/images: whether a move can reproduce each applied app, read live. It records no
+// token use.
+func (rt *routeRuntime) handleHandoffImages(call routeCall) {
+	w, r := call.w, call.r
+	if _, _, status := rt.tokens.verify(r); status != http.StatusOK {
+		refuseToken(w, status)
+		return
+	}
+	images, err := rt.d.HandoffImages(r.Context())
+	var refusal *api.Error
+	if errors.As(err, &refusal) {
+		writeAPIError(w, refusal)
+		return
+	}
+	if err != nil {
+		writeError(w, 503, "unavailable", "the apps could not be read")
+		return
+	}
+	json.NewEncoder(w).Encode(images) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
 // handlePark stops the environment for a move. Controller.Park resolves the request id first, then records the move, so the
 // gate closes before anything stops: then it stops the service workers, closes the interactive sessions, and admits the park
 // operation. A retry keeps the app list the first park recorded.
