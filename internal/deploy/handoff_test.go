@@ -456,19 +456,29 @@ func TestHandoffVolumeIntact(t *testing.T) {
 		}
 	}
 	data := recorded[2]
-	for name, change := range map[string]func(*engine.VolumeInfo){
-		"made later":         func(v *engine.VolumeInfo) { v.CreatedAt = "2026-12-02T09:00:00Z" },
-		"another label":      func(v *engine.VolumeInfo) { v.Labels["made-by"] = "operator" },
-		"another project":    func(v *engine.VolumeInfo) { v.Labels = map[string]string{"com.docker.compose.project": "operator"} },
-		"now bind-backed":    func(v *engine.VolumeInfo) { v.Options = map[string]string{"o": "bind", "device": "/srv/data"} },
-		"now another driver": func(v *engine.VolumeInfo) { v.Driver = "rexray/ebs" },
+	// Identity needs positive evidence: a creation time recorded and reported alike, never two empty ones.
+	type change = func(*state.HandoffVolume, *engine.VolumeInfo)
+	for name, change := range map[string]change{
+		"made later":    func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.CreatedAt = "2026-12-02T09:00:00Z" },
+		"another label": func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.Labels["made-by"] = "operator" },
+		"another project": func(_ *state.HandoffVolume, v *engine.VolumeInfo) {
+			v.Labels = map[string]string{"com.docker.compose.project": "operator"}
+		},
+		"now bind-backed": func(_ *state.HandoffVolume, v *engine.VolumeInfo) {
+			v.Options = map[string]string{"o": "bind", "device": "/srv/data"}
+		},
+		"a bind option":                func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.Options = map[string]string{"o": "rbind,ro"} },
+		"now another driver":           func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.Driver = "rexray/ebs" },
+		"no creation time on either":   func(r *state.HandoffVolume, v *engine.VolumeInfo) { r.Created, v.CreatedAt = "", "" },
+		"no creation time recorded":    func(r *state.HandoffVolume, _ *engine.VolumeInfo) { r.Created = "" },
+		"no creation time from Docker": func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.CreatedAt = "" },
 	} {
 		live := f.docker.volumes[data.Name]
-		changed := live
-		changed.Labels = maps.Clone(live.Labels)
-		change(&changed)
+		changed, rec := live, data
+		changed.Labels, changed.Options = maps.Clone(live.Labels), maps.Clone(live.Options)
+		change(&rec, &changed)
 		f.docker.volumes[data.Name] = changed
-		if intact, err := f.ctrl.HandoffVolumeIntact(ctx, data); err != nil || intact {
+		if intact, err := f.ctrl.HandoffVolumeIntact(ctx, rec); err != nil || intact {
 			t.Errorf("%s: intact = %v, %v, want false", name, intact, err)
 		}
 		f.docker.volumes[data.Name] = live

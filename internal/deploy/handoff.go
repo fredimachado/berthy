@@ -706,19 +706,36 @@ type volumeOwners struct {
 func (o volumeOwners) movableVolume(name string, v engine.VolumeInfo) (bool, string) {
 	project, composed := v.Labels[composeProjectLabel]
 	owned := composed && o.projects[project] || !composed && o.images[name] || o.id.Owns(v.Labels)
-	_, device := v.Options["device"]
-	switch {
-	case !owned:
+	if !owned {
 		return false, volumeNotOwned
-	case v.Driver != "local":
-		if len(v.Driver) <= 255 && driverName(v.Driver) {
-			return false, "driver " + v.Driver
-		}
-		return false, "driver"
-	case device || strings.Contains(v.Options["o"], "bind"):
-		return false, volumeBindBacked
+	}
+	if reason := volumeDataReason(v); reason != "" {
+		return false, reason
 	}
 	return true, ""
+}
+
+// volumeDataReason reports why a volume does not hold its own data, or "" when it does: the local driver with no device and
+// no bind option.
+func volumeDataReason(v engine.VolumeInfo) string {
+	_, device := v.Options["device"]
+	switch {
+	case v.Driver != "local":
+		if len(v.Driver) <= 255 && driverName(v.Driver) {
+			return "driver " + v.Driver
+		}
+		return "driver"
+	case device || strings.Contains(v.Options["o"], "bind"):
+		return volumeBindBacked
+	}
+	return ""
+}
+
+// sameVolume reports whether Docker's volume is the one a move recorded, on positive evidence only: a creation time recorded
+// and reported alike, never two empty ones, the same labels, and still a volume that holds its own data. A volume whose
+// identity or data cannot be established this way is not the recorded one: a move neither copies nor deletes it.
+func sameVolume(rec state.HandoffVolume, info engine.VolumeInfo) bool {
+	return rec.Created != "" && info.CreatedAt == rec.Created && maps.Equal(info.Labels, rec.Labels) && volumeDataReason(info) == ""
 }
 
 // handoffOwners reads what says a volume is this environment's from the recorded apps: the Compose project of each Compose
@@ -741,8 +758,8 @@ func (c *Controller) handoffOwners(ctx context.Context, apps []state.HandoffApp)
 	return owners, nil
 }
 
-// HandoffVolumeIntact reports whether Docker still holds, under a recorded volume's name, the volume the park recorded: the
-// same creation time and labels, and still one that moves with the environment. A volume made under that name after the
+// HandoffVolumeIntact reports whether Docker still holds, under a recorded volume's name, the volume the park recorded
+// (sameVolume), and still one that moves with the environment. A volume made under that name after the
 // park, such as an operator's, is not, and a move must not copy it as the environment's. An error means Docker or the state
 // could not be read, including a volume Docker no longer holds.
 func (c *Controller) HandoffVolumeIntact(ctx context.Context, v state.HandoffVolume) (bool, error) {
@@ -756,7 +773,7 @@ func (c *Controller) HandoffVolumeIntact(ctx context.Context, v state.HandoffVol
 	if err != nil {
 		return false, err
 	}
-	if info.CreatedAt != v.Created || !maps.Equal(info.Labels, v.Labels) {
+	if !sameVolume(v, info) {
 		return false, nil
 	}
 	apps, err := c.Store.HandoffApps(ctx)
