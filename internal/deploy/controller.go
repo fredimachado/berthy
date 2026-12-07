@@ -146,6 +146,11 @@ type Controller struct {
 	// Reacher opens a connection to a role's port on the shared network, for the check at the end of a deploy. Nil: the
 	// deploy does not check the network.
 	Reacher Reacher
+	// HandoffChanged is told when a move changes the handoff phase, so the agent starts or stops its service workers to
+	// match. Nil: nobody is told.
+	HandoffChanged func(context.Context)
+	// DropProbeHelper removes the overlay probe helper for a park, whatever its lease. Nil: there is none to remove.
+	DropProbeHelper func(context.Context) error
 	// Outside makes the requests of the outside check, which asks each hostname a role publishes. Nil: a client with the
 	// default timeout. Tests set it.
 	Outside *http.Client
@@ -501,6 +506,9 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if req.AllowRecreate && !actor.Admin {
 		return state.Operation{}, false, errAllowRecreateAdmin
 	}
+	if req.Kind == "park" && !actor.Admin {
+		return state.Operation{}, false, errors.New("administrator required")
+	}
 	// An ingress admission records the connector app before hashing the request.
 	hashReq := req
 	if hashReq.Kind == "ingress" {
@@ -726,6 +734,10 @@ func (c *Controller) Recover(ctx context.Context) error {
 	}
 	if op.Kind == restoreKind && op.State == "running" {
 		return c.recoverRestore(ctx, op, intents)
+	}
+	if op.Kind == "park" && op.State == "running" {
+		// A park changes nothing it cannot do again: the move's next run parks again from the recorded list.
+		return c.finishRecovery(ctx, op, state.Outcome{State: "failed", Err: string(errParkInterrupted)})
 	}
 	before, after := recordedSchema(op, intents)
 	reason := ""
