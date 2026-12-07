@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,6 +49,20 @@ func withIngress(t *testing.T, members string) manifest.Manifest {
 		t.Fatal(err)
 	}
 	return *m
+}
+
+// twoRoleManifest puts the web role first by hostname and the admin role first by name.
+func twoRoleManifest(t *testing.T) manifest.Manifest {
+	t.Helper()
+	return withIngress(t, `"apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":`+
+		webRole("a.example.com", "c.example.com")+`,"admin":{"port":9090,"health":{"test":["CMD","true"]},"hostnames":["b.example.com"]}}}}`)
+}
+
+func ingressManifestForAccount(t *testing.T, account string) manifest.Manifest {
+	t.Helper()
+	m := ingressManifest(t, "")
+	m.Ingress.Cloudflare.AccountID = account
+	return m
 }
 
 // deploy admits a deploy of app at version and waits for it to finish.
@@ -158,27 +174,106 @@ func TestDeployConflictStopsBeforeAnyChange(t *testing.T) {
 	}
 }
 
-func TestDeployWithoutAppliedIngressFailsBeforeAnyChange(t *testing.T) {
+func TestDeployBeforeIngressRunsAndPublishesAtApply(t *testing.T) {
 	f := newIngressFixtureWithStore(t, openDurableStore(t))
-	ctx := context.Background()
-	op := f.deploy("deploy", "api", apiFirst, ingressManifest(t, ""))
-	if op.State != "failed" || op.Err != "managed ingress is not applied; run ingress apply" {
+	ctx := t.Context()
+	outsideTries := f.outsideNothing()
+	m := twoRoleManifest(t)
+	op := f.deploy("deploy", "api", apiFirst, m)
+	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
-	if calls := f.calls.all(); len(calls) != 0 {
-		t.Fatalf("changes: %v", calls)
+	applied, err := f.store.Applied(ctx, "api")
+	if err != nil || !strings.HasSuffix(applied.Digest, "@"+apiFirst) || applied.OperationID != op.ID {
+		t.Fatalf("applied digest %q, operation %q: %v", applied.Digest, applied.OperationID, err)
 	}
-	if n := len(f.bound.createdSpecs()); n != 0 {
-		t.Fatalf("%d services created", n)
+	release, err := manifest.DecodeRelease(applied.Manifest, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if f.tunnel() != nil {
-		t.Fatal("a tunnel was created")
+	roles := release.Apps["api"].Roles
+	if !slices.Equal(roles["web"].Hostnames, []string{"a.example.com", "c.example.com"}) ||
+		!slices.Equal(roles["admin"].Hostnames, []string{"b.example.com"}) {
+		t.Fatalf("release hostnames: web %v, admin %v", roles["web"].Hostnames, roles["admin"].Hostnames)
 	}
-	if _, err := f.store.Applied(ctx, "api"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("release recorded: %v", err)
+	if n := len(f.bound.createdSpecs()); n != 2 {
+		t.Fatalf("%d services created, want two", n)
+	}
+	if f.tunnel() != nil || f.cf.ConfigPuts != 0 || f.cf.RecordWrites != 0 {
+		t.Fatal("deploy wrote to Cloudflare before ingress apply")
+	}
+	if tries := outsideTries.Load(); tries != 0 {
+		t.Fatalf("outside check made %d attempts before ingress apply", tries)
+	}
+	if routes, err := f.store.IngressRoutes(ctx, ""); err != nil || len(routes) != 0 {
+		t.Fatalf("routes %+v: %v", routes, err)
 	}
 	if _, err := f.store.Lock(ctx); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("environment still locked: %v", err)
+	}
+
+	heldTwo := []string{
+		"role admin: hostnames not published: managed ingress is not applied; run ingress apply",
+		"role web: hostnames not published: managed ingress is not applied; run ingress apply",
+	}
+	if lines := verifyLines(t, f.store, op.ID); !slices.Equal(lines, heldTwo) {
+		t.Fatalf("verify lines %q, want %q", lines, heldTwo)
+	}
+	events, err := f.store.EventsAfter(ctx, op.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkedRoles []string
+	for _, event := range events {
+		if event.Kind != "verify" {
+			continue
+		}
+		var check api.VerifyEvent
+		if err = json.Unmarshal(event.Data, &check); err != nil {
+			t.Fatal(err)
+		}
+		if check.Check != "ingress" || check.Status != "warn" {
+			t.Fatalf("verify event %+v, want an ingress warning", check)
+		}
+		checkedRoles = append(checkedRoles, check.Role)
+	}
+	if !slices.Equal(checkedRoles, []string{"admin", "web"}) {
+		t.Fatalf("checked roles %v, want admin then web", checkedRoles)
+	}
+
+	f.applyIngress("apply", m)
+	routes, err := f.store.IngressRoutes(ctx, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHosts := []string{"a.example.com", "b.example.com", "c.example.com"}
+	var hosts []string
+	for _, route := range routes {
+		hosts = append(hosts, route.Hostname)
+	}
+	slices.Sort(hosts)
+	if !slices.Equal(hosts, wantHosts) {
+		t.Fatalf("routes for %v, want %v", hosts, wantHosts)
+	}
+	tunnel := f.tunnel()
+	if tunnel == nil {
+		t.Fatal("ingress apply did not create a tunnel")
+	}
+	wantRules := []string{"a.example.com||" + apiTarget, "b.example.com||http://demo-test-api-admin:9090",
+		"c.example.com||" + apiTarget, "||http_status:404"}
+	if rules := describeRules(f.tunnelConfig(tunnel.ID)); !slices.Equal(rules, wantRules) {
+		t.Fatalf("tunnel rules %v, want %v", rules, wantRules)
+	}
+	hosts = nil
+	for _, record := range f.cf.Records(f.zone) {
+		if record.Type != "CNAME" || !record.Proxied || record.Content != cloudflare.TunnelTarget(tunnel.ID) {
+			t.Fatalf("record %+v, want a proxied CNAME to the tunnel", record)
+		}
+		hosts = append(hosts, record.Name)
+	}
+	slices.Sort(hosts)
+	if !slices.Equal(hosts, wantHosts) {
+		t.Fatalf("CNAMEs for %v, want %v", hosts, wantHosts)
 	}
 }
 
@@ -298,17 +393,6 @@ func TestDryRunReportsWhatWouldStopThePublish(t *testing.T) {
 	admin := Actor{ID: "admin", Admin: true}
 	dry := Request{DeployRequest: api.DeployRequest{App: "api", Version: apiFirst, DryRun: true, Manifest: ingressManifest(t, "")}}
 
-	t.Run("not applied", func(t *testing.T) {
-		f := newIngressFixture(t)
-		p, err := f.ctrl.Plan(context.Background(), admin, dry)
-		if err != nil {
-			t.Fatalf("dry run failed: %v", err)
-		}
-		if p.Ingress != nil || !reflect.DeepEqual(p.Blockers, []string{"managed ingress is not applied; run ingress apply"}) {
-			t.Fatalf("plan %+v", p)
-		}
-	})
-
 	t.Run("conflict", func(t *testing.T) {
 		f := newIngressFixture(t)
 		f.applyIngress("apply", ingressManifest(t, ""))
@@ -335,24 +419,48 @@ func TestDryRunReportsWhatWouldStopThePublish(t *testing.T) {
 			t.Fatalf("blockers %v", p.Blockers)
 		}
 	})
-
-	t.Run("connector not applied", func(t *testing.T) {
-		f := newIngressFixture(t)
-		failedConnectorApply(t, f)
-		p, err := f.ctrl.Plan(context.Background(), admin, dry)
-		if err != nil {
-			t.Fatalf("dry run failed: %v", err)
-		}
-		if !reflect.DeepEqual(p.Blockers, []string{"managed ingress is not applied; run ingress apply"}) {
-			t.Fatalf("plan %+v", p)
-		}
-	})
 }
 
-func TestAdoptionPublishesAfterBinding(t *testing.T) {
-	f := newIngressFixture(t)
-	ctx := context.Background()
-	f.applyIngress("apply", ingressManifest(t, ""))
+func TestDryRunNotesHostnamesHeldBeforeIngress(t *testing.T) {
+	heldTwo := []string{
+		"role admin: hostnames not published: managed ingress is not applied; run ingress apply",
+		"role web: hostnames not published: managed ingress is not applied; run ingress apply",
+	}
+	for _, tc := range []struct {
+		name            string
+		failedConnector bool
+	}{
+		{name: "nothing stored"},
+		{name: "connector not applied", failedConnector: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIngressFixture(t)
+			if tc.failedConnector {
+				failedConnectorApply(t, f)
+			}
+			dry := Request{DeployRequest: api.DeployRequest{App: "api", Version: apiFirst, DryRun: true, Manifest: twoRoleManifest(t)}}
+			p, err := f.ctrl.Plan(t.Context(), Actor{ID: "admin", Admin: true}, dry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Ingress != nil || len(p.Blockers) != 0 {
+				t.Fatalf("ingress %+v, blockers %q, want neither", p.Ingress, p.Blockers)
+			}
+			n := len(p.Notes) - len(heldTwo)
+			if n < 0 || !slices.Equal(p.Notes[n:], heldTwo) {
+				t.Fatalf("notes %q, want suffix %q", p.Notes, heldTwo)
+			}
+			for _, note := range p.Notes[:n] {
+				if strings.Contains(note, "hostnames not published") {
+					t.Fatalf("unexpected held hostname note %q before %q", note, heldTwo)
+				}
+			}
+		})
+	}
+}
+
+func adoptableIngressApp(t *testing.T, f *ingressFixture) manifest.Manifest {
+	t.Helper()
 	one := 1
 	role := manifest.Role{Service: "existing-api", Port: 8080, Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}
 	spec, err := serviceSpec(ingressEnv, "demo", "api", "web", (&manifest.Manifest{Project: "demo"}).ServiceName(ingressEnv, "api", "web"), "prior", "net", "ghcr.io/acme/api@sha256:"+strings.Repeat("a", 64), func(v string) string { return (&manifest.Manifest{Project: "demo"}).VolumeName(ingressEnv, v) }, nil, role, "start-first", "1s", nil, "")
@@ -368,7 +476,14 @@ func TestAdoptionPublishesAfterBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.bound.add("existing-api-id", spec)
-	m := withIngress(t, apiApps(`{"service":"existing-api","port":8080,"health":{"test":["CMD","true"]},"hostnames":["api.example.com"]}`, ""))
+	return withIngress(t, apiApps(`{"service":"existing-api","port":8080,"health":{"test":["CMD","true"]},"hostnames":["api.example.com"]}`, ""))
+}
+
+func TestAdoptionPublishesAfterBinding(t *testing.T) {
+	f := newIngressFixture(t)
+	ctx := context.Background()
+	f.applyIngress("apply", ingressManifest(t, ""))
+	m := adoptableIngressApp(t, f)
 	f.calls.reset()
 	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "adopt", Adopt: true, App: "api", Manifest: m}})
 	if op.State != "succeeded" {
@@ -386,6 +501,25 @@ func TestAdoptionPublishesAfterBinding(t *testing.T) {
 	}
 	if calls := f.calls.all(); f.calls.count("service") != 0 || len(calls) != 2 {
 		t.Fatalf("adoption changed a service, or published more than its routes and record: %v", calls)
+	}
+}
+
+func TestAdoptionBeforeIngressHoldsPublishing(t *testing.T) {
+	f := newIngressFixture(t)
+	m := adoptableIngressApp(t, f)
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "adopt", Adopt: true, App: "api", Manifest: m}})
+	if op.State != "succeeded" {
+		t.Fatalf("adoption %s: %s", op.State, op.Err)
+	}
+	if applied, err := f.store.Applied(t.Context(), "api"); err != nil || applied.OperationID != op.ID {
+		t.Fatalf("applied operation %q, want %q: %v", applied.OperationID, op.ID, err)
+	}
+	want := []string{"role web: hostnames not published: managed ingress is not applied; run ingress apply"}
+	if lines := verifyLines(t, f.store, op.ID); !slices.Equal(lines, want) {
+		t.Fatalf("verify lines %q, want %q", lines, want)
+	}
+	if f.tunnel() != nil || f.cf.ConfigPuts != 0 || f.cf.RecordWrites != 0 {
+		t.Fatal("adoption wrote to Cloudflare before ingress apply")
 	}
 }
 
@@ -521,7 +655,7 @@ func seedOwnedRoute(t *testing.T, f *ingressFixture, route state.IngressRoute) {
 	}
 }
 
-func TestFailedConnectorRolloutBlocksPublishingUntilItIsApplied(t *testing.T) {
+func TestFailedConnectorRolloutHoldsPublishingUntilItIsApplied(t *testing.T) {
 	f := newIngressFixture(t)
 	ctx := context.Background()
 	down := failedConnectorApply(t, f)
@@ -535,27 +669,118 @@ func TestFailedConnectorRolloutBlocksPublishingUntilItIsApplied(t *testing.T) {
 	f.calls.reset()
 	puts, writes := f.cf.ConfigPuts, f.cf.RecordWrites
 	op := f.deploy("publish-early", "api", apiFirst, ingressManifest(t, ""))
-	if op.State != "failed" || op.Err != "managed ingress is not applied; run ingress apply" {
+	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}
-	if calls := f.calls.all(); len(calls) != 0 || f.cf.ConfigPuts != puts || f.cf.RecordWrites != writes {
-		t.Fatalf("changes before the refusal: %v", calls)
+	want := []string{"role web: hostnames not published: managed ingress is not applied; run ingress apply"}
+	if lines := verifyLines(t, f.store, op.ID); !slices.Equal(lines, want) {
+		t.Fatalf("verify lines %q, want %q", lines, want)
 	}
-	if _, err := f.store.Applied(ctx, "api"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("release recorded: %v", err)
+	if f.cf.ConfigPuts != puts || f.cf.RecordWrites != writes {
+		t.Fatalf("Cloudflare writes before ingress apply: %v", f.calls.all())
 	}
 	if routes, err := f.store.IngressRoutes(ctx, ""); err != nil || len(routes) != 0 {
 		t.Fatalf("routes %+v %v", routes, err)
 	}
 
-	// Once the connector runs, the same deploy publishes its route.
 	down.Store(false)
 	f.applyIngress("apply-2", ingressManifest(t, ""))
-	if op := f.deploy("publish-later", "api", apiFirst, ingressManifest(t, "")); op.State != "succeeded" {
-		t.Fatalf("deploy after the apply %s: %s", op.State, op.Err)
-	}
 	if got := describeRules(f.tunnelConfig(f.tunnel().ID)); !reflect.DeepEqual(got, []string{"api.example.com||" + apiTarget, "||http_status:404"}) {
 		t.Fatalf("tunnel rules %v", got)
+	}
+}
+
+func TestDeployWithChangedIngressAccountStillRefuses(t *testing.T) {
+	f := newIngressFixture(t)
+	f.applyIngress("apply", ingressManifest(t, ""))
+	op := f.deploy("different-account", "api", apiFirst, ingressManifestForAccount(t, "other"))
+	if op.State != "failed" || op.Err != "managed ingress changed; run ingress apply" {
+		t.Fatalf("state %s: %s", op.State, op.Err)
+	}
+	if _, err := f.store.Applied(t.Context(), "api"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected no applied release: %v", err)
+	}
+}
+
+func TestChangedAccountIsRefusedAfterAFailedConnectorRollout(t *testing.T) {
+	t.Run("deploy", func(t *testing.T) {
+		f := newIngressFixture(t)
+		failedConnectorApply(t, f)
+		puts, writes := f.cf.ConfigPuts, f.cf.RecordWrites
+		op := f.deploy("different-account", "api", apiFirst, ingressManifestForAccount(t, "other"))
+		if op.State != "failed" || op.Err != "managed ingress changed; run ingress apply" {
+			t.Fatalf("state %s: %s", op.State, op.Err)
+		}
+		if _, err := f.store.Applied(t.Context(), "api"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("expected no applied release: %v", err)
+		}
+		if lines := verifyLines(t, f.store, op.ID); len(lines) != 0 {
+			t.Fatalf("verify lines %q, want none", lines)
+		}
+		if f.cf.ConfigPuts != puts || f.cf.RecordWrites != writes {
+			t.Fatalf("Cloudflare writes: configurations %d->%d, records %d->%d", puts, f.cf.ConfigPuts, writes, f.cf.RecordWrites)
+		}
+	})
+
+	t.Run("preview", func(t *testing.T) {
+		f := newIngressFixture(t)
+		failedConnectorApply(t, f)
+		m := ingressManifestForAccount(t, "other")
+		dry := Request{DeployRequest: api.DeployRequest{App: "api", Version: apiFirst, DryRun: true, Manifest: m}}
+		p, err := f.ctrl.Plan(t.Context(), Actor{ID: "admin", Admin: true}, dry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(p.Blockers, []string{"managed ingress changed; run ingress apply"}) {
+			t.Fatalf("blockers %q, want changed-account refusal", p.Blockers)
+		}
+		for _, note := range p.Notes {
+			if strings.Contains(note, "hostnames not published") {
+				t.Fatalf("unexpected held hostname note %q", note)
+			}
+		}
+	})
+}
+
+func TestConnectorLookupFailureIsNotHeld(t *testing.T) {
+	dir := t.TempDir()
+	f := newIngressFixtureWithStore(t, openStoreAt(t, dir))
+	m := ingressManifest(t, "")
+	f.applyIngress("apply", m)
+
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err = db.ExecContext(ctx, "ALTER TABLE applied RENAME TO applied_hidden"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec("ALTER TABLE applied_hidden RENAME TO applied"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	wants, err := f.ctrl.routeWants(ctx, m, []string{"api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A full deploy would hit the damaged table in the app's own release lookup first.
+	ing, err := f.ctrl.publishCheck(ctx, "", m, "api", wants, false)
+	if ing != nil || err == nil || errors.Is(err, errIngressNotApplied) || ingressFailure(err, errIngressPublish) != "ingress publish failed" {
+		t.Errorf("publish check returned ingress %+v, error %v, want a publish failure", ing, err)
+	}
+
+	var p Plan
+	err = f.ctrl.dryRunPublish(ctx, &p, m, "api", wants, false)
+	if err == nil || len(p.Notes) != 0 || len(p.Blockers) != 0 {
+		t.Errorf("preview error %v, notes %q, blockers %q, want a read error", err, p.Notes, p.Blockers)
 	}
 }
 
