@@ -135,7 +135,9 @@ func (c Compose) Version(ctx context.Context, home string) (string, error) {
 // ComposeContainer is one container of a Compose project, as its labels describe it.
 type ComposeContainer struct {
 	ID, Service, ConfigHash string
-	OneOff                  bool
+	// ImageID is the ID of the image the container runs, as the container list reports it.
+	ImageID string
+	OneOff  bool
 	// Name is the container's canonical name (canonicalName). Compose resolves a service reference to the container of
 	// that service whose canonical name sorts first.
 	Name string
@@ -163,6 +165,7 @@ func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]Compo
 	q := url.Values{"all": {"1"}, "filters": {string(f)}}
 	var raw []struct {
 		Id              string
+		ImageID         string
 		Names           []string
 		State           string
 		Labels          map[string]string
@@ -197,6 +200,7 @@ func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]Compo
 			State:            c.State,
 			Number:           number,
 			ID:               c.Id,
+			ImageID:          c.ImageID,
 			Name:             canonicalName(c.Names, c.Id),
 			Service:          c.Labels["com.docker.compose.service"],
 			ConfigHash:       c.Labels["com.docker.compose.config-hash"],
@@ -264,9 +268,11 @@ type VolumeInfo struct {
 	Driver  string
 	Options map[string]string
 	Labels  map[string]string
+	// CreatedAt is Docker's creation time of the volume, as Docker writes it. A move records it to know the volume again.
+	CreatedAt string
 }
 
-// InspectVolume returns the driver, options and labels of a named volume. Docker answers 404 for a volume it does not
+// InspectVolume returns the driver, options, labels and creation time of a named volume. Docker answers 404 for a volume it does not
 // hold.
 func (e *daemon) InspectVolume(ctx context.Context, name string) (VolumeInfo, error) {
 	p, err := pathID(name)
