@@ -49,7 +49,7 @@ func TestManagedLogSecretsRedactAFilledTemplate(t *testing.T) {
 	app := api.App{Ref: api.AppRef{Kind: "swarm", Name: "demo-api-web"}}
 	// The container still runs the value of the password before the rotation.
 	source := fakeManagedLogs{service: engine.ServiceSnapshot{ID: "service1", Spec: []byte(`{}`)}, env: []string{"DATABASE_URL=postgres://u:old-pw@db/x"}}
-	secret, err := managedLogSecrets(ctx, d, source, app, []logs.Identity{{ContainerID: "c1"}})
+	secret, err := managedLogSecrets(ctx, d, source, source, app, []logs.Identity{{ContainerID: "c1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

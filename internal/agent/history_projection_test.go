@@ -32,7 +32,7 @@ func TestManagedLogsRedactAnEvictedVariable(t *testing.T) {
 	putPlainSecret(t, f.s, "PASSWORD", "new-value")
 	app := api.App{Ref: api.AppRef{Kind: "image", Name: "api"}}
 	source := fakeManagedLogs{service: engine.ServiceSnapshot{ID: "service1"}, env: []string{"OLD_PASSWORD=old-value"}}
-	values, err := managedLogSecrets(t.Context(), f.ctrl, source, app, []logs.Identity{{Role: "web", ContainerID: "stopped"}})
+	values, err := managedLogSecrets(t.Context(), f.ctrl, source, source, app, []logs.Identity{{Role: "web", ContainerID: "stopped"}})
 	if err != nil {
 		t.Fatal(err)
 	}

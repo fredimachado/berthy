@@ -58,7 +58,8 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 			return
 		}
 	}
-	if e == nil {
+	host, err := agentHost(e)
+	if err != nil {
 		writeError(w, 503, "docker_unavailable", "docker unavailable")
 		return
 	}
@@ -92,7 +93,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		return
 	}
 	ctx, cancel = context.WithTimeout(r.Context(), 5*time.Second)
-	secrets, err := managedLogSecrets(ctx, deployment, e, app, ids)
+	secrets, err := managedLogSecrets(ctx, deployment, e.Cluster(), host, app, ids)
 	cancel()
 	if err != nil {
 		writeError(w, 503, "logs_unavailable", "logs unavailable")
@@ -102,7 +103,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	if q.Get("follow") != "1" {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		rows, err := logs.Tail(ctx, e, ids, opts)
+		rows, err := logs.Tail(ctx, host, ids, opts)
 		if err != nil {
 			writeAPIError(w, logReadError(err))
 			return
@@ -135,7 +136,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	}
 	events := make(chan event)
 	go func() {
-		err := logs.Follow(ctx, e, ids, opts, func(record logs.Record) error {
+		err := logs.Follow(ctx, host, ids, opts, func(record logs.Record) error {
 			filtered := redactRecords([]logs.Record{record}, secrets, re)
 			if len(filtered) == 0 {
 				return nil
