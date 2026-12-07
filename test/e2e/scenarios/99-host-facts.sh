@@ -38,12 +38,16 @@ newer_sample() {
 
 if first_uptime=$(jq -er --argjson now "${now%%.*}" '.host.uptime_seconds | numbers | select(. > 0 and . <= $now and . == floor)' <<<"$stats_json"); then
   pass 'stats uptime is a positive whole second no later than /proc/uptime'
-  if first_time=$(jq -er '.time | strings | select(length > 0)' <<<"$stats_json") &&
-     wait_for 'new host sample' newer_sample &&
-     jq -e --argjson first "$first_uptime" '.host.uptime_seconds | numbers | . > $first and . == floor' <<<"$newer_json" >/dev/null; then
+  newer_json=
+  if first_time=$(jq -er '.time | strings | select(length > 0)' <<<"$stats_json"); then
+    for i in $(seq 1 180); do newer_sample && break; sleep 1; done
+  fi
+  if [ -z "$newer_json" ]; then
+    fail 'uptime advances in a newer sample' "first uptime $first_uptime; no newer sample arrived"
+  elif jq -e --argjson first "$first_uptime" '.host.uptime_seconds | numbers | . > $first and . == floor' <<<"$newer_json" >/dev/null; then
     pass 'uptime advances in a newer sample'
   else
-    fail 'uptime advances in a newer sample' "first uptime $first_uptime; next uptime $(jq -r '.host.uptime_seconds' <<<"${newer_json:-null}")"
+    fail 'uptime advances in a newer sample' "first uptime $first_uptime; next uptime $(jq -r '.host.uptime_seconds' <<<"$newer_json")"
   fi
 else
   fail 'stats uptime is a positive whole second no later than /proc/uptime' "stats uptime $(jq -r '.host.uptime_seconds' <<<"$stats_json"); /proc/uptime $now"
