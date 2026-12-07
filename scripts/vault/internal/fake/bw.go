@@ -35,6 +35,7 @@ type State struct {
 	NextID              int                `json:"next_id"`
 	RemoveLocalFile     string             `json:"remove_local_file,omitempty"`
 	LeaveReadOnlyFolder bool               `json:"leave_read_only_folder,omitempty"`
+	NullVirtualFolderID bool               `json:"null_virtual_folder_id,omitempty"`
 }
 
 const ReadOnlyWorkFolder = "held"
@@ -175,18 +176,30 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 	respond := json.NewEncoder(stdout).Encode
 	switch command {
 	case "list folders", "list items":
+		archived := command == "list items" && len(args) == 3 && args[2] == "--archived"
+		if archived {
+			args = args[:2]
+		}
 		var search string
 		if len(args) == 2 && args[0] == "--search" {
 			search = strings.ToLower(args[1])
 		} else if command != "list folders" || len(args) != 0 {
 			return fmt.Errorf("%s needs --search", command)
 		}
+		if garbage, found := st.Garbage["list items --archived"]; archived && found {
+			_, err := fmt.Fprint(stdout, garbage)
+			return err
+		}
 		matches := func(name string) bool {
 			return strings.Contains(strings.ToLower(name), search)
 		}
 		found := []map[string]any{}
 		if command == "list folders" {
-			found = append(found, map[string]any{"id": "", "name": "No Folder"})
+			var virtualID any = ""
+			if st.NullVirtualFolderID {
+				virtualID = nil
+			}
+			found = append(found, map[string]any{"id": virtualID, "name": "No Folder"})
 			for _, folder := range st.Folders {
 				if matches(folder.Name) {
 					found = append(found, map[string]any{"id": folder.ID, "name": folder.Name})
@@ -195,7 +208,8 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 		} else {
 			for _, item := range st.Items {
 				name, _ := item["name"].(string)
-				if matches(name) {
+				isArchived, _ := item["archived"].(bool)
+				if isArchived == archived && matches(name) {
 					found = append(found, withoutNulls(item))
 				}
 			}

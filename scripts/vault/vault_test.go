@@ -780,8 +780,8 @@ func TestKeysNot32Bytes(t *testing.T) {
 		stagePath := e.keyFile(t, "shop", "stage", newKeyID, randomKey(32))
 		got := e.run(t, s, "keys")
 		checkKeysOutput(t, got, 1, prod+": not saved: not 32 bytes", filepath.Base(stagePath)+": saved")
-		if countBWCalls(got.calls, "list", "items") != 1 ||
-			countBWCalls(got.calls, "list", "items", "--search", "kedgr shop/stage key") != 1 ||
+		if countBWCalls(got.calls, "list", "items") != 2 ||
+			countBWCalls(got.calls, "list", "items", "--search", "kedgr shop/stage key") != 2 ||
 			countBWCalls(got.calls, "create") != 3 || countBWCalls(got.calls, "create", "folder") != 1 ||
 			countBWCalls(got.calls, "create", "attachment", "--file", stagePath) != 1 ||
 			len(got.state.Items) != 1 || got.state.Items[0]["name"] != "kedgr shop/stage key" {
@@ -799,8 +799,8 @@ func TestKeysFilters(t *testing.T) {
 		e.keyFile(t, "other", "prod", oldKeyID, randomKey(32))
 		got := e.run(t, s, "keys", "--project", "shop", "-e", "prod")
 		checkKeysOutput(t, got, 0, prod+": saved")
-		if countBWCalls(got.calls, "list", "items") != 1 ||
-			countBWCalls(got.calls, "list", "items", "--search", "kedgr shop/prod key") != 1 ||
+		if countBWCalls(got.calls, "list", "items") != 2 ||
+			countBWCalls(got.calls, "list", "items", "--search", "kedgr shop/prod key") != 2 ||
 			countBWCalls(got.calls, "create", "attachment") != 1 {
 			t.Fatalf("filtered keys reached the vault: %v", got.calls)
 		}
@@ -918,6 +918,63 @@ func TestKeysMatchesTheExactName(t *testing.T) {
 	})
 }
 
+func TestKeysRefusesAnArchivedNote(t *testing.T) {
+	t.Parallel()
+	const name = "kedgr shop/prod key"
+	for _, tc := range []struct {
+		name     string
+		itemName string
+		archived bool
+		garbage  string
+		reason   string
+	}{
+		{"exact", name, true, "", `the vault item "kedgr shop/prod key" is archived: unarchive it, then run this again`},
+		{"normal", name, false, "", ""},
+		{"other-name", name + " (old)", true, "", ""},
+		{"malformed-response", name, true, "{}", "bw could not list items (unexpected output)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				seed := map[string]any{"id": "seed", "name": tc.itemName, "type": float64(2), "archived": tc.archived}
+				st := fakeState{Items: []map[string]any{seed}}
+				if tc.garbage != "" {
+					st.Garbage = map[string]string{"list items --archived": tc.garbage}
+				}
+				e := newEnv(t, st)
+				file := filepath.Base(e.keyFile(t, "shop", "prod", newKeyID, randomKey(32)))
+				second := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+				got := e.run(t, s, "keys")
+				if tc.reason != "" {
+					checkKeysOutput(t, got, 1, file+": not saved: "+tc.reason, second+": not saved: "+tc.reason)
+					if countBWCalls(got.calls, "create") != 0 || !reflect.DeepEqual(got.state.Items, st.Items) {
+						t.Fatalf("archive refusal changed the vault: items %v, calls %v", got.state.Items, got.calls)
+					}
+				} else {
+					checkKeysOutput(t, got, 0, file+": saved", second+": saved")
+					if tc.archived && (countBWCalls(got.calls, "create", "item") != 1 || len(got.state.Items) != 2 ||
+						!reflect.DeepEqual(got.state.Items[0], seed) || got.state.Items[1]["name"] != name) {
+						t.Fatalf("wanted one new note and an unchanged archived note, got %v", got.state.Items)
+					}
+				}
+				wantArchived := 0
+				if tc.archived {
+					wantArchived = 1
+				} else {
+					for _, call := range got.calls {
+						if slices.Contains(call.Args, "--archived") {
+							t.Fatalf("active note triggered an archive lookup: %v", call)
+						}
+					}
+				}
+				if n := countBWCalls(got.calls, "list", "items", "--search", name, "--archived"); n != wantArchived {
+					t.Fatalf("archived lookups = %d, want %d: %v", n, wantArchived, got.calls)
+				}
+			})
+		})
+	}
+}
+
 func TestKeysRefusesAnItemThatIsNotAPersonalNote(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -952,15 +1009,19 @@ func TestKeysFolderOptions(t *testing.T) {
 		args       []string
 		seed       []fakeFolder
 		wantFolder string
+		nullID     bool
 	}{
-		{"custom", []string{"--folder", "Ops"}, []fakeFolder{{ID: "old", Name: "Ops old"}}, "Ops"},
-		{"reuse", nil, []fakeFolder{{ID: "kept", Name: "Kedgr"}}, "Kedgr"},
-		{"none", []string{"--no-folder"}, []fakeFolder{{ID: "kept", Name: "Kedgr"}}, ""},
+		{"custom", []string{"--folder", "Ops"}, []fakeFolder{{ID: "old", Name: "Ops old"}}, "Ops", false},
+		{"reuse", nil, []fakeFolder{{ID: "kept", Name: "Kedgr"}}, "Kedgr", false},
+		{"none", []string{"--no-folder"}, []fakeFolder{{ID: "kept", Name: "Kedgr"}}, "", false},
+		{"no-folder-entry-null-id", nil, nil, "Kedgr", true},
+		{"named-no-folder-create", []string{"--folder", "No Folder"}, nil, "No Folder", false},
+		{"named-no-folder-reuse", []string{"--folder", "No Folder"}, []fakeFolder{{ID: "kept", Name: "No Folder"}}, "No Folder", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			testKeysScripts(t, func(t *testing.T, s script) {
-				e := newEnv(t, fakeState{Folders: tc.seed})
+				e := newEnv(t, fakeState{Folders: tc.seed, NullVirtualFolderID: tc.nullID})
 				file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
 				got := e.run(t, s, append([]string{"keys"}, tc.args...)...)
 				checkKeysOutput(t, got, 0, file+": saved")
@@ -970,14 +1031,14 @@ func TestKeysFolderOptions(t *testing.T) {
 				folderID, present := got.state.Items[0]["folderId"]
 				creates := countBWCalls(got.calls, "create", "folder")
 				switch tc.name {
-				case "custom":
-					if creates != 1 || len(got.state.Folders) != 2 || got.state.Folders[1].Name != tc.wantFolder ||
-						folderID != got.state.Folders[1].ID {
-						t.Fatalf("wanted a new Ops folder, got folders %+v and note folderId %v", got.state.Folders, folderID)
+				case "custom", "no-folder-entry-null-id", "named-no-folder-create":
+					if creates != 1 || len(got.state.Folders) != len(tc.seed)+1 ||
+						got.state.Folders[len(tc.seed)].Name != tc.wantFolder || folderID != got.state.Folders[len(tc.seed)].ID {
+						t.Fatalf("wanted a new %q folder, got folders %+v and note folderId %v", tc.wantFolder, got.state.Folders, folderID)
 					}
-				case "reuse":
+				case "reuse", "named-no-folder-reuse":
 					if creates != 0 || !slices.Equal(got.state.Folders, tc.seed) || folderID != tc.seed[0].ID {
-						t.Fatalf("wanted to reuse Kedgr, got folders %+v and note folderId %v", got.state.Folders, folderID)
+						t.Fatalf("wanted to reuse %q, got folders %+v and note folderId %v", tc.wantFolder, got.state.Folders, folderID)
 					}
 				case "none":
 					if !present || folderID != nil || creates != 0 || countBWCalls(got.calls, "list", "folders") != 0 ||

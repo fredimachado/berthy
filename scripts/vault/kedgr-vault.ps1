@@ -95,9 +95,13 @@ function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
     } catch {
         throw [VaultFailure]::new($message)
     }
-    if ($Shape -ceq 'list' -and $data -is [array]) {
+    if ($Shape -cin 'items', 'folders' -and $data -is [array]) {
         foreach ($item in $data) {
-            if ($item -isnot [hashtable] -or $item['id'] -isnot [string] -or $item['name'] -isnot [string]) {
+            if ($item -isnot [hashtable] -or $item['name'] -isnot [string]) {
+                throw [VaultFailure]::new($message)
+            }
+            $hasNullFolderId = $Shape -ceq 'folders' -and $item.ContainsKey('id') -and $null -eq $item['id']
+            if ($item['id'] -isnot [string] -and -not $hasNullFolderId) {
                 throw [VaultFailure]::new($message)
             }
         }
@@ -133,9 +137,11 @@ function Invoke-BwCreate([string]$Step, [string]$Object, [string]$Json) {
     ConvertFrom-BwJson $Step $text 'id'
 }
 
-function Find-Items([string]$Note) {
-    $text = Invoke-Bw 'list items' @('list', 'items', '--search', $Note)
-    $items = ConvertFrom-BwJson 'list items' $text 'list'
+function Find-Items([string]$Note, [switch]$Archived) {
+    $arguments = @('list', 'items', '--search', $Note)
+    if ($Archived) { $arguments += '--archived' }
+    $text = Invoke-Bw 'list items' $arguments
+    $items = ConvertFrom-BwJson 'list items' $text 'items'
     $items | Where-Object { [string]::Equals($_['name'], $Note, [StringComparison]::Ordinal) }
 }
 
@@ -150,8 +156,10 @@ function Resolve-Folder {
         try {
             if (-not $noFolder) {
                 $text = Invoke-Bw 'list folders' @('list', 'folders')
-                $folders = ConvertFrom-BwJson 'list folders' $text 'list'
-                $matches = @($folders | Where-Object { [string]::Equals($_['name'], $folder, [StringComparison]::Ordinal) })
+                $folders = ConvertFrom-BwJson 'list folders' $text 'folders'
+                $matches = @($folders | Where-Object {
+                    -not [string]::IsNullOrEmpty($_['id']) -and [string]::Equals($_['name'], $folder, [StringComparison]::Ordinal)
+                })
                 switch ($matches.Count) {
                     0 {
                         $json = ConvertTo-Json -InputObject @{name = $folder} -Compress
@@ -197,6 +205,9 @@ function Resolve-EnvNote([string]$Project, [string]$Env) {
     $items = @(Find-Items $note)
     switch ($items.Count) {
         0 {
+            if (@(Find-Items $note -Archived).Count -ne 0) {
+                throw [VaultFailure]::new("the vault item `"$note`" is archived: unarchive it, then run this again")
+            }
             $text = "Encryption key copies for the Kedgr environment $Project/$Env. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file."
             $item = New-Note $note $text @()
             return @{Item = $item; Step = 'create the note'; Error = $null}
