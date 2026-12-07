@@ -281,3 +281,21 @@ func TestDownAppsAddTheManifestProjectsThatHaveNoContainers(t *testing.T) {
 		t.Fatalf("without a manifest: %v", got)
 	}
 }
+
+// A handoff start changes an app's containers, so its app's down checks stay quiet while it runs (plan-39 A8-13).
+func TestDownQuietCoversAHandoffStart(t *testing.T) {
+	s := openIngressStore(t)
+	ctx := context.Background()
+	w := NewMonitoring(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {})
+	m := &manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"db": {Kind: "compose"}}}
+	if _, _, err := s.Admit(ctx, state.Admission{RequestID: "start-db", ActorID: "admin", Kind: "handoff_start", App: "db", PublicRequest: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := w.quietApps(ctx, m, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !quiet(api.AppRef{Kind: "compose", Name: "shop-lab-db"}) {
+		t.Fatal("a running handoff start leaves its app judged")
+	}
+}

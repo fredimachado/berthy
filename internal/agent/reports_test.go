@@ -629,3 +629,22 @@ func TestReportsTellTelemetryOfAResumedEndButNotTelegram(t *testing.T) {
 		t.Fatalf("messages %q", got)
 	}
 }
+
+// A handoff start changes an app's containers as a rollback does, so its end wakes the app checks: monitoring resumes from
+// what the move started, at once (plan-39 A8-13). Like any operation, it records its end; it sends no deploy alert.
+func TestHandoffStartEndWakesTheAppChecks(t *testing.T) {
+	tg := newReportsTelegram(t)
+	r := NewReports(monitoringConfig(tg.srv.URL), alertStore(t, ""), nil)
+	woken := 0
+	r.wakeAppChecks = func() { woken++ }
+	e := failedDeploy()
+	e.Kind = "handoff_start"
+	r.OperationEnded(context.Background(), e)
+	r.Wait()
+	if woken != 1 {
+		t.Fatalf("woken %d times, want once", woken)
+	}
+	if got := tg.texts(); len(got) != 0 {
+		t.Fatalf("messages %q, want none", got)
+	}
+}

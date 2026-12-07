@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,7 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
 		{"POST", "/handoff/volumes/demo-lab_data/import", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/discard", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"POST", "/handoff/apps/web/start", apAgentAdmin, `{"attempt":"00112233445566ff","release_id":1,"request_id":"start-1"}`},
 	} {
 		w := f.call(tc.method, tc.path, tc.token, tc.body)
 		var got struct{ Code, Message string }
@@ -687,5 +689,56 @@ func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
 	r.service.mu.Unlock()
 	if running {
 		t.Fatal("the service workers run while the environment is parked")
+	}
+}
+
+// POST handoff/apps/{app}/start admits a handoff start of the app's target release and answers at once with the operation,
+// which records the request id; a body without request_id, with an unknown key, or for another attempt is refused, and
+// only an admin token may ask (plan-39 A6-6, A8-3, A8-11).
+func TestHandoffStartRoute(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	recordAppRelease(t, f.s, "seed", "web", monitoredManifest(""))
+	rel, err := f.s.Applied(t.Context(), "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "web", Release: rel.ID, Digest: rel.Digest, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	body := func(attempt, id string) string {
+		return `{"attempt":"` + attempt + `","release_id":` + strconv.FormatInt(rel.ID, 10) + `,"request_id":"` + id + `"}`
+	}
+	for _, tc := range []struct {
+		name, token, body string
+		status            int
+		text              string
+	}{
+		{"no request id", apAdminToken, `{"attempt":"` + attempt + `","release_id":` + strconv.FormatInt(rel.ID, 10) + `}`, http.StatusBadRequest, "invalid request id"},
+		{"an unknown key", apAdminToken, `{"attempt":"` + attempt + `","release_id":1,"request_id":"start-1","extra":1}`, http.StatusBadRequest, "invalid request"},
+		{"a deploy token", apDeployToken, body(attempt, "start-1"), http.StatusForbidden, ""},
+		{"another attempt", apAdminToken, body("ffeeddccbbaa9988", "start-1"), http.StatusConflict, "the move is not starting its apps here"},
+	} {
+		if w := f.call("POST", "/handoff/apps/web/start", tc.token, tc.body); w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+			t.Fatalf("%s = %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.text)
+		}
+	}
+	f.noOperation()
+	w := f.call("POST", "/handoff/apps/web/start", apAdminToken, body(attempt, "start-1"))
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
+		t.Fatalf("start = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if op, err := f.s.Operation(ctx, accepted.OperationID); err != nil || op.Kind != "handoff_start" || op.RequestID != "start-1" || op.App != "web" {
+		t.Fatalf("start operation %+v %v, want a handoff_start of web with its request id", op, err)
 	}
 }

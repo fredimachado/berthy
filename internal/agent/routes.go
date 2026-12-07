@@ -176,6 +176,7 @@ func declaredRoutes() []envRoute {
 		jsonRoute[api.HandoffImportStart](envRoute{pattern: "handoff/volumes/{name}/import", method: "POST", scope: "admin", lane: sessionRoute}, (*routeRuntime).serveHandoffImport),
 		jsonRoute[api.HandoffPark](envRoute{pattern: "handoff/park", method: "POST", scope: "admin", kind: "handoff park", summary: fixedSummary("stop the environment for a move")}, (*routeRuntime).handlePark),
 		jsonRoute[api.HandoffPull](envRoute{pattern: "handoff/images/pull", method: "POST", scope: "admin", kind: "handoff pull", summary: fixedSummary("pull the images of a move")}, (*routeRuntime).handlePull),
+		jsonRoute[api.HandoffStart](envRoute{pattern: "handoff/apps/{app}/start", method: "POST", scope: "admin", kind: "handoff start", summary: fixedSummary("start an app of a move")}, (*routeRuntime).handleStart),
 		jsonRoute[api.HandoffAttempt](envRoute{pattern: "handoff/resume", method: "POST", scope: "admin", kind: "handoff resume", summary: fixedSummary("give up a stopped move")}, (*routeRuntime).handleResume),
 		jsonRoute[api.HandoffAttempt](envRoute{pattern: "handoff/discard", method: "POST", scope: "admin", kind: "handoff discard", summary: fixedSummary("discard what a move imported")}, (*routeRuntime).handleDiscard),
 		jsonRoute[session.Request](envRoute{pattern: "sessions", method: "POST", scope: "admin", lane: sessionRoute}, (*routeRuntime).serveSession),

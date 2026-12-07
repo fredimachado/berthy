@@ -89,6 +89,14 @@ type HandoffPull struct {
 	RequestID string `json:"request_id"`
 }
 
+// HandoffStart is POST handoff/apps/{app}/start: start the recorded app again at its target release ReleaseID for the
+// move Attempt, as an operation. A resend after a transport error carries the same RequestID.
+type HandoffStart struct {
+	Attempt   string `json:"attempt"`
+	ReleaseID int64  `json:"release_id"`
+	RequestID string `json:"request_id"`
+}
+
 // HandoffAttempt names the move a request acts on: resume, and later discard and purge.
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`

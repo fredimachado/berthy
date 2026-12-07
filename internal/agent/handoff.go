@@ -12,6 +12,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
+	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
 
@@ -194,6 +195,32 @@ func (rt *routeRuntime) handlePull(call routeCall, read readRouteBody[api.Handof
 	}
 	req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: body.RequestID}}.InRun(call.run)
 	op, err := rt.d.HandoffPull(call.r.Context(), call.actor, req, body.Attempt)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	rt.writeAccepted(call, op)
+}
+
+// handleStart admits a handoff start of a recorded app on an arrived target or a restoring source and answers with the
+// operation at once (amendments A6-6, A8-3, A8-11).
+func (rt *routeRuntime) handleStart(call routeCall, read readRouteBody[api.HandoffStart]) {
+	w, app := call.w, call.rest[2]
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !api.ValidRequestID(body.RequestID) {
+		writeError(w, 400, "bad_request", "invalid request id")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: body.RequestID, App: app, TargetRelease: body.ReleaseID}}.InRun(call.run)
+	op, err := rt.d.HandoffStart(call.r.Context(), call.actor, req, body.Attempt)
 	if err != nil {
 		operationError(w, err)
 		return
