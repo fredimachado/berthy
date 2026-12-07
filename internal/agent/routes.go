@@ -180,6 +180,7 @@ func declaredRoutes() []envRoute {
 		{pattern: "handoff/inventory", method: "GET", scope: "admin", lane: queryRoute, handle: (*routeRuntime).handleInventory},
 		jsonRoute[api.HandoffRetire](envRoute{pattern: "handoff/retire", method: "POST", scope: "admin", kind: "handoff retire", summary: fixedSummary("hand the environment over to the new server")}, (*routeRuntime).handleRetire),
 		jsonRoute[api.HandoffActivate](envRoute{pattern: "handoff/activate", method: "POST", scope: "admin", kind: "handoff activate", summary: fixedSummary("take over the environment on the new server")}, (*routeRuntime).handleActivate),
+		jsonRoute[api.HandoffAttempt](envRoute{pattern: "handoff/purge", method: "POST", scope: "admin", kind: "handoff purge", summary: fixedSummary("remove the moved copy's volumes")}, (*routeRuntime).handlePurge),
 		jsonRoute[api.HandoffAttempt](envRoute{pattern: "handoff/seal", method: "POST", scope: "admin", kind: "handoff seal", summary: fixedSummary("seal the completion of a move")}, (*routeRuntime).handleSeal),
 		{pattern: "handoff/completion", method: "GET", scope: "admin", lane: queryRoute, handle: (*routeRuntime).handleCompletion},
 		jsonRoute[api.HandoffComplete](envRoute{pattern: "handoff/complete", method: "POST", scope: "admin", kind: "handoff complete", summary: fixedSummary("record that a move finished")}, (*routeRuntime).handleComplete),

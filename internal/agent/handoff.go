@@ -342,6 +342,22 @@ func (rt *routeRuntime) handleActivate(call routeCall, read readRouteBody[api.Ha
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handlePurge removes, on a moved source whose completion is stored, the volumes the move copied, then clears the move
+// (plan-39 N39-7). A volume someone made since under a recorded name is kept, and GET handoff shows it as foreign.
+func (rt *routeRuntime) handlePurge(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err := rt.d.PurgeHandoff(call.r.Context(), call.stateActor(), body.Attempt); err != nil {
+		operationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSeal seals and stores an arrived target's completion, or returns the one stored for the attempt (amendments A8-6,
 // A8-10, A8-13).
 func (rt *routeRuntime) handleSeal(call routeCall, read readRouteBody[api.HandoffAttempt]) {

@@ -46,6 +46,7 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff/inventory", apAgentAdmin, ""},
 		{"POST", "/handoff/retire", apAgentAdmin, `{"attempt":"00112233445566ff","inventory":"AAAA"}`},
 		{"POST", "/handoff/activate", apAgentAdmin, `{"attempt":"00112233445566ff","receipt":"AAAA"}`},
+		{"POST", "/handoff/purge", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/seal", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"GET", "/handoff/completion", apAgentAdmin, ""},
 		{"POST", "/handoff/complete", apAgentAdmin, `{"attempt":"00112233445566ff","completion":"AAAA"}`},
@@ -999,5 +1000,31 @@ func TestDirectRetireBeforeTargetReady(t *testing.T) {
 	}
 	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+attempt+`"}`); w.Code != http.StatusNoContent {
 		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+}
+
+// POST handoff/purge refuses a source that holds no completion with its fixed text, and clears one that does once its
+// volumes are dealt with: here it recorded none (plan-39 N39-7).
+func TestPurgeRoute(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"attempt":"` + attempt + `"}`
+	if w := f.call("POST", "/handoff/purge", apAdminToken, body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the move holds no completion here") {
+		t.Fatalf("purge without a completion = %d %s", w.Code, w.Body)
+	}
+	row.Completion, row.CompletionAttempt, row.CompletionFrom, row.CompletionTo = []byte("sealed"), row.Attempt, row.From, row.To
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	f.ctrl.Engine = moveInventoryEngine{}
+	if w := f.call("POST", "/handoff/purge", apAdminToken, body); w.Code != http.StatusNoContent {
+		t.Fatalf("purge = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffCleared {
+		t.Fatalf("source %+v %v, want it cleared", h, err)
 	}
 }
