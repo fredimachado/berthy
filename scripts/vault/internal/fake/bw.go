@@ -36,6 +36,7 @@ type State struct {
 	RemoveLocalFile     string             `json:"remove_local_file,omitempty"`
 	LeaveReadOnlyFolder bool               `json:"leave_read_only_folder,omitempty"`
 	NullVirtualFolderID bool               `json:"null_virtual_folder_id,omitempty"`
+	Kedgr               Kedgr              `json:"kedgr"`
 }
 
 const ReadOnlyWorkFolder = "held"
@@ -52,32 +53,74 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch strings.TrimSuffix(filepath.Base(argv[0]), ".exe") {
 	case "bw":
 		return runBW(argv[1:], stdin, stdout, stderr)
+	case "kedgr":
+		return runKedgr(argv[1:], stdin, stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "unsupported fake command")
 		return 99
 	}
 }
 
-func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+type fixture struct {
+	dir     string
+	st      State
+	violate func(string)
+}
+
+// openFixture logs the call, reads the shared state and applies the canary rule.
+func openFixture(tool string, args []string, stderr io.Writer) (*fixture, bool) {
 	dir := os.Getenv(DirEnv)
 	if dir == "" {
-		fmt.Fprintln(stderr, "fake bw needs a fixture directory")
-		return 99
+		fmt.Fprintln(stderr, "fake "+tool+" needs a fixture directory")
+		return nil, false
 	}
-	call, err := json.Marshal(Call{Tool: "bw", Args: args})
+	call, err := json.Marshal(Call{Tool: tool, Args: args})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return 99
+		return nil, false
 	}
 	if err := appendFakeLog(dir, "calls.jsonl", append(call, '\n')); err != nil {
 		fmt.Fprintln(stderr, err)
-		return 99
+		return nil, false
 	}
-	violate := func(message string) {
+	fx := &fixture{dir: dir, violate: func(message string) {
 		if err := appendFakeLog(dir, "violations.txt", []byte(message+"\n")); err != nil {
 			fmt.Fprintln(stderr, err)
 		}
+	}}
+	data, err := os.ReadFile(fx.statePath())
+	if err == nil {
+		err = json.Unmarshal(data, &fx.st)
 	}
+	if err != nil {
+		fx.violate(tool + " could not read its fixture state")
+		fmt.Fprintln(stderr, err)
+		return nil, false
+	}
+	if fx.st.Canary != "" {
+		fx.checkEnvironment(tool, "the canary", fx.st.Canary)
+	}
+	return fx, true
+}
+
+func (fx *fixture) statePath() string { return filepath.Join(fx.dir, "state.json") }
+
+// checkEnvironment records a violation for each environment value that contains text.
+func (fx *fixture) checkEnvironment(tool, what, text string) {
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.Contains(value, text) {
+			fx.violate(tool + " inherited " + what + " in " + name)
+		}
+	}
+}
+
+func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fx, ok := openFixture("bw", args, stderr)
+	if !ok {
+		return 99
+	}
+	st, violate := &fx.st, fx.violate
 	var operands []string
 	noninteractive := false
 	for i := 0; i < len(args); i++ {
@@ -99,24 +142,6 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for _, name := range []string{"BW_CLEANEXIT", "BW_RESPONSE", "BW_RAW", "BW_PRETTY", "BW_QUIET"} {
 		if _, present := os.LookupEnv(name); present {
 			violate("bw inherited " + name)
-		}
-	}
-	var st State
-	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if err == nil {
-		err = json.Unmarshal(data, &st)
-	}
-	if err != nil {
-		violate("bw could not read its fixture state")
-		fmt.Fprintln(stderr, err)
-		return 99
-	}
-	if st.Canary != "" {
-		for _, entry := range os.Environ() {
-			name, value, _ := strings.Cut(entry, "=")
-			if strings.Contains(value, st.Canary) {
-				violate("bw inherited the canary in " + name)
-			}
 		}
 	}
 
@@ -164,7 +189,7 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 99
 		}
 	default:
-		if err := fakeVaultCommand(&st, filepath.Join(dir, "state.json"), command, operands[2:], stdin, stdout, violate); err != nil {
+		if err := fakeVaultCommand(st, fx.statePath(), command, operands[2:], stdin, stdout, violate); err != nil {
 			violate(err.Error())
 			return 99
 		}

@@ -66,11 +66,20 @@ func buildFake() error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("build fake CLI: %w\n%s", err, out)
 	}
+	// One binary serves both tools; it dispatches on its own name.
+	data, err := os.ReadFile(fakeBWPath())
+	if err != nil {
+		return fmt.Errorf("read fake CLI: %w", err)
+	}
+	if err := os.WriteFile(fakeToolPath("kedgr"), data, 0o700); err != nil {
+		return fmt.Errorf("copy fake kedgr: %w", err)
+	}
 	return nil
 }
 
-func fakeBWPath() string {
-	name := "bw"
+func fakeBWPath() string { return fakeToolPath("bw") }
+
+func fakeToolPath(name string) string {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
