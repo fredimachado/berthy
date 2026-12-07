@@ -909,10 +909,6 @@ func operationError(w http.ResponseWriter, err error) {
 		writeAPIError(w, public)
 		return
 	}
-	if refusal, ok := handoffRefusal(err); ok {
-		writeAPIError(w, refusal)
-		return
-	}
 	// 410, not 409: a lost lease does not come back, so a client that waits for the lock on a 409 must not wait for it.
 	if errors.Is(err, state.ErrLeaseLost) {
 		writeError(w, 410, "lease_lost", "the deploy run no longer holds the deploy lock")
