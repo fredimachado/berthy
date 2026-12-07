@@ -41,6 +41,21 @@ type parkDocker struct {
 	volumes map[string]engine.VolumeInfo
 	// projectVolumes, when it is not nil, is what Docker lists for the Compose project.
 	projectVolumes []string
+	// gone are the containers whose inspect answers 404: listed, then removed before the inspect.
+	gone map[string]bool
+}
+
+// ComposeContainerImages answers each container's inspect: one in gone is left out, as Docker answers 404 for it.
+func (d *parkDocker) ComposeContainerImages(_ context.Context, cs []engine.ComposeContainer) ([]engine.ComposeContainer, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]engine.ComposeContainer, 0, len(cs))
+	for _, c := range cs {
+		if !d.gone[c.ID] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // parkVolume is a local volume Docker holds with these labels, and one that names the volume.
@@ -537,6 +552,19 @@ func TestPinCaptureRefusesAConfigWithoutServices(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Which services have a container is read from the containers' inspects, not the listing alone (amendment A7-n): a
+// referenced service whose last container is removed between the two has no container, though Docker keeps its image.
+// The park is refused as for any service with no container (review S4-F2).
+func TestPinCaptureCountsOnlyContainersThatSurviveTheirInspect(t *testing.T) {
+	f := newParkFixture(t)
+	f.setConfig(`{"services":{"database":{"image":"ghcr.io/acme/db:1","volumes_from":["seed"]},"seed":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`)
+	f.docker.imu.Lock()
+	f.docker.project = append(f.docker.project, engine.ComposeContainer{ID: "c2", Service: "seed", State: "exited", ImageID: "id-db"})
+	f.docker.imu.Unlock()
+	f.docker.gone = map[string]bool{"c2": true}
+	f.refusedPark("app db: service database uses service seed, which has no container; deploy the app, then run kedgr migrate again")
 }
 
 // GET handoff/images reports, by app, whether a move can reproduce it, before anything is parked. Any pull_policy counts:

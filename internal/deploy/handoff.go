@@ -217,11 +217,12 @@ func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, 
 // no container gets no pin; a handoff start leaves it alone. reason is why the app cannot be moved, or "": a service with a
 // container whose image has no digest of its repository, or that uses a service with no container, which up --no-deps
 // cannot start alone (amendment A6-1). The names in that reason come from the live configuration and are checked first
-// (amendment A7-n).
+// (amendment A7-n). Only the containers that survive their inspect count.
 func (c *Controller) composePins(ctx context.Context, app, project string) (pins map[string]string, reason string, err error) {
 	h := c.agentHostOr()
 	ce, ok := h.(interface {
 		ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error)
+		ComposeContainerImages(context.Context, []engine.ComposeContainer) ([]engine.ComposeContainer, error)
 	})
 	if !ok {
 		return nil, "", errComposeUnavailable
@@ -246,6 +247,11 @@ func (c *Controller) composePins(ctx context.Context, app, project string) (pins
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
 		return nil, "", errComposeConfig
+	}
+	// A service has a container only when one survives its inspect: a container removed after the listing has none, though
+	// Docker keeps its image (amendment A7-n, review S4-F2).
+	if containers, err = ce.ComposeContainerImages(ctx, containers); err != nil {
+		return nil, "", err
 	}
 	// The first container of each configured service by name, as Compose picks one.
 	first := map[string]engine.ComposeContainer{}

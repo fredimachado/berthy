@@ -187,6 +187,11 @@ func (pinnedWebDocker) ComposeContainers(context.Context, string) ([]engine.Comp
 	return []engine.ComposeContainer{{ID: "c1", Service: "web", State: "running", Number: 1, ImageID: "id-web"}}, nil
 }
 
+// ComposeContainerImages answers that every listed container is still there.
+func (pinnedWebDocker) ComposeContainerImages(_ context.Context, cs []engine.ComposeContainer) ([]engine.ComposeContainer, error) {
+	return cs, nil
+}
+
 func (pinnedWebDocker) InspectImage(_ context.Context, ref string) (engine.Image, error) {
 	return engine.Image{ID: ref, RepoDigests: []string{"ghcr.io/acme/web@sha256:" + strings.Repeat("1", 64)}}, nil
 }
