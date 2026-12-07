@@ -88,3 +88,10 @@ type HandoffImportEnd struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
 }
+
+// The headers of GET handoff/state's answer: the id of the key the state snapshot is sealed with, and the snapshot's
+// SHA-256 as 64 hex digits.
+const (
+	HandoffKeyIDHeader  = "Kedgr-Key-Id"
+	HandoffSHA256Header = "Kedgr-Sha256"
+)

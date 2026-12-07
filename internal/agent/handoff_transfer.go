@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"kedgr/internal/api"
 	"kedgr/internal/backup"
 	"kedgr/internal/state"
 )
@@ -81,8 +82,8 @@ func (rt *routeRuntime) handleHandoffState(call routeCall) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	w.Header().Set("Kedgr-Key-Id", keyID)
-	w.Header().Set("Kedgr-Sha256", digest)
+	w.Header().Set(api.HandoffKeyIDHeader, keyID)
+	w.Header().Set(api.HandoffSHA256Header, digest)
 	w.WriteHeader(http.StatusOK)
 	if n, err := io.Copy(w, f); err != nil || n != size {
 		// The client sees a body shorter than its length, never a complete one.

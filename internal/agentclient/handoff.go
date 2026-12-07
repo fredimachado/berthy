@@ -89,11 +89,11 @@ func downloadHandoffState(ctx context.Context, c *http.Client, t *Target, max in
 		return nil, "", "", errors.New("the state snapshot is larger than this CLI accepts")
 	}
 	sum := sha256.Sum256(body)
-	sha := resp.Header.Get("Kedgr-Sha256")
+	sha := resp.Header.Get(api.HandoffSHA256Header)
 	if hex.EncodeToString(sum[:]) != sha {
 		return nil, "", "", errors.New("the state snapshot does not match the checksum the agent sent")
 	}
-	return body, resp.Header.Get("Kedgr-Key-Id"), sha, nil
+	return body, resp.Header.Get(api.HandoffKeyIDHeader), sha, nil
 }
 
 // OpenHandoffArchive opens the archive of a recorded volume on the parked source. The caller reads it and closes it; ctx
