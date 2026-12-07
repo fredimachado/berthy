@@ -400,8 +400,8 @@ const keyUploadEnd = "kedgr-key-complete\n"
 
 // keyUploadScript installs the key from standard input and prints its SHA-256. The input is the 32 key bytes followed by
 // keyUploadEnd. The script takes the whole input first and puts the key in place only when the input has exactly that
-// length and ends with the marker, so a stream cut anywhere leaves no short key and keeps a key already there. It never
-// prints the input.
+// length and ends with the marker, compared byte for byte in hex (command substitution would drop a NUL), so a stream
+// cut anywhere leaves no short key and keeps a key already there. It never prints the input.
 func keyUploadScript(keyPath string) string {
 	dir := shellQuote(path.Dir(keyPath))
 	temp := shellQuote(path.Dir(keyPath) + "/.key.XXXXXX")
@@ -412,7 +412,7 @@ func keyUploadScript(keyPath string) string {
 		"trap 'rm -f \"$in\" \"$tmp\"' EXIT\n" +
 		"cat > \"$in\"\n" +
 		"if [ \"$(($(wc -c <\"$in\")))\" -ne " + strconv.Itoa(32+len(keyUploadEnd)) + " ] || " +
-		"[ \"$(tail -c +33 \"$in\")\" != " + shellQuote(strings.TrimSuffix(keyUploadEnd, "\n")) + " ]; then\n" +
+		"[ \"$(tail -c +33 \"$in\" | od -An -v -tx1 | tr -d ' \\n')\" != " + hex.EncodeToString([]byte(keyUploadEnd)) + " ]; then\n" +
 		"  echo 'the key did not arrive whole; nothing was installed' >&2\n" +
 		"  exit 1\n" +
 		"fi\n" +

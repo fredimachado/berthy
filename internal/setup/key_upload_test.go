@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -69,6 +70,9 @@ func TestKeyUploadCommitsOnlyACompleteKey(t *testing.T) {
 		"cut before the marker":  key,
 		"cut inside the marker":  complete[:len(complete)-4],
 		"a different end marker": append(append([]byte(nil), key...), "done\n"...),
+		// The same length as the marker, but a NUL in place of its final LF: command substitution would drop it (S6-F6).
+		"a NUL for the final LF":   append(append([]byte(nil), key...), strings.TrimSuffix(keyUploadEnd, "\n")+"\x00"...),
+		"a NUL for the first byte": append(append([]byte(nil), key...), "\x00"+keyUploadEnd[1:]...),
 	} {
 		for _, oldKey := range [][]byte{nil, old} {
 			t.Run(name, func(t *testing.T) {
