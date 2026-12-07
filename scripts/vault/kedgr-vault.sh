@@ -362,7 +362,7 @@ keys_main() {
     set -- "$@" "$key_path"
   done
   [ "$#" -gt 0 ] || die "no key copies to save in $key_dir"
-  work=$(mktemp -d 2>/dev/null) || die 'could not make a private temporary folder'
+  work=$(mktemp -d "${TMPDIR:-/tmp}/kedgr-vault.XXXXXX" 2>/dev/null) || die 'could not make a private temporary folder'
   case "$work" in
     /*) ;;
     *) work=$(pwd -P)/$work ;;

@@ -134,12 +134,21 @@ func scripts(t *testing.T) []script {
 	return result
 }
 
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newEnv(t *testing.T, st fakeState) *env {
 	t.Helper()
 	e := &env{
-		home:    t.TempDir(),
-		tmp:     t.TempDir(),
-		fakeDir: t.TempDir(),
+		home:    resolvedTempDir(t),
+		tmp:     resolvedTempDir(t),
+		fakeDir: resolvedTempDir(t),
 		path:    fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		session: true,
 		extra:   make(map[string]string),
@@ -213,6 +222,17 @@ func scrubVaultEnv() []string {
 	return env
 }
 
+func workDirEntries(dir string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	// On macOS, the .NET runtime used by PowerShell creates TMPDIR/.dotnet.
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		return entry.Name() == ".dotnet"
+	}), nil
+}
+
 func (e *env) run(t *testing.T, s script, args ...string) runResult {
 	t.Helper()
 	argv := s.argv(args...)
@@ -260,7 +280,7 @@ func (e *env) run(t *testing.T, s script, args ...string) runResult {
 	if violations := e.read(t, "violations.txt"); len(violations) != 0 {
 		t.Errorf("fake command violations:\n%s", violations)
 	}
-	entries, err := os.ReadDir(e.tmp)
+	entries, err := workDirEntries(e.tmp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,7 +882,7 @@ func TestKeysReportsCleanupFailure(t *testing.T) {
 		})
 		path := e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32))
 		got := e.run(t, s, "keys")
-		left, err := os.ReadDir(e.tmp)
+		left, err := workDirEntries(e.tmp)
 		if err != nil || len(left) != 1 || !left[0].IsDir() {
 			t.Fatalf("wanted one work folder left behind, got %v, read error %v, stderr %q", left, err, got.stderr)
 		}
