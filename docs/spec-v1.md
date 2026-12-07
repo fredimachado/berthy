@@ -1005,7 +1005,7 @@ The scoped doctor response has `checks` and, when a store is available, an addit
 | `token revoke <name> [--dry-run]` | Remove a token made through the API; it is refused at its next request (`admin` scope, never an agent token) | Yes |
 | `agent token --project <project> -e <env> [--agent] [--name <name>] [--scope read\|deploy\|admin] [--config <file>]` | Make a token offline and print it once, with its digest and the object to paste into the `tokens` list of the agent's configuration, and a `context add` line for another machine; it needs no agent and no network | No |
 
-For `describe` and `logs`, a bare name matches a managed app key first and a Docker name second, and `image:NAME`, `swarm:NAME` or `compose:NAME` selects a workload by its reference.
+For `describe` and `logs`, a bare name matches a managed app key first, then a workload's reference name (`ref.name`). Examples include `shop-prod-db` for a Compose project and `legacy-web` for an unmanaged Swarm service. Use `image:NAME`, `swarm:NAME` or `compose:NAME` to select a workload by kind and reference name.
 
 ### TUI
 
@@ -1064,7 +1064,7 @@ Tool names follow those of the Aspire MCP server, so an AI agent can ask a deplo
 | Tool | Maps to | Inputs |
 | --- | --- | --- |
 | `list_resources` | `ps --all` | none |
-| `describe_resource` | `describe` | `resource_name` (app key or Docker name, with `image:`, `swarm:` or `compose:` for the workload behind a shared name) |
+| `describe_resource` | `describe` | `resource_name` (app key or workload reference name, with `image:`, `swarm:` or `compose:` for the workload behind a shared name) |
 | `list_console_logs` | `logs`, without `--follow` | `resource_name` (same name forms as `describe_resource`); `role`, `since`, `grep`; `tail` (default 200, at most 1000) |
 | `get_stats` | `stats` and `df` | none; the result has `stats` and `df` |
 | `list_deploys` | `history` | `resource_name`; failed deploys carry their `operation_id` and reason |

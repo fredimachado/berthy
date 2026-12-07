@@ -1663,7 +1663,7 @@ kedgr ps       -e prod
 kedgr describe api -e prod
 ```
 
-`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Kedgr app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). Pass the name in the App column to `describe` or `logs`. If an app key and another workload's Docker name are the same, the bare name selects the managed app. Use `swarm:NAME` or `compose:NAME` for the other workload. If two unmanaged workloads share a name, qualify it with `image:`, `swarm:` or `compose:`.
+`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Kedgr app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). `describe` and `logs` accept an app key or a workload's reference name, such as `shop-prod-db` for a Compose project or `legacy-web` for an unmanaged Swarm service. For a managed image app such as `ingress`, use `ingress` even if the Docker name column shows `connector-svc`. If an app key and a reference name are the same, the bare name selects the managed app. Use `image:NAME`, `swarm:NAME` or `compose:NAME` to select a workload by kind and reference name when names collide.
 
 For example, this table shows an image app named `web` scaled to zero:
 
@@ -3053,7 +3053,7 @@ The tools:
 | Tool | Same as | Inputs |
 | --- | --- | --- |
 | `list_resources` | `ps --all` | none |
-| `describe_resource` | `describe` | `resource_name` (app key or Docker name, with `image:`, `swarm:` or `compose:` for the workload behind a shared name) |
+| `describe_resource` | `describe` | `resource_name` (app key or workload reference name, with `image:`, `swarm:` or `compose:` for the workload behind a shared name) |
 | `list_console_logs` | `logs` (no follow) | `resource_name` (same name forms as `describe_resource`); `role`, `since`, `grep`, `tail` (default 200, at most 1000) |
 | `get_stats` | `stats` and `df` | none |
 | `list_deploys` | `history` | `resource_name` |

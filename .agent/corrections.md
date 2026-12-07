@@ -399,3 +399,11 @@
 - Proven: Restoring the previous drop order hides the refusal for both keys at 80 columns.
 - Existing violations: 1 status renderer fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-07: Name the selector field in workload docs
+
+- Rule: In logs, describe and MCP lookup docs, call the fallback the workload's reference name (`ref.name`), because a displayed Docker name can be a bound service name such as `connector-svc` for the app `ingress`.
+- Level: 3. The guide and spec carry matching wording and examples. Checking whether prose promises the right selector requires judgment.
+- Proven: A selector probe confirmed 404 for `connector-svc` and 200 for `ingress`. The prose rule is reviewed.
+- Existing violations: 4 passages fixed across the guide and spec, 0 baselined.
+- Follow-up: none.
