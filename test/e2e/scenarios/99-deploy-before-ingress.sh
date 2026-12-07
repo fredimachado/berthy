@@ -60,8 +60,14 @@ cleanup_fail() {
   code=1
 }
 
+connector_tasks_gone() {
+  local inventory
+  inventory=$(container_image_inventory) &&
+    jq -e --arg image "$1" 'all(.[]; .ImageID != $image)' <<<"$inventory" >/dev/null
+}
+
 cleanup() {
-  local code=$? out label
+  local code=$? out image
   if [ -n "$apply_attempted" ]; then
     if out=$(adm ingress status --json 2>&1) &&
        jq -e '(.configured | type == "boolean") and (.routes | type == "array")' <<<"$out" >/dev/null; then
@@ -112,9 +118,14 @@ cleanup() {
     fi
   fi
   if [ -n "$image_imported" ]; then
-    if label=$(d image inspect --format '{{index .Config.Labels "kedgr.e2e.ingress"}}' "$tag") &&
-       [ "$label" = "$owner" ]; then
-      d image rm "$tag" >/dev/null || cleanup_fail 'remove the connector image tag'
+    if out=$(d image inspect "$tag") &&
+       image=$(jq -er --arg owner "$owner" '.[0] | select(.Config.Labels["kedgr.e2e.ingress"] == $owner) | .Id' <<<"$out"); then
+      # Swarm can report the service gone while its task container still holds the image.
+      if wait_for 'connector task containers removed' connector_tasks_gone "$image"; then
+        d image rm "$tag" >/dev/null || cleanup_fail 'remove the connector image tag'
+      else
+        cleanup_fail 'wait for connector task containers to be removed'
+      fi
     else
       cleanup_fail 'confirm ownership of the connector image tag'
     fi
