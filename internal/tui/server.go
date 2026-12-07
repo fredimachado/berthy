@@ -408,7 +408,7 @@ func (s *serverModel) hostLines(st styles, w int, animate bool) []string {
 	}
 	h := sm.Host
 	var lines []string
-	temp := st.muted.Render("") // Keep the original styled slot when the temperature is absent.
+	temp := ""
 	if h.CPUTempCelsius != nil {
 		temp = cpuTempText(st, *h.CPUTempCelsius)
 	}

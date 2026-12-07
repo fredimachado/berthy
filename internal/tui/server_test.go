@@ -120,20 +120,6 @@ func TestHostLinesClampUptime(t *testing.T) {
 	}
 }
 
-func TestCPUBarPreservesStyledEmptyTemperatureSlot(t *testing.T) {
-	st := newStyles(newPalette(true))
-	server := newServerModel(st)
-	sample := fixtureSample(testNow, 64)
-	sample.Host.CPUTempCelsius = nil
-	server.addSamples(st, []metrics.Sample{sample})
-
-	line := server.hostLines(st, 62, false)[0]
-	want := st.text.Render(" 64%") + " " + st.muted.Render("")
-	if !strings.HasSuffix(line, want) {
-		t.Errorf("CPU bar lacks its styled empty numbers slot, want suffix %q", want)
-	}
-}
-
 func TestCPUTempText(t *testing.T) {
 	st := newStyles(newPalette(true))
 	muted, warn, err := st.muted.Render("x"), st.warn.Render("x"), st.err.Render("x")
