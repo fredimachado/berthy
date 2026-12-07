@@ -462,6 +462,38 @@ function Test-Value([string]$Value, [string]$Label) {
     }
 }
 
+# Stops when Kedgr stores $Name: a piped kedgr secret set replaces a stored value without asking.
+# Without --manifest-dir, kedgr secret list --json prints the agent's list: an array of objects, each
+# with a string name. kedgr's stderr passes through.
+function Assert-NotStoredInKedgr([string]$Name, [string]$Env, [string]$Project) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = @(& $kedgr secret list -e $Env --project $Project --json) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw [VaultFailure]::new("kedgr secret list failed with exit $LASTEXITCODE") }
+    $message = 'kedgr secret list gave unexpected output'
+    try {
+        $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($text))
+        try {
+            $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+            $token = [Newtonsoft.Json.Linq.JToken]::ReadFrom($reader)
+            if ($reader.Read()) { throw [VaultFailure]::new($message) }
+        } finally {
+            $reader.Close()
+        }
+        $rows = ConvertFrom-BwToken $token
+    } catch {
+        throw [VaultFailure]::new($message)
+    }
+    if ($rows -isnot [array]) { throw [VaultFailure]::new($message) }
+    foreach ($row in $rows) {
+        if ($row -isnot [hashtable] -or $row['name'] -isnot [string]) { throw [VaultFailure]::new($message) }
+    }
+    foreach ($row in $rows) {
+        if ([string]::Equals($row['name'], $Name, [StringComparison]::Ordinal)) {
+            throw [VaultFailure]::new("$Name is already stored in Kedgr: pass --replace to rotate it")
+        }
+    }
+}
+
 # Pipes the value to kedgr secret set. kedgr's output passes through.
 function Send-ToKedgr([string]$Name, [string]$Env, [string]$Project, [string]$Registry, [string]$Value) {
     $kargs = @('secret', 'set', $Name, '-e', $Env, '--project', $Project)
@@ -697,6 +729,7 @@ function Invoke-SecretNew([string[]]$Rest) {
             }
             default { throw [VaultFailure]::new("the vault has $($items.Count) items named `"$note`"") }
         }
+        if (-not $replace) { Assert-NotStoredInKedgr $name $environment $project }
         if ($paste) {
             $value = Read-PastedValue $name
         } else {

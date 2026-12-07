@@ -10,7 +10,7 @@ unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_co
   environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked bw_checked_id shape_step shape_filter \
   folder_matches folder_count env_project env_name key_status attachment_matches attachment_count download_path cmp_code failed \
   name registry note kedgr_json kedgr_code field_out nl cr \
-  replace paste format bytes response read_back note_fields tty_state normalize_filter value_b64 utf8_check \
+  replace paste format bytes response read_back note_fields tty_state normalize_filter value_b64 utf8_check stored \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
@@ -473,6 +473,26 @@ check_value() {
   [ "${#value}" -le 65536 ] || die "$1 is longer than 65536 bytes"
 }
 
+# refuse_stored NAME stops when Kedgr stores NAME: a piped kedgr secret set replaces a stored value
+# without asking. Without --manifest-dir, kedgr secret list --json prints the agent's list: an array of
+# objects, each with a string name. kedgr's stderr passes through.
+refuse_stored() {
+  kedgr_code=0
+  kedgr_json=$(kedgr secret list -e "$environment" --project "$project" --json) || kedgr_code=$?
+  [ "$kedgr_code" -eq 0 ] || die "kedgr secret list failed with exit $kedgr_code"
+  # shellcheck disable=SC2016 # jq expands $n.
+  stored=$(printf '%s' "$kedgr_json" | jq -r --arg n "$1" '
+    if type == "array" and all(.[]; type == "object" and (.name | type) == "string")
+    then if any(.[]; .name == $n) then "stored" else "absent" end
+    else error end' 2>/dev/null) || stored=''
+  kedgr_json=''
+  case "$stored" in
+    stored) die "$1 is already stored in Kedgr: pass --replace to rotate it" ;;
+    absent) ;;
+    *) die 'kedgr secret list gave unexpected output' ;;
+  esac
+}
+
 # send_to_kedgr NAME pipes value to kedgr secret set and sets kedgr_code. kedgr's output passes through.
 send_to_kedgr() {
   set -- secret set "$1" -e "$environment" --project "$project"
@@ -634,6 +654,7 @@ secret_new_main() {
       ;;
     *) die "the vault has $found_count items named \"$note\"" ;;
   esac
+  [ "$replace" = true ] || refuse_stored "$name"
   if [ "$paste" = true ]; then
     read_pasted "$name"
   else

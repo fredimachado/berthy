@@ -833,6 +833,105 @@ func TestNewKedgrFailureKeepsTheVault(t *testing.T) {
 	})
 }
 
+// storedList is the --project and -e of the secret list call secret new makes without --replace.
+var storedList = []string{"secret", "list", "-e", "prod", "--project", "shop", "--json"}
+
+// TestNewRefusesANameKedgrStores checks that secret new without --replace asks Kedgr which secrets it
+// stores, and refuses a stored name before the value is made or read: a piped secret set replaces
+// without asking, so keeping a copy of a stored secret would silently rotate it.
+func TestNewRefusesANameKedgrStores(t *testing.T) {
+	t.Parallel()
+	const refusal = "kedgr-vault: DB_PASSWORD is already stored in Kedgr: pass --replace to rotate it\n"
+	for _, tc := range []struct {
+		name  string
+		items []map[string]any
+		paste bool
+	}{
+		{"no note", nil, false},
+		{"no field", []map[string]any{secretsNote("note-1", hiddenField("OTHER", randomValue()))}, false},
+		// The pasted input has a line break, so a read value would decide the message.
+		{"before the paste", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{Items: tc.items, Kedgr: fake.Kedgr{Project: "shop", Stored: []string{"OTHER", "DB_PASSWORD"}}})
+				args := []string{"secret", "new", "DB_PASSWORD", "-e", "prod"}
+				if tc.paste {
+					e.stdin = "a\nb\n"
+					args = append(args, "--paste")
+				}
+				before := e.readState(t).Items
+				got := e.runSecret(t, s, args...)
+				checkSecretRefused(t, got, refusal)
+				if !reflect.DeepEqual(got.state.Items, before) || len(got.state.Folders) != 0 {
+					t.Fatalf("vault changed: items %v, folders %v", got.state.Items, got.state.Folders)
+				}
+				if n := toolCalls(got.calls, "kedgr", storedList...); n != 1 {
+					t.Fatalf("%d secret list calls; want 1: %v", n, got.calls)
+				}
+			})
+		})
+	}
+	t.Run("unlisted", func(t *testing.T) {
+		t.Parallel()
+		testKeysScripts(t, func(t *testing.T, s script) {
+			// Names are compared exactly and ordinally: case, a suffix and a soft hyphen make other names.
+			stored := []string{"db_password", "DB_PASSWORD_2", "DB_PASS" + string(rune(0xad)) + "WORD"}
+			got := newEnv(t, fakeState{Kedgr: fake.Kedgr{Project: "shop", Stored: stored}}).
+				runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+			checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+			list := slices.IndexFunc(got.calls, func(call fakeCall) bool { return call.Tool == "kedgr" && slices.Equal(call.Args, storedList) })
+			write := slices.IndexFunc(got.calls, func(call fakeCall) bool { return call.Tool == "bw" && slices.Contains(call.Args, "create") })
+			if list < 0 || write < 0 || list > write {
+				t.Fatalf("secret list at %d, vault write at %d; want the list first: %v", list, write, got.calls)
+			}
+		})
+	})
+	t.Run("replace makes no list call", func(t *testing.T) {
+		t.Parallel()
+		testKeysScripts(t, func(t *testing.T, s script) {
+			e := newEnv(t, fakeState{
+				Items: []map[string]any{secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue()))},
+				Kedgr: fake.Kedgr{Project: "shop", Stored: []string{"DB_PASSWORD"}},
+			})
+			got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace")
+			checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+			if n := toolCalls(got.calls, "kedgr", "secret", "list"); n != 0 {
+				t.Fatalf("%d secret list calls; want none with --replace", n)
+			}
+		})
+	})
+	for _, tc := range []struct {
+		name   string
+		kedgr  fake.Kedgr
+		stderr string
+	}{
+		{"list fails", fake.Kedgr{Project: "shop", FailList: true},
+			"agent connection failed at 127.0.0.1:1: connection refused\nkedgr-vault: kedgr secret list failed with exit 1\n"},
+		{"an object", fake.Kedgr{Project: "shop", ListText: `{"secrets":[{"name":"OTHER"}],"missing":[]}`},
+			"kedgr-vault: kedgr secret list gave unexpected output\n"},
+		{"not JSON", fake.Kedgr{Project: "shop", ListText: "no secrets\n"}, "kedgr-vault: kedgr secret list gave unexpected output\n"},
+		{"null", fake.Kedgr{Project: "shop", ListText: "null\n"}, "kedgr-vault: kedgr secret list gave unexpected output\n"},
+		{"a number name", fake.Kedgr{Project: "shop", ListText: `[{"name":1}]`}, "kedgr-vault: kedgr secret list gave unexpected output\n"},
+		{"no name", fake.Kedgr{Project: "shop", ListText: `[{"registry":"ghcr.io"}]`}, "kedgr-vault: kedgr secret list gave unexpected output\n"},
+		{"a string row", fake.Kedgr{Project: "shop", ListText: `["OTHER"]`}, "kedgr-vault: kedgr secret list gave unexpected output\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{Kedgr: tc.kedgr})
+				e.stdin = "a\nb\n"
+				got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--paste")
+				checkSecretRefused(t, got, tc.stderr)
+				if len(got.state.Items) != 0 || len(got.state.Folders) != 0 {
+					t.Fatalf("vault changed: items %v, folders %v", got.state.Items, got.state.Folders)
+				}
+			})
+		})
+	}
+}
+
 func TestNewRegistryPassedThrough(t *testing.T) {
 	t.Parallel()
 	testKeysScripts(t, func(t *testing.T, s script) {

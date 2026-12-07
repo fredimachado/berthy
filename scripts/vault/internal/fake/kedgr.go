@@ -13,6 +13,9 @@ type Kedgr struct {
 	Project  string     `json:"project"`  // "" makes context current fail
 	FailSet  bool       `json:"fail_set"` // secret set exits 1 after reading stdin
 	Received []KedgrSet `json:"received"`
+	Stored   []string   `json:"stored"`      // the names secret list prints
+	FailList bool       `json:"fail_list"`   // secret list exits 1
+	ListText string     `json:"list_output"` // when set, secret list prints this in place of Stored
 }
 
 // KedgrSet is one secret set call.
@@ -46,6 +49,31 @@ func runKedgr(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			choice{fx.st.Kedgr.Project, "kedgr.yml#project"}, choice{args[3], "-e"},
 			choice{"http://127.0.0.1:1", "x"}, choice{"x", "KEDGR_CONFIG"},
 		}, "", "  ")
+		if err != nil {
+			fx.violate(err.Error())
+			return 99
+		}
+		fmt.Fprintln(stdout, string(data))
+		return 0
+	case len(args) == 7 && args[0] == "secret" && args[1] == "list" && args[2] == "-e" && args[4] == "--project" && args[6] == "--json":
+		if fx.st.Kedgr.FailList {
+			fmt.Fprintln(stderr, "agent connection failed at 127.0.0.1:1: connection refused")
+			return 1
+		}
+		if fx.st.Kedgr.ListText != "" {
+			fmt.Fprint(stdout, fx.st.Kedgr.ListText)
+			return 0
+		}
+		// Without --manifest-dir the real command prints the agent's list, indented: one object per
+		// secret with its name, and registry for a registry password.
+		type row struct {
+			Name string `json:"name"`
+		}
+		rows := make([]row, 0, len(fx.st.Kedgr.Stored))
+		for _, name := range fx.st.Kedgr.Stored {
+			rows = append(rows, row{name})
+		}
+		data, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
 			fx.violate(err.Error())
 			return 99
