@@ -33,7 +33,8 @@ func TestDrainReturnsWhenTheOperationsHaveEnded(t *testing.T) {
 		s := openStore(t)
 		obs := &holdingObserver{release: make(chan struct{}), entered: make(chan struct{})}
 		var release sync.Once
-		c := &Controller{Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs, rolloutHold: new(time.Duration)}
+		engine1 := &boundFake{}
+		c := &Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "prod", Observer: obs, rolloutHold: new(time.Duration)}
 		m := dockerManifest(nil)
 		op, _, err := c.Admit(context.Background(), Actor{ID: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "wait", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 		if err != nil {

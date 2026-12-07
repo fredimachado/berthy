@@ -168,11 +168,11 @@ func (c *Controller) planOperation(ctx context.Context, actor Actor, req Request
 		if !actor.Admin {
 			return Plan{}, errors.New("administrator required")
 		}
-		_, target, err := c.execTarget(ctx, req)
+		target, err := c.execTarget(ctx, req)
 		if err != nil {
 			return Plan{}, err
 		}
-		return Plan{App: req.App, Command: req.Command, Exec: &ExecPlan{Target: target}}, nil
+		return Plan{App: req.App, Command: req.Command, Exec: &ExecPlan{Target: target.name}}, nil
 	case "run":
 		return c.planRun(ctx, actor, req)
 	case "prune":
@@ -315,10 +315,10 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 		}
 		return c.runtimeRecovery(ctx, "update", "service update requires recovery", err)
 	}
-	if _, err = waitHealthy(ctx, c.Engine, b.ServiceID, op.ID, n, startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
+	if _, err = waitHealthy(ctx, c.rollout(), b.ServiceID, op.ID, n, startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
 		return c.runtimeRecovery(ctx, "health", "service health requires recovery", err)
 	}
-	if err = waitDrain(ctx, c.Engine, b.ServiceID, op.ID); err != nil {
+	if err = waitDrain(ctx, c.rollout(), b.ServiceID, op.ID); err != nil {
 		return c.runtimeRecovery(ctx, "drain", "service drain requires recovery", err)
 	}
 	// Scaling to or from zero leaves Swarm with no tasks to replace and no update status to wait for.
@@ -449,7 +449,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		if err != nil {
 			return err
 		}
-		if _, err = waitHealthyTasks(ctx, c.Engine, match, v.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
+		if _, err = waitHealthyTasks(ctx, c.rollout(), match, v.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
 			return err
 		}
 	}
@@ -471,11 +471,25 @@ func redactOutput(output []byte, secrets [][]byte) string {
 	return string(bytes.ToValidUTF8(output, []byte("?")))
 }
 
-type inventoryEngine interface {
+// serviceInventory is the cluster's list of services a prune reads.
+type serviceInventory interface {
+	InventoryServices(context.Context) ([]engine.InventoryService, error)
+}
+
+// hostInventory is a host's images and containers a prune reads, and the image removal it makes.
+type hostInventory interface {
+	Host
 	InventoryImages(context.Context) ([]engine.InventoryImage, error)
 	InventoryContainers(context.Context) ([]engine.InventoryContainer, error)
-	InventoryServices(context.Context) ([]engine.InventoryService, error)
 	RemoveImageRef(context.Context, string) error
+}
+
+// inventories are the cluster's service inventory and the agent host's image and container inventory. ok is false when
+// either is missing.
+func (c *Controller) inventories() (services serviceInventory, host hostInventory, ok bool) {
+	services, sok := c.Engine.(serviceInventory)
+	host, hok := c.agentHostOr().(hostInventory)
+	return services, host, sok && hok
 }
 
 func pruneCandidates(owned []state.AcquiredImage, refs, ids map[string]bool) []state.AcquiredImage {
@@ -528,7 +542,7 @@ func (c *Controller) pruneNowWithForeign(ctx context.Context, foreignImages map[
 		return nil, "hook inventory unavailable"
 	}
 	if len(hooks) > 0 {
-		he := c.Engine.(hookPruner)
+		he := c.agentHostOr().(hookPruner)
 		for _, h := range hooks {
 			container, e := he.InspectContainer(ctx, h.ID)
 			if e != nil {
@@ -549,9 +563,9 @@ func (c *Controller) pruneNowWithForeign(ctx context.Context, foreignImages map[
 		}
 	}
 
-	e := c.Engine.(inventoryEngine)
+	_, e, _ := c.inventories()
 	for _, i := range candidates {
-		current, err := c.Engine.InspectImage(ctx, i.Ref)
+		current, err := e.InspectImage(ctx, i.Ref)
 		if err != nil || current.ID != i.ID {
 			return removed, "image identity changed"
 		}
@@ -595,7 +609,7 @@ func (c *Controller) foreignImages(ctx context.Context) (map[string]bool, error)
 }
 
 func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusions, foreignImages map[string]bool) ([]state.AcquiredImage, error) {
-	e, ok := c.Engine.(inventoryEngine)
+	se, e, ok := c.inventories()
 	if !ok || c.Store == nil {
 		return nil, errors.New("image inventory unavailable")
 	}
@@ -611,7 +625,7 @@ func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusi
 	if err != nil {
 		return nil, inventoryFailure(err, "container inventory unavailable")
 	}
-	services, err := e.InventoryServices(ctx)
+	services, err := se.InventoryServices(ctx)
 	if err != nil {
 		return nil, inventoryFailure(err, "service inventory unavailable")
 	}
@@ -740,53 +754,60 @@ func (c *Controller) execKind(ctx context.Context, req Request) (manifest.Manife
 	return m, compose, nil
 }
 
+// execTarget is where an exec runs: the container, the stable name a plan shows (the bound service, or the Compose project
+// and service), and the host that runs the container.
+type execTarget struct {
+	container string
+	name      string
+	host      Host
+}
+
 // execTarget finds the container an exec runs in, and names where it runs: the bound Swarm service of the role for an image
 // app, or the Compose project and service of the container for a Compose app. The name is what a plan shows, so it stays the
-// same when the container changes.
-func (c *Controller) execTarget(ctx context.Context, req Request) (string, string, error) {
+// same when the container or its server changes.
+func (c *Controller) execTarget(ctx context.Context, req Request) (execTarget, error) {
 	if len(req.Command) == 0 || req.Command[0] == "" {
-		return "", "", errors.New("command required")
+		return execTarget{}, errors.New("command required")
 	}
 	m, compose, err := c.execKind(ctx, req)
 	if err != nil {
-		return "", "", err
+		return execTarget{}, err
 	}
-	e, ok := c.Engine.(execEngine)
-	if !ok {
-		return "", "", errors.New("exec unavailable")
+	if c.Hosts == nil {
+		return execTarget{}, errHostsUnavailable
 	}
 	if compose {
 		return c.composeExecTarget(ctx, m, req)
 	}
 	b, err := c.operationBinding(ctx, req.App, req.Role)
 	if err != nil {
-		return "", "", err
+		return execTarget{}, err
 	}
 	live, err := c.Engine.InspectService(ctx, b.Name)
 	if err != nil || live.ID != b.ServiceID {
-		return "", "", errors.New("bound service unavailable")
+		return execTarget{}, errors.New("bound service unavailable")
 	}
 	if err = validateInheritedRuntime(live.Spec); err != nil {
-		return "", "", err
+		return execTarget{}, err
 	}
 	var spec struct {
 		Name         string
 		TaskTemplate json.RawMessage
 	}
 	if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != b.Name {
-		return "", "", errors.New("invalid service")
+		return execTarget{}, errors.New("invalid service")
 	}
 	match, err := c.boundTaskMatch(ctx, b, spec.TaskTemplate)
 	if err != nil {
-		return "", "", err
+		return execTarget{}, err
 	}
 	uptime, err := appliedRoleUptime(m.Apps[req.App], b.Role, live.Spec)
 	if err != nil {
-		return "", "", err
+		return execTarget{}, err
 	}
 	tasks, err := c.Engine.ServiceTasks(ctx, b.ServiceID)
 	if err != nil {
-		return "", "", errors.New("task inspection failed")
+		return execTarget{}, errors.New("task inspection failed")
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].Slot < tasks[j].Slot })
 	now := time.Now()
@@ -794,45 +815,57 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (string, strin
 		if !match.matches(task) || task.State != "running" || task.DesiredState != "running" || task.ContainerID == "" {
 			continue
 		}
+		h, err := c.taskHost(ctx, task)
+		if err != nil {
+			continue
+		}
+		e, ok := h.(execEngine)
+		if !ok {
+			continue
+		}
 		container, err := e.InspectContainer(ctx, task.ContainerID)
 		if err != nil || !container.Running || container.ID != task.ContainerID ||
 			match.generation != "" && container.Labels["kedgr.operation"] != match.generation {
 			continue
 		}
-		if ready, _ := taskReady(ctx, c.Engine, task, uptime, now); ready {
-			return task.ContainerID, b.Name, nil
+		if ready, _ := taskReady(ctx, c.rollout(), task, uptime, now); ready {
+			return execTarget{container: task.ContainerID, name: b.Name, host: h}, nil
 		}
 	}
-	return "", "", errors.New("healthy local container unavailable")
+	return execTarget{}, errors.New("healthy local container unavailable")
 }
 
 // composeExecTarget is the container a Compose app's exec runs in: the running container of the named service, or of the
 // app's only service. It is chosen by the rule scheduled jobs use. The target names the service of that container.
-func (c *Controller) composeExecTarget(ctx context.Context, m manifest.Manifest, req Request) (string, string, error) {
-	d, ok := c.Engine.(composeContainersEngine)
-	if !ok {
-		return "", "", errors.New("exec unavailable")
+func (c *Controller) composeExecTarget(ctx context.Context, m manifest.Manifest, req Request) (execTarget, error) {
+	h, err := c.agentHost()
+	if err != nil {
+		return execTarget{}, err
+	}
+	d, ok := h.(composeContainersEngine)
+	if _, exec := h.(execEngine); !ok || !exec {
+		return execTarget{}, errors.New("exec unavailable")
 	}
 	project := m.ComposeProject(c.Environment, req.App)
 	containers, err := d.ComposeContainers(ctx, project)
 	if err != nil {
-		return "", "", errors.New("container inspection failed")
+		return execTarget{}, errors.New("container inspection failed")
 	}
 	id, err := jobs.PickComposeContainer(containers, req.Service)
 	switch {
 	case errors.Is(err, jobs.ErrNoRunningContainer):
-		return "", "", Refusal(noRunningContainer(req.App, req.Service))
+		return execTarget{}, Refusal(noRunningContainer(req.App, req.Service))
 	case errors.Is(err, jobs.ErrSeveralServices):
-		return "", "", errExecServices
+		return execTarget{}, errExecServices
 	case err != nil:
-		return "", "", err
+		return execTarget{}, err
 	}
 	for _, ct := range containers {
 		if ct.ID == id {
-			return id, project + "/" + ct.Service, nil
+			return execTarget{container: id, name: project + "/" + ct.Service, host: h}, nil
 		}
 	}
-	return "", "", errors.New("container inspection failed")
+	return execTarget{}, errors.New("container inspection failed")
 }
 
 // noRunningContainer is the refusal of an exec whose Compose app has no running container of the service it names.
@@ -847,7 +880,7 @@ func (c *Controller) runExec(ctx context.Context, op state.Operation, actor Acto
 	if !actor.Admin {
 		return state.Outcome{State: "failed", Err: "administrator required"}
 	}
-	container, _, err := c.execTarget(ctx, req)
+	target, err := c.execTarget(ctx, req)
 	if err != nil {
 		var r Refusal
 		if errors.As(err, &r) {
@@ -862,11 +895,11 @@ func (c *Controller) runExec(ctx context.Context, op state.Operation, actor Acto
 	desired, err := json.Marshal(struct {
 		Command     []string `json:"command"`
 		ContainerID string   `json:"container_id"`
-	}{req.Command, container})
+	}{req.Command, target.container})
 	if err != nil {
 		return state.Outcome{State: "failed", Err: "exec preparation failed"}
 	}
-	intent := state.Intent{Ordinal: 30000, Kind: "exec", Name: container, Desired: desired}
+	intent := state.Intent{Ordinal: 30000, Kind: "exec", Name: target.container, Desired: desired}
 	if err = c.Store.RecordIntent(ctx, op.ID, intent); err != nil {
 		return state.Outcome{State: "failed", Err: "exec journal failed"}
 	}
@@ -875,7 +908,7 @@ func (c *Controller) runExec(ctx context.Context, op state.Operation, actor Acto
 	}
 	execCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	result, err := c.Engine.(execEngine).Exec(execCtx, container, req.Command)
+	result, err := target.host.(execEngine).Exec(execCtx, target.container, req.Command)
 	if err != nil {
 		return state.Outcome{State: "recovery_required", Err: "exec outcome uncertain"}
 	}
@@ -916,7 +949,7 @@ func (c *Controller) prunableHooks(ctx context.Context, acknowledgeMissing bool)
 	if len(hooks) == 0 {
 		return nil, nil
 	}
-	e, ok := c.Engine.(hookPruner)
+	e, ok := c.agentHostOr().(hookPruner)
 	if !ok {
 		return nil, errors.New("hook inventory unavailable")
 	}

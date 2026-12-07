@@ -60,7 +60,10 @@ func TestDeployRegistersNewAppJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		finish := make(chan struct{})
 		close(finish)
-		f.ctrl.Engine = &monitorDeployEngine{created: make(chan struct{}), finish: finish}
+		engine1 := &monitorDeployEngine{created: make(chan struct{}), finish: finish}
+		f.ctrl.Engine = engine1
+		f.ctrl.Hosts = hostOf(engine1)
+		f.ctrl.Hosts = hostOf(engine1)
 		t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
 		body := `{"app":"api","version":"` + apDigest + `","request_id":"deploy-new-job","manifest":` + withJob + `}`
 		w := f.callWithContext(t.Context(), http.MethodPost, "/deploys", apDeployToken, body)

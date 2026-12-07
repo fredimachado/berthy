@@ -53,6 +53,7 @@ func TestPostDeployCommandBackupUsesVerifiedImageAndMounts(t *testing.T) {
 			c, base, s := runFixture(t, old)
 			f := &jobFake{runFake: base, streamOut: "dump"}
 			c.Engine, c.Backups = f, realCommandBackup{c}
+			c.Hosts = hostOf(f)
 			m := runManifest("web")
 			role := m.Apps["web"].Roles["web"]
 			role.Volumes = []string{"newdata:/data"}
@@ -98,6 +99,7 @@ func TestPostDeployVolumeBackupRunsNewBeforeJob(t *testing.T) {
 	c, base, s := runFixture(t, old)
 	f := &jobFake{runFake: base}
 	c.Engine = f
+	c.Hosts = hostOf(f)
 	sched := &jobs.Scheduler{Env: "test", Store: s, Manifest: func(context.Context) (manifest.Manifest, error) { return old, nil }, Runner: jobs.RunnerFunc(c.RunJob)}
 	c.Backups = heldJobBackup{sched}
 	m := runManifest("web")
@@ -136,6 +138,7 @@ func TestPostDeployBackupOfAnotherAppUsesItsAppliedRelease(t *testing.T) {
 	c, base, s := runFixture(t, old)
 	f := &jobFake{runFake: base, streamOut: "dump"}
 	c.Engine, c.Backups = f, realCommandBackup{c}
+	c.Hosts = hostOf(f)
 	m := runManifest("web")
 	role = m.Apps["web"].Roles["web"]
 	role.Volumes = []string{"peer:/peer"}
@@ -163,7 +166,7 @@ func TestDeployPostCommandBackupRunsNewRelease(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
 	f := &jobFake{runFake: newRunFake(), streamOut: "dump"}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	c.Backups = realCommandBackup{c}
 	t.Cleanup(func() {
 		if err := c.Drain(context.Background()); err != nil {
@@ -241,6 +244,7 @@ func TestPostDeployBackupOfAnotherAppRunsNewBeforeJob(t *testing.T) {
 	}
 	f := &jobFake{runFake: base}
 	c.Engine = f
+	c.Hosts = hostOf(f)
 	scheduler := &jobs.Scheduler{Env: "test", Store: s, Manifest: func(context.Context) (manifest.Manifest, error) { return old, nil }, Runner: jobs.RunnerFunc(c.RunJob)}
 	backup := &crossAppJobBackup{scheduler: scheduler}
 	c.Backups = backup
@@ -279,7 +283,9 @@ func TestPostDeployVolumeBackupFailsAtOnceWhileACommandLeftRunningHoldsItsBefore
 	synctest.Test(t, func(t *testing.T) {
 		old := runManifest("web")
 		c, base, s := runFixture(t, old)
-		c.Engine = &jobFake{runFake: base}
+		engine1 := &jobFake{runFake: base}
+		c.Engine = engine1
+		c.Hosts = hostOf(engine1)
 		// The job ran from the applied manifest and timed out there.
 		old.Jobs = map[string]manifest.Job{"prepare": {App: "web", Role: "web", Command: []string{"prepare"}}}
 		started := 0

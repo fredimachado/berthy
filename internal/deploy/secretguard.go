@@ -86,7 +86,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 		}
 		var names []string
 		if a.Kind == "compose" {
-			ce, ok := c.Engine.(composeEngine)
+			ce, ok := c.agentHostOr().(composeEngine)
 			if !ok {
 				return fail()
 			}
@@ -97,7 +97,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 			if len(containers) > 0 {
 				return &GuardFinding{App: app}, nil
 			}
-			pe, ok := c.Engine.(projectVolumeEngine)
+			pe, ok := c.agentHostOr().(projectVolumeEngine)
 			if !ok {
 				return fail()
 			}
@@ -142,7 +142,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 			}
 		}
 		if len(names) > 0 {
-			if _, ok := c.Engine.(interface {
+			if _, ok := c.agentHostOr().(interface {
 				VolumeExists(context.Context, string) (bool, error)
 			}); !ok {
 				return fail()

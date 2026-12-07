@@ -30,7 +30,7 @@ func TestMappedSecretGivesItsVariableTheSecretsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &boundFake{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	m := mappedManifest(manifest.SecretVar{Var: "DATABASE_URL", Secret: "API_DATABASE_URL"})
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "mapped", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}})
 	if op.State != "succeeded" {
@@ -56,7 +56,8 @@ func TestMappedSecretGivesItsVariableTheSecretsValue(t *testing.T) {
 func TestMappedSecretMustBeStoredBeforeThePlan(t *testing.T) {
 	s := openStore(t)
 	ctx := context.Background()
-	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine1 := &boundFake{}
+	c := &Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	req := Request{DeployRequest: api.DeployRequest{App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mappedManifest(manifest.SecretVar{Var: "DATABASE_URL", Secret: "API_DATABASE_URL"})}}
 	admin := Actor{ID: "admin", Admin: true}
 	if _, err := c.Plan(ctx, admin, req); err == nil || err.Error() != "secret API_DATABASE_URL is not set" {

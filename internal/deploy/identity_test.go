@@ -61,7 +61,8 @@ func TestTagDeployGivesItsServiceTheIdentity(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
 	digest := "sha256:" + strings.Repeat("c", 64)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: f, digest: digest}, Store: s, Environment: "test"}
+	engine1 := tagResolver{engineAndHost: f, digest: digest}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(map[string]string{"MODE": "fast"})}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
@@ -81,7 +82,7 @@ func TestDigestDeployHasAnEmptyVersion(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
 	digest := "sha256:" + strings.Repeat("d", 64)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "digest", App: "web", Version: digest, Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
@@ -102,7 +103,7 @@ func TestRollbackGivesTheIdentityOfTheReleaseItReturnsTo(t *testing.T) {
 	seedTaggedRelease(t, s, "older", "sha256:"+strings.Repeat("a", 64), "v1.0.1")
 	seedTaggedRelease(t, s, "current", "sha256:"+strings.Repeat("b", 64), "v1.0.2", boundBinding("legacy-web", "old-id"))
 	f := &boundFake{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
@@ -127,7 +128,8 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := openStore(t)
 			e := &positiveEngine{}
-			c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: dockerSpecs{e}, digest: digest}, Store: s, Environment: "test"}
+			engine2 := tagResolver{engineAndHost: dockerSpecs{e}, digest: digest}
+			c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}
 			first := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tag", App: "web", Version: "v1.0.2", Manifest: dockerManifest(nil)}})
 			if first.State != "succeeded" {
 				t.Fatalf("first deploy %s: %s", first.State, first.Err)
@@ -157,7 +159,8 @@ func TestDeploysThatKeepTheVersionGiveTheSameEnvironment(t *testing.T) {
 // TestExecutionRefusesAnImageWithoutADigest: an image with no digest has no KEDGR_IMAGE_DIGEST to give, so it is refused
 // rather than run with an empty one.
 func TestExecutionRefusesAnImageWithoutADigest(t *testing.T) {
-	c := &Controller{Engine: &boundFake{}, Environment: "test"}
+	engine3 := &boundFake{}
+	c := &Controller{Engine: engine3, Hosts: hostOf(engine3), Environment: "test"}
 	if _, err := c.prepareExecution(context.Background(), Request{DeployRequest: api.DeployRequest{App: "web", Manifest: dockerManifest(nil)}}, Plan{Image: "example/web:v1.0.2"}); err == nil {
 		t.Fatal("an image without a digest was prepared")
 	}

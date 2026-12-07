@@ -12,6 +12,10 @@ import (
 
 type uptimeHealthSequence struct{ *seqHealth }
 
+func (u uptimeHealthSequence) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return u.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (uptimeHealthSequence) InspectContainerHealth(context.Context, string) (string, error) {
 	return "none", nil
 }

@@ -301,7 +301,7 @@ func TestSchemaRevertToAnImageReleaseOfADesignatedAppPullsNothing(t *testing.T) 
 	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true, TargetRelease: releaseID(t, s, oldImage)}}
 	op := admitRevert(t, s)
 	f := &prunedRevertFake{revertFake: newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1")}
-	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+	c := &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	admin := Actor{ID: "admin", Admin: true}
 	var refusal Refusal
 	if _, err := c.Plan(ctx, admin, req); !errors.As(err, &refusal) || string(refusal) != statefulDropBlocker("app") {

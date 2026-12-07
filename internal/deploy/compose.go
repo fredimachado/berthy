@@ -112,7 +112,7 @@ func (c *Controller) composeReady() error {
 	if c.Compose == nil || c.StateDir == "" || c.Store == nil {
 		return errComposeUnavailable
 	}
-	if _, ok := c.Engine.(composeEngine); !ok {
+	if _, ok := c.agentHostOr().(composeEngine); !ok {
 		return errComposeUnavailable
 	}
 	return nil
@@ -732,7 +732,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose containers"
-	ce, ok := c.Engine.(composeEngine)
+	ce, ok := c.agentHostOr().(composeEngine)
 	if !ok {
 		return composeChecked{}, errComposeUnavailable
 	}
@@ -757,7 +757,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose volumes"
-	inspector, _ := c.Engine.(interface {
+	inspector, _ := c.agentHostOr().(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
 	// inspected holds what Docker reports by volume name, so each volume is inspected once; a volume Docker does not hold
@@ -1067,7 +1067,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		err = errComposeUp
 	} else if checked.Guarded {
 		// Read the expectations again: up may have pulled a newer image for the same reference.
-		after, e1 := c.Engine.(composeEngine).ComposeContainers(upCtx, project)
+		after, e1 := c.agentHostOr().(composeEngine).ComposeContainers(upCtx, project)
 		want, e2 := c.composeExpectations(upCtx, checked.Config)
 		switch {
 		case e1 != nil || e2 != nil:
@@ -1153,7 +1153,7 @@ type composeInspector interface {
 }
 
 func (c *Controller) observeCompose(ctx context.Context, services map[string][]api.Replica, upStarted time.Time) map[string][]composeObservation {
-	inspector, _ := c.Engine.(composeInspector)
+	inspector, _ := c.agentHostOr().(composeInspector)
 	observations := make(map[string][]composeObservation, len(services))
 	for name, replicas := range services {
 		for _, replica := range replicas {
@@ -1242,7 +1242,7 @@ func (c *Controller) composeRestartFailure(ctx context.Context, name, id string,
 	if live.ExitCode != nil && (live.State == "restarting" || live.State == "exited" || live.State == "dead") {
 		return composeExitFailure(name, *live.ExitCode)
 	}
-	if history, ok := c.Engine.(interface {
+	if history, ok := c.agentHostOr().(interface {
 		LastContainerExitCode(context.Context, string, time.Time, time.Time) (int, bool, error)
 	}); ok && id != "" {
 		if code, found, err := history.LastContainerExitCode(ctx, id, since, until); err == nil && found {

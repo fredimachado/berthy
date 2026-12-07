@@ -155,7 +155,7 @@ func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor
 	if !actor.Admin {
 		return state.Outcome{State: "failed", Err: "administrator required"}
 	}
-	e, ok := c.Engine.(runEngine)
+	e, ok := c.agentHostOr().(runEngine)
 	if !ok {
 		return state.Outcome{State: "failed", Err: "one-off containers unavailable"}
 	}

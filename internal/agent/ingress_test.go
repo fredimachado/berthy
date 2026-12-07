@@ -23,7 +23,7 @@ import (
 const ingressTestCFToken = "cf-test-token-not-real"
 
 // planEngine answers the one Docker call a dry run makes, the overlay network check.
-type planEngine struct{ deploy.Engine }
+type planEngine struct{ deployEngineHost }
 
 func (planEngine) InspectNetwork(_ context.Context, name string) (engine.Network, error) {
 	return engine.Network{ID: "net", Name: name, Driver: "overlay", Scope: "swarm", Attachable: true}, nil
@@ -125,7 +125,8 @@ func TestIngressAdminDryRunReturnsThePlanWithoutWriting(t *testing.T) {
 	t.Cleanup(srv.Close)
 	adminToken := "bty.demo.lab." + strings.Repeat("c", 64)
 	cfg := Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(adminToken), Scope: "admin"}}}
-	ctrl := &deploy.Controller{Engine: planEngine{}, Store: s, Environment: "lab", CloudflareURL: srv.URL + "/client/v4"}
+	engine1 := planEngine{}
+	ctrl := &deploy.Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "lab", CloudflareURL: srv.URL + "/client/v4"}
 	h := NewDeploymentHandler(cfg, nil, nil, ctrl)
 	r := httptest.NewRequest("POST", "/v1/projects/demo/environments/lab/ingress/apply", strings.NewReader(string(ingressTestRequest(t, false))))
 	r.Header.Set("Authorization", "Bearer "+adminToken)

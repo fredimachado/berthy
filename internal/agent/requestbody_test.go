@@ -129,7 +129,9 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
-		f.ctrl.Engine = gateEngine{}
+		engine1 := gateEngine{}
+		f.ctrl.Engine = engine1
+		f.ctrl.Hosts = hostOf(engine1)
 		for _, name := range []string{"PASSWORD", "API_TOKEN", "ACCESS", "SECRET"} {
 			if err := f.s.PutSecret(context.Background(), state.Actor{ID: "human"}, state.SecretInfo{Name: name}, []byte("value")); err != nil {
 				t.Fatal(err)
@@ -163,7 +165,9 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
-		f.ctrl.Engine = &generateComposeEngine{volumes: map[string]bool{}}
+		engine2 := &generateComposeEngine{volumes: map[string]bool{}}
+		f.ctrl.Engine = engine2
+		f.ctrl.Hosts = hostOf(engine2)
 		w := f.call("POST", "/secrets/generate", apAdminToken, string(b))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"action":"secret generate"`) {
 			t.Fatalf("generate: %d %s", w.Code, w.Body.String())
@@ -347,6 +351,7 @@ func TestAgentLogOmitsRequestSecrets(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
 	engine := &finalReasonEngine{store: f.s, foreign: true}
 	f.ctrl.Engine = engine
+	f.ctrl.Hosts = hostOf(engine)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", f.cfg.Project, "environment", f.cfg.Environment)
 	f.ctrl.Log = logger

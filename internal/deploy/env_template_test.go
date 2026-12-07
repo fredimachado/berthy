@@ -42,7 +42,7 @@ func TestImageDeployGivesTheContainerTheFilledTemplate(t *testing.T) {
 	s := openStore(t)
 	putSecret(t, s, "POSTGRES_PASSWORD", "pg-s3cret")
 	f := &boundFake{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tpl", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
@@ -73,7 +73,7 @@ func TestImageDeployGivesTheContainerTheFilledTemplate(t *testing.T) {
 func TestAMissingTemplateSecretStopsTheDeployBeforeAnyChange(t *testing.T) {
 	s := openStore(t)
 	f := &boundFake{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "missing", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}}
 	want := "secret POSTGRES_PASSWORD is not set"
 	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req)
@@ -94,7 +94,8 @@ func TestAMissingTemplateSecretStopsTheDeployBeforeAnyChange(t *testing.T) {
 // error, which the deploy reports as an internal failure and not as a missing secret.
 func TestAStoreFailureIsNotAMissingSecret(t *testing.T) {
 	s := openStore(t)
-	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine1 := &boundFake{}
+	c := &Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	if _, err := c.workloadSecret(context.Background(), "ABSENT"); err == nil || err.Error() != "secret ABSENT is not set" {
 		t.Fatalf("absent secret: %v", err)
 	}
@@ -131,7 +132,8 @@ func TestPublicMessageNamesOnlyAValidSecret(t *testing.T) {
 func TestTheFilledTemplateIsRedactedAsAWhole(t *testing.T) {
 	s := openStore(t)
 	putSecret(t, s, "POSTGRES_PASSWORD", "pg-s3cret")
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine2 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}
 	if op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "tpl", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: templateManifest()}}); op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
 	}

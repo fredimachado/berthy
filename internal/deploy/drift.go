@@ -74,7 +74,11 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 		return nil, nil, err
 	}
 	// The release's image is read, never pulled: an image that is not here cannot be what runs.
-	img, err := c.Engine.InspectImage(ctx, prepared.Image)
+	h, err := c.agentHost()
+	if err != nil {
+		return nil, nil, err
+	}
+	img, err := h.InspectImage(ctx, prepared.Image)
 	if err != nil {
 		return nil, nil, errors.New("release image unavailable")
 	}

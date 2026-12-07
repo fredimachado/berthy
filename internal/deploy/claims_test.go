@@ -38,6 +38,7 @@ func TestDeployRefusesAServiceNameAnotherEnvironmentHolds(t *testing.T) {
 	c.Store = openStore(t)
 	e := &positiveEngine{}
 	c.Engine = e
+	c.Hosts = hostOf(e)
 	c.Reserve = func(context.Context, []state.Claim) ([]state.Claim, error) { return nil, Refusal(want) }
 	app := req.Manifest.Apps["api"]
 	one := 1
@@ -370,7 +371,8 @@ func TestRemovalReleasesAServiceConfirmedGone(t *testing.T) {
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: &positiveEngine{}}
+	engine1 := &positiveEngine{}
+	c := Controller{Store: s, Engine: engine1, Hosts: hostOf(engine1)}
 	if err := c.deleteBoundService(ctx, state.Intent{Name: "gone", ServiceID: "id"}); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +390,7 @@ func TestRemoveWithoutVolumesKeepsTheVolumesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	docker := &volumeDocker{loggedEngine: &loggedEngine{calls: &callLog{}}, volumes: map[string]string{"data": ""}}
-	c := Controller{Store: s, Engine: docker}
+	c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker)}
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "admin", Kind: "remove", App: "app", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +428,7 @@ func TestRemoveWithVolumesReleasesTheVolumesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	docker := &volumeDocker{loggedEngine: &loggedEngine{calls: &callLog{}}, volumes: map[string]string{"data": ""}}
-	c := Controller{Store: s, Engine: docker}
+	c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker)}
 	op, _, err := s.Admit(ctx, state.Admission{RequestID: "r", ActorID: "admin", Kind: "remove", App: "app", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -465,7 +467,8 @@ func TestRemoveReleasesTheClaimOfAServiceAlreadyGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
+	engine2 := &positiveEngine{}
+	c := Controller{Store: s, Engine: engine2, Hosts: hostOf(engine2), Environment: "test"}
 	out := c.runRemove(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{App: "api"}})
 	if out.State != "succeeded" {
 		t.Fatalf("remove: %+v", out)
@@ -617,7 +620,8 @@ func (e *failedFirstDeployEngine) VolumeExists(context.Context, string) (bool, e
 func TestAFailedFirstDeployKeepsItsNames(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Store: s, Engine: &failedFirstDeployEngine{positiveEngine: &positiveEngine{}}, Project: "shop", Environment: "test"}
+	engine3 := &failedFirstDeployEngine{positiveEngine: &positiveEngine{}}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Store: s, Engine: engine3, Hosts: hostOf(engine3), Project: "shop", Environment: "test"}
 	c.Reserve = func(ctx context.Context, claims []state.Claim) ([]state.Claim, error) {
 		return s.AddClaimsNew(ctx, claims)
 	}
@@ -654,7 +658,7 @@ func TestFailedRestoreBeforeCreatingVolumeKeepsClaim(t *testing.T) {
 			s := openStore(t)
 			docker := newComposeDocker()
 			docker.volumes["restored-1"] = exists
-			c := Controller{Store: s, Engine: docker, Environment: "test", Restorer: &fakeRestorer{err: errors.New("failed")}}
+			c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker), Environment: "test", Restorer: &fakeRestorer{err: errors.New("failed")}}
 			c.Reserve = func(ctx context.Context, claims []state.Claim) ([]state.Claim, error) {
 				return s.AddClaimsNew(ctx, claims)
 			}
@@ -782,7 +786,7 @@ func TestSchemaRevertChecksRollbackNamesBeforeImageWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	spy := &schemaRevertImageSpy{revertFake: newRevertFake(s, "", nil)}
-	c := Controller{Store: s, Engine: spy, Environment: "test"}
+	c := Controller{Store: s, Engine: spy, Hosts: hostOf(spy), Environment: "test"}
 	claim := state.Claim{Kind: state.ClaimService, Name: "proj-test-app-web"}
 	c.Foreign = func(context.Context) (Foreign, error) { return Foreign{Claims: map[state.Claim]bool{claim: true}}, nil }
 	c.Reserve = func(context.Context, []state.Claim) ([]state.Claim, error) {
@@ -831,7 +835,9 @@ func TestComposeDownReleasesOnlyNetworksConfirmedGone(t *testing.T) {
 	runner := &fakeCompose{config: `{"services":{"database":{"image":"alpine"}},"networks":{"gone":{"name":"compose-net"},"kept":{"name":"external-net","external":true}}}`, hashes: hashOne}
 	docker := newComposeDocker()
 	c, s := composeController(t, runner, docker)
-	c.Engine = &removedComposeNetworkEngine{composeDocker: docker}
+	engine4 := &removedComposeNetworkEngine{composeDocker: docker}
+	c.Engine = engine4
+	c.Hosts = hostOf(engine4)
 	claims := []state.Claim{{Kind: state.ClaimComposeProject, Name: "project"}, {Kind: state.ClaimNetwork, Name: "compose-net"}, {Kind: state.ClaimNetwork, Name: "external-net"}}
 	if err := s.AddClaims(ctx, claims); err != nil {
 		t.Fatal(err)
@@ -967,7 +973,7 @@ func TestVolumeRemovalReservesAcrossRetries(t *testing.T) {
 		}
 	}
 	docker := &volumeRetryBarrier{volumeDocker: &volumeDocker{loggedEngine: &loggedEngine{calls: &callLog{}}, volumes: map[string]string{"data": ""}}, first: make(chan struct{}), resume: make(chan struct{})}
-	c := Controller{Store: a, Engine: docker, Reserve: reserve(a, b), Foreign: func(ctx context.Context) (Foreign, error) {
+	c := Controller{Store: a, Engine: docker, Hosts: hostOf(docker), Reserve: reserve(a, b), Foreign: func(ctx context.Context) (Foreign, error) {
 		held, err := b.Claims(ctx)
 		f := Foreign{Claims: map[state.Claim]bool{}}
 		for _, cl := range held {
@@ -1011,12 +1017,12 @@ func TestComposeDownReservesBeforeDockerChanges(t *testing.T) {
 
 type composeNetworkInventory struct {
 	*composeDocker
-	path string
+	project string
 }
 
-func (d *composeNetworkInventory) Get(_ context.Context, path string, out any) error {
-	d.path = path
-	return json.Unmarshal([]byte(`[{"Name":"managed-net"}]`), out)
+func (d *composeNetworkInventory) ProjectNetworks(_ context.Context, project string) ([]string, error) {
+	d.project = project
+	return []string{"managed-net"}, nil
 }
 func TestComposeDownInventoriesManagedNetworksWithoutFiles(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
@@ -1024,6 +1030,7 @@ func TestComposeDownInventoriesManagedNetworksWithoutFiles(t *testing.T) {
 	c, _ := composeController(t, runner, base)
 	docker := &composeNetworkInventory{composeDocker: base}
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) {
 		if slices.Contains(claims, state.Claim{Kind: state.ClaimNetwork, Name: "managed-net"}) {
 			return nil, Refusal("name managed-net is taken by another project or environment on this server")
@@ -1034,8 +1041,8 @@ func TestComposeDownInventoriesManagedNetworksWithoutFiles(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "name managed-net is taken") {
 		t.Fatalf("down: %v", err)
 	}
-	if !strings.HasPrefix(docker.path, "/networks?") || !strings.Contains(docker.path, "com.docker.compose.project") {
-		t.Fatalf("inventory path: %s", docker.path)
+	if docker.project != "shared" {
+		t.Fatalf("networks of project %q, want shared", docker.project)
 	}
 	if len(downRuns(runner)) != 0 {
 		t.Fatal("down ran")
@@ -1049,7 +1056,9 @@ func TestComposeDownKeepsExternalNetworkClaims(t *testing.T) {
 	runner := &fakeCompose{config: `{"services":{"database":{"image":"alpine"}},"networks":{"ext":{"name":"external-net","external":true}}}`, hashes: hashOne}
 	base := newComposeDocker()
 	c, s := composeController(t, runner, base)
-	c.Engine = &composeNetworkInventory{composeDocker: base}
+	engine5 := &composeNetworkInventory{composeDocker: base}
+	c.Engine = engine5
+	c.Hosts = hostOf(engine5)
 	c.Reserve = s.AddClaimsNew
 	if err := os.MkdirAll(c.composeDir("shared"), 0700); err != nil {
 		t.Fatal(err)
@@ -1078,7 +1087,8 @@ func TestFirstDeployRefusesExistingServiceAndKeepsItsClaim(t *testing.T) {
 	if err := s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 10000, Kind: "oneoff", Desired: json.RawMessage(`{"HostConfig":{"Mounts":[]}}`)}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Store: s, Engine: &positiveEngine{spec: json.RawMessage(`{"Name":"shop-test-api-web"}`)}, Environment: "test"}
+	engine6 := &positiveEngine{spec: json.RawMessage(`{"Name":"shop-test-api-web"}`)}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Store: s, Engine: engine6, Hosts: hostOf(engine6), Environment: "test"}
 	c.Reserve = func(ctx context.Context, claims []state.Claim) ([]state.Claim, error) {
 		return s.AddClaimsNew(ctx, claims)
 	}
@@ -1152,7 +1162,8 @@ func TestRecoveryKeepsClaimsWhenAbsenceCannotBeConfirmed(t *testing.T) {
 	if err = s.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: &unknownClaimEngine{positiveEngine: &positiveEngine{}}}
+	engine7 := &unknownClaimEngine{positiveEngine: &positiveEngine{}}
+	c := Controller{Store: s, Engine: engine7, Hosts: hostOf(engine7)}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1174,7 +1185,7 @@ func TestRemovalSettlesClaimOfAlreadyAbsentDeclaredVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	docker := &volumeDocker{loggedEngine: &loggedEngine{calls: &callLog{}}, volumes: map[string]string{}}
-	c := Controller{Store: s, Engine: docker, Environment: "test", Reserve: s.AddClaimsNew}
+	c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker), Environment: "test", Reserve: s.AddClaimsNew}
 	app := manifest.App{Kind: "image", Roles: map[string]manifest.Role{"web": {Volumes: []string{"data:/data"}}}}
 	r := &removal{m: manifest.Manifest{Project: "shop"}, app: app, plan: RemovePlan{Kind: "image"}}
 	journal := 0
@@ -1205,7 +1216,8 @@ func TestDestroySweepsAbsentClaimsButKeepsEnvironmentNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: &missingNetworkDestroyEngine{&failedFirstDeployEngine{positiveEngine: &positiveEngine{}}}, Project: "shop", Environment: "test"}
+	engine8 := &missingNetworkDestroyEngine{&failedFirstDeployEngine{positiveEngine: &positiveEngine{}}}
+	c := Controller{Store: s, Engine: engine8, Hosts: hostOf(engine8), Project: "shop", Environment: "test"}
 	out := c.runDestroy(ctx, op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Confirm: c.id().String()}})
 	if out.State != "succeeded" {
 		t.Fatalf("destroy: %+v", out)
@@ -1219,7 +1231,8 @@ func TestDestroySweepsAbsentClaimsButKeepsEnvironmentNetwork(t *testing.T) {
 func TestApplyDoesNotCreateAnOperation(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
-	c := Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
+	engine9 := &positiveEngine{}
+	c := Controller{Store: s, Engine: engine9, Hosts: hostOf(engine9), Environment: "test"}
 	req := ApplyRequest{Manifest: dockerManifest(nil), DryRun: true}
 	dry, err := c.ApplySettings(ctx, Actor{ID: "actor"}, req)
 	if err != nil {
@@ -1256,7 +1269,7 @@ func TestFailedRestoreReleasesOnlyItsAddedRemovedVolume(t *testing.T) {
 			}
 			docker := newComposeDocker()
 			docker.volumes["restored-1"] = false
-			c := Controller{Store: s, Engine: docker, Environment: "test", Restorer: &fakeRestorer{err: errors.Join(errors.New("failed"), backup.ErrRestoreVolumeRemoved)}, Reserve: s.AddClaimsNew}
+			c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker), Environment: "test", Restorer: &fakeRestorer{err: errors.Join(errors.New("failed"), backup.ErrRestoreVolumeRemoved)}, Reserve: s.AddClaimsNew}
 			op, _, err := s.Admit(ctx, state.Admission{RequestID: "restore", ActorID: "admin", Kind: "restore", PublicRequest: []byte(`{}`)})
 			if err != nil {
 				t.Fatal(err)
@@ -1297,7 +1310,7 @@ func TestRecoveryDoesNotReserveOrReleaseClaims(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			c := Controller{Store: s, Engine: docker, Reserve: func(context.Context, []state.Claim) ([]state.Claim, error) { calls++; return nil, nil }, FinishReservation: func(context.Context, []state.Claim, []state.Claim, []state.Claim) error { calls++; return nil }}
+			c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker), Reserve: func(context.Context, []state.Claim) ([]state.Claim, error) { calls++; return nil, nil }, FinishReservation: func(context.Context, []state.Claim, []state.Claim, []state.Claim) error { calls++; return nil }}
 			if err = c.Recover(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -1335,7 +1348,9 @@ func TestRepeatedComposeRemoveReleasesPreviouslyLeasedManagedNetwork(t *testing.
 	ctx := context.Background()
 	c, s, runner, docker := composeRemoveFixtureWithStore(t, false, openDurableStore(t))
 	runner.config = `{"services":{"database":{"image":"alpine"}},"networks":{"managed":{"name":"compose-net"},"external":{"name":"external-net","external":true}}}`
-	c.Engine = &removedComposeNetworkEngine{docker}
+	engine10 := &removedComposeNetworkEngine{docker}
+	c.Engine = engine10
+	c.Hosts = hostOf(engine10)
 	c.Reserve = s.AddClaimsNew
 	managed := state.Claim{Kind: state.ClaimNetwork, Name: "compose-net"}
 	external := state.Claim{Kind: state.ClaimNetwork, Name: "external-net"}
@@ -1384,7 +1399,9 @@ func TestFailedComposeRemovalKeepsClaims(t *testing.T) {
 	c, s, runner, docker := composeRemoveFixture(t, false)
 	runner.config = `{"services":{"database":{"image":"alpine"}},"networks":{"managed":{"name":"compose-net"}}}`
 	runner.downErr = errors.New("down failed")
-	c.Engine = &removedComposeNetworkEngine{docker}
+	engine11 := &removedComposeNetworkEngine{docker}
+	c.Engine = engine11
+	c.Hosts = hostOf(engine11)
 	c.Reserve = s.AddClaimsNew
 	claim := state.Claim{Kind: state.ClaimNetwork, Name: "compose-net"}
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
@@ -1407,7 +1424,9 @@ func TestRetryReleasesNetworkInventoriedBeforeInterruptedDown(t *testing.T) {
 	ctx := context.Background()
 	c, s, runner, docker := composeRemoveFixtureWithStore(t, false, openDurableStore(t))
 	runner.config = `{"services":{"database":{"image":"alpine"}}}`
-	c.Engine = &removedComposeNetworkEngine{docker}
+	engine12 := &removedComposeNetworkEngine{docker}
+	c.Engine = engine12
+	c.Hosts = hostOf(engine12)
 	c.Reserve = s.AddClaimsNew
 	claim := state.Claim{Kind: state.ClaimNetwork, Name: "compose-net"}
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
@@ -1609,7 +1628,8 @@ func TestDestroySweepKeepsComposeClaimOfAppliedApp(t *testing.T) {
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: rel}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: newComposeDocker(), Environment: "test"}
+	engine13 := newComposeDocker()
+	c := Controller{Store: s, Engine: engine13, Hosts: hostOf(engine13), Environment: "test"}
 	if err = c.sweepClaims(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1633,7 +1653,8 @@ func TestComposeClaimIsKeptWhenAppliedReleaseCannotBeRead(t *testing.T) {
 	if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "beta", Digest: "digest", Manifest: []byte(`{}`)}}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: newComposeDocker(), Environment: "test"}
+	engine14 := newComposeDocker()
+	c := Controller{Store: s, Engine: engine14, Hosts: hostOf(engine14), Environment: "test"}
 	c.settle(ctx, []state.Claim{claim})
 	held, err := s.Claims(ctx)
 	if err != nil || !slices.Contains(held, claim) {
@@ -1688,7 +1709,9 @@ func (e composeNetworkIDLookup) InspectNetwork(context.Context, string) (engine.
 func TestComposeRejectsEnvironmentNetworkID(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	c, _ := composeController(t, runner, newComposeDocker())
-	c.Engine = composeNetworkIDLookup{newComposeDocker()}
+	engine15 := composeNetworkIDLookup{newComposeDocker()}
+	c.Engine = engine15
+	c.Hosts = hostOf(engine15)
 	m := composeApp(false)
 	m.Network = "peerid"
 	_, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("id", composeFileOne, m))
@@ -1763,7 +1786,9 @@ func (e composeModeIDLookup) InspectNetwork(ctx context.Context, name string) (e
 func TestComposeNetworkModeRejectsNetworkID(t *testing.T) {
 	runner := &fakeCompose{config: `{"services":{"database":{"image":"alpine","network_mode":"peerid"}}}`, hashes: hashOne}
 	c, _ := composeController(t, runner, newComposeDocker())
-	c.Engine = composeModeIDLookup{newComposeDocker()}
+	engine16 := composeModeIDLookup{newComposeDocker()}
+	c.Engine = engine16
+	c.Hosts = hostOf(engine16)
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("mode-id", composeFileOne, composeApp(false))); err == nil {
 		t.Fatal("accepted network ID in network_mode")
 	}
@@ -1786,7 +1811,9 @@ func TestComposeDefaultNetworkModeNeedsNoLookupOrClaim(t *testing.T) {
 func TestComposeExternalNetworkRejectsNetworkID(t *testing.T) {
 	runner := &fakeCompose{config: `{"services":{"database":{"image":"alpine"}},"networks":{"peer":{"name":"peerid","external":true}}}`, hashes: hashOne}
 	c, s := composeController(t, runner, newComposeDocker())
-	c.Engine = composeModeIDLookup{newComposeDocker()}
+	engine17 := composeModeIDLookup{newComposeDocker()}
+	c.Engine = engine17
+	c.Hosts = hostOf(engine17)
 	req := composeReq("external-id", composeFileOne, composeApp(false))
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req); err == nil {
 		t.Fatal("plan accepted network ID")
@@ -1812,7 +1839,8 @@ func assertComposeNetworkRefusal(t *testing.T, c *Controller, s *state.Store, ru
 
 func TestComposeAllowsNewNetwork(t *testing.T) {
 	cfg := composeConfigFile{Networks: map[string]composeConfigVolume{"new": {Name: "new-net"}}}
-	c := &Controller{Engine: &composeNetworkInventory{}}
+	engine18 := &composeNetworkInventory{}
+	c := &Controller{Engine: engine18, Hosts: hostOf(engine18)}
 	if err := c.checkComposeNetworkModes(context.Background(), cfg); err != nil {
 		t.Fatalf("new network: %v", err)
 	}
@@ -1829,7 +1857,9 @@ func (e nonAttachableComposeNetwork) InspectNetwork(ctx context.Context, name st
 func TestComposeRejectsNonAttachableEnvironmentNetwork(t *testing.T) {
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	c, s := composeController(t, runner, newComposeDocker())
-	c.Engine = nonAttachableComposeNetwork{newComposeDocker()}
+	engine19 := nonAttachableComposeNetwork{newComposeDocker()}
+	c.Engine = engine19
+	c.Hosts = hostOf(engine19)
 	req := composeReq("non-attachable", composeFileOne, composeApp(false))
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req); err == nil {
 		t.Fatal("non-attachable network accepted")
@@ -1886,7 +1916,8 @@ func TestClaimCleanupReportsWriteFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			var output bytes.Buffer
-			c := Controller{Store: store, Engine: newComposeDocker(), Log: slog.New(slog.NewJSONHandler(&output, nil))}
+			engine20 := newComposeDocker()
+			c := Controller{Store: store, Engine: engine20, Hosts: hostOf(engine20), Log: slog.New(slog.NewJSONHandler(&output, nil))}
 			if mode != "release claims" {
 				c.FinishReservation = func(context.Context, []state.Claim, []state.Claim, []state.Claim) error {
 					return errors.New("secret store detail")

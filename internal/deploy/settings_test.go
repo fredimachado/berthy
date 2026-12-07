@@ -32,7 +32,8 @@ func withChat(chat string) manifest.Manifest {
 
 func TestADeployWritesTheSettingsAndARollbackDoesNot(t *testing.T) {
 	s := openStore(t)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{}, Store: s, Environment: "test"}
+	engine1 := &positiveEngine{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "deploy-1", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "c1", Manifest: withChat("1")}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)

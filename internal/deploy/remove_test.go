@@ -33,7 +33,7 @@ func (e *serviceDeleteDeadlineEngine) DeleteService(ctx context.Context, id stri
 func TestDeleteBoundServiceSetsCommitDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := &serviceDeleteDeadlineEngine{positiveEngine: &positiveEngine{spec: json.RawMessage(`{"Name":"svc"}`)}}
-		c := Controller{Store: openStore(t), Engine: e}
+		c := Controller{Store: openStore(t), Engine: e, Hosts: hostOf(e)}
 		started := time.Now()
 		if err := c.deleteBoundService(t.Context(), state.Intent{Name: "svc", ServiceID: "id"}); err != nil {
 			t.Fatal(err)
@@ -117,6 +117,7 @@ func newRemoveFixtureWithStore(t *testing.T, s *state.Store) *removeFixture {
 	f := newIngressFixtureWithStore(t, s)
 	docker := &volumeDocker{loggedEngine: f.docker, volumes: map[string]string{"demo-test_data": ""}}
 	f.ctrl.Engine = docker
+	f.ctrl.Hosts = hostOf(docker)
 	m := withIngress(t, removeApps("api.example.com", "b.example.com"))
 	f.applyIngress("apply", m)
 	tunnelID := f.tunnel().ID
@@ -571,7 +572,7 @@ func TestRemovedAppsImagesBecomePrunable(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{{ID: "id-web", RepoDigests: []string{"web-digest"}}, {ID: "id-api", RepoDigests: []string{"api-digest"}}}}
-	c := Controller{Store: s, Engine: f}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f)}
 	prune, _, err := s.Admit(ctx, state.Admission{RequestID: "prune", ActorID: "a", Kind: "prune", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)

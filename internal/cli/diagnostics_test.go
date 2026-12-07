@@ -36,7 +36,7 @@ func diagnosticsConfig(t *testing.T, url string) string {
 	return cfg
 }
 
-type composeDiagnosticEngine struct{ deploy.Engine }
+type composeDiagnosticEngine struct{ deployEngineHost }
 
 func (composeDiagnosticEngine) InspectNetwork(_ context.Context, name string) (engine.Network, error) {
 	return engine.Network{Name: name, Driver: "overlay", Scope: "swarm", Attachable: true}, nil
@@ -100,7 +100,8 @@ func TestDiagnosticsCommandShowsFailedComposeUp(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c := &deploy.Controller{Store: s, Project: "demo", Environment: "dev", StateDir: dir, Engine: composeDiagnosticEngine{}, Compose: failedDiagnosticCompose{tc.stderr}}
+			engine1 := composeDiagnosticEngine{}
+			c := &deploy.Controller{Store: s, Project: "demo", Environment: "dev", StateDir: dir, Engine: engine1, Hosts: hostOf(engine1), Compose: failedDiagnosticCompose{tc.stderr}}
 			app := manifest.App{Kind: "compose", File: "compose.yaml"}
 			if tc.template != "" {
 				app.Env.Template = map[string]string{"URL": tc.template}

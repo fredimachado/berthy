@@ -35,7 +35,9 @@ func runDeployBody(t *testing.T, requestID string) string {
 func runFixture(t *testing.T, protected bool, mutate func(*Config)) *approvalFixture {
 	t.Helper()
 	f := newApprovalFixtureWithOpener(t, protected, mutate, state.Open)
-	f.ctrl.Engine = gateEngine{}
+	engine1 := gateEngine{}
+	f.ctrl.Engine = engine1
+	f.ctrl.Hosts = hostOf(engine1)
 	t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
 	return f
 }

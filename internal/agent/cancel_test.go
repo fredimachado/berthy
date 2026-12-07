@@ -63,6 +63,7 @@ func runningRun(t *testing.T, f *approvalFixture) (string, *runEngine) {
 	seedRunApp(t, f.s)
 	e := &runEngine{started: make(chan struct{}), release: make(chan struct{})}
 	f.ctrl.Engine = e
+	f.ctrl.Hosts = hostOf(e)
 	t.Cleanup(func() {
 		e.once.Do(func() { close(e.release) })
 		drainApprovalController(t, f.ctrl)

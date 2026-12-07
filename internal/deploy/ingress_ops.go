@@ -832,7 +832,7 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 		if t.ServiceID != live.ID || t.DesiredState != "running" || t.State != "running" || t.Labels["kedgr.operation"] != generation || t.Slot == 0 || t.ContainerID == "" {
 			continue
 		}
-		if health, err := c.Engine.InspectContainerHealth(ctx, t.ContainerID); err == nil && health == "healthy" {
+		if health, err := c.taskHealth(ctx, t); err == nil && health == "healthy" {
 			slots[t.Slot] = true
 		}
 	}

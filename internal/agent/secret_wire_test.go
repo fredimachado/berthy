@@ -68,7 +68,8 @@ func TestSecretResultWire(t *testing.T) {
 		f := newSecretFixture(t)
 		f.bindAPI()
 		cfg := Config{Project: "demo", Environment: "lab", Tokens: []Token{{Name: "alice", Digest: Digest(apAdminToken), Scope: "admin"}}}
-		f.h = NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Store: f.s, Engine: &failedSecretDocker{f.docker}, Environment: "lab"})
+		engine1 := &failedSecretDocker{f.docker}
+		f.h = NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Store: f.s, Engine: engine1, Hosts: hostOf(engine1), Environment: "lab"})
 		check(t, f, "POST", "/secrets", fixture(t, "secret-set-registry.json"), "{\"ok\":true,\"registry\":\"ghcr.io\",\"services\":[{\"name\":\"api-web\",\"updated\":false,\"error\":\"service update failed\"}]}\n")
 	})
 

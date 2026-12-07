@@ -38,13 +38,15 @@ func TestModifiedDeployIsRefusedOnAProtectedEnvironment(t *testing.T) {
 	actor := Actor{ID: "admin", Admin: true}
 	protected := dockerManifest(nil)
 	protected.Protected = true
+	engine1 := &boundFake{}
+	engine2 := &boundFake{}
 	for _, tc := range []struct {
 		name string
 		c    *Controller
 		m    manifest.Manifest
 	}{
-		{"by the agent", &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test", Protected: true}, dockerManifest(nil)},
-		{"by the manifest", &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}, protected},
+		{"by the agent", &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test", Protected: true}, dockerManifest(nil)},
+		{"by the manifest", &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}, protected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{DeployRequest: api.DeployRequest{RequestID: "modified", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "abc123", Modified: true, Manifest: tc.m}}
@@ -68,7 +70,8 @@ func TestModifiedDeployIsRefusedOnAProtectedEnvironment(t *testing.T) {
 	if err = s.Finish(ctx, ok.ID, state.Outcome{State: "succeeded", Protected: true, Release: &state.Release{App: "web", Digest: "sha256:" + strings.Repeat("a", 64), Manifest: []byte(`{}`)}}); err != nil {
 		t.Fatal(err)
 	}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine3 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine3, Hosts: hostOf(engine3), Store: s, Environment: "test"}
 	var refusal Refusal
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "sticky", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Modified: true, Manifest: dockerManifest(nil)}}
 	if _, _, err = admit(t, c, ctx, actor, req); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {
@@ -79,7 +82,8 @@ func TestModifiedDeployIsRefusedOnAProtectedEnvironment(t *testing.T) {
 // TestModifiedDeployOnAnUnprotectedEnvironmentIsRecorded: the release and the operation keep the flag and the commit.
 func TestModifiedDeployOnAnUnprotectedEnvironmentIsRecorded(t *testing.T) {
 	s := openStore(t)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine4 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine4, Hosts: hostOf(engine4), Store: s, Environment: "test"}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "modified", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Commit: "abc123", Modified: true, Manifest: dockerManifest(nil)}})
 	if op.State != "succeeded" || !op.Modified || op.Commit != "abc123" {
 		t.Fatalf("operation: %+v %s", op, op.Err)
@@ -97,12 +101,14 @@ func TestRollbackCarriesTheFlagOfTheReleaseItReturnsTo(t *testing.T) {
 	ctx := context.Background()
 	seedCommitRelease(t, s, "older", keepDigest("a"), "oldsha", true)
 	seedCommitRelease(t, s, "newer", keepDigest("b"), "newsha", false)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine5 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine5, Hosts: hostOf(engine5), Store: s, Environment: "test"}
 	resolved, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "rollback"}})
 	if err != nil || !resolved.Modified || resolved.Commit != "oldsha" {
 		t.Fatalf("resolved rollback: %+v %v", resolved, err)
 	}
-	protected := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test", Protected: true}
+	engine6 := &boundFake{}
+	protected := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine6, Hosts: hostOf(engine6), Store: s, Environment: "test", Protected: true}
 	actor := Actor{ID: "admin", Admin: true}
 	var refusal Refusal
 	if _, _, err = admit(t, protected, ctx, actor, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}}); !errors.As(err, &refusal) || string(refusal) != localChangesRefusal {

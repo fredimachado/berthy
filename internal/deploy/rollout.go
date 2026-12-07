@@ -232,7 +232,8 @@ func compensate(ctx context.Context, e serviceMutator, i state.Intent, auth *eng
 
 type healthReader interface {
 	ServiceTasks(context.Context, string) ([]engine.ServiceTask, error)
-	InspectContainerHealth(context.Context, string) (string, error)
+	// TaskHealth is the health of the task's container, read on the server that runs the task.
+	TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error)
 }
 
 const (
@@ -303,7 +304,7 @@ func taskReady(ctx context.Context, e healthReader, t engine.ServiceTask, uptime
 		return false, time.Time{}
 	}
 	if uptime == 0 {
-		health, err := e.InspectContainerHealth(ctx, t.ContainerID)
+		health, err := e.TaskHealth(ctx, t)
 		return err == nil && health == "healthy", time.Time{}
 	}
 	if t.ID == "" || t.RunningSince.IsZero() {
@@ -725,7 +726,7 @@ func healthyImageOnce(ctx context.Context, e healthReader, id, image string, rep
 	slots := map[uint64]bool{}
 	for _, t := range tasks {
 		if t.ServiceID == id && t.DesiredState == "running" && t.State == "running" && t.Image == image && t.ContainerID != "" && t.Slot > 0 {
-			h, e := e.InspectContainerHealth(ctx, t.ContainerID)
+			h, e := e.TaskHealth(ctx, t)
 			if e == nil && h == "healthy" {
 				slots[t.Slot] = true
 			}

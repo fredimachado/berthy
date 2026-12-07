@@ -76,6 +76,10 @@ func (f *finalCheckEngine) ServiceTasks(ctx context.Context, id string) ([]engin
 	return f.budgetEngine.ServiceTasks(ctx, id)
 }
 
+func (f *finalCheckEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *finalCheckEngine) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	if f.fault == "unhealthy" && f.allVerified(ctx) {
 		f.triggered = true
@@ -128,7 +132,7 @@ func finalFixture(t *testing.T, fault string, roles int) (*Controller, *state.St
 	t.Helper()
 	s := openDurableStore(t)
 	f := &finalCheckEngine{budgetEngine: &budgetEngine{boundFake: &boundFake{}}, store: s, fault: fault, roles: roles, oneOff: newDiagFake()}
-	c := &Controller{Store: s, Engine: f, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	t.Cleanup(func() {
 		if err := c.Drain(context.Background()); err != nil {
 			t.Error(err)

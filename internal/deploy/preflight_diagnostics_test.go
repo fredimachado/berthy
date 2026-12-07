@@ -24,7 +24,8 @@ func TestAdoptionPreflightRecordsFailedCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Controller{Engine: preflightNetworkFailure{&positiveEngine{}}, Store: s, Environment: "test"}
+	engine1 := preflightNetworkFailure{&positiveEngine{}}
+	c := &Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	req := Request{DeployRequest: api.DeployRequest{App: "web", Adopt: true, Manifest: dockerManifest(nil)}}
 	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, req)
 	got, err := s.Operation(context.Background(), op.ID)
@@ -44,7 +45,8 @@ func TestAdoptionPreflightRecordsUnhealthyService(t *testing.T) {
 		t.Fatal(err)
 	}
 	role := adoptionRole()
-	c := &Controller{Engine: &positiveEngine{spec: adoptedService(t, role, "json-file"), unhealthy: true}, Store: s, Environment: "test"}
+	engine2 := &positiveEngine{spec: adoptedService(t, role, "json-file"), unhealthy: true}
+	c := &Controller{Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}
 	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, adoptionRequest(role))
 	d := storedDiagnostics(t, s, op.ID)
 	if len(d) != 1 || d[0].Kind != "preflight" || d[0].Name != "adoption health" || d[0].Error != "service not healthy" {
@@ -73,7 +75,8 @@ func TestAdoptionPreflightDistinguishesServiceAndImageChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := &Controller{Engine: &positiveEngine{spec: tc.spec}, Store: s, Environment: "test"}
+			engine3 := &positiveEngine{spec: tc.spec}
+			c := &Controller{Engine: engine3, Hosts: hostOf(engine3), Store: s, Environment: "test"}
 			c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, adoptionRequest(role))
 			got, err := s.Operation(context.Background(), op.ID)
 			if err != nil || got.State != "failed" {
@@ -111,7 +114,7 @@ func TestDeployPreflightDistinguishesNetworkAndImageResolution(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				c := &Controller{Engine: tc.engine, Store: s, Environment: "test"}
+				c := &Controller{Engine: tc.engine, Hosts: hostOf(tc.engine), Store: s, Environment: "test"}
 				req := Request{DeployRequest: api.DeployRequest{App: "web", Version: "v1", Manifest: dockerManifest(nil)}}
 				c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, req)
 				got, err := s.Operation(context.Background(), op.ID)

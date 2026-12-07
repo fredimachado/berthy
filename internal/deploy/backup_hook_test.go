@@ -89,7 +89,7 @@ func backupHookRigWithApp(t *testing.T, result BackupResult, target manifest.App
 	})
 	f := &hookEngine{store: s, op: op.ID}
 	fb := &fakeBackups{f: f, result: result}
-	c := &Controller{Engine: f, Store: s, Environment: "stage", Backups: fb}
+	c := &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "stage", Backups: fb}
 	m := manifest.Manifest{Project: "proj", Apps: map[string]manifest.App{"app": {}, "db": {Kind: "compose"}},
 		Backups: map[string]manifest.Backup{"main-db": {App: "db", Volume: "dumps", Destination: "offsite"}}}
 	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Request: Request{DeployRequest: api.DeployRequest{App: "app", Manifest: m}}}

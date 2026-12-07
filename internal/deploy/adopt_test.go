@@ -34,7 +34,8 @@ func adoptionRole() manifest.Role {
 
 func planChanges(t *testing.T, live json.RawMessage, role manifest.Role) ([]string, error) {
 	t.Helper()
-	c := Controller{Engine: loggingPositive{&positiveEngine{spec: live}, "json-file", nil}, Environment: "test"}
+	engine1 := loggingPositive{&positiveEngine{spec: live}, "json-file", nil}
+	c := Controller{Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
 	p, _, err := c.planAdoption(context.Background(), adoptionRequest(role))
 	return p.Changes, err
 }
@@ -50,7 +51,7 @@ func TestAdoptionRequiresHealthyContainerAndRunningTask(t *testing.T) {
 			return []engine.ServiceTask{task}
 		},
 	}
-	c := Controller{Engine: e, Environment: "test"}
+	c := Controller{Engine: e, Hosts: hostOf(e), Environment: "test"}
 	req := adoptionRequest(role)
 	const want = "adoption service is not healthy"
 	if _, _, err := c.planAdoption(context.Background(), req); err == nil || err.Error() != want {

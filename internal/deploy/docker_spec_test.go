@@ -128,7 +128,8 @@ func waitOperation(t *testing.T, c *Controller, id string) state.Operation {
 
 func TestDockerStoredSpecDeploysAppWithoutEnv(t *testing.T) {
 	s := openStore(t)
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: dockerSpecs{&positiveEngine{}}, Store: s, Environment: "test"}
+	engine1 := dockerSpecs{&positiveEngine{}}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +145,7 @@ func TestDockerStoredSpecDeploysAppWithoutEnv(t *testing.T) {
 func TestDockerStoredSpecUpdatesToAppWithoutEnv(t *testing.T) {
 	s := openStore(t)
 	e := dockerSpecs{&positiveEngine{}}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Hosts: hostOf(e), Store: s, Environment: "test"}
 	for _, req := range []Request{
 		{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(map[string]string{"MODE": "fast"})}},
 		{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: dockerManifest(nil)}},
@@ -187,7 +188,7 @@ func TestRecoveryAcceptsJournaledNullEnv(t *testing.T) {
 	}
 	// Swarm applied the journaled update, and Docker stored it without the null field.
 	e := dockerSpecs{&positiveEngine{spec: withDockerDefaults(storedAsDocker(desired))}}
-	c := Controller{Engine: e, Store: s}
+	c := Controller{Engine: e, Hosts: hostOf(e), Store: s}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +233,8 @@ func TestRoleHealthWithoutStartPeriodDeploys(t *testing.T) {
 		t.Fatalf("default start period %q", got)
 	}
 	s := openStore(t)
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: dockerSpecs{&positiveEngine{}}, Store: s, Environment: "test"}
+	engine2 := dockerSpecs{&positiveEngine{}}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "no-start-period", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: *m}})
 	if err != nil {
 		t.Fatal(err)
@@ -329,7 +331,7 @@ func volumeManifest() manifest.Manifest {
 func TestRoleWithANamedVolumeDeploysAndUpdates(t *testing.T) {
 	s := openStore(t)
 	e := dockerSpecs{&positiveEngine{}}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Store: s, Environment: "test"}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: e, Hosts: hostOf(e), Store: s, Environment: "test"}
 	for _, req := range []Request{
 		{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: volumeManifest()}},
 		{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: volumeManifest()}},
@@ -370,7 +372,7 @@ func TestRecoveryAcceptsAJournaledVolumeMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := dockerSpecs{&positiveEngine{spec: withDockerDefaults(storedAsDocker(desired))}}
-	c := Controller{Engine: e, Store: s}
+	c := Controller{Engine: e, Hosts: hostOf(e), Store: s}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}

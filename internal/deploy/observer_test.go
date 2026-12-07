@@ -68,8 +68,9 @@ func TestAdmittedOperationLogsCarryIdentity(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("c", 64)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "prod")
+	engine1 := tagResolver{engineAndHost: loggingDeployEngine{&boundFake{}}, digest: digest}
 	c := &Controller{
-		rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: loggingDeployEngine{&boundFake{}}, digest: digest},
+		rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1),
 		Store: s, Environment: "prod", Project: "proj", Log: logger,
 	}
 	ctx := t.Context()
@@ -154,7 +155,8 @@ func TestObserverHearsASuccessfulDeploy(t *testing.T) {
 	s := openDurableStore(t)
 	digest := "sha256:" + strings.Repeat("c", 64)
 	obs := &recordingObserver{store: s}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: tagResolver{Engine: &boundFake{}, digest: digest}, Store: s, Environment: "prod", Observer: obs}
+	engine2 := tagResolver{engineAndHost: &boundFake{}, digest: digest}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "prod", Observer: obs}
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "ok", App: "web", Version: "v1.4.2", Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +188,8 @@ func TestObserverHearsADeployByDigestWithTheShortDigestAsItsVersion(t *testing.T
 	s := openStore(t)
 	digest := "sha256:" + strings.Repeat("d", 64)
 	obs := &recordingObserver{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs}
+	engine3 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine3, Hosts: hostOf(engine3), Store: s, Environment: "prod", Observer: obs}
 	runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "by-digest", App: "web", Version: digest, Manifest: dockerManifest(nil)}})
 	end := obs.waitEnded(t, 1)[0]
 	if end.Version != "sha256:"+strings.Repeat("d", 12) || end.Digest != digest {
@@ -201,7 +204,7 @@ func TestObserverHearsAFailedDeployWithItsPublicReason(t *testing.T) {
 		m := webManifest("1m", withStartAttempts(1))
 		f := newDiagFake()
 		f.tasksFor = func(generation, _ string) []engine.ServiceTask { return failedTasks(generation, 1)[:1] }
-		c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "prod", Observer: obs}
+		c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "prod", Observer: obs}
 		op, _, err := admit(t, c, context.Background(), Actor{ID: "id-ci", Name: "ci"}, Request{DeployRequest: api.DeployRequest{RequestID: "bad", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +228,8 @@ func TestObserverHearsARollbackWithTheVersionItReturnsTo(t *testing.T) {
 	seedTaggedRelease(t, s, "older", "sha256:"+strings.Repeat("a", 64), "v1.0.1")
 	seedTaggedRelease(t, s, "current", "sha256:"+strings.Repeat("b", 64), "v1.0.2", boundBinding("legacy-web", "old-id"))
 	obs := &recordingObserver{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs}
+	engine4 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine4, Hosts: hostOf(engine4), Store: s, Environment: "prod", Observer: obs}
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}})
 	if op.State != "succeeded" {
 		t.Fatalf("state %s: %s", op.State, op.Err)
@@ -243,7 +247,8 @@ func TestObserverHearsARollbackWithTheVersionItReturnsTo(t *testing.T) {
 func TestObserverHearsEveryKindOfOperation(t *testing.T) {
 	s := openStore(t)
 	obs := &recordingObserver{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "prod", Observer: obs}
+	engine5 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine5, Hosts: hostOf(engine5), Store: s, Environment: "prod", Observer: obs}
 	// Nothing is deployed, so the restart ends as failed: its start and end are still told.
 	op := runBound(t, s, c, Request{DeployRequest: api.DeployRequest{RequestID: "restart", App: "web", Kind: "restart", Manifest: dockerManifest(nil)}})
 	ends := obs.waitEnded(t, 1)
@@ -271,7 +276,8 @@ func TestObserverHearsAnOperationThatRecoveryInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := &recordingObserver{}
-	c := &Controller{Engine: &positiveEngine{spec: spec}, Store: s, Environment: "prod", Observer: obs}
+	engine6 := &positiveEngine{spec: spec}
+	c := &Controller{Engine: engine6, Hosts: hostOf(engine6), Store: s, Environment: "prod", Observer: obs}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +307,7 @@ func TestObserverMarksTheLaterEndOfARecoveryRequiredOperation(t *testing.T) {
 	e := &positiveEngine{spec: json.RawMessage(`{"Name":"foreign"}`)}
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "prod")
-	c := &Controller{Engine: e, Store: s, Environment: "prod", Observer: obs, Log: logger}
+	c := &Controller{Engine: e, Hosts: hostOf(e), Store: s, Environment: "prod", Observer: obs, Log: logger}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +349,8 @@ func TestRecoveryThatLaterFinishesARecoveryRequiredOperationIsMarkedResumed(t *t
 		t.Fatal(err)
 	}
 	obs := &recordingObserver{}
-	c := &Controller{Engine: &positiveEngine{spec: spec}, Store: s, Environment: "prod", Observer: obs}
+	engine7 := &positiveEngine{spec: spec}
+	c := &Controller{Engine: engine7, Hosts: hostOf(engine7), Store: s, Environment: "prod", Observer: obs}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}

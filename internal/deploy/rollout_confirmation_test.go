@@ -36,6 +36,10 @@ func (f *confirmationEngine) ServiceTasks(context.Context, string) ([]engine.Ser
 	return onService("id", runningTask("candidate", "op")), nil
 }
 
+func (f *confirmationEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *confirmationEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	if time.Since(f.start) >= 5*time.Second {
 		f.sawStopped.Store(true)
@@ -164,6 +168,10 @@ type recoveryObservationEngine struct {
 	healthReads, creates, updates, deletes int
 }
 
+func (f *recoveryObservationEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *recoveryObservationEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	f.healthReads++
 	return "unhealthy", nil
@@ -233,7 +241,7 @@ func TestRecoveryKeepsUnhealthyCandidateAfterRecordedBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &recoveryObservationEngine{positiveEngine: &positiveEngine{spec: spec}}
-	c := &Controller{Engine: f, Store: s, Environment: "test"}
+	c := &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	if err := c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +297,7 @@ func TestBarrierRecoveryUsesCandidateUptime(t *testing.T) {
 				task.ServiceID, task.RunningSince = "id", time.Now().Add(-tc.age)
 				f.tasksFor = func(_, _ string) []engine.ServiceTask { return []engine.ServiceTask{task} }
 				f.diagnose = map[string]engine.ContainerDiagnosis{task.ContainerID: {State: "running", Health: "none"}}
-				c := Controller{Engine: f}
+				c := Controller{Engine: f, Hosts: hostOf(f)}
 				out, err := c.recoverBarrier(context.Background(), intents, state.Intent{Desired: barrier})
 				if tc.name == "qualified" {
 					if err != nil || out.State != "failed" || out.Err != tc.want || out.Release == nil {

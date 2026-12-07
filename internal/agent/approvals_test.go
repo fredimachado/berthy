@@ -96,7 +96,8 @@ func newApprovalFixtureWithOpener(t *testing.T, protected bool, mutate func(*Con
 	if mutate != nil {
 		mutate(&f.cfg)
 	}
-	f.ctrl = &deploy.Controller{Engine: planEngine{}, Store: s, Environment: "lab", Project: "demo", Protected: protected}
+	engine1 := planEngine{}
+	f.ctrl = &deploy.Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "lab", Project: "demo", Protected: protected}
 	f.h = NewDeploymentHandler(f.cfg, nil, nil, f.ctrl)
 	return f
 }
@@ -208,7 +209,9 @@ func TestApprovalKeepsRollbackTargetWhileHistoryCleanupIsPending(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	f.ctrl.Engine = gateEngine{service: true}
+	engine2 := gateEngine{service: true}
+	f.ctrl.Engine = engine2
+	f.ctrl.Hosts = hostOf(engine2)
 	seedGateRelease(t, f.s, "target", apRunDigest)
 	target, err := f.s.Applied(ctx, "api")
 	if err != nil {
@@ -262,7 +265,9 @@ func TestApprovalFailsWhenRollbackTargetAgesOut(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	f.ctrl.Engine = gateEngine{service: true}
+	engine3 := gateEngine{service: true}
+	f.ctrl.Engine = engine3
+	f.ctrl.Hosts = hostOf(engine3)
 	seedGateRelease(t, f.s, "target", apRunDigest)
 	target, err := f.s.Applied(ctx, "api")
 	if err != nil {
@@ -958,7 +963,9 @@ func TestGenerationPlanRedactionRejectsUnknownProtocolStrings(t *testing.T) {
 
 func TestDeclaredApprovalListRedactsMetadataButKeepsOutcome(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine4 := generateEngine{}
+	f.ctrl.Engine = engine4
+	f.ctrl.Hosts = hostOf(engine4)
 	body := `{"manifest":{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["A_PASS"]}}},"secrets":{"A_PASS":{"generate":{"format":"hex"}}}}}`
 	h := f.hold("POST", "/secrets/generate-declared", apAgentAdmin, body)
 	if err := f.s.PutSecret(t.Context(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "MASK"}, []byte("A_PASS")); err != nil {
@@ -979,7 +986,9 @@ func TestDeclaredApprovalListRedactsMetadataButKeepsOutcome(t *testing.T) {
 
 func TestHeldDeclaredGenerateRejectsChangedState(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine5 := generateEngine{}
+	f.ctrl.Engine = engine5
+	f.ctrl.Hosts = hostOf(engine5)
 	body := `{"manifest":{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["A_PASS"]}}},"secrets":{"A_PASS":{"generate":{"format":"hex"}}}}}`
 	h := f.hold("POST", "/secrets/generate-declared", apAgentAdmin, body)
 	if err := f.s.PutSecret(t.Context(), state.Actor{ID: "admin"}, state.SecretInfo{Name: "A_PASS"}, []byte("existing-value")); err != nil {

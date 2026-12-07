@@ -43,6 +43,7 @@ func execRestoreControllerWithStore(t *testing.T, r *fakeRestorer, store *state.
 	jf := &jobFake{runFake: f}
 	jf.composeOf = []engine.ComposeContainer{{ID: "pg-1", Service: "postgres", State: "running", Number: 1}}
 	c.Engine = jf
+	c.Hosts = hostOf(jf)
 	c.Restorer = r
 	return c, jf
 }

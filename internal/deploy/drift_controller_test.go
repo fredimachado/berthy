@@ -16,7 +16,7 @@ import (
 func driftController(t *testing.T) (*Controller, *boundFake) {
 	t.Helper()
 	f := &boundFake{}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: openStore(t), Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: openStore(t), Environment: "test"}
 	redeployWeb(t, c, "first", "a", webWith(map[string]string{"MODE": "fast"}, 1))
 	return c, f
 }
@@ -97,7 +97,8 @@ func TestDriftIsAnErrorWhenDockerCannotBeRead(t *testing.T) {
 }
 
 func TestDriftOfAnAppThatIsNotDeployedIsNoRows(t *testing.T) {
-	c := &Controller{Engine: &boundFake{}, Store: openStore(t), Environment: "test"}
+	engine1 := &boundFake{}
+	c := &Controller{Engine: engine1, Hosts: hostOf(engine1), Store: openStore(t), Environment: "test"}
 	if _, err := c.Drift(context.Background(), "web"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("error %v", err)
 	}

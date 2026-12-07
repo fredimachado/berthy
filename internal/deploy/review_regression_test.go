@@ -31,6 +31,10 @@ func (f *straddlingHealth) ServiceTasks(context.Context, string) ([]engine.Servi
 	}
 	return f.tasks, nil
 }
+func (f *straddlingHealth) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *straddlingHealth) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	if id == "c-two" && f.slow {
 		f.slow = false
@@ -187,7 +191,7 @@ func TestReceiptInspectionStopsAtStartupCutoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
 				c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "receipt", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 			})

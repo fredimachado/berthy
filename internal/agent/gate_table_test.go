@@ -50,6 +50,10 @@ func (gateEngine) InspectImage(context.Context, string) (engine.Image, error) {
 func (gateEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
 	return []engine.ServiceTask{{ServiceID: "service1", State: "running", DesiredState: "running", Slot: 1, ContainerID: "c1", Labels: map[string]string{"kedgr.operation": "g1"}}}, nil
 }
+func (g gateEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return g.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (gateEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
@@ -146,7 +150,9 @@ func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, 
 	}
 	seed := func(f *approvalFixture) {
 		seedGateRelease(f.t, f.s, "seed1", apRunDigest)
-		f.ctrl.Engine = gateEngine{service: true}
+		engine1 := gateEngine{service: true}
+		f.ctrl.Engine = engine1
+		f.ctrl.Hosts = hostOf(engine1)
 	}
 	cancelState := func(f *approvalFixture) string {
 		op, err := f.s.Active(context.Background())
@@ -165,7 +171,11 @@ func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, 
 		return fmt.Sprint(op.State, cancels)
 	}
 	return map[string]gateRow{
-		"deploy": {"POST", "/deploys", deployBody(t, false), fixture, func(f *approvalFixture) { f.ctrl.Engine = gateEngine{} }, operation("req-1")},
+		"deploy": {"POST", "/deploys", deployBody(t, false), fixture, func(f *approvalFixture) {
+			engine2 := gateEngine{}
+			f.ctrl.Engine = engine2
+			f.ctrl.Hosts = hostOf(engine2)
+		}, operation("req-1")},
 		"rollback": {"POST", "/rollback", `{"app":"api","request_id":"r"}`, fixture, func(f *approvalFixture) {
 			seed(f)
 			seedGateRelease(f.t, f.s, "seed2", "ghcr.io/acme/api@sha256:"+strings.Repeat("b", 64))
@@ -177,11 +187,20 @@ func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, 
 			seedRunApp(f.t, f.s)
 			e := &runEngine{started: make(chan struct{}), release: make(chan struct{})}
 			f.ctrl.Engine = e
+			f.ctrl.Hosts = hostOf(e)
 			f.t.Cleanup(func() { e.once.Do(func() { close(e.release) }) })
 		}, operation("r")},
-		"prune":   {"POST", "/prune", `{"request_id":"r"}`, fixture, func(f *approvalFixture) { f.ctrl.Engine = gateEngine{} }, operation("r")},
-		"remove":  {"POST", "/remove", `{"app":"api","request_id":"r"}`, fixture, seed, operation("r")},
-		"destroy": {"POST", "/destroy", `{"request_id":"r","confirm":"demo/lab"}`, fixture, func(f *approvalFixture) { f.ctrl.Engine = gateEngine{} }, operation("r")},
+		"prune": {"POST", "/prune", `{"request_id":"r"}`, fixture, func(f *approvalFixture) {
+			engine3 := gateEngine{}
+			f.ctrl.Engine = engine3
+			f.ctrl.Hosts = hostOf(engine3)
+		}, operation("r")},
+		"remove": {"POST", "/remove", `{"app":"api","request_id":"r"}`, fixture, seed, operation("r")},
+		"destroy": {"POST", "/destroy", `{"request_id":"r","confirm":"demo/lab"}`, fixture, func(f *approvalFixture) {
+			engine4 := gateEngine{}
+			f.ctrl.Engine = engine4
+			f.ctrl.Hosts = hostOf(engine4)
+		}, operation("r")},
 		"restore": {"POST", "/restore", `{"key":"demo/lab/api/uploads/uploads/20261116T120000Z-1.tar.gz","into":"restored-1","request_id":"r"}`, func(t *testing.T) *approvalFixture {
 			f := fixture(t)
 			g := newBackupRigWithOpener(t, open)
@@ -209,7 +228,9 @@ func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, 
 			srv := httptest.NewServer(fake.Handler())
 			f.t.Cleanup(srv.Close)
 			f.ctrl.CloudflareURL = srv.URL + "/client/v4"
-			f.ctrl.Engine = gateEngine{}
+			engine5 := gateEngine{}
+			f.ctrl.Engine = engine5
+			f.ctrl.Hosts = hostOf(engine5)
 			f.t.Cleanup(func() { drainApprovalController(f.t, f.ctrl) })
 		}, operation("ingress-test")},
 		"lock acquire": {"POST", "/lock/acquire", `{"message":"m"}`, durableFixture, nothing, lock},
@@ -218,11 +239,15 @@ func gateRowsWithOpener(t *testing.T, protected bool, open func(string, string, 
 				f.t.Fatal(err)
 			}
 		}, lock},
-		"secret set":               {"POST", "/secrets", `{"name":"NEW","value":"v"}`, fixture, nothing, secrets},
-		"secret import":            {"POST", "/secrets/import", `{"secrets":[{"name":"IMP","value":"v"}]}`, fixture, nothing, secrets},
-		"secret generate":          {"POST", "/secrets/generate", `{"name":"GEN"}`, fixture, nothing, secrets},
-		"secret generate declared": {"POST", "/secrets/generate-declared", `{"manifest":{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["DB_PASS"]}}},"secrets":{"DB_PASS":{"generate":{"format":"hex"}}}}}`, fixture, func(f *approvalFixture) { f.ctrl.Engine = generateEngine{} }, secrets},
-		"apply":                    {"POST", "/apply", applyBody(t, `{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}}}},"probes":{"site":{"http":"http://127.0.0.1:8080/"}}}`, false), fixture, nothing, settings},
+		"secret set":      {"POST", "/secrets", `{"name":"NEW","value":"v"}`, fixture, nothing, secrets},
+		"secret import":   {"POST", "/secrets/import", `{"secrets":[{"name":"IMP","value":"v"}]}`, fixture, nothing, secrets},
+		"secret generate": {"POST", "/secrets/generate", `{"name":"GEN"}`, fixture, nothing, secrets},
+		"secret generate declared": {"POST", "/secrets/generate-declared", `{"manifest":{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["DB_PASS"]}}},"secrets":{"DB_PASS":{"generate":{"format":"hex"}}}}}`, fixture, func(f *approvalFixture) {
+			engine6 := generateEngine{}
+			f.ctrl.Engine = engine6
+			f.ctrl.Hosts = hostOf(engine6)
+		}, secrets},
+		"apply": {"POST", "/apply", applyBody(t, `{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}}}},"probes":{"site":{"http":"http://127.0.0.1:8080/"}}}`, false), fixture, nothing, settings},
 		"secret delete": {"DELETE", "/secrets/KEEP", `{}`, fixture, func(f *approvalFixture) {
 			if err := f.s.PutSecret(context.Background(), state.Actor{ID: "human", Name: "human"}, state.SecretInfo{Name: "KEEP"}, []byte("v")); err != nil {
 				f.t.Fatal(err)

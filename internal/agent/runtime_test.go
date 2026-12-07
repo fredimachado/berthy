@@ -170,7 +170,8 @@ func testDeployAlertDuringDrain(t *testing.T, withinGrace bool) {
 		created, finish := make(chan struct{}), make(chan struct{})
 		release := sync.OnceFunc(func() { close(finish) })
 		reports := NewReports(cfg, s, nil)
-		c := &deploy.Controller{Store: s, Environment: "lab", Observer: reports, Engine: &monitorDeployEngine{created: created, finish: finish}}
+		engine1 := &monitorDeployEngine{created: created, finish: finish}
+		c := &deploy.Controller{Store: s, Environment: "lab", Observer: reports, Engine: engine1, Hosts: hostOf(engine1)}
 		operationMayReturn := make(chan struct{})
 		finishOperation := sync.OnceFunc(func() { close(operationMayReturn) })
 		if withinGrace {
@@ -409,7 +410,7 @@ func TestRecoveryNoticeNamesResolveCommand(t *testing.T) {
 }
 
 type stalledStartupService struct {
-	deploy.Engine
+	deployEngineHost
 	live     json.RawMessage
 	timedOut atomic.Bool
 }
@@ -462,8 +463,9 @@ func TestStartupRecordsRecoveryRequiredAfterRestoreDeadline(t *testing.T) {
 		if err := s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Before: before, Desired: desired}); err != nil {
 			t.Fatal(err)
 		}
-		f := &stalledStartupService{Engine: sh.Engine, live: desired}
+		f := &stalledStartupService{deployEngineHost: sh.Engine, live: desired}
 		rt.deployment.Engine = f
+		rt.deployment.Hosts = hostOf(f)
 		startErr := rt.Start(ctx)
 		if !f.timedOut.Load() {
 			t.Fatal("restore update did not exhaust the startup deadline")
@@ -496,8 +498,9 @@ func TestStartupRecordsInterruptedAfterServiceDeleteDeadline(t *testing.T) {
 				if err := s.RecordIntent(ctx, op.ID, intent); err != nil {
 					t.Fatal(err)
 				}
-				f := &stalledStartupService{Engine: sh.Engine, live: live}
+				f := &stalledStartupService{deployEngineHost: sh.Engine, live: live}
 				rt.deployment.Engine = f
+				rt.deployment.Hosts = hostOf(f)
 				startErr := rt.Start(ctx)
 				if !f.timedOut.Load() {
 					t.Fatal("service delete did not exhaust the startup deadline")

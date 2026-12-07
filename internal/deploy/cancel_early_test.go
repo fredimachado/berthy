@@ -28,6 +28,7 @@ func TestCancelBeforePreHookStartRemovesCreatedContainer(t *testing.T) {
 		s, reader := gatePreHookStartReceipt(t, f)
 		c, _ := cancelControllerWithStore(f.cancelFake, s)
 		c.Engine = f
+		c.Hosts = hostOf(f)
 		op, release := deployPausedPreHook(t, c, f)
 		receive(t, f.reached)
 		var phase string

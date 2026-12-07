@@ -87,7 +87,7 @@ func execSessionFixture(t *testing.T) (*Controller, *execSessionFake) {
 	}
 	spec := `{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"gen1"}}}}`
 	f := &execSessionFake{runtimeEngine: &runtimeEngine{store: s, op: "gen1", spec: []byte(spec)}, streams: &pipeStreams{}}
-	return &Controller{Store: s, Engine: f, Environment: "stage"}, f
+	return &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}, f
 }
 
 func TestExecSessionRunsInTheContainerExecWouldChooseAndStreams(t *testing.T) {
@@ -154,7 +154,7 @@ func TestExecSessionOfAComposeAppUsesTheServiceRule(t *testing.T) {
 		engine.ComposeContainer{ID: "c-web", Service: "web", State: "running", Number: 1},
 		engine.ComposeContainer{ID: "c-pg", Service: "postgres", State: "running", Number: 1},
 	), streams: &pipeStreams{}}
-	c := &Controller{Store: s, Engine: f, Environment: "stage"}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	_, err = c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "exec", App: "db", Command: []string{"psql"}})
 	var r Refusal
 	if !errors.As(err, &r) || r != errExecServices {
@@ -277,6 +277,7 @@ func runSessionFixture(t *testing.T) (*Controller, *runSessionFake) {
 	sf := newRunSessionFake()
 	sf.runFake = f
 	c.Engine = sf
+	c.Hosts = hostOf(sf)
 	return c, sf
 }
 
@@ -388,6 +389,7 @@ func TestRunSessionClosedBeforeItEndsStopsAndRemovesTheContainer(t *testing.T) {
 	c, sf := runSessionFixture(t)
 	f := &sessionCloseEngine{runSessionFake: sf}
 	c.Engine = f
+	c.Hosts = hostOf(f)
 	ctx := context.Background()
 	s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}})
 	if err != nil {
@@ -408,6 +410,7 @@ func TestAgentStopRemovesARunSessionWithoutWaitingForItsStop(t *testing.T) {
 	c, sf := runSessionFixture(t)
 	f := &sessionCloseEngine{runSessionFake: sf, blockStop: true}
 	c.Engine = f
+	c.Hosts = hostOf(f)
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		_, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}})
@@ -506,6 +509,7 @@ func TestSessionIsRefusedBeforeAnythingIsCreated(t *testing.T) {
 			sf := newRunSessionFake()
 			sf.runFake = f
 			c.Engine = sf
+			c.Hosts = hostOf(sf)
 			_, err := c.OpenSession(context.Background(), sessionAdmin, tc.req)
 			var r Refusal
 			if !errors.As(err, &r) || r != tc.want {
@@ -530,6 +534,7 @@ func TestRunSessionOfAComposeAppIsRefused(t *testing.T) {
 	sf := newRunSessionFake()
 	sf.runFake = f
 	c.Engine = sf
+	c.Hosts = hostOf(sf)
 	_, err := c.OpenSession(context.Background(), sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"true"}})
 	var r Refusal
 	if !errors.As(err, &r) || r != errRunCompose {
@@ -713,6 +718,7 @@ func TestInteractiveRunReservesVolumesBeforeCreatingContainer(t *testing.T) {
 	sf := newRunSessionFake()
 	sf.runFake = f
 	c.Engine = sf
+	c.Hosts = hostOf(sf)
 	called := false
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) {
 		called = true
@@ -736,6 +742,7 @@ func TestInteractiveRunKeepsVolumeLeaseUntilSessionCloses(t *testing.T) {
 	sf := newRunSessionFake()
 	sf.runFake = f
 	c.Engine = sf
+	c.Hosts = hostOf(sf)
 	finished := 0
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) { return claims, nil }
 	c.FinishReservation = func(_ context.Context, leased, added, eligible []state.Claim) error { finished++; return nil }
@@ -769,7 +776,9 @@ func TestInteractiveResizePanicDropsVolumeLease(t *testing.T) {
 	c, f, _ := runFixture(t, m)
 	sf := newRunSessionFake()
 	sf.runFake = f
-	c.Engine = &panicResizeSession{sf}
+	engine1 := &panicResizeSession{sf}
+	c.Engine = engine1
+	c.Hosts = hostOf(engine1)
 	finished := 0
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) { return claims, nil }
 	c.FinishReservation = func(_ context.Context, leased, added, eligible []state.Claim) error { finished++; return nil }
@@ -822,7 +831,9 @@ func TestSessionTimeoutLogsStopFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		attempted := make(chan struct{})
-		c.Engine = failingSessionStop{f, attempted}
+		engine2 := failingSessionStop{f, attempted}
+		c.Engine = engine2
+		c.Hosts = hostOf(engine2)
 		s, err := c.OpenSession(ctx, sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sleep", "300"}, Timeout: "1s"})
 		if err != nil {
 			t.Fatal(err)

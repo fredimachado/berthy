@@ -37,7 +37,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 	t.Cleanup(func() { store.Close() })
 	e := &positiveEngine{}
 	obs := &recordingObserver{}
-	c := Controller{Engine: e, Store: store, Environment: "test", Protected: true, Observer: obs, rolloutHold: new(time.Duration)}
+	c := Controller{Engine: e, Hosts: hostOf(e), Store: store, Environment: "test", Protected: true, Observer: obs, rolloutHold: new(time.Duration)}
 	t.Cleanup(func() {
 		if err := c.Drain(ctx); err != nil {
 			t.Error(err)
@@ -162,7 +162,7 @@ func TestProtectedPinSurvivesPlanAdmitAndRollout(t *testing.T) {
 
 func TestPinnedLabelReachesHookIdentity(t *testing.T) {
 	c, f, id, _ := hookFixture(t)
-	f.Engine = dockerSpecs{&positiveEngine{}}
+	f.engineAndHost = dockerSpecs{&positiveEngine{}}
 	m := dockerManifest(nil)
 	app := m.Apps["web"]
 	app.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"true"}}}
@@ -205,7 +205,8 @@ func TestPinnedReplayAfterConcurrentCompletion(t *testing.T) {
 	ctx := context.Background()
 	store := openDurableStore(t)
 	obs := &recordingObserver{}
-	c := &Controller{Store: store, Engine: &positiveEngine{}, Environment: "test", Protected: true, Observer: obs, rolloutHold: new(time.Duration)}
+	engine1 := &positiveEngine{}
+	c := &Controller{Store: store, Engine: engine1, Hosts: hostOf(engine1), Environment: "test", Protected: true, Observer: obs, rolloutHold: new(time.Duration)}
 	t.Cleanup(func() {
 		if err := c.Drain(ctx); err != nil {
 			t.Error(err)

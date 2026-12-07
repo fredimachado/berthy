@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
@@ -47,6 +46,7 @@ func TestImageLookupRequiresHumanAdminBeforeOutbound(t *testing.T) {
 			}
 			e := &lookupEngine{}
 			f.ctrl.Engine = e
+			f.ctrl.Hosts = hostOf(e)
 			for _, path := range []string{"/images/resolve", "/images/tags"} {
 				for _, m := range []string{public, private} {
 					body := `{"manifest":` + m + `,"app":"api"`
@@ -137,7 +137,7 @@ func TestDeployRejectsAmbiguousFields(t *testing.T) {
 }
 
 type lookupEngine struct {
-	deploy.Engine
+	deployEngineHost
 	calls int
 }
 
@@ -173,6 +173,7 @@ func TestLookupHumanAndBoundCredential(t *testing.T) {
 	body := func(m string) string { return `{"manifest":` + m + `,"app":"api","tag":"v1"}` }
 	f := newApprovalFixture(t, false, nil)
 	f.ctrl.Engine = nil
+	f.ctrl.Hosts = nil
 	w := f.call(http.MethodPost, "/images/resolve", apAdminToken, body(public))
 	var result struct{ Image, Tag string }
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Image != host+"/acme/api@"+apDigest || result.Tag != "v1" || calls.Load() != 1 {
@@ -180,6 +181,7 @@ func TestLookupHumanAndBoundCredential(t *testing.T) {
 	}
 	e := &lookupEngine{}
 	f.ctrl.Engine = e
+	f.ctrl.Hosts = hostOf(e)
 	private.Store(true)
 	for _, token := range []string{apReadToken, apDeployToken, apAgentRead, apAgentDeploy, apAgentAdmin} {
 		if w = f.call(http.MethodPost, "/images/resolve", token, body(privateManifest)); w.Code != http.StatusForbidden {
@@ -212,8 +214,9 @@ func TestLookupHumanAndBoundCredential(t *testing.T) {
 
 func TestHeldPinReplansWithoutResolving(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
-	e := &lookupEngine{Engine: planEngine{}}
+	e := &lookupEngine{deployEngineHost: planEngine{}}
 	f.ctrl.Engine = e
+	f.ctrl.Hosts = hostOf(e)
 	body := strings.Replace(deployBody(t, false), `"request_id":`, `"version_tag":"v1","request_id":`, 1)
 	h := f.hold(http.MethodPost, "/deploys", apAgentDeploy, body)
 	if e.calls != 0 || !strings.Contains(string(h.Plan), apDigest) || !strings.Contains(string(h.Plan), `"tag":"v1"`) {

@@ -43,6 +43,10 @@ func (e *eventedHealth) ServiceTasks(context.Context, string) ([]engine.ServiceT
 	return []engine.ServiceTask{{ID: "t", ServiceID: "s", ContainerID: "c", State: state, DesiredState: "running", Slot: 1, Labels: map[string]string{"kedgr.operation": "op"}}}, nil
 }
 
+func (e *eventedHealth) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return e.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (e *eventedHealth) InspectContainerHealth(context.Context, string) (string, error) {
 	if e.healthy.Load() {
 		return "healthy", nil

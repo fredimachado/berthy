@@ -89,7 +89,9 @@ func failSecondRelease(t *testing.T, wrap func(*diagFake) Engine, logger *slog.L
 	if op := admitAndDrain(t, c, first); op.State != "succeeded" {
 		t.Fatalf("first: %+v", op)
 	}
-	c.Engine = wrap(f)
+	engine1 := wrap(f)
+	c.Engine = engine1
+	c.Hosts = hostOf(engine1)
 	c.Log = logger
 	second := Request{DeployRequest: api.DeployRequest{RequestID: "second", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: webManifest("1m", withStartAttempts(2))}}
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin"}, second)

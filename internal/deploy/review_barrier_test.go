@@ -38,7 +38,7 @@ func TestBarrierDeadlinePersistsRecoveryRequired(t *testing.T) {
 	f := &finalCheckEngine{budgetEngine: base, store: s, oneOff: newDiagFake()}
 	f.oneOff.exits = []int{0, 0, 0}
 	f.oneOff.versions = []string{"v1", "v2"}
-	c := &Controller{Store: s, Engine: f, Environment: "test"}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 	c.barrierWrite = func(ctx context.Context, _ string, i state.Intent) error {
 		started = time.Now()
 		deadline = i.Deadline
@@ -98,6 +98,10 @@ type lateFirstRoleEngine struct {
 	confirmationEnded time.Time
 }
 
+func (f *lateFirstRoleEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *lateFirstRoleEngine) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	if id == "c-new-1" && f.confirmationEnded.IsZero() && time.Since(f.start) >= 5*time.Second {
 		<-ctx.Done()
@@ -128,7 +132,7 @@ func TestUnwindIgnoresUntouchedUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &lateFirstRoleEngine{budgetEngine: base}
-	c := &Controller{Store: s, Engine: f, Environment: "test"}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
@@ -196,6 +200,10 @@ func (f *slowPreUpdateEngine) UpdateService(ctx context.Context, id string, vers
 	return f.budgetEngine.UpdateService(ctx, id, version, spec, auth)
 }
 
+func (f *slowPreUpdateEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *slowPreUpdateEngine) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	if id == "c-old-b" {
 		f.bHealthReads++
@@ -235,7 +243,7 @@ func TestUnwindIgnoresUpdateStoppedBeforeMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &slowPreUpdateEngine{budgetEngine: base}
-	c := &Controller{Store: s, Engine: f, Environment: "test"}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()

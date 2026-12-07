@@ -19,7 +19,8 @@ func TestDeployOfRoleWithoutHealthNamesTheRole(t *testing.T) {
 	m.Apps["web"] = app
 	e := &positiveEngine{}
 	s := openStore(t)
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: dockerSpecs{e}, Store: s, Environment: "test"}
+	engine1 := dockerSpecs{e}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "no-health", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: m}})
 	if err != nil {
 		t.Fatal(err)

@@ -60,7 +60,9 @@ func TestAcceptedResponseWire(t *testing.T) {
 	}
 	t.Run("operation", func(t *testing.T) {
 		f := newApprovalFixtureWithOpener(t, false, nil, state.Open)
-		f.ctrl.Engine = gateEngine{}
+		engine1 := gateEngine{}
+		f.ctrl.Engine = engine1
+		f.ctrl.Hosts = hostOf(engine1)
 		t.Cleanup(func() {
 			if err := f.ctrl.Drain(context.Background()); err != nil {
 				t.Error(err)

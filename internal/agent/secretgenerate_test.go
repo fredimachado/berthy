@@ -428,7 +428,9 @@ func (generateEngine) InspectService(context.Context, string) (engine.ServiceSna
 
 func TestGenerateDeclaredAfterAFailureHalfway(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine1 := generateEngine{}
+	f.ctrl.Engine = engine1
+	f.ctrl.Hosts = hostOf(engine1)
 	body := `{"manifest":{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["A_PASS","B_PASS"]}}},"secrets":{"A_PASS":{"generate":{"format":"hex"}},"B_PASS":{"generate":{"format":"hex"}}}}}`
 	previous := secretRandom
 	t.Cleanup(func() { secretRandom = previous })
@@ -474,7 +476,9 @@ func TestGenerateDeclaredAfterAFailureHalfway(t *testing.T) {
 
 func TestHeldGenerateDeclaredPlanIsTheDryRun(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine2 := generateEngine{}
+	f.ctrl.Engine = engine2
+	f.ctrl.Hosts = hostOf(engine2)
 	body := `{"manifest":{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["A_PASS"]}}},"secrets":{"A_PASS":{"generate":{"format":"hex"}}}}}`
 	dry := strings.TrimSuffix(body, "}") + `,"dry_run":true}`
 	w := f.call("POST", "/secrets/generate-declared", apAdminToken, dry)
@@ -499,7 +503,9 @@ func TestHeldGenerateDeclaredPlanIsTheDryRun(t *testing.T) {
 
 func TestGenerateDeclaredSeesAReaderOfAnOlderRelease(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine3 := generateEngine{}
+	f.ctrl.Engine = engine3
+	f.ctrl.Hosts = hostOf(engine3)
 	manifests := []string{
 		`{"project":"demo","network":"overlay","apps":{"db":{"kind":"image","image":"ghcr.io/acme/db","roles":{"web":{}},"env":{"secret":["DB_PASS"]}}}}`,
 		`{"project":"demo","network":"overlay","apps":{"db":{"kind":"image","image":"ghcr.io/acme/db","roles":{"web":{}}}}}`,
@@ -598,7 +604,9 @@ func (e *generateComposeEngine) VolumeExists(_ context.Context, name string) (bo
 
 func TestSecretGenerateByNameWithAManifestAgreesWithTheDeclaredRoute(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = &generateComposeEngine{volumes: map[string]bool{"shared": true}}
+	engine4 := &generateComposeEngine{volumes: map[string]bool{"shared": true}}
+	f.ctrl.Engine = engine4
+	f.ctrl.Hosts = hostOf(engine4)
 	m := `{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yml","env":{"secret":["DB_PASS"]}}},"secrets":{"DB_PASS":{"generate":{"format":"hex"}}}}`
 	files := `{"db":"volumes: {data: {external: true, name: shared}}"}`
 	named := f.call("POST", "/secrets/generate", apAdminToken, `{"name":"DB_PASS","manifest":`+m+`,"compose_files":`+files+`}`)
@@ -620,7 +628,9 @@ func TestSecretGenerateByNameWithAManifestAgreesWithTheDeclaredRoute(t *testing.
 
 func TestGenerateDeclaredRefusesForeignComposeProject(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = &generateComposeEngine{forbidden: true}
+	engine5 := &generateComposeEngine{forbidden: true}
+	f.ctrl.Engine = engine5
+	f.ctrl.Hosts = hostOf(engine5)
 	f.ctrl.Foreign = func(context.Context) (deploy.Foreign, error) {
 		return deploy.Foreign{Claims: map[state.Claim]bool{{Kind: state.ClaimComposeProject, Name: "foreign"}: true}}, nil
 	}
@@ -636,7 +646,9 @@ func TestGenerateDeclaredRefusesForeignComposeProject(t *testing.T) {
 
 func TestGenerateDeclaredMixedReadersAndRepeat(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine6 := generateEngine{}
+	f.ctrl.Engine = engine6
+	f.ctrl.Hosts = hostOf(engine6)
 	recorded := `{"project":"demo","network":"overlay","apps":{"db":{"kind":"image","image":"ghcr.io/acme/db","roles":{"web":{}},"env":{"secret":["DB_PASS"]}}}}`
 	recordAppRelease(t, f.s, "db-record", "db", recorded)
 	body := `{"manifest":{"project":"demo","network":"overlay","apps":{"db":{"kind":"image","image":"ghcr.io/acme/db","roles":{"web":{}},"env":{"secret":["DB_PASS"]}},"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{}},"env":{"secret":["API_PASS"]}}},"secrets":{"DB_PASS":{"generate":{"format":"hex"}},"API_PASS":{"generate":{"format":"hex"}}}}}`
@@ -758,7 +770,9 @@ func TestGenerateRoutesRefuseUnestablishedReaderState(t *testing.T) {
 			for _, route := range []string{"generate", "generate-declared"} {
 				t.Run(route, func(t *testing.T) {
 					f := newApprovalFixture(t, false, nil)
-					f.ctrl.Engine = &failingSecretInventory{generateComposeEngine: &generateComposeEngine{}, fail: tc.fail}
+					engine7 := &failingSecretInventory{generateComposeEngine: &generateComposeEngine{}, fail: tc.fail}
+					f.ctrl.Engine = engine7
+					f.ctrl.Hosts = hostOf(engine7)
 					if tc.foreign {
 						f.ctrl.Foreign = func(context.Context) (deploy.Foreign, error) {
 							return deploy.Foreign{}, errors.New(inventoryDiagnostic)
@@ -954,7 +968,9 @@ func TestGenerationRefusesHistoricalIngressReader(t *testing.T) {
 	for _, route := range []string{"generate", "generate-declared"} {
 		t.Run(route, func(t *testing.T) {
 			f := newApprovalFixture(t, false, nil)
-			f.ctrl.Engine = generateEngine{}
+			engine8 := generateEngine{}
+			f.ctrl.Engine = engine8
+			f.ctrl.Hosts = hostOf(engine8)
 			recordAppRelease(t, f.s, "ingress-release", "ingress", `{"project":"demo","network":"overlay","apps":{"ingress":{"kind":"image","image":"ghcr.io/acme/edge","roles":{"web":{}},"env":{"secret":["OLD_PASS"]}}}}`)
 			body := `{"name":"OLD_PASS"}`
 			if route == "generate-declared" {
@@ -979,7 +995,9 @@ func TestGenerationRefusesHistoricalIngressReader(t *testing.T) {
 
 func TestConnectorHistoryAllowsUnrelatedGeneration(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = generateEngine{}
+	engine9 := generateEngine{}
+	f.ctrl.Engine = engine9
+	f.ctrl.Hosts = hostOf(engine9)
 	connector := `{"project":"demo","network":"demo","apps":{"ingress":{"kind":"image","image":"docker.io/cloudflare/cloudflared","roles":{"connector":{"replicas":1}},"env":{"secret":["TUNNEL_TOKEN"]}}}}`
 	op, _, err := f.s.Admit(t.Context(), state.Admission{RequestID: "connector", ActorID: "admin", Kind: "deploy", App: "ingress", PublicRequest: []byte(`{}`)})
 	if err != nil {
@@ -1021,6 +1039,7 @@ func TestGenerationSeesGeneratedServiceWithDifferentAdoptionName(t *testing.T) {
 			f := newApprovalFixture(t, false, nil)
 			docker := &generationServiceEngine{existing: "demo-lab-api-web"}
 			f.ctrl.Engine = docker
+			f.ctrl.Hosts = hostOf(docker)
 			m := `{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{"service":"adopted-service"}},"env":{"secret":["API_PASS"]}}},"secrets":{"API_PASS":{"generate":{"format":"hex"}}}}`
 			body := `{"name":"API_PASS","manifest":` + m + `}`
 			if route == "generate-declared" {

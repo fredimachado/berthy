@@ -251,7 +251,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					d.outcome.Err = "prior image is not pinned"
 					return false
 				}
-				if healthyImageOnce(ctx, c.Engine, live.ID, previous.TaskTemplate.ContainerSpec.Image, previous.Mode.Replicated.Replicas) != nil {
+				if healthyImageOnce(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, previous.Mode.Replicated.Replicas) != nil {
 					d.outcome.Err = "prior service health cannot be verified"
 					return false
 				}
@@ -325,9 +325,9 @@ func (c *Controller) rollDeployRoles(ctx context.Context, d *deployRun) bool {
 		starts := startBudget{limit: attempts, uptime: w.intent.Uptime}
 		var e error
 		if w.intent.Kind == "create" {
-			id, e = createRole(rollCtx, c.Store, c.Engine, d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
+			id, e = createRole(rollCtx, c.Store, c.rollout(), d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
 		} else {
-			e = updateRole(rollCtx, c.Store, c.Engine, d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
+			e = updateRole(rollCtx, c.Store, c.rollout(), d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
 		}
 		stopRoll()
 		if e != nil {

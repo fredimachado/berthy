@@ -106,6 +106,10 @@ type healthFake struct {
 func (h healthFake) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
 	return h.tasks, nil
 }
+func (h healthFake) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return h.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (h healthFake) InspectContainerHealth(context.Context, string) (string, error) {
 	return h.status, nil
 }
@@ -211,6 +215,10 @@ func TestCreateRoleJournalsAndVerifiesHealthyGeneration(t *testing.T) {
 func (m *mutationFake) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
 	return m.tasks, nil
 }
+func (m *mutationFake) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return m.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (m *mutationFake) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
@@ -554,6 +562,10 @@ func (s *seqHealth) ServiceTasks(context.Context, string) ([]engine.ServiceTask,
 	s.polls++
 	return s.step(s.polls), nil
 }
+func (s *seqHealth) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return s.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (s *seqHealth) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
@@ -667,6 +679,10 @@ func (e *monitorHealth) ServiceTasks(context.Context, string) ([]engine.ServiceT
 	e.polls.Add(1)
 	return e.tasks, e.taskErr
 }
+func (e *monitorHealth) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return e.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (e *monitorHealth) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", e.healthErr
 }

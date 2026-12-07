@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"kedgr/internal/api"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -65,28 +64,27 @@ type projectVolumeEngine interface {
 	ProjectVolumes(context.Context, string) ([]string, error)
 }
 
+// projectNetworkEngine lists the networks that carry a Compose project's label.
+type projectNetworkEngine interface {
+	ProjectNetworks(context.Context, string) ([]string, error)
+}
+
 // projectNetworks discovers networks owned by Compose even if its files are gone.
 func (c *Controller) projectNetworks(ctx context.Context, project string) ([]state.Claim, bool, error) {
-	e, ok := c.Engine.(interface {
-		Get(context.Context, string, any) error
-	})
+	e, ok := c.agentHostOr().(projectNetworkEngine)
 	if !ok {
 		return nil, false, nil
 	}
-	filters, err := json.Marshal(map[string][]string{"label": {"com.docker.compose.project=" + project}})
+	networks, err := e.ProjectNetworks(ctx, project)
 	if err != nil {
-		return nil, true, err
-	}
-	var networks []struct{ Name string }
-	if err := e.Get(ctx, "/networks?"+url.Values{"filters": {string(filters)}}.Encode(), &networks); err != nil {
 		return nil, true, err
 	}
 	var claims []state.Claim
 	for _, network := range networks {
-		if !engine.ValidName(network.Name) {
+		if !engine.ValidName(network) {
 			return nil, true, errors.New("invalid network name")
 		}
-		claims = append(claims, state.Claim{Kind: state.ClaimNetwork, Name: network.Name})
+		claims = append(claims, state.Claim{Kind: state.ClaimNetwork, Name: network})
 	}
 	return claims, true, nil
 }
@@ -274,7 +272,7 @@ func (c *Controller) removalCompose(ctx context.Context, actor Actor, req Reques
 	if r.app.Stateful && (!req.AllowRecreate || !actor.Admin) {
 		r.plan.Blockers = append(r.plan.Blockers, fmt.Sprintf("removing stateful app %s needs --allow-recreate", req.App))
 	}
-	containers, err := c.Engine.(composeEngine).ComposeContainers(ctx, r.plan.Project)
+	containers, err := c.agentHostOr().(composeEngine).ComposeContainers(ctx, r.plan.Project)
 	if err != nil {
 		return errComposePlan
 	}
@@ -287,7 +285,7 @@ func (c *Controller) removalCompose(ctx context.Context, actor Actor, req Reques
 	}
 	sort.Strings(r.plan.Services)
 	var volumes []string
-	if pe, ok := c.Engine.(projectVolumeEngine); ok {
+	if pe, ok := c.agentHostOr().(projectVolumeEngine); ok {
 		if volumes, err = pe.ProjectVolumes(ctx, r.plan.Project); err != nil {
 			return errComposePlan
 		}
@@ -316,7 +314,7 @@ func declaredVolumes(app manifest.App, name func(string) string) []string {
 
 // existingVolumes keeps the named volumes Docker holds. An engine that cannot say keeps them all.
 func (c *Controller) existingVolumes(ctx context.Context, names []string) ([]string, error) {
-	ve, ok := c.Engine.(interface {
+	ve, ok := c.agentHostOr().(interface {
 		VolumeExists(context.Context, string) (bool, error)
 	})
 	if !ok {
@@ -642,7 +640,7 @@ func (c *Controller) removeVolume(ctx context.Context, name string, step func(st
 	} else if err := c.notForeign(ctx, claim); err != nil {
 		return err
 	}
-	ve, ok := c.Engine.(volumeEngine)
+	ve, ok := c.agentHostOr().(volumeEngine)
 	if !ok {
 		return errRemoveVolume
 	}
@@ -742,7 +740,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 	}
 	var volumeNames []string
 	if volumes {
-		if pe, ok := c.Engine.(projectVolumeEngine); ok {
+		if pe, ok := c.agentHostOr().(projectVolumeEngine); ok {
 			var err error
 			volumeNames, err = pe.ProjectVolumes(ctx, project)
 			if err != nil {
@@ -816,7 +814,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 	if _, _, err := c.Compose.Run(dctx, run); err != nil {
 		return err
 	}
-	containers, err := c.Engine.(composeEngine).ComposeContainers(ctx, project)
+	containers, err := c.agentHostOr().(composeEngine).ComposeContainers(ctx, project)
 	if err != nil {
 		return err
 	}

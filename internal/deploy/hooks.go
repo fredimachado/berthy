@@ -211,7 +211,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 		// Without a receipt, address the container by the name reserved in this step's intent.
 		container = step.Name
 	}
-	e, ok := c.Engine.(oneOffEngine)
+	e, ok := c.agentHostOr().(oneOffEngine)
 	if !ok {
 		return ErrOneOffUncertain
 	}
@@ -266,7 +266,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if c.Store == nil || len(argv) == 0 || argv[0] == "" {
 		return "", errors.New("invalid one-off command")
 	}
-	e, ok := c.Engine.(oneOffEngine)
+	e, ok := c.agentHostOr().(oneOffEngine)
 	if !ok {
 		return "", errors.New("one-off containers unavailable")
 	}
@@ -461,7 +461,7 @@ func safeVersion(output []byte, p preparedPlan) (string, error) {
 
 // recoverHooks never restarts a potentially executed command.
 func (c *Controller) recoverHooks(ctx context.Context, opID string) error {
-	e, ok := c.Engine.(oneOffEngine)
+	e, ok := c.agentHostOr().(oneOffEngine)
 	if !ok {
 		return errors.New("one-off recovery unavailable")
 	}

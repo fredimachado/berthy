@@ -93,6 +93,10 @@ func (f *diagFake) ServiceTasks(context.Context, string) ([]engine.ServiceTask, 
 	}
 	return tasks, nil
 }
+func (f *diagFake) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *diagFake) InspectContainerHealth(_ context.Context, id string) (string, error) {
 	if d, ok := f.diagnose[id]; ok && d.Health != "" {
 		return d.Health, nil
@@ -186,7 +190,7 @@ func diagController(t *testing.T, f *diagFake) (*Controller, *state.Store) {
 }
 
 func diagControllerWithStore(f *diagFake, s *state.Store) (*Controller, *state.Store) {
-	c := &Controller{Engine: f, Store: s, Environment: "test", rolloutHold: new(time.Duration)}
+	c := &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "test", rolloutHold: new(time.Duration)}
 	return c, s
 }
 
@@ -736,7 +740,7 @@ func TestPruneIncludesFinishedMigrationAndTimedOutOneOffs(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &perContainerPrune{op: op.ID, running: map[string]bool{"c-slow": true}, roles: map[string]string{"c-before": "schema_before", "c-apply": "migration_apply", "c-slow": "pre_hook"}}
-	c := Controller{Store: s, Engine: f, Environment: "stage"}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	hooks, err := c.prunableHooks(ctx, false)
 	if err != nil {
 		t.Fatal(err)
@@ -751,7 +755,7 @@ func TestPruneIncludesFinishedMigrationAndTimedOutOneOffs(t *testing.T) {
 }
 
 type perContainerPrune struct {
-	Engine
+	engineAndHost
 	op      string
 	running map[string]bool
 	roles   map[string]string
@@ -869,7 +873,7 @@ func TestRecoveryRestoresTheSpecOfAnUpdateThatKedgrWasWatching(t *testing.T) {
 	// The agent stopped while the update ran and Kedgr was still waiting for the new version: Swarm keeps replacing its
 	// failing tasks, and the service carries the journaled target.
 	e := dockerSpecs{&positiveEngine{spec: withDockerDefaults(storedAsDocker(desired))}}
-	c := Controller{Engine: e, Store: s}
+	c := Controller{Engine: e, Hosts: hostOf(e), Store: s}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1042,7 +1046,7 @@ func assertFailedCompensation(t *testing.T, restore bool, inspect string, fail f
 		}
 	}
 	var deadlineMS int64
-	c.Engine = &failingCompensationEngine{diagFake: f, inspect: inspect, fail: func(ctx context.Context) error {
+	engine1 := &failingCompensationEngine{diagFake: f, inspect: inspect, fail: func(ctx context.Context) error {
 		deadline, ok := ctx.Deadline()
 		if !ok {
 			return errors.New("compensation has no recovery deadline")
@@ -1050,6 +1054,8 @@ func assertFailedCompensation(t *testing.T, restore bool, inspect string, fail f
 		deadlineMS = time.Until(deadline).Milliseconds()
 		return fail(ctx)
 	}}
+	c.Engine = engine1
+	c.Hosts = hostOf(engine1)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "test")
 	c.Log = logger
@@ -1102,7 +1108,8 @@ func TestCompensationReportsPreviousHealthDeadline(t *testing.T) {
 	before := json.RawMessage(`{"Name":"svc","Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"old"}}}}`)
 	s := openStore(t)
 	seedUptimeRelease(t, s, dockerManifest(nil))
-	c := Controller{Engine: &positiveEngine{spec: before, unhealthy: true}, Store: s}
+	engine2 := &positiveEngine{spec: before, unhealthy: true}
+	c := Controller{Engine: engine2, Hosts: hostOf(engine2), Store: s}
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -1116,7 +1123,7 @@ func TestCompensationReportsPreviousHealthDeadline(t *testing.T) {
 func TestCompensationReportsReplacedService(t *testing.T) {
 	live := json.RawMessage(`{"Name":"svc","version":"replacement"}`)
 	e := &positiveEngine{spec: live}
-	c := Controller{Engine: e}
+	c := Controller{Engine: e, Hosts: hostOf(e)}
 	err := c.restoreUpdate(context.Background(), "web", state.Intent{Name: "svc", ServiceID: "old-id", Before: json.RawMessage(`{"Name":"svc","version":"old"}`)})
 	if got := compensationMessages(err); len(got) != 1 || got[0] != "compensation: service changed outside Kedgr" {
 		t.Fatalf("category %v, error %v", got, err)
@@ -1183,7 +1190,7 @@ func (f *interruptedDiagnosticsEngine) LogTail(ctx context.Context, id string, l
 func TestInterruptedRolloutOmitsReadyUptimeSibling(t *testing.T) {
 	s := openDurableStore(t)
 	docker := &interruptedDiagnosticsEngine{boundFake: &boundFake{}, diagnostics: newDiagFake()}
-	c := Controller{Engine: docker, Store: s, Environment: "test"}
+	c := Controller{Engine: docker, Hosts: hostOf(docker), Store: s, Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		op, _, err := s.Admit(ctx, state.Admission{RequestID: "interrupted", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage("{}")})

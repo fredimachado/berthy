@@ -28,6 +28,10 @@ func (f *cutoffReader) ServiceTasks(ctx context.Context, _ string) ([]engine.Ser
 	return []engine.ServiceTask{runningTask("one", "op")}, nil
 }
 
+func (f *cutoffReader) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *cutoffReader) InspectContainerHealth(ctx context.Context, _ string) (string, error) {
 	if f.block == "health" {
 		<-ctx.Done()

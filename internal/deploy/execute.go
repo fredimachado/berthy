@@ -222,7 +222,11 @@ func (c *Controller) boundServiceGone(ctx context.Context, b state.Binding, name
 
 // ensureImage inspects a pinned image and pulls it once when the engine does not hold it.
 func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Image, string, error) {
-	img, err := c.Engine.InspectImage(ctx, p.Image)
+	h, err := c.agentHost()
+	if err != nil {
+		return engine.Image{}, errHostsUnavailable.Error(), err
+	}
+	img, err := h.InspectImage(ctx, p.Image)
 	if err == nil {
 		return img, "", nil
 	}
@@ -232,13 +236,13 @@ func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Im
 	}
 	waitCtx, stop := interruptible(ctx)
 	pullCtx, cancel := context.WithTimeout(waitCtx, 2*time.Minute)
-	err = c.Engine.PullImage(pullCtx, p.Image, p.Auth)
+	err = h.PullImage(pullCtx, p.Image, p.Auth)
 	cancel()
 	stop()
 	if err != nil {
 		return img, "image pull failed", err
 	}
-	img, err = c.Engine.InspectImage(ctx, p.Image)
+	img, err = h.InspectImage(ctx, p.Image)
 	if err != nil || img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
@@ -479,7 +483,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		if _, ok := ref.(reference.Canonical); !ok {
 			return errors.New("prior image is not pinned")
 		}
-		err = waitImageHealthy(ctx, c.Engine, i.ServiceID, before.TaskTemplate.ContainerSpec.Image, before.Mode.Replicated.Replicas)
+		err = waitImageHealthy(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, before.Mode.Replicated.Replicas)
 		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New(compensationHealth)
 		}
@@ -502,7 +506,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		return err
 	}
 	// Restoring is not a rollout of a new version: it has no attempt limit.
-	_, err = waitHealthy(ctx, c.Engine, i.ServiceID, generation, before.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{})
+	_, err = waitHealthy(ctx, c.rollout(), i.ServiceID, generation, before.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{})
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errors.New(compensationHealth)
 	}

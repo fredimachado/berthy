@@ -115,6 +115,10 @@ func (f *gatedUpdateFake) UpdateService(ctx context.Context, id string, version 
 	return f.positiveEngine.UpdateService(ctx, id, version, spec, auth)
 }
 
+func (f *gatedUpdateFake) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *gatedUpdateFake) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	if f.hold.Load() && f.held.CompareAndSwap(false, true) {
 		select {
@@ -136,7 +140,7 @@ func TestRolloutEventsStartedBeforeUpdateAndReadyAfterVerify(t *testing.T) {
 		verifyHold:     make(chan struct{}, 1),
 		allowVerify:    make(chan struct{}),
 	}
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	m := apiRoleManifest(testDeployTimeout)
 	first := admitAndDrain(t, c, Request{DeployRequest: api.DeployRequest{
 		RequestID: "first",

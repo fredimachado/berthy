@@ -70,7 +70,7 @@ type logDriverEngine interface {
 // daemonLogDriver is the daemon's default log driver, or "" when the engine cannot tell. A failed read is an error: a
 // deploy must not silently drop the rotation.
 func (c *Controller) daemonLogDriver(ctx context.Context) (string, error) {
-	le, ok := c.Engine.(logDriverEngine)
+	le, ok := c.agentHostOr().(logDriverEngine)
 	if !ok {
 		return "", nil
 	}
@@ -158,8 +158,12 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	}
 	check = "deployment image resolution"
 	if _, ok := named.(reference.Canonical); !ok {
+		h, err := c.agentHost()
+		if err != nil {
+			return Plan{}, err
+		}
 		resolveCtx, stopResolve := context.WithTimeout(ctx, resolveImageTimeout)
-		d, err := c.Engine.ResolveImage(resolveCtx, image, auth)
+		d, err := h.ResolveImage(resolveCtx, image, auth)
 		stopResolve()
 		if err != nil {
 			category := "check failed"
@@ -409,7 +413,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		inspectFailed := false
 		for _, t := range tasks {
 			if t.ServiceID == live.ID && t.DesiredState == "running" && t.State == "running" && t.Slot > 0 && t.ContainerID != "" {
-				health, e := c.Engine.InspectContainerHealth(ctx, t.ContainerID)
+				health, e := c.taskHealth(ctx, t)
 				if e != nil {
 					inspectFailed = true
 				} else if health == "healthy" {
