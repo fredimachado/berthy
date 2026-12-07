@@ -1,4 +1,5 @@
-package vault
+// Package fake implements the CLI fixtures used by the vault script tests.
+package fake
 
 import (
 	"encoding/base64"
@@ -13,41 +14,52 @@ import (
 	"strings"
 )
 
-const fakeDirEnv = "KEDGR_VAULT_FAKE_DIR"
+const DirEnv = "KEDGR_VAULT_FAKE_DIR"
 
-type fakeFailure struct {
+type Failure struct {
 	Stderr string `json:"stderr"`
 	Code   int    `json:"code"`
 }
 
-type fakeState struct {
-	Session  string                 `json:"session"`
-	Status   string                 `json:"status"`
-	Backfill bool                   `json:"backfill"`
-	Fail     map[string]fakeFailure `json:"fail"`
-	Garbage  map[string]string      `json:"garbage"`
-	Corrupt  map[string]bool        `json:"corrupt"`
-	Canary   string                 `json:"canary"`
-	Folders  []fakeFolder           `json:"folders"`
-	Items    []map[string]any       `json:"items"`
-	Blobs    map[string][]byte      `json:"blobs"`
-	NextID   int                    `json:"next_id"`
+type State struct {
+	Session  string             `json:"session"`
+	Status   string             `json:"status"`
+	Backfill bool               `json:"backfill"`
+	Fail     map[string]Failure `json:"fail"`
+	Garbage  map[string]string  `json:"garbage"`
+	Corrupt  map[string]bool    `json:"corrupt"`
+	Canary   string             `json:"canary"`
+	Folders  []Folder           `json:"folders"`
+	Items    []map[string]any   `json:"items"`
+	Blobs    map[string][]byte  `json:"blobs"`
+	NextID   int                `json:"next_id"`
 }
 
-type fakeFolder struct{ ID, Name string }
+type Folder struct{ ID, Name string }
 
-type fakeCall struct {
+type Call struct {
 	Tool string   `json:"tool"`
 	Args []string `json:"args"`
 }
 
-func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	dir := os.Getenv(fakeDirEnv)
+// Run dispatches the fake based on the executable name.
+func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	switch strings.TrimSuffix(filepath.Base(argv[0]), ".exe") {
+	case "bw":
+		return runBW(argv[1:], stdin, stdout, stderr)
+	default:
+		fmt.Fprintln(stderr, "unsupported fake command")
+		return 99
+	}
+}
+
+func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	dir := os.Getenv(DirEnv)
 	if dir == "" {
 		fmt.Fprintln(stderr, "fake bw needs a fixture directory")
 		return 99
 	}
-	call, err := json.Marshal(fakeCall{Tool: "bw", Args: args})
+	call, err := json.Marshal(Call{Tool: "bw", Args: args})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 99
@@ -84,7 +96,7 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			violate("bw inherited " + name)
 		}
 	}
-	var st fakeState
+	var st State
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if err == nil {
 		err = json.Unmarshal(data, &st)
@@ -117,7 +129,7 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(operands) >= 2 && status != "unlocked" {
-		return fakeBWFailure(fakeFailure{Stderr: "Vault is locked."}, stdout, stderr)
+		return fakeBWFailure(Failure{Stderr: "Vault is locked."}, stdout, stderr)
 	}
 	if failure, found := st.Fail[command]; found {
 		return fakeBWFailure(failure, stdout, stderr)
@@ -135,7 +147,7 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	case "sync":
 		if st.Backfill {
-			return fakeBWFailure(fakeFailure{Stderr: "Error: KeyIdBackfillError: API call failed during user key id backfill\n" +
+			return fakeBWFailure(Failure{Stderr: "Error: KeyIdBackfillError: API call failed during user key id backfill\n" +
 				strings.Repeat("    at KeyIdBackfill.run (bw.js:1:1)\n", 2)}, stdout, stderr)
 		}
 		fmt.Fprintln(stdout, "Syncing complete.")
@@ -155,7 +167,7 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func fakeVaultCommand(st *fakeState, statePath, command string, args []string, stdin io.Reader, stdout io.Writer, violate func(string)) error {
+func fakeVaultCommand(st *State, statePath, command string, args []string, stdin io.Reader, stdout io.Writer, violate func(string)) error {
 	respond := json.NewEncoder(stdout).Encode
 	switch command {
 	case "list folders", "list items":
@@ -197,7 +209,7 @@ func fakeVaultCommand(st *fakeState, statePath, command string, args []string, s
 				return fmt.Errorf("create folder needs a name")
 			}
 			id := fmt.Sprintf("folder-%d", st.NextID)
-			st.Folders = append(st.Folders, fakeFolder{ID: id, Name: name})
+			st.Folders = append(st.Folders, Folder{ID: id, Name: name})
 			payload = map[string]any{"id": id, "name": name}
 		} else {
 			keys := []string{"organizationId", "folderId", "type", "name", "notes", "favorite",
@@ -286,7 +298,7 @@ func withoutNulls(item map[string]any) map[string]any {
 	return output
 }
 
-func (st *fakeState) write(path string) error {
+func (st *State) write(path string) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -294,7 +306,7 @@ func (st *fakeState) write(path string) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-func (st *fakeState) item(id string) map[string]any {
+func (st *State) item(id string) map[string]any {
 	for _, item := range st.Items {
 		if item["id"] == id {
 			return item
@@ -303,8 +315,9 @@ func (st *fakeState) item(id string) map[string]any {
 	return nil
 }
 
-func fakeBWFailure(failure fakeFailure, stdout, stderr io.Writer) int {
+func fakeBWFailure(failure Failure, stdout, stderr io.Writer) int {
 	if os.Getenv("BW_RESPONSE") == "true" {
+		//nolint:errcheck // The configured fake failure still determines the exit code if writing fails.
 		_ = json.NewEncoder(stdout).Encode(map[string]any{"success": false, "message": failure.Stderr})
 	} else {
 		fmt.Fprint(stderr, failure.Stderr)

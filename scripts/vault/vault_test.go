@@ -21,17 +21,21 @@ import (
 
 	"kedgr/internal/keycopy"
 	"kedgr/internal/scope"
+	"kedgr/scripts/vault/internal/fake"
 )
 
 const usage = "usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]\n"
 
 var fakeBin string
 
-func TestMain(m *testing.M) {
-	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "bw" {
-		os.Exit(fakeBW(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
-	}
+type (
+	fakeFailure = fake.Failure
+	fakeState   = fake.State
+	fakeFolder  = fake.Folder
+	fakeCall    = fake.Call
+)
 
+func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "kedgr-vault-bin-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -39,25 +43,27 @@ func TestMain(m *testing.M) {
 	}
 	fakeBin = dir
 	code := 1
-	if err := copyFake(); err != nil {
+	if err := buildFake(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	} else {
 		code = m.Run()
 	}
-	_ = os.RemoveAll(fakeBin) // The tests have finished using the copy. Cleanup cannot change their result.
+	_ = os.RemoveAll(fakeBin) // The tests have finished using the binary. Cleanup cannot change their result.
 	os.Exit(code)
 }
 
-func copyFake() error {
-	exe, err := os.Executable()
+func buildFake() error {
+	goBin, err := exec.LookPath("go")
 	if err != nil {
-		return err
+		return fmt.Errorf("find go: %w", err)
 	}
-	binary, err := os.ReadFile(exe)
-	if err != nil {
-		return err
+	// Keep the fake plain even if the parent's GOFLAGS includes -race.
+	cmd := exec.Command(goBin, "build", "-race=false", "-o", fakeBWPath(), "./internal/fake/cmd/fakecli")
+	cmd.Env = scrubVaultEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("build fake CLI: %w\n%s", err, out)
 	}
-	return os.WriteFile(fakeBWPath(), binary, 0o755)
+	return nil
 }
 
 func fakeBWPath() string {
@@ -180,13 +186,8 @@ func (e *env) readState(t *testing.T) fakeState {
 	return st
 }
 
-func (e *env) run(t *testing.T, s script, args ...string) runResult {
-	t.Helper()
-	argv := s.argv(args...)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = []string{}
+func scrubVaultEnv() []string {
+	env := []string{}
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if runtime.GOOS == "windows" {
@@ -195,8 +196,18 @@ func (e *env) run(t *testing.T, s script, args ...string) runResult {
 		if strings.HasPrefix(name, "BW_") || strings.HasPrefix(name, "KEDGR_") {
 			continue
 		}
-		cmd.Env = append(cmd.Env, entry)
+		env = append(env, entry)
 	}
+	return env
+}
+
+func (e *env) run(t *testing.T, s script, args ...string) runResult {
+	t.Helper()
+	argv := s.argv(args...)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = scrubVaultEnv()
 	path := e.path
 	if path == "" {
 		path = t.TempDir()
@@ -206,7 +217,7 @@ func (e *env) run(t *testing.T, s script, args ...string) runResult {
 		"TMPDIR="+e.tmp, "TMP="+e.tmp, "TEMP="+e.tmp,
 		"BITWARDENCLI_APPDATA_DIR="+t.TempDir(),
 		"KEDGR_CONFIG="+filepath.Join(e.home, "empty-config.json"),
-		fakeDirEnv+"="+e.fakeDir,
+		fake.DirEnv+"="+e.fakeDir,
 	)
 	if runtime.GOOS == "windows" {
 		cmd.Env = append(cmd.Env, "USERPROFILE="+e.home)
