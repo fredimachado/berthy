@@ -238,12 +238,19 @@ func (rt *routeRuntime) handleJobCancel(call routeCall) {
 func (rt *routeRuntime) handleJobRun(call routeCall) {
 	w, ctx, rest := call.w, call.r.Context(), call.rest
 	d, sched, actor := rt.d, rt.sched, call.stateActor()
+	if refusedByHandoff(w, d.Store.Gate(ctx)) {
+		return
+	}
 	if sched == nil {
 		writeError(w, 503, "jobs_unavailable", "jobs unavailable")
 		return
 	}
 	id, err := sched.Start(ctx, rest[1], "manual")
+	refusal, moving := handoffRefusal(err)
 	switch {
+	case moving:
+		writeAPIError(w, refusal)
+		return
 	case errors.Is(err, jobs.ErrUnknownJob):
 		writeError(w, 404, "not_found", "not found")
 		return

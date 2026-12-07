@@ -338,7 +338,10 @@ func (r restorer) Restore(ctx context.Context, operationID, key, into string) er
 // backupError answers a request that the runner refused. A refusal's text names no secret, so it is shown as it is.
 func backupError(w http.ResponseWriter, err error) {
 	var refusal backup.Refusal
+	moving, isMoving := handoffRefusal(err)
 	switch {
+	case isMoving:
+		writeAPIError(w, moving)
 	case errors.Is(err, backup.ErrUnknownBackup):
 		writeError(w, 404, "not_found", "not found")
 	case errors.Is(err, backup.ErrBackupRunning):
@@ -423,6 +426,9 @@ func (rt *routeRuntime) handleBackupRuns(call routeCall) {
 
 func (rt *routeRuntime) handleBackupRun(call routeCall) {
 	w, ctx, rest := call.w, call.r.Context(), call.rest
+	if refusedByHandoff(w, rt.d.Store.Gate(ctx)) {
+		return
+	}
 	m, ok := rt.backupManifest(call)
 	if !ok {
 		return

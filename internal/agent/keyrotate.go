@@ -18,7 +18,11 @@ func (rt *routeRuntime) serveKeyRotate(call routeCall, read readRouteBody[api.Dr
 		return
 	}
 	rep, err := rt.d.Store.RotateKey(call.r.Context(), call.stateActor(), req.DryRun)
+	refusal, moving := handoffRefusal(err)
 	switch {
+	case moving:
+		writeAPIError(w, refusal)
+		return
 	case errors.Is(err, state.ErrConflict):
 		writeError(w, 409, "conflict", "the state key cannot be rotated while an operation runs or the deploy lock is held")
 		return

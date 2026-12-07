@@ -1196,15 +1196,18 @@ func TestSecretWriteRefusedWhileClosed(t *testing.T) {
 	}
 }
 
-// TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds checks amendment A6-6: an arriving target until its completion is
-// stored, and a restoring source until the restore ends, refuse the ordinary mutations and secret writes, each with its own
-// fixed text, and admit the handoff's own starts.
+// TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds checks amendments A6-6 and A8-7: an arriving target until its
+// completion is stored, and a restoring source until the restore ends, refuse every ordinary mutation and write, each with
+// its own fixed text, and admit the handoff's own starts. A key rotation's dry run still answers.
 func TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds(t *testing.T) {
 	ctx := context.Background()
-	ordinary := []string{"deploy", "rollback", "restart", "scale", "destroy", "remove"}
+	ordinary := []string{"deploy", "rollback", "restart", "scale", "destroy", "remove", "exec", "run", "prune", "ingress", "restore"}
 	check := func(t *testing.T, s *Store, want error) {
 		t.Helper()
 		for _, kind := range ordinary {
+			if err := s.AdmissionGate(ctx, kind); err != want {
+				t.Fatalf("admission gate for %s = %v, want %v", kind, err, want)
+			}
 			_, _, err := s.Admit(ctx, Admission{RequestID: fmt.Sprintf("%s-%d", kind, requestN.Add(1)), ActorID: "a", Kind: kind, App: "web", PublicRequest: []byte(`{}`)})
 			if want == nil && err != nil || want != nil && !errors.Is(err, want) {
 				t.Fatalf("admit %s = %v, want %v", kind, err, want)
@@ -1229,10 +1232,39 @@ func TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds(t *testing.T) {
 				_, err := s.GenerateSecret(ctx, mover, "three", true, []byte("v"))
 				return err
 			},
+			func() error { return s.DeleteSecret(ctx, mover, "one") },
+			func() error { return s.ApplySettings(ctx, mover, *testSettings(t, "demo", "1"), false) },
+			func() error {
+				_, err := s.ClearStateful(ctx, mover, "web")
+				return err
+			},
+			func() error {
+				_, err := s.StartJobRun(ctx, JobRun{Job: "tick", App: "web", Trigger: "manual", Started: time.Now()})
+				return err
+			},
+			func() error {
+				b := backupRun("uploads", int(requestN.Add(1)))
+				b.App = "web"
+				_, err := s.StartBackup(ctx, b)
+				return err
+			},
+			func() error {
+				_, err := s.StartStateBackup(ctx, StateBackupRun{Trigger: "manual", Started: time.Now(), Key: fmt.Sprintf("state/%d.db", requestN.Add(1))})
+				return err
+			},
+			func() error { return s.Gate(ctx) },
+			func() error {
+				_, err := s.RotateKey(ctx, mover, false)
+				return err
+			},
 		} {
 			if err := write(); want == nil && err != nil || want != nil && !errors.Is(err, want) {
-				t.Fatalf("secret write = %v, want %v", err, want)
+				t.Fatalf("write = %v, want %v", err, want)
 			}
+		}
+		// A dry run changes nothing, so the gate leaves it open (amendment A8-7).
+		if _, err := s.RotateKey(ctx, mover, true); err != nil {
+			t.Fatalf("key rotation dry run = %v, want an answer", err)
 		}
 	}
 	start := func(t *testing.T, s *Store) {

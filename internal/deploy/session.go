@@ -170,6 +170,12 @@ func (c *Controller) OpenSession(ctx context.Context, actor Actor, req session.R
 	if err := req.Check(); err != nil {
 		return nil, Refusal(err.Error())
 	}
+	// An interactive exec or run is refused while a handoff holds the environment, as the exec and run operations are.
+	if c.Store != nil {
+		if err := c.Store.AdmissionGate(ctx, req.Kind); err != nil {
+			return nil, err
+		}
+	}
 	s := &Session{Kind: req.Kind, App: req.App, TTY: req.TTY, c: c}
 	if err := c.sessions.reserve(); err != nil {
 		return nil, err

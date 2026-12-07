@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -49,6 +50,14 @@ func (s *Store) FailRotationCommitForTest(err error) {
 		}
 		return err
 	}
+}
+
+// SetHandoffForTest writes the environment's handoff row as h gives it, with no app or volume. It is for tests only.
+func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff(environment,`+handoffColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		s.env, string(h.Phase), string(h.Side), h.Attempt, h.From, h.To, h.Since.UnixMilli(), h.Receipt, h.Completion,
+		h.SnapshotSHA256, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo)
+	return err
 }
 
 var testDatabase = sync.OnceValues(buildTestDatabase)

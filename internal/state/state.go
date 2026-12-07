@@ -404,20 +404,13 @@ func (s *Store) Admit(ctx context.Context, a Admission) (Operation, bool, error)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Operation{}, false, err
 	}
-	// A closed handoff admits only the operations of the move itself.
-	if a.Kind != "park" && a.Kind != "handoff_pull" {
-		closed, err := handoffClosedTx(ctx, tx, s.env)
-		if err != nil {
-			return Operation{}, false, err
-		}
-		if closed {
-			return Operation{}, false, ErrMoving
-		}
+	// A handoff admits only the operations of the move itself while it holds the environment.
+	h, ok, err := handoffTx(ctx, tx, s.env)
+	if err != nil {
+		return Operation{}, false, err
 	}
-	if slices.Contains(ordinaryKinds, a.Kind) {
-		if err := unfinishedTx(ctx, tx, s.env); err != nil {
-			return Operation{}, false, err
-		}
+	if err := h.admission(ok, a.Kind); err != nil {
+		return Operation{}, false, err
 	}
 	if a.ExpectedApplied != nil {
 		var id int64
@@ -930,7 +923,7 @@ func (s *Store) PutSecret(ctx context.Context, actor Actor, info SecretInfo, val
 		return err
 	}
 	defer tx.Rollback()
-	if err = s.checkSecretWrite(ctx, tx); err != nil {
+	if err = s.checkNoLock(ctx, tx); err != nil {
 		return err
 	}
 	if err = s.putSecretTx(ctx, tx, actor, info, value, "secret_set:"+info.Name); err != nil {
@@ -958,7 +951,7 @@ func (s *Store) GenerateSecret(ctx context.Context, actor Actor, name string, re
 		return false, err
 	}
 	defer tx.Rollback()
-	if err = s.checkSecretWrite(ctx, tx); err != nil {
+	if err = s.checkNoLock(ctx, tx); err != nil {
 		return false, err
 	}
 	_, existing, err := s.classifySecrets(ctx, tx, []string{name})
@@ -992,25 +985,13 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// checkNoLock refuses with ErrMoving while a handoff is closed, and with ErrConflict while the environment is locked: by an
-// operation, a manual lock or a run lease that has not expired.
+// checkNoLock refuses with the handoff gate's error while a handoff holds the environment, and with ErrConflict while the
+// environment is locked: by an operation, a manual lock or a run lease that has not expired.
 func (s *Store) checkNoLock(ctx context.Context, tx *sql.Tx) error {
-	closed, err := handoffClosedTx(ctx, tx, s.env)
-	if err != nil {
+	if err := handoffGate(ctx, tx, s.env); err != nil {
 		return err
-	}
-	if closed {
-		return ErrMoving
 	}
 	return s.checkLockFree(ctx, tx)
-}
-
-// checkSecretWrite is checkNoLock for setting a secret, which an unfinished handoff also refuses (amendment A6-6).
-func (s *Store) checkSecretWrite(ctx context.Context, tx *sql.Tx) error {
-	if err := s.checkNoLock(ctx, tx); err != nil {
-		return err
-	}
-	return unfinishedTx(ctx, tx, s.env)
 }
 
 // checkLockFree refuses with ErrConflict while the environment is locked, whatever its handoff phase.
@@ -1097,7 +1078,7 @@ func (s *Store) PutSecrets(ctx context.Context, actor Actor, writes []SecretWrit
 		return nil, nil, err
 	}
 	defer tx.Rollback()
-	if err = s.checkSecretWrite(ctx, tx); err != nil {
+	if err = s.checkNoLock(ctx, tx); err != nil {
 		return nil, nil, err
 	}
 	created, replaced, err = s.classifySecrets(ctx, tx, names)

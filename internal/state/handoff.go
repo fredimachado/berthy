@@ -153,23 +153,65 @@ type conflictText string
 func (e conflictText) Error() string        { return string(e) }
 func (e conflictText) Is(target error) bool { return target == ErrConflict }
 
-// ordinaryKinds are the operations an unfinished handoff refuses (amendment A6-6). An adoption is a deploy. The handoff's
-// own operations, handoff_start among them (amendment A8-5), and the kinds not listed, stay admitted.
-var ordinaryKinds = []string{"deploy", "rollback", "restart", "scale", "destroy", "remove"}
-
-// unfinishedTx is ErrArriving for an arrived target with no completion of its attempt, ErrRestoring for a restoring
-// source, and nil otherwise.
-func unfinishedTx(ctx context.Context, q rowQuerier, env string) error {
-	h, ok, err := handoffTx(ctx, q, env)
+// gate is the one refusal of every ordinary write while a handoff holds the environment (amendments A6-6, A8-2 and A8-7):
+// ErrMoving in a closed phase, ErrArriving on an arrived target with no completion of its attempt, ErrRestoring on a
+// restoring source, and nil otherwise. ok is false when there is no row.
+func (h Handoff) gate(ok bool) error {
 	switch {
-	case err != nil:
-		return err
-	case ok && h.Phase == HandoffArrived && h.Side == HandoffTarget && !h.Completed():
+	case !ok:
+		return nil
+	case h.Closed():
+		return ErrMoving
+	case h.Phase == HandoffArrived && h.Side == HandoffTarget && !h.Completed():
 		return ErrArriving
-	case ok && h.Phase == HandoffRestoring && h.Side == HandoffSource:
+	case h.Phase == HandoffRestoring && h.Side == HandoffSource:
 		return ErrRestoring
 	}
 	return nil
+}
+
+// admission is the gate for admitting an operation of kind. The move's own operations pass: park and handoff_pull in any
+// phase, and handoff_start (amendment A8-5) in any open one. Every other kind meets the gate.
+func (h Handoff) admission(ok bool, kind string) error {
+	switch kind {
+	case "park", "handoff_pull":
+		return nil
+	case "handoff_start":
+		if ok && h.Closed() {
+			return ErrMoving
+		}
+		return nil
+	}
+	return h.gate(ok)
+}
+
+// handoffGate is the gate read inside a transaction. Every ordinary write calls it before it changes anything.
+func handoffGate(ctx context.Context, q rowQuerier, env string) error {
+	h, ok, err := handoffTx(ctx, q, env)
+	if err != nil {
+		return err
+	}
+	return h.gate(ok)
+}
+
+// AdmissionGate refuses an operation of kind as Admit would. A caller uses it to refuse at once, before checks that need
+// Docker or a manifest; Admit checks again in its own transaction.
+func (s *Store) AdmissionGate(ctx context.Context, kind string) error {
+	h, ok, err := s.Handoff(ctx)
+	if err != nil {
+		return err
+	}
+	return h.admission(ok, kind)
+}
+
+// Gate refuses an ordinary write as the store's own writes do. A caller uses it to refuse at once; the write checks again
+// in its own transaction.
+func (s *Store) Gate(ctx context.Context) error {
+	h, ok, err := s.Handoff(ctx)
+	if err != nil {
+		return err
+	}
+	return h.gate(ok)
 }
 
 // The record names the handoff proofs are sealed under, so one proof never opens as another.
@@ -923,12 +965,6 @@ func (s *Store) LatestOperation(ctx context.Context, app, kind string, mark int6
 		return Operation{}, false, nil
 	}
 	return op, err == nil, err
-}
-
-// handoffClosedTx reports whether the environment's row is in a closed phase.
-func handoffClosedTx(ctx context.Context, q rowQuerier, env string) (bool, error) {
-	h, ok, err := handoffTx(ctx, q, env)
-	return ok && h.Closed(), err
 }
 
 // HandoffProbe is what the agent's helper reads of a hosted state without its key.

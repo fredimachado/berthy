@@ -521,6 +521,11 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 		if !errors.Is(err, sql.ErrNoRows) {
 			return state.Operation{}, false, err
 		}
+		// A handoff refuses what it does not admit before any check that needs a manifest or Docker; Store.Admit refuses
+		// it again in its own transaction.
+		if err := c.Store.AdmissionGate(ctx, req.Kind); err != nil {
+			return state.Operation{}, false, err
+		}
 	}
 	if req.Kind != "rollback" {
 		if err := checkRequestManifest(req.Manifest); err != nil {

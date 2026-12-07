@@ -142,7 +142,12 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		return rep, err
 	}
 	defer tx.Rollback()
-	if err = s.checkNoLock(ctx, tx); err != nil {
+	// A dry run changes nothing, so a handoff does not refuse it (amendment A8-7); the rotation itself meets the gate.
+	check := s.checkNoLock
+	if dryRun {
+		check = s.checkLockFree
+	}
+	if err = check(ctx, tx); err != nil {
 		return rep, err
 	}
 	var running int

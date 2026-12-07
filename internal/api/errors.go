@@ -10,6 +10,8 @@ const (
 	CodeDockerDeadline          ErrorCode = "docker_deadline"
 	CodeDockerUnavailable       ErrorCode = "docker_unavailable"
 	CodeLogsUnavailable         ErrorCode = "logs_unavailable"
+	// CodeEnvironmentMoving refuses a change while a move to another server holds the environment.
+	CodeEnvironmentMoving ErrorCode = "environment_moving"
 )
 
 // Error carries a public HTTP response and a cause that stays out of JSON.

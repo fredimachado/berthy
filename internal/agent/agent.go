@@ -537,7 +537,11 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 func writeAPIError(w http.ResponseWriter, err error) {
 	var public *api.Error
 	if !errors.As(err, &public) {
-		public = api.OperationFailure("operation unavailable or invalid", err)
+		if refusal, ok := handoffRefusal(err); ok {
+			public = refusal
+		} else {
+			public = api.OperationFailure("operation unavailable or invalid", err)
+		}
 	}
 	w.WriteHeader(public.Status)
 	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.

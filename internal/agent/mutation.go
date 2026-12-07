@@ -119,6 +119,13 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			writeError(w, 503, "state_unavailable", "state unavailable")
 			return
 		}
+		// A closed move answers every change but the move's own routes.
+		if r.Method != "GET" && row.lane != queryRoute && rest[0] != "handoff" {
+			if refusal := closedRefusal(r.Context(), d.Store); refusal != nil {
+				writeAPIError(w, refusal)
+				return
+			}
+		}
 		call := routeCall{w: w, r: r, actor: actor, scope: scope, rest: rest, row: row, run: run}
 		if row.lane == approvalRoute || row.lane == sessionRoute || row.lane == queryRoute {
 			row.handle(rt, call)
@@ -902,6 +909,10 @@ func operationError(w http.ResponseWriter, err error) {
 		writeAPIError(w, public)
 		return
 	}
+	if refusal, ok := handoffRefusal(err); ok {
+		writeAPIError(w, refusal)
+		return
+	}
 	// 410, not 409: a lost lease does not come back, so a client that waits for the lock on a 409 must not wait for it.
 	if errors.Is(err, state.ErrLeaseLost) {
 		writeError(w, 410, "lease_lost", "the deploy run no longer holds the deploy lock")
@@ -922,6 +933,44 @@ func operationError(w http.ResponseWriter, err error) {
 	}
 	writeAPIError(w, err)
 }
+// closedRefusal is the answer to a change while a move holds the environment closed, or nil while it does not. The texts are
+// fixed; they name no address. A row it cannot read refuses nothing here: the route keeps its own refusal order, and the
+// write that follows checks the gate again in its transaction.
+func closedRefusal(ctx context.Context, s *state.Store) *api.Error {
+	h, ok, err := s.Handoff(ctx)
+	switch {
+	case err != nil || !ok || !h.Closed():
+		return nil
+	case h.Phase == state.HandoffStopping || h.Phase == state.HandoffParked:
+		return api.NewError(http.StatusConflict, api.CodeEnvironmentMoving, "the environment is stopped for a move to another server: run kedgr migrate again, or kedgr migrate --abort", state.ErrMoving)
+	}
+	return api.NewError(http.StatusConflict, api.CodeEnvironmentMoving, "the environment moved to another server", state.ErrMoving)
+}
+
+// handoffRefusal is the answer to a refusal of the handoff gate: 409 environment_moving with the gate's fixed text.
+func handoffRefusal(err error) (*api.Error, bool) {
+	for _, gate := range []error{state.ErrMoving, state.ErrArriving, state.ErrRestoring} {
+		if errors.Is(err, gate) {
+			return api.NewError(http.StatusConflict, api.CodeEnvironmentMoving, gate.Error(), err), true
+		}
+	}
+	return nil, false
+}
+
+// refusedByHandoff answers and reports true when the handoff gate refuses a write, or cannot be read. A route calls it before
+// the checks that need a manifest or Docker; the store refuses the write again when it records it.
+func refusedByHandoff(w http.ResponseWriter, err error) bool {
+	if err == nil {
+		return false
+	}
+	if refusal, ok := handoffRefusal(err); ok {
+		writeAPIError(w, refusal)
+		return true
+	}
+	writeError(w, 503, "state_unavailable", "state unavailable")
+	return true
+}
+
 func publicOperation(o state.Operation) api.Operation {
 	return api.Operation{ID: o.ID, State: o.State, Kind: o.Kind, App: o.App, Commit: o.Commit, Started: o.Started, Error: safeOperationError(o), Reason: safeReason(o.Reason), SchemaBefore: o.SchemaBefore, SchemaAfter: o.SchemaAfter}
 }
