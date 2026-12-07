@@ -327,3 +327,143 @@ func TestHandoffStartRecoveredAfterRestart(t *testing.T) {
 		t.Fatal("recovery ran a Compose command")
 	}
 }
+
+// recordedApp is the start fixture's recorded app as the store holds it.
+func (f *startFixture) recordedApp() state.HandoffApp {
+	f.t.Helper()
+	apps, err := f.ctrl.Store.HandoffApps(context.Background())
+	if err != nil || len(apps) != 1 {
+		f.t.Fatalf("recorded apps %+v %v", apps, err)
+	}
+	return apps[0]
+}
+
+// done marks db done for the recorded move, with operation or through the confirm path when it is "".
+func (f *startFixture) done(operation string) error {
+	f.t.Helper()
+	return f.ctrl.HandoffAppDone(context.Background(), state.Actor{ID: "admin"}, moveAttempt, "db", operation)
+}
+
+// done with an operation takes only the app's own handoff start: one admitted after the app's start mark, that
+// succeeded, whose applied release has the recorded digest and whose pinned containers run their pins. It records the app
+// done and restarted; a repeat changes nothing (plan-39 N39-2, A8-5).
+func TestDoneNeedsTheAppsOwnHandoffStart(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	deployOp, _, err := f.ctrl.Store.LatestOperation(context.Background(), "db", "deploy", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConflict(t, "done with the deploy", f.done(deployOp.ID), string(errDoneOperation))
+	wantConflict(t, "done with no such operation", f.done("00000000000000000000000000000000"), string(errDoneOperation))
+
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	// up created no container in the fake, so nothing runs on the pins yet.
+	wantConflict(t, "done with nothing on the pins", f.done(op.ID), string(errDoneOperation))
+	f.runningOnPins()
+	f.docker.containers[0].ImageID = "id-moved-tag"
+	wantConflict(t, "done off the pin", f.done(op.ID), string(errDoneOperation))
+	f.runningOnPins()
+	if err := f.done(op.ID); err != nil {
+		t.Fatalf("done: %v", err)
+	}
+	if got := f.recordedApp(); !got.Done || !got.Restarted {
+		t.Fatalf("app %+v, want it done and restarted", got)
+	}
+	if err := f.done(op.ID); err != nil {
+		t.Fatalf("repeated done: %v", err)
+	}
+}
+
+// A failed handoff start, or one admitted before the app's start mark, is not the app's restart (plan-39 N39-3, review F2).
+func TestDoneRefusesAFailedOrEarlierStart(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	f.runner.mu.Lock()
+	f.runner.upErr = errors.New("compose exited with status 1")
+	f.runner.mu.Unlock()
+	failed, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || failed.State == "succeeded" {
+		t.Fatalf("start %+v %v, want it to fail", failed, err)
+	}
+	f.runningOnPins()
+	wantConflict(t, "done with a failed start", f.done(failed.ID), string(errDoneOperation))
+
+	f.runner.mu.Lock()
+	f.runner.upErr = nil
+	f.runner.mu.Unlock()
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-2")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	// The app's window reopens past every operation admitted so far, as a reset does.
+	a = f.recordedApp()
+	a.StartMark = 1 << 40
+	if err := f.ctrl.Store.SetHandoffAppForTest(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	f.runningOnPins()
+	wantConflict(t, "done with an earlier start", f.done(op.ID), string(errDoneOperation))
+}
+
+// The confirm path marks done an app that runs now on its pins with the recorded digest, without any operation, and
+// records it not restarted; a stopped app is refused with 409 (plan-39 R5-1).
+func TestConfirmRunningAppWithoutRollback(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.recordMove(state.HandoffRestoring, state.HandoffSource)
+	wantConflict(t, "confirm a stopped app", f.done(""), string(errNotRunning))
+	f.runningOnPins()
+	before, _, err := f.ctrl.Store.LatestOperation(context.Background(), "db", handoffStartKind, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.done(""); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if after, _, err := f.ctrl.Store.LatestOperation(context.Background(), "db", handoffStartKind, 0); err != nil || after.ID != before.ID {
+		t.Fatalf("the confirm path admitted %+v %v", after, err)
+	}
+	// The last app of a restoring source ends the move: the row is gone.
+	if _, ok, err := f.ctrl.Store.Handoff(context.Background()); err != nil || ok {
+		t.Fatalf("row %v %v, want the restore ended", ok, err)
+	}
+}
+
+// A reset takes back the done mark of an arrived target's app only when its workload is lost: it is refused while the app
+// runs, and once the workload is gone it succeeds. The start that marked it done is then no longer its restart (plan-39
+// R5-2).
+func TestResetLostDoneWorkload(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	reset := func() error {
+		return f.ctrl.HandoffAppReset(context.Background(), state.Actor{ID: "admin"}, moveAttempt, "db")
+	}
+	wantConflict(t, "reset an app not done", reset(), string(errResetNotDone))
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	f.runningOnPins()
+	if err := f.done(op.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantConflict(t, "reset a running app", reset(), string(errAppRunning))
+	f.docker.containers = nil
+	f.runner.mu.Lock()
+	f.runner.ps = []string{""}
+	f.runner.mu.Unlock()
+	if err := reset(); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if got := f.recordedApp(); got.Done || got.Restarted {
+		t.Fatalf("app %+v, want it no longer done", got)
+	}
+	f.runningOnPins()
+	wantConflict(t, "done with the start before the reset", f.done(op.ID), string(errDoneOperation))
+}
