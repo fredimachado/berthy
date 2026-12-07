@@ -320,12 +320,13 @@ func TestHandoffTransitions(t *testing.T) {
 		ok    bool
 		after HandoffPhase // "" for no row; checked when ok
 	}
-	park := func(to string) func(*Store) error {
+	parkFrom := func(from, to string) func(*Store) error {
 		return func(s *Store) error {
-			_, err := s.BeginPark(t.Context(), mover, moveFrom, to, nil, parkList(t, s))
+			_, err := s.BeginPark(t.Context(), mover, from, to, nil, parkList(t, s))
 			return err
 		}
 	}
+	park := func(to string) func(*Store) error { return parkFrom(moveFrom, to) }
 	resume := func(a string) func(*Store) error {
 		return func(s *Store) error { return s.ResumeHandoff(t.Context(), mover, a) }
 	}
@@ -340,6 +341,9 @@ func TestHandoffTransitions(t *testing.T) {
 		{"park again while stopping", HandoffStopping, HandoffSource, false, park(moveTo), true, HandoffStopping},
 		{"park again while parked", HandoffParked, HandoffSource, false, park(moveTo), true, HandoffParked},
 		{"park to another server while parked", HandoffParked, HandoffSource, false, park("192.0.2.3:7443"), false, ""},
+		// A retry names the move it retries: both of its addresses (review F21).
+		{"park from another address while stopping", HandoffStopping, HandoffSource, false, parkFrom("192.0.2.3:7443", moveTo), false, ""},
+		{"park from another address while parked", HandoffParked, HandoffSource, false, parkFrom("192.0.2.3:7443", moveTo), false, ""},
 		{"park while restoring", HandoffRestoring, HandoffSource, false, park(moveTo), false, ""},
 		{"park while moved", HandoffMoved, HandoffSource, false, park(moveTo), false, ""},
 		{"park while cleared", HandoffCleared, HandoffSource, false, park(moveTo), false, ""},

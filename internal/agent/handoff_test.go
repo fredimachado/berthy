@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -491,6 +492,28 @@ func TestParkRequestIDBelongsToItsMove(t *testing.T) {
 	}
 	if w = f.parkWith("park-1", &changes); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the request id belongs to another request") {
 		t.Fatalf("park-1 during the second move = %d %s, want 409", w.Code, w.Body)
+	}
+}
+
+// A retry of a stopping move under a fresh request id names both of the move's addresses. One with another source is refused
+// before anything is admitted, so no operation binds that source to the move (review F21).
+func TestParkRetryWithAnotherSourceAdmitsNothing(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	// The fixture's Docker cannot list containers, so the park fails and the move stays stopping.
+	f.parkAndWait()
+	before, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok || before.Phase != state.HandoffStopping {
+		t.Fatalf("handoff %+v %v %v, want stopping", before, ok, err)
+	}
+	w := f.call("POST", "/handoff/park", apAdminToken, `{"from":"10.0.0.3:7443","to":"10.0.0.2:7443","request_id":"park-2"}`)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("park from another source = %d %s, want 409", w.Code, w.Body)
+	}
+	if op, err := f.s.OperationForRequest(t.Context(), "park-2"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("operation for the refused park = %+v, %v, want none", op, err)
+	}
+	if after, ok, err := f.s.Handoff(t.Context()); err != nil || !ok || !reflect.DeepEqual(after, before) {
+		t.Fatalf("handoff after the refusal = %+v %v %v, want %+v", after, ok, err, before)
 	}
 }
 

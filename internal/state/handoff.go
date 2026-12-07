@@ -297,7 +297,7 @@ func newAttempt() (string, error) {
 // BeginPark starts a move of the environment to the server at to. From no row, or from an arrived target copy that holds
 // the completion of its own attempt (amendment A8-13), it records a new attempt on side source in phase stopping, with the
 // file tokens and the app list, in one transaction. The new row holds no receipt and no completion (amendment A8-4). The app list must name every applied app at its applied release. A park of the same attempt that is
-// stopping or parked, to the same server, changes nothing and keeps the list recorded first, whatever it is given.
+// stopping or parked, from and to the same servers, changes nothing and keeps the list recorded first, whatever it is given.
 func (s *Store) BeginPark(ctx context.Context, actor Actor, from, to string, tokens []FileToken, apps []HandoffApp) (Handoff, error) {
 	if actor.ID == "" || from == "" || to == "" {
 		return Handoff{}, errors.New("actor, from and to required")
@@ -305,7 +305,8 @@ func (s *Store) BeginPark(ctx context.Context, actor Actor, from, to string, tok
 	var parked Handoff
 	err := s.handoffStep(ctx, actor, "handoff_park", func(tx *sql.Tx, h Handoff, ok bool) (bool, error) {
 		if ok && h.Side == HandoffSource && (h.Phase == HandoffStopping || h.Phase == HandoffParked) {
-			if h.To != to {
+			// A retry names the move it retries by both addresses; any other is refused before the caller admits anything.
+			if h.From != from || h.To != to {
 				return false, ErrConflict
 			}
 			parked = h
