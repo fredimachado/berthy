@@ -191,7 +191,7 @@ func TestInstallInterruptedAtEachBoundary(t *testing.T) {
 		t.Fatalf("re-run after cut swaps: %t %v, %d uploads", changed, err, len(stale.uploads))
 	}
 	for _, s := range stale.scripts {
-		if strings.Contains(s, "handoff-adopt") && !strings.Contains(s, "rm -f \"$f\"\ncat > \"$f\"") {
+		if strings.Contains(s, "handoff-adopt") && !strings.Contains(s, "rm -f \"$f\" \"$f-wal\" \"$f-shm\" \"$f-journal\"\ncat > \"$f\"") {
 			t.Fatalf("a re-run does not upload over the leftover .next: %q", s)
 		}
 	}
@@ -271,6 +271,61 @@ func TestStaleCopySwapScriptOrder(t *testing.T) {
 	}
 	if got, code, files := run(t, "", "", movedBytes, true); got != "handoff-adopt" || code != movedStateExists || files != "state.db,state.db.part" {
 		t.Fatalf("a state.db that appeared: ran %q, exit %d, files %q, want it kept", got, code, files)
+	}
+}
+
+// An adoption interrupted while SQLite held the staged copy open leaves its WAL, SHM or journal sidecar beside it. A
+// retry recreates the staged copy and its sidecars as a unit, so the adopt opens a clean copy, and it never touches the
+// live state.db or its sidecars (review S6-F2).
+func TestRetryRecreatesTheStagedCopyWithItsSidecars(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the script needs sh")
+	}
+	for _, c := range []struct{ name, earlier, staged string }{
+		{"fresh", "", "state.db.part"},
+		{"earlier copy", earlierAttempt, "state.db.next-" + movedAttempt},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, stateDir := filepath.Join(dir, "bin"), filepath.Join(dir, "state")
+			for _, d := range []string{bin, stateDir} {
+				if err := os.Mkdir(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			left := []string{c.staged, c.staged + "-wal", c.staged + "-shm", c.staged + "-journal"}
+			var live []string // the running agent's state, beside an earlier attempt's copy
+			if c.earlier != "" {
+				live = []string{"state.db", "state.db-wal", "state.db-shm"}
+			}
+			for _, name := range append(slices.Clone(left), live...) {
+				if err := os.WriteFile(filepath.Join(stateDir, name), []byte("left "+name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake := func(name, body string) {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake("chown", "exit 0\n")
+			fake("systemctl", "exit 0\n")
+			// The fake adopt refuses a staged copy with a sidecar beside it, as state.AdoptCopy does.
+			fake("setpriv", "shift 3\n[ \"$3\" = handoff-adopt ] || exit 0\n"+
+				"for s in -wal -shm -journal; do [ ! -e \"$6$s\" ] || { echo \"sidecar $6$s\" >&2; exit 1; }; done\n")
+			script := strings.ReplaceAll(movedStateScript(scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), c.earlier), "/usr/local/bin/kedgr", "kedgr")
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Stdin = bytes.NewReader(movedBytes)
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the retry failed: %v: %s", err, out)
+			}
+			for _, name := range live {
+				if b, err := os.ReadFile(filepath.Join(stateDir, name)); err != nil || string(b) != "left "+name {
+					t.Errorf("the live %s became %q (%v)", name, b, err)
+				}
+			}
+		})
 	}
 }
 

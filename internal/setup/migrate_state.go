@@ -162,9 +162,11 @@ func movedStateScript(id scope.ID, stateDir, attempt, sha, earlier string) strin
 	if earlier != "" {
 		file = q(stateDir + "/state.db.next-" + attempt)
 	}
+	// An adopt interrupted with the copy open leaves SQLite's sidecars beside it; the copy and its sidecars go as a unit
+	// (review S6-F2). The live state.db is never named here.
 	script := "set -e\numask 077\n" +
 		"f=" + file + "\n" +
-		"rm -f \"$f\"\n" +
+		"rm -f \"$f\" \"$f-wal\" \"$f-shm\" \"$f-journal\"\n" +
 		"cat > \"$f\"\n" +
 		"chown kedgr:kedgr \"$f\"\n" +
 		"chmod 0600 \"$f\"\n" +
