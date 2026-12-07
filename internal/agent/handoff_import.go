@@ -197,11 +197,18 @@ func (rt *routeRuntime) serveHandoffImport(call routeCall, read readRouteBody[ap
 	rt.runImport(t, brw.Reader, h.Attempt, vol, archiver)
 }
 
+// importPipe is the write end of the pipe into the restore, an *io.PipeWriter.
+type importPipe interface {
+	io.Writer
+	Close() error
+	CloseWithError(error) error
+}
+
 // importStream reads the frames of an import's client: archive bytes into the restore, then the declared end.
 type importStream struct {
 	conn net.Conn
 	in   *bufio.Reader
-	out  *io.PipeWriter
+	out  importPipe
 
 	mu       sync.Mutex
 	end      api.HandoffImportEnd
@@ -241,7 +248,10 @@ func (s *importStream) read() {
 			s.mu.Lock()
 			s.end, s.ended = end, true
 			s.mu.Unlock()
-			_ = s.out.Close() //nolint:errcheck // Closing a pipe writer always succeeds.
+			// The frame deadline is cleared before the pipe closes: closing it lets the restore end and set the terminal
+			// deadline, which must be the last one set (review S3-F2).
+			_ = s.conn.SetReadDeadline(time.Time{}) //nolint:errcheck // A closed connection ends the drain that follows.
+			_ = s.out.Close()                       //nolint:errcheck // Closing a pipe writer always succeeds.
 			s.drain()
 			return
 		default:
@@ -251,10 +261,10 @@ func (s *importStream) read() {
 	}
 }
 
-// drain reads the client until it closes, once its input is complete. The restore and the agent's last frame bound it.
+// drain reads the client until it closes, once its input is complete. The restore and the agent's last frame bound it: the
+// terminal deadline the restore's end sets cuts a client that keeps its connection open.
 func (s *importStream) drain() {
-	_ = s.conn.SetReadDeadline(time.Time{}) //nolint:errcheck // A closed connection ends the copy that follows.
-	_, _ = io.Copy(io.Discard, s.in)        //nolint:errcheck // The client closing, or the agent ending the transfer, ends the drain.
+	_, _ = io.Copy(io.Discard, s.in) //nolint:errcheck // The client closing, or the agent ending the transfer, ends the drain.
 }
 
 func (s *importStream) fail(err error) {

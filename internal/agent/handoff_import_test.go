@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -568,4 +570,107 @@ func TestDiscardSkipsSameNameVolumeWithoutLabel(t *testing.T) {
 		t.Fatalf("discard = %d %s, want 204", w.Code, w.Body)
 	}
 	wantUndone(t, f)
+}
+
+// eventLog records, in order, what an import stream does to its connection and its pipe.
+type eventLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (l *eventLog) add(e string) {
+	l.mu.Lock()
+	l.events = append(l.events, e)
+	l.mu.Unlock()
+}
+
+func (l *eventLog) list() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.events)
+}
+
+// deadlineConn logs each read deadline set on the connection: "clear" for none, "set" otherwise.
+type deadlineConn struct {
+	net.Conn
+	log *eventLog
+}
+
+func (c *deadlineConn) SetReadDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.log.add("clear")
+	} else {
+		c.log.add("set")
+	}
+	return c.Conn.SetReadDeadline(t)
+}
+
+// loggedPipe logs the close of the pipe into the restore.
+type loggedPipe struct {
+	*io.PipeWriter
+	log *eventLog
+}
+
+func (p *loggedPipe) Close() error {
+	p.log.add("close")
+	return p.PipeWriter.Close()
+}
+
+// Once the client's declared end arrives, the stream clears its frame deadline before it closes the pipe that ends the
+// restore. The restore's end sets the terminal deadline, so it is always the last one set: a client that reads the last
+// frame and keeps its connection open is cut at that deadline (review S3-F2).
+func TestImportEndClearsTheFrameDeadlineBeforeTheRestoreEnds(t *testing.T) {
+	agentEnd, peer := net.Pipe()
+	defer peer.Close()
+	var log eventLog
+	conn := &deadlineConn{Conn: agentEnd, log: &log}
+	pr, pw := io.Pipe()
+	s := &importStream{conn: conn, in: bufio.NewReader(conn), out: &loggedPipe{PipeWriter: pw, log: &log}, received: make(chan struct{})}
+	go s.read()
+	restored := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(pr) //nolint:errcheck // A closed pipe ends the read; the bytes are compared below.
+		restored <- b
+	}()
+	end, err := json.Marshal(endOf("abc"))
+	if err == nil {
+		err = session.WriteFrame(peer, session.Stdin, []byte("abc"))
+	}
+	if err == nil {
+		err = session.WriteFrame(peer, session.CloseStdin, end)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := <-restored; string(b) != "abc" {
+		t.Fatalf("restore read %q", b)
+	}
+	_ = peer.Close() //nolint:errcheck // The client leaves; the drain ends.
+	<-s.received
+	if got, want := log.list(), []string{"set", "set", "clear", "close"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v: nothing may change the read deadline once the pipe is closed", got, want)
+	}
+}
+
+// A client that reads the agent's last frame and keeps its connection open does not hold the handler: the terminal deadline
+// ends it importIdle after the last frame, and the import stays recorded.
+func TestImportCutsAPeerThatStaysAfterTheLastFrame(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	synctest.Test(t, func(t *testing.T) {
+		c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+		c.upgraded(t)
+		c.sendArchive(t, importedPayload, endOf(importedPayload))
+		kind, payload, err := session.ReadFrame(c.in)
+		if err != nil || kind != session.Exit || string(payload) != `{"code":0}` {
+			t.Fatalf("last frame %d %q %v, want exit 0", kind, payload, err)
+		}
+		last := time.Now()
+		<-c.served
+		if waited := time.Since(last); waited != importIdle {
+			t.Fatalf("the handler ended %v after its last frame, want %v", waited, importIdle)
+		}
+	})
+	if row := importedRow(t, f.s); row.Status != state.VolumeDone {
+		t.Fatalf("row %+v, want done", row)
+	}
 }
