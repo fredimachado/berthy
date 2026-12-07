@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,16 +145,24 @@ func newEnv(t *testing.T, st fakeState) *env {
 	if st.Session == "" {
 		st.Session = "vault-test-session"
 	}
-	data, err := json.Marshal(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string][]byte{"state.json": data, "calls.jsonl": nil, "violations.txt": nil} {
-		if err := os.WriteFile(filepath.Join(e.fakeDir, name), content, 0o600); err != nil {
+	e.writeState(t, st)
+	for _, name := range []string{"calls.jsonl", "violations.txt"} {
+		if err := os.WriteFile(filepath.Join(e.fakeDir, name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return e
+}
+
+func (e *env) writeState(t *testing.T, st fakeState) {
+	t.Helper()
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.fakeDir, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *env) keyFile(t *testing.T, project, envName, keyID string, data []byte) string {
@@ -266,6 +276,14 @@ func (e *env) run(t *testing.T, s script, args ...string) runResult {
 			t.Fatal(err)
 		}
 		result.calls = append(result.calls, call)
+	}
+	if len(args) > 0 && args[0] == "keys" {
+		for _, call := range result.calls {
+			i := slices.IndexFunc(call.Args, func(arg string) bool { return arg != "--nointeraction" })
+			if call.Tool == "bw" && i >= 0 && (call.Args[i] == "edit" || call.Args[i] == "delete") {
+				t.Errorf("keys called forbidden bw command %q", call.Args[i])
+			}
+		}
 	}
 	result.state = e.readState(t)
 	return result
@@ -468,14 +486,14 @@ func TestInheritedBwOutputVariables(t *testing.T) {
 	})
 }
 
-func (e *env) runPowerShell(t *testing.T, s script, command string) runResult {
+func (e *env) runPowerShellKeys(t *testing.T, s script, command string) runResult {
 	t.Helper()
 	argv := s.argv()
 	fileFlag := slices.Index(argv, "-File")
 	e.extra["KEDGR_VAULT_TEST_SCRIPT"] = argv[fileFlag+1]
 	return e.run(t, script{"ps1 caller", func(_ ...string) []string {
 		return append(argv[:fileFlag:fileFlag], "-Command", command)
-	}})
+	}}, "keys")
 }
 
 func TestPowerShellRestoresCallerSettings(t *testing.T) {
@@ -500,7 +518,7 @@ Write-CallerSettings
 Write-CallerSettings
 exit 0
 `
-		got := newKeysEnv(t, fakeState{}).runPowerShell(t, s, wrapper)
+		got := newKeysEnv(t, fakeState{}).runPowerShellKeys(t, s, wrapper)
 		const settings = "[0,\"1\",\"true\",null,\"caller\",null,20127]\n"
 		file := keycopy.FileName(scope.ID{Project: "shop", Environment: "prod"}, oldKeyID)
 		want := usage + settings + file + ": saved\n" + settings
@@ -527,7 +545,7 @@ func TestKeysCannotMakeWorkFolder(t *testing.T) {
 		if s.name == "ps1" {
 			// PowerShell uses a valid temp path to initialize its Temp drive.
 			e.extra["KEDGR_VAULT_TEST_BAD_TEMP"] = file
-			got := e.runPowerShell(t, s, `
+			got := e.runPowerShellKeys(t, s, `
 $env:TMPDIR = $env:KEDGR_VAULT_TEST_BAD_TEMP
 $env:TMP = $env:KEDGR_VAULT_TEST_BAD_TEMP
 $env:TEMP = $env:KEDGR_VAULT_TEST_BAD_TEMP
@@ -613,9 +631,6 @@ func checkKeysOutput(t *testing.T, got runResult, code int, lines ...string) {
 	if got.code != code || got.stderr != "" || got.stdout != want {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d, stdout %q, empty stderr",
 			got.code, got.stdout, got.stderr, code, want)
-	}
-	if countBWCalls(got.calls, "edit")+countBWCalls(got.calls, "delete") != 0 {
-		t.Fatalf("keys edited or deleted a vault object: %v", got.calls)
 	}
 }
 
@@ -800,6 +815,237 @@ func TestKeysHashMismatch(t *testing.T) {
 		attachments, _ := got.state.Items[0]["attachments"].([]any)
 		if len(attachments) != 1 {
 			t.Fatalf("attachments = %v; want the saved attachment to remain", attachments)
+		}
+	})
+}
+
+func TestKeysDuplicateNoteStopsThatEnvironment(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{Items: []map[string]any{
+			{"id": "one", "name": "kedgr shop/prod key", "type": 2},
+			{"id": "two", "name": "kedgr shop/prod key", "type": 2},
+		}})
+		first := filepath.Base(e.keyFile(t, "shop", "prod", newKeyID, randomKey(32)))
+		second := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+		stage := e.keyFile(t, "shop", "stage", newKeyID, randomKey(32))
+		got := e.run(t, s, "keys")
+		const reason = `: not saved: the vault has 2 items named "kedgr shop/prod key"`
+		checkKeysOutput(t, got, 1, first+reason, second+reason, filepath.Base(stage)+": saved")
+		if countBWCalls(got.calls, "create", "attachment") != 1 ||
+			countBWCalls(got.calls, "create", "attachment", "--file", stage) != 1 ||
+			countBWCalls(got.calls, "list", "items", "--search", "kedgr shop/prod key") != 1 {
+			t.Fatalf("wanted one prod lookup and an attachment for stage only, got %v", got.calls)
+		}
+	})
+}
+
+func TestKeysMatchesTheExactName(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		seed := []map[string]any{
+			{"id": "substring", "name": "kedgr shop/prod key (old)", "type": float64(2)},
+			{"id": "case-variant", "name": "Kedgr shop/prod key", "type": float64(2)},
+		}
+		e := newEnv(t, fakeState{Items: seed})
+		path := e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32))
+		got := e.run(t, s, "keys")
+		checkKeysOutput(t, got, 0, filepath.Base(path)+": saved")
+		if len(got.state.Items) != 3 || !reflect.DeepEqual(got.state.Items[:2], seed) ||
+			got.state.Items[2]["name"] != "kedgr shop/prod key" {
+			t.Fatalf("wanted a new exact-name note and unchanged seed items, got %v", got.state.Items)
+		}
+		id, _ := got.state.Items[2]["id"].(string)
+		if id == "" || countBWCalls(got.calls, "create", "attachment", "--file", path, "--itemid", id) != 1 {
+			t.Fatalf("wanted an attachment on the new note, got %v", got.calls)
+		}
+	})
+}
+
+func TestKeysRefusesAnItemThatIsNotAPersonalNote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		props map[string]any
+	}{
+		{"login", map[string]any{"type": float64(1)}},
+		{"organization", map[string]any{"type": float64(2), "organizationId": "org-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				item := maps.Clone(tc.props)
+				item["id"], item["name"] = "seed", "kedgr shop/prod key"
+				seed := []map[string]any{item}
+				e := newEnv(t, fakeState{Items: seed})
+				file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+				got := e.run(t, s, "keys")
+				checkKeysOutput(t, got, 1, file+`: not saved: the vault item "kedgr shop/prod key" is not a personal Secure Note`)
+				if countBWCalls(got.calls, "create") != 0 || len(got.state.Blobs) != 0 || !reflect.DeepEqual(got.state.Items, seed) {
+					t.Fatalf("ineligible item was written: items %v, calls %v", got.state.Items, got.calls)
+				}
+			})
+		})
+	}
+}
+
+func TestKeysFolderOptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		seed       []fakeFolder
+		wantFolder string
+	}{
+		{"custom", []string{"--folder", "Ops"}, []fakeFolder{{ID: "old", Name: "Ops old"}}, "Ops"},
+		{"reuse", nil, []fakeFolder{{ID: "kept", Name: "Kedgr"}}, "Kedgr"},
+		{"none", []string{"--no-folder"}, []fakeFolder{{ID: "kept", Name: "Kedgr"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{Folders: tc.seed})
+				file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+				got := e.run(t, s, append([]string{"keys"}, tc.args...)...)
+				checkKeysOutput(t, got, 0, file+": saved")
+				if len(got.state.Items) != 1 {
+					t.Fatalf("items = %v; want one note", got.state.Items)
+				}
+				folderID, present := got.state.Items[0]["folderId"]
+				creates := countBWCalls(got.calls, "create", "folder")
+				switch tc.name {
+				case "custom":
+					if creates != 1 || len(got.state.Folders) != 2 || got.state.Folders[1].Name != tc.wantFolder ||
+						folderID != got.state.Folders[1].ID {
+						t.Fatalf("wanted a new Ops folder, got folders %+v and note folderId %v", got.state.Folders, folderID)
+					}
+				case "reuse":
+					if creates != 0 || !slices.Equal(got.state.Folders, tc.seed) || folderID != tc.seed[0].ID {
+						t.Fatalf("wanted to reuse Kedgr, got folders %+v and note folderId %v", got.state.Folders, folderID)
+					}
+				case "none":
+					if !present || folderID != nil || creates != 0 || countBWCalls(got.calls, "list", "folders") != 0 ||
+						!slices.Equal(got.state.Folders, tc.seed) {
+						t.Fatalf("wanted explicit null folderId and no folder calls, got %v and calls %v", folderID, got.calls)
+					}
+				}
+			})
+		})
+	}
+	t.Run("duplicate", func(t *testing.T) {
+		t.Parallel()
+		testKeysScripts(t, func(t *testing.T, s script) {
+			e := newEnv(t, fakeState{Folders: []fakeFolder{{ID: "one", Name: "Kedgr"}, {ID: "two", Name: "Kedgr"}}})
+			prod := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+			stage := filepath.Base(e.keyFile(t, "shop", "stage", newKeyID, randomKey(32)))
+			got := e.run(t, s, "keys")
+			const reason = `: not saved: the vault has 2 folders named "Kedgr"`
+			checkKeysOutput(t, got, 1, prod+reason, stage+reason)
+			if countBWCalls(got.calls, "list", "folders") != 1 || countBWCalls(got.calls, "create") != 0 {
+				t.Fatalf("wanted one folder lookup and no writes, got %v", got.calls)
+			}
+		})
+	})
+}
+
+func TestKeysOtherBwFailure(t *testing.T) {
+	t.Parallel()
+	const canary = "kedgr-vault-canary-stderr"
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{Fail: map[string]fakeFailure{"create attachment": {Stderr: canary, Code: 3}}})
+		file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+		got := e.run(t, s, "keys")
+		if strings.Contains(got.stdout, canary) || strings.Contains(got.stderr, canary) {
+			t.Fatal("bw attachment diagnostic leaked")
+		}
+		checkKeysOutput(t, got, 1, file+": not saved: bw could not attach the file (exit 3)")
+	})
+}
+
+func TestKeysPremiumRequired(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{Fail: map[string]fakeFailure{
+			"create attachment": {Stderr: "Premium status is required to use this feature."},
+		}})
+		file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+		checkKeysOutput(t, e.run(t, s, "keys"), 1, file+": not saved: the vault needs Premium or an organization for attachments")
+	})
+}
+
+func TestKeysBadListShape(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{Garbage: map[string]string{"list items": "{}"}})
+		first := filepath.Base(e.keyFile(t, "shop", "prod", newKeyID, randomKey(32)))
+		second := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+		got := e.run(t, s, "keys")
+		const reason = ": not saved: bw could not list items (unexpected output)"
+		checkKeysOutput(t, got, 1, first+reason, second+reason)
+		if countBWCalls(got.calls, "create") != 0 {
+			t.Fatalf("unreadable list caused a create call: %v", got.calls)
+		}
+	})
+}
+
+func TestKeysNeverLeaksKeyBytes(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{})
+		var keys [2][]byte
+		var lines []string
+		for i, id := range []string{newKeyID, oldKeyID} {
+			// Printable raw bytes survive both native argument encoding and JSON logging.
+			keys[i] = []byte(base64.StdEncoding.EncodeToString(randomKey(24)))
+			file := e.keyFile(t, "shop", "prod", id, keys[i])
+			lines = append(lines, filepath.Base(file)+": saved")
+		}
+		got := e.run(t, s, "keys")
+		for i, key := range keys {
+			for _, form := range []struct{ name, text string }{
+				{"raw", string(key)},
+				{"hex", hex.EncodeToString(key)},
+				{"base64", base64.StdEncoding.EncodeToString(key)},
+			} {
+				if strings.Contains(got.stdout, form.text) || strings.Contains(got.stderr, form.text) {
+					t.Fatalf("key %d leaked as %s in script output", i+1, form.name)
+				}
+				for j, call := range got.calls {
+					for k, arg := range call.Args {
+						if strings.Contains(arg, form.text) {
+							t.Fatalf("key %d leaked as %s in bw call %d argument %d", i+1, form.name, j+1, k+1)
+						}
+					}
+				}
+			}
+		}
+		checkKeysOutput(t, got, 0, lines...)
+	})
+}
+
+func TestKeysResumesAfterAFailure(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{Fail: map[string]fakeFailure{"get attachment": {Code: 1}}})
+		file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+		first := e.run(t, s, "keys")
+		checkKeysOutput(t, first, 1, file+": not saved: bw could not download the vault's copy (exit 1)")
+		if len(first.state.Items) != 1 || len(first.state.Blobs) != 1 {
+			t.Fatalf("wanted a saved note and attachment after the download failed, got %d items and %d blobs",
+				len(first.state.Items), len(first.state.Blobs))
+		}
+		attachments, _ := first.state.Items[0]["attachments"].([]any)
+		if len(attachments) != 1 {
+			t.Fatalf("attachments = %v; want one saved attachment", attachments)
+		}
+		first.state.Fail = nil
+		e.writeState(t, first.state)
+		second := e.run(t, s, "keys")
+		checkKeysOutput(t, second, 0, file+": already saved")
+		calls := second.calls[len(first.calls):]
+		if countBWCalls(calls, "create") != 0 || countBWCalls(calls, "get", "attachment") != 1 ||
+			!reflect.DeepEqual(second.state, first.state) {
+			t.Fatalf("wanted one download of the unchanged attachment, got %v", calls)
 		}
 	})
 }
