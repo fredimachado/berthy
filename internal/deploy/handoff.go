@@ -240,8 +240,8 @@ func (c *Controller) stopForPark(ctx context.Context, a state.HandoffApp) error 
 	return nil
 }
 
-// waitContainersGone waits until no container of the environment runs: one with its labels, a Compose project or a Swarm
-// service it claims. It makes no exception: the helper, the archive and restore helpers, jobs and sessions are all gone by
+// waitContainersGone waits until every container of the environment is stopped: one with its labels, a Compose project
+// or a Swarm service it claims. It makes no exception: the helper, the archive and restore helpers, jobs and sessions are all gone by
 // now. It gives up after containersGoneWait, and at once when Docker cannot list the containers: only a complete list
 // shows that none runs.
 func (c *Controller) waitContainersGone(ctx context.Context, apps []state.HandoffApp) error {
@@ -260,7 +260,7 @@ func (c *Controller) waitContainersGone(ctx context.Context, apps []state.Handof
 		if err != nil {
 			return err
 		}
-		if !c.anyOwnedRunning(containers, claims) {
+		if !c.anyOwnedLive(containers, claims) {
 			return nil
 		}
 		if sleepContext(ctx, time.Second) != nil {
@@ -269,9 +269,11 @@ func (c *Controller) waitContainersGone(ctx context.Context, apps []state.Handof
 	}
 }
 
-func (c *Controller) anyOwnedRunning(containers []engine.InventoryContainer, claims []state.Claim) bool {
+// anyOwnedLive reports whether a container of the environment is in any state but a known stopped one. Exited, created and
+// dead containers run nothing; a restarting container runs again, a paused one resumes, and an unknown state proves nothing.
+func (c *Controller) anyOwnedLive(containers []engine.InventoryContainer, claims []state.Claim) bool {
 	for _, ct := range containers {
-		if ct.State != "running" {
+		if ct.State == "exited" || ct.State == "created" || ct.State == "dead" {
 			continue
 		}
 		owned := c.id().Owns(ct.Labels) ||

@@ -305,22 +305,30 @@ func (e *parkInventory) InspectVolume(context.Context, string) (engine.VolumeInf
 }
 func (e *parkInventory) ProjectVolumes(context.Context, string) ([]string, error) { return nil, nil }
 
-// A container of the environment that keeps running fails the park after the wait, whether its labels or a claimed name
-// make it the environment's.
+// A container of the environment that is not known to be stopped fails the park after the wait, whether its labels or a
+// claimed name make it the environment's. Only exited, created and dead count as stopped: a restarting container runs
+// again, a paused one resumes, and a state Kedgr does not know proves nothing.
 func TestParkFailsWhileContainersRun(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		labels map[string]string
+		state  string
 	}{
-		{"labels", ingressID.Labels()},
-		{"a claimed Compose project", map[string]string{"com.docker.compose.project": "claimed-project"}},
-		{"a claimed service", map[string]string{"com.docker.swarm.service.name": "claimed-service"}},
+		{"labels", ingressID.Labels(), "running"},
+		{"a claimed Compose project", map[string]string{"com.docker.compose.project": "claimed-project"}, "running"},
+		{"a claimed service", map[string]string{"com.docker.swarm.service.name": "claimed-service"}, "running"},
+		{"restarting", ingressID.Labels(), "restarting"},
+		{"paused", ingressID.Labels(), "paused"},
+		{"an unknown state", ingressID.Labels(), "wandering"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := &parkInventory{positiveEngine: &positiveEngine{}, containers: []engine.InventoryContainer{
-					{ID: "stray", State: "running", Labels: tc.labels},
+					{ID: "stray", State: tc.state, Labels: tc.labels},
 					{ID: "foreign", State: "running", Labels: map[string]string{"com.docker.compose.project": "other"}},
+					{ID: "exited", State: "exited", Labels: ingressID.Labels()},
+					{ID: "created", State: "created", Labels: ingressID.Labels()},
+					{ID: "dead", State: "dead", Labels: ingressID.Labels()},
 				}}
 				c := &Controller{Store: openStore(t), Engine: e, Hosts: hostOf(e), Project: ingressID.Project, Environment: ingressEnv}
 				if err := c.Store.AddClaims(t.Context(), []state.Claim{{Kind: state.ClaimComposeProject, Name: "claimed-project"},
