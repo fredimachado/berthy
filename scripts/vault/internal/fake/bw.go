@@ -38,6 +38,7 @@ type State struct {
 	NullVirtualFolderID bool               `json:"null_virtual_folder_id,omitempty"`
 	EditKeeps           bool               `json:"edit_keeps,omitempty"` // edit item answers with the stored item unchanged
 	Kedgr               Kedgr              `json:"kedgr"`
+	RealJQ              string             `json:"real_jq,omitempty"` // the jq the fake jq runs
 }
 
 const ReadOnlyWorkFolder = "held"
@@ -56,6 +57,8 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runBW(argv[1:], stdin, stdout, stderr)
 	case "kedgr":
 		return runKedgr(argv[1:], stdin, stdout, stderr)
+	case "jq":
+		return runJQ(argv[1:], stdin, stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "unsupported fake command")
 		return 99
@@ -69,6 +72,7 @@ type fixture struct {
 }
 
 // openFixture logs the call, reads the shared state and applies the canary rule.
+// bw, kedgr and jq all log to calls.jsonl.
 func openFixture(tool string, args []string, stderr io.Writer) (*fixture, bool) {
 	dir := os.Getenv(DirEnv)
 	if dir == "" {

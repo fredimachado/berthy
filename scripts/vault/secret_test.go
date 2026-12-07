@@ -56,7 +56,7 @@ func fieldValues(items []map[string]any) []string {
 	return values
 }
 
-// runSecret runs one secret command and checks that no secret value reaches a bw or kedgr
+// runSecret runs one secret command and checks that no secret value reaches a bw, kedgr or jq
 // argument, stdout or stderr: the field values of the vault before and after the run, the
 // piped input and what kedgr read. env.run reports the fakes' violations, which include a
 // value or canary in a child's environment.
@@ -77,10 +77,12 @@ func (e *env) runSecret(t *testing.T, s script, args ...string) runResult {
 		if strings.Contains(got.stdout, value) || strings.Contains(got.stderr, value) {
 			t.Errorf("field value %d leaked in script output", i+1)
 		}
-		for j, call := range got.calls {
-			for k, arg := range call.Args {
-				if strings.Contains(arg, value) {
-					t.Errorf("field value %d leaked in %s call %d argument %d", i+1, call.Tool, j+1, k+1)
+		for _, calls := range [][]fakeCall{got.calls, got.jqCalls} {
+			for j, call := range calls {
+				for k, arg := range call.Args {
+					if strings.Contains(arg, value) {
+						t.Errorf("field value %d leaked in %s call %d argument %d", i+1, call.Tool, j+1, k+1)
+					}
 				}
 			}
 		}
@@ -451,6 +453,10 @@ func TestNewGeneratesHexByDefault(t *testing.T) {
 	t.Parallel()
 	testKeysScripts(t, func(t *testing.T, s script) {
 		got := newSecretEnv(t).runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		// The leak helper sees jq's arguments only through the fake jq.
+		if s.name == "sh" && len(got.jqCalls) == 0 {
+			t.Errorf("no jq calls were recorded; want the fake jq to record each one")
+		}
 		value := checkNewSent(t, got, "DB_PASSWORD", newArgs...)
 		if !hexValue.MatchString(value) {
 			t.Errorf("value has %d characters; want 64 lowercase hex", len(value))
