@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-type fakeHost struct{}
+type fakeHost struct{ host Host }
 
-func (fakeHost) Read(context.Context) Host { return Host{} }
+func (f fakeHost) Read(context.Context) Host { return f.host }
 
 type fakeDocker struct {
 	raw RawContainer
@@ -72,6 +72,27 @@ func TestFailureRecoveryAndSnapshotsAreIndependent(t *testing.T) {
 		t.Fatal("caller changed snapshot")
 	}
 }
+func TestSnapshotsDoNotShareHostFacts(t *testing.T) {
+	temp, count, uptime := 48.5, uint64(4), uint64(15599)
+	c := New(fakeHost{host: Host{CPUTempCelsius: &temp, CPUCount: &count, UptimeSeconds: &uptime}}, &fakeDocker{})
+	c.collect(context.Background())
+	s, _ := c.Latest()
+	*s.Host.CPUTempCelsius = 0
+	*s.Host.CPUCount = 0
+	*s.Host.UptimeSeconds = 0
+
+	s, _ = c.Latest()
+	if got := *s.Host.CPUTempCelsius; got != 48.5 {
+		t.Errorf("CPUTempCelsius = %v, want 48.5", got)
+	}
+	if got := *s.Host.CPUCount; got != 4 {
+		t.Errorf("CPUCount = %d, want 4", got)
+	}
+	if got := *s.Host.UptimeSeconds; got != 15599 {
+		t.Errorf("UptimeSeconds = %d, want 15599", got)
+	}
+}
+
 func TestWatchIsBounded(t *testing.T) {
 	c := New(fakeHost{}, &fakeDocker{})
 	ch, stop := c.Subscribe()

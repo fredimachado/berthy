@@ -36,6 +36,9 @@ type Host struct {
 	SwapTotal       *uint64   `json:"swap_total"`
 	SwapFree        *uint64   `json:"swap_free"`
 	Load            []float64 `json:"load"`
+	CPUTempCelsius  *float64  `json:"cpu_temp_celsius,omitempty"`
+	CPUCount        *uint64   `json:"cpu_count,omitempty"`
+	UptimeSeconds   *uint64   `json:"uptime_seconds,omitempty"`
 	DiskReadBytes   *uint64   `json:"disk_read_bytes"`
 	DiskWriteBytes  *uint64   `json:"disk_write_bytes"`
 	NetworkRXBytes  *uint64   `json:"network_rx_bytes"`
@@ -192,7 +195,11 @@ func clone(s Sample) Sample {
 		v := *p
 		s.Host.CPUPercent = &v
 	}
-	for _, p := range []**uint64{&s.Host.MemoryTotal, &s.Host.MemoryAvailable, &s.Host.SwapTotal, &s.Host.SwapFree, &s.Host.DiskReadBytes, &s.Host.DiskWriteBytes, &s.Host.NetworkRXBytes, &s.Host.NetworkTXBytes} {
+	if p := s.Host.CPUTempCelsius; p != nil {
+		v := *p
+		s.Host.CPUTempCelsius = &v
+	}
+	for _, p := range []**uint64{&s.Host.MemoryTotal, &s.Host.MemoryAvailable, &s.Host.SwapTotal, &s.Host.SwapFree, &s.Host.DiskReadBytes, &s.Host.DiskWriteBytes, &s.Host.NetworkRXBytes, &s.Host.NetworkTXBytes, &s.Host.CPUCount, &s.Host.UptimeSeconds} {
 		if *p != nil {
 			v := **p
 			*p = &v
