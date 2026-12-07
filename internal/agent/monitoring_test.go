@@ -445,6 +445,12 @@ func TestMonitoringWithoutDockerKeepsPolling(t *testing.T) {
 		s := openIngressStore(t)
 		recordRelease(t, s, "polling", monitoredManifest(""))
 		w := NewMonitoring(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, func(string) {})
+		checks := w.mon.Checks
+		var rebuilds atomic.Int32
+		w.mon.Checks = func(ctx context.Context) []monitor.Check {
+			rebuilds.Add(1)
+			return checks(ctx)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() {
@@ -454,8 +460,12 @@ func TestMonitoringWithoutDockerKeepsPolling(t *testing.T) {
 		// The monitor rebuilds its checks, and asks for the inventory, on its own clock while Docker is absent.
 		<-time.After(monitor.InventoryFallbackEvery + time.Second)
 		synctest.Wait()
+		got := rebuilds.Load()
 		cancel()
 		<-done
+		if got < 2 {
+			t.Fatalf("the monitor rebuilt its checks %d times in %v without Docker; want a second rebuild while Run runs", got, monitor.InventoryFallbackEvery+time.Second)
+		}
 		start := time.Now()
 		w.readNow.Store(false)
 		w.read = &inventoryRead{at: start}
