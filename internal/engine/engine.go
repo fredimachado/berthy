@@ -405,3 +405,47 @@ func (e *Engine) LoggingDriver(ctx context.Context) (string, error) {
 	}
 	return info.LoggingDriver, nil
 }
+
+// Info reads the daemon's /info.
+func (e *Engine) Info(ctx context.Context) (DaemonInfo, error) {
+	var info DaemonInfo
+	if err := e.Get(ctx, "/info", &info); err != nil {
+		return DaemonInfo{}, err
+	}
+	return info, nil
+}
+
+// Version reads the API version range the daemon serves, from /version, which has no API version prefix.
+func (e *Engine) Version(ctx context.Context) (DaemonVersion, error) {
+	var v DaemonVersion
+	if err := e.Get(ctx, "/version", &v); err != nil {
+		return DaemonVersion{}, err
+	}
+	return v, nil
+}
+
+// DiskUsage reads the daemon's /system/df.
+func (e *Engine) DiskUsage(ctx context.Context) (api.DockerDisk, error) {
+	var d api.DockerDisk
+	if err := e.Get(ctx, "/system/df", &d); err != nil {
+		return api.DockerDisk{}, err
+	}
+	return d, nil
+}
+
+// ProjectNetworks names the networks that carry the Compose project label of project, even when its files are gone.
+func (e *Engine) ProjectNetworks(ctx context.Context, project string) ([]string, error) {
+	filters, err := json.Marshal(map[string][]string{"label": {"com.docker.compose.project=" + project}})
+	if err != nil {
+		return nil, err
+	}
+	var networks []struct{ Name string }
+	if err := e.Get(ctx, "/networks?"+url.Values{"filters": {string(filters)}}.Encode(), &networks); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(networks))
+	for _, n := range networks {
+		names = append(names, n.Name)
+	}
+	return names, nil
+}
