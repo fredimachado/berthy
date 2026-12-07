@@ -27,9 +27,14 @@ import (
 	"kedgr/scripts/vault/internal/fake"
 )
 
-const usage = "usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]\n"
+const usage = "usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]\n" +
+	"     kedgr-vault secret new NAME -e ENV [--paste | [--format hex|alnum] [--bytes N]] [--registry HOST] [--replace] [--folder NAME | --no-folder]\n" +
+	"     kedgr-vault secret from-vault NAME -e ENV [--registry HOST]\n"
 
 var fakeBin string
+
+// realJQ is the jq the fake jq runs. TestMain finds it before any test puts the fakes first on PATH.
+var realJQ string
 
 type (
 	fakeFailure = fake.Failure
@@ -45,6 +50,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fakeBin = dir
+	// Without jq the sh tests fail in scripts(); the ps1 tests do not call it.
+	realJQ, _ = exec.LookPath("jq")
 	code := 1
 	if err := buildFake(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -66,11 +73,27 @@ func buildFake() error {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("build fake CLI: %w\n%s", err, out)
 	}
+	// One binary serves every tool; it dispatches on its own name. The fake jq records
+	// its arguments and runs realJQ.
+	data, err := os.ReadFile(fakeBWPath())
+	if err != nil {
+		return fmt.Errorf("read fake CLI: %w", err)
+	}
+	tools := []string{"kedgr"}
+	if realJQ != "" {
+		tools = append(tools, "jq")
+	}
+	for _, tool := range tools {
+		if err := os.WriteFile(fakeToolPath(tool), data, 0o700); err != nil {
+			return fmt.Errorf("copy fake %s: %w", tool, err)
+		}
+	}
 	return nil
 }
 
-func fakeBWPath() string {
-	name := "bw"
+func fakeBWPath() string { return fakeToolPath("bw") }
+
+func fakeToolPath(name string) string {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -85,7 +108,8 @@ type script struct {
 type runResult struct {
 	stdout, stderr string
 	code           int
-	calls          []fakeCall
+	calls          []fakeCall // bw and kedgr
+	jqCalls        []fakeCall
 	state          fakeState
 }
 
@@ -167,6 +191,7 @@ func newEnv(t *testing.T, st fakeState) *env {
 
 func (e *env) writeState(t *testing.T, st fakeState) {
 	t.Helper()
+	st.RealJQ = realJQ
 	data, err := json.Marshal(st)
 	if err != nil {
 		t.Fatal(err)
@@ -297,7 +322,11 @@ func (e *env) run(t *testing.T, s script, args ...string) runResult {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result.calls = append(result.calls, call)
+		if call.Tool == "jq" {
+			result.jqCalls = append(result.jqCalls, call)
+		} else {
+			result.calls = append(result.calls, call)
+		}
 	}
 	if len(args) > 0 && args[0] == "keys" {
 		for _, call := range result.calls {
@@ -1379,6 +1408,12 @@ func TestGuideQuotesTheScriptOutput(t *testing.T) {
 			}
 			e.keyFile(t, "todo", "prod", newKeyID, randomKey(32))
 			return e.run(t, s, "keys")
+		},
+		// The fake kedgr prints nothing, so the sample is the script's own line; the guide says
+		// Kedgr's output follows it.
+		"secret-new": func(t *testing.T, s script) runResult {
+			e := newEnv(t, fakeState{Kedgr: fake.Kedgr{Project: "todo"}})
+			return e.runSecret(t, s, "secret", "new", "POSTGRES_PASSWORD", "-e", "prod")
 		},
 	}
 	guide, err := os.ReadFile("../../docs/user-guide.md")

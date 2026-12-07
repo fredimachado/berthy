@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# kedgr-vault: copy Kedgr key files to a Bitwarden vault.
+# kedgr-vault: keep copies of Kedgr key files and secrets in a Bitwarden vault.
 # Layout: docs/user-guide.md "Copy the key to a Bitwarden vault".
 
 $ErrorActionPreference = 'Stop'
@@ -9,7 +9,11 @@ class VaultFailure : Exception {
     VaultFailure([string]$message) : base($message) {}
 }
 
-$usage = 'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]'
+$usage = @(
+    'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]'
+    '     kedgr-vault secret new NAME -e ENV [--paste | [--format hex|alnum] [--bytes N]] [--registry HOST] [--replace] [--folder NAME | --no-folder]'
+    '     kedgr-vault secret from-vault NAME -e ENV [--registry HOST]'
+) -join [Environment]::NewLine
 $lockedMessage = 'the vault is locked: unlock it with bw, set BW_SESSION, then run this again'
 $notLoggedInMessage = 'bw is not logged in: log in and unlock with bw, set BW_SESSION, then run this again'
 
@@ -108,6 +112,7 @@ function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
         return ,$data
     }
     if ($data -is [hashtable]) {
+        if ($Shape -ceq 'object') { return $data }
         if ($Shape -ceq 'status' -and $data['status'] -is [string]) { return $data }
         if ($Shape -ceq 'id' -or ($Shape -ceq 'attachment' -and $data['attachments'] -is [array])) {
             Assert-BwId $Step $data['id']
@@ -150,7 +155,9 @@ function Test-PersonalNote([hashtable]$Item) {
     return ($type -is [long] -or $type -is [double]) -and $type -eq 2 -and $null -eq $Item['organizationId']
 }
 
-function Resolve-Folder {
+# Looks the folder up without writing. Sets $folderState.Id ($null with --no-folder), or Missing
+# when the folder must be created, or Error; a second call keeps the result.
+function Find-Folder {
     if (-not $folderState.Resolved) {
         $folderState.Resolved = $true
         try {
@@ -161,11 +168,7 @@ function Resolve-Folder {
                     -not [string]::IsNullOrEmpty($_['id']) -and [string]::Equals($_['name'], $folder, [StringComparison]::Ordinal)
                 })
                 switch ($matches.Count) {
-                    0 {
-                        $json = ConvertTo-Json -InputObject @{name = $folder} -Compress
-                        $created = Invoke-BwCreate 'create the folder' 'folder' $json
-                        $folderState.Id = $created['id']
-                    }
+                    0 { $folderState.Missing = $true }
                     1 {
                         Assert-BwId 'list folders' $matches[0]['id']
                         $folderState.Id = $matches[0]['id']
@@ -178,6 +181,23 @@ function Resolve-Folder {
         }
     }
     if ($null -ne $folderState.Error) { throw [VaultFailure]::new($folderState.Error) }
+}
+
+# Returns the folder id, creating the folder when Find-Folder did not find it.
+function Resolve-Folder {
+    Find-Folder
+    # Index access: the keys state has no Missing key until Find-Folder sets one.
+    if ($folderState['Missing']) {
+        try {
+            $json = ConvertTo-Json -InputObject @{name = $folder} -Compress
+            $created = Invoke-BwCreate 'create the folder' 'folder' $json
+            $folderState.Id = $created['id']
+            $folderState.Missing = $false
+        } catch [VaultFailure] {
+            $folderState.Error = $_.Exception.Message
+            throw
+        }
+    }
     return $folderState.Id
 }
 
@@ -394,6 +414,404 @@ function Invoke-Keys([string[]]$Rest) {
     }
 }
 
+# Returns the project as kedgr resolves it for other commands. kedgr's stderr is not redirected, so it passes through.
+function Get-KedgrProject([string]$Env) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = @(& $kedgr context current -e $Env --json) -join "`n"
+    $project = $null
+    if ($LASTEXITCODE -eq 0) {
+        try {
+            $project = (ConvertFrom-BwJson 'report the project' $text 'object')['project']['value']
+        } catch {
+            $project = $null
+        }
+    }
+    if ($project -isnot [string] -or $project -cnotmatch '^[a-z0-9][a-z0-9_-]{0,62}\z') {
+        Exit-Vault "kedgr could not choose the project for -e ${Env}: run this from the project folder"
+    }
+    return $project
+}
+
+# Splits a note's fields into those named $Name and the others. This is the one place that decides
+# which fields are named $Name: by ordinal comparison, because -ceq and its kin are culture-aware and
+# ignore characters such as a soft hyphen. A missing list is empty; anything but a list of objects
+# throws.
+function Split-Fields([object]$Fields, [string]$Name) {
+    if ($null -eq $Fields) { $Fields = @() }
+    if ($Fields -isnot [array]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+    $named = [Collections.Generic.List[object]]::new()
+    $others = [Collections.Generic.List[object]]::new()
+    foreach ($field in $Fields) {
+        if ($field -isnot [hashtable]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+        if ($field['name'] -is [string] -and [string]::Equals($field['name'], $Name, [StringComparison]::Ordinal)) {
+            $named.Add($field)
+        } else {
+            $others.Add($field)
+        }
+    }
+    return @{Named = $named.ToArray(); Others = $others.ToArray()}
+}
+
+# Returns the value of the one field of the note named $Name.
+function Get-FieldValue([hashtable]$Item, [string]$Name) {
+    $note = $Item['name']
+    $found = (Split-Fields $Item['fields'] $Name)['Named']
+    if ($found.Count -eq 0) { throw [VaultFailure]::new("$Name is not in `"$note`"") }
+    if ($found.Count -gt 1) { throw [VaultFailure]::new("`"$note`" has $($found.Count) fields named $Name") }
+    $value = $found[0]['value']
+    if ($null -eq $value) { return '' }
+    if ($value -isnot [string]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+    return $value
+}
+
+# Refuses an empty value, a line break, and more than Kedgr's api.MaxSecretValue.
+function Test-Value([string]$Value, [string]$Label) {
+    if ($Value -ceq '') { throw [VaultFailure]::new("$Label is empty") }
+    if ($Value.Contains("`r") -or $Value.Contains("`n")) {
+        throw [VaultFailure]::new("$Label has a line break: a Compose app cannot take one")
+    }
+    # Kedgr counts bytes, not characters.
+    if ([Text.Encoding]::UTF8.GetByteCount($Value) -gt 65536) {
+        throw [VaultFailure]::new("$Label is longer than 65536 bytes")
+    }
+}
+
+# Parses what kedgr printed as exactly one JSON document. Returns @{Ok = $true; Data = ...}, or
+# @{Ok = $false} for anything else.
+function ConvertFrom-KedgrJson([string]$Text) {
+    try {
+        $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($Text))
+        try {
+            $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+            $token = [Newtonsoft.Json.Linq.JToken]::ReadFrom($reader)
+            if ($reader.Read()) { return @{Ok = $false} }
+        } finally {
+            $reader.Close()
+        }
+        return @{Ok = $true; Data = (ConvertFrom-BwToken $token)}
+    } catch {
+        return @{Ok = $false}
+    }
+}
+
+# Stops when Kedgr stores $Name: a piped kedgr secret set replaces a stored value without asking.
+# Without --manifest-dir, kedgr secret list --json prints the agent's list: an array of objects, each
+# with a string name. kedgr's stderr passes through.
+function Assert-NotStoredInKedgr([string]$Name, [string]$Env, [string]$Project) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = @(& $kedgr secret list -e $Env --project $Project --json) -join "`n"
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        # With --json, kedgr prints a failure such as an agent it cannot reach as one object on stdout,
+        # with nothing on stderr. Its reason is Kedgr's public text, as its stderr is.
+        $failure = ConvertFrom-KedgrJson $text
+        if ($failure['Ok'] -and $failure['Data'] -is [hashtable] -and $failure['Data']['reason'] -is [string]) {
+            [Console]::Error.WriteLine($failure['Data']['reason'])
+        }
+        throw [VaultFailure]::new("kedgr secret list failed with exit $code")
+    }
+    $message = 'kedgr secret list gave unexpected output'
+    $parsed = ConvertFrom-KedgrJson $text
+    $rows = $parsed['Data']
+    if (-not $parsed['Ok'] -or $rows -isnot [array]) { throw [VaultFailure]::new($message) }
+    foreach ($row in $rows) {
+        if ($row -isnot [hashtable] -or $row['name'] -isnot [string]) { throw [VaultFailure]::new($message) }
+    }
+    foreach ($row in $rows) {
+        if ([string]::Equals($row['name'], $Name, [StringComparison]::Ordinal)) {
+            throw [VaultFailure]::new("$Name is already stored in Kedgr: pass --replace to rotate it")
+        }
+    }
+}
+
+# Pipes the value to kedgr secret set. kedgr's output passes through.
+function Send-ToKedgr([string]$Name, [string]$Env, [string]$Project, [string]$Registry, [string]$Value) {
+    $kargs = @('secret', 'set', $Name, '-e', $Env, '--project', $Project)
+    if ($Registry -ne '') { $kargs += '--registry', $Registry }
+    $PSNativeCommandUseErrorActionPreference = $false
+    # The value goes only to stdin. PowerShell ends it with a newline, which kedgr strips.
+    $Value | & $kedgr @kargs | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw [VaultFailure]::new("kedgr secret set failed with exit $LASTEXITCODE") }
+}
+
+# True when $Token is one of $Choices, compared ordinally: -ceq, -cin and switch -CaseSensitive are
+# culture-aware and ignore characters such as a soft hyphen. The secret commands match every flag,
+# command and fixed value with it.
+function Test-Token([string]$Token, [string[]]$Choices) {
+    foreach ($choice in $Choices) {
+        if ([string]::Equals($Token, $choice, [StringComparison]::Ordinal)) { return $true }
+    }
+    return $false
+}
+
+function Invoke-SecretFromVault([string[]]$Rest) {
+    $name = ''
+    $environment = ''
+    $registry = ''
+    for ($i = 0; $i -lt $Rest.Count; $i++) {
+        $flag = $Rest[$i]
+        if (Test-Token $flag '-h', '--help', 'help') {
+            [Console]::Out.WriteLine($usage)
+            exit 0
+        }
+        if (Test-Token $flag '-e', '--registry') {
+            $i++
+            # A flag in the value's place means the value is missing.
+            if ($i -ge $Rest.Count -or $Rest[$i].Length -eq 0 -or $Rest[$i].StartsWith('-')) {
+                Exit-Usage "$flag needs a value"
+            }
+            if (Test-Token $flag '-e') {
+                if ($environment -ne '') { Exit-Usage '-e was given twice' }
+                $environment = $Rest[$i]
+                if ($environment -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}\z') { Exit-Usage 'invalid environment' }
+            } else {
+                if ($registry -ne '') { Exit-Usage '--registry was given twice' }
+                $registry = $Rest[$i]
+            }
+            continue
+        }
+        if ($flag.StartsWith('-') -or $name -ne '') { Exit-Usage 'unknown argument for secret from-vault' }
+        # api.CheckSecretName refuses these; TUNNEL_TOKEN gets Kedgr's own text.
+        if (Test-Token $flag 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
+        if ($flag -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { Exit-Usage 'invalid secret name' }
+        $name = $flag
+    }
+    if ($name -eq '') { Exit-Usage 'expected a secret name' }
+    if ($environment -eq '') { Exit-Usage '-e is required' }
+    $bwCommand = Get-Command bw -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $bwCommand) { Exit-Vault 'bw is not on PATH: install the Bitwarden CLI' }
+    $bw = $bwCommand.Path
+    $kedgrCommand = Get-Command kedgr -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $kedgrCommand) { Exit-Vault 'kedgr is not on PATH: install the Kedgr CLI' }
+    $kedgr = $kedgrCommand.Path
+    $project = Get-KedgrProject $environment
+    try {
+        Require-Unlocked
+        $note = "kedgr $project/$environment secrets"
+        $items = @(Find-Items $note)
+        switch ($items.Count) {
+            0 { throw [VaultFailure]::new("the vault has no item named `"$note`"") }
+            1 {
+                if (-not (Test-PersonalNote $items[0])) {
+                    throw [VaultFailure]::new("the vault item `"$note`" is not a personal Secure Note")
+                }
+            }
+            default { throw [VaultFailure]::new("the vault has $($items.Count) items named `"$note`"") }
+        }
+        $value = Get-FieldValue $items[0] $name
+        Test-Value $value "the vault's value of $name"
+        Send-ToKedgr $name $environment $project $registry $value
+        exit 0
+    } catch [VaultFailure] {
+        Exit-Vault $_.Exception.Message
+    }
+}
+
+# Returns $Bytes random bytes as lowercase hex, or $Bytes characters of A-Za-z0-9, each equally likely.
+function New-SecretValue([string]$Format, [int]$Bytes) {
+    if ($Format -ceq 'hex') {
+        return [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes($Bytes)).ToLowerInvariant()
+    }
+    return [Security.Cryptography.RandomNumberGenerator]::GetString('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', $Bytes)
+}
+
+# Returns piped stdin as UTF-8, less one trailing LF or CRLF, as kedgr secret set reads it.
+# At a terminal, it reads one line without echo.
+function Read-PastedValue([string]$Name) {
+    if ([Console]::IsInputRedirected) {
+        # A reader on the raw stream leaves the console code page alone. The decoder throws on bytes
+        # that are not UTF-8: replacing them would store other bytes in the vault than kedgr receives.
+        # Byte order mark detection is off and the encoding has no preamble, so a leading U+FEFF
+        # stays part of the value, as kedgr secret set keeps it.
+        $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true), $false)
+        try {
+            $text = $reader.ReadToEnd()
+        } catch [Text.DecoderFallbackException] {
+            throw [VaultFailure]::new('the value is not valid UTF-8')
+        } finally {
+            $reader.Close()
+        }
+        if ($text.EndsWith("`r`n")) { return $text.Substring(0, $text.Length - 2) }
+        if ($text.EndsWith("`n")) { return $text.Substring(0, $text.Length - 1) }
+        return $text
+    }
+    $secure = Read-Host -Prompt "Value of $Name (hidden)" -AsSecureString
+    # ConvertFrom-SecureString refuses an empty SecureString, so a bare Enter returns '' here and
+    # gets the "no value entered" refusal.
+    if ($secure.Length -eq 0) { return '' }
+    return ConvertFrom-SecureString -SecureString $secure -AsPlainText
+}
+
+# Adds the keys bw edit needs and list leaves out when they are null.
+function ConvertTo-EditableItem([hashtable]$Item) {
+    foreach ($key in 'organizationId', 'folderId', 'notes', 'login', 'card', 'identity') {
+        if (-not $Item.ContainsKey($key)) { $Item[$key] = $null }
+    }
+    if ($Item['type'] -eq 2 -and $null -eq $Item['secureNote']) { $Item['secureNote'] = [ordered]@{type = 0} }
+    return $Item
+}
+
+function Invoke-SecretNew([string[]]$Rest) {
+    $name = ''
+    $environment = ''
+    $registry = ''
+    $folder = ''
+    $noFolder = $false
+    $replace = $false
+    $paste = $false
+    $format = ''
+    $bytes = ''
+    for ($i = 0; $i -lt $Rest.Count; $i++) {
+        $flag = $Rest[$i]
+        if (Test-Token $flag '-h', '--help', 'help') {
+            [Console]::Out.WriteLine($usage)
+            exit 0
+        }
+        if (Test-Token $flag '-e', '--registry', '--folder', '--format', '--bytes') {
+            $i++
+            # A flag in the value's place means the value is missing.
+            if ($i -ge $Rest.Count -or $Rest[$i].Length -eq 0 -or $Rest[$i].StartsWith('-')) {
+                Exit-Usage "$flag needs a value"
+            }
+            $text = $Rest[$i]
+            # $flag is exactly one of the five flags here, so the switch cannot match another.
+            switch -CaseSensitive ($flag) {
+                '-e' {
+                    if ($environment -ne '') { Exit-Usage '-e was given twice' }
+                    if ($text -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}\z') { Exit-Usage 'invalid environment' }
+                    $environment = $text
+                }
+                '--registry' {
+                    if ($registry -ne '') { Exit-Usage '--registry was given twice' }
+                    $registry = $text
+                }
+                '--folder' {
+                    if ($folder -ne '') { Exit-Usage '--folder was given twice' }
+                    if ($noFolder) { Exit-Usage '--folder and --no-folder cannot be combined' }
+                    $folder = $text
+                }
+                '--format' {
+                    if ($format -ne '') { Exit-Usage '--format was given twice' }
+                    if (-not (Test-Token $text 'hex', 'alnum')) { Exit-Usage 'invalid --format: use hex or alnum' }
+                    $format = $text
+                }
+                '--bytes' {
+                    if ($bytes -ne '') { Exit-Usage '--bytes was given twice' }
+                    if ($text -cnotmatch '^[1-9][0-9]{1,2}\z' -or [int]$text -lt 16 -or [int]$text -gt 256) {
+                        Exit-Usage 'invalid --bytes: use 16 to 256'
+                    }
+                    $bytes = $text
+                }
+            }
+            continue
+        }
+        if (Test-Token $flag '--no-folder') {
+            if ($noFolder) { Exit-Usage '--no-folder was given twice' }
+            if ($folder -ne '') { Exit-Usage '--folder and --no-folder cannot be combined' }
+            $noFolder = $true
+            continue
+        }
+        if (Test-Token $flag '--replace') {
+            if ($replace) { Exit-Usage '--replace was given twice' }
+            $replace = $true
+            continue
+        }
+        if (Test-Token $flag '--paste') {
+            if ($paste) { Exit-Usage '--paste was given twice' }
+            $paste = $true
+            continue
+        }
+        if ($flag.StartsWith('-') -or $name -ne '') { Exit-Usage 'unknown argument for secret new' }
+        # api.CheckSecretName refuses these; TUNNEL_TOKEN gets Kedgr's own text.
+        if (Test-Token $flag 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
+        if ($flag -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { Exit-Usage 'invalid secret name' }
+        $name = $flag
+    }
+    if ($name -eq '') { Exit-Usage 'expected a secret name' }
+    if ($environment -eq '') { Exit-Usage '-e is required' }
+    if ($paste -and ($format -ne '' -or $bytes -ne '')) { Exit-Usage '--paste cannot be combined with --format or --bytes' }
+    $bwCommand = Get-Command bw -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $bwCommand) { Exit-Vault 'bw is not on PATH: install the Bitwarden CLI' }
+    $bw = $bwCommand.Path
+    $kedgrCommand = Get-Command kedgr -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $kedgrCommand) { Exit-Vault 'kedgr is not on PATH: install the Kedgr CLI' }
+    $kedgr = $kedgrCommand.Path
+    $project = Get-KedgrProject $environment
+    try {
+        Require-Unlocked
+        # Every check that can refuse comes before the value is made or pasted.
+        $note = "kedgr $project/$environment secrets"
+        $items = @(Find-Items $note)
+        switch ($items.Count) {
+            0 {
+                if (@(Find-Items $note -Archived).Count -ne 0) {
+                    throw [VaultFailure]::new("the vault item `"$note`" is archived: unarchive it, then run this again")
+                }
+                # Only the lookup here; a missing folder is created after the value checks.
+                if ($folder -eq '') { $folder = 'Kedgr' }
+                $folderState = @{Resolved = $false; Id = $null; Missing = $false; Error = $null}
+                Find-Folder
+            }
+            1 {
+                if (-not (Test-PersonalNote $items[0])) {
+                    throw [VaultFailure]::new("the vault item `"$note`" is not a personal Secure Note")
+                }
+                $split = Split-Fields $items[0]['fields'] $name
+                $named = $split['Named']
+                if ($named.Count -eq 1) {
+                    # Checks the stored value's type.
+                    $null = Get-FieldValue $items[0] $name
+                    if (-not $replace) { throw [VaultFailure]::new("$name is already in `"$note`": pass --replace to rotate it") }
+                }
+                if ($named.Count -gt 1) { throw [VaultFailure]::new("`"$note`" has $($named.Count) fields named $name") }
+                Assert-BwId 'update the note' $items[0]['id']
+            }
+            default { throw [VaultFailure]::new("the vault has $($items.Count) items named `"$note`"") }
+        }
+        if (-not $replace) { Assert-NotStoredInKedgr $name $environment $project }
+        if ($paste) {
+            $value = Read-PastedValue $name
+        } else {
+            $format = if ($format -eq '') { 'hex' } else { $format }
+            $value = New-SecretValue $format $(if ($bytes -eq '') { 32 } else { [int]$bytes })
+        }
+        if ($value -ceq '') { throw [VaultFailure]::new('no value entered') }
+        Test-Value $value 'the value'
+        $field = [ordered]@{name = $name; value = $value; type = 1}
+        if ($items.Count -eq 1) {
+            $item = ConvertTo-EditableItem $items[0]
+            $item['fields'] = @($split['Others']) + @($field)
+            $json = ConvertTo-Json -InputObject $item -Depth 10 -Compress
+            $encoded = Invoke-Bw 'encode the request' @('encode') $json
+            $json = $null
+            if ([string]::IsNullOrEmpty($encoded)) {
+                throw [VaultFailure]::new('bw could not encode the request (unexpected output)')
+            }
+            $text = Invoke-Bw 'update the note' @('edit', 'item', $items[0]['id']) $encoded
+            $response = ConvertFrom-BwJson 'update the note' $text 'object'
+            if ($response['id'] -isnot [string]) { throw [VaultFailure]::new('bw could not update the note (unexpected output)') }
+        } else {
+            $response = New-Note $note "Copies of the secrets of the Kedgr environment $project/$environment, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr." @($field)
+        }
+        # The read-back skips entries that are not objects, as the sh script's does.
+        $kept = @(if ($response['fields'] -is [array]) {
+            (Split-Fields @($response['fields'] | Where-Object { $_ -is [hashtable] }) $name)['Named']
+        })
+        if ($kept.Count -ne 1 -or $kept[0]['value'] -isnot [string] -or -not [string]::Equals($kept[0]['value'], $value, [StringComparison]::Ordinal)) {
+            throw [VaultFailure]::new("the vault did not keep the new value of ${name}: Kedgr was not changed")
+        }
+        [Console]::Out.WriteLine("vault: saved $name in `"$note`"")
+        try {
+            Send-ToKedgr $name $environment $project $registry $value
+        } catch [VaultFailure] {
+            throw [VaultFailure]::new("$($_.Exception.Message): the vault keeps the new value of $name. Fix the cause, then run secret from-vault for $name with the same -e and --registry.")
+        }
+        exit 0
+    } catch [VaultFailure] {
+        Exit-Vault $_.Exception.Message
+    }
+}
+
 # The script can run in the caller's PowerShell process. Restore its settings
 # even when help or a usage error exits early.
 $saved = @{}
@@ -413,6 +831,17 @@ try {
         exit 0
     }
     if ($args[0] -ceq 'keys') { Invoke-Keys @($args | Select-Object -Skip 1) }
+    if (Test-Token $args[0] 'secret') {
+        $command = if ($args.Count -gt 1) { $args[1] } else { '' }
+        if (Test-Token $command '-h', '--help', 'help') {
+            [Console]::Out.WriteLine($usage)
+            exit 0
+        }
+        if (Test-Token $command 'new') { Invoke-SecretNew @($args | Select-Object -Skip 2) }
+        if (Test-Token $command 'from-vault') { Invoke-SecretFromVault @($args | Select-Object -Skip 2) }
+        if ($command.Length -eq 0) { Exit-Usage 'expected a secret command' }
+        Exit-Usage 'unknown secret command'
+    }
     Exit-Usage 'unknown command'
 }
 finally {

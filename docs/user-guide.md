@@ -441,8 +441,11 @@ Keep the file in a password manager or your provisioning tool's vault as well.
 
 Get the scripts from the tag for your Kedgr release in [`scripts/vault/`](../scripts/vault/).
 
+These requirements cover every command of the scripts, including the `secret` commands in [Keep secrets in a Bitwarden vault](#keep-secrets-in-a-bitwarden-vault).
+
 - Log in with the Bitwarden CLI (`bw`), unlock your vault, and set `BW_SESSION`.
-- Use PowerShell 7.4 or later, or use sh with `jq` 1.6 or later.
+- Use PowerShell 7.4 or later, or use sh with `jq` 1.6 or later. For `secret new`, the sh script also needs `base64`: it hands the value to `jq` as base64, because `jq` 1.6 corrupts multi-byte characters in long raw input.
+- The `secret` commands also need the Kedgr CLI, `kedgr`, on `PATH`.
 - With Vaultwarden, use `bw` 2026.8.0. Versions 2026.9.0 and later fail with `KeyIdBackfillError` against servers that lack the user key ID endpoint. See [Vaultwarden issue #7750](https://github.com/dani-garcia/vaultwarden/issues/7750).
 - On bitwarden.com, attachments need Premium or membership in a paid organization. See [Bitwarden file attachments](https://bitwarden.com/help/attachments/).
 
@@ -461,14 +464,18 @@ On Windows, run `pwsh -File .\kedgr-vault.ps1 keys`. If Windows blocks the downl
 
 ```text
 usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]
+     kedgr-vault secret new NAME -e ENV [--paste | [--format hex|alnum] [--bytes N]] [--registry HOST] [--replace] [--folder NAME | --no-folder]
+     kedgr-vault secret from-vault NAME -e ENV [--registry HOST]
 ```
 
 | Part | Vault layout |
 |---|---|
 | Folder | The default is `Kedgr`. Use `--folder NAME` to choose another or `--no-folder` to leave a new note outside any folder. The script looks up the folder by exact name only when it needs to create a note and creates the folder if it is missing. An existing note stays where it is. |
-| Note | A personal Secure Note named `kedgr <project>/<env> key`, owned by your account. New notes have master password reprompt on. |
-| Note text | `Encryption key copies for the Kedgr environment <project>/<env>. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file.` |
+| Key note | A personal Secure Note named `kedgr <project>/<env> key`, owned by your account. New notes have master password reprompt on. |
+| Key note text | `Encryption key copies for the Kedgr environment <project>/<env>. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file.` |
 | Attachments | One attachment per key file, with the same name as the file. |
+| Secrets note | A personal Secure Note named `kedgr <project>/<env> secrets`, owned by your account, made by `secret new`. New notes have master password reprompt on. Each secret is one hidden custom field, named after the Kedgr secret. |
+| Secrets note text | `Copies of the secrets of the Kedgr environment <project>/<env>, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr.` |
 
 The script downloads each attachment and checks it against your local file. It prints per-file results in ordinal order by file name. A run error goes to stderr and can stop the script before it prints a line for every selected file.
 
@@ -1235,7 +1242,7 @@ kedgr secret generate POSTGRES_PASSWORD -e prod
 # generated POSTGRES_PASSWORD (32 bytes, hex)
 ```
 
-The agent makes the value from a cryptographic random source and stores it. It is never printed, logged, or shown in a plan or the audit log, and like every secret it cannot be read back. A deploy gives the app the value.
+The agent makes the value from a cryptographic random source and stores it. It is never printed, logged, or shown in a plan or the audit log, and like every secret it cannot be read back. A deploy gives the app the value. A generated value has no copy anywhere, and it cannot be copied later, because Kedgr never gives it back. To keep a copy, make the value with [Keep secrets in a Bitwarden vault](#keep-secrets-in-a-bitwarden-vault) instead. For a secret that is already stored, that is a rotation: see [rotating a secret](#rotating-a-secret).
 
 Declare secrets the manifest may generate under `secrets`, and set `min_version` to the release that ships that key so an older agent is refused before the request:
 
@@ -1369,7 +1376,7 @@ The name `TUNNEL_TOKEN` is reserved for managed ingress. You cannot use it for y
 
 #### Rotating a secret
 
-Rotate a secret by running `kedgr secret set` again with the new value. At a terminal, Kedgr first says that the new value replaces the stored one. What else happens depends on the kind of secret.
+Rotate a secret by running `kedgr secret set` again with the new value. At a terminal, Kedgr first says that the new value replaces the stored one. What else happens depends on the kind of secret. For a secret you keep in a Bitwarden vault, rotate it with `secret new --replace` from [Keep secrets in a Bitwarden vault](#keep-secrets-in-a-bitwarden-vault), so the vault gets the new value first. The steps below still apply.
 
 Kedgr tells you first when a credential is refused or about to expire. `kedgr doctor` and a Telegram alert name the check, such as `registry:ghcr.io` or `cloudflare_token`, and the command that replaces the value. The checks and their messages are explained in [step 8](#step-8-keep-it-healthy). After you run `secret set` with a working value, `doctor` shows `accepted` at once, and the recovery alert follows within 10 minutes. The failures below are what happens when a check is missed.
 
@@ -1423,6 +1430,82 @@ kedgr deploy api -e prod --version <version>
 ```
 
 Set the secret, change the password, then redeploy `api`, in a quiet moment: from the `ALTER USER` until `api` is redeployed, `api` cannot connect to the database.
+
+#### Keep secrets in a Bitwarden vault
+
+Kedgr never gives a secret back. To keep a copy, store the secret with the scripts from [Copy the key to a Bitwarden vault](#copy-the-key-to-a-bitwarden-vault). They save the value in your vault first, check it there, then pipe it to `kedgr secret set`. The value never appears on a command line, on screen or in a file. That section lists what each script needs, and its layout table shows the secrets note the scripts keep for each environment.
+
+- `secret new NAME -e ENV` makes a random value for NAME, or reads one with `--paste`. It saves the value in the secrets note, then stores it in Kedgr.
+- `secret from-vault NAME -e ENV` reads NAME from the secrets note and stores it in Kedgr again. Use it after `secret new` stopped at the Kedgr step, or to set the same value again.
+
+A value that Kedgr already stores cannot be copied to the vault, because Kedgr never gives it back. For such a NAME, `secret new` makes a new value and replaces Kedgr's. That is a rotation, so it needs `--replace`, and the steps in [Rotating a secret](#rotating-a-secret) apply.
+
+Run them from the project folder: the scripts ask `kedgr` which project the environment belongs to. On Windows, run `pwsh -File .\kedgr-vault.ps1 secret new POSTGRES_PASSWORD -e prod`. On Linux or macOS, run `sh kedgr-vault.sh secret new POSTGRES_PASSWORD -e prod`.
+
+| Option | Command | What it does |
+|---|---|---|
+| `-e ENV` | both | Required. The environment, as for `kedgr`. |
+| `--paste` | `secret new` | Read the value from standard input instead of making one. |
+| `--format FORMAT` | `secret new` | The characters of a made value: `hex`, the default, or `alnum`. |
+| `--bytes N` | `secret new` | The length of a made value, from 16 to 256. The default is 32. |
+| `--registry HOST` | both | Passed on to `kedgr secret set`. A registry password needs it when it is first set, as described in [Set the secrets the first deploy needs](#set-the-secrets-the-first-deploy-needs). |
+| `--replace` | `secret new` | Rotate the secret: replace a value that the note holds or that Kedgr stores. Without it, `secret new` refuses a NAME that is in the note or stored in Kedgr. |
+| `--folder NAME` | `secret new` | Put a new secrets note in this folder, as for `keys`. |
+| `--no-folder` | `secret new` | Put a new secrets note in no folder. Use this option on its own in place of `--folder NAME`. |
+
+A made value follows the rules of `kedgr secret generate`. `hex` is `--bytes` random bytes written as hex, and `alnum` is `--bytes` random letters and digits. The scripts have no `base64` format. `--paste` cannot be combined with `--format` or `--bytes`.
+
+With `--paste`, a piped value loses one trailing LF or CRLF, as with `kedgr secret set`. At a terminal, the script prints `Value of NAME (hidden): ` and reads one line without showing it. The PowerShell prompt shows an asterisk for each character. A Linux terminal cuts a line at 4095 bytes, as it does for `kedgr secret set`, so pipe a value longer than 4 KB. On Linux and macOS, the PowerShell prompt drops a tab character, so pipe a value that holds a tab.
+
+The script refuses a value that is empty, that is not valid UTF-8, that has a line break, or that is longer than 65536 bytes. NAME follows the rules for a Kedgr secret name and cannot be `TUNNEL_TOKEN`, which managed ingress reserves.
+
+`secret new` works in this order:
+
+1. It checks its arguments, `bw`, `kedgr`, the vault and the secrets note. Without `--replace`, it then runs `kedgr secret list` to check that Kedgr does not store NAME. All of this comes before it makes or reads the value, and a refusal at this step changes nothing.
+2. It saves the value as a hidden field of the secrets note, and makes the note on first use. Then it compares the vault's copy with the value. If they differ, it stops before Kedgr.
+3. It prints the line below and pipes the value to `kedgr secret set`. Kedgr's own output follows.
+
+<!-- kedgr-vault-output: secret-new -->
+```text
+vault: saved POSTGRES_PASSWORD in "kedgr todo/prod secrets"
+```
+
+If `kedgr secret set` fails after that line, the vault holds the new value, and the script could not confirm what Kedgr holds. Kedgr may hold the old value, or the new one if only its reply was lost. The retry is the same either way, and the script names it: fix the cause, then run `secret from-vault` for the same NAME with the same `-e` and `--registry`.
+
+Exit `0` means the vault and Kedgr both have the value. Exit `2` means a usage error, printed as for `keys`: `kedgr-vault: MSG`, then the usage line. Exit `1` means a run error. Besides the run errors listed for `keys`, these go to stderr:
+
+```text
+kedgr-vault: kedgr is not on PATH: install the Kedgr CLI
+kedgr-vault: base64 is not on PATH: the sh script needs base64
+kedgr-vault: kedgr could not choose the project for -e ENV: run this from the project folder
+kedgr-vault: the vault has no item named "NOTE"
+kedgr-vault: the vault has N items named "NOTE"
+kedgr-vault: the vault item "NOTE" is not a personal Secure Note
+kedgr-vault: the vault item "NOTE" is archived: unarchive it, then run this again
+kedgr-vault: NAME is already in "NOTE": pass --replace to rotate it
+kedgr-vault: NAME is already stored in Kedgr: pass --replace to rotate it
+kedgr-vault: kedgr secret list failed with exit N
+kedgr-vault: kedgr secret list gave unexpected output
+kedgr-vault: NAME is not in "NOTE"
+kedgr-vault: "NOTE" has N fields named NAME
+kedgr-vault: no value entered
+kedgr-vault: the value is not valid UTF-8
+kedgr-vault: the value has a line break: a Compose app cannot take one
+kedgr-vault: the value is longer than 65536 bytes
+kedgr-vault: the vault did not keep the new value of NAME: Kedgr was not changed
+kedgr-vault: kedgr secret set failed with exit N: the vault keeps the new value of NAME. Fix the cause, then run secret from-vault for NAME with the same -e and --registry.
+kedgr-vault: kedgr secret set failed with exit N
+```
+
+Here `NOTE` is the secrets note's name. `secret from-vault` refuses a vault value that is empty, has a line break or is longer than 65536 bytes, with `the vault's value of NAME` in place of `the value`. The `bw could not STEP` errors from `keys` can appear too, with `update the note` as a further STEP. Kedgr's own errors pass through unchanged.
+
+Three things the script does not do for you:
+
+**Kedgr does not check a piped value.** The scripts pipe the value, so `kedgr secret set` skips the checks it runs at a terminal ([What Kedgr does at a terminal](#what-kedgr-does-at-a-terminal)). After you store a registry password or the Cloudflare token this way, run `kedgr doctor` and look for `accepted` on the `registry:<host>` or `cloudflare_token` check.
+
+**Declared secrets are generated without a vault copy.** `kedgr setup`, `kedgr secret generate` and `kedgr secret set` without a NAME generate every declared `generate:` secret that is not stored yet. They make the value on the server, so the vault gets no copy. Store a secret you keep in the vault with `secret new` before you run them, or remove its `generate:` block from the manifest.
+
+**A rotation needs more than a new value.** `secret new --replace` changes the value in the vault and in Kedgr. The apps that use it still need a redeploy, and a database password must change in the database too. See [Rotating a secret](#rotating-a-secret).
 
 ---
 ### Step 4. The first deploy

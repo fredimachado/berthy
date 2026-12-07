@@ -36,6 +36,9 @@ type State struct {
 	RemoveLocalFile     string             `json:"remove_local_file,omitempty"`
 	LeaveReadOnlyFolder bool               `json:"leave_read_only_folder,omitempty"`
 	NullVirtualFolderID bool               `json:"null_virtual_folder_id,omitempty"`
+	EditKeeps           bool               `json:"edit_keeps,omitempty"` // edit item answers with the stored item unchanged
+	Kedgr               Kedgr              `json:"kedgr"`
+	RealJQ              string             `json:"real_jq,omitempty"` // the jq the fake jq runs
 }
 
 const ReadOnlyWorkFolder = "held"
@@ -52,32 +55,77 @@ func Run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch strings.TrimSuffix(filepath.Base(argv[0]), ".exe") {
 	case "bw":
 		return runBW(argv[1:], stdin, stdout, stderr)
+	case "kedgr":
+		return runKedgr(argv[1:], stdin, stdout, stderr)
+	case "jq":
+		return runJQ(argv[1:], stdin, stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "unsupported fake command")
 		return 99
 	}
 }
 
-func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+type fixture struct {
+	dir     string
+	st      State
+	violate func(string)
+}
+
+// openFixture logs the call, reads the shared state and applies the canary rule.
+// bw, kedgr and jq all log to calls.jsonl.
+func openFixture(tool string, args []string, stderr io.Writer) (*fixture, bool) {
 	dir := os.Getenv(DirEnv)
 	if dir == "" {
-		fmt.Fprintln(stderr, "fake bw needs a fixture directory")
-		return 99
+		fmt.Fprintln(stderr, "fake "+tool+" needs a fixture directory")
+		return nil, false
 	}
-	call, err := json.Marshal(Call{Tool: "bw", Args: args})
+	call, err := json.Marshal(Call{Tool: tool, Args: args})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return 99
+		return nil, false
 	}
 	if err := appendFakeLog(dir, "calls.jsonl", append(call, '\n')); err != nil {
 		fmt.Fprintln(stderr, err)
-		return 99
+		return nil, false
 	}
-	violate := func(message string) {
+	fx := &fixture{dir: dir, violate: func(message string) {
 		if err := appendFakeLog(dir, "violations.txt", []byte(message+"\n")); err != nil {
 			fmt.Fprintln(stderr, err)
 		}
+	}}
+	data, err := os.ReadFile(fx.statePath())
+	if err == nil {
+		err = json.Unmarshal(data, &fx.st)
 	}
+	if err != nil {
+		fx.violate(tool + " could not read its fixture state")
+		fmt.Fprintln(stderr, err)
+		return nil, false
+	}
+	if fx.st.Canary != "" {
+		fx.checkEnvironment(tool, "the canary", fx.st.Canary)
+	}
+	return fx, true
+}
+
+func (fx *fixture) statePath() string { return filepath.Join(fx.dir, "state.json") }
+
+// checkEnvironment records a violation for each environment value that contains text.
+func (fx *fixture) checkEnvironment(tool, what, text string) {
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.Contains(value, text) {
+			fx.violate(tool + " inherited " + what + " in " + name)
+		}
+	}
+}
+
+func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fx, ok := openFixture("bw", args, stderr)
+	if !ok {
+		return 99
+	}
+	st, violate := &fx.st, fx.violate
 	var operands []string
 	noninteractive := false
 	for i := 0; i < len(args); i++ {
@@ -101,28 +149,10 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			violate("bw inherited " + name)
 		}
 	}
-	var st State
-	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if err == nil {
-		err = json.Unmarshal(data, &st)
-	}
-	if err != nil {
-		violate("bw could not read its fixture state")
-		fmt.Fprintln(stderr, err)
-		return 99
-	}
-	if st.Canary != "" {
-		for _, entry := range os.Environ() {
-			name, value, _ := strings.Cut(entry, "=")
-			if strings.Contains(value, st.Canary) {
-				violate("bw inherited the canary in " + name)
-			}
-		}
-	}
 
 	command := strings.Join(operands[:min(2, len(operands))], " ")
 	if !slices.Contains([]string{"status", "sync", "encode", "list folders", "list items", "create folder",
-		"create item", "create attachment", "get attachment"}, command) {
+		"create item", "edit item", "create attachment", "get attachment"}, command) {
 		violate("unsupported bw command")
 		return 99
 	}
@@ -164,7 +194,7 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 99
 		}
 	default:
-		if err := fakeVaultCommand(&st, filepath.Join(dir, "state.json"), command, operands[2:], stdin, stdout, violate); err != nil {
+		if err := fakeVaultCommand(fx, command, operands[2:], stdin, stdout); err != nil {
 			violate(err.Error())
 			return 99
 		}
@@ -172,7 +202,8 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func fakeVaultCommand(st *State, statePath, command string, args []string, stdin io.Reader, stdout io.Writer, violate func(string)) error {
+func fakeVaultCommand(fx *fixture, command string, args []string, stdin io.Reader, stdout io.Writer) error {
+	st, statePath, violate := &fx.st, fx.statePath(), fx.violate
 	respond := json.NewEncoder(stdout).Encode
 	switch command {
 	case "list folders", "list items":
@@ -215,14 +246,20 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 			}
 		}
 		return respond(found)
-	case "create folder", "create item":
-		if len(args) != 0 {
-			return fmt.Errorf("%s expects only stdin", command)
+	case "create folder", "create item", "edit item":
+		if command == "edit item" && len(args) != 1 || command != "edit item" && len(args) != 0 {
+			return fmt.Errorf("%s has the wrong arguments", command)
 		}
 		var payload map[string]any
 		data, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, stdin))
 		if err != nil || json.Unmarshal(data, &payload) != nil || payload == nil {
 			return fmt.Errorf("%s needs base64-encoded JSON object", command)
+		}
+		if command != "create folder" {
+			checkItemRequest(fx, command, payload)
+		}
+		if command == "edit item" {
+			return editItem(st, statePath, args[0], payload, respond)
 		}
 		st.NextID++
 		if command == "create folder" {
@@ -234,13 +271,8 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 			st.Folders = append(st.Folders, Folder{ID: id, Name: name})
 			payload = map[string]any{"id": id, "name": name}
 		} else {
-			keys := []string{"organizationId", "folderId", "type", "name", "notes", "favorite",
-				"fields", "login", "secureNote", "card", "identity", "reprompt"}
-			if len(payload) != len(keys) || slices.ContainsFunc(keys, func(key string) bool {
-				_, present := payload[key]
-				return !present
-			}) {
-				violate("create item needs all 12 request keys")
+			if len(payload) != len(itemKeys) {
+				violate("create item needs exactly the 12 request keys")
 			}
 			payload["id"] = fmt.Sprintf("item-%d", st.NextID)
 			st.Items = append(st.Items, payload)
@@ -329,6 +361,50 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 		return fmt.Errorf("attachment missing from fixture")
 	}
 	return fmt.Errorf("unsupported vault command")
+}
+
+var itemKeys = []string{"organizationId", "folderId", "type", "name", "notes", "favorite",
+	"fields", "login", "secureNote", "card", "identity", "reprompt"}
+
+// checkItemRequest applies the rules every create item and edit item request follows: all 12 keys are present, and
+// no child process sees a field value in its environment.
+func checkItemRequest(fx *fixture, command string, payload map[string]any) {
+	if slices.ContainsFunc(itemKeys, func(key string) bool {
+		_, present := payload[key]
+		return !present
+	}) {
+		fx.violate(command + " needs all 12 request keys")
+	}
+	fields, _ := payload["fields"].([]any)
+	for _, entry := range fields {
+		field, _ := entry.(map[string]any)
+		if value, _ := field["value"].(string); value != "" {
+			fx.checkEnvironment("bw", "a field value", value)
+		}
+	}
+}
+
+// editItem replaces a stored item as bw edit item does. Attachments are not part of an edit, so the stored ones stay.
+func editItem(st *State, statePath, id string, payload map[string]any, respond func(any) error) error {
+	for i, item := range st.Items {
+		if item["id"] != id {
+			continue
+		}
+		if st.EditKeeps {
+			return respond(withoutNulls(item))
+		}
+		payload["id"] = id
+		delete(payload, "attachments")
+		if attachments, found := item["attachments"]; found {
+			payload["attachments"] = attachments
+		}
+		st.Items[i] = payload
+		if err := st.write(statePath); err != nil {
+			return err
+		}
+		return respond(withoutNulls(payload))
+	}
+	return fmt.Errorf("edit item needs an existing item")
 }
 
 func withoutNulls(item map[string]any) map[string]any {
