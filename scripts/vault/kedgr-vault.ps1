@@ -432,16 +432,30 @@ function Get-KedgrProject([string]$Env) {
     return $project
 }
 
+# Splits a note's fields into those named $Name and the others. This is the one place that decides
+# which fields are named $Name: by ordinal comparison, because -ceq and its kin are culture-aware and
+# ignore characters such as a soft hyphen. A missing list is empty; anything but a list of objects
+# throws.
+function Split-Fields([object]$Fields, [string]$Name) {
+    if ($null -eq $Fields) { $Fields = @() }
+    if ($Fields -isnot [array]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+    $named = [Collections.Generic.List[object]]::new()
+    $others = [Collections.Generic.List[object]]::new()
+    foreach ($field in $Fields) {
+        if ($field -isnot [hashtable]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+        if ($field['name'] -is [string] -and [string]::Equals($field['name'], $Name, [StringComparison]::Ordinal)) {
+            $named.Add($field)
+        } else {
+            $others.Add($field)
+        }
+    }
+    return @{Named = $named.ToArray(); Others = $others.ToArray()}
+}
+
 # Returns the value of the one field of the note named $Name.
 function Get-FieldValue([hashtable]$Item, [string]$Name) {
     $note = $Item['name']
-    $fields = $Item['fields']
-    if ($null -eq $fields) { $fields = @() }
-    if ($fields -isnot [array]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
-    $found = @(foreach ($field in $fields) {
-        if ($field -isnot [hashtable]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
-        if ($field['name'] -is [string] -and [string]::Equals($field['name'], $Name, [StringComparison]::Ordinal)) { $field }
-    })
+    $found = (Split-Fields $Item['fields'] $Name)['Named']
     if ($found.Count -eq 0) { throw [VaultFailure]::new("$Name is not in `"$note`"") }
     if ($found.Count -gt 1) { throw [VaultFailure]::new("`"$note`" has $($found.Count) fields named $Name") }
     $value = $found[0]['value']
@@ -715,13 +729,8 @@ function Invoke-SecretNew([string[]]$Rest) {
                 if (-not (Test-PersonalNote $items[0])) {
                     throw [VaultFailure]::new("the vault item `"$note`" is not a personal Secure Note")
                 }
-                $fields = $items[0]['fields']
-                if ($null -eq $fields) { $fields = @() }
-                if ($fields -isnot [array]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
-                $named = @(foreach ($field in $fields) {
-                    if ($field -isnot [hashtable]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
-                    if ($field['name'] -is [string] -and [string]::Equals($field['name'], $name, [StringComparison]::Ordinal)) { $field }
-                })
+                $split = Split-Fields $items[0]['fields'] $name
+                $named = $split['Named']
                 if ($named.Count -eq 1) {
                     # Checks the stored value's type.
                     $null = Get-FieldValue $items[0] $name
@@ -744,10 +753,7 @@ function Invoke-SecretNew([string[]]$Rest) {
         $field = [ordered]@{name = $name; value = $value; type = 1}
         if ($items.Count -eq 1) {
             $item = ConvertTo-EditableItem $items[0]
-            # Ordinal, as the field count above: -cne is culture-aware and ignores characters such as a soft hyphen.
-            $item['fields'] = @(@($fields | Where-Object {
-                -not ($_['name'] -is [string] -and [string]::Equals($_['name'], $name, [StringComparison]::Ordinal))
-            }) + @($field))
+            $item['fields'] = @($split['Others']) + @($field)
             $json = ConvertTo-Json -InputObject $item -Depth 10 -Compress
             $encoded = Invoke-Bw 'encode the request' @('encode') $json
             $json = $null
@@ -760,8 +766,9 @@ function Invoke-SecretNew([string[]]$Rest) {
         } else {
             $response = New-Note $note "Copies of the secrets of the Kedgr environment $project/$environment, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr." @($field)
         }
+        # The read-back skips entries that are not objects, as the sh script's does.
         $kept = @(if ($response['fields'] -is [array]) {
-            $response['fields'] | Where-Object { $_ -is [hashtable] -and $_['name'] -is [string] -and [string]::Equals($_['name'], $name, [StringComparison]::Ordinal) }
+            (Split-Fields @($response['fields'] | Where-Object { $_ -is [hashtable] }) $name)['Named']
         })
         if ($kept.Count -ne 1 -or $kept[0]['value'] -isnot [string] -or -not [string]::Equals($kept[0]['value'], $value, [StringComparison]::Ordinal)) {
             throw [VaultFailure]::new("the vault did not keep the new value of ${name}: Kedgr was not changed")
