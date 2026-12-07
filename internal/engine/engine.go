@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ type Engine struct {
 	hub *EventHub
 }
 
-// inspectWorkers is the number of concurrent container inspects in fillDetails.
+// inspectWorkers is the number of concurrent container inspects in FillReplicaDetails.
 // It also sizes the idle connection pool per host so each worker can reuse a
 // connection. The metrics collector's four concurrent stats calls fit within it too.
 const inspectWorkers = 8
@@ -134,9 +135,9 @@ type service struct {
 	}
 }
 type task struct {
-	ID, ServiceID, DesiredState string
-	Spec                        struct{ ContainerSpec struct{ Image string } }
-	Status                      struct {
+	ID, ServiceID, NodeID, DesiredState string
+	Spec                                struct{ ContainerSpec struct{ Image string } }
+	Status                              struct {
 		State           string
 		ContainerStatus struct{ ContainerID string }
 	}
@@ -149,75 +150,147 @@ type inspect struct {
 	}
 }
 
+// Apps lists the Swarm services and Compose projects, each replica with its container's details. The daemon's containers
+// are listed before the services.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
-	var cs []container
-	if err := e.Get(ctx, "/containers/json?all=1", &cs); err != nil {
+	inv, err := e.ReplicaInventory(ctx)
+	if err != nil {
 		return nil, err
 	}
+	swarm, _, err := e.swarmApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	apps := map[string]*api.App{}
+	for i := range swarm {
+		a := &swarm[i]
+		apps["swarm:"+a.Ref.Name] = a
+		for ri := range a.Roles {
+			for pi := range a.Roles[ri].Replicas {
+				if r := &a.Roles[ri].Replicas[pi]; r.ContainerID == "" {
+					r.ContainerID = inv.TaskContainers[r.TaskID]
+				}
+			}
+		}
+	}
+	for _, c := range inv.Compose {
+		addComposeApp(apps, c)
+	}
+	// Pointers are taken only now, after every append, so they cannot go stale.
+	var targets []*api.Replica
+	for _, a := range apps {
+		for ri := range a.Roles {
+			for pi := range a.Roles[ri].Replicas {
+				targets = append(targets, &a.Roles[ri].Replicas[pi])
+			}
+		}
+	}
+	if err := e.FillReplicaDetails(ctx, targets); err != nil {
+		return nil, err
+	}
+	out := make([]api.App, 0, len(apps))
+	for _, a := range apps {
+		sort.Slice(a.Roles, func(i, j int) bool { return a.Roles[i].Name < a.Roles[j].Name })
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Kind+out[i].Ref.Name < out[j].Ref.Kind+out[j].Ref.Name })
+	return out, nil
+}
+
+// addComposeApp adds one host's Compose app to apps, joining the roles of a project another host also runs.
+func addComposeApp(apps map[string]*api.App, c api.App) {
+	key := "compose:" + c.Ref.Name
+	a := apps[key]
+	if a == nil {
+		apps[key] = &c
+		return
+	}
+	for _, role := range c.Roles {
+		i := slices.IndexFunc(a.Roles, func(r api.Role) bool { return r.Name == role.Name })
+		if i < 0 {
+			a.Roles = append(a.Roles, role)
+			continue
+		}
+		a.Roles[i].Running += role.Running
+		a.Roles[i].Replicas = append(a.Roles[i].Replicas, role.Replicas...)
+	}
+}
+
+// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details.
+func (e *Engine) SwarmApps(ctx context.Context) ([]api.App, error) {
+	apps, _, err := e.swarmApps(ctx)
+	return apps, err
+}
+
+// swarmApps lists each service with its active tasks, and the node ID of each listed task. A task that Swarm has not placed
+// yet has an empty node ID.
+func (e *Engine) swarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
 	var ss []service
 	if err := e.Get(ctx, "/services", &ss); err != nil {
 		var info struct {
 			Swarm struct{ ControlAvailable bool }
 		}
 		if x := e.Get(ctx, "/info", &info); x != nil {
-			return nil, x
+			return nil, nil, x
 		}
 		if !info.Swarm.ControlAvailable {
-			return nil, api.NewError(http.StatusServiceUnavailable, api.CodeSwarmManagerUnavailable, "swarm manager unavailable", err)
+			return nil, nil, api.NewError(http.StatusServiceUnavailable, api.CodeSwarmManagerUnavailable, "swarm manager unavailable", err)
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	var tasks []task
 	if len(ss) > 0 {
 		if err := e.Get(ctx, "/tasks", &tasks); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	apps := map[string]*api.App{}
-	localTasks := map[string]string{}
-	for _, c := range cs {
-		if id := c.Labels["com.docker.swarm.task.id"]; id != "" {
-			localTasks[id] = c.ID
-		}
-	}
+	apps := make([]api.App, 0, len(ss))
+	nodes := map[string]string{}
 	for _, s := range ss {
-		a := &api.App{Ref: api.AppRef{Kind: "swarm", Name: s.Spec.Name}, ServiceID: s.ID, Roles: []api.Role{{Name: s.Spec.Name, Replicas: []api.Replica{}}}}
+		a := api.App{Ref: api.AppRef{Kind: "swarm", Name: s.Spec.Name}, ServiceID: s.ID, Roles: []api.Role{{Name: s.Spec.Name, Replicas: []api.Replica{}}}}
 		if s.Spec.Mode.Replicated != nil {
 			a.Roles[0].Desired = &s.Spec.Mode.Replicated.Replicas
 		}
-		apps["swarm:"+s.Spec.Name] = a
 		for _, t := range tasks {
 			if t.ServiceID != s.ID || !activeTask(t) {
 				continue
 			}
+			nodes[t.ID] = t.NodeID
 			r := api.Replica{TaskID: t.ID, ContainerID: t.Status.ContainerStatus.ContainerID, Image: t.Spec.ContainerSpec.Image, State: t.Status.State, Health: "unknown"}
-			if r.ContainerID == "" {
-				r.ContainerID = localTasks[t.ID]
-			}
 			if r.State == "running" {
 				a.Roles[0].Running++
 			}
 			a.Roles[0].Replicas = append(a.Roles[0].Replicas, r)
 		}
+		apps = append(apps, a)
 	}
+	return apps, nodes, nil
+}
+
+// ReplicaInventory lists the daemon's containers once: its Compose apps, and the container of each Swarm task it runs.
+func (e *Engine) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
+	var cs []container
+	if err := e.Get(ctx, "/containers/json?all=1", &cs); err != nil {
+		return HostReplicas{}, err
+	}
+	inv := HostReplicas{TaskContainers: map[string]string{}}
+	apps := map[string]*api.App{}
+	var projects []string
 	for _, c := range cs {
+		if id := c.Labels["com.docker.swarm.task.id"]; id != "" {
+			inv.TaskContainers[id] = c.ID
+		}
 		p, n := c.Labels["com.docker.compose.project"], c.Labels["com.docker.compose.service"]
 		if p == "" || n == "" || c.Labels["com.docker.compose.oneoff"] == "True" || c.Labels["com.docker.compose.oneoff"] == "true" {
 			continue
 		}
-		key := "compose:" + p
-		a := apps[key]
+		a := apps[p]
 		if a == nil {
 			a = &api.App{Ref: api.AppRef{Kind: "compose", Name: p}, Roles: []api.Role{}}
-			apps[key] = a
+			apps[p] = a
+			projects = append(projects, p)
 		}
-		i := -1
-		for j := range a.Roles {
-			if a.Roles[j].Name == n {
-				i = j
-				break
-			}
-		}
+		i := slices.IndexFunc(a.Roles, func(r api.Role) bool { return r.Name == n })
 		if i < 0 {
 			a.Roles = append(a.Roles, api.Role{Name: n, Replicas: []api.Replica{}})
 			i = len(a.Roles) - 1
@@ -231,25 +304,11 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 		}
 		a.Roles[i].Replicas = append(a.Roles[i].Replicas, r)
 	}
-	// Pointers are taken only now, after every append, so they cannot go stale.
-	var targets []*api.Replica
-	for _, a := range apps {
-		for ri := range a.Roles {
-			for pi := range a.Roles[ri].Replicas {
-				targets = append(targets, &a.Roles[ri].Replicas[pi])
-			}
-		}
+	sort.Strings(projects)
+	for _, p := range projects {
+		inv.Compose = append(inv.Compose, *apps[p])
 	}
-	if err := e.fillDetails(ctx, targets); err != nil {
-		return nil, err
-	}
-	out := make([]api.App, 0, len(apps))
-	for _, a := range apps {
-		sort.Slice(a.Roles, func(i, j int) bool { return a.Roles[i].Name < a.Roles[j].Name })
-		out = append(out, *a)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Kind+out[i].Ref.Name < out[j].Ref.Kind+out[j].Ref.Name })
-	return out, nil
+	return inv, nil
 }
 
 // activeTask keeps tasks that are running (even if being retired during a rollout) or about to run.
@@ -261,12 +320,13 @@ func activeTask(t task) bool {
 	return t.Status.State == "running" || t.DesiredState == "running" || t.DesiredState == "ready"
 }
 
-// fillDetails inspects every target with a fixed pool of workers. Each worker
+// FillReplicaDetails inspects every target's container with a fixed pool of workers. Each worker
 // writes only the replica it was handed, so no locking is needed. The first
 // error wins and cancels the inspects still in flight. Targets are still handed
 // out after a failure or a dead context: details then fails fast in e.Get, so a
-// parent deadline is reported as an error instead of being skipped.
-func (e *Engine) fillDetails(ctx context.Context, targets []*api.Replica) error {
+// parent deadline is reported as an error instead of being skipped. A container
+// this daemon does not have (404) leaves its replica without details.
+func (e *Engine) FillReplicaDetails(ctx context.Context, targets []*api.Replica) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	jobs := make(chan *api.Replica)
