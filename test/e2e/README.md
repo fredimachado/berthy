@@ -82,6 +82,7 @@ under PREFIX, as JSON, and a request to `/_fake/fail` makes the next one fail (s
   `42-secret-guide.sh` drives the terminal secret guide, registry association replacement, and deploy.
   `43-guided-setup.sh` drives fresh and repeat setup over a disposable Debian SSH fixture; its first terminal snapshots are kept in a private temporary tmpfs directory and removed on exit.
   `44-setup-key-copy.sh` checks key copies, rotation, sudo recording and a rebuild using two disposable SSH fixtures.
+  `99-deploy-before-ingress.sh` deploys an app with hostnames before ingress is configured, then checks that the first apply publishes them.
 
 ## Add a scenario
 
