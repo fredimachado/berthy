@@ -175,14 +175,71 @@ You could put all three in one Compose file. Kedgr keeps them apart on purpose:
 
 #### Before you run it
 
+**Setup never types a password**, not for SSH and not for `sudo`. Your laptop must log in to the server with a key, and the account must be `root` or run `sudo` without a password. A fresh server, such as a Raspberry Pi where you log in with a password and `sudo` asks for it, has neither yet. [Log in with a key, and sudo without a password](#log-in-with-a-key-and-sudo-without-a-password) shows how to check and fix both.
+
 You need:
 
 - A Linux server with **systemd**, on a supported CPU architecture (amd64 or arm64). Docker Engine 25 or newer is fine; if Docker is missing, setup installs it.
 - A **private address** on that server that stays the same. Use a static address or a DHCP reservation because the agent and Docker's Swarm both bind to it. This guide uses `192.168.50.5`. See [The server's address changed](#the-servers-address-changed) if the server loses that address. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
 - An account that is `root` or can run `sudo` **without a password prompt**. Setup runs `sudo -n` and never asks for a password.
 - If that account is not `root`, a writable `/dev/shm` (tmpfs). Setup stages there what it sends to `sudo`, such as the agent binary and the encryption key.
-- Over SSH, a working `ssh` on your laptop. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key.
+- Over SSH, a working `ssh` on your laptop that **logs in with a key**. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key.
 - The repository checked out, so setup can read `network`, `protected` and the server's SSH destination (`servers`) from the manifest. Run it from the repository root.
+
+#### Log in with a key, and sudo without a password
+
+Check each requirement, and fix only what fails. The commands use the account `ops` on `192.168.50.5`; replace both with yours. Windows 10 and 11 include the OpenSSH client, so `ssh` and `ssh-keygen` work in PowerShell as they do in bash.
+
+**1. SSH key login.** Setup cannot type the server's password, so your laptop must log in with a key. Check it (the same line works in bash and PowerShell):
+
+```bash
+ssh -o BatchMode=yes ops@192.168.50.5 "echo key login ok"
+```
+
+- It prints `key login ok`: key login works. Go on to `sudo`.
+- It says `Permission denied (publickey,password)` or similar: the server does not know your key yet. Add it as below.
+- It says `Host key verification failed`: your laptop has not seen this server before. Connect once with `ssh ops@192.168.50.5`, check the fingerprint, accept it, log out and check again.
+
+If you have no key yet (no `id_ed25519.pub` in the `.ssh` folder of your home folder), make one. The same command works in bash and PowerShell:
+
+```bash
+ssh-keygen -t ed25519
+```
+
+The defaults are fine. If you give the key a passphrase, load it into your SSH agent with `ssh-add` before you run setup, because setup cannot type the passphrase either.
+
+Copy the public key to the server. It asks for the server password once; that is expected.
+
+In bash (Linux, macOS):
+
+```bash
+ssh-copy-id ops@192.168.50.5
+```
+
+In PowerShell (Windows), which has no `ssh-copy-id`:
+
+```powershell
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh ops@192.168.50.5 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && tr -d '\r' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+```
+
+If your key has another name, such as `id_rsa.pub`, use that name. PowerShell ends the line it pipes to `ssh` with CRLF; `tr -d '\r'` removes the CR so the server reads the key. Then run the check again.
+
+**2. `sudo` without a password.** Skip this when the account is `root`. Check it (the same line works in bash and PowerShell):
+
+```bash
+ssh -o BatchMode=yes ops@192.168.50.5 "sudo -n true && echo sudo ok"
+```
+
+- It prints `sudo ok`: `sudo` is ready for setup.
+- It says `sudo: a password is required`: allow the account to run `sudo` without one.
+
+This command does that. It works in bash and PowerShell, and asks for the `sudo` password one last time. Replace `ops` in the rule with your account:
+
+```bash
+ssh -t ops@192.168.50.5 "echo 'ops ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/010-ops-nopasswd >/dev/null && sudo chmod 440 /etc/sudoers.d/010-ops-nopasswd && sudo visudo -cf /etc/sudoers.d/010-ops-nopasswd"
+```
+
+It puts the rule in its own file under `/etc/sudoers.d`, so the main `sudoers` file stays as it was. `sudo` ignores a file there whose name contains a dot, so keep the name without one. `visudo -c` checks the file's syntax and prints `parsed OK`. The trade-off: anyone who can log in as that account is root without typing anything, so guard the key. Then run the check again.
 
 #### Look first with a dry run
 
@@ -3367,7 +3424,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | `ui` | `-e`, `--project`, `--config` | The terminal UI. Without `-e`, opens one eligible context or offers a picker. |
 | `mcp` | `-e`, `--config`, `--manifest-dir` | The MCP server on standard input and output. |
 
-`setup` is the only command that uses SSH. It uses your own `ssh`, needs root or passwordless `sudo` on the server, is not available through the API or MCP, and is not recorded in the agent's audit log (the server's SSH and `sudo` logs record it). `context` edits the CLI configuration on this machine and contacts no agent. Every other command goes through the agent's API.
+`setup` is the only command that uses SSH. It uses your own `ssh` with key login, needs root or passwordless `sudo` on the server ([how to check and set up both](#log-in-with-a-key-and-sudo-without-a-password)), is not available through the API or MCP, and is not recorded in the agent's audit log (the server's SSH and `sudo` logs record it). `context` edits the CLI configuration on this machine and contacts no agent. Every other command goes through the agent's API.
 
 ### Exit codes
 
