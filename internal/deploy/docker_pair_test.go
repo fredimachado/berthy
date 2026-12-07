@@ -67,3 +67,27 @@ func TestIngressStatusWithoutHostsIsDockerUnavailable(t *testing.T) {
 		t.Fatalf("ingress status without hosts = %+v, %v; want Docker unavailable", status, err)
 	}
 }
+
+func TestDestroyWithoutHostsRefuses(t *testing.T) {
+	f := newDestroyFixture(t, true)
+	// Without its apps, nothing else in the environment asks Docker before the containers, so only the refusal keeps the
+	// one-offs.
+	for _, app := range []string{"db", "api"} {
+		if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "remove-" + app, Kind: "remove", App: app, AllowRecreate: true}}); op.State != "succeeded" {
+			t.Fatalf("remove %s %s: %s", app, op.State, op.Err)
+		}
+	}
+	f.ctrl.Hosts = nil
+	req := Request{DeployRequest: api.DeployRequest{Kind: "destroy", Confirm: f.ctrl.id().String(), AllowRecreate: true, DryRun: true}}
+	if p, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req); err == nil || err.Error() != "Docker unavailable" {
+		t.Fatalf("destroy plan without hosts = %+v, %v; want Docker unavailable", p.Destroy, err)
+	}
+	before := f.containerIDs()
+	op := f.destroy("destroy", nil)
+	if op.State != "failed" || op.Err != "Docker unavailable" {
+		t.Fatalf("destroy without hosts = %s: %s; want Docker unavailable", op.State, op.Err)
+	}
+	if after := f.containerIDs(); len(after) != len(before) {
+		t.Fatalf("destroy without hosts removed something: containers %v, services %v", after, f.allServices())
+	}
+}

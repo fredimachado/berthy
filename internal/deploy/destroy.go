@@ -119,6 +119,11 @@ func (c *Controller) destroyFor(ctx context.Context, actor Actor, req Request) (
 	if err := c.destroyCheck(actor, req); err != nil {
 		return nil, err
 	}
+	// An agent without Docker destroys what its state holds, as before. A cluster without hosts would skip the containers
+	// and report them gone, so it is refused.
+	if c.Engine != nil && !c.hasDocker() {
+		return nil, errDockerUnavailable
+	}
 	d := &destruction{}
 	applied, err := c.Store.AppliedApps(ctx)
 	if err != nil {
