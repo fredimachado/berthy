@@ -1123,7 +1123,8 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		if checked.Guarded {
 			args = append(args, "--no-recreate")
 		}
-		args = append(args, req.handoffServices...)
+		// -- ends the options, so no service name is read as one (review S4-F4).
+		args = append(append(args, "--"), req.handoffServices...)
 	}
 	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: args, DockerConfig: auth})
 	if err != nil {

@@ -210,8 +210,8 @@ func baseName(p string) string {
 	return p[strings.LastIndexAny(p, `/\`)+1:]
 }
 
-// A handoff start's up names exactly the services that had a container at park, sorted, with --no-deps, --pull never and
-// --remove-orphans=false, plus --no-recreate for a guarded app. Each named service's pin is made present before up, and
+// A handoff start's up names exactly the services that had a container at park, sorted and after --, with --no-deps,
+// --pull never and --remove-orphans=false, plus --no-recreate for a guarded app. Each named service's pin is made present before up, and
 // only an absent one is pulled. migrate, which had no container, is not named and gets no container (plan-39 R6-1).
 func TestHandoffUpNamesParkedServices(t *testing.T) {
 	for _, tc := range []struct {
@@ -219,8 +219,8 @@ func TestHandoffUpNamesParkedServices(t *testing.T) {
 		stateful bool
 		want     []string
 	}{
-		{"ordinary", false, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "database", "worker"}},
-		{"guarded", true, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate", "database", "worker"}},
+		{"ordinary", false, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--", "database", "worker"}},
+		{"guarded", true, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate", "--", "database", "worker"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStartFixture(t, tc.stateful)

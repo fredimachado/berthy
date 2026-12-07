@@ -593,6 +593,17 @@ func TestPinCaptureChecksEveryReplica(t *testing.T) {
 	})
 }
 
+// A service a handoff start names must have a name of the Compose refusals' grammar: one Compose accepts outside it, such
+// as a leading hyphen, is refused before park rather than reaching up's arguments (review S4-F4).
+func TestPinCaptureRefusesAServiceNameOutsideTheGrammar(t *testing.T) {
+	f := newParkFixture(t)
+	f.setConfig(`{"services":{"-database":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`)
+	f.docker.imu.Lock()
+	f.docker.project = []engine.ComposeContainer{{ID: "c1", Service: "-database", State: "running", ImageID: "id-db"}}
+	f.docker.imu.Unlock()
+	f.refusedPark("app db: " + reasonServiceName)
+}
+
 // GET handoff/images reports, by app, whether a move can reproduce it, before anything is parked. Any pull_policy counts:
 // the handoff up passes --pull never (plan-39 R6-1). A Compose app that cannot be moved has its fixed reason.
 func TestHandoffImagesAcceptsAnyPullPolicy(t *testing.T) {
