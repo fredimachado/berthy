@@ -518,23 +518,33 @@ function Send-ToKedgr([string]$Name, [string]$Env, [string]$Project, [string]$Re
     if ($LASTEXITCODE -ne 0) { throw [VaultFailure]::new("kedgr secret set failed with exit $LASTEXITCODE") }
 }
 
+# True when $Token is one of $Choices, compared ordinally: -ceq, -cin and switch -CaseSensitive are
+# culture-aware and ignore characters such as a soft hyphen. The secret commands match every flag,
+# command and fixed value with it.
+function Test-Token([string]$Token, [string[]]$Choices) {
+    foreach ($choice in $Choices) {
+        if ([string]::Equals($Token, $choice, [StringComparison]::Ordinal)) { return $true }
+    }
+    return $false
+}
+
 function Invoke-SecretFromVault([string[]]$Rest) {
     $name = ''
     $environment = ''
     $registry = ''
     for ($i = 0; $i -lt $Rest.Count; $i++) {
         $flag = $Rest[$i]
-        if ($flag -cin '-h', '--help', 'help') {
+        if (Test-Token $flag '-h', '--help', 'help') {
             [Console]::Out.WriteLine($usage)
             exit 0
         }
-        if ($flag -cin '-e', '--registry') {
+        if (Test-Token $flag '-e', '--registry') {
             $i++
             # A flag in the value's place means the value is missing.
-            if ($i -ge $Rest.Count -or $Rest[$i] -ceq '' -or $Rest[$i].StartsWith('-')) {
+            if ($i -ge $Rest.Count -or $Rest[$i].Length -eq 0 -or $Rest[$i].StartsWith('-')) {
                 Exit-Usage "$flag needs a value"
             }
-            if ($flag -ceq '-e') {
+            if (Test-Token $flag '-e') {
                 if ($environment -ne '') { Exit-Usage '-e was given twice' }
                 $environment = $Rest[$i]
                 if ($environment -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}\z') { Exit-Usage 'invalid environment' }
@@ -546,7 +556,7 @@ function Invoke-SecretFromVault([string[]]$Rest) {
         }
         if ($flag.StartsWith('-') -or $name -ne '') { Exit-Usage 'unknown argument for secret from-vault' }
         # api.CheckSecretName refuses these; TUNNEL_TOKEN gets Kedgr's own text.
-        if ($flag -ceq 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
+        if (Test-Token $flag 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
         if ($flag -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { Exit-Usage 'invalid secret name' }
         $name = $flag
     }
@@ -637,17 +647,18 @@ function Invoke-SecretNew([string[]]$Rest) {
     $bytes = ''
     for ($i = 0; $i -lt $Rest.Count; $i++) {
         $flag = $Rest[$i]
-        if ($flag -cin '-h', '--help', 'help') {
+        if (Test-Token $flag '-h', '--help', 'help') {
             [Console]::Out.WriteLine($usage)
             exit 0
         }
-        if ($flag -cin '-e', '--registry', '--folder', '--format', '--bytes') {
+        if (Test-Token $flag '-e', '--registry', '--folder', '--format', '--bytes') {
             $i++
             # A flag in the value's place means the value is missing.
-            if ($i -ge $Rest.Count -or $Rest[$i] -ceq '' -or $Rest[$i].StartsWith('-')) {
+            if ($i -ge $Rest.Count -or $Rest[$i].Length -eq 0 -or $Rest[$i].StartsWith('-')) {
                 Exit-Usage "$flag needs a value"
             }
             $text = $Rest[$i]
+            # $flag is exactly one of the five flags here, so the switch cannot match another.
             switch -CaseSensitive ($flag) {
                 '-e' {
                     if ($environment -ne '') { Exit-Usage '-e was given twice' }
@@ -665,7 +676,7 @@ function Invoke-SecretNew([string[]]$Rest) {
                 }
                 '--format' {
                     if ($format -ne '') { Exit-Usage '--format was given twice' }
-                    if ($text -cnotin 'hex', 'alnum') { Exit-Usage 'invalid --format: use hex or alnum' }
+                    if (-not (Test-Token $text 'hex', 'alnum')) { Exit-Usage 'invalid --format: use hex or alnum' }
                     $format = $text
                 }
                 '--bytes' {
@@ -678,25 +689,25 @@ function Invoke-SecretNew([string[]]$Rest) {
             }
             continue
         }
-        if ($flag -ceq '--no-folder') {
+        if (Test-Token $flag '--no-folder') {
             if ($noFolder) { Exit-Usage '--no-folder was given twice' }
             if ($folder -ne '') { Exit-Usage '--folder and --no-folder cannot be combined' }
             $noFolder = $true
             continue
         }
-        if ($flag -ceq '--replace') {
+        if (Test-Token $flag '--replace') {
             if ($replace) { Exit-Usage '--replace was given twice' }
             $replace = $true
             continue
         }
-        if ($flag -ceq '--paste') {
+        if (Test-Token $flag '--paste') {
             if ($paste) { Exit-Usage '--paste was given twice' }
             $paste = $true
             continue
         }
         if ($flag.StartsWith('-') -or $name -ne '') { Exit-Usage 'unknown argument for secret new' }
         # api.CheckSecretName refuses these; TUNNEL_TOKEN gets Kedgr's own text.
-        if ($flag -ceq 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
+        if (Test-Token $flag 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
         if ($flag -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { Exit-Usage 'invalid secret name' }
         $name = $flag
     }
@@ -804,15 +815,15 @@ try {
         exit 0
     }
     if ($args[0] -ceq 'keys') { Invoke-Keys @($args | Select-Object -Skip 1) }
-    if ($args[0] -ceq 'secret') {
+    if (Test-Token $args[0] 'secret') {
         $command = if ($args.Count -gt 1) { $args[1] } else { '' }
-        if ($command -cin '-h', '--help', 'help') {
+        if (Test-Token $command '-h', '--help', 'help') {
             [Console]::Out.WriteLine($usage)
             exit 0
         }
-        if ($command -ceq 'new') { Invoke-SecretNew @($args | Select-Object -Skip 2) }
-        if ($command -ceq 'from-vault') { Invoke-SecretFromVault @($args | Select-Object -Skip 2) }
-        if ($command -ceq '') { Exit-Usage 'expected a secret command' }
+        if (Test-Token $command 'new') { Invoke-SecretNew @($args | Select-Object -Skip 2) }
+        if (Test-Token $command 'from-vault') { Invoke-SecretFromVault @($args | Select-Object -Skip 2) }
+        if ($command.Length -eq 0) { Exit-Usage 'expected a secret command' }
         Exit-Usage 'unknown secret command'
     }
     Exit-Usage 'unknown command'

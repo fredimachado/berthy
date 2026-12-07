@@ -541,6 +541,42 @@ func TestNewUsage(t *testing.T) {
 	}
 }
 
+// TestSecretTokensMatchOrdinally checks that the secret commands match flags, subcommands and fixed
+// values ordinally. PowerShell's -ceq and -cin are culture-aware and ignore a soft hyphen, so the ps1
+// script took --re<U+00AD>place for --replace where the sh script refuses it.
+func TestSecretTokensMatchOrdinally(t *testing.T) {
+	t.Parallel()
+	shy := string(rune(0xad))
+	for _, tc := range []struct {
+		name, diagnostic string
+		args             []string
+	}{
+		{"replace", "unknown argument for secret new", []string{"secret", "new", "DB_PASSWORD", "-e", "prod", "--re" + shy + "place"}},
+		{"paste", "unknown argument for secret new", []string{"secret", "new", "DB_PASSWORD", "-e", "prod", "--pa" + shy + "ste"}},
+		{"help", "unknown argument for secret new", []string{"secret", "new", "--he" + shy + "lp"}},
+		{"format value", "invalid --format: use hex or alnum", []string{"secret", "new", "DB_PASSWORD", "-e", "prod", "--format", "he" + shy + "x"}},
+		{"environment value", "invalid environment", []string{"secret", "new", "DB_PASSWORD", "-e", shy}},
+		{"tunnel token", "invalid secret name", []string{"secret", "new", "TUNNEL" + shy + "_TOKEN", "-e", "prod", "--replace"}},
+		{"from-vault registry", "unknown argument for secret from-vault",
+			[]string{"secret", "from-vault", "DB_PASSWORD", "-e", "prod", "--regi" + shy + "stry", "ghcr.io"}},
+		{"subcommand", "unknown secret command", []string{"secret", "ne" + shy + "w", "DB_PASSWORD", "-e", "prod"}},
+		{"command", "unknown command", []string{"se" + shy + "cret", "new", "DB_PASSWORD", "-e", "prod"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newSecretEnv(t, secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue())))
+				got := e.runSecret(t, s, tc.args...)
+				want := "kedgr-vault: " + tc.diagnostic + "\n" + usage
+				if got.code != 2 || got.stdout != "" || got.stderr != want || len(got.calls) != 0 {
+					t.Fatalf("exit %d, stdout %q, stderr %q, calls %v; want exit 2, stderr %q, no calls",
+						got.code, got.stdout, got.stderr, got.calls, want)
+				}
+			})
+		})
+	}
+}
+
 func TestNewRefusesTunnelToken(t *testing.T) {
 	t.Parallel()
 	testKeysScripts(t, func(t *testing.T, s script) {
