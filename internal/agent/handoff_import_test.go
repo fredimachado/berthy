@@ -674,3 +674,35 @@ func TestImportCutsAPeerThatStaysAfterTheLastFrame(t *testing.T) {
 		t.Fatalf("row %+v, want done", row)
 	}
 }
+
+// An empty Stdin frame carries no archive byte, so it is refused before the pipe: the restore's reader never sees a read
+// that returns no byte and no error, and an empty frame cannot keep a stalled import alive (review S3-F4).
+func TestImportRefusesAnEmptyFrame(t *testing.T) {
+	agentEnd, peer := net.Pipe()
+	defer peer.Close()
+	pr, pw := io.Pipe()
+	s := &importStream{conn: agentEnd, in: bufio.NewReader(agentEnd), out: pw, received: make(chan struct{})}
+	go s.read()
+	sent := make(chan error, 1)
+	go func() { sent <- session.WriteFrame(peer, session.Stdin, nil) }()
+	n, err := pr.Read(make([]byte, 8))
+	if n != 0 || err == nil {
+		t.Fatalf("the restore read %d bytes, %v after an empty frame; want an error", n, err)
+	}
+	if err = <-sent; err != nil {
+		t.Fatal(err)
+	}
+	_ = peer.Close() //nolint:errcheck // The client leaves; the stream ends.
+	<-s.received
+
+	f := newTransferFixture(t, state.HandoffTarget)
+	synctest.Test(t, func(t *testing.T) {
+		c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+		c.upgraded(t)
+		c.send(t, session.Stdin, nil)
+		if kind, payload := c.last(t); kind != session.Failure || payload != importFailed {
+			t.Fatalf("last frame %d %q, want the failure %q", kind, payload, importFailed)
+		}
+	})
+	wantUndone(t, f)
+}

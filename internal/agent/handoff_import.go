@@ -235,6 +235,12 @@ func (s *importStream) read() {
 		}
 		switch kind {
 		case session.Stdin:
+			// An empty frame carries no archive byte: written to the pipe it would hand the restore a read of no byte and no
+			// error, and it would renew the frame deadline with no data (review S3-F4).
+			if len(payload) == 0 {
+				s.fail(errors.New("empty import frame"))
+				return
+			}
 			if _, err = s.out.Write(payload); err != nil {
 				s.fail(err)
 				return
