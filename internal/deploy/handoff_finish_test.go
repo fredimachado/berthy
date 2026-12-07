@@ -581,3 +581,23 @@ func TestLostDoneWithRetainOne(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A target activated with a since copied from a source whose clock runs an hour ahead still reconciles its start: only
+// admission order places an operation, never a clock (plan-39 N39-3, review F2).
+func TestReconcileIgnoresSourceClock(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	a.Since = time.Now().Add(time.Hour)
+	if err := f.ctrl.Store.SetHandoffAppForTest(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	f.runningOnPins()
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); !running || reconcile != op.ID {
+		t.Fatalf("running %t, reconcile %q, want %s", running, reconcile, op.ID)
+	}
+}
