@@ -1,0 +1,120 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"slices"
+	"testing"
+
+	"kedgr/internal/state"
+)
+
+// handoffLineOf is the line kedgr agent handoff-state prints for a row of phase and side.
+func handoffLineOf(t *testing.T, phase state.HandoffPhase, side state.HandoffSide) []byte {
+	t.Helper()
+	p := state.HandoffProbe{KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}
+	if phase != "" {
+		p.HasRow, p.Handoff = true, state.Handoff{Phase: phase, Side: side, Attempt: movedAttempt}
+	}
+	line, err := EncodeHandoffState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+func runRemovalSteps(r *removalRunner, opts Options, steps []Step) ([]StepResult, bool) {
+	var got []StepResult
+	ok := Run(context.Background(), &Session{R: r, Opts: opts}, steps, func(res StepResult) { got = append(got, res) })
+	return got, ok
+}
+
+// A moved copy's removal ends with finish instead of cli_config: by then the local CLI entry for the environment names
+// the new server, so the removal keeps it and only clears its record (plan-39 slice 7).
+func TestMovedRemovalKeepsLocalEntry(t *testing.T) {
+	r, opts := newRemovalRunner(t)
+	opts.Local = true // the entry's URL is this server's listen address, so cli_config would remove it
+	r.handoffLine = handoffLineOf(t, state.HandoffCleared, state.HandoffSource)
+	local, err := os.ReadFile(opts.CLIConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := runRemovalSteps(r, opts, MovedRemovalSteps())
+	if !ok {
+		t.Fatalf("moved removal failed: %s", statuses(got))
+	}
+	if want := "connect=ok check=ok config=changed service=changed state=changed network=changed finish=changed"; statuses(got) != want {
+		t.Fatalf("statuses = %s\nwant       %s", statuses(got), want)
+	}
+	after, err := os.ReadFile(opts.CLIConfig)
+	if err != nil || !bytes.Equal(after, local) {
+		t.Fatalf("the local CLI entry changed: %q, %v", after, err)
+	}
+	if r.record != nil {
+		t.Fatal("the removal record was not cleared")
+	}
+	r.checkMutations("record:pending,stage,probe,swap,restart,record:confirmed,state,network,clear")
+
+	// The same fixture's ordinary removal does remove the entry, so keeping it above is the moved removal's doing.
+	r, opts = newRemovalRunner(t)
+	opts.Local = true
+	if got, ok := runRemovalSteps(r, opts, RemovalSteps(true)); !ok || stepOf(t, got, "cli_config").Status != StatusChanged {
+		t.Fatalf("ordinary removal: %s", statuses(got))
+	}
+}
+
+// A moved removal that starts on a hosted environment needs the copy cleared by a finished move: a copy that never moved,
+// or one whose move has not finished, is refused before anything changes. A removal resumed from its record is not asked
+// again (plan-39 §10 A9-4, N39-1).
+func TestMovedRemovalRequiresClearedCopy(t *testing.T) {
+	const notMoved = "alpha/dev on this server has not moved: use kedgr setup --remove"
+	const notFinished = "the new server has not finished taking over this environment: run kedgr migrate first"
+	for _, tc := range []struct {
+		name  string
+		phase state.HandoffPhase
+		side  state.HandoffSide
+		want  string
+	}{
+		{"never moved", "", "", notMoved},
+		{"parked", state.HandoffParked, state.HandoffSource, notFinished},
+		{"moved", state.HandoffMoved, state.HandoffSource, notFinished},
+		{"restoring", state.HandoffRestoring, state.HandoffSource, notMoved},
+		{"an arrived target", state.HandoffArrived, state.HandoffTarget, notMoved},
+		{"a cleared target", state.HandoffCleared, state.HandoffTarget, notMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, opts := newRemovalRunner(t)
+			r.handoffLine = handoffLineOf(t, tc.phase, tc.side)
+			got, ok := runRemovalSteps(r, opts, MovedRemovalSteps())
+			if ok || stepOf(t, got, "check").Detail != tc.want || r.handoffRuns != 1 {
+				t.Fatalf("moved removal = %s, check %q after %d probes, want %q", statuses(got), stepOf(t, got, "check").Detail, r.handoffRuns, tc.want)
+			}
+			r.checkMutations("")
+		})
+	}
+	t.Run("unreadable state", func(t *testing.T) {
+		r, opts := newRemovalRunner(t)
+		if got, ok := runRemovalSteps(r, opts, MovedRemovalSteps()); ok || stepOf(t, got, "check").Detail != errHandoffState.Error() {
+			t.Fatalf("moved removal = %s", statuses(got))
+		}
+		r.checkMutations("")
+	})
+
+	for name, stop := range map[string]string{"after the record": "config", "after activation": "service"} {
+		t.Run("resumed "+name, func(t *testing.T) {
+			r, opts := newRemovalRunner(t)
+			r.handoffLine = handoffLineOf(t, state.HandoffCleared, state.HandoffSource)
+			steps := MovedRemovalSteps()
+			cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == stop })
+			if stop == "config" {
+				r.stageErr = true // the record is written, the configuration is not staged
+			}
+			runRemovalSteps(r, opts, steps[:cut+1])
+			r.stageErr, r.handoffLine, r.handoffRuns = false, nil, 0
+			if got, ok := runRemovalSteps(r, opts, steps); !ok || r.handoffRuns != 0 || r.record != nil {
+				t.Fatalf("resume = %s after %d probes, record %q", statuses(got), r.handoffRuns, r.record)
+			}
+		})
+	}
+}

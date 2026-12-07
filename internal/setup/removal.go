@@ -82,6 +82,11 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 	if err != nil {
 		return "", "", err
 	}
+	if h := s.hosted(); s.movedRemoval && h != nil && pending == nil {
+		if err := s.requireClearedCopy(ctx, id, h.StateDir); err != nil {
+			return "", "", err
+		}
+	}
 	generation := configDigest(s.existingRaw)
 	refreshRecord := false
 	if pending != nil {

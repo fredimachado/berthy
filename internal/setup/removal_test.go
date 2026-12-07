@@ -33,6 +33,8 @@ type removalRunner struct {
 	stateClean, networkGone     bool
 	appliedAnswer               string // has-applied-apps' answer; empty means "empty\n"
 	appliedRuns                 int
+	handoffLine                 []byte // kedgr agent handoff-state's line; nil fails the helper
+	handoffRuns                 int
 }
 
 func newRemovalRunner(t *testing.T) (*removalRunner, Options) {
@@ -97,6 +99,15 @@ func (r *removalRunner) Run(_ context.Context, script string, stdin io.Reader) (
 			r.mutations = append(r.mutations, "clear-orphan")
 		}
 		return Result{}, nil
+	case strings.HasPrefix(script, "# read handoff state\n"):
+		if !strings.Contains(script, "'/custom/target/state'") {
+			r.t.Fatalf("handoff-state did not use configured state: %q", script)
+		}
+		r.handoffRuns++
+		if r.handoffLine == nil {
+			return Result{Code: 1}, nil
+		}
+		return Result{Stdout: r.handoffLine}, nil
 	case strings.HasPrefix(script, "# check applied apps\n"):
 		if !strings.Contains(script, "'/custom/target/state'") {
 			r.t.Fatalf("probe did not use configured state: %q", script)

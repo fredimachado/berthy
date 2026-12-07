@@ -167,6 +167,7 @@ type Session struct {
 	configRead       bool
 	newToken         *agent.Token
 	movedTokens      []agent.Token // a move's install: exactly the file tokens of the moved state (tokenStep)
+	movedRemoval     bool          // MovedRemovalSteps: a removal that starts needs a cleared copy
 	hostedCount      int           // environments in the desired configuration
 	staged           Staged        // what this run staged for the service step
 	removal          *removal
