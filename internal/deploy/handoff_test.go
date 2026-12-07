@@ -124,7 +124,33 @@ func (f *parkFixture) park(requestID string) state.Operation {
 	if _, err := f.ctrl.BeginPark(context.Background(), parkActor, parkFrom, parkTo, nil); err != nil {
 		f.t.Fatal(err)
 	}
-	return f.run(Request{DeployRequest: api.DeployRequest{RequestID: requestID, Kind: "park"}})
+	return f.runPark(requestID)
+}
+
+// runPark admits a park and waits for it in fake time: a park whose containers never go fails at its deadline at once,
+// not two real minutes later. The fixture is built outside the bubble, as its Cloudflare fake serves real HTTP.
+func (f *parkFixture) runPark(requestID string) state.Operation {
+	f.t.Helper()
+	var op state.Operation
+	synctest.Test(f.t, func(t *testing.T) {
+		admitted, _, err := admit(t, f.ctrl, t.Context(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: requestID, Kind: "park"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A failure-only watchdog, in fake time and longer than the park's own deadline.
+		ctx, cancel := context.WithTimeout(t.Context(), 2*containersGoneWait)
+		defer cancel()
+		if err := f.ctrl.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if op, err = f.store.Operation(ctx, admitted.ID); err != nil || op.State == "running" {
+			t.Fatalf("park %+v %v, want it ended", op, err)
+		}
+	})
+	if f.t.Failed() {
+		f.t.FailNow()
+	}
+	return op
 }
 
 // recorded is the stored app list without the clocks the store keeps.
@@ -280,7 +306,7 @@ func TestParkRetryAfterComposeProjectRemoved(t *testing.T) {
 	if got := f.docker.reads(); got != reads {
 		t.Fatalf("a retried park read the Compose project %d more time(s)", got-reads)
 	}
-	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "park-again", Kind: "park"}}); op.State != "succeeded" {
+	if op := f.runPark("park-again"); op.State != "succeeded" {
 		t.Fatalf("retried park %s: %s", op.State, op.Err)
 	}
 	if got := f.recorded(); !sameApps(got, want) {
@@ -305,7 +331,7 @@ func TestParkRecoveryFailsTheOperation(t *testing.T) {
 	if err != nil || got.State != "failed" || got.Err != "the move's stop was interrupted: run kedgr migrate again" {
 		t.Fatalf("operation %+v %v", got, err)
 	}
-	if again := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "again", Kind: "park"}}); again.State != "succeeded" {
+	if again := f.runPark("again"); again.State != "succeeded" {
 		t.Fatalf("park again %s: %s", again.State, again.Err)
 	}
 }
