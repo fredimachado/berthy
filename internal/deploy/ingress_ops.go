@@ -297,6 +297,27 @@ func (c *Controller) publishScope(ctx context.Context, m manifest.Manifest, app 
 	return hasHostnames(m.Apps[app]) || len(owned) > 0, owned, nil
 }
 
+// heldRoles names the roles whose hostnames stay unpublished because managed ingress is not applied.
+// Each role appears once, in name order, so re-planning yields the same notes.
+func heldRoles(err error, wants []RouteWant) []string {
+	if len(wants) == 0 || !errors.Is(err, errIngressNotApplied) {
+		return nil
+	}
+	var roles []string
+	for _, want := range wants {
+		if !slices.Contains(roles, want.Role) {
+			roles = append(roles, want.Role)
+		}
+	}
+	slices.Sort(roles)
+	return roles
+}
+
+// hostnamesHeld is the warning and plan note for a role whose hostnames are waiting for ingress apply.
+func hostnamesHeld(role string) string {
+	return "role " + role + ": hostnames not published: " + string(errIngressNotApplied)
+}
+
 // ingressPublish is the publish step of one deploy: the sync engine for the environment's tunnel, the routes the release
 // wants, and the routes it may remove, which are the app's own.
 type ingressPublish struct {
@@ -310,11 +331,9 @@ func ownedBy(app string) func(state.IngressRoute) bool {
 	return func(r state.IngressRoute) bool { return r.App == app }
 }
 
-// publishSync returns the sync engine for a deploy's publish. It reads the stored ingress configuration, not the
-// manifest's, so a deploy still reaches its app's routes after the manifest has dropped managed ingress. A manifest that
-// names ingress must name the account it was applied to. When adds is true the publish adds or keeps routes, which only
-// a running connector can serve, so the connector app must have an applied release. A publish that only removes routes
-// needs no connector, so routes can always be taken down. It reads Cloudflare and changes nothing.
+// publishSync reads the stored ingress configuration, checks the manifest's account against it, and then checks for a
+// connector release if the deploy adds or keeps routes. A deploy can remove an app's routes after the manifest drops
+// managed ingress, even without a running connector. It checks the Cloudflare token before returning the sync engine.
 func (c *Controller) publishSync(ctx context.Context, m manifest.Manifest, opID string, adds bool) (*ingressSync, error) {
 	st, err := c.Store.Ingress(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -323,13 +342,17 @@ func (c *Controller) publishSync(ctx context.Context, m manifest.Manifest, opID 
 	if err != nil {
 		return nil, err
 	}
-	if adds {
-		if _, err = c.Store.Applied(ctx, manifest.ConnectorAppName); err != nil {
-			return nil, errIngressNotApplied
-		}
-	}
 	if m.Ingress != nil && m.Ingress.Cloudflare != nil && m.Ingress.Cloudflare.AccountID != st.AccountID {
 		return nil, errIngressChanged
+	}
+	if adds {
+		_, err = c.Store.Applied(ctx, manifest.ConnectorAppName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errIngressNotApplied
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	cf, err := c.cloudflareClient(ctx, st.APITokenSecret)
 	if err != nil {
@@ -341,15 +364,21 @@ func (c *Controller) publishSync(ctx context.Context, m manifest.Manifest, opID 
 	return &ingressSync{c: c, cf: cf, opID: opID, st: st}, nil
 }
 
-// publishCheck is the check step of a deploy. When the deploy publishes, it confirms before anything changes that managed
-// ingress is applied, that the token works, and that the routes and records the release wants are free. A conflict is
-// recorded on the operation and stops the deploy. It returns nil when the deploy publishes nothing.
+// publishCheck confirms before rollout that the deploy can publish its routes and records. A conflict is recorded on
+// the operation and stops the deploy. When managed ingress is not applied and the deploy wants routes, it records one
+// warning per affected role and returns nil so the release can run without publishing its hostnames.
 func (c *Controller) publishCheck(ctx context.Context, opID string, m manifest.Manifest, app string, wants []RouteWant, replace bool) (*ingressPublish, error) {
 	publishes, _, err := c.publishScope(ctx, m, app)
 	if err != nil || !publishes {
 		return nil, err
 	}
 	sy, err := c.publishSync(ctx, m, opID, len(wants) > 0)
+	if roles := heldRoles(err, wants); roles != nil {
+		for _, role := range roles {
+			c.verifyEvent(ctx, opID, role, "ingress", "warn", hostnamesHeld(role))
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -382,14 +411,20 @@ func (c *Controller) publishIngress(ctx context.Context, opID string, ing *ingre
 	return ing.sync.apply(ctx, plan, cfg, steps)
 }
 
-// dryRunPublish adds to plan the routes and records that a deploy's publish would change, when the deploy publishes.
-// Nothing is written. A refusal that would stop the real publish becomes a blocker of the plan, not an error.
+// dryRunPublish adds the routes and records a deploy would change to the plan. A refusal becomes a blocker. When
+// managed ingress is not applied and the deploy wants routes, the plan carries a note per affected role.
 func (c *Controller) dryRunPublish(ctx context.Context, plan *Plan, m manifest.Manifest, app string, wants []RouteWant, replace bool) error {
 	publishes, _, err := c.publishScope(ctx, m, app)
 	if err != nil || !publishes {
 		return err
 	}
 	sy, err := c.publishSync(ctx, m, "", len(wants) > 0)
+	if roles := heldRoles(err, wants); roles != nil {
+		for _, role := range roles {
+			plan.Notes = append(plan.Notes, hostnamesHeld(role))
+		}
+		return nil
+	}
 	var ip IngressPlan
 	if err == nil {
 		ip, _, _, err = sy.plan(ctx, wants, ownedBy(app), replace)
