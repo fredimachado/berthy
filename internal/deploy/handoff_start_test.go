@@ -301,6 +301,25 @@ func TestRestoreKeepsAContainerWhoseTagMoved(t *testing.T) {
 	}
 }
 
+// A stateful app's handoff start judges a kept container against its recorded pin, not against the image its configured
+// tag names now: the tag moved between park and start, yet the containers that survived park run their pins, so the
+// plan keeps them and the guard after up holds (orchestrator decision on the known gap of R5-1).
+func TestStatefulStartJudgesKeptContainersAgainstTheirPins(t *testing.T) {
+	db := engine.ComposeContainer{ID: "database", Service: "database", State: "exited", ConfigHash: "hash-0000000000000001", ImageLabel: "pinned"}
+	worker := engine.ComposeContainer{ID: "worker-1", Service: "worker", State: "exited", ConfigHash: "hash-0000000000000002", ImageLabel: "pinned"}
+	f := newStartFixture(t, true, db, worker)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	f.docker.imageContent = func(ref string) (engine.ImageContent, error) {
+		if strings.Contains(ref, "@sha256:") {
+			return engine.ImageContent{ID: "pinned"}, nil
+		}
+		return engine.ImageContent{ID: "moved"}, nil
+	}
+	if failed := f.start("restore", startPins); failed != "" {
+		t.Fatalf("restore %s", failed)
+	}
+}
+
 // The override covers only the named services that have no container now: a service that kept its container keeps the
 // hash it was created with, so the plan keeps it and no allow_recreate is needed. A container whose image is already its
 // pin was made by an earlier handoff start, so its service stays in the override and keeps its hash too. With every

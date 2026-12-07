@@ -842,3 +842,21 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 	}
 	return vols, stays, nil
 }
+
+// pinnedConfig is cfg with each pinned service's image set to its pin; with no pin it is cfg. A handoff start judges a
+// container it keeps against the pin a park recorded, not against the image the service's configured tag names now:
+// the tag may have moved since park (orchestrator decision on the known gap of plan-39 R5-1).
+func pinnedConfig(cfg composeConfigFile, pins map[string]string) composeConfigFile {
+	if len(pins) == 0 {
+		return cfg
+	}
+	services := make(map[string]composeConfigService, len(cfg.Services))
+	for name, svc := range cfg.Services {
+		if pin, ok := pins[name]; ok {
+			svc.Image = pin
+		}
+		services[name] = svc
+	}
+	cfg.Services = services
+	return cfg
+}
