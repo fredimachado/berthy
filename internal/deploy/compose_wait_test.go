@@ -592,6 +592,53 @@ func startComposeWait(t *testing.T, runner *fakeCompose, hold *time.Duration) (*
 	return docker, done
 }
 
+// A handoff's wait hears only its named services: an unnamed service that sends an event during every ready poll would
+// otherwise void each ready result until the deadline. The resync still wakes it, and an ordinary wait still hears the
+// whole project (review S4-F10).
+func TestHandoffWaitIgnoresEventsOfUnnamedServices(t *testing.T) {
+	event := func(project, service string) engine.Event {
+		return engine.Event{Type: "container", Action: "health_status", Attributes: map[string]string{"com.docker.compose.project": project, "com.docker.compose.service": service}}
+	}
+	named := waitEvents("shop-db", []string{"database"})
+	if !named(event("shop-db", "database")) || named(event("shop-db", "old")) || named(event("other", "database")) || !named(engine.Event{Type: engine.ResyncType, Action: engine.ResyncAction}) {
+		t.Fatal("the handoff wait's event match is wrong")
+	}
+	if all := waitEvents("shop-db", nil); !all(event("shop-db", "old")) || all(event("other", "old")) {
+		t.Fatal("the ordinary wait's event match is wrong")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		paceWith(t, 500*time.Millisecond, time.Hour, 0)
+		docker := &evComposeDocker{composeDocker: newComposeDocker(), events: make(chan engine.Event, 4)}
+		runner := &fakeCompose{ps: []string{psRunning}}
+		// After each of the first 20 polls, the retained service old reports its health, as Docker sends what the wait
+		// listens to. A wait that hears it voids each ready poll and polls again at once, in the same fake instant, so the
+		// events stop after 20 polls rather than spin the test forever; the poll count shows the regression.
+		runner.onPS = func(_ context.Context, poll int) error {
+			if match := docker.matcher(); poll <= 20 && match != nil && match(event("shop-db", "old")) {
+				select {
+				case docker.events <- event("shop-db", "old"):
+				default:
+				}
+			}
+			return nil
+		}
+		c := Controller{Engine: docker, Hosts: hostOf(docker), Compose: runner, rolloutHold: zeroTestRolloutHold()}
+		upStarted := time.Now()
+		done := goWait(t, t.Context(), func(ctx context.Context) error {
+			return c.waitComposeServices(ctx, "shop-db", t.TempDir(), []string{"database"}, upStarted, upStarted.Add(time.Minute), time.Minute)
+		})
+		select {
+		case err := <-done:
+			checkComposeWaitResult(t, err, nil)
+		case <-time.After(2 * time.Minute):
+			t.Fatal("the wait did not end") // failure only, in fake time
+		}
+		if polls := runner.psRuns(); polls != 1 {
+			t.Fatalf("the wait polled %d times, want its first ready poll to end it", polls)
+		}
+	})
+}
+
 func sendComposeHealth(t *testing.T, docker *evComposeDocker) {
 	t.Helper()
 	ev := engine.Event{Type: "container", Action: "health_status", Attributes: map[string]string{"com.docker.compose.project": "shop-db"}}

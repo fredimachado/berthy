@@ -1383,9 +1383,9 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 }
 
 // waitComposeServices is waitCompose for the services in only, or every service when only is nil: a container of any other
-// service is set aside before it is inspected or judged.
+// service is set aside before it is inspected or judged, and its events wake no poll (review S4-F10).
 func (c *Controller) waitComposeServices(ctx context.Context, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
-	pace := newPacer(c.engine(), projectEvents(project))
+	pace := newPacer(c.engine(), waitEvents(project, only))
 	defer pace.close()
 	wctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
