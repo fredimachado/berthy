@@ -53,3 +53,17 @@ func TestWaitWithoutHostsRefusesAtOnce(t *testing.T) {
 		}
 	})
 }
+
+func TestIngressStatusWithoutHostsIsDockerUnavailable(t *testing.T) {
+	f := newIngressFixture(t)
+	ctx := context.Background()
+	seedDeployed(t, f.store, "api", apiBinding())
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply", Kind: "ingress", Manifest: ingressManifest(t, "")}}); op.State != "succeeded" {
+		t.Fatalf("apply %s: %s", op.State, op.Err)
+	}
+	f.ctrl.Hosts = nil
+	status, err := f.ctrl.IngressStatus(ctx)
+	if err == nil || err.Error() != "Docker unavailable" {
+		t.Fatalf("ingress status without hosts = %+v, %v; want Docker unavailable", status, err)
+	}
+}
