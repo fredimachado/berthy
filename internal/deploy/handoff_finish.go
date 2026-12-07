@@ -324,14 +324,16 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		if err != nil || live.ID != b.ServiceID {
 			return errNotRunning
 		}
+		// The count must be there and valid, as runtimeSpec requires: a missing or null count is not 0 (review S5-F4).
 		var v struct {
 			TaskTemplate json.RawMessage
-			Mode         struct{ Replicated *struct{ Replicas int } }
+			Mode         struct{ Replicated *struct{ Replicas *int } }
 		}
-		if json.Unmarshal(live.Spec, &v) != nil || v.Mode.Replicated == nil || v.Mode.Replicated.Replicas < 0 {
+		if json.Unmarshal(live.Spec, &v) != nil || v.Mode.Replicated == nil || v.Mode.Replicated.Replicas == nil || *v.Mode.Replicated.Replicas < 0 {
 			return errNotRunning
 		}
-		if v.Mode.Replicated.Replicas == 0 {
+		replicas := *v.Mode.Replicated.Replicas
+		if replicas == 0 {
 			continue
 		}
 		uptime, err := appliedRoleUptime(app, b.Role, live.Spec)
@@ -346,7 +348,7 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		if err != nil {
 			return errNotRunning
 		}
-		if slots, _ := readySlots(ctx, c.rollout(), tasks, match, uptime, time.Now()); !slotsCover(slots, v.Mode.Replicated.Replicas) {
+		if slots, _ := readySlots(ctx, c.rollout(), tasks, match, uptime, time.Now()); !slotsCover(slots, replicas) {
 			return errNotRunning
 		}
 	}

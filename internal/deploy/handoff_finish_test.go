@@ -136,6 +136,31 @@ func TestReadinessCoversThePinnedContainers(t *testing.T) {
 	}
 }
 
+// Only an explicit replica count of 0 skips an image role's task check. A spec with no count, or a null one, says
+// nothing about the role, so the app is not shown running (review S5-F4).
+func TestVerifyWorkloadsNeedsAnExplicitReplicaCount(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		replicated map[string]any
+		want       error
+	}{
+		"explicit zero": {map[string]any{"Replicas": 0}, nil},
+		"no count":      {map[string]any{}, errNotRunning},
+		"null count":    {map[string]any{"Replicas": nil}, errNotRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newParkFixture(t)
+			f.editServices("api", func(spec map[string]any) bool {
+				spec["Mode"] = map[string]any{"Replicated": tc.replicated}
+				return true
+			})
+			if err := f.ctrl.VerifyWorkloads(ctx, state.HandoffApp{Name: "api"}); !errors.Is(err, tc.want) {
+				t.Fatalf("verify: %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // scaleRoles sets every bound service of app to replicas, as kedgr scale does.
 func (f *parkFixture) scaleRoles(app string, replicas int) {
 	f.t.Helper()
