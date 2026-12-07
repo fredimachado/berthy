@@ -135,7 +135,7 @@ function Invoke-Keys([string[]]$Rest) {
     try {
         $work = [IO.Directory]::CreateTempSubdirectory('kedgr-vault-')
     } catch {
-        exit 1
+        Exit-Vault 'could not make a private temporary folder'
     }
     try {
         Require-Unlocked
