@@ -159,6 +159,43 @@ func TestPurgeKeepsReplacementVolume(t *testing.T) {
 	}
 }
 
+// A purge removes only a volume it can prove is the recorded one (sameVolume): no creation time on either side, or the
+// recorded time and labels on a volume that no longer holds its own data, is not proof. Such a volume is kept and recorded
+// foreign, and the move still ends cleared.
+func TestPurgeKeepsVolumeWithoutPositiveIdentity(t *testing.T) {
+	for name, change := range map[string]func(*state.HandoffVolume, *engine.VolumeInfo){
+		"no creation time on either":   func(r *state.HandoffVolume, v *engine.VolumeInfo) { r.Created, v.CreatedAt = "", "" },
+		"no creation time recorded":    func(r *state.HandoffVolume, _ *engine.VolumeInfo) { r.Created = "" },
+		"no creation time from Docker": func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.CreatedAt = "" },
+		"another driver":               func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.Driver = "rexray/ebs" },
+		"a bind option":                func(_ *state.HandoffVolume, v *engine.VolumeInfo) { v.Options = map[string]string{"o": "rbind"} },
+		"a device": func(_ *state.HandoffVolume, v *engine.VolumeInfo) {
+			v.Options = map[string]string{"device": "/srv/data"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := purgeData
+			rec.Labels = maps.Clone(purgeData.Labels)
+			live := engine.VolumeInfo{Driver: "local", Labels: maps.Clone(rec.Labels), CreatedAt: rec.Created}
+			change(&rec, &live)
+			f := newPurgeFixture(t, true, rec)
+			f.docker.volumes[rec.Name] = live
+			if err := f.purge(); err != nil {
+				t.Fatalf("purge: %v", err)
+			}
+			if got := f.docker.removals(); len(got) != 0 {
+				t.Fatalf("removed %v", got)
+			}
+			if got := f.statuses()[rec.Name]; got != state.VolumeForeign {
+				t.Fatalf("status %q, want foreign", got)
+			}
+			if p := f.phase(); p != state.HandoffCleared {
+				t.Fatalf("phase %s, want cleared", p)
+			}
+		})
+	}
+}
+
 // A volume already gone counts as purged. A purge interrupted after its first volume is run again: it keeps what it
 // recorded, removes the rest, and then clears (plan-39 C39-15).
 func TestPurgeResumable(t *testing.T) {

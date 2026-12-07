@@ -3,7 +3,6 @@ package deploy
 import (
 	"context"
 	"errors"
-	"maps"
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
@@ -19,8 +18,8 @@ const (
 
 // PurgeHandoff removes, on a moved source whose target's completion is stored, the volumes the move copied, then marks
 // the move cleared (plan-39 N39-7, C39-2, C39-15). A recorded volume Docker no longer holds counts as purged. One that
-// Docker holds with the creation time and labels recorded at park is removed and confirmed gone. Any other volume under
-// that name was made since by someone else: it is kept and recorded foreign. Each volume's outcome is recorded as it
+// Docker holds and sameVolume proves is the one recorded at park is removed and confirmed gone. Any other volume under
+// that name, or one whose identity cannot be proven, is kept and recorded foreign. Each volume's outcome is recorded as it
 // happens, so a purge cut short runs again from where it stopped. A cleared source changes nothing.
 func (c *Controller) PurgeHandoff(ctx context.Context, actor state.Actor, attempt string) error {
 	h, ok, err := c.Store.Handoff(ctx)
@@ -60,7 +59,8 @@ type purgeEngine interface {
 	InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 }
 
-// purgeVolume removes the recorded volume v when Docker still holds that very volume, and says what became of it.
+// purgeVolume removes the recorded volume v when Docker still holds that very volume (sameVolume), and says what became
+// of it.
 func (c *Controller) purgeVolume(ctx context.Context, ve purgeEngine, v state.HandoffVolume) (string, error) {
 	live, err := ve.InspectVolume(ctx, v.Name)
 	switch {
@@ -68,7 +68,7 @@ func (c *Controller) purgeVolume(ctx context.Context, ve purgeEngine, v state.Ha
 		return state.VolumePurged, nil
 	case err != nil:
 		return "", err
-	case live.CreatedAt != v.Created || !maps.Equal(live.Labels, v.Labels):
+	case !sameVolume(v, live):
 		return state.VolumeForeign, nil
 	}
 	if err := ve.RemoveVolume(ctx, v.Name); err != nil && !statusIs(err, 404) {
