@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1103,4 +1104,117 @@ func TestKeysResumesAfterAFailure(t *testing.T) {
 			t.Fatalf("wanted one download of the unchanged attachment, got %v", calls)
 		}
 	})
+}
+
+type vaultGuideSample struct {
+	name string
+	line int
+	text string
+}
+
+var vaultGuideMarker = regexp.MustCompile(`^<!-- kedgr-vault-output: ([A-Za-z0-9][A-Za-z0-9._-]*) -->$`)
+var vaultGuideFence = regexp.MustCompile("^(`{3,}|~{3,})")
+
+func readVaultGuideSamples(guide string) ([]vaultGuideSample, error) {
+	lines := strings.Split(strings.ReplaceAll(guide, "\r\n", "\n"), "\n")
+	var samples []vaultGuideSample
+	var fence string
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if fence != "" {
+			if line == fence {
+				fence = ""
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, "<!-- kedgr-vault-output") {
+			if match := vaultGuideFence.FindStringSubmatch(line); match != nil {
+				fence = match[1]
+			}
+			continue
+		}
+		match := vaultGuideMarker.FindStringSubmatch(lines[i])
+		if match == nil {
+			return nil, fmt.Errorf("docs/user-guide.md:%d: invalid vault output marker", i+1)
+		}
+		if i+1 >= len(lines) || lines[i+1] != "```text" {
+			return nil, fmt.Errorf("docs/user-guide.md:%d: %s expected text fence", i+1, match[1])
+		}
+		start, end := i+2, i+2
+		for end < len(lines) && lines[end] != "```" {
+			if vaultGuideFence.MatchString(lines[end]) || strings.HasPrefix(strings.TrimSpace(lines[end]), "<!-- kedgr-vault-output") {
+				break
+			}
+			end++
+		}
+		if end == len(lines) || lines[end] != "```" {
+			return nil, fmt.Errorf("docs/user-guide.md:%d: %s unclosed output fence", i+1, match[1])
+		}
+		sample := vaultGuideSample{name: match[1], line: i + 1}
+		if end > start {
+			sample.text = strings.Join(lines[start:end], "\n") + "\n"
+		}
+		samples = append(samples, sample)
+		i = end
+	}
+	return samples, nil
+}
+
+func TestGuideQuotesTheScriptOutput(t *testing.T) {
+	t.Parallel()
+	newGuideEnv := func(t *testing.T) *env {
+		e := newEnv(t, fakeState{})
+		e.keyFile(t, "todo", "prod", oldKeyID, randomKey(32))
+		return e
+	}
+	cases := map[string]func(*testing.T, script) runResult{
+		"keys-first-run": func(t *testing.T, s script) runResult {
+			return newGuideEnv(t).run(t, s, "keys")
+		},
+		"keys-after-rotation": func(t *testing.T, s script) runResult {
+			e := newGuideEnv(t)
+			if first := e.run(t, s, "keys"); first.code != 0 || first.stderr != "" {
+				t.Fatalf("first copy exited %d, stderr %q", first.code, first.stderr)
+			}
+			e.keyFile(t, "todo", "prod", newKeyID, randomKey(32))
+			return e.run(t, s, "keys")
+		},
+	}
+	guide, err := os.ReadFile("../../docs/user-guide.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples, err := readVaultGuideSamples(string(guide))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string][]vaultGuideSample)
+	for _, sample := range samples {
+		if _, ok := cases[sample.name]; !ok {
+			t.Errorf("docs/user-guide.md:%d: unknown vault scenario %s", sample.line, sample.name)
+			continue
+		}
+		byName[sample.name] = append(byName[sample.name], sample)
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			if len(byName[name]) == 0 {
+				t.Fatalf("docs/user-guide.md: no sample for %s", name)
+			}
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				got := run(t, s)
+				if got.code != 0 || got.stderr != "" {
+					t.Fatalf("exit %d, stderr %q", got.code, got.stderr)
+				}
+				lines := strings.Split(got.stdout, "\n") // env.run normalizes CRLF.
+				for _, sample := range byName[name] {
+					if !slices.Equal(lines, strings.Split(sample.text, "\n")) {
+						t.Errorf("docs/user-guide.md:%d: %s quotes %q, script prints %q",
+							sample.line, name, sample.text, got.stdout)
+					}
+				}
+			})
+		})
+	}
 }

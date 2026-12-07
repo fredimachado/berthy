@@ -400,7 +400,7 @@ Releases published before signing began have no `checksums.txt.sig` and no attes
 
 2. **The encryption key.** It lives on the server at `/var/lib/kedgr/environments/todo/prod/key` (32 bytes). It seals every secret in the agent's state. The agent never uploads it. If the server dies and you do not have it, the secrets are gone.
 
-   After a successful remote setup (`--host`), setup saves a copy as `~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key`. On Windows that is `%USERPROFILE%\.kedgr\keys\`. Only your account can use the folder and the file. The last part of the name before `.key` is the key's ID. `kedgr key rotate` and `state-restore` name keys by that ID. Setup never replaces a copy. After a key rotation, the next setup run saves the new key beside the old one. Keep each copy as long as you keep a state snapshot made with that key. The copy is on one machine. Store another in a password manager or your provisioning tool's vault.
+   After a successful remote setup (`--host`), setup saves a copy as `~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key`. On Windows that is `%USERPROFILE%\.kedgr\keys\`. Only your account can use the folder and the file. The last part of the name before `.key` is the key's ID. `kedgr key rotate` and `state-restore` name keys by that ID. Setup never replaces a copy. After a key rotation, the next setup run saves the new key beside the old one. Keep each copy as long as you keep a state snapshot made with that key. The copy is on one machine. Store another in a password manager or your provisioning tool's vault; [Copy the key to a Bitwarden vault](#copy-the-key-to-a-bitwarden-vault) does it for Bitwarden and Vaultwarden.
 
    With `--local`, setup saves none. It tells you to run setup for that same project and environment over SSH from your own machine, with `--project` and the same build that is installed on the server: the same released version of the CLI, or the same custom Linux binary given with `--binary`. First resolve any interrupted key rotation on that server. If you are not sure about the build or the rotation, check before you copy.
 
@@ -436,6 +436,102 @@ chmod 600 ~/todo.prod.key.20261122T153012Z
 ```
 
 Keep the file in a password manager or your provisioning tool's vault as well.
+
+#### Copy the key to a Bitwarden vault
+
+Get the scripts from the tag for your Kedgr release in [`scripts/vault/`](../scripts/vault/).
+
+- Log in with the Bitwarden CLI (`bw`), unlock your vault, and set `BW_SESSION`.
+- Use PowerShell 7.4 or later, or use sh with `jq` 1.6 or later.
+- With Vaultwarden, use `bw` 2026.8.0. Versions 2026.9.0 and later fail with `KeyIdBackfillError` against servers that lack the user key ID endpoint. See [Vaultwarden issue #7750](https://github.com/dani-garcia/vaultwarden/issues/7750).
+- On bitwarden.com, attachments need Premium or membership in a paid organization. See [Bitwarden file attachments](https://bitwarden.com/help/attachments/).
+
+On Windows, run `pwsh -File .\kedgr-vault.ps1 keys`. If Windows blocks the downloaded script, read it and then run `Unblock-File .\kedgr-vault.ps1` before running it. On Linux or macOS, run `sh kedgr-vault.sh keys`.
+
+`keys` reads the copies setup saved in `~/.kedgr/keys`, or in `%USERPROFILE%\.kedgr\keys` on Windows. Use these options to select keys or choose where new notes go.
+
+| Option | What it does |
+|---|---|
+| `--project PROJECT` | Copy keys for this project only. Use 1 to 63 lowercase ASCII letters, digits, underscores or hyphens, starting with a letter or digit. |
+| `-e ENV` | Copy keys for this environment only. Use 1 to 63 lowercase ASCII letters, digits or hyphens, starting with a letter or digit. |
+| `--folder NAME` | Put new notes in this folder. |
+| `--no-folder` | Put new notes in no folder. Use this option on its own in place of `--folder NAME`. |
+
+`-h`, `--help` and `help` print the usage and exit 0.
+
+```text
+usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]
+```
+
+| Part | Vault layout |
+|---|---|
+| Folder | The default is `Kedgr`. Use `--folder NAME` to choose another or `--no-folder` to leave a new note outside any folder. The script looks up the folder by exact name only when it needs to create a note and creates the folder if it is missing. An existing note stays where it is. |
+| Note | A personal Secure Note named `kedgr <project>/<env> key`, owned by your account. New notes have master password reprompt on. |
+| Note text | `Encryption key copies for the Kedgr environment <project>/<env>. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file.` |
+| Attachments | One attachment per key file, with the same name as the file. |
+
+The script downloads each attachment and checks it against your local file. It prints one line per selected key file, in ordinal order by file name.
+
+```text
+FILE: saved
+FILE: already saved
+FILE: not saved: REASON
+```
+
+Exit `0` means every selected key was saved or verified. Exit `1` means a key or the run failed. Exit `2` means a usage error, such as an unknown argument, a repeated flag or a missing value. For a usage error, the script prints `kedgr-vault: MSG` and then the usage line to stderr.
+
+These run errors go to stderr and return exit `1`.
+
+```text
+kedgr-vault: no home folder
+kedgr-vault: bw is not on PATH: install the Bitwarden CLI
+kedgr-vault: jq is not on PATH: the sh script needs jq
+kedgr-vault: bw is not logged in: log in and unlock with bw, set BW_SESSION, then run this again
+kedgr-vault: the vault is locked: unlock it with bw, set BW_SESSION, then run this again
+kedgr-vault: bw failed with KeyIdBackfillError: this bw calls an endpoint that Vaultwarden does not serve yet (dani-garcia/vaultwarden#7750).
+kedgr-vault: use bw 2026.8.0 with Vaultwarden until it does.
+kedgr-vault: bw could not STEP (exit N)
+kedgr-vault: bw could not STEP (unexpected output)
+kedgr-vault: no key copies to save in DIR
+kedgr-vault: could not make a private temporary folder
+kedgr-vault: could not remove the private temporary folder DIR: delete it by hand
+```
+
+For a status or sync error, `STEP` is `report its status` or `sync the vault`. The temporary folder removal error returns exit `1` even when every key was saved.
+
+These errors appear on the line for the affected key.
+
+```text
+FILE: not saved: not 32 bytes
+FILE: not saved: the vault has N items named "kedgr P/E key"
+FILE: not saved: the vault item "kedgr P/E key" is not a personal Secure Note
+FILE: not saved: the vault has N folders named "FOLDER"
+FILE: not saved: the note has N attachments named FILE
+FILE: not saved: the vault's copy differs from this file: delete that attachment in the vault, then run this again
+FILE: not saved: could not compare the vault's copy with this file
+FILE: not saved: the vault needs Premium or an organization for attachments
+FILE: not saved: bw could not STEP (exit N)
+FILE: not saved: bw could not STEP (unexpected output)
+```
+
+Here `P` and `E` are the project and environment. For a Bitwarden CLI error on a key, `STEP` is `list items`, `list folders`, `encode the request`, `create the folder`, `create the note`, `attach the file` or `download the vault's copy`. In an `exit N` message, `N` is the Bitwarden CLI exit code.
+
+The script never replaces, edits or deletes anything in the vault. If it says the vault's copy differs, delete that attachment in the vault yourself, then run the script again.
+
+On the first run, the script saves the key.
+
+<!-- kedgr-vault-output: keys-first-run -->
+```text
+kedgr.todo.prod.91c0aa11bb22cc33.key: saved
+```
+
+After a rotation, the script saves the new key and verifies the old copy.
+
+<!-- kedgr-vault-output: keys-after-rotation -->
+```text
+kedgr.todo.prod.3f2a9c01e4b7d210.key: saved
+kedgr.todo.prod.91c0aa11bb22cc33.key: already saved
+```
 
 #### Setup is safe to run again
 
