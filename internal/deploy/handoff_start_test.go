@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
@@ -107,17 +109,35 @@ func newStartFixture(t *testing.T, stateful bool, containers ...engine.ComposeCo
 	return f
 }
 
-// run admits req and returns its failure text, or "" when it succeeded.
+// run admits req and returns its failure text, or "" when it succeeded. The operation runs in fake time, so the app's
+// 30 s deploy timeout never races the real clock of a loaded runner (review S4-F11). The fixture is built outside the
+// bubble, as the pull fixture is.
 func (f *startFixture) run(req Request) string {
 	f.t.Helper()
-	op, _, err := admit(f.t, f.ctrl, context.Background(), Actor{ID: "admin", Admin: true}, req)
-	if err != nil {
-		f.t.Fatal(err)
+	var failed string
+	synctest.Test(f.t, func(t *testing.T) {
+		op, _, err := f.ctrl.Admit(t.Context(), Actor{ID: "admin", Admin: true}, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A failure-only watchdog, in fake time and far past the deploy timeout.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		if err := f.ctrl.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.ctrl.Store.Operation(ctx, op.ID)
+		if err != nil || got.State == "running" {
+			t.Fatalf("operation %+v %v, want it ended", got, err)
+		}
+		if got.State != "succeeded" {
+			failed = got.State + ": " + got.Err
+		}
+	})
+	if f.t.Failed() {
+		f.t.FailNow()
 	}
-	if got := waitOperation(f.t, f.ctrl, op.ID); got.State != "succeeded" {
-		return got.State + ": " + got.Err
-	}
-	return ""
+	return failed
 }
 
 // start runs a handoff start of the applied release with pins.
