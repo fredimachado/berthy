@@ -74,6 +74,7 @@ type routeRuntime struct {
 	keep      func() func(map[string]string) bool
 	tokens    *tokenSource
 	gate      *approvalGate
+	transfers *transferSet
 }
 
 type readRouteBody[T any] func() (T, error)

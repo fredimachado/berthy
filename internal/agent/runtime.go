@@ -39,6 +39,8 @@ type Runtime struct {
 	scheduler  *jobs.Scheduler
 	backups    *Backups
 	exporter   *telemetry.Exporter
+	// transfers are the move's transfers in flight, which shutdown closes and joins before the store closes.
+	transfers *transferSet
 	// hosted is every hosted environment of this agent, set at Open. visible uses it to hide containers whose labels name
 	// another one.
 	hosted []scope.ID
@@ -76,7 +78,7 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	logger := environmentLogger(sh.Log, c)
 	log := infoSink(logger)
 	d.Log = logger
-	r := &Runtime{Config: c, log: logger, deployment: d}
+	r := &Runtime{Config: c, log: logger, deployment: d, transfers: newTransferSet()}
 	r.monitoring = NewMonitoring(c, sh.Engine, d, log)
 	r.reports = NewReports(c, d.Store, logger)
 	r.reports.wakeAppChecks = func() { r.monitoring.wakeChecks("drift:", "down:", "restarts:") }
@@ -91,7 +93,7 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	r.scheduler = NewJobs(c, sh.Engine, d, logger)
 	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, logger)
 	r.exporter = NewTelemetry(c, sh.Collector, d, log)
-	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep)
+	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep, r.transfers)
 	r.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		handler.ServeHTTP(w, req.WithContext(logctx.With(req.Context(), logger)))
 	})
@@ -316,8 +318,10 @@ func (r *Runtime) stopServiceWorkers() {
 }
 
 // CloseSessions closes the open interactive sessions: http.Server.Shutdown does not track a connection a handler took over.
+// It closes the move's transfers too, for the same reason.
 func (r *Runtime) CloseSessions(ctx context.Context) {
 	r.deployment.CloseSessions(logctx.With(ctx, r.log))
+	r.transfers.closeAll()
 }
 
 // Close stops what Start started and then closes the state, last started first. It may follow a failed Start, and an
@@ -329,6 +333,9 @@ func (r *Runtime) Close() {
 }
 
 func (r *Runtime) stop() {
+	if r.transfers != nil {
+		r.transfers.closeAll()
+	}
 	if r.reports != nil {
 		r.reports.stopRetries()
 	}
@@ -338,6 +345,10 @@ func (r *Runtime) stop() {
 }
 
 func (r *Runtime) wait() {
+	// A transfer writes the store as it ends: stop closed it, and it is joined before anything else.
+	if r.transfers != nil {
+		r.transfers.wait()
+	}
 	// The workers stop before the store closes. The last export is flushed after the monitor's stop, and the runs of the
 	// scheduler and the backups end and are recorded.
 	awaitWorker(r.exportDone)
