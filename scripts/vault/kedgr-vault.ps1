@@ -221,7 +221,7 @@ function Confirm-Attachment([IO.FileInfo]$File, [string]$ItemId, [string]$Attach
             $same = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash -ceq
                 (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash
         } catch {
-            $same = $false
+            throw [VaultFailure]::new("could not compare the vault's copy with this file")
         }
         if (-not $same) {
             throw [VaultFailure]::new("the vault's copy differs from this file: delete that attachment in the vault, then run this again")
@@ -354,7 +354,15 @@ function Invoke-Keys([string[]]$Rest) {
     } catch [VaultFailure] {
         Exit-Vault $_.Exception.Message
     } finally {
-        Remove-Item -LiteralPath $work.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        # A scanner can hold a freshly downloaded file briefly.
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            Remove-Item -LiteralPath $work.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $work.FullName)) { break }
+            if ($attempt -lt 5) { Start-Sleep -Milliseconds 500 }
+        }
+        if (Test-Path -LiteralPath $work.FullName) {
+            Exit-Vault "could not remove the private temporary folder $($work.FullName): delete it by hand"
+        }
     }
 }
 
@@ -369,6 +377,7 @@ try {
         [Environment]::SetEnvironmentVariable($name, [NullString]::Value)
     }
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
     if ($args.Count -eq 0 -or $args[0] -ceq '') { Exit-Usage 'expected a command' }
     if ($args[0] -cin '-h', '--help', 'help') {

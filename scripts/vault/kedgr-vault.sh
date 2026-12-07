@@ -8,13 +8,17 @@ set -eu
 unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_compact found_item found_count \
   note_json note_err note_id folder_id folder_err field_status project work \
   environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked shape_step shape_filter \
-  folder_matches folder_count env_project env_name key_status attachment_matches attachment_count attachment_id download_path failed \
+  folder_matches folder_count env_project env_name key_status attachment_matches attachment_count attachment_id download_path cmp_code failed \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
 
 work=''
-trap '[ -z "$work" ] || rm -rf "$work"' EXIT
+trap '
+  if [ -n "$work" ] && { ! rm -rf "$work" 2>/dev/null || [ -e "$work" ] || [ -L "$work" ]; }; then
+    die "could not remove the private temporary folder $work: delete it by hand"
+  fi
+' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
@@ -214,18 +218,22 @@ verify_attachment() {
   download_path=$work/$2
   attachment_id=$(printf '%s' "$attachment_matches" | jq -jr '.[0].id, "x"')
   if ! bw_call "download the vault's copy" get attachment "${attachment_id%x}" --itemid "${note_id%x}" --output "$download_path"; then
-    rm -f "$download_path"
+    rm -f "$download_path" 2>/dev/null || :
     return 1
   fi
   if [ ! -f "$download_path" ]; then
+    rm -f "$download_path" 2>/dev/null || :
     bw_msg="bw could not download the vault's copy (unexpected output)"
-  elif cmp -s "$1" "$download_path"; then
-    rm -f "$download_path"
-    return 0
-  else
-    bw_msg="the vault's copy differs from this file: delete that attachment in the vault, then run this again"
+    return 1
   fi
-  rm -f "$download_path"
+  cmp_code=0
+  cmp -s "$1" "$download_path" 2>/dev/null || cmp_code=$?
+  rm -f "$download_path" 2>/dev/null || :
+  case "$cmp_code" in
+    0) return 0 ;;
+    1) bw_msg="the vault's copy differs from this file: delete that attachment in the vault, then run this again" ;;
+    *) bw_msg="could not compare the vault's copy with this file" ;;
+  esac
   return 1
 }
 
@@ -325,6 +333,10 @@ keys_main() {
   done
   [ "$#" -gt 0 ] || die "no key copies to save in $key_dir"
   work=$(mktemp -d 2>/dev/null) || die 'could not make a private temporary folder'
+  case "$work" in
+    /*) ;;
+    *) work=$(pwd -P)/$work ;;
+  esac
   require_unlocked
   folder=${folder:-Kedgr}
   folder_id='' folder_err='' env_project='' env_name='' failed=0

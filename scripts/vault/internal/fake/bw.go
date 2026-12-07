@@ -22,18 +22,22 @@ type Failure struct {
 }
 
 type State struct {
-	Session  string             `json:"session"`
-	Status   string             `json:"status"`
-	Backfill bool               `json:"backfill"`
-	Fail     map[string]Failure `json:"fail"`
-	Garbage  map[string]string  `json:"garbage"`
-	Corrupt  map[string]bool    `json:"corrupt"`
-	Canary   string             `json:"canary"`
-	Folders  []Folder           `json:"folders"`
-	Items    []map[string]any   `json:"items"`
-	Blobs    map[string][]byte  `json:"blobs"`
-	NextID   int                `json:"next_id"`
+	Session             string             `json:"session"`
+	Status              string             `json:"status"`
+	Backfill            bool               `json:"backfill"`
+	Fail                map[string]Failure `json:"fail"`
+	Garbage             map[string]string  `json:"garbage"`
+	Corrupt             map[string]bool    `json:"corrupt"`
+	Canary              string             `json:"canary"`
+	Folders             []Folder           `json:"folders"`
+	Items               []map[string]any   `json:"items"`
+	Blobs               map[string][]byte  `json:"blobs"`
+	NextID              int                `json:"next_id"`
+	RemoveLocalFile     string             `json:"remove_local_file,omitempty"`
+	LeaveReadOnlyFolder bool               `json:"leave_read_only_folder,omitempty"`
 }
+
+const ReadOnlyWorkFolder = "held"
 
 type Folder struct{ ID, Name string }
 
@@ -283,6 +287,23 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 			}
 			if err := os.WriteFile(out, data, 0o600); err != nil {
 				return err
+			}
+			if st.RemoveLocalFile != "" {
+				if err := os.Remove(st.RemoveLocalFile); err != nil {
+					return err
+				}
+			}
+			if st.LeaveReadOnlyFolder {
+				dir := filepath.Join(filepath.Dir(out), ReadOnlyWorkFolder)
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					return err
+				}
+				if err := os.WriteFile(filepath.Join(dir, "fixture"), nil, 0o600); err != nil {
+					return err
+				}
+				if err := os.Chmod(dir, 0o500); err != nil {
+					return err
+				}
 			}
 			fmt.Fprintln(stdout, "Saved "+out)
 			return nil

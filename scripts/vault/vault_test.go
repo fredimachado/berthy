@@ -94,6 +94,7 @@ type env struct {
 	session            bool
 	stdin              string
 	extra              map[string]string
+	allowWorkLeftover  bool // The cleanup failure test checks the remaining folder itself.
 }
 
 func scripts(t *testing.T) []script {
@@ -262,7 +263,7 @@ func (e *env) run(t *testing.T, s script, args ...string) runResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
+	if len(entries) != 0 && !e.allowWorkLeftover {
 		t.Errorf("temporary directory has leftovers: %v", entries)
 	}
 	calls := json.NewDecoder(bytes.NewReader(e.read(t, "calls.jsonl")))
@@ -506,20 +507,21 @@ $env:BW_CLEANEXIT = '1'
 $env:BW_RESPONSE = 'true'
 $env:BW_PRETTY = 'caller'
 [Console]::OutputEncoding = [Text.Encoding]::ASCII
+$OutputEncoding = [Text.Encoding]::ASCII
 function Write-CallerSettings {
     [Console]::WriteLine((ConvertTo-Json -Compress -InputObject @(
         $LASTEXITCODE, $env:BW_CLEANEXIT, $env:BW_RESPONSE, $env:BW_RAW,
-        $env:BW_PRETTY, $env:BW_QUIET, [Console]::OutputEncoding.CodePage
+        $env:BW_PRETTY, $env:BW_QUIET, [Console]::OutputEncoding.CodePage, $OutputEncoding.CodePage
     )))
 }
 & $env:KEDGR_VAULT_TEST_SCRIPT --help
 Write-CallerSettings
-& $env:KEDGR_VAULT_TEST_SCRIPT keys
+& $env:KEDGR_VAULT_TEST_SCRIPT keys --folder Équipe
 Write-CallerSettings
 exit 0
 `
 		got := newKeysEnv(t, fakeState{}).runPowerShellKeys(t, s, wrapper)
-		const settings = "[0,\"1\",\"true\",null,\"caller\",null,20127]\n"
+		const settings = "[0,\"1\",\"true\",null,\"caller\",null,20127,20127]\n"
 		file := keycopy.FileName(scope.ID{Project: "shop", Environment: "prod"}, oldKeyID)
 		want := usage + settings + file + ": saved\n" + settings
 		if got.code != 0 || got.stdout != want || got.stderr != "" {
@@ -528,6 +530,9 @@ exit 0
 		if countBWCalls(got.calls, "status") != 1 || countBWCalls(got.calls, "sync") != 1 ||
 			countBWCalls(got.calls, "get", "attachment") != 1 {
 			t.Errorf("calls %v; want one status, sync and verification download", got.calls)
+		}
+		if len(got.state.Folders) != 1 || got.state.Folders[0].Name != "Équipe" {
+			t.Errorf("folders = %+v; want one folder named Équipe", got.state.Folders)
 		}
 		return
 	}
@@ -815,6 +820,56 @@ func TestKeysHashMismatch(t *testing.T) {
 		attachments, _ := got.state.Items[0]["attachments"].([]any)
 		if len(attachments) != 1 {
 			t.Fatalf("attachments = %v; want the saved attachment to remain", attachments)
+		}
+	})
+}
+
+func TestKeysCannotCompareCopy(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{})
+		path := e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32))
+		state := e.readState(t)
+		// Remove the local file after download so both comparators encounter a missing input.
+		state.RemoveLocalFile = path
+		e.writeState(t, state)
+		got := e.run(t, s, "keys")
+		checkKeysOutput(t, got, 1, filepath.Base(path)+": not saved: could not compare the vault's copy with this file")
+	})
+}
+
+func TestKeysReportsCleanupFailure(t *testing.T) {
+	// Unix directory permissions make this deterministic. Windows needs an open
+	// handle that denies deletion to exercise the same failure reliably.
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions enforced against a non-root user")
+	}
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{LeaveReadOnlyFolder: true})
+		e.allowWorkLeftover = true
+		t.Cleanup(func() {
+			dirs, err := filepath.Glob(filepath.Join(e.tmp, "*", fake.ReadOnlyWorkFolder))
+			if err != nil {
+				t.Error(err)
+			}
+			for _, dir := range dirs {
+				if err := os.Chmod(dir, 0o700); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		path := e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32))
+		got := e.run(t, s, "keys")
+		left, err := os.ReadDir(e.tmp)
+		if err != nil || len(left) != 1 || !left[0].IsDir() {
+			t.Fatalf("wanted one work folder left behind, got %v, read error %v, stderr %q", left, err, got.stderr)
+		}
+		want := "kedgr-vault: could not remove the private temporary folder " +
+			filepath.Join(e.tmp, left[0].Name()) + ": delete it by hand\n"
+		if got.code != 1 || got.stdout != filepath.Base(path)+": saved\n" || got.stderr != want {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 and stderr %q after saving the key",
+				got.code, got.stdout, got.stderr, want)
 		}
 	})
 }
