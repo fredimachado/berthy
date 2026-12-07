@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -145,4 +147,76 @@ func helperState(t *testing.T, id scope.ID) (string, *state.Store) {
 		t.Fatal(err)
 	}
 	return dir, s
+}
+
+// handoff-adopt turns an uploaded snapshot of the parked source into the target's copy, and handoff-swap puts the copy of
+// a new attempt in place of an earlier one, keeping that one as state.db.discarded-<earlier attempt> (plan-39 C39-1,
+// C39-16).
+func TestInstalledCopyIsSideTarget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the state helpers run on the Linux server")
+	}
+	const first, second = "00112233445566ff", "ffeeddccbbaa9988"
+	ctx := context.Background()
+	id := scope.ID{Project: "alpha", Environment: "dev"}
+	src, s := helperState(t, id)
+	target := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(filepath.Join(src, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upload := func(attempt, file string) {
+		t.Helper()
+		row := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+		if err := s.SetHandoffForTest(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Snapshot(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(b)
+		var diag bytes.Buffer
+		if code := handoffHelper(ctx, handoffAdoptCommand, id, []string{id.Project, id.Environment, file, attempt, hex.EncodeToString(sum[:])}, &bytes.Buffer{}, &diag); code != 0 {
+			t.Fatalf("handoff-adopt %s: exit %d, %s", attempt, code, diag.String())
+		}
+	}
+	probe := func() state.HandoffProbe {
+		t.Helper()
+		p, err := state.ProbeHandoff(ctx, target, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	part := filepath.Join(target, "state.db.part")
+	upload(first, part)
+	if err := os.Rename(part, filepath.Join(target, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	if p := probe(); !p.HasRow || p.Handoff.Phase != state.HandoffParked || p.Handoff.Side != state.HandoffTarget || p.Handoff.Attempt != first {
+		t.Fatalf("installed copy: %+v, want a parked target copy of %s", p.Handoff, first)
+	}
+
+	upload(second, filepath.Join(target, "state.db.next-"+second))
+	var diag bytes.Buffer
+	if code := handoffHelper(ctx, handoffSwapCommand, id, []string{id.Project, id.Environment, target, second, first}, &bytes.Buffer{}, &diag); code != 0 {
+		t.Fatalf("handoff-swap: exit %d, %s", code, diag.String())
+	}
+	if p := probe(); p.Handoff.Side != state.HandoffTarget || p.Handoff.Attempt != second {
+		t.Fatalf("swapped copy: %+v, want the target copy of %s", p.Handoff, second)
+	}
+	if _, err := os.Lstat(filepath.Join(target, "state.db.discarded-"+first)); err != nil {
+		t.Fatalf("the earlier copy was not kept: %v", err)
+	}
 }

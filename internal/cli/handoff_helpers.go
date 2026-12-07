@@ -87,6 +87,11 @@ func runHandoffHelper(name string, args []string, out, errout io.Writer) (code i
 	}
 	ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
 	defer finishInterrupt(ctx, stop, &code)
+	return handoffHelper(ctx, name, id, args, out, errout)
+}
+
+// handoffHelper runs the helper name on checked arguments, as the agent user.
+func handoffHelper(ctx context.Context, name string, id scope.ID, args []string, out, errout io.Writer) int {
 	switch name {
 	case handoffStateCommand:
 		return printHandoffState(ctx, args[2], id, out, errout)
