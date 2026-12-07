@@ -51,17 +51,53 @@ function Invoke-Bw([string]$Step, [string[]]$Arguments, [string]$InputText) {
     throw [VaultFailure]::new("bw could not $Step (exit $code)")
 }
 
+function ConvertFrom-BwToken([Newtonsoft.Json.Linq.JToken]$Token) {
+    if ($Token -is [Newtonsoft.Json.Linq.JObject]) {
+        $object = [Management.Automation.OrderedHashtable]::new()
+        foreach ($property in $Token.Properties()) {
+            $object[$property.Name] = ConvertFrom-BwToken $property.Value
+        }
+        return $object
+    }
+    if ($Token -is [Newtonsoft.Json.Linq.JArray]) {
+        $items = [Collections.Generic.List[object]]::new()
+        foreach ($entry in $Token.Children()) {
+            $items.Add((ConvertFrom-BwToken $entry))
+        }
+        return ,($items.ToArray())
+    }
+    return ([Newtonsoft.Json.Linq.JValue]$Token).Value
+}
+
 function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
     $message = "bw could not $Step (unexpected output)"
     try {
-        $data = ConvertFrom-Json -InputObject $Text -AsHashtable -NoEnumerate
+        # Keep string values verbatim, including date-like folder names on PowerShell 7.4.
+        $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($Text))
+        try {
+            $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+            $token = [Newtonsoft.Json.Linq.JToken]::ReadFrom($reader)
+            if ($reader.Read()) { throw [VaultFailure]::new($message) }
+            $data = ConvertFrom-BwToken $token
+        } finally {
+            $reader.Close()
+        }
     } catch {
         throw [VaultFailure]::new($message)
     }
-    if ($Shape -ceq 'status' -and $data -is [hashtable]) {
-        $status = $data['status']
-        # PowerShell can parse an ISO date string as DateTime. It is still a JSON string.
-        if ($status -is [string] -or $status -is [datetime]) { return $data }
+    if ($Shape -ceq 'list' -and $data -is [array]) {
+        foreach ($item in $data) {
+            if ($item -isnot [hashtable] -or $item['id'] -isnot [string] -or $item['name'] -isnot [string]) {
+                throw [VaultFailure]::new($message)
+            }
+        }
+        return ,$data
+    }
+    if ($data -is [hashtable]) {
+        if ($Shape -ceq 'status' -and $data['status'] -is [string]) { return $data }
+        if ($data['id'] -is [string]) {
+            if ($Shape -ceq 'id' -or ($Shape -ceq 'attachment' -and $data['attachments'] -is [array])) { return $data }
+        }
     }
     throw [VaultFailure]::new($message)
 }
@@ -75,6 +111,150 @@ function Require-Unlocked {
         default { Exit-Vault $lockedMessage }
     }
     $null = Invoke-Bw 'sync the vault' @('sync')
+}
+
+function Invoke-BwCreate([string]$Step, [string]$Object, [string]$Json) {
+    $encoded = Invoke-Bw 'encode the request' @('encode') $Json
+    if ([string]::IsNullOrEmpty($encoded)) {
+        throw [VaultFailure]::new('bw could not encode the request (unexpected output)')
+    }
+    $text = Invoke-Bw $Step @('create', $Object) $encoded
+    ConvertFrom-BwJson $Step $text 'id'
+}
+
+function Find-Items([string]$Note) {
+    $text = Invoke-Bw 'list items' @('list', 'items', '--search', $Note)
+    $items = ConvertFrom-BwJson 'list items' $text 'list'
+    $items | Where-Object { [string]::Equals($_['name'], $Note, [StringComparison]::Ordinal) }
+}
+
+function Test-PersonalNote([hashtable]$Item) {
+    $type = $Item['type']
+    return ($type -is [long] -or $type -is [double]) -and $type -eq 2 -and $null -eq $Item['organizationId']
+}
+
+function Resolve-Folder {
+    if (-not $folderState.Resolved) {
+        $folderState.Resolved = $true
+        try {
+            if (-not $noFolder) {
+                $text = Invoke-Bw 'list folders' @('list', 'folders', '--search', $folder)
+                $folders = ConvertFrom-BwJson 'list folders' $text 'list'
+                $matches = @($folders | Where-Object { [string]::Equals($_['name'], $folder, [StringComparison]::Ordinal) })
+                switch ($matches.Count) {
+                    0 {
+                        $json = ConvertTo-Json -InputObject @{name = $folder} -Compress
+                        $created = Invoke-BwCreate 'create the folder' 'folder' $json
+                        $folderState.Id = $created['id']
+                    }
+                    1 { $folderState.Id = $matches[0]['id'] }
+                    default { throw [VaultFailure]::new("the vault has $($matches.Count) folders named `"$folder`"") }
+                }
+            }
+        } catch [VaultFailure] {
+            $folderState.Error = $_.Exception.Message
+        }
+    }
+    if ($null -ne $folderState.Error) { throw [VaultFailure]::new($folderState.Error) }
+    return $folderState.Id
+}
+
+function New-Note([string]$Note, [string]$Text, [object[]]$Fields) {
+    $payload = [ordered]@{
+        organizationId = $null
+        folderId = (Resolve-Folder)
+        type = 2
+        name = $Note
+        notes = $Text
+        favorite = $false
+        fields = $Fields
+        login = $null
+        secureNote = @{type = 0}
+        card = $null
+        identity = $null
+        reprompt = 1
+    }
+    $json = ConvertTo-Json -InputObject $payload -Depth 10 -Compress
+    Invoke-BwCreate 'create the note' 'item' $json
+}
+
+function Resolve-EnvNote([string]$Project, [string]$Env) {
+    $note = "kedgr $Project/$Env key"
+    $items = @(Find-Items $note)
+    switch ($items.Count) {
+        0 {
+            $text = "Encryption key copies for the Kedgr environment $Project/$Env. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file."
+            return New-Note $note $text @()
+        }
+        1 {
+            if (-not (Test-PersonalNote $items[0])) {
+                throw [VaultFailure]::new("the vault item `"$note`" is not a personal Secure Note")
+            }
+            return $items[0]
+        }
+        default { throw [VaultFailure]::new("the vault has $($items.Count) items named `"$note`"") }
+    }
+}
+
+function Find-Attachments([hashtable]$Item, [string]$Name) {
+    $attachments = $Item['attachments']
+    if ($null -eq $attachments) { return }
+    if ($attachments -isnot [array]) {
+        throw [VaultFailure]::new('bw could not attach the file (unexpected output)')
+    }
+    foreach ($attachment in $attachments) {
+        if ($attachment -isnot [hashtable] -or $attachment['id'] -isnot [string] -or $attachment['fileName'] -isnot [string]) {
+            throw [VaultFailure]::new('bw could not attach the file (unexpected output)')
+        }
+        if ([string]::Equals($attachment['fileName'], $Name, [StringComparison]::Ordinal)) { $attachment }
+    }
+}
+
+function Confirm-Attachment([IO.FileInfo]$File, [string]$ItemId, [string]$AttachmentId) {
+    $download = Join-Path $work.FullName $File.Name
+    try {
+        $null = Invoke-Bw "download the vault's copy" @('get', 'attachment', $AttachmentId, '--itemid', $ItemId, '--output', $download)
+        if (-not [IO.File]::Exists($download)) {
+            throw [VaultFailure]::new("bw could not download the vault's copy (unexpected output)")
+        }
+        try {
+            $same = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash -ceq
+                (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash
+        } catch {
+            $same = $false
+        }
+        if (-not $same) {
+            throw [VaultFailure]::new("the vault's copy differs from this file: delete that attachment in the vault, then run this again")
+        }
+    } finally {
+        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Save-Key([IO.FileInfo]$File, [hashtable]$NoteState) {
+    try {
+        if ($null -ne $NoteState.Error) { throw [VaultFailure]::new($NoteState.Error) }
+        $attachments = @(Find-Attachments $NoteState.Item $File.Name)
+        $status = 'already saved'
+        if ($attachments.Count -eq 0) {
+            $text = Invoke-Bw 'attach the file' @('create', 'attachment', '--file', $File.FullName, '--itemid', $NoteState.Item['id'])
+            $NoteState.Item = ConvertFrom-BwJson 'attach the file' $text 'attachment'
+            $attachments = @(Find-Attachments $NoteState.Item $File.Name)
+            if ($attachments.Count -eq 0) {
+                throw [VaultFailure]::new('bw could not attach the file (unexpected output)')
+            }
+            $status = 'saved'
+        }
+        if ($attachments.Count -gt 1) {
+            throw [VaultFailure]::new("the note has $($attachments.Count) attachments named $($File.Name)")
+        }
+        Confirm-Attachment $File $NoteState.Item['id'] $attachments[0]['id']
+        [Console]::Out.WriteLine("$($File.Name): $status")
+        return $true
+    } catch [VaultFailure] {
+        [Console]::Out.WriteLine("$($File.Name): not saved: $($_.Exception.Message)")
+        return $false
+    }
 }
 
 function Invoke-Keys([string[]]$Rest) {
@@ -124,14 +304,21 @@ function Invoke-Keys([string[]]$Rest) {
     $homeDir = if ($IsWindows) { $env:USERPROFILE } else { $env:HOME }
     if ([string]::IsNullOrEmpty($homeDir)) { Exit-Vault 'no home folder' }
     $keyDir = Join-Path $homeDir '.kedgr' 'keys'
-    $keyCopy = Get-ChildItem -LiteralPath $keyDir -File -Force -ErrorAction SilentlyContinue |
-        Where-Object {
-            $_.Name -cmatch '^kedgr\.[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{16}\.key\z' -and
-            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-            ($IsWindows -or $_.UnixStat.ItemType -eq 'File')
-        } |
-        Select-Object -First 1
-    if ($null -eq $keyCopy) { Exit-Vault "no key copies to save in $keyDir" }
+    $keys = [Collections.Generic.Dictionary[string,IO.FileInfo]]::new([StringComparer]::Ordinal)
+    foreach ($file in (Get-ChildItem -LiteralPath $keyDir -File -Force -ErrorAction SilentlyContinue)) {
+        if ($file.Name -cnotmatch '^kedgr\.[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{16}\.key\z' -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (-not $IsWindows -and $file.UnixStat.ItemType -ne 'File')) {
+            continue
+        }
+        $parts = $file.Name.Split('.')
+        if (($project -eq '' -or $project -ceq $parts[1]) -and ($environment -eq '' -or $environment -ceq $parts[2])) {
+            $keys.Add($file.Name, $file)
+        }
+    }
+    if ($keys.Count -eq 0) { Exit-Vault "no key copies to save in $keyDir" }
+    [string[]]$names = @($keys.Keys)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
     try {
         $work = [IO.Directory]::CreateTempSubdirectory('kedgr-vault-')
     } catch {
@@ -139,7 +326,31 @@ function Invoke-Keys([string[]]$Rest) {
     }
     try {
         Require-Unlocked
-        Exit-Vault 'keys is not implemented yet'
+        if ($folder -eq '') { $folder = 'Kedgr' }
+        $folderState = @{Resolved = $false; Id = $null; Error = $null}
+        $currentScope = ''
+        $exitCode = 0
+        foreach ($name in $names) {
+            $file = $keys[$name]
+            if ($file.Length -ne 32) {
+                [Console]::Out.WriteLine("${name}: not saved: not 32 bytes")
+                $exitCode = 1
+                continue
+            }
+            $parts = $name.Split('.')
+            $scope = "$($parts[1])/$($parts[2])"
+            if ($scope -cne $currentScope) {
+                $currentScope = $scope
+                $noteState = @{Item = $null; Error = $null}
+                try {
+                    $noteState.Item = Resolve-EnvNote $parts[1] $parts[2]
+                } catch [VaultFailure] {
+                    $noteState.Error = $_.Exception.Message
+                }
+            }
+            if (-not (Save-Key $file $noteState)) { $exitCode = 1 }
+        }
+        exit $exitCode
     } catch [VaultFailure] {
         Exit-Vault $_.Exception.Message
     } finally {

@@ -7,7 +7,9 @@ set -eu
 # assignment, along with the variables that change bw's output and exit code.
 unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_compact found_item found_count \
   note_json note_err note_id folder_id folder_err field_status project work \
-  environment folder no_folder key_dir key_path bw_checked LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
+  environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked shape_step shape_filter \
+  folder_matches folder_count env_project env_name key_status attachment_matches attachment_count attachment_id download_path failed \
+  LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
 
@@ -40,17 +42,18 @@ require_jq() {
   command -v jq >/dev/null 2>&1 || die 'jq is not on PATH: the sh script needs jq'
 }
 
-have_key_copy() {
-  for key_path in "$key_dir"/kedgr.*.key; do
-    [ -f "$key_path" ] && [ ! -L "$key_path" ] || continue
-    # Reject newlines before grep tests the complete name.
-    case "${key_path##*/}" in *[!a-z0-9_.-]*) continue ;; esac
-    if printf '%s\n' "${key_path##*/}" |
-      grep -Eq '^kedgr\.[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{16}\.key$'; then
-      return 0
-    fi
-  done
-  return 1
+valid_key_name() {
+  # Reject newlines before grep tests the complete name.
+  case "$1" in *[!a-z0-9_.-]*) return 1 ;; esac
+  printf '%s\n' "$1" |
+    grep -Eq '^kedgr\.[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{16}\.key$'
+}
+
+key_scope() {
+  key_project=${1#kedgr.}
+  key_env=${key_project#*.}
+  key_project=${key_project%%.*}
+  key_env=${key_env%%.*}
 }
 
 backfill_exit() {
@@ -81,9 +84,11 @@ bw_call() {
 # The filter emits a value only from the expected shape. Keep it in JSON so
 # command substitution cannot remove a trailing newline from a status string.
 bw_shape() {
+  shape_step=$1 shape_filter=$2
+  shift 2
   bw_checked=$(printf '%s' "$bw_out" |
-    jq -ces "if length == 1 then .[0] | ($2) else empty end" 2>/dev/null) && return 0
-  bw_msg="bw could not $1 (unexpected output)"
+    jq -ces "if length == 1 then .[0] | ($shape_filter) else empty end" "$@" 2>/dev/null) && return 0
+  bw_msg="bw could not $shape_step (unexpected output)"
   return 1
 }
 
@@ -97,6 +102,168 @@ require_unlocked() {
     *) locked_exit ;;
   esac
   bw_call 'sync the vault' sync || die "$bw_msg"
+}
+
+bw_create() {
+  bw_call 'encode the request' encode || return 1
+  if [ -z "$bw_out" ]; then
+    bw_msg='bw could not encode the request (unexpected output)'
+    return 1
+  fi
+  bw_in=$bw_out
+  bw_call "$@"
+}
+
+list_matches() {
+  bw_call "list $1" list "$1" --search "$2" || return 1
+  # shellcheck disable=SC2016 # jq expands $name from --arg.
+  bw_shape "list $1" 'select(type == "array" and all(.[]; type == "object" and
+    (.id | type) == "string" and (.name | type) == "string")) | map(select(.name == $name))' --arg name "$2"
+}
+
+find_items() {
+  list_matches items "$1" || return 1
+  found_count=$(printf '%s' "$bw_checked" | jq 'length')
+  found_item=$(printf '%s' "$bw_checked" | jq -c '.[0]')
+}
+
+note_eligible() {
+  printf '%s' "$found_item" | jq -e '.type == 2 and .organizationId == null' >/dev/null
+}
+
+resolve_folder() {
+  [ -z "$folder_err" ] || return 1
+  [ -z "$folder_id" ] || return 0
+  if [ "$no_folder" = true ]; then
+    folder_id=null
+    return 0
+  fi
+  if ! list_matches folders "$folder"; then
+    folder_err=$bw_msg
+    return 1
+  fi
+  folder_matches=$bw_checked
+  folder_count=$(printf '%s' "$folder_matches" | jq 'length')
+  case "$folder_count" in
+    0)
+      bw_in=$(jq -nc --arg name "$folder" '{name: $name}')
+      if ! bw_create 'create the folder' create folder ||
+        ! bw_shape 'create the folder' 'select(type == "object" and (.id | type) == "string") | .id'; then
+        folder_err=$bw_msg
+        return 1
+      fi
+      folder_id=$bw_checked
+      ;;
+    1) folder_id=$(printf '%s' "$folder_matches" | jq -c '.[0].id') ;;
+    *) folder_err="the vault has $folder_count folders named \"$folder\""; return 1 ;;
+  esac
+}
+
+create_note() {
+  bw_in=$(jq -nc --arg name "$1" --arg notes "$2" --argjson folder "$folder_id" '
+    {organizationId: null, folderId: $folder, type: 2, name: $name, notes: $notes,
+     favorite: false, fields: [], login: null, secureNote: {type: 0},
+     card: null, identity: null, reprompt: 1}')
+  if ! bw_create 'create the note' create item ||
+    ! bw_shape 'create the note' 'select(type == "object" and (.id | type) == "string")'; then
+    note_err=$bw_msg
+    return 1
+  fi
+  note_json=$bw_checked
+}
+
+resolve_env_note() {
+  set -- "$1/$2" "kedgr $1/$2 key"
+  note_json='' note_err=''
+  if ! find_items "$2"; then
+    note_err=$bw_msg
+    return 1
+  fi
+  case "$found_count" in
+    0)
+      if ! resolve_folder; then
+        note_err=$folder_err
+        return 1
+      fi
+      create_note "$2" "Encryption key copies for the Kedgr environment $1. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file."
+      ;;
+    1)
+      if ! note_eligible; then
+        note_err="the vault item \"$2\" is not a personal Secure Note"
+        return 1
+      fi
+      note_json=$found_item
+      ;;
+    *) note_err="the vault has $found_count items named \"$2\""; return 1 ;;
+  esac
+}
+
+find_attachments() {
+  attachment_matches=$(printf '%s' "$note_json" | jq -ce --arg file "$1" '
+    (if .attachments == null then [] else .attachments end) |
+    select(type == "array" and all(.[]; type == "object" and
+      (.fileName | type) == "string" and (.id | type) == "string")) |
+    map(select(.fileName == $file))' 2>/dev/null) || {
+    bw_msg='bw could not attach the file (unexpected output)'
+    return 1
+  }
+  attachment_count=$(printf '%s' "$attachment_matches" | jq 'length')
+}
+
+verify_attachment() {
+  download_path=$work/$2
+  attachment_id=$(printf '%s' "$attachment_matches" | jq -jr '.[0].id, "x"')
+  if ! bw_call "download the vault's copy" get attachment "${attachment_id%x}" --itemid "${note_id%x}" --output "$download_path"; then
+    rm -f "$download_path"
+    return 1
+  fi
+  if [ ! -f "$download_path" ]; then
+    bw_msg="bw could not download the vault's copy (unexpected output)"
+  elif cmp -s "$1" "$download_path"; then
+    rm -f "$download_path"
+    return 0
+  else
+    bw_msg="the vault's copy differs from this file: delete that attachment in the vault, then run this again"
+  fi
+  rm -f "$download_path"
+  return 1
+}
+
+save_attachment() {
+  if [ -n "$note_err" ]; then
+    bw_msg=$note_err
+    return 1
+  fi
+  # A sentinel keeps command substitution from trimming data from an ID.
+  note_id=$(printf '%s' "$note_json" | jq -jr '.id, "x"')
+  find_attachments "$2" || return 1
+  key_status='already saved'
+  if [ "$attachment_count" -eq 0 ]; then
+    bw_call 'attach the file' create attachment --file "$1" --itemid "${note_id%x}" &&
+      bw_shape 'attach the file' 'select(type == "object" and (.id | type) == "string" and (.attachments | type) == "array")' || return 1
+    note_json=$bw_checked
+    note_id=$(printf '%s' "$note_json" | jq -jr '.id, "x"')
+    find_attachments "$2" || return 1
+    if [ "$attachment_count" -eq 0 ]; then
+      bw_msg='bw could not attach the file (unexpected output)'
+      return 1
+    fi
+    key_status=saved
+  fi
+  if [ "$attachment_count" -gt 1 ]; then
+    bw_msg="the note has $attachment_count attachments named $2"
+    return 1
+  fi
+  verify_attachment "$@"
+}
+
+save_key() {
+  if save_attachment "$@"; then
+    printf '%s: %s\n' "$2" "$key_status"
+  else
+    printf '%s: not saved: %s\n' "$2" "$bw_msg"
+    return 1
+  fi
 }
 
 keys_main() {
@@ -146,10 +313,36 @@ keys_main() {
   require_jq
   [ -n "${HOME-}" ] || die 'no home folder'
   key_dir="${HOME%/}/.kedgr/keys"
-  have_key_copy || die "no key copies to save in $key_dir"
+  set --
+  for key_path in "$key_dir"/kedgr.*.key; do
+    [ -f "$key_path" ] && [ ! -L "$key_path" ] || continue
+    key_file=${key_path##*/}
+    valid_key_name "$key_file" || continue
+    key_scope "$key_file"
+    [ -z "$project" ] || [ "$project" = "$key_project" ] || continue
+    [ -z "$environment" ] || [ "$environment" = "$key_env" ] || continue
+    set -- "$@" "$key_path"
+  done
+  [ "$#" -gt 0 ] || die "no key copies to save in $key_dir"
   work=$(mktemp -d 2>/dev/null) || die 'could not make a private temporary folder'
   require_unlocked
-  die 'keys is not implemented yet'
+  folder=${folder:-Kedgr}
+  folder_id='' folder_err='' env_project='' env_name='' failed=0
+  for key_path do
+    key_file=${key_path##*/}
+    if ! key_size=$(wc -c 2>/dev/null <"$key_path") || [ "$key_size" -ne 32 ]; then
+      printf '%s: not saved: not 32 bytes\n' "$key_file"
+      failed=1
+      continue
+    fi
+    key_scope "$key_file"
+    if [ "$env_project" != "$key_project" ] || [ "$env_name" != "$key_env" ]; then
+      env_project=$key_project env_name=$key_env
+      resolve_env_note "$key_project" "$key_env" || :
+    fi
+    save_key "$key_path" "$key_file" || failed=1
+  done
+  exit "$failed"
 }
 
 case "${1-}" in
