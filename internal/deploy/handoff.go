@@ -177,6 +177,11 @@ func (c *Controller) runPark(ctx context.Context) state.Outcome {
 	if err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkState)}
 	}
+	// What the Compose files declare external is read before anything stops: those volumes are the operator's.
+	externals, err := c.handoffExternals(ctx, apps)
+	if err != nil {
+		return state.Outcome{State: "failed", Err: string(errParkVolumes)}
+	}
 	if c.DropProbeHelper != nil {
 		if err := c.DropProbeHelper(ctx); err != nil {
 			return state.Outcome{State: "failed", Err: string(errParkHelper)}
@@ -192,7 +197,7 @@ func (c *Controller) runPark(ctx context.Context) state.Outcome {
 	if err := c.waitContainersGone(ctx, apps); err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkContainers)}
 	}
-	vols, err := c.handoffVolumes(ctx, apps)
+	vols, err := c.handoffVolumes(ctx, apps, externals)
 	if err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkVolumes)}
 	}
@@ -286,10 +291,49 @@ func (c *Controller) anyOwnedLive(containers []engine.InventoryContainer, claims
 	return false
 }
 
+// handoffExternals is every volume the Compose apps' stored files declare external. A claim can reserve such a name, but the
+// volume is the operator's: a move never copies or removes it. A Compose app whose files cannot be read fails the inventory,
+// as it cannot say which of its volumes are external.
+func (c *Controller) handoffExternals(ctx context.Context, apps []state.HandoffApp) (map[string]bool, error) {
+	externals := map[string]bool{}
+	for _, a := range apps {
+		if !a.Compose {
+			continue
+		}
+		m, err := c.recordedManifest(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		project := m.ComposeProject(c.Environment, a.Name)
+		if c.Compose == nil || c.StateDir == "" {
+			return nil, errComposeUnavailable
+		}
+		out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+		if err != nil {
+			return nil, errComposeConfig
+		}
+		var cfg composeConfigFile
+		if json.Unmarshal(out, &cfg) != nil {
+			return nil, errComposeConfig
+		}
+		for key, v := range cfg.Volumes {
+			if !v.external() {
+				continue
+			}
+			name := v.Name
+			if name == "" {
+				name = key
+			}
+			externals[name] = true
+		}
+	}
+	return externals, nil
+}
+
 // handoffVolumes is every volume the stopped environment leaves: the volumes it claims, the named volumes of its image
-// apps, and the volumes Compose made for its projects. Each carries its labels and creation time; a volume Docker does not
-// hold is left out.
-func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp) ([]state.HandoffVolume, error) {
+// apps, and the volumes Compose made for its projects, less the external ones. Each carries its labels and creation time; a
+// volume Docker does not hold is left out.
+func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp, externals map[string]bool) ([]state.HandoffVolume, error) {
 	he, ok := c.agentHostOr().(handoffEngine)
 	if !ok {
 		return nil, errors.New("volume inventory unavailable")
@@ -325,6 +369,9 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 	}
 	var vols []state.HandoffVolume
 	for _, name := range sortedKeys(names) {
+		if externals[name] {
+			continue
+		}
 		info, err := he.InspectVolume(ctx, name)
 		if statusIs(err, 404) {
 			continue

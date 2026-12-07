@@ -219,6 +219,33 @@ func TestParkCapturesComposePins(t *testing.T) {
 	}
 }
 
+// A volume the Compose file declares external is the operator's, not the environment's: the park leaves it out of the
+// volumes it records, so a move never copies or removes it, even when its name is claimed.
+func TestParkLeavesExternalVolumesOut(t *testing.T) {
+	f := newParkFixture(t)
+	f.runner.mu.Lock()
+	f.runner.config = `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"},{"type":"volume","source":"shared","target":"/shared"}]}},` +
+		`"volumes":{"data":{"name":"shop-test-db_data"},"shared":{"name":"team-shared","external":true}}}`
+	f.runner.mu.Unlock()
+	if err := f.store.AddClaims(context.Background(), []state.Claim{{Kind: state.ClaimVolume, Name: "team-shared"}}); err != nil {
+		t.Fatal(err)
+	}
+	if op := f.park("park"); op.State != "succeeded" {
+		t.Fatalf("park %s: %s", op.State, op.Err)
+	}
+	vols, err := f.store.HandoffVolumes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, v := range vols {
+		names = append(names, v.Name)
+	}
+	if !slices.Equal(names, []string{"demo-test-claimed", "demo-test_data", "shop-db_data"}) {
+		t.Fatalf("volumes %v, want the managed ones without the external team-shared", names)
+	}
+}
+
 // A park that failed after the Compose project went keeps the list it recorded first, pins included.
 func TestParkFailedMidwayKeepsAppList(t *testing.T) {
 	f := newParkFixture(t)
