@@ -260,14 +260,16 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 	}
 	arch := &backup.Archiver{Engine: f.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
 	f.h = NewDeploymentHandlerWithBackups(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil))
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// The server serves whatever f.h holds when a request comes, so a test can swap the handler, never the server.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.inflight.Add(1)
 		defer f.inflight.Done()
 		f.h.ServeHTTP(w, r)
 	}))
+	f.srv = srv
 	// A handler that writes the store returns before the store closes.
 	t.Cleanup(func() {
-		f.srv.Close()
+		srv.Close()
 		f.inflight.Wait()
 	})
 	return f
@@ -407,7 +409,6 @@ func TestHandoffArchiveCutsTheStreamOnFailure(t *testing.T) {
 
 	// An agent without backups has no archiver.
 	none := newTransferFixture(t, state.HandoffSource)
-	none.srv = httptest.NewServer(NewDeploymentHandlerWithBackups(none.cfg, nil, nil, none.ctrl, nil, nil, nil))
-	t.Cleanup(none.srv.Close)
+	none.h = NewDeploymentHandlerWithBackups(none.cfg, nil, nil, none.ctrl, nil, nil, nil)
 	wantRefusal(t, "archive without backups", none.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusServiceUnavailable, archivesDisabled)
 }
