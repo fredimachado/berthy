@@ -241,8 +241,10 @@ func (c *Controller) composePins(ctx context.Context, app, project string) (pins
 	if err != nil {
 		return nil, "", errComposeConfig
 	}
+	// A configuration with no service names none of the live containers: it is incomplete, not an app with nothing to pin
+	// (review S4-F7).
 	var cfg composeConfigFile
-	if json.Unmarshal(out, &cfg) != nil {
+	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
 		return nil, "", errComposeConfig
 	}
 	// The first container of each configured service by name, as Compose picks one.

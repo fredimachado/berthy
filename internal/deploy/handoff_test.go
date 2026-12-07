@@ -521,6 +521,24 @@ func TestPinCaptureRefusesReferenceToServiceWithoutContainer(t *testing.T) {
 	})
 }
 
+// A configuration with no service cannot say which live container is the app's: every container would be skipped and the
+// app recorded with no pin, so its start would skip up. The park is refused before it records anything (review S4-F7).
+func TestPinCaptureRefusesAConfigWithoutServices(t *testing.T) {
+	for _, cfg := range []string{`{}`, `null`, `{"services":{}}`} {
+		t.Run(cfg, func(t *testing.T) {
+			f := newParkFixture(t)
+			f.setConfig(cfg)
+			ctx := context.Background()
+			if _, err := f.ctrl.BeginPark(ctx, parkActor, parkFrom, parkTo, nil); err == nil {
+				t.Fatal("park of an app whose configuration has no service was accepted")
+			}
+			if _, ok, err := f.store.Handoff(ctx); err != nil || ok {
+				t.Fatalf("a refused park left a row: %v %v", ok, err)
+			}
+		})
+	}
+}
+
 // GET handoff/images reports, by app, whether a move can reproduce it, before anything is parked. Any pull_policy counts:
 // the handoff up passes --pull never (plan-39 R6-1). A Compose app that cannot be moved has its fixed reason.
 func TestHandoffImagesAcceptsAnyPullPolicy(t *testing.T) {
