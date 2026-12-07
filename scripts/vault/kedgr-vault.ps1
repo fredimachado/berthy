@@ -5,12 +5,76 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 
+class VaultFailure : Exception {
+    VaultFailure([string]$message) : base($message) {}
+}
+
 $usage = 'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]'
+$lockedMessage = 'the vault is locked: unlock it with bw, set BW_SESSION, then run this again'
+$notLoggedInMessage = 'bw is not logged in: log in and unlock with bw, set BW_SESSION, then run this again'
 
 function Exit-Usage([string]$Message) {
     [Console]::Error.WriteLine("kedgr-vault: $Message")
     [Console]::Error.WriteLine($usage)
     exit 2
+}
+
+function Exit-Vault([string]$Message) {
+    [Console]::Error.WriteLine("kedgr-vault: $Message")
+    exit 1
+}
+
+function Exit-Backfill {
+    [Console]::Error.WriteLine('kedgr-vault: bw failed with KeyIdBackfillError: this bw calls an endpoint that Vaultwarden does not serve yet (dani-garcia/vaultwarden#7750).')
+    Exit-Vault 'use bw 2026.8.0 with Vaultwarden until it does.'
+}
+
+function Invoke-Bw([string]$Step, [string[]]$Arguments, [string]$InputText) {
+    # A caller can opt into terminating errors for native exit codes.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $all = if ($PSBoundParameters.ContainsKey('InputText')) {
+        $InputText | & $bw --nointeraction @Arguments 2>&1
+    } else {
+        & $bw --nointeraction @Arguments 2>&1
+    }
+    $code = $LASTEXITCODE
+    if ($code -eq 0) {
+        return @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join "`n"
+    }
+    $err = @($all | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
+    if ($err.Contains('KeyIdBackfillError') -or $err.Contains('API call failed during user key id backfill')) { Exit-Backfill }
+    if ($err.Contains('Vault is locked.')) { Exit-Vault $lockedMessage }
+    if ($err.Contains('You are not logged in.')) { Exit-Vault $notLoggedInMessage }
+    if ($err.Contains('Premium status is required to use this feature.')) {
+        throw [VaultFailure]::new('the vault needs Premium or an organization for attachments')
+    }
+    throw [VaultFailure]::new("bw could not $Step (exit $code)")
+}
+
+function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
+    $message = "bw could not $Step (unexpected output)"
+    try {
+        $data = ConvertFrom-Json -InputObject $Text -AsHashtable -NoEnumerate
+    } catch {
+        throw [VaultFailure]::new($message)
+    }
+    if ($Shape -ceq 'status' -and $data -is [hashtable]) {
+        $status = $data['status']
+        # PowerShell can parse an ISO date string as DateTime. It is still a JSON string.
+        if ($status -is [string] -or $status -is [datetime]) { return $data }
+    }
+    throw [VaultFailure]::new($message)
+}
+
+function Require-Unlocked {
+    $text = Invoke-Bw 'report its status' @('status')
+    $status = ConvertFrom-BwJson 'report its status' $text 'status'
+    switch -CaseSensitive ($status['status']) {
+        'unlocked' {}
+        'unauthenticated' { Exit-Vault $notLoggedInMessage }
+        default { Exit-Vault $lockedMessage }
+    }
+    $null = Invoke-Bw 'sync the vault' @('sync')
 }
 
 function Invoke-Keys([string[]]$Rest) {
@@ -54,8 +118,33 @@ function Invoke-Keys([string[]]$Rest) {
             default { Exit-Usage 'unknown argument for keys' }
         }
     }
-    [Console]::Error.WriteLine('kedgr-vault: keys is not implemented yet')
-    exit 1
+    $bwCommand = Get-Command bw -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $bwCommand) { Exit-Vault 'bw is not on PATH: install the Bitwarden CLI' }
+    $bw = $bwCommand.Path
+    $homeDir = if ($IsWindows) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrEmpty($homeDir)) { Exit-Vault 'no home folder' }
+    $keyDir = Join-Path $homeDir '.kedgr' 'keys'
+    $keyCopy = Get-ChildItem -LiteralPath $keyDir -File -Force -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -cmatch '^kedgr\.[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9][a-z0-9-]{0,62}\.[0-9a-f]{16}\.key\z' -and
+            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            ($IsWindows -or $_.UnixStat.ItemType -eq 'File')
+        } |
+        Select-Object -First 1
+    if ($null -eq $keyCopy) { Exit-Vault "no key copies to save in $keyDir" }
+    try {
+        $work = [IO.Directory]::CreateTempSubdirectory('kedgr-vault-')
+    } catch {
+        exit 1
+    }
+    try {
+        Require-Unlocked
+        Exit-Vault 'keys is not implemented yet'
+    } catch [VaultFailure] {
+        Exit-Vault $_.Exception.Message
+    } finally {
+        Remove-Item -LiteralPath $work.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # The script can run in the caller's PowerShell process. Restore its settings
@@ -65,7 +154,8 @@ $oldOut = [Console]::OutputEncoding
 try {
     foreach ($name in 'BW_CLEANEXIT', 'BW_RESPONSE', 'BW_RAW', 'BW_PRETTY', 'BW_QUIET') {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $null)
+        # PowerShell can bind $null to an empty string, which newer .NET keeps.
+        [Environment]::SetEnvironmentVariable($name, [NullString]::Value)
     }
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
@@ -79,7 +169,11 @@ try {
 }
 finally {
     foreach ($name in $saved.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name])
+        if ($null -eq $saved[$name]) {
+            [Environment]::SetEnvironmentVariable($name, [NullString]::Value)
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $saved[$name])
+        }
     }
     [Console]::OutputEncoding = $oldOut
 }
