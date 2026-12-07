@@ -2,15 +2,86 @@ package deploy
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
+	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
+
+// The refusals of a handoff start (plan-39 A6-6), each answered with 409.
+const (
+	errStartState   Refusal = "the move is not starting its apps here"
+	errStartApp     Refusal = "the app is not waiting to start"
+	errStartRelease Refusal = "the release is not the app's recorded release"
+)
+
+// handoffStartKind is the operation that starts a recorded app of a move again on an arrived target or a restoring source
+// (amendments A8-5, A8-13). It runs the rollback execution; the gate admits it while the ordinary kinds are refused.
+const handoffStartKind = "handoff_start"
+
+// HandoffStart admits the start of the recorded app req.App at release req.TargetRelease for the move attempt, as an
+// operation of kind handoff_start (amendments A6-6, A8-3, A8-11). The row must be this attempt's, on an arrived target
+// without its seal or on a restoring source; the app must be recorded and not done; and the release must be the app's
+// Target release, with the recorded digest. The operation runs the rollback execution with the app's pins: up starts
+// only the services that had a container at park, each from its pin. A resend with the same request id returns the
+// operation admitted first.
+func (c *Controller) HandoffStart(ctx context.Context, actor Actor, req Request, attempt string) (state.Operation, error) {
+	req.Kind = "rollback"
+	// A resend returns the operation admitted first before any check: that start may since have moved the app's target
+	// release or marked it done. Pins are not part of the hash.
+	if req.RequestID != "" {
+		sum, err := requestSum(req)
+		if err != nil {
+			return state.Operation{}, err
+		}
+		op, err := c.Store.AdmissionForRequest(ctx, req.RequestID, actor.ID, sum)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return op, err
+		}
+	}
+	h, ok, err := c.Store.Handoff(ctx)
+	if err != nil {
+		return state.Operation{}, err
+	}
+	arrived := h.Side == state.HandoffTarget && h.Phase == state.HandoffArrived && !h.Completed()
+	restoring := h.Side == state.HandoffSource && h.Phase == state.HandoffRestoring
+	if !ok || h.Attempt != attempt || !arrived && !restoring {
+		return state.Operation{}, api.NewError(409, "conflict", string(errStartState), nil)
+	}
+	apps, err := c.Store.HandoffApps(ctx)
+	if err != nil {
+		return state.Operation{}, err
+	}
+	i := slices.IndexFunc(apps, func(a state.HandoffApp) bool { return a.Name == req.App })
+	if i < 0 || apps[i].Done {
+		return state.Operation{}, api.NewError(409, "conflict", string(errStartApp), nil)
+	}
+	a := apps[i]
+	if req.TargetRelease != c.HandoffTarget(ctx, a) {
+		return state.Operation{}, api.NewError(409, "conflict", string(errStartRelease), nil)
+	}
+	if chosen, err := c.selectRollback(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: req.TargetRelease}}); err != nil || chosen.Digest != a.Digest {
+		return state.Operation{}, api.NewError(409, "conflict", string(errStartRelease), nil)
+	}
+	op, _, err := c.Admit(ctx, actor, req.forHandoff(a.Pins))
+	return op, err
+}
+
+// HandoffTarget is the release a handoff start of a runs: the applied release when its digest is the recorded one, else
+// the recorded release. Under deploy.retain: 1 a handoff start may have retired the recorded id, and the applied one is
+// that start's durable result (plan-39 R5-2).
+func (c *Controller) HandoffTarget(ctx context.Context, a state.HandoffApp) int64 {
+	if rel, err := c.Store.Applied(ctx, a.Name); err == nil && rel.Digest == a.Digest {
+		return rel.ID
+	}
+	return a.Release
+}
 
 // errNotRunning refuses a move's step that needs an app running now on this server (plan-39 N39-5). The routes answer it
 // with 409.

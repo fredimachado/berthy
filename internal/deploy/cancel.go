@@ -214,7 +214,7 @@ const errCancelled = "operation cancelled"
 // cancelRefusal is why an operation of this kind is never cancelled, or "" for a kind that can be.
 func cancelRefusal(kind string) string {
 	switch kind {
-	case "deploy", "rollback", "run":
+	case "deploy", "rollback", "run", handoffStartKind:
 		return ""
 	}
 	article := "a "

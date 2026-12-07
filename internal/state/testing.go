@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -62,8 +63,16 @@ func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
 
 // SetHandoffAppForTest records one app of the environment's move, as a test needs it, for example on an arrived target.
 func (s *Store) SetHandoffAppForTest(ctx context.Context, a HandoffApp) error {
-	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,done) VALUES(?,?,?,?,?,?,?,'{}',?)`,
-		s.env, a.Name, a.Ordinal, a.Release, a.Digest, boolInt(a.Compose), a.Image, boolInt(a.Done))
+	pins := []byte("{}")
+	if a.Pins != nil {
+		var err error
+		if pins, err = json.Marshal(a.Pins); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,stateful,pulled,done,restarted,since,start_mark) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		s.env, a.Name, a.Ordinal, a.Release, a.Digest, boolInt(a.Compose), a.Image, pins, boolInt(a.Stateful), boolInt(a.Pulled), boolInt(a.Done),
+		boolInt(a.Restarted), a.Since.UnixMilli(), a.StartMark)
 	return err
 }
 

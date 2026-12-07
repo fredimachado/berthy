@@ -67,6 +67,18 @@ func (req Request) forHandoff(pins map[string]string) Request {
 	return req
 }
 
+// admissionKind is the kind req is admitted, gated and dispatched as. A handoff start is a rollback that runs under its own
+// kind (amendments A8-5, A8-13).
+func (req Request) admissionKind() string {
+	switch {
+	case req.handoffServices != nil:
+		return handoffStartKind
+	case req.Kind == "":
+		return "deploy"
+	}
+	return req.Kind
+}
+
 // ForMove returns req as the park of the move attempt from from to to. Only Controller.Park sets it.
 func (req Request) ForMove(attempt, from, to string) Request {
 	req.move = attempt + "\x00" + from + "\x00" + to
@@ -556,7 +568,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if req.AllowRecreate && !actor.Admin {
 		return state.Operation{}, false, errAllowRecreateAdmin
 	}
-	if (req.Kind == "park" || req.Kind == handoffPullKind) && !actor.Admin {
+	if (req.Kind == "park" || req.Kind == handoffPullKind || req.handoffServices != nil) && !actor.Admin {
 		return state.Operation{}, false, errors.New("administrator required")
 	}
 	sum, err := requestSum(req)
@@ -573,7 +585,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 		}
 		// A handoff refuses what it does not admit before any check that needs a manifest or Docker; Store.Admit refuses
 		// it again in its own transaction.
-		if err := c.Store.AdmissionGate(ctx, req.Kind); err != nil {
+		if err := c.Store.AdmissionGate(ctx, req.admissionKind()); err != nil {
 			return state.Operation{}, false, err
 		}
 	}
@@ -685,10 +697,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if c.Store == nil {
 		return state.Operation{}, false, errors.New("state unavailable")
 	}
-	kind := req.Kind
-	if kind == "" {
-		kind = "deploy"
-	}
+	kind := req.admissionKind()
 	op, created, err := c.Store.Admit(ctx, state.Admission{RequestID: req.RequestID, ActorID: actor.ID, ActorName: actor.Name, Remote: actor.Remote, Kind: kind, App: req.App, Commit: req.Commit, Modified: req.Modified, RequestHash: sum, PublicRequest: public, ExpectedApplied: req.ExpectedApplied, Run: req.run})
 	if err != nil || !created {
 		return op, created, err
@@ -696,7 +705,7 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	logger := c.OperationLogger(op)
 	c.started(logctx.With(ctx, logger), op, req)
 	switch kind {
-	case "deploy", "rollback":
+	case "deploy", "rollback", handoffStartKind:
 		c.start(op.ID, logger, func(run context.Context) { c.execute(run, op, actor, req) })
 	case "ingress":
 		c.start(op.ID, logger, func(run context.Context) {

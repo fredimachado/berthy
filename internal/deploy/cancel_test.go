@@ -1019,3 +1019,10 @@ func TestCancelOfAComposeDeployIsRefusedOnceTheProjectChanges(t *testing.T) {
 		t.Fatalf("operation %s %q crossed %q", got.State, got.Err, got.NoReturn)
 	}
 }
+
+// A handoff start runs the rollback execution, so it can be cancelled as a rollback can (plan-39 A8-13).
+func TestCancelAcceptsAHandoffStart(t *testing.T) {
+	if reason := cancelRefusal(handoffStartKind); reason != "" {
+		t.Fatalf("handoff start: %q, want it cancellable", reason)
+	}
+}

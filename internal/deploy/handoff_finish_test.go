@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/state"
 )
@@ -152,4 +156,174 @@ func (f *parkFixture) editServices(app string, edit func(map[string]any) bool) {
 		kept = append(kept, s)
 	}
 	b.services = kept
+}
+
+// moveAttempt is the attempt of the move the finish tests record.
+const moveAttempt = "00112233445566ff"
+
+// recordMove records the start fixture's environment as a move at phase on side, with db, its applied release and its pins
+// as the one recorded app.
+func (f *startFixture) recordMove(phase state.HandoffPhase, side state.HandoffSide) state.HandoffApp {
+	f.t.Helper()
+	ctx := context.Background()
+	rel, err := f.ctrl.Store.Applied(ctx, "db")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	h := state.Handoff{Phase: phase, Side: side, Attempt: moveAttempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.ctrl.Store.SetHandoffForTest(ctx, h); err != nil {
+		f.t.Fatal(err)
+	}
+	a := state.HandoffApp{Name: "db", Release: rel.ID, Digest: rel.Digest, Compose: true, Pins: startPins, Since: time.Now()}
+	if err := f.ctrl.Store.SetHandoffAppForTest(ctx, a); err != nil {
+		f.t.Fatal(err)
+	}
+	return a
+}
+
+// handoffStart asks for a handoff start of db's release in attempt with request id, and waits in fake time for the
+// operation it admits. It returns the operation as it ended, or the refusal.
+func (f *startFixture) handoffStart(attempt string, release int64, id string) (state.Operation, error) {
+	f.t.Helper()
+	var op state.Operation
+	var refused error
+	synctest.Test(f.t, func(t *testing.T) {
+		admitted, err := f.ctrl.HandoffStart(t.Context(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: id, App: "db", TargetRelease: release}}, attempt)
+		if err != nil {
+			refused = err
+			return
+		}
+		// A failure-only watchdog, in fake time and far past the deploy timeout.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		if err := f.ctrl.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if op, err = f.ctrl.Store.Operation(ctx, admitted.ID); err != nil || op.State == "running" {
+			t.Fatalf("operation %+v %v, want it ended", op, err)
+		}
+	})
+	if f.t.Failed() {
+		f.t.FailNow()
+	}
+	return op, refused
+}
+
+// wantConflict asserts that err is the 409 refusal want.
+func wantConflict(t *testing.T, what string, err error, want string) {
+	t.Helper()
+	var public *api.Error
+	if !errors.As(err, &public) || public.Status != 409 || public.Message != want {
+		t.Fatalf("%s: %v, want the 409 refusal %q", what, err, want)
+	}
+}
+
+// A handoff start runs only for the row's own attempt, on an arrived target before its seal or a restoring source, for a
+// recorded app that is not done, and for the app's target release. It admits an operation of kind handoff_start that
+// records the request id, and a resend with the same id returns that operation (plan-39 A6-6, A8-3, A8-5, A8-11).
+func TestHandoffStartIsAttemptBound(t *testing.T) {
+	t.Run("refusals", func(t *testing.T) {
+		f := newStartFixture(t, false)
+		a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+		_, err := f.handoffStart("ffeeddccbbaa9988", a.Release, "start-1")
+		wantConflict(t, "another attempt", err, string(errStartState))
+		_, err = f.handoffStart(moveAttempt, a.Release+100, "start-2")
+		wantConflict(t, "another release", err, string(errStartRelease))
+
+		a.Done = true
+		if err := f.ctrl.Store.SetHandoffAppForTest(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.handoffStart(moveAttempt, a.Release, "start-3")
+		wantConflict(t, "a done app", err, string(errStartApp))
+
+		sealed := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: moveAttempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443",
+			Since: time.Now(), Completion: []byte("sealed"), CompletionAttempt: moveAttempt, CompletionFrom: "10.0.0.1:7443", CompletionTo: "10.0.0.2:7443"}
+		if err := f.ctrl.Store.SetHandoffForTest(context.Background(), sealed); err != nil {
+			t.Fatal(err)
+		}
+		a.Done = false
+		if err := f.ctrl.Store.SetHandoffAppForTest(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.handoffStart(moveAttempt, a.Release, "start-4")
+		wantConflict(t, "a sealed target", err, string(errStartState))
+
+		parked := sealed
+		parked.Phase, parked.Completion, parked.CompletionAttempt = state.HandoffParked, nil, ""
+		if err := f.ctrl.Store.SetHandoffForTest(context.Background(), parked); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.handoffStart(moveAttempt, a.Release, "start-5")
+		wantConflict(t, "a parked target", err, string(errStartState))
+		if runs := f.composeRuns("up"); len(runs) != 0 {
+			t.Fatalf("a refused start ran up %v", runs)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		phase state.HandoffPhase
+		side  state.HandoffSide
+	}{
+		{"arrived target", state.HandoffArrived, state.HandoffTarget},
+		{"restoring source", state.HandoffRestoring, state.HandoffSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStartFixture(t, false)
+			f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+			a := f.recordMove(tc.phase, tc.side)
+			op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+			if err != nil || op.Kind != handoffStartKind || op.RequestID != "start-1" || op.State != "succeeded" {
+				t.Fatalf("start %+v %v, want a succeeded %s with its request id", op, err, handoffStartKind)
+			}
+			if args := f.upArgs(); !slices.Contains(args, "--no-deps") {
+				t.Fatalf("up %v, want the handoff start's up", args)
+			}
+			again, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+			if err != nil || again.ID != op.ID {
+				t.Fatalf("resend %+v %v, want operation %s", again, err, op.ID)
+			}
+			// The gate refuses an ordinary rollback while the move is unfinished.
+			_, _, err = f.ctrl.Admit(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "back", App: "db", Kind: "rollback", TargetRelease: a.Release}})
+			if !errors.Is(err, state.ErrArriving) && !errors.Is(err, state.ErrRestoring) {
+				t.Fatalf("ordinary rollback: %v, want the gate's refusal", err)
+			}
+		})
+	}
+}
+
+// An agent that restarts while a handoff start runs recovers it as it recovers a Compose rollback, though the move's gate
+// is closed to ordinary operations: the operation ends interrupted and frees the lock, and no Compose command runs (plan-39
+// A8-13).
+func TestHandoffStartRecoveredAfterRestart(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, s := composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
+	ctx := context.Background()
+	h := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: moveAttempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := s.SetHandoffForTest(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "crash", ActorID: "admin", Kind: handoffStartKind, App: "db", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: composeRunOrdinal, Kind: "compose", Name: "shop-test-db", Desired: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkStep(ctx, op.ID, composeRunOrdinal, "issued", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Operation(ctx, op.ID)
+	if err != nil || got.Kind != handoffStartKind || got.State != "interrupted" || got.Err != "compose deploy interrupted" {
+		t.Fatalf("operation %+v: %v", got, err)
+	}
+	if _, err = s.Active(ctx); err == nil {
+		t.Fatal("the interrupted handoff start kept the lock")
+	}
+	if runner.upRuns() != 0 {
+		t.Fatal("recovery ran a Compose command")
+	}
 }
