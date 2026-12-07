@@ -1005,6 +1005,8 @@ The scoped doctor response has `checks` and, when a store is available, an addit
 | `token revoke <name> [--dry-run]` | Remove a token made through the API; it is refused at its next request (`admin` scope, never an agent token) | Yes |
 | `agent token --project <project> -e <env> [--agent] [--name <name>] [--scope read\|deploy\|admin] [--config <file>]` | Make a token offline and print it once, with its digest and the object to paste into the `tokens` list of the agent's configuration, and a `context add` line for another machine; it needs no agent and no network | No |
 
+For `describe` and `logs`, a bare name matches a managed app key first and a Docker name second, and `image:NAME`, `swarm:NAME` or `compose:NAME` selects a workload by its reference.
+
 ### TUI
 
 `kedgr ui [-e <env>] [--project <project>] [--config <cli config>]` opens a full-screen live view built for reading first. It reads the same configuration and token as every other command, so a `read` token shows every view; the token is never drawn, logged or written. It needs a terminal on standard input and output and refuses to start without one. It is built with the Charm libraries (Bubble Tea, Bubbles, Lip Gloss, Huh for the confirmations and Glamour for the plans) and works at 80×24 and up; a smaller terminal gets a notice. Colours follow the terminal's light or dark background, and `NO_COLOR` turns them off: every state also has a glyph and a word, so nothing depends on colour.
@@ -1017,8 +1019,8 @@ The picker reads up to four configured contexts concurrently, with each context'
 
 The header shows the environment, a badge when it is protected, and the host. Four tabs hold the views:
 
-- **Apps.** A table of the apps with kind, roles, replicas (running/desired), health (`●` healthy, `◐` starting, `✖` unhealthy, `○` none), version (image tag or short digest) and the age of the oldest newest backup, red when the last run failed. `/` filters by name. `enter` opens the detail of the app: its roles and replicas (state, health, restarts, out-of-memory kills), the last ten deploys with the reason of a failed one, its jobs and its backups. `l` follows its logs.
-- **Logs.** A filterable picker of apps, then the followed logs of the chosen app: the last 200 lines and what comes, with the time, the source (role and the first 6 characters of the container id, such as `web.f77449`) and the stream (stderr is tinted). `f` pauses and resumes following, which also pauses when you scroll up. `p` shows the lines of one source at a time: all, then each source in the order first seen, then all again. The pane sanitizes each message to remove escape and control sequences. It shows up to the first 2 KiB of sanitized text, followed by `…[truncated]` if it cuts the text. `/` greps the full retained message with a regular expression (smart case) across the newest 5 000 lines. A line must pass both the replica filter and the grep. `esc` clears both. `kedgr logs <app> --json` returns the full retained text for copying. A dropped stream reconnects with a growing wait and asks only for the lines it has not seen.
+- **Apps.** A table of the apps with kind, roles, replicas (running/desired), health (`●` healthy, `◐` starting, `✖` unhealthy, `○` none), version (image tag or short digest) and the age of the oldest newest backup, red when the last run failed. `/` filters by name. `enter` opens the detail of the app: its roles and replicas (state, health, restarts, out-of-memory kills), its jobs and its backups. When the agent reports ownership, the last ten deploys and the reasons for failures appear only for managed apps. Older agents without ownership metadata use the workload name for history and actions. `l` follows its logs.
+- **Logs.** The picker uses the same names as Apps and shows the Compose project when it differs from the app label. It filters by either name. Selecting an app follows its logs: the last 200 lines and what comes, with the time, the source (role and the first 6 characters of the container id, such as `web.f77449`) and the stream (stderr is tinted). `f` pauses and resumes following, which also pauses when you scroll up. `p` shows the lines of one source at a time: all, then each source in the order first seen, then all again. The pane sanitizes each message to remove escape and control sequences. It shows up to the first 2 KiB of sanitized text, followed by `…[truncated]` if it cuts the text. `/` greps the full retained message with a regular expression (smart case) across the newest 5 000 lines. A line must pass both the replica filter and the grep. `esc` clears both. `kedgr logs <app> --json` returns the full retained text for copying. A dropped stream reconnects with a growing wait and asks only for the lines it has not seen.
 - **Server.** Meters for CPU, memory, swap and every mount, the load, the network and disk traffic, a sparkline of the CPU of the last minutes, the Docker disk usage, and the containers sorted by CPU with their memory, network and block I/O.
 - **Approvals.** The changes AI agents have asked for, the ones that wait first, with who asked and the time left. `enter` shows the request and its plan, and a countdown while it waits; a token without the `deploy` scope sees that the plan is hidden.
 
@@ -1033,8 +1035,8 @@ The status line shows the connection (a spinner while a request is under way; `a
 | `f` | Follow logs on or off |
 | `p` | In the logs, show one replica's lines, then the next, then all |
 | `l` | Logs of the selected app |
-| `R` | Restart the selected app (a role picker first when an image app has several roles) |
-| `b` | Roll back the selected app (a picker of the earlier successful releases first) |
+| `R` | Restart the selected managed app (a role picker first when an image app has several roles) |
+| `b` | Roll back the selected managed app (a picker of the earlier successful releases first) |
 | `a`, `x` | Approve, reject the selected pending request on the Approvals tab |
 | `r` | Refresh now |
 | `?` | Help |
@@ -1042,7 +1044,7 @@ The status line shows the connection (a spinner while a request is under way; `a
 
 The views read the agent API: the apps every 3 seconds, the lock and the number of pending approvals every 5, the approvals every 5 while their tab is open, the history of an app when its detail opens and every 10 seconds after, `df` every 30 seconds on the Server tab, and two event streams (`logs?follow=1` and `stats?watch=1`) that run only while their tab is open. The views only read: a change is made only through an action, below.
 
-**Actions.** `R` restarts the app under the cursor or the open one, `b` rolls it back, and on the Approvals tab `a` approves and `x` rejects the selected pending request. The keys show in the footer only where they apply. Every action goes through one overlay and nothing is sent before the person confirms in it:
+**Actions.** `R` restarts the selected or open managed app, and `b` rolls it back. When the agent marks a workload unmanaged, both keys show `restart and roll back act only on apps Kedgr deploys` in the status line. On the Approvals tab `a` approves and `x` rejects the selected pending request. The footer lists the keys for the current view. Every action goes through one overlay and nothing is sent before the person confirms in it:
 
 1. **Plan.** A restart or a roll back asks the agent for the same request with `dry_run` set, which is the plan `--dry-run` prints; an approval or a rejection reads the requests again and refuses at once when the request is no longer pending or has expired. A roll back first asks which release, in a list of the earlier successful releases from the app's history (id, tag when there is one, short digest, commit, age), the previous one chosen; a restart of an image app with several roles asks which role (the agent restarts one role at a time; a Compose app restarts as a whole).
 2. **Confirm.** The plan is drawn as Markdown with Glamour in the colours of the interface, inside a scrolling pane: the facts (app, image and its whole digest, roles, what will happen), what the plan changes when it has a diff, and the full plan as JSON. The detail of an approval on the Approvals tab shows what changes as lines above the rest of the plan, coloured by their mark. Every string of the agent goes into the document inside a code span, so nothing in it can be formatting. For an approval the overlay also shows who asked, how long ago, and a live countdown to the expiry. A Huh confirmation follows, with Cancel as the default. On a protected environment a roll back and an approval also ask for the environment's name, typed exactly (it is case sensitive), in the same form: the confirmation cannot be reached before the name is right. A rejection asks for an optional reason of up to 200 characters. `esc` cancels at any time before the confirmation and sends nothing; the overlay takes every key while it is open.
@@ -1062,8 +1064,8 @@ Tool names follow those of the Aspire MCP server, so an AI agent can ask a deplo
 | Tool | Maps to | Inputs |
 | --- | --- | --- |
 | `list_resources` | `ps --all` | none |
-| `describe_resource` | `describe` | `resource_name`, which may be `image:NAME`, `swarm:NAME` or `compose:NAME` |
-| `list_console_logs` | `logs`, without `--follow` | `resource_name`; `role`, `since`, `grep`; `tail` (default 200, at most 1000) |
+| `describe_resource` | `describe` | `resource_name` (app key or Docker name, with `image:`, `swarm:` or `compose:` for the workload behind a shared name) |
+| `list_console_logs` | `logs`, without `--follow` | `resource_name` (same name forms as `describe_resource`); `role`, `since`, `grep`; `tail` (default 200, at most 1000) |
 | `get_stats` | `stats` and `df` | none; the result has `stats` and `df` |
 | `list_deploys` | `history` | `resource_name`; failed deploys carry their `operation_id` and reason |
 | `get_deploy_diagnostics` | `diagnostics` | `operation_id` of a failed deploy (needs the `deploy` scope: a `read` token gets the agent's 403 as a tool error) |

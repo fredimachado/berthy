@@ -1663,7 +1663,7 @@ kedgr ps       -e prod
 kedgr describe api -e prod
 ```
 
-`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Kedgr app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). When a name is ambiguous (a Swarm service and a Compose project with the same name), write `image:api`, `swarm:api` or `compose:api`.
+`ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Kedgr app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). Pass the name in the App column to `describe` or `logs`. If an app key and another workload's Docker name are the same, the bare name selects the managed app. Use `swarm:NAME` or `compose:NAME` for the other workload. If two unmanaged workloads share a name, qualify it with `image:`, `swarm:` or `compose:`.
 
 For example, this table shows an image app named `web` scaled to zero:
 
@@ -3053,8 +3053,8 @@ The tools:
 | Tool | Same as | Inputs |
 | --- | --- | --- |
 | `list_resources` | `ps --all` | none |
-| `describe_resource` | `describe` | `resource_name` (`image:`, `swarm:` or `compose:` prefix when ambiguous) |
-| `list_console_logs` | `logs` (no follow) | `resource_name`; `role`, `since`, `grep`, `tail` (default 200, at most 1000) |
+| `describe_resource` | `describe` | `resource_name` (app key or Docker name, with `image:`, `swarm:` or `compose:` for the workload behind a shared name) |
+| `list_console_logs` | `logs` (no follow) | `resource_name` (same name forms as `describe_resource`); `role`, `since`, `grep`, `tail` (default 200, at most 1000) |
 | `get_stats` | `stats` and `df` | none |
 | `list_deploys` | `history` | `resource_name` |
 | `get_deploy_diagnostics` | `diagnostics` | `operation_id` (needs a `deploy` token) |
@@ -3108,8 +3108,8 @@ The header shows the environment, a badge when it is protected, and the host. Fo
 
 | Tab | What it shows |
 | --- | --- |
-| **Apps** | Managed apps appear by default; `a` toggles all visible workloads. The scope is shared with the Logs picker, and the pane title shows it. App is the managed key or the Docker name for an unmanaged workload; the wide table also shows Docker name, kind, roles, replicas (running/desired), health (`●` healthy, `◐` starting, `✖` unhealthy, `○` none), version and backup age. `/` filters by app or Docker name. `enter` opens details with the full service names or Compose project, replicas, deploys, jobs and backups. Scroll to see long names at narrow widths. `l` follows logs. Older agents without ownership metadata show all workloads. |
-| **Logs** | A picker of apps shares the Apps scope; `a` toggles managed apps and all visible workloads in the picker. Selecting an app follows its logs: the last 200 lines and what comes, with time, source (role and the first 6 characters of the container id, such as `web.f77449`) and stream (stderr is tinted). `f` pauses and resumes following. `p` shows one replica's lines, then the next one's, then all of them. The pane shows up to the first 2 KiB of each message's sanitized text, followed by `…[truncated]` if it cuts the text. `/` greps the full retained message with a regular expression (smart case) over the last 5,000 lines. To copy the full retained text, use `kedgr logs <app> --json`. A dropped stream reconnects by itself. |
+| **Apps** | Managed apps appear by default; `a` toggles all visible workloads. The scope is shared with the Logs picker, and the pane title shows it. App is the managed key or the Docker name for an unmanaged workload; the wide table also shows Docker name, kind, roles, replicas (running/desired), health (`●` healthy, `◐` starting, `✖` unhealthy, `○` none), version and backup age. `/` filters by app or Docker name. `enter` opens details with the full service names or Compose project, replicas, jobs and backups. When the agent reports ownership, deploy history appears only for managed apps. When the agent marks a workload unmanaged, `R` and `b` show the status note `restart and roll back act only on apps Kedgr deploys`. Scroll to see long names at narrow widths. `l` follows logs. Older agents without ownership metadata show all workloads and use their Docker names for history and actions. |
+| **Logs** | The picker shares the Apps scope and uses the same names as Apps. It shows the Compose project when it differs from the app label and accepts either name in its filter. `a` toggles managed apps and all visible workloads in the picker. Selecting an app follows its logs: the last 200 lines and what comes, with time, source (role and the first 6 characters of the container id, such as `web.f77449`) and stream (stderr is tinted). `f` pauses and resumes following. `p` shows one replica's lines, then the next one's, then all of them. The pane shows up to the first 2 KiB of each message's sanitized text, followed by `…[truncated]` if it cuts the text. `/` greps the full retained message with a regular expression (smart case) over the last 5,000 lines. To copy the full retained text, use `kedgr logs <app> --json`. A dropped stream reconnects by itself. |
 | **Server** | Meters for CPU, memory, swap and every mount, load, network and disk traffic, a CPU sparkline, Docker's disk usage, and containers sorted by CPU. |
 | **Approvals** | The changes AI agents asked for, those that wait first, with who asked and the time left. `enter` shows the request and its plan, and a countdown. |
 
@@ -3124,8 +3124,8 @@ The status line shows the connection (`agent unreachable — retrying in 4s` whe
 | `f` | Follow logs on or off |
 | `p` | In the logs, show one replica's lines, then the next, then all |
 | `l` | Logs of the selected app |
-| `R` | Restart the selected app (a role picker first when an image app has several roles) |
-| `b` | Roll back the selected app (a picker of the earlier successful releases first) |
+| `R` | Restart the selected managed app (a role picker first when an image app has several roles) |
+| `b` | Roll back the selected managed app (a picker of the earlier successful releases first) |
 | `a`, `x` | Approve, reject the selected pending request on the Approvals tab |
 | `r` | Refresh now |
 | `?` | Help |
