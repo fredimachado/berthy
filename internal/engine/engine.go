@@ -27,7 +27,12 @@ type Engine struct {
 	// hub reads Docker's event feed for the callers of Watch. It is set by NewEventHub before anything watches; nil means no
 	// events, and callers poll.
 	hub *EventHub
+	// hosts is the lookup New builds, holding this Engine as the one host of the agent's server.
+	hosts *Hosts
 }
+
+// agentServerName names the agent's server in an Engine that New builds, until New is given the server's name.
+const agentServerName = "agent"
 
 // inspectWorkers is the number of concurrent container inspects in FillReplicaDetails.
 // It also sizes the idle connection pool per host so each worker can reuse a
@@ -38,9 +43,35 @@ func New(socket string) *Engine {
 	if socket == "" {
 		socket = "/var/run/docker.sock"
 	}
-	return newEngine(func(ctx context.Context) (net.Conn, error) {
+	e := newEngine(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	})
+	e.hosts = &Hosts{agent: agentServerName, byName: map[string]Host{agentServerName: e}}
+	return e
+}
+
+// Cluster is the engine's Swarm manager API. A nil Engine has none.
+func (e *Engine) Cluster() Cluster {
+	if e == nil {
+		return nil
+	}
+	return e
+}
+
+// Hosts is the engine's lookup of each server's Docker host.
+func (e *Engine) Hosts() *Hosts {
+	if e == nil {
+		return nil
+	}
+	return e.hosts
+}
+
+// appHosts is the lookup Apps reads. An Engine built without New, as this package's tests build one, is the only host.
+func (e *Engine) appHosts() *Hosts {
+	if e.hosts != nil {
+		return e.hosts
+	}
+	return &Hosts{agent: agentServerName, byName: map[string]Host{agentServerName: e}}
 }
 
 // newEngine builds an Engine whose connections come from dial. Tests in this package pass a TCP loopback dialer.
@@ -150,43 +181,80 @@ type inspect struct {
 	}
 }
 
-// Apps lists the Swarm services and Compose projects, each replica with its container's details. The daemon's containers
-// are listed before the services.
+// Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
+// that runs it reports them. Every host's containers are listed before the cluster's services.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
-	inv, err := e.ReplicaInventory(ctx)
-	if err != nil {
-		return nil, err
+	hs := e.appHosts()
+	servers := hs.Servers()
+	inventories := make(map[string]HostReplicas, len(servers))
+	for _, server := range servers {
+		h, err := hs.Host(server)
+		if err != nil {
+			return nil, err
+		}
+		if inventories[server], err = h.ReplicaInventory(ctx); err != nil {
+			return nil, err
+		}
 	}
-	swarm, _, err := e.swarmApps(ctx)
+	swarm, taskNodes, err := e.swarmApps(ctx)
 	if err != nil {
 		return nil, err
 	}
 	apps := map[string]*api.App{}
+	// The server of each replica: a Swarm replica by its task ID, a Compose replica by its container ID.
+	taskServer, containerServer := map[string]string{}, map[string]string{}
 	for i := range swarm {
 		a := &swarm[i]
 		apps["swarm:"+a.Ref.Name] = a
 		for ri := range a.Roles {
 			for pi := range a.Roles[ri].Replicas {
-				if r := &a.Roles[ri].Replicas[pi]; r.ContainerID == "" {
-					r.ContainerID = inv.TaskContainers[r.TaskID]
+				r := &a.Roles[ri].Replicas[pi]
+				server, err := hs.ServerOf(ctx, taskNodes[r.TaskID])
+				if err != nil {
+					return nil, err
+				}
+				taskServer[r.TaskID] = server
+				if r.ContainerID == "" {
+					r.ContainerID = inventories[server].TaskContainers[r.TaskID]
 				}
 			}
 		}
 	}
-	for _, c := range inv.Compose {
-		addComposeApp(apps, c)
+	for _, server := range servers {
+		for _, c := range inventories[server].Compose {
+			for _, role := range c.Roles {
+				for _, r := range role.Replicas {
+					containerServer[r.ContainerID] = server
+				}
+			}
+			addComposeApp(apps, c)
+		}
 	}
 	// Pointers are taken only now, after every append, so they cannot go stale.
-	var targets []*api.Replica
+	targets := map[string][]*api.Replica{}
 	for _, a := range apps {
 		for ri := range a.Roles {
 			for pi := range a.Roles[ri].Replicas {
-				targets = append(targets, &a.Roles[ri].Replicas[pi])
+				r := &a.Roles[ri].Replicas[pi]
+				server := containerServer[r.ContainerID]
+				if r.TaskID != "" {
+					server = taskServer[r.TaskID]
+				}
+				targets[server] = append(targets[server], r)
 			}
 		}
 	}
-	if err := e.FillReplicaDetails(ctx, targets); err != nil {
-		return nil, err
+	for _, server := range servers {
+		if len(targets[server]) == 0 {
+			continue
+		}
+		h, err := hs.Host(server)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.FillReplicaDetails(ctx, targets[server]); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]api.App, 0, len(apps))
 	for _, a := range apps {

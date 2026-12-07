@@ -1,0 +1,103 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+func TestHostsLookup(t *testing.T) {
+	a, b := &Engine{}, &Engine{}
+	if _, err := HostsOf("a", map[string]Host{"b": b}); err == nil {
+		t.Fatal("HostsOf accepted an agent server that has no host")
+	}
+	if _, err := HostsOf("a", map[string]Host{"a": a, "": b}); err == nil {
+		t.Fatal("HostsOf accepted an empty server name")
+	}
+	if _, err := HostsOf("", map[string]Host{"": a}); err == nil {
+		t.Fatal("HostsOf accepted an empty agent server name")
+	}
+	hs, err := HostsOf("a", map[string]Host{"b": b, "a": a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs.AgentServer() != "a" {
+		t.Fatalf("agent server %q, want a", hs.AgentServer())
+	}
+	if h, err := hs.Host("b"); err != nil || h != Host(b) {
+		t.Fatalf("Host(b) = %v, %v; want b's host", h, err)
+	}
+	if h, err := hs.Host("a"); err != nil || h != Host(a) {
+		t.Fatalf("Host(a) = %v, %v; want a's host", h, err)
+	}
+	h, err := hs.Host("x")
+	var unknown *UnknownServerError
+	if h != nil || !errors.As(err, &unknown) || unknown.Server != "x" || err.Error() != "unknown server x" {
+		t.Fatalf("Host(x) = %v, %v; want *UnknownServerError for x", h, err)
+	}
+	servers := hs.Servers()
+	if !slices.Equal(servers, []string{"a", "b"}) {
+		t.Fatalf("servers %v, want [a b]", servers)
+	}
+	servers[0] = "z"
+	if again := hs.Servers(); !slices.Equal(again, []string{"a", "b"}) {
+		t.Fatalf("servers after the caller changed its copy: %v", again)
+	}
+}
+
+// Transitional: slice 2a deletes this test, and its three ServerOf tests replace it.
+func TestServerOfIsTheAgentUntilNodesAreRead(t *testing.T) {
+	hs, err := HostsOf("a", map[string]Host{"a": &Engine{}, "b": &Engine{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"n1", "n2", ""} {
+		if got, err := hs.ServerOf(context.Background(), id); err != nil || got != "a" {
+			t.Fatalf("ServerOf(%q) = %q, %v; want a", id, got, err)
+		}
+	}
+}
+
+func methodNames(t reflect.Type) map[string]bool {
+	names := map[string]bool{}
+	for i := 0; i < t.NumMethod(); i++ {
+		names[t.Method(i).Name] = true
+	}
+	return names
+}
+
+var (
+	clusterType = reflect.TypeOf((*Cluster)(nil)).Elem()
+	hostType    = reflect.TypeOf((*Host)(nil)).Elem()
+)
+
+func TestScopesAreDisjoint(t *testing.T) {
+	host := methodNames(hostType)
+	for name := range methodNames(clusterType) {
+		if host[name] {
+			t.Errorf("%s is both a Cluster and a Host method", name)
+		}
+	}
+}
+
+// Transitional: slice 1d replaces this test with TestEngineIsNotAHost and compile-time checks on manager and daemon.
+func TestEngineMethodsAreClassified(t *testing.T) {
+	engine := reflect.TypeOf((*Engine)(nil))
+	if !engine.Implements(clusterType) || !engine.Implements(hostType) {
+		t.Fatalf("*Engine implements Cluster %t, Host %t; want both", engine.Implements(clusterType), engine.Implements(hostType))
+	}
+	known := methodNames(clusterType)
+	for name := range methodNames(hostType) {
+		known[name] = true
+	}
+	for _, name := range []string{"Apps", "Cluster", "Hosts", "Get", "Watch", "EventsLive"} {
+		known[name] = true
+	}
+	for name := range methodNames(engine) {
+		if !known[name] {
+			t.Errorf("*Engine.%s is neither a Cluster nor a Host method", name)
+		}
+	}
+}
