@@ -1026,3 +1026,37 @@ func TestNewNeedsBase64(t *testing.T) {
 		t.Skip("sh is unavailable")
 	}
 }
+
+// TestNewRefusesAFailedEncoding checks that a base64 that fails or prints nothing stops the sh
+// script before the write: an empty encoding would pass the UTF-8 check and store an empty value.
+func TestNewRefusesAFailedEncoding(t *testing.T) {
+	t.Parallel()
+	ran := false
+	for _, s := range scripts(t) {
+		if s.name != "sh" {
+			continue
+		}
+		ran = true
+		// "fails" prints a valid encoding of "ABC" before failing, so only base64's status can catch it.
+		for name, body := range map[string]string{"fails": "echo QUJD; exit 1", "prints nothing": "exit 0"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				dir := resolvedTempDir(t)
+				if err := os.WriteFile(filepath.Join(dir, "base64"), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				e := newSecretEnv(t, secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue())))
+				e.path = dir + string(os.PathListSeparator) + e.path
+				before := e.readState(t).Items
+				got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace")
+				checkSecretRefused(t, got, "kedgr-vault: could not encode the value\n")
+				if !reflect.DeepEqual(got.state.Items, before) {
+					t.Fatalf("items changed: %v", got.state.Items)
+				}
+			})
+		}
+	}
+	if !ran {
+		t.Skip("sh is unavailable")
+	}
+}

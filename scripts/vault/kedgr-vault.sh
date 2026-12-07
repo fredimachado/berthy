@@ -640,7 +640,11 @@ secret_new_main() {
     generate_value "${format:-hex}" "${bytes:-32}"
   fi
   [ -n "$value" ] || die 'no value entered'
-  value_b64=$(printf '%s' "$value" | base64 | tr -d '\n')
+  # base64 is last in its pipeline, so its own status decides. An empty encoding of a non-empty
+  # value would pass the UTF-8 check below and store an empty value.
+  value_b64=$(printf '%s' "$value" | base64) || die 'could not encode the value'
+  value_b64=$(printf '%s' "$value_b64" | tr -d '\n')
+  [ -n "$value_b64" ] || die 'could not encode the value'
   # jq decodes the value and encodes it again: only valid UTF-8 comes back unchanged. A decoder
   # would store other bytes in the vault than kedgr receives.
   utf8_check=$(printf '"%s"\n' "$value_b64" |
