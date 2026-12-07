@@ -116,6 +116,18 @@ type HandoffComplete struct {
 	Completion []byte `json:"completion"`
 }
 
+// HandoffRetire is POST handoff/retire: the source's fence for the move Attempt, given the target's Inventory.
+type HandoffRetire struct {
+	Attempt   string `json:"attempt"`
+	Inventory []byte `json:"inventory"`
+}
+
+// HandoffActivate is POST handoff/activate: the target takes over for the move Attempt, given the source's Receipt.
+type HandoffActivate struct {
+	Attempt string `json:"attempt"`
+	Receipt []byte `json:"receipt"`
+}
+
 // HandoffAttempt names the move a request acts on: resume, and later discard and purge.
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`

@@ -286,6 +286,62 @@ func (rt *routeRuntime) handleAppReset(call routeCall, read readRouteBody[api.Ha
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleInventory answers GET handoff/inventory with the seal of what a parked target holds, once every app is pulled and
+// every volume imported (plan-39 N39-4). It writes nothing and records no token use.
+func (rt *routeRuntime) handleInventory(call routeCall) {
+	w, r := call.w, call.r
+	if _, _, status := rt.tokens.verify(r); status != http.StatusOK {
+		refuseToken(w, status)
+		return
+	}
+	seal, err := rt.d.Store.Inventory(r.Context())
+	if errors.Is(err, state.ErrConflict) {
+		writeError(w, 409, "conflict", "the copy here is not complete")
+		return
+	}
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: seal}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleRetire is the fence on a parked source: given the target's inventory, it moves to moved and answers the receipt
+// the target activates with (plan-39 C39-1, N39-4). A retry on a moved source returns the stored receipt.
+func (rt *routeRuntime) handleRetire(call routeCall, read readRouteBody[api.HandoffRetire]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	receipt, err := rt.d.Store.RetireHandoff(call.r.Context(), call.stateActor(), body.Attempt, body.Inventory)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: receipt}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleActivate lets a parked target take over with the source's receipt. The row becomes arrived, which is not closed,
+// so the service workers run again.
+func (rt *routeRuntime) handleActivate(call routeCall, read readRouteBody[api.HandoffActivate]) {
+	w, ctx, d := call.w, call.r.Context(), rt.d
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err := d.Store.ActivateHandoff(ctx, call.stateActor(), body.Attempt, body.Receipt); err != nil {
+		operationError(w, err)
+		return
+	}
+	if d.HandoffChanged != nil {
+		d.HandoffChanged(ctx)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSeal seals and stores an arrived target's completion, or returns the one stored for the attempt (amendments A8-6,
 // A8-10, A8-13).
 func (rt *routeRuntime) handleSeal(call routeCall, read readRouteBody[api.HandoffAttempt]) {

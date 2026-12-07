@@ -43,6 +43,9 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
 		{"POST", "/handoff/volumes/demo-lab_data/import", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/discard", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"GET", "/handoff/inventory", apAgentAdmin, ""},
+		{"POST", "/handoff/retire", apAgentAdmin, `{"attempt":"00112233445566ff","inventory":"AAAA"}`},
+		{"POST", "/handoff/activate", apAgentAdmin, `{"attempt":"00112233445566ff","receipt":"AAAA"}`},
 		{"POST", "/handoff/seal", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"GET", "/handoff/completion", apAgentAdmin, ""},
 		{"POST", "/handoff/complete", apAgentAdmin, `{"attempt":"00112233445566ff","completion":"AAAA"}`},
@@ -913,5 +916,88 @@ func TestSealCompletionAndCompleteRoutes(t *testing.T) {
 	}
 	if h, _, err := f.s.Handoff(t.Context()); err != nil || !h.Completed() {
 		t.Fatalf("source row %+v %v, want the completion stored", h, err)
+	}
+}
+
+// The fence through the routes, with one store playing both sides: GET handoff/inventory seals what a parked target holds,
+// POST handoff/retire turns it into the source's receipt, and POST handoff/activate lets the target take over with it.
+// A retire without a valid inventory, or on a target, and an activate with anything but the source's receipt are refused,
+// and a refused retire leaves the source parked, so the move can still be given up (plan-39 C39-1, N39-4).
+func TestFenceRoutes(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	sha := strings.Repeat("a", 64)
+	target := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now(), SnapshotSHA256: sha}
+	source := target
+	source.Side, source.SnapshotSHA256 = state.HandoffSource, ""
+	setRow := func(h state.Handoff) {
+		t.Helper()
+		if err := f.s.SetHandoffForTest(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sealedBody := func(w *httptest.ResponseRecorder) []byte {
+		t.Helper()
+		var got api.HandoffSealed
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Seal) == 0 {
+			t.Fatalf("= %d %s, want a seal", w.Code, w.Body)
+		}
+		return got.Seal
+	}
+	fenceBody := func(key string, seal []byte) string {
+		return `{"attempt":"` + attempt + `","` + key + `":"` + base64.StdEncoding.EncodeToString(seal) + `"}`
+	}
+
+	setRow(source)
+	if w := f.call("GET", "/handoff/inventory", apAdminToken, ""); w.Code != http.StatusConflict {
+		t.Fatalf("inventory on a source = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", []byte("forged"))); w.Code != http.StatusConflict {
+		t.Fatalf("retire with a forged inventory = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffParked {
+		t.Fatalf("source %+v %v, want it still parked", h, err)
+	}
+
+	setRow(target)
+	inventory := sealedBody(f.call("GET", "/handoff/inventory", apAdminToken, ""))
+	if w := f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", inventory)); w.Code != http.StatusConflict {
+		t.Fatalf("retire on a target = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/activate", apAdminToken, fenceBody("receipt", inventory)); w.Code != http.StatusConflict {
+		t.Fatalf("activate with the target's own inventory = %d %s", w.Code, w.Body)
+	}
+
+	setRow(source)
+	if err := f.s.RecordExport(t.Context(), attempt, state.HandoffExport{Kind: "state", SHA256: sha, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	receipt := sealedBody(f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", inventory)))
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffMoved {
+		t.Fatalf("source %+v %v, want it moved", h, err)
+	}
+
+	setRow(target)
+	if w := f.call("POST", "/handoff/activate", apAdminToken, fenceBody("receipt", receipt)); w.Code != http.StatusNoContent {
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffArrived {
+		t.Fatalf("target %+v %v, want it arrived", h, err)
+	}
+}
+
+// A retire refused for want of an inventory leaves the source parked, and the move can be given up (plan-39 N39-4).
+func TestDirectRetireBeforeTargetReady(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("POST", "/handoff/retire", apAdminToken, `{"attempt":"`+attempt+`"}`); w.Code != http.StatusConflict {
+		t.Fatalf("retire without an inventory = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
 	}
 }
