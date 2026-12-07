@@ -1274,6 +1274,13 @@ func TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds(t *testing.T) {
 		if err := s.AcquireManual(ctx, mover, "ops", "hold"); want == nil && err != nil || want != nil && !errors.Is(err, want) {
 			t.Fatalf("manual lock = %v, want %v", err, want)
 		}
+		// A release is a write too, a release of a run lease that is already gone included (review F20).
+		if err := s.ReleaseLease(ctx, mover, "00112233445566778899aabbccddeeff"); want == nil && err != nil || want != nil && !errors.Is(err, want) {
+			t.Fatalf("lease release = %v, want %v", err, want)
+		}
+		if err := s.ReleaseManual(ctx, mover); want == nil && err != nil || want != nil && !errors.Is(err, want) {
+			t.Fatalf("manual release = %v, want %v", err, want)
+		}
 	}
 	start := func(t *testing.T, s *Store) {
 		t.Helper()

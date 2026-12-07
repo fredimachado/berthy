@@ -44,6 +44,9 @@ var gatedRoutes = []struct{ name, method, path, body string }{
 	{"token create", "POST", "/tokens", `{"name":"gate-token","scope":"read"}`},
 	{"token revoke", "DELETE", "/tokens/kept-token", `{}`},
 	{"lock acquire", "POST", "/lock/acquire", `{"message":"hold"}`},
+	// A release is refused with no lock to release, and with a run lease that is already gone (review F20).
+	{"lock release", "POST", "/lock/release", `{}`},
+	{"lock lease release", "POST", "/lock/release", `{"lease":"00112233445566778899aabbccddeeff"}`},
 }
 
 // keepToken stores an API token for the revoke route to aim at.
@@ -123,6 +126,8 @@ func TestHandoffGateRefusesOrdinaryMutations(t *testing.T) {
 				{"POST", "/tokens", `{"name":"gate-token","scope":"read","dry_run":true}`},
 				{"DELETE", "/tokens/kept-token", `{"dry_run":true}`},
 				{"POST", "/lock/acquire", `{"message":"hold","dry_run":true}`},
+				{"POST", "/lock/release", `{"dry_run":true}`},
+				{"POST", "/lock/release", `{"lease":"00112233445566778899aabbccddeeff","dry_run":true}`},
 			} {
 				if w := f.call(dry.method, dry.path, apAdminToken, dry.body); w.Code != http.StatusOK {
 					t.Fatalf("%s %s dry run = %d %s, want an answer", dry.method, dry.path, w.Code, w.Body)

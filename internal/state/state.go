@@ -1256,7 +1256,7 @@ func (s *Store) ReleaseIdle(ctx context.Context, actor Actor) error {
 }
 
 // releaseUnheld deletes the lock no operation holds when it also matches which, a fixed SQL condition, and audits the
-// release. No matching lock is ErrConflict.
+// release. No matching lock is ErrConflict. An unfinished move refuses it first, as it refuses every ordinary write.
 func (s *Store) releaseUnheld(ctx context.Context, actor Actor, which string) error {
 	if actor.ID == "" {
 		return errors.New("actor required")
@@ -1266,6 +1266,9 @@ func (s *Store) releaseUnheld(ctx context.Context, actor Actor, which string) er
 		return err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return err
+	}
 	if err = s.dropExpiredLease(ctx, tx); err != nil {
 		return err
 	}
@@ -1284,7 +1287,8 @@ func (s *Store) releaseUnheld(ctx context.Context, actor Actor, which string) er
 }
 
 // ReleaseLease ends the run lease of actor. It refuses with ErrConflict while an operation of the run holds the lock or when
-// the lease is another actor's. A lease that is already gone is released, so a repeated release is harmless.
+// the lease is another actor's. A lease that is already gone is released, so a repeated release is harmless. An unfinished
+// move refuses it first, a lease that is already gone included.
 func (s *Store) ReleaseLease(ctx context.Context, actor Actor, lease string) error {
 	if actor.ID == "" || lease == "" {
 		return errors.New("actor and lease required")
@@ -1294,6 +1298,9 @@ func (s *Store) ReleaseLease(ctx context.Context, actor Actor, lease string) err
 		return err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return err
+	}
 	if err = s.dropExpiredLease(ctx, tx); err != nil {
 		return err
 	}
