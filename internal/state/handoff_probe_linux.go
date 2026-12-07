@@ -79,6 +79,9 @@ func HandoffClosed(ctx context.Context, stateDir string, id scope.ID) (bool, err
 // swapStep, when set, runs after each numbered step of SwapCopy. Tests stop the swap there.
 var swapStep func(step int) error
 
+// swapSyncDir syncs the directory after the final rename of SwapCopy. Tests make it fail.
+var swapSyncDir = syncDir
+
 func afterSwapStep(step int) error {
 	if swapStep == nil {
 		return nil
@@ -109,7 +112,8 @@ func SwapCopy(ctx context.Context, dir, next, discarded string) error {
 	path := filepath.Join(dir, "state.db")
 	if _, err := os.Lstat(next); errors.Is(err, os.ErrNotExist) {
 		if _, derr := os.Lstat(discarded); derr == nil {
-			return nil
+			// The rename is done; its directory sync may not be (review F4).
+			return swapSyncDir(dir)
 		}
 		return err
 	}
@@ -143,7 +147,7 @@ func SwapCopy(ctx context.Context, dir, next, discarded string) error {
 	if err := fsretry.Rename(next, path); err != nil {
 		return err
 	}
-	if err := syncDir(dir); err != nil {
+	if err := swapSyncDir(dir); err != nil {
 		return err
 	}
 	return afterSwapStep(5)

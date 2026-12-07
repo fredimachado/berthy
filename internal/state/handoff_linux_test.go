@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -248,5 +249,45 @@ func checkDiscarded(t *testing.T, path, attempt string) {
 	}
 	if got := readAttempt(t, path); got != attempt {
 		t.Fatalf("discarded copy answers %s, want the old attempt %s", got, attempt)
+	}
+}
+
+// A swap whose final directory sync failed syncs the directory on its re-run, before it reports the swap done (review F4).
+func TestSwapCopySyncsAfterAFailedFinalSync(t *testing.T) {
+	ctx := context.Background()
+	old, _, _ := parkedSource(t)
+	dir := filepath.Dir(old.keyFile)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	other, _, _ := parkedSource(t)
+	next := filepath.Join(dir, "state.db.next")
+	if _, err := other.Snapshot(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	discarded := filepath.Join(dir, "state.db.discarded")
+	var synced []string
+	failed := false
+	swapSyncDir = func(d string) error {
+		synced = append(synced, d)
+		if !failed {
+			failed = true
+			return errStopSwap
+		}
+		return nil
+	}
+	defer func() { swapSyncDir = syncDir }()
+	if err := SwapCopy(ctx, dir, next, discarded); !errors.Is(err, errStopSwap) {
+		t.Fatalf("swap with a failing final sync = %v", err)
+	}
+	if _, err := os.Lstat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("next is still in place after the rename: %v", err)
+	}
+	synced = nil
+	if err := SwapCopy(ctx, dir, next, discarded); err != nil {
+		t.Fatalf("re-run after the failed sync: %v", err)
+	}
+	if !slices.Equal(synced, []string{dir}) {
+		t.Fatalf("the re-run synced %v, want the directory once", synced)
 	}
 }
