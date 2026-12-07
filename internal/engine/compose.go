@@ -151,6 +151,9 @@ type ComposeContainer struct {
 	// Volumes are the names of the named volumes mounted in the container, and Networks the IDs of the networks it is
 	// attached to, each sorted.
 	Volumes, Networks []string
+	// Image is the image reference the container was created with, its inspect's Config.Image. Only
+	// ComposeContainerImages fills it, for a move; ComposeContainers leaves it empty.
+	Image string
 }
 
 // ComposeContainers lists every container of a Compose project, stopped ones included.
@@ -210,6 +213,32 @@ func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]Compo
 			Volumes:          volumes,
 			Networks:         networks,
 		})
+	}
+	return out, nil
+}
+
+// ComposeContainerImages inspects each container and returns those still present with Image set to the reference each
+// was created with, Config.Image. The container list's Image can be an image ID or a shortened name, so only the inspect
+// says which reference a container runs. A container that is gone by its inspect is left out: it has no container. The
+// containers given are not changed.
+func (e *daemon) ComposeContainerImages(ctx context.Context, containers []ComposeContainer) ([]ComposeContainer, error) {
+	out := make([]ComposeContainer, 0, len(containers))
+	for _, c := range containers {
+		p, err := pathID(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		var x struct{ Config struct{ Image string } }
+		err = e.jsonRequest(ctx, "GET", "/containers/"+p+"/json", nil, nil, &x)
+		var status *StatusError
+		if errors.As(err, &status) && status.Code == 404 {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c.Image = x.Config.Image
+		out = append(out, c)
 	}
 	return out, nil
 }

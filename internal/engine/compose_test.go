@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -519,5 +520,38 @@ func TestInspectImageContentAsksForManifestsFromAPI148(t *testing.T) {
 	var status *StatusError
 	if _, err := missing.InspectImageContent(context.Background(), "gone:1"); !errors.As(err, &status) || status.Code != 404 {
 		t.Fatalf("missing image: %v, want the 404", err)
+	}
+}
+
+// The image a Compose container was created with is read from each container's inspect, Config.Image, never from the
+// container list, whose Image can be an image ID or a shortened name (amendments A6-3, A7-n). A container that is gone by
+// the time it is inspected counts as having no container.
+func TestComposeContainerImagesReadConfigImage(t *testing.T) {
+	const pin = "registry.example/shop/notes@sha256:" + "20f8000000000000000000000000000000000000000000000000000000a411"
+	var paths []string
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/v1.44/containers/abc123/json":
+			return response(200, `{"Id":"abc123","Image":"sha256:0123","Config":{"Image":"`+pin+`"}}`), nil
+		case "/v1.44/containers/def456/json":
+			return response(404, `{"message":"No such container"}`), nil
+		}
+		return response(500, `{}`), nil
+	})
+	in := []ComposeContainer{{ID: "abc123", Service: "notes"}, {ID: "def456", Service: "keep"}}
+	got, err := e.ComposeContainerImages(context.Background(), in)
+	if err != nil || len(got) != 1 || got[0].ID != "abc123" || got[0].Service != "notes" || got[0].Image != pin {
+		t.Fatalf("containers %+v: %v, want only abc123 with its pin", got, err)
+	}
+	if in[0].Image != "" {
+		t.Fatal("the caller's list was changed")
+	}
+	if want := []string{"/v1.44/containers/abc123/json", "/v1.44/containers/def456/json"}; !slices.Equal(paths, want) {
+		t.Fatalf("requests %v, want one inspect per container", paths)
+	}
+	failing := fakeEngine(func(*http.Request) (*http.Response, error) { return response(500, `{}`), nil })
+	if _, err = failing.ComposeContainerImages(context.Background(), in); err == nil {
+		t.Fatal("a failed inspect counted as a container that is gone")
 	}
 }

@@ -47,6 +47,7 @@ type Host interface {
 	Stats(ctx context.Context, id string) (metrics.RawContainer, error)
 	InventoryContainers(ctx context.Context) ([]InventoryContainer, error)
 	ComposeContainers(ctx context.Context, project string) ([]ComposeContainer, error)
+	ComposeContainerImages(ctx context.Context, containers []ComposeContainer) ([]ComposeContainer, error)
 	InspectContainer(ctx context.Context, id string) (ContainerSnapshot, error)
 	InspectContainerHealth(ctx context.Context, id string) (string, error)
 	InspectContainerDetail(ctx context.Context, id string) (ContainerDetail, error)
