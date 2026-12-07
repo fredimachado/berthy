@@ -177,10 +177,16 @@ func resolveVolume(ctx context.Context, d *deploy.Controller, m manifest.Manifes
 // Start makes ctx the life of the runs that API requests start: they end when it ends. It first records the runs a previous
 // process left running as failed, and removes the helper containers it left, so it must return before the agent takes requests. It does nothing on a nil Backups.
 func (b *Backups) Start(ctx context.Context) {
+	b.cleanup(ctx)
+	b.startSchedules(ctx)
+}
+
+// cleanup records the runs a previous process left running as failed, and removes the snapshots and helper containers it
+// left. It does nothing on a nil Backups.
+func (b *Backups) cleanup(ctx context.Context) {
 	if b == nil {
 		return
 	}
-	b.bindRuns(ctx)
 	if n, err := b.State.RemoveLeftovers(); err != nil {
 		b.logf("state backup: cannot remove leftover snapshots: %v", err)
 	} else if n > 0 {
@@ -200,6 +206,15 @@ func (b *Backups) Start(ctx context.Context) {
 	if _, err := b.Runner.Archiver.RemoveLeftovers(ctx); err != nil {
 		b.logf("backups: cannot remove leftover helper containers: %v", err)
 	}
+}
+
+// startSchedules makes ctx the life of the runs that API requests start, and starts the schedules under it. It does
+// nothing on a nil Backups.
+func (b *Backups) startSchedules(ctx context.Context) {
+	if b == nil {
+		return
+	}
+	b.bindRuns(ctx)
 	// The schedules run from now on, until Wait joins them: a second Start before that only changes the context of the runs
 	// that requests start.
 	b.mu.Lock()

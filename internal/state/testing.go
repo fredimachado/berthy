@@ -60,6 +60,13 @@ func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
 	return err
 }
 
+// SetHandoffAppForTest records one app of the environment's move, as a test needs it, for example on an arrived target.
+func (s *Store) SetHandoffAppForTest(ctx context.Context, a HandoffApp) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,done) VALUES(?,?,?,?,?,?,?,'{}',?)`,
+		s.env, a.Name, a.Ordinal, a.Release, a.Digest, boolInt(a.Compose), a.Image, boolInt(a.Done))
+	return err
+}
+
 var testDatabase = sync.OnceValues(buildTestDatabase)
 
 // CopyTestDatabase creates an empty, migrated state.db for the all-zero fixture key.

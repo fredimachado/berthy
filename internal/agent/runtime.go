@@ -51,6 +51,8 @@ type Runtime struct {
 	reportsDone, recoveryDone, exportDone chan struct{}
 	opsEnded                              bool
 	service                               serviceWorkers
+	// workCtx is the life of the workers, set by Start. applyPhase starts the service workers under it.
+	workCtx context.Context
 }
 
 // serviceWorkers are the monitor, the scheduler and the backups. They have their own cancel, so they can stop and start
@@ -82,6 +84,10 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	d.Observer = r.reports
 	// The checks at the end of a deploy reach each role's port from the overlay helper the monitor keeps.
 	d.Reacher = r.monitoring
+	// A move stops the service workers and removes the helper before it stops the apps, and starts the workers again when
+	// it is given up or finished.
+	d.HandoffChanged = r.applyPhase
+	d.DropProbeHelper = r.monitoring.dropHelper
 	r.scheduler = NewJobs(c, sh.Engine, d, logger)
 	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, logger)
 	r.exporter = NewTelemetry(c, sh.Collector, d, log)
@@ -237,7 +243,10 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 		defer close(r.recoveryDone)
 		retryRecovery(ctx, 10*time.Second, r.deployment.Store.Active, r.deployment.Recover)
 	}()
-	r.startServiceWorkers(ctx)
+	r.workCtx = ctx
+	// Once per process, whatever the phase: a killed agent leaves its backup helpers and runs behind.
+	r.backups.cleanup(ctx)
+	r.applyPhase(ctx)
 	if r.exporter != nil {
 		r.exportDone = make(chan struct{})
 		go func() {
@@ -247,13 +256,31 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 	}
 }
 
+// applyPhase runs the service workers while no move holds the environment closed, and stops and joins them while one
+// does. A row it cannot read leaves them as they are. It does nothing before Start.
+func (r *Runtime) applyPhase(ctx context.Context) {
+	if r.workCtx == nil {
+		return
+	}
+	h, ok, err := r.deployment.Store.Handoff(ctx)
+	if err != nil {
+		logctx.From(ctx, r.log).InfoContext(ctx, "handoff state unavailable: the monitor, scheduler and backups are left as they are")
+		return
+	}
+	if ok && h.Closed() {
+		r.stopServiceWorkers()
+		return
+	}
+	r.startServiceWorkers(r.workCtx)
+}
+
 // startServiceWorkers starts the monitor, the scheduler and the backups under a context of their own, derived from ctx. It
-// does nothing while they run.
+// does nothing while they run, or once ctx has ended, so a late start cannot outlive Close.
 func (r *Runtime) startServiceWorkers(ctx context.Context) {
 	w := &r.service
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.cancel != nil {
+	if w.cancel != nil || ctx.Err() != nil {
 		return
 	}
 	ctx, w.cancel = context.WithCancel(ctx)
@@ -267,7 +294,7 @@ func (r *Runtime) startServiceWorkers(ctx context.Context) {
 		defer close(w.jobsDone)
 		r.scheduler.Run(ctx)
 	}()
-	r.backups.Start(ctx)
+	r.backups.startSchedules(ctx)
 }
 
 // stopServiceWorkers cancels the monitor, the scheduler and the backups, and waits for them to end and record their runs.

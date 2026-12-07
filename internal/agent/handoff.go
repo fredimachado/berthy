@@ -1,0 +1,181 @@
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"kedgr/internal/api"
+	"kedgr/internal/state"
+)
+
+// notStartable is the reason an app's recorded release cannot be started again here.
+const notStartable = "the recorded release cannot be started again"
+
+// fileTokens is the configuration file's tokens, as a park carries them to the server the environment moves to.
+func fileTokens(tokens []Token) []state.FileToken {
+	out := make([]state.FileToken, 0, len(tokens))
+	for _, t := range tokens {
+		out = append(out, state.FileToken{Name: t.Name, Digest: t.Digest, Scope: t.Scope, Agent: t.Agent})
+	}
+	return out
+}
+
+// handleHandoffStatus answers GET handoff: the environment's move, if any, and what a move would take. It records no token
+// use. Before a move the apps are read live; once a park has recorded them, the recorded list is what it shows.
+func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
+	w, r := call.w, call.r
+	ctx, d := r.Context(), rt.d
+	entry, _, status := rt.tokens.verify(r)
+	if status != http.StatusOK {
+		refuseToken(w, status)
+		return
+	}
+	origin := originConfig
+	if entry.origin == originAPI {
+		origin = "state"
+	}
+	protected, err := d.EffectiveProtected(ctx)
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	network, _ := doctorNetwork(ctx, rt.c, d)
+	out := api.HandoffStatus{KeyID: d.Store.KeyID(), Network: network, Protected: protected,
+		Caller: api.HandoffCaller{Scope: entry.Scope, Agent: entry.Agent, Origin: origin}, Apps: []api.HandoffAppStatus{}, Volumes: []api.HandoffVolumeStatus{}}
+	h, ok, err := d.Store.Handoff(ctx)
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	var apps []state.HandoffApp
+	if ok {
+		since := h.Since
+		out.Phase, out.Side, out.Attempt, out.From, out.To, out.Since = string(h.Phase), string(h.Side), h.Attempt, h.From, h.To, &since
+		out.Completed = h.Completed()
+		if h.Side == state.HandoffSource && h.Phase == state.HandoffMoved {
+			out.Receipt = base64.StdEncoding.EncodeToString(h.Receipt)
+		}
+		if apps, err = d.Store.HandoffApps(ctx); err != nil {
+			writeError(w, 503, "state_unavailable", "state unavailable")
+			return
+		}
+		vols, err := d.Store.HandoffVolumes(ctx)
+		if err != nil {
+			writeError(w, 503, "state_unavailable", "state unavailable")
+			return
+		}
+		for _, v := range vols {
+			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true, Status: v.Status, Size: v.Size, SHA256: v.SHA256})
+		}
+	} else if apps, err = d.HandoffApps(ctx); err != nil {
+		writeError(w, 503, "unavailable", "the apps could not be read")
+		return
+	}
+	startable := d.HandoffStartable(ctx, apps)
+	for _, a := range apps {
+		s := api.HandoffAppStatus{Name: a.Name, Release: a.Release, Compose: a.Compose, Stateful: a.Stateful, Pulled: a.Pulled,
+			Done: a.Done, Restarted: a.Restarted, Startable: startable[a.Name]}
+		if !s.Startable {
+			s.Reason = notStartable
+		}
+		out.Apps = append(out.Apps, s)
+	}
+	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handlePark stops the environment for a move. It records the move first, so the gate closes before anything stops: then
+// it stops the service workers, closes the interactive sessions, and admits the park operation. A retry keeps the app list
+// the first park recorded.
+func (rt *routeRuntime) handlePark(call routeCall, read readRouteBody[api.HandoffPark]) {
+	w, ctx, d := call.w, call.r.Context(), rt.d
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !api.ValidRequestID(body.RequestID) {
+		writeError(w, 400, "bad_request", "invalid request id")
+		return
+	}
+	if !api.ValidAgentAddr(body.From) || !api.ValidAgentAddr(body.To) {
+		writeError(w, 409, "conflict", "invalid move address")
+		return
+	}
+	if _, err = d.BeginPark(ctx, call.stateActor(), body.From, body.To, fileTokens(rt.c.Tokens)); err != nil {
+		if errors.Is(err, state.ErrEarlierMove) {
+			writeError(w, 409, "conflict", state.ErrEarlierMove.Error())
+			return
+		}
+		operationError(w, err)
+		return
+	}
+	if d.HandoffChanged != nil {
+		d.HandoffChanged(ctx)
+	}
+	d.ParkSessions(ctx)
+	rt.planOrAdmit(call, api.DeployRequest{Kind: "park", RequestID: body.RequestID})
+}
+
+// handleResume gives up a move that has not passed its fence: the apps start again through handoff starts, and the service
+// workers run again.
+func (rt *routeRuntime) handleResume(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w, ctx, d := call.w, call.r.Context(), rt.d
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err = d.Store.ResumeHandoff(ctx, call.stateActor(), body.Attempt); err != nil {
+		operationError(w, err)
+		return
+	}
+	if d.HandoffChanged != nil {
+		d.HandoffChanged(ctx)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handoffDoctorCheck is the doctor's row for a move, with fixed text and the stored addresses, which a park validated. An
+// environment that no move holds has none.
+func handoffDoctorCheck(ctx context.Context, s *state.Store) (api.Check, bool) {
+	h, ok, err := s.Handoff(ctx)
+	if err != nil {
+		return api.Check{Name: "handoff", Detail: "unavailable"}, true
+	}
+	if !ok {
+		return api.Check{}, false
+	}
+	var detail string
+	switch {
+	case h.Side == state.HandoffTarget && h.Phase == state.HandoffParked:
+		detail = "a copy arriving from " + h.From + ": run kedgr migrate again to finish the move"
+	case h.Side == state.HandoffTarget && h.Phase == state.HandoffArrived:
+		apps, err := s.HandoffApps(ctx)
+		if err != nil {
+			return api.Check{Name: "handoff", Detail: "unavailable"}, true
+		}
+		for _, a := range apps {
+			if !a.Done {
+				detail = "arrived from " + h.From + "; starting the apps: run kedgr migrate again to finish"
+			}
+		}
+	case h.Phase == state.HandoffStopping || h.Phase == state.HandoffParked:
+		detail = "stopped for a move to " + h.To + " since " + h.Since.UTC().Format(time.RFC3339) + ": run kedgr migrate again, or kedgr migrate --abort"
+	case h.Phase == state.HandoffMoved && h.Completed():
+		detail = "moved to " + h.To + ", which has taken over: remove this copy with kedgr migrate --cleanup"
+	case h.Phase == state.HandoffMoved:
+		detail = "moved to " + h.To + ": run kedgr migrate again to finish the move on the new server"
+	case h.Phase == state.HandoffCleared:
+		detail = "moved to " + h.To + "; its volumes here were removed: run kedgr migrate --cleanup to finish removing it"
+	case h.Phase == state.HandoffRestoring:
+		detail = "restoring after a stopped move: run kedgr migrate --abort to finish starting the apps"
+	}
+	if detail == "" {
+		return api.Check{}, false
+	}
+	return api.Check{Name: "handoff", Detail: detail}, true
+}

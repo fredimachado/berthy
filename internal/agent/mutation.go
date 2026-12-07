@@ -96,6 +96,12 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 			writeError(w, 403, "forbidden", "an agent token cannot manage tokens")
 			return
 		}
+		// Moving the environment, or reading what a move would carry, is a person's: an agent token is refused before the
+		// scope and the hold, never held for approval.
+		if rest[0] == "handoff" && actor.Agent {
+			writeError(w, 403, "forbidden", "an agent token cannot move the environment")
+			return
+		}
 		if !scopeAllows(scope, required) {
 			writeError(w, 403, "forbidden", "forbidden")
 			return

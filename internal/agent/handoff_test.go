@@ -1,0 +1,308 @@
+package agent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"kedgr/internal/api"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
+)
+
+const parkBody = `{"from":"10.0.0.1:7443","to":"10.0.0.2:7443","request_id":"park-1"}`
+
+func noHandoffRow(t *testing.T, s *state.Store) {
+	t.Helper()
+	if h, ok, err := s.Handoff(t.Context()); err != nil || ok {
+		t.Fatalf("handoff row %+v %v %v, want none", h, ok, err)
+	}
+}
+
+func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	for _, tc := range []struct{ method, path, token, body string }{
+		{"GET", "/handoff", apAgentRead, ""},
+		{"GET", "/handoff", apAgentAdmin, ""},
+		{"POST", "/handoff/park", apAgentAdmin, parkBody},
+		{"POST", "/handoff/resume", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+	} {
+		w := f.call(tc.method, tc.path, tc.token, tc.body)
+		var got struct{ Code, Message string }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusForbidden || got.Message != "an agent token cannot move the environment" {
+			t.Errorf("%s %s = %d %s, want 403 with the fixed refusal", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+	noHandoffRow(t, f.s)
+	f.noOperation()
+}
+
+func TestParkRejectsMalformedAddress(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	for _, addr := range []string{"10.0.0.2", "server:7443", "10.0.0.2:0", "010.0.0.2:7443", "[fe80::1%eth0]:7443", " 10.0.0.2:7443", "10.0.0.2:7443\n"} {
+		for _, body := range []api.HandoffPark{{From: "10.0.0.1:7443", To: addr, RequestID: "p"}, {From: addr, To: "10.0.0.2:7443", RequestID: "p"}} {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := f.call("POST", "/handoff/park", apAdminToken, string(raw))
+			var got struct{ Code, Message string }
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != "invalid move address" {
+				t.Errorf("park %s = %d %s, want 409 invalid move address", raw, w.Code, w.Body)
+			}
+		}
+	}
+	noHandoffRow(t, f.s)
+	f.noOperation()
+}
+
+func TestHandoffQueryRecordsNoTokenUse(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	before, err := f.s.TokenUse(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.call("GET", "/handoff", apAdminToken, "")
+	var got api.HandoffStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("GET handoff = %d %s", w.Code, w.Body)
+	}
+	want := api.HandoffStatus{KeyID: f.s.KeyID(), Caller: api.HandoffCaller{Scope: "admin", Origin: "config"}, Apps: []api.HandoffAppStatus{}, Volumes: []api.HandoffVolumeStatus{}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("status\n got %+v\nwant %+v", got, want)
+	}
+	after, err := f.s.TokenUse(t.Context())
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("token use before %v, after %v (%v)", before, after, err)
+	}
+}
+
+// parkAndWait parks through the route and waits for the park operation to end.
+func (f *approvalFixture) parkAndWait() state.Operation {
+	f.t.Helper()
+	w := f.call("POST", "/handoff/park", apAdminToken, parkBody)
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
+		f.t.Fatalf("park = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	op, err := f.s.Operation(context.Background(), accepted.OperationID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return op
+}
+
+func TestResumeFromFailedPark(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	recordAppRelease(t, f.s, "r1", "api", monitoredManifest(""))
+	// The fixture's Docker cannot list containers, so the park stops nothing and fails.
+	if op := f.parkAndWait(); op.Kind != "park" || op.State != "failed" || op.Err != "containers of the environment are still running" {
+		t.Fatalf("park %+v, want it to fail", op)
+	}
+	h, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok || h.Phase != state.HandoffStopping || h.To != "10.0.0.2:7443" {
+		t.Fatalf("handoff %+v %v %v, want stopping", h, ok, err)
+	}
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+h.Attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+	if h, ok, err = f.s.Handoff(t.Context()); err != nil || !ok || h.Phase != state.HandoffRestoring {
+		t.Fatalf("handoff %+v %v %v, want restoring", h, ok, err)
+	}
+	wantMoving(t, "deploy", f.call("POST", "/deploys", apAdminToken, `{"request_id":"after-resume","app":"api"}`),
+		"this environment is being restored after a move; finish it with kedgr migrate --abort")
+	if _, created, err := f.s.Admit(t.Context(), state.Admission{RequestID: "start-api", ActorID: "admin", Kind: "handoff_start", App: "api", PublicRequest: json.RawMessage(`{}`)}); err != nil || !created {
+		t.Fatalf("handoff start after resume: created %v, %v", created, err)
+	}
+}
+
+// A park closes the open sessions without stopping their admission: once the move is given up and the app is back, an
+// interactive session opens again.
+func TestExecAfterParkAndResume(t *testing.T) {
+	f := newSessionFixture(t, false)
+	// The fixture has no Compose runner, so the park cannot stop the app and fails.
+	if op := f.parkAndWait(); op.State != "failed" {
+		t.Fatalf("park %+v, want it to fail", op)
+	}
+	if _, _, resp := f.open(apAdminToken, nil, sessionBody); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("session while stopped = %d, want the move's refusal", resp.StatusCode)
+	}
+	h, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("handoff %+v %v %v", h, ok, err)
+	}
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+h.Attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+	if err := f.s.HandoffAppDone(t.Context(), state.Actor{ID: "admin"}, h.Attempt, "web", true); err != nil {
+		t.Fatal(err)
+	}
+	noHandoffRow(t, f.s)
+	if _, _, resp := f.open(apAdminToken, nil, sessionBody); resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("session after the move was given up = %d, want it open", resp.StatusCode)
+	}
+}
+
+func TestDoctorShowsHandoff(t *testing.T) {
+	since := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	completed := state.Handoff{Completion: []byte("sealed"), CompletionAttempt: "00112233445566ff", CompletionFrom: "10.0.0.1:7443", CompletionTo: "10.0.0.2:7443"}
+	for _, tc := range []struct {
+		name string
+		row  state.Handoff
+		apps []state.HandoffApp
+		want string
+	}{
+		{"stopping", state.Handoff{Phase: state.HandoffStopping, Side: state.HandoffSource}, nil,
+			"stopped for a move to 10.0.0.2:7443 since 2026-12-08T09:30:00Z: run kedgr migrate again, or kedgr migrate --abort"},
+		{"parked source", state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource}, nil,
+			"stopped for a move to 10.0.0.2:7443 since 2026-12-08T09:30:00Z: run kedgr migrate again, or kedgr migrate --abort"},
+		{"moved", state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource}, nil,
+			"moved to 10.0.0.2:7443: run kedgr migrate again to finish the move on the new server"},
+		{"moved with its completion", state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource, Completion: completed.Completion,
+			CompletionAttempt: completed.CompletionAttempt, CompletionFrom: completed.CompletionFrom, CompletionTo: completed.CompletionTo}, nil,
+			"moved to 10.0.0.2:7443, which has taken over: remove this copy with kedgr migrate --cleanup"},
+		{"cleared", state.Handoff{Phase: state.HandoffCleared, Side: state.HandoffSource}, nil,
+			"moved to 10.0.0.2:7443; its volumes here were removed: run kedgr migrate --cleanup to finish removing it"},
+		{"restoring", state.Handoff{Phase: state.HandoffRestoring, Side: state.HandoffSource}, nil,
+			"restoring after a stopped move: run kedgr migrate --abort to finish starting the apps"},
+		{"parked target", state.Handoff{Phase: state.HandoffParked, Side: state.HandoffTarget}, nil,
+			"a copy arriving from 10.0.0.1:7443: run kedgr migrate again to finish the move"},
+		{"arrived with an app to start", state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget},
+			[]state.HandoffApp{{Name: "api", Done: true}, {Name: "web", Ordinal: 1}},
+			"arrived from 10.0.0.1:7443; starting the apps: run kedgr migrate again to finish"},
+		{"arrived with every app started", state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget},
+			[]state.HandoffApp{{Name: "api", Done: true}}, ""},
+		{"no move", state.Handoff{}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalFixture(t, false, nil)
+			if tc.row.Phase != "" {
+				tc.row.Attempt, tc.row.From, tc.row.To, tc.row.Since = "00112233445566ff", "10.0.0.1:7443", "10.0.0.2:7443", since
+				if err := f.s.SetHandoffForTest(t.Context(), tc.row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, a := range tc.apps {
+				if err := f.s.SetHandoffAppForTest(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := f.call("GET", "/doctor", apReadToken, "")
+			var report api.DoctorReport
+			if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != http.StatusOK {
+				t.Fatalf("doctor = %d %s", w.Code, w.Body)
+			}
+			var rows []api.Check
+			for _, c := range report.Checks {
+				if c.Name == "handoff" {
+					rows = append(rows, c)
+				}
+			}
+			switch {
+			case tc.want == "" && len(rows) != 0:
+				t.Fatalf("handoff rows %+v, want none", rows)
+			case tc.want != "" && (len(rows) != 1 || rows[0].Detail != tc.want || rows[0].OK || rows[0].Critical):
+				t.Fatalf("handoff rows %+v, want one, not OK and not critical, reading %q", rows, tc.want)
+			}
+		})
+	}
+}
+
+// TestWorkersRestartAfterResume parks and resumes a running environment in one process: the park stops the scheduler of
+// the volume backups and the one of the state backups, and the resume starts both again.
+func TestWorkersRestartAfterResume(t *testing.T) {
+	sh, c := runtimeConfig(t)
+	c.Tokens = append(c.Tokens, Token{Name: "alice", Digest: Digest(apAdminToken), Scope: "admin"})
+	r, err := OpenRuntime(sh, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordAppRelease(t, r.deployment.Store, "r1", "api", monitoredManifest(""))
+	// Each scheduler reads the manifest on every tick while it runs. The volume scheduler reads it again a second later when
+	// nothing is deployed; the state scheduler reads it once a minute, so its clock moves a minute on every tick.
+	looked := make(chan string, 64)
+	look := func(name string) func(context.Context) (manifest.Manifest, error) {
+		return func(context.Context) (manifest.Manifest, error) {
+			select {
+			case looked <- name:
+			default:
+			}
+			return manifest.Manifest{}, sql.ErrNoRows
+		}
+	}
+	r.backups.Scheduler.Manifest = look("volumes")
+	r.backups.StateScheduler.Manifest = look("state")
+	var minutes atomic.Int64
+	r.backups.StateScheduler.Now = func() time.Time {
+		return time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC).Add(time.Duration(minutes.Add(1)) * time.Minute)
+	}
+	if err := r.Start(context.Background()); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closedRuntime(t, r) })
+	waitLooks := func(when string) {
+		t.Helper()
+		seen := map[string]bool{}
+		watchdog := time.After(30 * time.Second)
+		for !seen["volumes"] || !seen["state"] {
+			select {
+			case name := <-looked:
+				seen[name] = true
+			case <-watchdog:
+				t.Fatalf("%s: schedulers seen %v, want both running", when, seen)
+			}
+		}
+	}
+	running := func() bool {
+		r.service.mu.Lock()
+		defer r.service.mu.Unlock()
+		return r.service.cancel != nil
+	}
+	waitLooks("at start")
+	call := func(method, path, body string) *http.Response {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+apAdminToken)
+		w := httptest.NewRecorder()
+		r.Handler.ServeHTTP(w, req)
+		return w.Result()
+	}
+	if res := call("POST", "/handoff/park", parkBody); res.StatusCode != http.StatusAccepted {
+		t.Fatalf("park = %d", res.StatusCode)
+	}
+	if running() {
+		t.Fatal("the service workers still run after the park was admitted")
+	}
+	drained, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := r.deployment.Drain(drained); err != nil {
+		t.Fatal(err)
+	}
+	for len(looked) > 0 {
+		<-looked // what the schedulers read before they stopped
+	}
+	h, ok, err := r.deployment.Store.Handoff(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("handoff %+v %v %v", h, ok, err)
+	}
+	if res := call("POST", "/handoff/resume", `{"attempt":"`+h.Attempt+`"}`); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("resume = %d", res.StatusCode)
+	}
+	if !running() {
+		t.Fatal("the service workers do not run after the resume")
+	}
+	waitLooks("after the resume")
+}

@@ -488,6 +488,9 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	if deployment != nil && deployment.Store != nil {
 		keyID = deployment.Store.KeyID()
 		checks = append(checks, lockCheck(ctx, deployment.Store, time.Now()))
+		if check, ok := handoffDoctorCheck(ctx, deployment.Store); ok {
+			checks = append(checks, check)
+		}
 		if check, ok := stateKeyCheck(deployment.Store); ok {
 			checks = append(checks, check)
 		}
