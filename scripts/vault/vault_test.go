@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,5 +319,191 @@ func TestRunScrubsDeveloperEnvironment(t *testing.T) {
 		if got.code != 0 || len(got.calls) != 1 {
 			t.Fatalf("exit %d, stdout %q, stderr %q, calls %v", got.code, got.stdout, got.stderr, got.calls)
 		}
+	}
+}
+
+func testKeysScripts(t *testing.T, scenario func(*testing.T, script)) {
+	t.Helper()
+	for _, s := range scripts(t) {
+		t.Run(s.name, func(t *testing.T) {
+			t.Parallel()
+			scenario(t, s)
+		})
+	}
+}
+
+func newKeysEnv(t *testing.T, st fakeState) *env {
+	t.Helper()
+	e := newEnv(t, st)
+	e.keyFile(t, "shop", "prod", "91c0aa11bb22cc33", make([]byte, 32))
+	return e
+}
+
+func checkKeysFailure(t *testing.T, got runResult, stderr string, commands ...string) {
+	t.Helper()
+	if got.code != 1 || got.stdout != "" || got.stderr != stderr || len(got.calls) != len(commands) {
+		t.Fatalf("exit %d, stdout %q, stderr %q, calls %v; want exit 1, empty stdout, stderr %q, commands %v",
+			got.code, got.stdout, got.stderr, got.calls, stderr, commands)
+	}
+	for i, command := range commands {
+		call := got.calls[i]
+		if call.Tool != "bw" || !slices.Contains(call.Args, command) {
+			t.Fatalf("call %d = %+v; want bw %s", i, call, command)
+		}
+	}
+}
+
+func TestBwMissing(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{})
+		e.path = ""
+		checkKeysFailure(t, e.run(t, s, "keys"),
+			"kedgr-vault: bw is not on PATH: install the Bitwarden CLI\n")
+	})
+}
+
+func TestLockedVault(t *testing.T) {
+	const locked = "kedgr-vault: the vault is locked: unlock it with bw, set BW_SESSION, then run this again\n"
+	t.Run("without_session", func(t *testing.T) {
+		testKeysScripts(t, func(t *testing.T, s script) {
+			e := newKeysEnv(t, fakeState{})
+			e.session = false
+			checkKeysFailure(t, e.run(t, s, "keys"), locked, "status")
+		})
+	})
+	t.Run("with_developer_session", func(t *testing.T) {
+		const developerSession = "dev-real-session"
+		t.Setenv("BW_SESSION", developerSession)
+		testKeysScripts(t, func(t *testing.T, s script) {
+			e := newKeysEnv(t, fakeState{Session: developerSession, Canary: developerSession})
+			e.session = false
+			checkKeysFailure(t, e.run(t, s, "keys"), locked, "status")
+		})
+	})
+}
+
+func TestNotLoggedIn(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{Status: "unauthenticated"})
+		checkKeysFailure(t, e.run(t, s, "keys"),
+			"kedgr-vault: bw is not logged in: log in and unlock with bw, set BW_SESSION, then run this again\n",
+			"status")
+	})
+}
+
+func TestKeyIdBackfill(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{Backfill: true})
+		got := e.run(t, s, "keys")
+		if strings.Contains(got.stderr, "    at ") {
+			t.Errorf("bw stack trace leaked: %q", got.stderr)
+		}
+		checkKeysFailure(t, got,
+			"kedgr-vault: bw failed with KeyIdBackfillError: this bw calls an endpoint that Vaultwarden does not serve yet (dani-garcia/vaultwarden#7750).\n"+
+				"kedgr-vault: use bw 2026.8.0 with Vaultwarden until it does.\n", "status", "sync")
+	})
+}
+
+func TestEveryBwCallIsNonInteractive(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		got := newKeysEnv(t, fakeState{}).run(t, s, "keys")
+		if len(got.calls) < 2 || !slices.Contains(got.calls[0].Args, "status") || !slices.Contains(got.calls[1].Args, "sync") {
+			t.Fatalf("calls %v; want bw status followed by bw sync", got.calls)
+		}
+		if strings.Contains(got.stdout, "Syncing complete.") || strings.Contains(got.stderr, "Syncing complete.") {
+			t.Error("bw sync output leaked")
+		}
+		for _, call := range got.calls {
+			if !slices.Contains(call.Args, "--nointeraction") || slices.ContainsFunc(call.Args, func(arg string) bool {
+				return arg == "--session" || strings.HasPrefix(arg, "--session=")
+			}) {
+				t.Errorf("bw arguments = %q; want --nointeraction and no --session", call.Args)
+			}
+		}
+	})
+}
+
+func TestBwFailureIsFixedText(t *testing.T) {
+	const canary = "kedgr-vault-canary-stderr"
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{Fail: map[string]fakeFailure{"sync": {Stderr: canary, Code: 7}}})
+		got := e.run(t, s, "keys")
+		if strings.Contains(got.stdout, canary) || strings.Contains(got.stderr, canary) {
+			t.Error("bw diagnostic leaked")
+		}
+		checkKeysFailure(t, got, "kedgr-vault: bw could not sync the vault (exit 7)\n", "status", "sync")
+	})
+}
+
+func TestBwFailureWithEmptyStderr(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{Fail: map[string]fakeFailure{"sync": {Code: 7}}})
+		checkKeysFailure(t, e.run(t, s, "keys"),
+			"kedgr-vault: bw could not sync the vault (exit 7)\n", "status", "sync")
+	})
+}
+
+func TestInheritedBwOutputVariables(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{Fail: map[string]fakeFailure{"sync": {Stderr: "fixture failure"}}})
+		e.extra = map[string]string{
+			"BW_CLEANEXIT": "1", "BW_RESPONSE": "true", "BW_RAW": "true", "BW_PRETTY": "true", "BW_QUIET": "true",
+		}
+		checkKeysFailure(t, e.run(t, s, "keys"),
+			"kedgr-vault: bw could not sync the vault (exit 1)\n", "status", "sync")
+	})
+}
+
+func TestStatusShape(t *testing.T) {
+	for _, tc := range []struct{ name, output string }{
+		{"malformed", "not json"},
+		{"array", `[{"status":"unlocked"}]`},
+		{"non_string", `{"status":false}`},
+		{"wrong_field_case", `{"Status":"unlocked"}`},
+		{"two_objects", `{"status":"unlocked"} {"status":"unlocked"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newKeysEnv(t, fakeState{Garbage: map[string]string{"status": tc.output}})
+				checkKeysFailure(t, e.run(t, s, "keys"),
+					"kedgr-vault: bw could not report its status (unexpected output)\n", "status")
+			})
+		})
+	}
+}
+
+func TestKeysNoCopies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, string)
+	}{
+		{"missing", func(*testing.T, string) {}},
+		{"notes_only", func(t *testing.T, dir string) {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"lookalikes", func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, "kedgr.shop.prod.3f2a9c01e4b7d210.key"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"kedgr.Shop.prod.91c0aa11bb22cc33.key", "kedgr.shop.prod.ABCDEF0123456789.key", "kedgr.shop.sta_ge.91c0aa11bb22cc33.key"} {
+				if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{})
+				dir := filepath.Join(e.home, ".kedgr", "keys")
+				tc.prepare(t, dir)
+				checkKeysFailure(t, e.run(t, s, "keys"), "kedgr-vault: no key copies to save in "+dir+"\n")
+			})
+		})
 	}
 }
