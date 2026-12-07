@@ -36,6 +36,7 @@ type State struct {
 	RemoveLocalFile     string             `json:"remove_local_file,omitempty"`
 	LeaveReadOnlyFolder bool               `json:"leave_read_only_folder,omitempty"`
 	NullVirtualFolderID bool               `json:"null_virtual_folder_id,omitempty"`
+	EditKeeps           bool               `json:"edit_keeps,omitempty"` // edit item answers with the stored item unchanged
 	Kedgr               Kedgr              `json:"kedgr"`
 }
 
@@ -147,7 +148,7 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	command := strings.Join(operands[:min(2, len(operands))], " ")
 	if !slices.Contains([]string{"status", "sync", "encode", "list folders", "list items", "create folder",
-		"create item", "create attachment", "get attachment"}, command) {
+		"create item", "edit item", "create attachment", "get attachment"}, command) {
 		violate("unsupported bw command")
 		return 99
 	}
@@ -189,7 +190,7 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 99
 		}
 	default:
-		if err := fakeVaultCommand(st, fx.statePath(), command, operands[2:], stdin, stdout, violate); err != nil {
+		if err := fakeVaultCommand(fx, command, operands[2:], stdin, stdout); err != nil {
 			violate(err.Error())
 			return 99
 		}
@@ -197,7 +198,8 @@ func runBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func fakeVaultCommand(st *State, statePath, command string, args []string, stdin io.Reader, stdout io.Writer, violate func(string)) error {
+func fakeVaultCommand(fx *fixture, command string, args []string, stdin io.Reader, stdout io.Writer) error {
+	st, statePath, violate := &fx.st, fx.statePath(), fx.violate
 	respond := json.NewEncoder(stdout).Encode
 	switch command {
 	case "list folders", "list items":
@@ -240,14 +242,20 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 			}
 		}
 		return respond(found)
-	case "create folder", "create item":
-		if len(args) != 0 {
-			return fmt.Errorf("%s expects only stdin", command)
+	case "create folder", "create item", "edit item":
+		if command == "edit item" && len(args) != 1 || command != "edit item" && len(args) != 0 {
+			return fmt.Errorf("%s has the wrong arguments", command)
 		}
 		var payload map[string]any
 		data, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, stdin))
 		if err != nil || json.Unmarshal(data, &payload) != nil || payload == nil {
 			return fmt.Errorf("%s needs base64-encoded JSON object", command)
+		}
+		if command != "create folder" {
+			checkItemRequest(fx, command, payload)
+		}
+		if command == "edit item" {
+			return editItem(st, statePath, args[0], payload, respond)
 		}
 		st.NextID++
 		if command == "create folder" {
@@ -259,13 +267,8 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 			st.Folders = append(st.Folders, Folder{ID: id, Name: name})
 			payload = map[string]any{"id": id, "name": name}
 		} else {
-			keys := []string{"organizationId", "folderId", "type", "name", "notes", "favorite",
-				"fields", "login", "secureNote", "card", "identity", "reprompt"}
-			if len(payload) != len(keys) || slices.ContainsFunc(keys, func(key string) bool {
-				_, present := payload[key]
-				return !present
-			}) {
-				violate("create item needs all 12 request keys")
+			if len(payload) != len(itemKeys) {
+				violate("create item needs exactly the 12 request keys")
 			}
 			payload["id"] = fmt.Sprintf("item-%d", st.NextID)
 			st.Items = append(st.Items, payload)
@@ -354,6 +357,50 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 		return fmt.Errorf("attachment missing from fixture")
 	}
 	return fmt.Errorf("unsupported vault command")
+}
+
+var itemKeys = []string{"organizationId", "folderId", "type", "name", "notes", "favorite",
+	"fields", "login", "secureNote", "card", "identity", "reprompt"}
+
+// checkItemRequest applies the rules every create item and edit item request follows: all 12 keys are present, and
+// no child process sees a field value in its environment.
+func checkItemRequest(fx *fixture, command string, payload map[string]any) {
+	if slices.ContainsFunc(itemKeys, func(key string) bool {
+		_, present := payload[key]
+		return !present
+	}) {
+		fx.violate(command + " needs all 12 request keys")
+	}
+	fields, _ := payload["fields"].([]any)
+	for _, entry := range fields {
+		field, _ := entry.(map[string]any)
+		if value, _ := field["value"].(string); value != "" {
+			fx.checkEnvironment("bw", "a field value", value)
+		}
+	}
+}
+
+// editItem replaces a stored item as bw edit item does. Attachments are not part of an edit, so the stored ones stay.
+func editItem(st *State, statePath, id string, payload map[string]any, respond func(any) error) error {
+	for i, item := range st.Items {
+		if item["id"] != id {
+			continue
+		}
+		if st.EditKeeps {
+			return respond(withoutNulls(item))
+		}
+		payload["id"] = id
+		delete(payload, "attachments")
+		if attachments, found := item["attachments"]; found {
+			payload["attachments"] = attachments
+		}
+		st.Items[i] = payload
+		if err := st.write(statePath); err != nil {
+			return err
+		}
+		return respond(withoutNulls(payload))
+	}
+	return fmt.Errorf("edit item needs an existing item")
 }
 
 func withoutNulls(item map[string]any) map[string]any {
