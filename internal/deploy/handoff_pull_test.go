@@ -214,6 +214,25 @@ func TestHandoffPullRefusesAnIncompleteInspect(t *testing.T) {
 	}
 }
 
+// incompleteInspect answers every image inspect with 200 and {}, which decodes to an image with no ID.
+type incompleteInspect struct{ *positiveEngine }
+
+func (incompleteInspect) InspectImage(context.Context, string) (engine.Image, error) { return engine.Image{}, nil }
+
+// The same incomplete inspect means two things: an ordinary deploy carries on with the reference it prepared, as it
+// always did, while a move, which must know the image is held, refuses it (review S4-F9).
+func TestOnlyAMoveRequiresAnImageIDFromItsFirstInspect(t *testing.T) {
+	e := incompleteInspect{&positiveEngine{}}
+	c := Controller{Store: openStore(t), Engine: e, Hosts: hostOf(e)}
+	ctx := context.Background()
+	if _, failure, err := c.ensureImage(ctx, preparedPlan{Image: dbPin}); err != nil {
+		t.Fatalf("ordinary deploy: %s %v, want it to carry on", failure, err)
+	}
+	if _, failure, err := c.ensureHandoffReference(ctx, dbPin, nil); err == nil || failure != "image inspection failed" {
+		t.Fatalf("move: %q %v, want the inspection refused", failure, err)
+	}
+}
+
 type failingPull struct{ *pullDocker }
 
 func (failingPull) PullImage(context.Context, string, *engine.RegistryAuth) error {

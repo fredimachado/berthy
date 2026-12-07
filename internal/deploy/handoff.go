@@ -444,7 +444,7 @@ func (c *Controller) runHandoffPull(ctx context.Context, req Request) state.Outc
 			if err != nil {
 				return state.Outcome{State: "failed", Err: string(errPullImage)}
 			}
-			if _, failure, err := c.ensureReference(ctx, ref, auth); err != nil {
+			if _, failure, err := c.ensureHandoffReference(ctx, ref, auth); err != nil {
 				logctx.From(ctx, c.Log).WarnContext(ctx, "handoff image unavailable", "failure", failure)
 				return state.Outcome{State: "failed", Err: string(errPullImage)}
 			}
@@ -524,7 +524,7 @@ func (c *Controller) ensureHandoffImages(ctx context.Context, req Request) error
 		if err != nil {
 			return errPullImage
 		}
-		if _, failure, err := c.ensureReference(ctx, ref, auth); err != nil {
+		if _, failure, err := c.ensureHandoffReference(ctx, ref, auth); err != nil {
 			logctx.From(ctx, c.Log).WarnContext(ctx, "handoff image unavailable", "failure", failure)
 			return errPullImage
 		}
