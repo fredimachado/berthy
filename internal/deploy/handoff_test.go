@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -328,14 +329,20 @@ func TestMovableVolumesFollowTheVolumeItself(t *testing.T) {
 			return nil
 		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_nfs", Reason: "bind-backed"}}},
 		{name: "a volume of another driver, named only when the name is a driver name", prepare: func(f *parkFixture) []state.Claim {
-			f.docker.projectVolumes = []string{"shop-db_data", "shop-db_ebs", "shop-db_odd"}
-			ebs := parkVolume("shop-db_ebs", map[string]string{"com.docker.compose.project": f.project})
-			ebs.Driver = "rexray/ebs:latest"
-			odd := parkVolume("shop-db_odd", map[string]string{"com.docker.compose.project": f.project})
-			odd.Driver = "odd driver!"
-			f.docker.volumes["shop-db_ebs"], f.docker.volumes["shop-db_odd"] = ebs, odd
+			f.docker.projectVolumes = []string{"shop-db_data", "shop-db_ebs", "shop-db_odd", "shop-db_pinned", "shop-db_port"}
+			for name, driver := range map[string]string{
+				"shop-db_ebs":    "rexray/ebs:latest",
+				"shop-db_port":   "registry.example:5000/team/storage:latest", // a plugin from a registry with a port
+				"shop-db_odd":    "odd driver!",
+				"shop-db_pinned": "rexray/ebs@sha256:" + strings.Repeat("a", 64), // a digest names no plugin
+			} {
+				v := parkVolume(name, map[string]string{"com.docker.compose.project": f.project})
+				v.Driver = driver
+				f.docker.volumes[name] = v
+			}
 			return nil
-		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_ebs", Reason: "driver rexray/ebs:latest"}, {Name: "shop-db_odd", Reason: "driver"}}},
+		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_ebs", Reason: "driver rexray/ebs:latest"}, {Name: "shop-db_odd", Reason: "driver"},
+			{Name: "shop-db_pinned", Reason: "driver"}, {Name: "shop-db_port", Reason: "driver registry.example:5000/team/storage:latest"}}},
 		{name: "the image app's volume name made by a Compose project", prepare: func(f *parkFixture) []state.Claim {
 			f.docker.volumes["demo-test_data"] = parkVolume("demo-test_data", map[string]string{"com.docker.compose.project": "demo-test"})
 			return nil

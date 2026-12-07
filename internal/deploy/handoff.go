@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +15,8 @@ import (
 	"kedgr/internal/manifest"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
+
+	"github.com/distribution/reference"
 )
 
 // The park's failures. Each is fixed text that names nothing of the environment.
@@ -376,8 +377,16 @@ const (
 // composeProjectLabel is the label Compose writes on what it creates for a project, volumes included, at creation.
 const composeProjectLabel = "com.docker.compose.project"
 
-// driverName is Docker's grammar of a volume driver: a plugin reference, [host/]name[/name...][:tag].
-var driverName = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$`)
+// driverName reports whether s is a name Docker gives a volume driver: a plugin's named reference,
+// [registry[:port]/]name[/name...][:tag], without a digest.
+func driverName(s string) bool {
+	ref, err := reference.ParseNormalizedNamed(s)
+	if err != nil {
+		return false
+	}
+	_, digested := ref.(reference.Digested)
+	return !digested
+}
 
 // UnmovableVolume is a volume the environment claims that a move neither copies nor removes, with its fixed reason.
 type UnmovableVolume struct{ Name, Reason string }
@@ -402,7 +411,7 @@ func (o volumeOwners) movableVolume(name string, v engine.VolumeInfo) (bool, str
 	case !owned:
 		return false, volumeNotOwned
 	case v.Driver != "local":
-		if len(v.Driver) <= 255 && driverName.MatchString(v.Driver) {
+		if len(v.Driver) <= 255 && driverName(v.Driver) {
 			return false, "driver " + v.Driver
 		}
 		return false, "driver"
