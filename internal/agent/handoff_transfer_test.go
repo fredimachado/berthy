@@ -149,7 +149,7 @@ func (d *handoffDocker) Attach(_ context.Context, id string, stdin bool) (io.Rea
 	return io.NopCloser(r), nil, engine.NewBoundedBuffer(16), nil
 }
 
-func (d *handoffDocker) StartContainer(context.Context, string) error     { return nil }
+func (d *handoffDocker) StartContainer(context.Context, string) error       { return nil }
 func (d *handoffDocker) WaitContainer(context.Context, string) (int, error) { return 0, nil }
 func (d *handoffDocker) RemoveContainer(_ context.Context, id string) error {
 	d.mu.Lock()

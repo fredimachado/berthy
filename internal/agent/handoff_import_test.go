@@ -364,7 +364,6 @@ func TestImportRejectsAMismatchedEnd(t *testing.T) {
 	}
 }
 
-
 // waitTransfers waits for every handler the fixture's server started to return. A hijacked connection is not tracked by
 // the server, so the fixture counts its handlers itself.
 func (f *transferFixture) waitTransfers() {

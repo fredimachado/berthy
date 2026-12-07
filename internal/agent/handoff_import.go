@@ -180,7 +180,7 @@ func (rt *routeRuntime) serveHandoffImport(call routeCall, read readRouteBody[ap
 	if err != nil {
 		release()
 		_, _ = io.WriteString(conn, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") //nolint:errcheck // The agent is stopping; the connection closes next.
-		_ = conn.Close()                                                                                                 //nolint:errcheck // The refusal is written; nothing is left to report.
+		_ = conn.Close()                                                                                                  //nolint:errcheck // The refusal is written; nothing is left to report.
 		return
 	}
 	defer t.done()
