@@ -394,10 +394,10 @@
 
 ## 2026-12-07: Keep action feedback visible in the TUI
 
-- Rule: In the TUI status line, keep an active action note when it cannot fit beside the connection diagnostic, because the note may explain why a keypress had no effect.
-- Level: 2. `TestUnmanagedActionRefusalStaysVisibleAt80Columns` drives both action keys and checks the rendered status line and note expiry.
-- Proven: Restoring the previous drop order hides the refusal for both keys at 80 columns.
-- Existing violations: 1 status renderer fixed, 0 baselined.
+- Rule: In the TUI status line, let an active action note replace retry text when space runs out. Keep request errors visible and retain the note until it can fit or expires, so operators can see why a keypress had no effect and why a poll failed.
+- Level: 2. `TestUnmanagedActionRefusalStaysVisibleAt80Columns` covers both action keys during an outage, and `TestRequestErrorStaysVisibleWithActionNoteAt80Columns` covers a pending poll refusal and recovery.
+- Proven: The original drop order hid the action note during an outage. Letting the note replace any connection segment hid the pending poll's 403.
+- Existing violations: 2 status priority cases fixed, 0 baselined.
 - Follow-up: none.
 
 ## 2026-12-07: Name the selector field in workload docs

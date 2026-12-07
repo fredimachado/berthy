@@ -135,10 +135,12 @@ func (s *statusModel) view(st styles, now time.Time, w int, backups backupSummar
 	segs := []segment{{conn, 99}}
 	if s.note != "" && now.Before(s.noteUntil) {
 		note := st.info.Render(clip(sanitize(s.note), 60))
-		if lipgloss.Width(" "+conn+sep+note)+1 > w {
-			segs = segs[:0]
+		// A note can replace retry text. A request error stays visible, and the note can return before it expires.
+		if lipgloss.Width(" "+conn+sep+note)+1 <= w {
+			segs = append(segs, segment{note, 99})
+		} else if s.unreachable {
+			segs[0] = segment{note, 99}
 		}
-		segs = append(segs, segment{note, 99})
 	}
 	switch {
 	case !s.lockKnown:

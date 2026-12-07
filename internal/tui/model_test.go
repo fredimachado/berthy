@@ -306,6 +306,34 @@ func TestRefusalGoesToStatusLine(t *testing.T) {
 	}
 }
 
+func TestRequestErrorStaysVisibleWithActionNoteAt80Columns(t *testing.T) {
+	m := loadedModel(t, 80, 24)
+	no := false
+	send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Managed: &no}}}, pendingMsg{})
+	keys(m, "a")
+	if view := plain(m); !strings.Contains(view, "0 pending") {
+		t.Fatalf("cached pending count missing:\n%s", view)
+	}
+	keys(m, "R")
+	const note = "restart and roll back act only on apps Kedgr deploys"
+	if view := plain(m); !strings.Contains(view, note) {
+		t.Fatalf("action note missing:\n%s", view)
+	}
+
+	const refusal = "agent returned HTTP 403: forbidden"
+	send(m, errMsg{src: "pending", text: refusal})
+	lines := strings.Split(plain(m), "\n")
+	if status := lines[len(lines)-2]; !strings.Contains(status, refusal) {
+		t.Errorf("status line lacks %q: %q", refusal, status)
+	}
+
+	m.now = func() time.Time { return testNow.Add(pendingEvery) }
+	send(m, pendingMsg{})
+	if view := plain(m); !strings.Contains(view, note) || strings.Contains(view, refusal) {
+		t.Errorf("action note should return after the poll recovers:\n%s", view)
+	}
+}
+
 func TestPollSchedule(t *testing.T) {
 	m := loadedModel(t, 120, 40)
 	m.status.inflight = map[string]bool{}
