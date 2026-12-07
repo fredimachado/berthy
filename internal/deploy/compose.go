@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1146,7 +1147,12 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		}
 	}
 	if err == nil {
-		err = c.waitCompose(upCtx, project, dir, upStarted, deadline, budget)
+		var only []string
+		if handoff {
+			// ps lists the whole project; a handoff start answers only for the services it names (review S4-F5).
+			only = req.handoffServices
+		}
+		err = c.waitComposeServices(upCtx, project, dir, only, upStarted, deadline, budget)
 	}
 	if err != nil {
 		if err := c.Store.MarkStep(ctx, op.ID, composeRunOrdinal, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
@@ -1373,6 +1379,12 @@ func composeVerdict(services map[string][]composeObservation) (ready bool, pendi
 // waitCompose requires a fresh ready poll started after the hold, within the deploy deadline. Docker events can wake a poll
 // during the hold. A pending observation or failed ps breaks the hold, and malformed output ends the wait immediately.
 func (c *Controller) waitCompose(ctx context.Context, project, dir string, upStarted, deadline time.Time, budget time.Duration) error {
+	return c.waitComposeServices(ctx, project, dir, nil, upStarted, deadline, budget)
+}
+
+// waitComposeServices is waitCompose for the services in only, or every service when only is nil: a container of any other
+// service is set aside before it is inspected or judged.
+func (c *Controller) waitComposeServices(ctx context.Context, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
 	pace := newPacer(c.engine(), projectEvents(project))
 	defer pace.close()
 	wctx, cancel := context.WithDeadline(ctx, deadline)
@@ -1396,6 +1408,13 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 			services, perr := parseComposePS(out)
 			if perr != nil {
 				return errComposeUp
+			}
+			if only != nil {
+				for name := range services {
+					if !slices.Contains(only, name) {
+						delete(services, name)
+					}
+				}
 			}
 			ready, pending, failure := composeVerdict(c.observeCompose(wctx, services, upStarted))
 			if failure != "" {

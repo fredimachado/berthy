@@ -377,6 +377,21 @@ func TestHandoffPlanCoversOnlyNamedServices(t *testing.T) {
 	}
 }
 
+// A handoff start waits only for the services it names: an orphan park left, which exited with an error long ago, is not
+// its to judge. Compose's ps lists the whole project, so the wait sets the orphan aside before it reads any container
+// (review S4-F5).
+func TestHandoffWaitJudgesOnlyNamedServices(t *testing.T) {
+	const psOrphanFailed = `{"ID":"old-1","Service":"old","State":"exited","ExitCode":1}`
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	f.runner.mu.Lock()
+	f.runner.ps = []string{psRunning + "\n" + psWorker + "\n" + psOrphanFailed}
+	f.runner.mu.Unlock()
+	if failed := f.start("start", startPins); failed != "" {
+		t.Fatalf("handoff start %s, want the failed orphan ignored", failed)
+	}
+}
+
 // The handoff fields are the start route's, set after its checks: they are not public and not in the request hash, so a
 // resent start is the same request (AGENTS.md: a new Request field needs a visibility decision).
 func TestHandoffFieldsStayOutOfTheRequest(t *testing.T) {
