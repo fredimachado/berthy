@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -187,25 +188,37 @@ type Step struct {
 	Run  func(ctx context.Context, s *Session) (status, detail string, err error)
 }
 
-// Steps is every step of setup, in order.
+// Steps is every step of setup, in order: the server is prepared, the environment installed, the CLI configured, and the
+// agent verified before the key copy is offered.
 func Steps() []Step {
-	return []Step{
-		{"connect", connectStep},
-		{"check", checkStep},
-		{"docker", dockerStep},
-		{"swarm", swarmStep},
-		{"network", networkStep},
-		{"user", userStep},
-		{"binary", binaryStep},
-		{"key", keyStep},
-		{"token", tokenStep},
-		{"config", configStep},
-		{"service", serviceStep},
-		{"cli_config", cliConfigStep},
-		{"cli_token", tokenStoreStep},
-		{"verify", verifyStep},
-		{"cli_key", keyCopyStep},
-	}
+	return slices.Concat(PrepareSteps(), InstallSteps(),
+		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
+}
+
+// ProbeSteps connect and read what the server holds. A move sets Opts.Network before them, since check is the first step
+// that reads the facts and the session keeps them (plan-39 R6-4).
+func ProbeSteps() []Step {
+	return []Step{{"connect", connectStep}, {"check", checkStep}}
+}
+
+// ProvisionSteps make the server ready for any environment: Docker, Swarm, the network, the agent user and the binary.
+func ProvisionSteps() []Step {
+	return []Step{{"docker", dockerStep}, {"swarm", swarmStep}, {"network", networkStep}, {"user", userStep}, {"binary", binaryStep}}
+}
+
+// PrepareSteps are ProbeSteps then ProvisionSteps.
+func PrepareSteps() []Step {
+	return slices.Concat(ProbeSteps(), ProvisionSteps())
+}
+
+// InstallSteps put the environment on the server: its key, its tokens, its agent configuration and its service.
+func InstallSteps() []Step {
+	return []Step{{"key", keyStep}, {"token", tokenStep}, {"config", configStep}, {"service", serviceStep}}
+}
+
+// VerifyStep checks that the installed agent answers.
+func VerifyStep() Step {
+	return Step{"verify", verifyStep}
 }
 
 // Run runs steps in order and reports each result as it happens. It stops at the first step that fails and returns false.
