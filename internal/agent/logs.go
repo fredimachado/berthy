@@ -69,7 +69,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		writeAPIError(w, dockerReadError(err))
 		return
 	}
-	app, code := engine.Select(apps, name)
+	app, code := api.Select(apps, name)
 	if code != 200 {
 		if code == 409 {
 			writeError(w, code, "conflict", ambiguousAppHint)

@@ -15,7 +15,7 @@ import (
 // detailModel is the detail of one app: a scrollable view of its roles, replicas, deploys, jobs and backups.
 type detailModel struct {
 	vp viewport.Model
-	// key identifies the app across refreshes; path is how the agent API names it.
+	// key identifies the app across refreshes. An empty path means there is no deploy history.
 	key, path  string
 	app        api.App
 	hist       []historyRow
@@ -23,10 +23,11 @@ type detailModel struct {
 	histErr    string
 }
 
-func newDetail(app api.App, path string) *detailModel {
+func newDetail(app api.App) *detailModel {
 	vp := viewport.New()
 	vp.MouseWheelEnabled = false
-	return &detailModel{vp: vp, key: appKey(app), path: path, app: app}
+	path, _ := actionTarget(app)
+	return &detailModel{vp: vp, key: appRef(app), path: path, app: app}
 }
 
 // resize sets the viewport to the pane's inner size and redraws it.
@@ -98,26 +99,25 @@ func (d *detailModel) content(st styles, now time.Time, w int) string {
 	b.WriteString("\n")
 
 	// Recent deploys.
-	hist := d.hist
-	if len(hist) > 10 {
-		hist = hist[:10]
-	}
-	switch {
-	case d.histErr != "":
-		line(st.section("Recent deploys", ""))
-		line("  " + st.err.Render(sanitize(d.histErr)))
-	case !d.histLoaded:
-		line(st.section("Recent deploys", "loading"))
-	default:
-		line(st.section("Recent deploys", fmt.Sprintf("last %d", len(hist))))
-		if len(hist) == 0 {
-			line(st.faint.Render("  no deploys recorded"))
+	if d.path != "" {
+		hist := d.hist[:min(len(d.hist), 10)]
+		switch {
+		case d.histErr != "":
+			line(st.section("Recent deploys", ""))
+			line("  " + st.err.Render(sanitize(d.histErr)))
+		case !d.histLoaded:
+			line(st.section("Recent deploys", "loading"))
+		default:
+			line(st.section("Recent deploys", fmt.Sprintf("last %d", len(hist))))
+			if len(hist) == 0 {
+				line(st.faint.Render("  no deploys recorded"))
+			}
+			for _, l := range deployHistoryLines(st, now, hist, w-2) {
+				line("  " + l)
+			}
 		}
-		for _, l := range deployHistoryLines(st, now, hist, w-2) {
-			line("  " + l)
-		}
+		b.WriteString("\n")
 	}
-	b.WriteString("\n")
 
 	// Jobs.
 	line(st.section("Jobs", plural(len(app.Jobs), "job")))

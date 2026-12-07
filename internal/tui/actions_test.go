@@ -35,10 +35,12 @@ type request struct {
 
 // fakeAgent answers the requests of the actions and keeps what it was asked.
 type fakeAgent struct {
-	mu        sync.Mutex
-	reqs      []request
-	approvals []approvalRow
-	history   []historyRow
+	mu          sync.Mutex
+	reqs        []request
+	apps        []api.App
+	logRequests chan string
+	approvals   []approvalRow
+	history     []historyRow
 	// hold answers a change with a held approval; refuse answers it with that status; failOp ends the operation as failed.
 	hold      bool
 	refuse    int
@@ -88,7 +90,14 @@ func (f *fakeAgent) handler(prefix string) http.Handler {
 		}
 		switch {
 		case path == "apps":
-			_ = json.NewEncoder(w).Encode(fixtureApps())
+			_ = json.NewEncoder(w).Encode(f.apps)
+		case strings.HasPrefix(path, "apps/") && strings.HasSuffix(path, "/logs"):
+			select {
+			case f.logRequests <- path:
+			default:
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: done\ndata: {}\n\n")
 		case path == "lock":
 			fmt.Fprint(w, `{"locked":false}`)
 		case path == "approvals" && r.Method == "GET":
@@ -155,7 +164,7 @@ func (f *fakeAgent) handler(prefix string) http.Handler {
 // actionModel is a model that talks to a fake agent, with the apps, the approvals and a protected environment.
 func actionModel(t *testing.T, w, h int) (*Model, *fakeAgent) {
 	t.Helper()
-	agent := &fakeAgent{approvals: fixtureApprovals(), history: fixtureHistory()}
+	agent := &fakeAgent{apps: fixtureApps(), logRequests: make(chan string, 4), approvals: fixtureApprovals(), history: fixtureHistory()}
 	agent.approvals[0].Plan = []byte(`{"action":"deploy","app":"api","image":"127.0.0.1:15001/app@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","roles":["web"]}`)
 	agent.history = []historyRow{
 		{ID: 3, Tag: "v1.0.2", Digest: "sha256:abcdef0123456789", Commit: "c3", Created: testNow.Add(-10 * time.Minute)},
@@ -173,7 +182,7 @@ func actionModel(t *testing.T, w, h int) (*Model, *fakeAgent) {
 	m := NewModel(newClient(ctx, target), "prod", func() time.Time { return testNow })
 	m.noAnim = true
 	send(m, tea.WindowSizeMsg{Width: w, Height: h}, infoMsg{Environment: "prod", Hostname: "lab-1", Protected: true},
-		appsMsg{apps: fixtureApps()}, lockMsg{}, pendingMsg{n: 1}, approvalsMsg{rows: agent.approvals})
+		appsMsg{apps: agent.apps}, lockMsg{}, pendingMsg{n: 1}, approvalsMsg{rows: agent.approvals})
 	return m, agent
 }
 

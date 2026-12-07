@@ -107,7 +107,7 @@ func summarizeBackups(apps []api.App, now time.Time) backupSummary {
 // segment is one part of the status line.
 type segment struct {
 	text string
-	// drop orders the parts that go first when the line is too narrow: the highest goes first.
+	// drop orders the parts that go first when the line is too narrow. Higher values go first, and 99 keeps a segment.
 	drop int
 }
 
@@ -131,9 +131,16 @@ func (s *statusModel) view(st styles, now time.Time, w int, backups backupSummar
 	default:
 		conn = spinning + st.muted.Render(" connecting")
 	}
+	sep := st.faint.Render(" │ ")
 	segs := []segment{{conn, 99}}
 	if s.note != "" && now.Before(s.noteUntil) {
-		segs = append(segs, segment{st.info.Render(clip(sanitize(s.note), 60)), 0})
+		note := st.info.Render(clip(sanitize(s.note), 60))
+		// A note can replace retry text. A request error stays visible, and the note can return before it expires.
+		if lipgloss.Width(" "+conn+sep+note)+1 <= w {
+			segs = append(segs, segment{note, 99})
+		} else if s.unreachable {
+			segs[0] = segment{note, 99}
+		}
 	}
 	switch {
 	case !s.lockKnown:
@@ -166,7 +173,6 @@ func (s *statusModel) view(st styles, now time.Time, w int, backups backupSummar
 	if !lastRefresh.IsZero() {
 		right = st.muted.Render("updated " + api.HumanAge(max(now.Sub(lastRefresh), 0)) + " ago")
 	}
-	sep := st.faint.Render(" │ ")
 	for {
 		parts := make([]string, len(segs))
 		for i, sg := range segs {
@@ -180,7 +186,7 @@ func (s *statusModel) view(st styles, now time.Time, w int, backups backupSummar
 		if lipgloss.Width(line)+lipgloss.Width(trail)+1 <= w || len(segs) == 1 {
 			return between(line, trail, w)
 		}
-		// Too narrow: the clock goes first, then the parts of the highest drop order, so a note, the lock and the pending count stay.
+		// Too narrow: the clock goes first, then optional segments in drop order.
 		if right != "" {
 			right = ""
 			continue

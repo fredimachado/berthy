@@ -347,7 +347,7 @@ func (rt *routeRuntime) handleApp(call routeCall) {
 		writeReadResult(w, nil, err)
 		return
 	}
-	app, code := engine.Select(apps, name)
+	app, code := api.Select(apps, name)
 	if code != 200 {
 		message := http.StatusText(code)
 		if code == 409 {

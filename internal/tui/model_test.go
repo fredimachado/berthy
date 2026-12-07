@@ -262,6 +262,38 @@ func TestUnreachableKeepsData(t *testing.T) {
 	}
 }
 
+func TestUnmanagedActionRefusalStaysVisibleAt80Columns(t *testing.T) {
+	for _, key := range []string{"R", "b"} {
+		t.Run(key, func(t *testing.T) {
+			m := loadedModel(t, 80, 24)
+			no := false
+			send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Managed: &no}}})
+			keys(m, "a")
+			for range 3 {
+				send(m, errMsg{src: "apps", text: "agent unreachable", network: true})
+			}
+			if view := plain(m); !strings.Contains(view, "agent unreachable — retrying in 4s") || !strings.Contains(view, "foreign") {
+				t.Fatalf("cached unmanaged row or connection diagnostic missing:\n%s", view)
+			}
+
+			_, cmd := m.Update(keypress(key))
+			if cmd != nil || m.overlay != nil {
+				t.Fatal("unmanaged action started while the agent was unreachable")
+			}
+			const refusal = "restart and roll back act only on apps Kedgr deploys"
+			lines := strings.Split(plain(m), "\n")
+			if status := lines[len(lines)-2]; !strings.Contains(status, refusal) {
+				t.Errorf("status line lacks %q: %q", refusal, status)
+			}
+
+			m.now = func() time.Time { return testNow.Add(noteFor) }
+			if view := plain(m); !strings.Contains(view, "agent unreachable — retrying now") || strings.Contains(view, refusal) {
+				t.Errorf("connection diagnostic should return when the refusal expires:\n%s", view)
+			}
+		})
+	}
+}
+
 func TestRefusalGoesToStatusLine(t *testing.T) {
 	m := loadedModel(t, 120, 40)
 	send(m, errMsg{src: "approvals", text: "agent returned HTTP 403: forbidden"})
@@ -271,6 +303,34 @@ func TestRefusalGoesToStatusLine(t *testing.T) {
 	send(m, approvalsMsg{rows: fixtureApprovals()})
 	if strings.Contains(plain(m), "HTTP 403") {
 		t.Fatal("refusal not cleared")
+	}
+}
+
+func TestRequestErrorStaysVisibleWithActionNoteAt80Columns(t *testing.T) {
+	m := loadedModel(t, 80, 24)
+	no := false
+	send(m, appsMsg{apps: []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "foreign"}, Managed: &no}}}, pendingMsg{})
+	keys(m, "a")
+	if view := plain(m); !strings.Contains(view, "0 pending") {
+		t.Fatalf("cached pending count missing:\n%s", view)
+	}
+	keys(m, "R")
+	const note = "restart and roll back act only on apps Kedgr deploys"
+	if view := plain(m); !strings.Contains(view, note) {
+		t.Fatalf("action note missing:\n%s", view)
+	}
+
+	const refusal = "agent returned HTTP 403: forbidden"
+	send(m, errMsg{src: "pending", text: refusal})
+	lines := strings.Split(plain(m), "\n")
+	if status := lines[len(lines)-2]; !strings.Contains(status, refusal) {
+		t.Errorf("status line lacks %q: %q", refusal, status)
+	}
+
+	m.now = func() time.Time { return testNow.Add(pendingEvery) }
+	send(m, pendingMsg{})
+	if view := plain(m); !strings.Contains(view, note) || strings.Contains(view, refusal) {
+		t.Errorf("action note should return after the poll recovers:\n%s", view)
 	}
 }
 

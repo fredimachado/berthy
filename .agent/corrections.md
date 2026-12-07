@@ -391,3 +391,19 @@
 - Proven: Returning the path escape error for `fs.ErrNotExist` failed the missing-file case.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-07: Keep action feedback visible in the TUI
+
+- Rule: In the TUI status line, let an active action note replace retry text when space runs out. Keep request errors visible and retain the note until it can fit or expires, so operators can see why a keypress had no effect and why a poll failed.
+- Level: 2. `TestUnmanagedActionRefusalStaysVisibleAt80Columns` covers both action keys during an outage, and `TestRequestErrorStaysVisibleWithActionNoteAt80Columns` covers a pending poll refusal and recovery.
+- Proven: The original drop order hid the action note during an outage. Letting the note replace any connection segment hid the pending poll's 403.
+- Existing violations: 2 status priority cases fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-07: Name the selector field in workload docs
+
+- Rule: In logs, describe and MCP lookup docs, call the fallback the workload's reference name (`ref.name`), because a displayed Docker name can be a bound service name such as `connector-svc` for the app `ingress`.
+- Level: 3. The guide and spec carry matching wording and examples. Checking whether prose promises the right selector requires judgment.
+- Proven: A selector probe confirmed 404 for `connector-svc` and 200 for `ingress`. The prose rule is reviewed.
+- Existing violations: 4 passages fixed across the guide and spec, 0 baselined.
+- Follow-up: none.

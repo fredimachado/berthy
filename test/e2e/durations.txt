@@ -84,7 +84,7 @@
 79-setup-state-rollback 180
 81-operation-watch 180
 82-deploy-comparison-exit 60
-83-managed-inventory 120
+83-managed-inventory 43
 84-hosted-environments 120
 85-lock-wait 100
 86-readiness-gate 80
