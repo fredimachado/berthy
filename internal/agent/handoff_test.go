@@ -222,7 +222,8 @@ func TestDoctorShowsHandoff(t *testing.T) {
 }
 
 // TestWorkersRestartAfterResume parks and resumes a running environment in one process: the park stops the scheduler of
-// the volume backups and the one of the state backups, and the resume starts both again.
+// the volume backups and the one of the state backups, and the resume starts both again. The resume's client goes away
+// right after the transition commits; the workers start all the same, with no other request.
 func TestWorkersRestartAfterResume(t *testing.T) {
 	sh, c := runtimeConfig(t)
 	c.Tokens = append(c.Tokens, Token{Name: "alice", Digest: Digest(apAdminToken), Scope: "admin"})
@@ -273,9 +274,19 @@ func TestWorkersRestartAfterResume(t *testing.T) {
 		return r.service.cancel != nil
 	}
 	waitLooks("at start")
+	changed := r.deployment.HandoffChanged
 	call := func(method, path, body string) *http.Response {
 		t.Helper()
-		req := httptest.NewRequest(method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
+		ctx, gone := context.WithCancel(context.Background())
+		defer gone()
+		r.deployment.HandoffChanged = changed
+		if path == "/handoff/resume" {
+			r.deployment.HandoffChanged = func(ctx context.Context) {
+				gone() // the client disconnects once the transition has committed
+				changed(ctx)
+			}
+		}
+		req := httptest.NewRequestWithContext(ctx, method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+apAdminToken)
 		w := httptest.NewRecorder()
 		r.Handler.ServeHTTP(w, req)

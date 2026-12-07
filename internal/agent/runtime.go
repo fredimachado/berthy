@@ -257,11 +257,13 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 }
 
 // applyPhase runs the service workers while no move holds the environment closed, and stops and joins them while one
-// does. A row it cannot read leaves them as they are. It does nothing before Start.
-func (r *Runtime) applyPhase(ctx context.Context) {
+// does. A row it cannot read leaves them as they are. It does nothing before Start. It works under the workers' own
+// context, not the caller's: a route calls it after its transition commits, when the client may already be gone.
+func (r *Runtime) applyPhase(context.Context) {
 	if r.workCtx == nil {
 		return
 	}
+	ctx := r.workCtx
 	h, ok, err := r.deployment.Store.Handoff(ctx)
 	if err != nil {
 		logctx.From(ctx, r.log).InfoContext(ctx, "handoff state unavailable: the monitor, scheduler and backups are left as they are")
