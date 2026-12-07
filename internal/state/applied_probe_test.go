@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,31 +66,25 @@ func TestHasAppliedAppsChecksOwnerAndCommittedWAL(t *testing.T) {
 	}
 }
 
-func TestHasAppliedAppsRefusesWALWithoutAnExistingSnapshot(t *testing.T) {
+func TestHasAppliedAppsReadsAWALWithoutSharedMemoryFromACopy(t *testing.T) {
 	s, dir, _ := testStoreEnv(t, "dev")
 	ctx := context.Background()
 	id := scope.ID{Project: "alpha", Environment: "dev"}
 	if err := s.Claim(ctx, id.Project); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := filepath.Join(t.TempDir(), "private")
-	if err := os.Mkdir(snapshot, 0700); err != nil {
+	if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0"); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"state.db", "state.db-wal"} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = os.WriteFile(filepath.Join(snapshot, name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
+	// The applied row is only in the WAL.
+	deployRelease(t, s, "web")
+	snapshot := copyFiles(t, dir, "state.db", "state.db-wal")
+	before := dirContents(t, snapshot)
+	if got, err := HasAppliedApps(ctx, snapshot, id); !got || err != nil {
+		t.Fatalf("WAL without shared memory = %t, %v, want the applied row the WAL holds", got, err)
 	}
-	if got, err := HasAppliedApps(ctx, snapshot, id); got || err == nil {
-		t.Fatalf("WAL without shared memory = %t, %v", got, err)
-	}
-	if entries, err := os.ReadDir(snapshot); err != nil || len(entries) != 2 {
-		t.Fatalf("probe created a sidecar: %v, %v", entries, err)
+	if after := dirContents(t, snapshot); !maps.Equal(before, after) {
+		t.Fatalf("the probe changed %v", changedFiles(before, after))
 	}
 }
 
