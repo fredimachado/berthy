@@ -535,3 +535,49 @@ func TestSealNeedsEveryAppDoneAndRunning(t *testing.T) {
 		t.Fatalf("repeated seal %q %v, want the stored one", again, err)
 	}
 }
+
+// Under deploy.retain: 1 a handoff start retires the recorded release id: the release it applied, with the recorded
+// digest, is the app's Target from then on, and it can still be started. A start whose done was lost is reconciled and
+// marked done, and no start of the retired id is ever needed (plan-39 N39-3, R5-2).
+func TestLostDoneWithRetainOne(t *testing.T) {
+	f := newStartFixture(t, false)
+	app := f.m.Apps["db"]
+	one := 1
+	app.Deploy.Retain = &one
+	f.m.Apps["db"] = app
+	f.runner.mu.Lock()
+	f.runner.runs = nil
+	f.runner.mu.Unlock()
+	if failed := f.run(composeReq("deploy-retain", composeFileOne, f.m)); failed != "" {
+		t.Fatalf("deploy with retain 1: %s", failed)
+	}
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	ctx := context.Background()
+	applied, err := f.ctrl.Store.Applied(ctx, "db")
+	if err != nil || applied.ID == a.Release {
+		t.Fatalf("applied %+v %v, want a new release", applied, err)
+	}
+	if retired, err := f.ctrl.Store.ReleaseWasRetired(ctx, "db", a.Release); err != nil || !retired {
+		t.Fatalf("recorded release retired %t %v, want it retired under retain 1", retired, err)
+	}
+	got := f.recordedApp()
+	if target := f.ctrl.HandoffTarget(ctx, got); target != applied.ID {
+		t.Fatalf("target %d, want the applied %d", target, applied.ID)
+	}
+	if !f.ctrl.HandoffStartable(ctx, []state.HandoffApp{got})["db"] {
+		t.Fatal("the app's target release is not startable")
+	}
+	f.runningOnPins()
+	running, reconcile := f.ctrl.HandoffProgress(ctx, got)
+	if !running || reconcile != op.ID {
+		t.Fatalf("running %t, reconcile %q, want %s", running, reconcile, op.ID)
+	}
+	if err := f.done(reconcile); err != nil {
+		t.Fatal(err)
+	}
+}

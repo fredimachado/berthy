@@ -532,11 +532,13 @@ func (c *Controller) ensureHandoffImages(ctx context.Context, req Request) error
 	return nil
 }
 
-// HandoffStartable reports, for each recorded app, whether its recorded release can be started again here.
+// HandoffStartable reports, for each recorded app, whether the release a handoff start runs, its Target, can be started
+// again here.
 func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]bool {
 	out := map[string]bool{}
 	for _, a := range apps {
-		_, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: a.Release}})
+		// The release a start runs: under deploy.retain: 1 an earlier start may have retired the recorded id (plan-39 R5-2).
+		_, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: c.HandoffTarget(ctx, a)}})
 		out[a.Name] = err == nil
 	}
 	return out
