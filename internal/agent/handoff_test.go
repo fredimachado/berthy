@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -490,5 +491,54 @@ func TestParkRequestIDBelongsToItsMove(t *testing.T) {
 	}
 	if w = f.parkWith("park-1", &changes); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the request id belongs to another request") {
 		t.Fatalf("park-1 during the second move = %d %s, want 409", w.Code, w.Body)
+	}
+}
+
+// A runtime that boots with its environment parked still cleans up after the process before it: it removes the backup
+// helper container that process left and records its interrupted backup as failed. The service workers stay stopped.
+func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
+	sh, c := runtimeConfig(t)
+	r, err := OpenRuntime(sh, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	s := r.deployment.Store
+	// The backup started before the move: a parked environment admits none.
+	if _, err := s.StartBackup(ctx, state.BackupRun{Backup: "nightly", App: "api", Volume: "data", Destination: "s3", ObjectKey: "nightly/1",
+		Trigger: "manual", Started: time.Now()}); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	if err := s.SetHandoffForTest(ctx, state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: "00112233445566ff",
+		From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	docker := newFakeArchiveEngine()
+	docker.inventory = []engine.InventoryContainer{
+		{ID: "left-archive", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "archive"}},
+	}
+	r.backups.Runner.Archiver.Engine = docker
+	if err := r.Start(context.Background()); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closedRuntime(t, r) })
+	docker.mu.Lock()
+	removed := slices.Clone(docker.removedC)
+	docker.mu.Unlock()
+	if !slices.Equal(removed, []string{"left-archive"}) {
+		t.Fatalf("removed containers %v, want the leftover archive helper", removed)
+	}
+	runs, err := s.BackupRuns(ctx, "nightly", 10)
+	if err != nil || len(runs) != 1 || runs[0].Status != "failed" || runs[0].Detail != state.AbandonedBackupDetail {
+		t.Fatalf("backup runs %+v %v, want the interrupted run failed", runs, err)
+	}
+	r.service.mu.Lock()
+	running := r.service.cancel != nil
+	r.service.mu.Unlock()
+	if running {
+		t.Fatal("the service workers run while the environment is parked")
 	}
 }
