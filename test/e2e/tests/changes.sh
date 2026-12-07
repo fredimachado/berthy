@@ -19,6 +19,8 @@ check 'go=true e2e=true harness=false actions=false' examples/todo/kedgr.yml
 check 'go=true e2e=true harness=false actions=false' deploy/systemd/kedgr.service
 check 'go=true e2e=true harness=true actions=false' test/example/testdata/sample.txt
 check 'go=true e2e=false harness=true actions=false' $'README.md\ndocs/spec-v1.md\ntest/phase1/a.sh'
+check 'go=true e2e=false harness=true actions=false' scripts/vault/kedgr-vault.sh
+check 'go=true e2e=false harness=true actions=false' scripts/vault/kedgr-vault.ps1
 
 # Run the workflow's diff command on a real rename across classifier groups.
 repo=$(mktemp -d)

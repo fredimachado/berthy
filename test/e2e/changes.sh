@@ -17,6 +17,7 @@ while IFS= read -r path; do
       e2e=true harness=true
       [[ $path != *.go ]] || go=true ;;
     test/*) harness=true; [[ $path != *.go ]] || go=true ;;
+    scripts/*) go=true harness=true ;;
     *.md|*.MD) ;;
     *) go=true e2e=true harness=true actions=true ;;
   esac
