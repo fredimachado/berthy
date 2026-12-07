@@ -318,22 +318,6 @@ func (e *Engine) details(ctx context.Context, r *api.Replica) error {
 	}
 	return nil
 }
-func Select(apps []api.App, name string) (api.App, int) {
-	var found []api.App
-	for _, a := range apps {
-		if name == a.Ref.Kind+":"+a.Ref.Name || (!strings.Contains(name, ":") && name == a.Ref.Name) {
-			found = append(found, a)
-		}
-	}
-	if len(found) == 0 {
-		return api.App{}, 404
-	}
-	if len(found) > 1 {
-		return api.App{}, 409
-	}
-	return found[0], 200
-}
-
 func (e *Engine) Containers(ctx context.Context) ([]metrics.ContainerRef, error) {
 	var cs []container
 	if err := e.Get(ctx, "/containers/json", &cs); err != nil {

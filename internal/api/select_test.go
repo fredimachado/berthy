@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"kedgr/internal/api"
-	"kedgr/internal/engine"
 )
 
 func TestSelect(t *testing.T) {
@@ -41,7 +40,7 @@ func TestSelect(t *testing.T) {
 		{"dup", duplicates, http.StatusConflict, api.AppRef{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app, code := engine.Select(tc.apps, tc.name)
+			app, code := api.Select(tc.apps, tc.name)
 			if code != tc.code || app.Ref != tc.ref {
 				t.Errorf("got %d %+v, want %d %+v", code, app.Ref, tc.code, tc.ref)
 			}
