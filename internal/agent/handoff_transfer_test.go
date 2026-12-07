@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kedgr/internal/backup"
@@ -40,6 +42,8 @@ type handoffDocker struct {
 	removeDelay time.Duration
 	// failStart makes Docker reject the start of each helper.
 	failStart bool
+	// stall makes each archive helper write nothing until its attach's context ends.
+	stall bool
 }
 
 type fakeVolume struct {
@@ -83,6 +87,13 @@ func (d *handoffDocker) volume(name string) (fakeVolume, bool) {
 		return fakeVolume{}, false
 	}
 	return fakeVolume{labels: maps.Clone(v.labels), payload: v.payload, created: v.created, driver: v.driver}, true
+}
+
+// helperCount is the number of helpers Docker still holds.
+func (d *handoffDocker) helperCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.helpers)
 }
 
 func (d *handoffDocker) drivers() []string {
@@ -148,7 +159,15 @@ func (w volumeWriter) Write(p []byte) (int, error) {
 
 func (volumeWriter) Close() error { return nil }
 
-func (d *handoffDocker) Attach(_ context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error) {
+// stalledStream is a helper's output that brings nothing until its context ends.
+type stalledStream struct{ ctx context.Context }
+
+func (s stalledStream) Read([]byte) (int, error) {
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
+}
+
+func (d *handoffDocker) Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	h, ok := d.helpers[id]
@@ -159,6 +178,9 @@ func (d *handoffDocker) Attach(_ context.Context, id string, stdin bool) (io.Rea
 		return io.NopCloser(strings.NewReader("")), volumeWriter{d, h.volume}, engine.NewBoundedBuffer(16), nil
 	}
 	var r io.Reader = strings.NewReader(d.volumes[h.volume].payload)
+	if d.stall {
+		r = stalledStream{ctx}
+	}
 	if d.cutAfter > 0 {
 		r = &cutReader{r: r, left: d.cutAfter}
 	}
@@ -284,8 +306,7 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 	} else {
 		f.docker.put(movedVolume, movedPayload, movedLabels)
 	}
-	arch := &backup.Archiver{Engine: f.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
-	f.h = NewDeploymentHandlerWithBackups(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil))
+	f.h = f.handler(nil)
 	// The server serves whatever f.h holds when a request comes, so a test can swap the handler, never the server.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.inflight.Add(1)
@@ -299,6 +320,12 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 		f.inflight.Wait()
 	})
 	return f
+}
+
+// handler is the environment's handler with backups, whose transfers are set's, or its own when set is nil.
+func (f *transferFixture) handler(set *transferSet) http.Handler {
+	arch := &backup.Archiver{Engine: f.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
+	return newDeploymentHandler(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil), newLimits(), nil, set)
 }
 
 // get requests path of the environment over HTTP with the admin token.
@@ -461,5 +488,145 @@ func TestHandoffArchiveRefusesAReplacedVolume(t *testing.T) {
 				t.Fatalf("helpers %v, want none started", drivers)
 			}
 		})
+	}
+}
+
+// pipeWriter is a response writer whose body goes to a pipe, as a server's goes to its connection: a write blocks until the
+// client reads it, and the connection's write deadline fails it. It keeps the last deadline set.
+type pipeWriter struct {
+	header   http.Header
+	conn     net.Conn
+	mu       sync.Mutex
+	deadline time.Time
+}
+
+func (w *pipeWriter) Header() http.Header         { return w.header }
+func (w *pipeWriter) WriteHeader(int)             {}
+func (w *pipeWriter) Write(p []byte) (int, error) { return w.conn.Write(p) }
+func (w *pipeWriter) FlushError() error           { return nil }
+func (w *pipeWriter) SetWriteDeadline(d time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deadline = d
+	return w.conn.SetWriteDeadline(d)
+}
+
+func (w *pipeWriter) lastDeadline() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.deadline
+}
+
+// pipedArchive starts an archive download of the moved volume through h whose client reads its first read bytes and then
+// stops reading, so a handler with more to send blocks in a response write. served receives what the handler panicked with,
+// or nil. The pipe is closed and the request's context ended when the bubble's test ends, which releases the handler.
+func pipedArchive(t *testing.T, h http.Handler, read int) (served chan any, w *pipeWriter) {
+	t.Helper()
+	agentEnd, peer := net.Pipe()
+	t.Cleanup(func() {
+		_ = peer.Close()     //nolint:errcheck // The test is over; closing ends the handler's write too.
+		_ = agentEnd.Close() //nolint:errcheck // As above.
+	})
+	// The client going away ends the request's context, as a server does when the connection closes: with the pipe, it
+	// releases a handler still waiting on its helper.
+	ctx, gone := context.WithCancel(context.Background())
+	t.Cleanup(gone)
+	served = make(chan any, 1)
+	w = &pipeWriter{header: http.Header{}, conn: agentEnd}
+	go func() {
+		defer func() { served <- recover() }()
+		r := httptest.NewRequestWithContext(ctx, "GET", "/v1/projects/demo/environments/lab/handoff/volumes/"+movedVolume+"/archive", nil)
+		r.Header.Set("Authorization", "Bearer "+apAdminToken)
+		h.ServeHTTP(w, r)
+	}()
+	first := make([]byte, read)
+	if _, err := io.ReadFull(peer, first); err != nil || string(first) != movedPayload[:read] {
+		t.Fatalf("first bytes %q, %v, want %q", first, err, movedPayload[:read])
+	}
+	synctest.Wait()
+	return served, w
+}
+
+// An archive download is the runtime's, as an import is (council-b F4): a client that stops reading holds the handler in a
+// response write, and a helper yet to write holds it in the archive, with the store in use either way. Shutdown cuts the
+// write and stops the helper at once, and joins the handler before the store closes. A cut archive records no export.
+func TestHandoffArchiveEndsAtShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stall bool
+		read  int
+		ended any // what the handler panics with
+	}{
+		{name: "a client that stopped reading", read: 5, ended: http.ErrAbortHandler},
+		{name: "a helper yet to write", stall: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransferFixture(t, state.HandoffSource)
+			f.docker.stall = tc.stall
+			synctest.Test(t, func(t *testing.T) {
+				set := newTransferSet()
+				served, _ := pipedArchive(t, f.handler(set), tc.read)
+				start := time.Now()
+				set.closeAll()
+				set.wait()
+				select {
+				case p := <-served:
+					if p != tc.ended {
+						t.Fatalf("handler ended with %v, want %v", p, tc.ended)
+					}
+				default:
+					t.Fatal("the transfers were joined while the download still ran")
+				}
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Fatalf("shutdown waited %v, want the download ended at once", elapsed)
+				}
+			})
+			if got := f.exports(); len(got) != 0 {
+				t.Fatalf("exports %+v, want none", got)
+			}
+			if n := f.docker.helperCount(); n != 0 {
+				t.Fatalf("%d helpers left, want the archive helper removed", n)
+			}
+		})
+	}
+}
+
+// Each write of an archive must reach the client within importIdle, the budget an import's client has for its next frame:
+// a client that stops reading fails the write then, and the handler cuts the response and removes its helper.
+func TestHandoffArchiveWriteDeadline(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffSource)
+	synctest.Test(t, func(t *testing.T) {
+		served, _ := pipedArchive(t, f.h, 5)
+		start := time.Now()
+		if p := <-served; p != http.ErrAbortHandler {
+			t.Fatalf("handler ended with %v, want the response cut", p)
+		}
+		if elapsed := time.Since(start); elapsed != importIdle {
+			t.Fatalf("the stalled write failed after %v, want %v", elapsed, importIdle)
+		}
+	})
+	if got := f.exports(); len(got) != 0 {
+		t.Fatalf("exports %+v, want none", got)
+	}
+	if n := f.docker.helperCount(); n != 0 {
+		t.Fatalf("%d helpers left, want the archive helper removed", n)
+	}
+}
+
+// A complete archive clears the write deadline it set, so a later request on the same connection, such as a long state
+// download, does not inherit it.
+func TestHandoffArchiveClearsItsWriteDeadline(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffSource)
+	synctest.Test(t, func(t *testing.T) {
+		served, w := pipedArchive(t, f.h, len(movedPayload))
+		if p := <-served; p != nil {
+			t.Fatalf("handler ended with %v, want the archive complete", p)
+		}
+		if d := w.lastDeadline(); !d.IsZero() {
+			t.Fatalf("write deadline left at %v, want it cleared", d)
+		}
+	})
+	if got := f.exports(); len(got) != 1 {
+		t.Fatalf("exports %+v, want the complete archive's", got)
 	}
 }

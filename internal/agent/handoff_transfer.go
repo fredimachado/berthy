@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/backup"
@@ -121,10 +124,26 @@ func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 		writeError(w, 409, "conflict", volumeReplaced)
 		return
 	}
+	// The download is the runtime's, as an import is: shutdown cuts its write, stops its helper and joins it before the
+	// store closes (council-b F4).
+	t, err := rt.transfers.reserve()
+	if err != nil {
+		writeError(w, 503, "unavailable", errAgentStopping)
+		return
+	}
+	defer t.done()
+	archiveCtx, stopArchive := context.WithCancel(ctx)
+	defer stopArchive()
+	fw := &flushingWriter{w: w, rc: http.NewResponseController(w)}
+	defer fw.finish()
+	defer context.AfterFunc(t.ctx, func() {
+		stopArchive()
+		fw.cut()
+	})()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	sum := sha256.New()
-	out := &countingWriter{w: io.MultiWriter(&flushingWriter{w: w, rc: http.NewResponseController(w)}, sum)}
-	_, err = archiver.Archive(ctx, vol.Name, out)
+	out := &countingWriter{w: io.MultiWriter(fw, sum)}
+	_, err = archiver.Archive(archiveCtx, vol.Name, out)
 	if err == nil {
 		err = d.Store.RecordExport(ctx, h.Attempt, state.HandoffExport{Kind: "volume", Name: vol.Name, SHA256: hex.EncodeToString(sum.Sum(nil)), Size: out.n})
 	}
@@ -140,18 +159,53 @@ func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 }
 
 // flushingWriter sends each write to the client at once, so an archive streams as the helper writes it and a slow volume
-// still shows progress.
+// still shows progress. Each write must reach the client within importIdle: a client that stops reading fails the write
+// instead of holding the handler, its helper and the store. cut fails the write in flight and every later one at once.
 type flushingWriter struct {
 	w  io.Writer
 	rc *http.ResponseController
+	// mu orders the deadline changes, and keeps cut from touching the response once the handler finished with it.
+	mu            sync.Mutex
+	stopped, done bool
 }
 
 func (f *flushingWriter) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	err := errTransfersClosed
+	if !f.stopped {
+		err = f.rc.SetWriteDeadline(time.Now().Add(importIdle))
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
 	n, err := f.w.Write(p)
 	if err == nil {
 		err = f.rc.Flush()
 	}
 	return n, err
+}
+
+// cut fails the write in flight and every later one, for a shutdown. It does nothing once the handler finished.
+func (f *flushingWriter) cut() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.done {
+		return
+	}
+	f.stopped = true
+	_ = f.rc.SetWriteDeadline(time.Now()) //nolint:errcheck // Every write set a deadline first, so the connection takes one; the archive's context is cancelled too.
+}
+
+// finish ends the writer's use of the response before the handler returns. An uncut writer clears its deadline, so a later
+// request on the same connection does not inherit it; a cut one keeps it, so the server's last writes fail at once.
+func (f *flushingWriter) finish() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.done = true
+	if !f.stopped {
+		_ = f.rc.SetWriteDeadline(time.Time{}) //nolint:errcheck // Clearing can only fail where setting failed, which failed the archive's first write.
+	}
 }
 
 // recordedVolume is the move's recorded volume of that name, or a refusal.
