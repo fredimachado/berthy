@@ -100,3 +100,4 @@
 95-compose-volume-config 60
 97-variable-names 36
 98-pre-rename-data 45
+99-host-facts 20
