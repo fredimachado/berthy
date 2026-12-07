@@ -3810,7 +3810,7 @@ Besides these, Kedgr creates Docker objects: Swarm services named `<project>-<en
 
 #### Not verified against real services
 
-The runs below predate the rename to Kedgr and name commands and files as they were then.
+The runs below up to 2026-12-05 predate the rename to Kedgr and name commands and files as they were then.
 
 Berthy's own tests and the phase verification records (`docs/phase-*-verification.md`) ran against a real Docker Swarm, a real registry and fixtures. On 2026-11-17 the owner also ran Berthy by hand against real services:
 
@@ -3832,6 +3832,12 @@ On 2026-12-05 the owner ran the released v1.0.0 on the first of those VMs. Its D
 - `berthy setup` from the Windows v1.0.0 CLI fetched `checksums.txt` and `checksums.txt.sig` from the GitHub release, verified the signature with the release key built into the CLI, then downloaded `berthy-linux-amd64` and checked it against the signed checksum. A second run changed only `cli_key`.
 - Compose deploys of PostgreSQL and Redis whose Compose files set json-file log limits, and an image deploy of the API that ran its migrations on an empty database. `doctor` reported no `compose_log_limit` warning, and `docker inspect` showed `max-size` and `max-file` on both containers.
 
+On 2026-12-07 the owner ran the released v2.0.0 on an arm64 server, a Raspberry Pi 4 B with Raspberry Pi OS Lite (Debian 13), for the todo example's dev environment:
+
+- `kedgr setup -e dev` from the Windows v2.0.0 CLI, as a non-root account with key login and passwordless `sudo`. Setup installed Docker 29.10.1 with the official script and installed the signed `kedgr-linux-arm64` release. `verify` passed 10 of 11 checks; the one that failed was `cluster_alerts`, because no alert channel was configured.
+- Raspberry Pi OS starts the kernel with `cgroup_disable=memory`, so Docker cannot enforce memory limits there. Before setup, the owner turned the memory cgroup on by adding `cgroup_enable=memory cgroup_memory=1` to the end of the line in `/boot/firmware/cmdline.txt` and rebooting.
+- Compose deploys of PostgreSQL and Redis, and an image deploy of the API from a multi-architecture image (`v1.0.21`). The API answered its health check.
+
 The items below were **not** run against real services. Expect to find your own edge cases the first time:
 
 - **Cloudflare:** token scopes, error codes, rate limits, `--replace-existing` and DNS conflict handling, a connector update, more than one connector, and traffic to several replicas through the tunnel. The tests used a fake Cloudflare API for these. The readiness command of the pinned connector image was not confirmed against a running, ready connector. Try managed ingress on a non-production tunnel first.
@@ -3839,7 +3845,7 @@ The items below were **not** run against real services. Expect to find your own 
 - **S3:** providers other than Cloudflare R2, a `kill -9` during a snapshot, and large state databases.
 - **Scheduled runs on a rebuilt server:** scheduled backups and state snapshots. The run used manual commands.
 - **Setup:** sudo `log_input` on real hardware.
-- **Other hosts:** arm64 servers, SSH through jump hosts, a server reboot that keeps its address, and an address change under a v1.0.0 agent: its ERROR line and the recovery in "The server's address changed". The address change above happened under an earlier agent.
+- **Other hosts:** SSH through jump hosts, a server reboot that keeps its address, and an address change under a v1.0.0 agent: its ERROR line and the recovery in "The server's address changed". The address change above happened under an earlier agent.
 - **A real MCP client** (Claude Code, Claude Desktop) over standard input and output, and the TUI on real terminals other than a terminal emulator (Windows Terminal, macOS Terminal, iTerm2), light backgrounds and `NO_COLOR` by eye.
 - **The default 15-minute approval expiry** (the tests shortened it), and an agent restart while an approval is pending.
 - **Agent memory** against the 30 MB target with telemetry on.
