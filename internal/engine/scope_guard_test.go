@@ -230,9 +230,8 @@ func resultsYieldHost(sig *types.Signature, host *types.Interface) bool {
 	return false
 }
 
-func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
-	pkg := enginePackage(t)
-	scope := pkg.Types.Scope()
+// hostHandOuts names every exported function, variable, method and field of the package scope whose value is or yields a Host.
+func hostHandOuts(scope *types.Scope) []string {
 	host := scope.Lookup("Host").Type().Underlying().(*types.Interface)
 	var found []string
 	for _, name := range scope.Names() {
@@ -249,11 +248,15 @@ func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
 			if !obj.Exported() {
 				continue
 			}
-			set := types.NewMethodSet(types.NewPointer(obj.Type()))
+			// A pointer to an interface has no methods, so an interface's own method set is the one its values offer.
+			set, label := types.NewMethodSet(types.NewPointer(obj.Type())), "(*"+name+")."
+			if types.IsInterface(obj.Type()) {
+				set, label = types.NewMethodSet(obj.Type()), name+"."
+			}
 			for i := 0; i < set.Len(); i++ {
 				m := set.At(i).Obj()
 				if m.Exported() && resultsYieldHost(m.Type().(*types.Signature), host) {
-					found = append(found, "(*"+name+")."+m.Name())
+					found = append(found, label+m.Name())
 				}
 			}
 			if st, ok := obj.Type().Underlying().(*types.Struct); ok {
@@ -265,7 +268,39 @@ func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Equal(found, []string{"(*Hosts).Host"}) {
+	return found
+}
+
+// checkPackage type-checks the fixture source as one package.
+func checkPackage(t *testing.T, src string) (*types.Package, *ast.File, *types.Info) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	pkg, err := (&types.Config{}).Check("fixture", fset, []*ast.File{f}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkg, f, info
+}
+
+func TestHostHandOutsSeesAnInterfaceMethod(t *testing.T) {
+	pkg, _, _ := checkPackage(t, `package fixture
+type Host interface{ Exec(string) error }
+type Cluster interface{ AgentHost() Host }
+type Hosts struct{}
+func (*Hosts) Host(string) (Host, error) { return nil, nil }
+`)
+	if got, want := hostHandOuts(pkg.Scope()), []string{"Cluster.AgentHost", "(*Hosts).Host"}; !slices.Equal(got, want) {
+		t.Errorf("hand-outs %v; want %v", got, want)
+	}
+}
+
+func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
+	if found := hostHandOuts(enginePackage(t).Types.Scope()); !slices.Equal(found, []string{"(*Hosts).Host"}) {
 		t.Errorf("internal/engine hands out a Host through %v; want only (*Hosts).Host", found)
 	}
 }
