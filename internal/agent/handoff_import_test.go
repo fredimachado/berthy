@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net"
@@ -705,4 +706,41 @@ func TestImportRefusesAnEmptyFrame(t *testing.T) {
 		}
 	})
 	wantUndone(t, f)
+}
+
+// A client that leaves before its declared end, between frames or inside one, ends the restore's input with
+// io.ErrUnexpectedEOF, never a clean end: the restore can tell a cut archive from a whole one by its reader alone, before
+// any checksum (review S3-F6).
+func TestImportCutReachesTheRestoreAsUnexpectedEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tail []byte // what the client sends after its first frame, before it leaves
+	}{
+		{"between frames", nil},
+		{"inside a frame", append([]byte{byte(session.Stdin), 0, 0, 0, 100}, "ten bytes!"...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentEnd, peer := net.Pipe()
+			pr, pw := io.Pipe()
+			s := &importStream{conn: agentEnd, in: bufio.NewReader(agentEnd), out: pw, received: make(chan struct{})}
+			go s.read()
+			sent := make(chan error, 1)
+			go func() {
+				err := session.WriteFrame(peer, session.Stdin, []byte("abc"))
+				if err == nil && tc.tail != nil {
+					_, err = peer.Write(tc.tail)
+				}
+				_ = peer.Close() //nolint:errcheck // Leaving is the case under test.
+				sent <- err
+			}()
+			b, err := io.ReadAll(pr)
+			if string(b) != "abc" || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("the restore read %q, %v; want the first frame and io.ErrUnexpectedEOF", b, err)
+			}
+			if err = <-sent; err != nil {
+				t.Fatal(err)
+			}
+			<-s.received
+		})
+	}
 }
