@@ -2,7 +2,11 @@ package vault
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -25,9 +29,9 @@ func secretsNote(id string, fields ...map[string]any) map[string]any {
 		list[i] = field
 	}
 	return map[string]any{
-		"id": id, "name": secretsNoteName, "type": float64(2), "reprompt": float64(1),
+		"id": id, "name": secretsNoteName, "type": float64(2), "favorite": false, "reprompt": float64(1),
 		"secureNote": map[string]any{"type": float64(0)}, "fields": list,
-		"notes": "Copies of the secrets of the Kedgr environment shop/prod, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr.",
+		"notes": secretsNoteText,
 	}
 }
 
@@ -38,13 +42,9 @@ func newSecretEnv(t *testing.T, items ...map[string]any) *env {
 	return newEnv(t, fakeState{Items: items, Kedgr: fake.Kedgr{Project: "shop"}})
 }
 
-// runSecret runs one secret command and checks that no field value of the seeded vault
-// reaches a bw or kedgr argument, stdout or stderr. env.run reports the fakes' violations,
-// which include a value or canary in a child's environment.
-func (e *env) runSecret(t *testing.T, s script, args ...string) runResult {
-	t.Helper()
+func fieldValues(items []map[string]any) []string {
 	var values []string
-	for _, item := range e.readState(t).Items {
+	for _, item := range items {
 		fields, _ := item["fields"].([]any)
 		for _, entry := range fields {
 			field, _ := entry.(map[string]any)
@@ -53,7 +53,26 @@ func (e *env) runSecret(t *testing.T, s script, args ...string) runResult {
 			}
 		}
 	}
+	return values
+}
+
+// runSecret runs one secret command and checks that no secret value reaches a bw or kedgr
+// argument, stdout or stderr: the field values of the vault before and after the run, the
+// piped input and what kedgr read. env.run reports the fakes' violations, which include a
+// value or canary in a child's environment.
+func (e *env) runSecret(t *testing.T, s script, args ...string) runResult {
+	t.Helper()
+	values := fieldValues(e.readState(t).Items)
+	if pasted := fake.TrimLine(e.stdin); pasted != "" {
+		values = append(values, pasted)
+	}
 	got := e.run(t, s, args...)
+	values = append(values, fieldValues(got.state.Items)...)
+	for _, set := range got.state.Kedgr.Received {
+		if sent := fake.TrimLine(set.Stdin); sent != "" {
+			values = append(values, sent)
+		}
+	}
 	for i, value := range values {
 		if strings.Contains(got.stdout, value) || strings.Contains(got.stderr, value) {
 			t.Errorf("field value %d leaked in script output", i+1)
@@ -339,20 +358,595 @@ func TestShellUnsetsInheritedVariables(t *testing.T) {
 			}
 		}
 		const canary = "kedgr-vault-canary"
+		canaryEnv := func(items ...map[string]any) *env {
+			e := newEnv(t, fakeState{Canary: canary, Items: items, Kedgr: fake.Kedgr{Project: "shop"}})
+			for _, name := range names {
+				// The upper-case names are bw and locale settings, which TestInheritedBwOutputVariables covers.
+				if strings.ToLower(name) == name {
+					e.extra[name] = canary + "-" + name
+				}
+			}
+			return e
+		}
 		value := randomValue()
-		e := newEnv(t, fakeState{
-			Canary: canary,
-			Items:  []map[string]any{secretsNote("note-1", hiddenField("B", value))},
-			Kedgr:  fake.Kedgr{Project: "shop"},
+		got := canaryEnv(secretsNote("note-1", hiddenField("B", value))).runSecret(t, s, "secret", "from-vault", "B", "-e", "prod")
+		checkSent(t, got, value, "secret", "set", "B", "-e", "prod", "--project", "shop")
+
+		got = canaryEnv(secretsNote("note-1", hiddenField("B", randomValue()))).runSecret(t, s, "secret", "new", "B", "-e", "prod", "--replace")
+		value = checkNewSent(t, got, "B", "secret", "set", "B", "-e", "prod", "--project", "shop")
+		if !hexValue.MatchString(value) {
+			t.Errorf("rotated value has %d characters; want 64 lowercase hex", len(value))
+		}
+	}
+	if !ran {
+		t.Skip("sh is unavailable")
+	}
+}
+
+const secretsNoteText = "Copies of the secrets of the Kedgr environment shop/prod, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr."
+
+var (
+	hexValue = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	newArgs  = []string{"secret", "set", "DB_PASSWORD", "-e", "prod", "--project", "shop"}
+)
+
+// secretsNoteIn returns the one item named like the secrets note.
+func secretsNoteIn(t *testing.T, st fakeState) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, item := range st.Items {
+		if item["name"] == secretsNoteName {
+			found = append(found, item)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("vault has %d items named %q; want 1: %v", len(found), secretsNoteName, st.Items)
+	}
+	return found[0]
+}
+
+// fieldsNamed returns the note's fields named name.
+func fieldsNamed(item map[string]any, name string) []map[string]any {
+	var found []map[string]any
+	fields, _ := item["fields"].([]any)
+	for _, entry := range fields {
+		if field, _ := entry.(map[string]any); field["name"] == name {
+			found = append(found, field)
+		}
+	}
+	return found
+}
+
+// checkNewSent checks a successful secret new: the saved line, one hidden field NAME in the
+// secrets note, kedgr given that value after the vault write, and returns the value.
+func checkNewSent(t *testing.T, got runResult, name string, args ...string) string {
+	t.Helper()
+	want := "vault: saved " + name + ` in "` + secretsNoteName + `"` + "\n"
+	if got.code != 0 || got.stdout != want || got.stderr != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0, stdout %q", got.code, got.stdout, got.stderr, want)
+	}
+	fields := fieldsNamed(secretsNoteIn(t, got.state), name)
+	if len(fields) != 1 || fields[0]["type"] != float64(1) {
+		t.Fatalf("fields named %s: %v; want one hidden field", name, fields)
+	}
+	value, _ := fields[0]["value"].(string)
+	received := got.state.Kedgr.Received
+	if len(received) != 1 || !slices.Equal(received[0].Args, args) || fake.TrimLine(received[0].Stdin) != value {
+		t.Fatalf("kedgr secret set calls %d; want one with args %q and the vault value", len(received), args)
+	}
+	write := slices.IndexFunc(got.calls, func(call fakeCall) bool {
+		return call.Tool == "bw" && (slices.Contains(call.Args, "create") || slices.Contains(call.Args, "edit")) &&
+			slices.Contains(call.Args, "item")
+	})
+	set := slices.IndexFunc(got.calls, func(call fakeCall) bool {
+		return call.Tool == "kedgr" && slices.Equal(call.Args[:min(2, len(call.Args))], []string{"secret", "set"})
+	})
+	if write < 0 || set < write {
+		t.Fatalf("calls %v; want the vault write before kedgr secret set", got.calls)
+	}
+	return value
+}
+
+func TestNewGeneratesHexByDefault(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		got := newSecretEnv(t).runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		value := checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+		if !hexValue.MatchString(value) {
+			t.Errorf("value has %d characters; want 64 lowercase hex", len(value))
+		}
+		if len(got.state.Folders) != 1 || got.state.Folders[0].Name != "Kedgr" {
+			t.Fatalf("folders %+v; want one named Kedgr", got.state.Folders)
+		}
+		want := map[string]any{
+			"id": secretsNoteIn(t, got.state)["id"], "organizationId": nil, "folderId": got.state.Folders[0].ID,
+			"type": float64(2), "name": secretsNoteName, "notes": secretsNoteText, "favorite": false,
+			"fields": []any{map[string]any{"name": "DB_PASSWORD", "value": value, "type": float64(1)}},
+			"login":  nil, "secureNote": map[string]any{"type": float64(0)}, "card": nil, "identity": nil, "reprompt": float64(1),
+		}
+		if note := secretsNoteIn(t, got.state); !reflect.DeepEqual(note, want) {
+			t.Fatalf("note %v; want %v", note, want)
+		}
+	})
+}
+
+func TestNewLengths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		pattern string
+	}{
+		{"hex 16", []string{"--bytes", "16"}, `^[0-9a-f]{32}$`},
+		{"hex 256", []string{"--bytes", "256"}, `^[0-9a-f]{512}$`},
+		{"alnum 20", []string{"--format", "alnum", "--bytes", "20"}, `^[A-Za-z0-9]{20}$`},
+		{"alnum default", []string{"--format", "alnum"}, `^[A-Za-z0-9]{32}$`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				got := newSecretEnv(t).runSecret(t, s, append([]string{"secret", "new", "DB_PASSWORD", "-e", "prod"}, tc.args...)...)
+				if value := checkNewSent(t, got, "DB_PASSWORD", newArgs...); !regexp.MustCompile(tc.pattern).MatchString(value) {
+					t.Fatalf("value has %d characters; want %s", len(value), tc.pattern)
+				}
+			})
 		})
-		for _, name := range names {
-			// The upper-case names are bw and locale settings, which TestInheritedBwOutputVariables covers.
-			if strings.ToLower(name) == name {
-				e.extra[name] = canary + "-" + name
+	}
+}
+
+func TestNewUsage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"bytes 15", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "15"}},
+		{"bytes 257", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "257"}},
+		{"bytes x", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "x"}},
+		{"format base64", []string{"DB_PASSWORD", "-e", "prod", "--format", "base64"}},
+		{"paste with format", []string{"DB_PASSWORD", "-e", "prod", "--paste", "--format", "hex"}},
+		{"paste with bytes", []string{"DB_PASSWORD", "-e", "prod", "--paste", "--bytes", "32"}},
+		{"no -e", []string{"DB_PASSWORD"}},
+		{"bad NAME", []string{"1BAD", "-e", "prod"}},
+		{"flag as value", []string{"DB_PASSWORD", "-e", "prod", "--registry", "--replace"}},
+		{"folder and no-folder", []string{"DB_PASSWORD", "-e", "prod", "--folder", "X", "--no-folder"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				args := append([]string{"secret", "new"}, tc.args...)
+				got := newSecretEnv(t).runSecret(t, s, args...)
+				if got.code != 2 || got.stdout != "" || !strings.HasPrefix(got.stderr, "kedgr-vault: ") ||
+					!strings.HasSuffix(got.stderr, "\n"+usage) || len(got.calls) != 0 {
+					t.Fatalf("exit %d, stdout %q, stderr %q, calls %v", got.code, got.stdout, got.stderr, got.calls)
+				}
+			})
+		})
+	}
+}
+
+func TestNewRefusesTunnelToken(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newSecretEnv(t, secretsNote("note-1", hiddenField("TUNNEL_TOKEN", randomValue())))
+		before := e.readState(t).Items
+		got := e.runSecret(t, s, "secret", "new", "TUNNEL_TOKEN", "-e", "prod", "--replace")
+		const want = "kedgr-vault: TUNNEL_TOKEN is reserved for managed ingress\n" + usage
+		if got.code != 2 || got.stdout != "" || got.stderr != want || len(got.calls) != 0 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, calls %v; want exit 2, stderr %q, no calls",
+				got.code, got.stdout, got.stderr, got.calls, want)
+		}
+		if !reflect.DeepEqual(got.state.Items, before) {
+			t.Fatalf("items changed: %v", got.state.Items)
+		}
+	})
+}
+
+func TestNewPaste(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, stdin, value string }{
+		{"crlf", "pasted-value\r\n", "pasted-value"},
+		{"no newline", "pasted-value", "pasted-value"},
+		{"utf-8", "pässwörd-é\n", "pässwörd-é"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newSecretEnv(t)
+				e.stdin = tc.stdin
+				got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--paste")
+				if value := checkNewSent(t, got, "DB_PASSWORD", newArgs...); value != tc.value {
+					t.Fatalf("vault value %q; want %q", value, tc.value)
+				}
+			})
+		})
+	}
+}
+
+func TestNewPasteRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, stdin, stderr string }{
+		{"line break", "a\nb\n", "kedgr-vault: the value has a line break: a Compose app cannot take one\n"},
+		{"empty", "\n", "kedgr-vault: no value entered\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newSecretEnv(t)
+				e.stdin = tc.stdin
+				checkSecretRefused(t, e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--paste"), tc.stderr)
+			})
+		})
+	}
+}
+
+func TestNewSizeBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value string
+		sent  bool
+	}{
+		{"65536 bytes", strings.Repeat("a", 65536), true},
+		{"65537 bytes", strings.Repeat("a", 65537), false},
+		{"65536 bytes multi-byte", strings.Repeat("é", 32768), true},
+		{"65537 bytes multi-byte", strings.Repeat("é", 32768) + "a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newSecretEnv(t)
+				e.stdin = tc.value + "\n"
+				got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--paste")
+				if !tc.sent {
+					checkSecretRefused(t, got, "kedgr-vault: the value is longer than 65536 bytes\n")
+				} else if value := checkNewSent(t, got, "DB_PASSWORD", newArgs...); value != tc.value {
+					t.Fatalf("vault value has %d bytes; want %d", len(value), len(tc.value))
+				}
+			})
+		})
+	}
+}
+
+func TestNewRefusesAnExistingName(t *testing.T) {
+	t.Parallel()
+	const want = `kedgr-vault: DB_PASSWORD is already in "kedgr shop/prod secrets": pass --replace to rotate it` + "\n"
+	for _, paste := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paste %v", paste), func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newSecretEnv(t, secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue())))
+				args := []string{"secret", "new", "DB_PASSWORD", "-e", "prod"}
+				if paste {
+					// Read first, this input would be refused for its line break.
+					e.stdin = "a\nb\n"
+					args = append(args, "--paste")
+				}
+				before := e.readState(t).Items
+				got := e.runSecret(t, s, args...)
+				checkSecretRefused(t, got, want)
+				if !reflect.DeepEqual(got.state.Items, before) {
+					t.Fatalf("items changed: %v", got.state.Items)
+				}
+			})
+		})
+	}
+}
+
+func TestNewReplaceRotates(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		old := randomValue()
+		a, c := hiddenField("A", randomValue()), hiddenField("C", randomValue())
+		note := secretsNote("note-1", a, hiddenField("DB_PASSWORD", old), c)
+		note["notes"], note["folderId"] = "my own notes", "folder-9"
+		note["attachments"] = []any{map[string]any{"id": "att-1", "fileName": "x.key", "size": "97"}}
+		e := newEnv(t, fakeState{Items: []map[string]any{note}, Folders: []fakeFolder{{ID: "folder-9", Name: "Mine"}},
+			Kedgr: fake.Kedgr{Project: "shop"}})
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace", "--folder", "Other")
+		value := checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+		if value == old || !hexValue.MatchString(value) {
+			t.Fatalf("value was not rotated to a new hex value")
+		}
+		after := secretsNoteIn(t, got.state)
+		wantFields := []any{a, c, map[string]any{"name": "DB_PASSWORD", "value": value, "type": float64(1)}}
+		if !reflect.DeepEqual(after["fields"], wantFields) {
+			t.Errorf("fields %v; want the others kept in order and the new value last", after["fields"])
+		}
+		for _, key := range []string{"notes", "folderId", "attachments", "reprompt", "secureNote", "type"} {
+			if !reflect.DeepEqual(after[key], note[key]) {
+				t.Errorf("%s = %v; want %v", key, after[key], note[key])
 			}
 		}
-		got := e.runSecret(t, s, "secret", "from-vault", "B", "-e", "prod")
-		checkSent(t, got, value, "secret", "set", "B", "-e", "prod", "--project", "shop")
+		if n := toolCalls(got.calls, "bw", "edit", "item"); n != 1 || toolCalls(got.calls, "bw", "create") != 0 {
+			t.Fatalf("calls %v; want one edit item and no create", got.calls)
+		}
+	})
+}
+
+func TestNewRefusesAnItemThatIsNotAPersonalNote(t *testing.T) {
+	t.Parallel()
+	organization := secretsNote("note-1")
+	organization["organizationId"] = "org-1"
+	login := secretsNote("note-1")
+	login["type"] = float64(1)
+	for name, item := range map[string]map[string]any{"login": login, "organization": organization} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newSecretEnv(t, item)
+				before := e.readState(t).Items
+				got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+				checkSecretRefused(t, got, `kedgr-vault: the vault item "kedgr shop/prod secrets" is not a personal Secure Note`+"\n")
+				if !reflect.DeepEqual(got.state.Items, before) {
+					t.Fatalf("items changed: %v", got.state.Items)
+				}
+			})
+		})
+	}
+}
+
+func TestNewAddsOmittedKeysBeforeEditing(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		other := map[string]any{"name": "OTHER", "value": randomValue(), "type": float64(0)}
+		note := map[string]any{
+			"id": "note-1", "name": secretsNoteName, "type": float64(2), "favorite": false, "reprompt": float64(0),
+			"notes": "n", "fields": []any{other},
+		}
+		got := newSecretEnv(t, note).runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		value := checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+		after := secretsNoteIn(t, got.state)
+		want := map[string]any{
+			"id": "note-1", "organizationId": nil, "folderId": nil, "type": float64(2), "name": secretsNoteName, "notes": "n",
+			"favorite": false, "fields": []any{other, map[string]any{"name": "DB_PASSWORD", "value": value, "type": float64(1)}},
+			"login": nil, "secureNote": map[string]any{"type": float64(0)}, "card": nil, "identity": nil, "reprompt": float64(0),
+		}
+		if !reflect.DeepEqual(after, want) {
+			t.Fatalf("edited note %v; want %v", after, want)
+		}
+	})
+}
+
+func TestNewReadBackMismatchLeavesKedgrAlone(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{
+			Items:     []map[string]any{secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue()))},
+			EditKeeps: true, Kedgr: fake.Kedgr{Project: "shop"},
+		})
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace")
+		const want = "kedgr-vault: the vault did not keep the new value of DB_PASSWORD: Kedgr was not changed\n"
+		if got.code != 1 || got.stdout != "" || got.stderr != want {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1, stderr %q", got.code, got.stdout, got.stderr, want)
+		}
+		if n := toolCalls(got.calls, "kedgr", "secret", "set"); n != 0 {
+			t.Fatalf("%d kedgr secret set calls; want none", n)
+		}
+	})
+}
+
+func TestNewBadEditShape(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{
+			Items:   []map[string]any{secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue()))},
+			Garbage: map[string]string{"edit item": "[]"}, Kedgr: fake.Kedgr{Project: "shop"},
+		})
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace")
+		const want = "kedgr-vault: bw could not update the note (unexpected output)\n"
+		if got.code != 1 || got.stdout != "" || got.stderr != want || toolCalls(got.calls, "kedgr", "secret") != 0 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, calls %v; want exit 1, stderr %q, no kedgr secret call",
+				got.code, got.stdout, got.stderr, got.calls, want)
+		}
+	})
+}
+
+func TestNewChecksTheNoteId(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newSecretEnv(t, secretsNote("x&calc", hiddenField("DB_PASSWORD", randomValue())))
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace")
+		checkSecretRefused(t, got, "kedgr-vault: bw could not update the note (unexpected output)\n")
+		if n := toolCalls(got.calls, "bw", "encode"); n != 0 {
+			t.Fatalf("%d bw encode calls; want none before the id is checked", n)
+		}
+	})
+}
+
+func TestNewKedgrFailureKeepsTheVault(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newEnv(t, fakeState{Kedgr: fake.Kedgr{Project: "shop", FailSet: true}})
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		const want = "agent connection failed at 127.0.0.1:1: connection refused\n" +
+			"kedgr-vault: kedgr secret set failed with exit 1: the vault keeps the new value of DB_PASSWORD. " +
+			"Fix the cause, then run secret from-vault for DB_PASSWORD with the same -e and --registry.\n"
+		saved := "vault: saved DB_PASSWORD in \"" + secretsNoteName + "\"\n"
+		if got.code != 1 || got.stdout != saved || got.stderr != want {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q, stderr %q", got.code, got.stdout, got.stderr, saved, want)
+		}
+		fields := fieldsNamed(secretsNoteIn(t, got.state), "DB_PASSWORD")
+		if len(fields) != 1 {
+			t.Fatalf("fields %v; want the new value kept in the vault", fields)
+		}
+		value, _ := fields[0]["value"].(string)
+		got.state.Kedgr.FailSet = false
+		e.writeState(t, got.state)
+		retry := e.runSecret(t, s, "secret", "from-vault", "DB_PASSWORD", "-e", "prod")
+		if received := retry.state.Kedgr.Received; retry.code != 0 || len(received) != 2 || fake.TrimLine(received[1].Stdin) != value {
+			t.Fatalf("retry exit %d, stderr %q, %d kedgr calls; want the vault value sent", retry.code, retry.stderr, len(received))
+		}
+	})
+}
+
+func TestNewRegistryPassedThrough(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		got := newSecretEnv(t).runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--registry", "ghcr.io")
+		checkNewSent(t, got, "DB_PASSWORD", append(slices.Clone(newArgs), "--registry", "ghcr.io")...)
+		data, err := json.Marshal(got.state.Items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "ghcr.io") {
+			t.Fatalf("the registry reached the vault: %s", data)
+		}
+	})
+}
+
+func TestNewLockedVault(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newSecretEnv(t)
+		e.session = false
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		checkSecretRefused(t, got, "kedgr-vault: the vault is locked: unlock it with bw, set BW_SESSION, then run this again\n")
+		if n := toolCalls(got.calls, "bw"); n != 1 {
+			t.Fatalf("calls %v; want only bw status", got.calls)
+		}
+	})
+}
+
+func TestNewDuplicateNote(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newSecretEnv(t, secretsNote("note-1"), secretsNote("note-2"))
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		checkSecretRefused(t, got, `kedgr-vault: the vault has 2 items named "kedgr shop/prod secrets"`+"\n")
+	})
+}
+
+func TestNewFolderOptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		seed        []fakeFolder
+		nullVirtual bool
+		folder      string // name of the note's folder; "" means none
+		creates     int    // create folder calls
+		lists       int    // list folders calls
+	}{
+		{"default", nil, nil, false, "Kedgr", 1, 1},
+		{"custom", []string{"--folder", "My Folder"}, nil, false, "My Folder", 1, 1},
+		{"reuse", nil, []fakeFolder{{ID: "folder-7", Name: "Kedgr"}}, false, "Kedgr", 0, 1},
+		{"none", []string{"--no-folder"}, nil, false, "", 0, 0},
+		{"virtual entry with null id", []string{"--folder", "No Folder"}, nil, true, "No Folder", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{Folders: tc.seed, NullVirtualFolderID: tc.nullVirtual, Kedgr: fake.Kedgr{Project: "shop"}})
+				got := e.runSecret(t, s, append([]string{"secret", "new", "DB_PASSWORD", "-e", "prod"}, tc.args...)...)
+				checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+				var want any
+				for _, folder := range got.state.Folders {
+					if folder.Name == tc.folder {
+						want = folder.ID
+					}
+				}
+				if folderID := secretsNoteIn(t, got.state)["folderId"]; folderID != want {
+					t.Errorf("folderId %v; want %v", folderID, want)
+				}
+				if n := toolCalls(got.calls, "bw", "create", "folder"); n != tc.creates {
+					t.Errorf("%d create folder calls; want %d", n, tc.creates)
+				}
+				if n := toolCalls(got.calls, "bw", "list", "folders"); n != tc.lists {
+					t.Errorf("%d list folders calls; want %d", n, tc.lists)
+				}
+				for _, call := range got.calls {
+					if tc.folder != "" && slices.ContainsFunc(call.Args, func(arg string) bool { return strings.Contains(arg, tc.folder) }) {
+						t.Errorf("the folder name reached an argument: %v", call)
+					}
+				}
+			})
+		})
+	}
+	t.Run("duplicate", func(t *testing.T) {
+		t.Parallel()
+		testKeysScripts(t, func(t *testing.T, s script) {
+			e := newEnv(t, fakeState{
+				Folders: []fakeFolder{{ID: "folder-1", Name: "Kedgr"}, {ID: "folder-2", Name: "Kedgr"}},
+				Kedgr:   fake.Kedgr{Project: "shop"},
+			})
+			got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+			checkSecretRefused(t, got, `kedgr-vault: the vault has 2 folders named "Kedgr"`+"\n")
+		})
+	})
+}
+
+func TestNewRefusesAnArchivedNote(t *testing.T) {
+	t.Parallel()
+	t.Run("archived", func(t *testing.T) {
+		t.Parallel()
+		testKeysScripts(t, func(t *testing.T, s script) {
+			archived := secretsNote("note-1")
+			archived["archived"] = true
+			e := newSecretEnv(t, archived)
+			got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+			checkSecretRefused(t, got, `kedgr-vault: the vault item "kedgr shop/prod secrets" is archived: unarchive it, then run this again`+"\n")
+			if n := toolCalls(got.calls, "bw", "list", "items", "--search", secretsNoteName, "--archived"); n != 1 {
+				t.Fatalf("calls %v; want one archived lookup", got.calls)
+			}
+		})
+	})
+	t.Run("present", func(t *testing.T) {
+		t.Parallel()
+		testKeysScripts(t, func(t *testing.T, s script) {
+			got := newSecretEnv(t, secretsNote("note-1")).runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+			checkNewSent(t, got, "DB_PASSWORD", newArgs...)
+			for _, call := range got.calls {
+				if slices.Contains(call.Args, "--archived") {
+					t.Fatalf("call %v; want no archived lookup when the note exists", call)
+				}
+			}
+		})
+	})
+}
+
+// jq 1.6 corrupts multi-byte characters in long raw input lines, which would store a broken value
+// over the old one. The new value must reach the vault and kedgr byte for byte.
+func TestNewReplaceStoresALargeMultiByteValue(t *testing.T) {
+	t.Parallel()
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newSecretEnv(t, secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue())))
+		want := strings.Repeat("é", 32768)
+		e.stdin = want + "\n"
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod", "--replace", "--paste")
+		if value := checkNewSent(t, got, "DB_PASSWORD", newArgs...); value != want {
+			t.Fatalf("vault value has %d bytes and differs; want the %d pasted bytes", len(value), len(want))
+		}
+	})
+}
+
+func TestNewNeedsBase64(t *testing.T) {
+	t.Parallel()
+	ran := false
+	for _, s := range scripts(t) {
+		if s.name != "sh" {
+			continue
+		}
+		ran = true
+		jq, err := exec.LookPath("jq")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Everything the script looks up before base64, and nothing else.
+		dir := resolvedTempDir(t)
+		for name, target := range map[string]string{"bw": fakeBWPath(), "kedgr": fakeToolPath("kedgr"), "jq": jq} {
+			if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e := newSecretEnv(t)
+		e.path = dir
+		got := e.runSecret(t, s, "secret", "new", "DB_PASSWORD", "-e", "prod")
+		const want = "kedgr-vault: base64 is not on PATH: the sh script needs base64\n"
+		if got.code != 1 || got.stdout != "" || got.stderr != want || len(got.calls) != 0 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, calls %v; want exit 1, stderr %q, no calls",
+				got.code, got.stdout, got.stderr, got.calls, want)
+		}
 	}
 	if !ran {
 		t.Skip("sh is unavailable")

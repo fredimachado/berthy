@@ -10,6 +10,7 @@ unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_co
   environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked bw_checked_id shape_step shape_filter \
   folder_matches folder_count env_project env_name key_status attachment_matches attachment_count download_path cmp_code failed \
   name registry note kedgr_json kedgr_code field_out nl cr \
+  replace paste format bytes response read_back note_fields tty_state normalize_filter value_b64 \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
@@ -17,8 +18,12 @@ nl='
 '
 cr=$(printf '\r')
 
-work=''
+work='' tty_state=''
 trap '
+  if [ -n "$tty_state" ]; then
+    stty "$tty_state" 2>/dev/null || :
+    printf "\n" >&2
+  fi
   if [ -n "$work" ] && { ! rm -rf "$work" 2>/dev/null || [ -e "$work" ] || [ -L "$work" ]; }; then
     die "could not remove the private temporary folder $work: delete it by hand"
   fi
@@ -50,6 +55,10 @@ require_bw() {
 
 require_jq() {
   command -v jq >/dev/null 2>&1 || die 'jq is not on PATH: the sh script needs jq'
+}
+
+require_base64() {
+  command -v base64 >/dev/null 2>&1 || die 'base64 is not on PATH: the sh script needs base64'
 }
 
 require_kedgr() {
@@ -200,10 +209,12 @@ resolve_folder() {
   folder_id="\"$bw_checked_id\""
 }
 
+# create_note NOTE TEXT creates the note with the fields in note_fields (default none). The fields go to jq
+# on stdin because they can hold a secret.
 create_note() {
-  bw_in=$(jq -nc --arg name "$1" --arg notes "$2" --argjson folder "$folder_id" '
+  bw_in=$(printf '%s' "${note_fields:-[]}" | jq -c --arg name "$1" --arg notes "$2" --argjson folder "$folder_id" '
     {organizationId: null, folderId: $folder, type: 2, name: $name, notes: $notes,
-     favorite: false, fields: [], login: null, secureNote: {type: 0},
+     favorite: false, fields: ., login: null, secureNote: {type: 0},
      card: null, identity: null, reprompt: 1}')
   if ! bw_create 'create the note' create item ||
     ! bw_shape 'create the note' 'select(type == "object" and (.id | type) == "string")' ||
@@ -460,6 +471,195 @@ send_to_kedgr() {
   printf '%s' "$value" | kedgr "$@" || kedgr_code=$?
 }
 
+# generate_value FORMAT BYTES sets value: BYTES random bytes as hex, or BYTES characters of
+# A-Za-z0-9 (tr keeps only those bytes, so each character is equally likely).
+generate_value() {
+  if [ "$1" = hex ]; then
+    value=$(od -A n -t x1 -N "$2" /dev/urandom | tr -d ' \n')
+    set -- "$(($2 * 2))"
+  else
+    value=$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | fold -w "$2" 2>/dev/null | head -n 1)
+    set -- "$2"
+  fi
+  [ "${#value}" -eq "$1" ] || die 'could not generate a value'
+}
+
+# read_pasted NAME sets value from piped stdin, less one trailing LF or CRLF, as kedgr secret set
+# reads it; at a terminal, it reads one line with echo off. The EXIT trap restores echo.
+read_pasted() {
+  if [ ! -t 0 ]; then
+    value=$(cat; printf x)
+    value=${value%x}
+    case "$value" in
+      *"$cr$nl") value=${value%"$cr$nl"} ;;
+      *"$nl") value=${value%"$nl"} ;;
+    esac
+    return 0
+  fi
+  printf 'Value of %s (hidden): ' "$1" >&2
+  tty_state=$(stty -g)
+  stty -echo
+  IFS= read -r value || :
+  stty "$tty_state"
+  tty_state=''
+  printf '\n' >&2
+}
+
+# The value reaches jq only as base64 in a JSON string on stdin, and jq reads no raw input: jq 1.6
+# corrupts multi-byte characters in long raw input lines, and base64 is ASCII. normalize_filter reads
+# the item and the base64 string as two JSON inputs, adds the keys bw leaves out as null and puts
+# NAME last with the new value.
+# shellcheck disable=SC2016 # jq expands $n, $i and $v.
+normalize_filter='input as $i | (input | @base64d) as $v
+  | ({organizationId: null, folderId: null, notes: null, login: null, card: null, identity: null} + $i)
+  | .fields = ([.fields[]? | select(.name != $n)] + [{name: $n, value: $v, type: 1}])
+  | if .type == 2 and .secureNote == null then .secureNote = {type: 0} else . end'
+
+secret_new_main() {
+  name='' environment='' registry='' folder='' no_folder=false replace=false paste=false format='' bytes=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help|help) usage; exit 0 ;;
+      -e|--registry|--folder|--format|--bytes)
+        case "${2-}" in
+          # A flag in the value's place means the value is missing.
+          ''|-*) usage_error "$1 needs a value" ;;
+        esac
+        case "$1" in
+          -e)
+            [ -z "$environment" ] || usage_error '-e was given twice'
+            case "$2" in
+              [!a-z0-9]*|*[!a-z0-9-]*) usage_error 'invalid environment' ;;
+            esac
+            [ "${#2}" -le 63 ] || usage_error 'invalid environment'
+            environment=$2
+            ;;
+          --registry)
+            [ -z "$registry" ] || usage_error '--registry was given twice'
+            registry=$2
+            ;;
+          --folder)
+            [ -z "$folder" ] || usage_error '--folder was given twice'
+            [ "$no_folder" = false ] || usage_error '--folder and --no-folder cannot be combined'
+            folder=$2
+            ;;
+          --format)
+            [ -z "$format" ] || usage_error '--format was given twice'
+            case "$2" in
+              hex|alnum) format=$2 ;;
+              *) usage_error 'invalid --format: use hex or alnum' ;;
+            esac
+            ;;
+          --bytes)
+            [ -z "$bytes" ] || usage_error '--bytes was given twice'
+            case "$2" in
+              [1-9][0-9]|[1-9][0-9][0-9]) ;;
+              *) usage_error 'invalid --bytes: use 16 to 256' ;;
+            esac
+            [ "$2" -ge 16 ] && [ "$2" -le 256 ] || usage_error 'invalid --bytes: use 16 to 256'
+            bytes=$2
+            ;;
+        esac
+        shift 2
+        ;;
+      --no-folder)
+        [ "$no_folder" = false ] || usage_error '--no-folder was given twice'
+        [ -z "$folder" ] || usage_error '--folder and --no-folder cannot be combined'
+        no_folder=true
+        shift
+        ;;
+      --replace)
+        [ "$replace" = false ] || usage_error '--replace was given twice'
+        replace=true
+        shift
+        ;;
+      --paste)
+        [ "$paste" = false ] || usage_error '--paste was given twice'
+        paste=true
+        shift
+        ;;
+      -*) usage_error 'unknown argument for secret new' ;;
+      *)
+        [ -z "$name" ] || usage_error 'unknown argument for secret new'
+        check_name "$1"
+        name=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$name" ] || usage_error 'expected a secret name'
+  [ -n "$environment" ] || usage_error '-e is required'
+  if [ "$paste" = true ] && { [ -n "$format" ] || [ -n "$bytes" ]; }; then
+    usage_error '--paste cannot be combined with --format or --bytes'
+  fi
+  require_bw
+  require_jq
+  require_base64
+  require_kedgr
+  kedgr_project "$environment"
+  make_work
+  require_unlocked
+  # Every check that can refuse comes before the value is made or pasted.
+  note="kedgr $project/$environment secrets"
+  find_items "$note" || die "$bw_msg"
+  case "$found_count" in
+    0)
+      find_items "$note" --archived || die "$bw_msg"
+      [ "$found_count" -eq 0 ] || die "the vault item \"$note\" is archived: unarchive it, then run this again"
+      ;;
+    1)
+      note_eligible || die "the vault item \"$note\" is not a personal Secure Note"
+      field_value "$found_item" "$name" || die "$bw_msg"
+      case "$field_status" in
+        'count 0') ;;
+        ok) [ "$replace" = true ] || die "$name is already in \"$note\": pass --replace to rotate it" ;;
+        *) die "\"$note\" has ${field_status#count } fields named $name" ;;
+      esac
+      bw_id 'update the note' "$found_item" '.id' || die "$bw_msg"
+      note_id=$bw_checked_id
+      ;;
+    *) die "the vault has $found_count items named \"$note\"" ;;
+  esac
+  if [ "$paste" = true ]; then
+    read_pasted "$name"
+  else
+    generate_value "${format:-hex}" "${bytes:-32}"
+  fi
+  [ -n "$value" ] || die 'no value entered'
+  check_value 'the value'
+  value_b64=$(printf '%s' "$value" | base64 | tr -d '\n')
+  if [ "$found_count" -eq 1 ]; then
+    item_json=$(printf '%s\n"%s"\n' "$found_item" "$value_b64" |
+      jq -cn --arg n "$name" "$normalize_filter" 2>/dev/null) || die 'bw could not update the note (unexpected output)'
+    bw_in=$item_json
+    item_json=''
+    bw_create 'update the note' edit item "$note_id" || die "$bw_msg"
+    bw_shape 'update the note' 'select(type == "object" and (.id | type) == "string")' || die "$bw_msg"
+    response=$bw_checked
+  else
+    folder=${folder:-Kedgr} folder_id='' folder_err=''
+    resolve_folder || die "$folder_err"
+    note_fields=$(printf '"%s"\n' "$value_b64" | jq -c --arg n "$name" '[{name: $n, value: @base64d, type: 1}]')
+    create_note "$note" "Copies of the secrets of the Kedgr environment $project/$environment, one hidden field per secret, named after the Kedgr secret. Change a value here first, then store it in Kedgr." ||
+      die "$note_err"
+    note_fields=''
+    response=$note_json
+  fi
+  # jq compares the saved value with the new one and prints only the verdict.
+  # shellcheck disable=SC2016 # jq expands $n, $i and $v.
+  read_back=$(printf '%s\n"%s"\n' "$response" "$value_b64" | jq -nr --arg n "$name" '
+    input as $i | (input | @base64d) as $v
+    | [$i | .fields[]? | select(type == "object" and .name == $n)]
+    | if length == 1 and .[0].value == $v then "same" else "different" end' 2>/dev/null) || read_back=different
+  value_b64=''
+  [ "$read_back" = same ] || die "the vault did not keep the new value of $name: Kedgr was not changed"
+  printf 'vault: saved %s in "%s"\n' "$name" "$note"
+  send_to_kedgr "$name"
+  [ "$kedgr_code" -eq 0 ] ||
+    die "kedgr secret set failed with exit $kedgr_code: the vault keeps the new value of $name. Fix the cause, then run secret from-vault for $name with the same -e and --registry."
+  exit 0
+}
+
 secret_from_vault_main() {
   name='' environment='' registry=''
   while [ "$#" -gt 0 ]; do
@@ -526,6 +726,7 @@ case "${1-}" in
     shift
     case "${1-}" in
       -h|--help|help) usage; exit 0 ;;
+      new) shift; secret_new_main "$@" ;;
       from-vault) shift; secret_from_vault_main "$@" ;;
       '') usage_error 'expected a secret command' ;;
       *) usage_error 'unknown secret command' ;;
