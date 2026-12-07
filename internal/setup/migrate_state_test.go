@@ -312,3 +312,17 @@ func TestMalformedVolumeCountStopsInstall(t *testing.T) {
 		})
 	}
 }
+
+// A server whose kedgr has no handoff-state helper answers exit 2 (an older binary) or 127 (no binary). ProbeTarget keeps
+// that apart from a state it cannot read, so the caller can say to upgrade (review S6-F7).
+func TestProbeTargetTellsAnOldHelperFromAReadFailure(t *testing.T) {
+	const tooOld = "the server's kedgr is too old to report this environment: upgrade it with kedgr setup"
+	for code, want := range map[int]string{2: tooOld, 127: tooOld, 1: errHandoffState.Error()} {
+		f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0), probeCode: code}
+		s := movedSession(f)
+		s.F = &Facts{}
+		if _, err := ProbeTarget(context.Background(), s); err == nil || err.Error() != want {
+			t.Errorf("exit %d: %v, want %q", code, err, want)
+		}
+	}
+}

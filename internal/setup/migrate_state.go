@@ -47,6 +47,10 @@ func ProbeTarget(ctx context.Context, s *Session) (TargetCopy, error) {
 // agentHelper runs a helper of the installed binary as the agent user.
 const agentHelper = "setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent "
 
+// ErrHelperTooOld is the answer of a server whose kedgr has no handoff-state helper: an older binary refuses the unknown
+// subcommand with exit 2, and exec answers 127 when there is no binary (plan-39 slice 8, review S6-F7).
+var ErrHelperTooOld = errors.New("the server's kedgr is too old to report this environment: upgrade it with kedgr setup")
+
 // handoffState runs kedgr agent handoff-state on the environment's state and reads its line.
 func (s *Session) handoffState(ctx context.Context, stateDir string) (state.HandoffProbe, error) {
 	script := "# read handoff state\nexec " + agentHelper + "handoff-state " + shellQuote(s.Opts.Project) + " " + shellQuote(s.Opts.Env) +
@@ -55,7 +59,11 @@ func (s *Session) handoffState(ctx context.Context, stateDir string) (state.Hand
 	if err != nil {
 		return state.HandoffProbe{}, err
 	}
-	if res.Code != 0 {
+	switch res.Code {
+	case 0:
+	case 2, 127:
+		return state.HandoffProbe{}, ErrHelperTooOld
+	default:
 		return state.HandoffProbe{}, errHandoffState
 	}
 	return decodeHandoffState(res.Stdout)
