@@ -11,6 +11,7 @@ unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_co
   folder_matches folder_count env_project env_name key_status attachment_matches attachment_count download_path cmp_code failed \
   name registry note kedgr_json kedgr_code field_out nl cr \
   replace paste format bytes response read_back note_fields tty_state normalize_filter value_b64 utf8_check stored \
+  list_reason \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
@@ -479,7 +480,16 @@ check_value() {
 refuse_stored() {
   kedgr_code=0
   kedgr_json=$(kedgr secret list -e "$environment" --project "$project" --json) || kedgr_code=$?
-  [ "$kedgr_code" -eq 0 ] || die "kedgr secret list failed with exit $kedgr_code"
+  if [ "$kedgr_code" -ne 0 ]; then
+    # With --json, kedgr prints a failure such as an agent it cannot reach as one object on stdout,
+    # with nothing on stderr. Its reason is Kedgr's public text, as its stderr is.
+    if list_reason=$(printf '%s' "$kedgr_json" | jq -rs '
+      if length == 1 and (.[0] | type) == "object" and (.[0].reason | type) == "string"
+      then .[0].reason else error end' 2>/dev/null); then
+      printf '%s\n' "$list_reason" >&2
+    fi
+    die "kedgr secret list failed with exit $kedgr_code"
+  fi
   # shellcheck disable=SC2016 # jq expands $n.
   stored=$(printf '%s' "$kedgr_json" | jq -r --arg n "$1" '
     if type == "array" and all(.[]; type == "object" and (.name | type) == "string")

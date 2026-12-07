@@ -14,7 +14,9 @@ type Kedgr struct {
 	FailSet  bool       `json:"fail_set"` // secret set exits 1 after reading stdin
 	Received []KedgrSet `json:"received"`
 	Stored   []string   `json:"stored"`      // the names secret list prints
-	FailList bool       `json:"fail_list"`   // secret list exits 1
+	FailList bool       `json:"fail_list"`   // secret list exits 1, printing FailText or as the real CLI does with the agent down
+	FailText string     `json:"fail_text"`   // when set, the failing secret list prints this on stdout
+	FailErr  string     `json:"fail_stderr"` // when set, the failing secret list prints this on stderr and nothing on stdout
 	ListText string     `json:"list_output"` // when set, secret list prints this in place of Stored
 }
 
@@ -57,7 +59,17 @@ func runKedgr(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case len(args) == 7 && args[0] == "secret" && args[1] == "list" && args[2] == "-e" && args[4] == "--project" && args[6] == "--json":
 		if fx.st.Kedgr.FailList {
-			fmt.Fprintln(stderr, "agent connection failed at 127.0.0.1:1: connection refused")
+			switch {
+			case fx.st.Kedgr.FailErr != "":
+				// A configuration error, such as an unknown environment, goes to stderr.
+				fmt.Fprint(stderr, fx.st.Kedgr.FailErr)
+			case fx.st.Kedgr.FailText != "":
+				fmt.Fprint(stdout, fx.st.Kedgr.FailText)
+			default:
+				// With --json the real CLI prints an agent failure as one object on stdout and
+				// nothing on stderr.
+				fmt.Fprintln(stdout, `{"code":"agent_connection_failed","reason":"agent connection failed at 127.0.0.1:1: connection refused"}`)
+			}
 			return 1
 		}
 		if fx.st.Kedgr.ListText != "" {

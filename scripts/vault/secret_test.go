@@ -943,8 +943,19 @@ func TestNewRefusesANameKedgrStores(t *testing.T) {
 		kedgr  fake.Kedgr
 		stderr string
 	}{
+		// With --json, kedgr prints an agent failure as one object on stdout; its reason is Kedgr's public text.
 		{"list fails", fake.Kedgr{Project: "shop", FailList: true},
 			"agent connection failed at 127.0.0.1:1: connection refused\nkedgr-vault: kedgr secret list failed with exit 1\n"},
+		{"list fails with text", fake.Kedgr{Project: "shop", FailList: true, FailText: "agent down\n"},
+			"kedgr-vault: kedgr secret list failed with exit 1\n"},
+		{"list fails without a reason", fake.Kedgr{Project: "shop", FailList: true, FailText: `{"code":"agent_connection_failed"}` + "\n"},
+			"kedgr-vault: kedgr secret list failed with exit 1\n"},
+		{"list fails with a number reason", fake.Kedgr{Project: "shop", FailList: true, FailText: `{"reason":1}` + "\n"},
+			"kedgr-vault: kedgr secret list failed with exit 1\n"},
+		{"list fails with two objects", fake.Kedgr{Project: "shop", FailList: true, FailText: `{"reason":"a"}` + "\n" + `{"reason":"b"}` + "\n"},
+			"kedgr-vault: kedgr secret list failed with exit 1\n"},
+		{"list fails on stderr", fake.Kedgr{Project: "shop", FailList: true, FailErr: "no environment prod for project shop in the CLI configuration\n"},
+			"no environment prod for project shop in the CLI configuration\nkedgr-vault: kedgr secret list failed with exit 1\n"},
 		{"an object", fake.Kedgr{Project: "shop", ListText: `{"secrets":[{"name":"OTHER"}],"missing":[]}`},
 			"kedgr-vault: kedgr secret list gave unexpected output\n"},
 		{"not JSON", fake.Kedgr{Project: "shop", ListText: "no secrets\n"}, "kedgr-vault: kedgr secret list gave unexpected output\n"},

@@ -476,28 +476,44 @@ function Test-Value([string]$Value, [string]$Label) {
     }
 }
 
+# Parses what kedgr printed as exactly one JSON document. Returns @{Ok = $true; Data = ...}, or
+# @{Ok = $false} for anything else.
+function ConvertFrom-KedgrJson([string]$Text) {
+    try {
+        $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($Text))
+        try {
+            $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+            $token = [Newtonsoft.Json.Linq.JToken]::ReadFrom($reader)
+            if ($reader.Read()) { return @{Ok = $false} }
+        } finally {
+            $reader.Close()
+        }
+        return @{Ok = $true; Data = (ConvertFrom-BwToken $token)}
+    } catch {
+        return @{Ok = $false}
+    }
+}
+
 # Stops when Kedgr stores $Name: a piped kedgr secret set replaces a stored value without asking.
 # Without --manifest-dir, kedgr secret list --json prints the agent's list: an array of objects, each
 # with a string name. kedgr's stderr passes through.
 function Assert-NotStoredInKedgr([string]$Name, [string]$Env, [string]$Project) {
     $PSNativeCommandUseErrorActionPreference = $false
     $text = @(& $kedgr secret list -e $Env --project $Project --json) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw [VaultFailure]::new("kedgr secret list failed with exit $LASTEXITCODE") }
-    $message = 'kedgr secret list gave unexpected output'
-    try {
-        $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($text))
-        try {
-            $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
-            $token = [Newtonsoft.Json.Linq.JToken]::ReadFrom($reader)
-            if ($reader.Read()) { throw [VaultFailure]::new($message) }
-        } finally {
-            $reader.Close()
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        # With --json, kedgr prints a failure such as an agent it cannot reach as one object on stdout,
+        # with nothing on stderr. Its reason is Kedgr's public text, as its stderr is.
+        $failure = ConvertFrom-KedgrJson $text
+        if ($failure['Ok'] -and $failure['Data'] -is [hashtable] -and $failure['Data']['reason'] -is [string]) {
+            [Console]::Error.WriteLine($failure['Data']['reason'])
         }
-        $rows = ConvertFrom-BwToken $token
-    } catch {
-        throw [VaultFailure]::new($message)
+        throw [VaultFailure]::new("kedgr secret list failed with exit $code")
     }
-    if ($rows -isnot [array]) { throw [VaultFailure]::new($message) }
+    $message = 'kedgr secret list gave unexpected output'
+    $parsed = ConvertFrom-KedgrJson $text
+    $rows = $parsed['Data']
+    if (-not $parsed['Ok'] -or $rows -isnot [array]) { throw [VaultFailure]::new($message) }
     foreach ($row in $rows) {
         if ($row -isnot [hashtable] -or $row['name'] -isnot [string]) { throw [VaultFailure]::new($message) }
     }
