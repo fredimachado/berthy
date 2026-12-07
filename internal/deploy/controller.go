@@ -44,7 +44,8 @@ type Request struct {
 	rollback  bool
 
 	// move binds a park admission to its move: the attempt and the addresses are in the request hash, so a park's request
-	// id resent for another move is another request. It is unexported, so it is not public and not persisted.
+	// id resent for another move is another request. A pull holds its attempt, and a handoff start its kind and attempt,
+	// for the same reason. It is unexported, so it is not public and not persisted.
 	move string
 
 	// handoffServices and handoffPins make a rollback a handoff start (plan-39 slice 4, R5-1, R6-1, A6-6). The run starts
@@ -86,7 +87,7 @@ func (req Request) ForMove(attempt, from, to string) Request {
 }
 
 // requestSum is the hash that makes a resent request the same request: everything but its id and dry run, with the
-// connector app of an ingress admission and the move of a park.
+// connector app of an ingress admission and the move of a park, a pull or a handoff start.
 func requestSum(req Request) ([32]byte, error) {
 	// An ingress admission records the connector app before hashing the request.
 	hashReq := req

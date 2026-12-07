@@ -33,8 +33,10 @@ const handoffStartKind = "handoff_start"
 // operation admitted first.
 func (c *Controller) HandoffStart(ctx context.Context, actor Actor, req Request, attempt string) (state.Operation, error) {
 	req.Kind = "rollback"
+	req.move = handoffStartKind + "\x00" + attempt
 	// A resend returns the operation admitted first before any check: that start may since have moved the app's target
-	// release or marked it done. Pins are not part of the hash.
+	// release or marked it done. The hash holds the kind and the attempt, so the id resent for another attempt or by an
+	// ordinary rollback conflicts (review S5-F2); the admission below hashes the same. Pins are not part of the hash.
 	if req.RequestID != "" {
 		sum, err := requestSum(req)
 		if err != nil {

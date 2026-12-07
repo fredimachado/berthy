@@ -311,6 +311,29 @@ func TestHandoffStartIsAttemptBound(t *testing.T) {
 	}
 }
 
+// A handoff start's request id belongs to its kind and its attempt: the same id resent for another attempt, or by an
+// ordinary rollback with the same body, is another request and conflicts, while an identical resend returns the start
+// (review S5-F2).
+func TestHandoffStartRequestIDBelongsToItsKindAndAttempt(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffRestoring, state.HandoffSource)
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	if again, err := f.handoffStart(moveAttempt, a.Release, "start-1"); err != nil || again.ID != op.ID {
+		t.Fatalf("identical resend %+v %v, want operation %s", again, err, op.ID)
+	}
+	if other, err := f.handoffStart("ffeeddccbbaa9988", a.Release, "start-1"); !errors.Is(err, state.ErrConflict) {
+		t.Fatalf("the id resent for another attempt: %+v %v, want a conflict", other, err)
+	}
+	rollback := Request{DeployRequest: api.DeployRequest{RequestID: "start-1", App: "db", Kind: "rollback", TargetRelease: a.Release}}
+	if got, _, err := f.ctrl.Admit(context.Background(), Actor{ID: "admin", Admin: true}, rollback); !errors.Is(err, state.ErrConflict) {
+		t.Fatalf("an ordinary rollback with the start's id and body: %+v %v, want a conflict", got, err)
+	}
+}
+
 // An agent that restarts while a handoff start runs recovers it as it recovers a Compose rollback, though the move's gate
 // is closed to ordinary operations: the operation ends interrupted and frees the lock, and no Compose command runs (plan-39
 // A8-13).
