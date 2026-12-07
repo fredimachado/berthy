@@ -147,7 +147,7 @@ keys_main() {
   [ -n "${HOME-}" ] || die 'no home folder'
   key_dir="${HOME%/}/.kedgr/keys"
   have_key_copy || die "no key copies to save in $key_dir"
-  work=$(mktemp -d 2>/dev/null) || exit 1
+  work=$(mktemp -d 2>/dev/null) || die 'could not make a private temporary folder'
   require_unlocked
   die 'keys is not implemented yet'
 }

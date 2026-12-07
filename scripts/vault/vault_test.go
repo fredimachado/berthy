@@ -454,6 +454,79 @@ func TestInheritedBwOutputVariables(t *testing.T) {
 	})
 }
 
+func (e *env) runPowerShell(t *testing.T, s script, command string) runResult {
+	t.Helper()
+	argv := s.argv()
+	fileFlag := slices.Index(argv, "-File")
+	e.extra["KEDGR_VAULT_TEST_SCRIPT"] = argv[fileFlag+1]
+	return e.run(t, script{"ps1 caller", func(_ ...string) []string {
+		return append(argv[:fileFlag:fileFlag], "-Command", command)
+	}})
+}
+
+func TestPowerShellRestoresCallerSettings(t *testing.T) {
+	for _, s := range scripts(t) {
+		if s.name != "ps1" {
+			continue
+		}
+		const wrapper = `
+$env:BW_CLEANEXIT = '1'
+$env:BW_RESPONSE = 'true'
+$env:BW_PRETTY = 'caller'
+[Console]::OutputEncoding = [Text.Encoding]::ASCII
+function Write-CallerSettings {
+    [Console]::WriteLine((ConvertTo-Json -Compress -InputObject @(
+        $LASTEXITCODE, $env:BW_CLEANEXIT, $env:BW_RESPONSE, $env:BW_RAW,
+        $env:BW_PRETTY, $env:BW_QUIET, [Console]::OutputEncoding.CodePage
+    )))
+}
+& $env:KEDGR_VAULT_TEST_SCRIPT --help
+Write-CallerSettings
+& $env:KEDGR_VAULT_TEST_SCRIPT keys
+Write-CallerSettings
+exit 0
+`
+		got := newKeysEnv(t, fakeState{}).runPowerShell(t, s, wrapper)
+		want := usage + "[0,\"1\",\"true\",null,\"caller\",null,20127]\n" +
+			"[1,\"1\",\"true\",null,\"caller\",null,20127]\n"
+		if got.code != 0 || got.stdout != want || got.stderr != "kedgr-vault: keys is not implemented yet\n" {
+			t.Errorf("caller exit %d, stdout %q, stderr %q; want stdout %q", got.code, got.stdout, got.stderr, want)
+		}
+		if len(got.calls) != 2 || !slices.Equal(got.calls[0].Args, []string{"--nointeraction", "status"}) ||
+			!slices.Equal(got.calls[1].Args, []string{"--nointeraction", "sync"}) {
+			t.Errorf("calls %v; want bw status followed by bw sync", got.calls)
+		}
+		return
+	}
+	t.Skip("pwsh is unavailable")
+}
+
+func TestKeysCannotMakeWorkFolder(t *testing.T) {
+	testKeysScripts(t, func(t *testing.T, s script) {
+		e := newKeysEnv(t, fakeState{})
+		file := filepath.Join(e.home, "not-a-directory")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		const want = "kedgr-vault: could not make a private temporary folder\n"
+		if s.name == "ps1" {
+			// PowerShell uses a valid temp path to initialize its Temp drive.
+			e.extra["KEDGR_VAULT_TEST_BAD_TEMP"] = file
+			got := e.runPowerShell(t, s, `
+$env:TMPDIR = $env:KEDGR_VAULT_TEST_BAD_TEMP
+$env:TMP = $env:KEDGR_VAULT_TEST_BAD_TEMP
+$env:TEMP = $env:KEDGR_VAULT_TEST_BAD_TEMP
+& $env:KEDGR_VAULT_TEST_SCRIPT keys
+exit $LASTEXITCODE
+`)
+			checkKeysFailure(t, got, want)
+			return
+		}
+		e.extra = map[string]string{"TMPDIR": file, "TMP": file, "TEMP": file}
+		checkKeysFailure(t, e.run(t, s, "keys"), want)
+	})
+}
+
 func TestStatusShape(t *testing.T) {
 	for _, tc := range []struct{ name, output string }{
 		{"malformed", "not json"},
