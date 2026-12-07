@@ -1119,10 +1119,9 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if handoff {
 		// Only the services that had a container at park, each alone, from the images it pinned: --no-deps leaves every
 		// other service as it is, --pull never overrides each pull_policy, and =false removes nothing park left (R6-1).
-		args = []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false"}
-		if checked.Guarded {
-			args = append(args, "--no-recreate")
-		}
+		// --no-recreate keeps every container that survived, stateful or not: Compose would recreate one whose local tag
+		// names another image now, on that image and off its pin (review S4-F3).
+		args = []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate"}
 		// -- ends the options, so no service name is read as one (review S4-F4).
 		args = append(append(args, "--"), req.handoffServices...)
 	}

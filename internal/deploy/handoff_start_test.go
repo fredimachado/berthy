@@ -211,7 +211,7 @@ func baseName(p string) string {
 }
 
 // A handoff start's up names exactly the services that had a container at park, sorted and after --, with --no-deps,
-// --pull never and --remove-orphans=false, plus --no-recreate for a guarded app. Each named service's pin is made present before up, and
+// --pull never, --remove-orphans=false and --no-recreate, stateful or not (review S4-F3). Each named service's pin is made present before up, and
 // only an absent one is pulled. migrate, which had no container, is not named and gets no container (plan-39 R6-1).
 func TestHandoffUpNamesParkedServices(t *testing.T) {
 	for _, tc := range []struct {
@@ -219,7 +219,7 @@ func TestHandoffUpNamesParkedServices(t *testing.T) {
 		stateful bool
 		want     []string
 	}{
-		{"ordinary", false, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--", "database", "worker"}},
+		{"ordinary", false, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate", "--", "database", "worker"}},
 		{"guarded", true, []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate", "--", "database", "worker"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,6 +255,29 @@ func TestSourceRestoreNeedsNoRegistry(t *testing.T) {
 	}
 	if args := f.upArgs(); !slices.Contains(args, "--pull") || args[slices.Index(args, "--pull")+1] != "never" {
 		t.Fatalf("up %v, want --pull never", args)
+	}
+}
+
+// A stateless app's restore keeps a container that survived park, though its local tag now names another image: Compose's
+// own policy would recreate it on that image, off its pin, and only --no-recreate stops it. The fake up does what Compose
+// does without that flag, so the container's ID and image show whether it survived (review S4-F3).
+func TestRestoreKeepsAContainerWhoseTagMoved(t *testing.T) {
+	kept := engine.ComposeContainer{ID: "database", Service: "database", State: "exited", ConfigHash: "hash-0000000000000001", ImageLabel: "image"}
+	f := newStartFixture(t, false, kept)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	var after []engine.ComposeContainer
+	f.runner.onUp = func(context.Context) {
+		// Runs inside the fake's Run, which holds its lock: upArgs is this up's.
+		if !slices.Contains(f.runner.upArgs, "--no-recreate") {
+			f.docker.containers = []engine.ComposeContainer{{ID: "database-recreated", Service: "database", State: "running", ConfigHash: kept.ConfigHash, ImageLabel: "moved"}}
+		}
+		after = slices.Clone(f.docker.containers)
+	}
+	if failed := f.start("restore", startPins); failed != "" {
+		t.Fatalf("restore %s", failed)
+	}
+	if len(after) != 1 || after[0].ID != kept.ID || after[0].ImageLabel != kept.ImageLabel {
+		t.Fatalf("containers after up %+v, want %s kept on its image", after, kept.ID)
 	}
 }
 
