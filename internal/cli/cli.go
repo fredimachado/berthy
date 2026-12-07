@@ -267,7 +267,13 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			events.Run(ctx)
 		}()
 		defer func() { cancel(); <-eventsDone }()
-		collector := metrics.New(metrics.NewHostReader(), eng)
+		hosts := eng.Hosts()
+		agentDocker, err := hosts.Host(hosts.AgentServer())
+		if err != nil {
+			log(err.Error())
+			return 1
+		}
+		collector := metrics.New(metrics.NewHostReader(), agentDocker)
 		// Connections wait in the listener backlog until the startup result for every hosted environment is settled.
 		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: logger}, f)
 		if err != nil {

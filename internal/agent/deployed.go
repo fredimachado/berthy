@@ -139,7 +139,11 @@ func composeLogCheck(ctx context.Context, d *deploy.Controller, e *engine.Engine
 		return api.Check{}, false
 	}
 	slices.Sort(apps)
-	driver, err := e.LoggingDriver(ctx)
+	host, err := agentHost(e)
+	if err != nil {
+		return api.Check{}, false
+	}
+	driver, err := host.LoggingDriver(ctx)
 	if err != nil {
 		return api.Check{}, false
 	}

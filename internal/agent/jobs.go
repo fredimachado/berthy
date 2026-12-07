@@ -26,6 +26,10 @@ func NewJobs(c Config, e *engine.Engine, d *deploy.Controller, log *slog.Logger)
 	if e == nil || d == nil || d.Store == nil {
 		return nil
 	}
+	host, err := agentHost(e)
+	if err != nil {
+		return nil
+	}
 	store := d.Store
 	return &jobs.Scheduler{
 		Env:   c.Environment,
@@ -36,7 +40,7 @@ func NewJobs(c Config, e *engine.Engine, d *deploy.Controller, log *slog.Logger)
 		},
 		Runner: jobs.RunnerFunc(d.RunJob),
 		ExecRunning: func(ctx context.Context, x jobs.LingeringExec) (bool, error) {
-			return e.ExecRunning(ctx, x.ID)
+			return host.ExecRunning(ctx, x.ID)
 		},
 		Log: log,
 	}
