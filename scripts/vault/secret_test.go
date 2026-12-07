@@ -564,6 +564,8 @@ func TestNewPaste(t *testing.T) {
 		{"crlf", "pasted-value\r\n", "pasted-value"},
 		{"no newline", "pasted-value", "pasted-value"},
 		{"utf-8", "pässwörd-é\n", "pässwörd-é"},
+		// kedgr secret set keeps a leading U+FEFF, so the vault keeps it too.
+		{"byte order mark", string(rune(0xfeff)) + "pasted-value" + "\n", string(rune(0xfeff)) + "pasted-value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

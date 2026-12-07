@@ -534,7 +534,9 @@ function Read-PastedValue([string]$Name) {
     if ([Console]::IsInputRedirected) {
         # A reader on the raw stream leaves the console code page alone. The decoder throws on bytes
         # that are not UTF-8: replacing them would store other bytes in the vault than kedgr receives.
-        $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true))
+        # Byte order mark detection is off and the encoding has no preamble, so a leading U+FEFF
+        # stays part of the value, as kedgr secret set keeps it.
+        $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true), $false)
         try {
             $text = $reader.ReadToEnd()
         } catch [Text.DecoderFallbackException] {
