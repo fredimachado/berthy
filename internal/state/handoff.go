@@ -104,9 +104,12 @@ type HandoffApp struct {
 	Done     bool
 	// Restarted marks an app done with an operation (admitted or reconciled) rather than confirmed as running.
 	Restarted bool
-	// Since is this host's clock: the handoff's since, or the app's last reset. An operation from before it is never
-	// taken as the app's restart.
+	// Since is this host's clock: the handoff's since, or the app's last reset.
 	Since time.Time
+	// StartMark is the newest operation this host had admitted when the app's restart window opened: at park, resume,
+	// activation or its last reset. Only an operation admitted after it is taken as the app's restart (review F2). It
+	// follows admission order, so neither a clock copied from the source nor two writes in one millisecond can misplace it.
+	StartMark int64
 }
 
 // HandoffExport is one copy the source streamed out for this attempt: kind "state" (Name "") or "volume".
@@ -139,6 +142,16 @@ var (
 	ErrArriving  = errors.New("this environment is arriving from another server; finish it with kedgr migrate")
 	ErrRestoring = errors.New("this environment is being restored after a move; finish it with kedgr migrate --abort")
 )
+
+// ErrEarlierMove refuses a new park of an arrived copy that holds no completion of its own attempt (amendment A8-13): the
+// earlier source never got its proof. It is an ErrConflict with the fixed text the CLI shows.
+var ErrEarlierMove error = conflictText("finish the earlier move first: run kedgr migrate again")
+
+// conflictText is an ErrConflict with its own fixed text.
+type conflictText string
+
+func (e conflictText) Error() string        { return string(e) }
+func (e conflictText) Is(target error) bool { return target == ErrConflict }
 
 // ordinaryKinds are the operations an unfinished handoff refuses (amendment A6-6). An adoption is a deploy. The handoff's
 // own operations, handoff_start among them (amendment A8-5), and the kinds not listed, stay admitted.
@@ -252,8 +265,11 @@ func (s *Store) BeginPark(ctx context.Context, actor Actor, from, to string, tok
 			return false, nil
 		}
 		if ok {
-			if !h.at(HandoffArrived, HandoffTarget, h.Attempt) || !h.Completed() {
+			if !h.at(HandoffArrived, HandoffTarget, h.Attempt) {
 				return false, ErrConflict
+			}
+			if !h.Completed() {
+				return false, ErrEarlierMove
 			}
 		}
 		if err := s.checkLockFree(ctx, tx); err != nil {
@@ -286,7 +302,7 @@ func (s *Store) BeginPark(ctx context.Context, actor Actor, from, to string, tok
 			if err != nil {
 				return false, err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,stateful,since) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,stateful,since,start_mark) VALUES(?,?,?,?,?,?,?,?,?,?,(`+operationMark+`))`,
 				s.env, a.Name, i, a.Release, a.Digest, boolInt(a.Compose), a.Image, pins, boolInt(a.Stateful), parked.Since.UnixMilli()); err != nil {
 				return false, err
 			}
@@ -389,12 +405,15 @@ func setPhase(ctx context.Context, tx *sql.Tx, env string, phase HandoffPhase) e
 // restartClock moves the row to phase and sets its since, and every app's, to this host's now.
 func restartClock(ctx context.Context, tx *sql.Tx, env string, phase HandoffPhase) error {
 	since := now()
-	if _, err := tx.ExecContext(ctx, `UPDATE handoff_apps SET since=? WHERE environment=?`, since, env); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE handoff_apps SET since=?, start_mark=(`+operationMark+`) WHERE environment=?`, since, env); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE handoff SET phase=?, since=? WHERE environment=?`, phase, since, env)
 	return err
 }
+
+// operationMark is the newest operation admitted on this host: the largest rowid of the operations table.
+const operationMark = `SELECT COALESCE(MAX(rowid), 0) FROM operations`
 
 // deleteHandoff removes every handoff row of the environment.
 func deleteHandoff(ctx context.Context, tx *sql.Tx, env string) error {
@@ -469,18 +488,14 @@ func (s *Store) HandoffAppDone(ctx context.Context, actor Actor, attempt, app st
 }
 
 // ResetAppDone takes back the done mark of an app on an arrived target whose workload the caller proved failing. The app's
-// since moves to this host's now, and past the start of every operation of the app already admitted, so none of them is
-// taken as its restart.
+// since moves to this host's now, and its start mark past every operation already admitted, so none of them is taken as
+// its restart.
 func (s *Store) ResetAppDone(ctx context.Context, actor Actor, attempt, app string) error {
 	return s.handoffStep(ctx, actor, "handoff_app_reset:"+app, func(tx *sql.Tx, h Handoff, ok bool) (bool, error) {
 		if !ok || !h.at(HandoffArrived, HandoffTarget, attempt) || h.Completed() {
 			return false, ErrConflict
 		}
-		var latest int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(started), 0) FROM operations WHERE environment=? AND app=?`, s.env, app).Scan(&latest); err != nil {
-			return false, err
-		}
-		return true, updateOne(ctx, tx, `UPDATE handoff_apps SET done=0, restarted=0, since=? WHERE environment=? AND app=? AND done=1`, max(now(), latest+1), s.env, app)
+		return true, updateOne(ctx, tx, `UPDATE handoff_apps SET done=0, restarted=0, since=?, start_mark=(`+operationMark+`) WHERE environment=? AND app=? AND done=1`, now(), s.env, app)
 	})
 }
 
@@ -622,7 +637,10 @@ func (s *Store) RetireHandoff(ctx context.Context, actor Actor, attempt string, 
 		}
 		return true, setPhase(ctx, tx, s.env, HandoffMoved)
 	})
-	return receipt, err
+	if err != nil {
+		return nil, err
+	}
+	return receipt, nil
 }
 
 // matchExports refuses an inventory whose snapshot or volumes are not what this source exported for the attempt.
@@ -803,10 +821,10 @@ func (s *Store) ClearHandoff(ctx context.Context, actor Actor, attempt string) e
 	})
 }
 
-// importStep changes a recorded volume of a parked target from one of from to the given values.
-func (s *Store) importStep(ctx context.Context, name string, from []string, status string, size int64, sum string) error {
+// importStep changes a recorded volume of a parked target of attempt from one of from to the given values.
+func (s *Store) importStep(ctx context.Context, attempt, name string, from []string, status string, size int64, sum string) error {
 	return s.handoffStep(ctx, Actor{}, "", func(tx *sql.Tx, h Handoff, ok bool) (bool, error) {
-		if !ok || h.Phase != HandoffParked || h.Side != HandoffTarget {
+		if !ok || !h.at(HandoffParked, HandoffTarget, attempt) {
 			return false, ErrConflict
 		}
 		have, found, err := volumeStatus(ctx, tx, s.env, name)
@@ -822,21 +840,21 @@ func (s *Store) importStep(ctx context.Context, name string, from []string, stat
 }
 
 // BeginImport claims a recorded volume for import on a parked target. The caller proved the volume absent.
-func (s *Store) BeginImport(ctx context.Context, name string) error {
-	return s.importStep(ctx, name, []string{""}, VolumeImporting, 0, "")
+func (s *Store) BeginImport(ctx context.Context, attempt, name string) error {
+	return s.importStep(ctx, attempt, name, []string{""}, VolumeImporting, 0, "")
 }
 
 // FinishImport records a claimed volume as imported, with the size and SHA-256 of the stream it received.
-func (s *Store) FinishImport(ctx context.Context, name string, size int64, sum string) error {
+func (s *Store) FinishImport(ctx context.Context, attempt, name string, size int64, sum string) error {
 	if size < 0 || sum == "" {
 		return errors.New("invalid import")
 	}
-	return s.importStep(ctx, name, []string{VolumeImporting}, VolumeDone, size, sum)
+	return s.importStep(ctx, attempt, name, []string{VolumeImporting}, VolumeDone, size, sum)
 }
 
 // ResetImport forgets a claimed or imported volume. The caller proved the volume absent.
-func (s *Store) ResetImport(ctx context.Context, name string) error {
-	return s.importStep(ctx, name, []string{VolumeImporting, VolumeDone}, "", 0, "")
+func (s *Store) ResetImport(ctx context.Context, attempt, name string) error {
+	return s.importStep(ctx, attempt, name, []string{VolumeImporting, VolumeDone}, "", 0, "")
 }
 
 // HandoffVolumes lists the recorded volumes by name.
@@ -876,7 +894,7 @@ func handoffVolumes(ctx context.Context, q rowsQuerier, env string) ([]HandoffVo
 
 // HandoffApps lists the recorded apps in the order the park recorded them.
 func (s *Store) HandoffApps(ctx context.Context) ([]HandoffApp, error) {
-	rows, err := s.query(ctx, `SELECT app,ordinal,release_id,digest,compose,image,pins,stateful,pulled,done,restarted,since FROM handoff_apps WHERE environment=? ORDER BY ordinal`, s.env)
+	rows, err := s.query(ctx, `SELECT app,ordinal,release_id,digest,compose,image,pins,stateful,pulled,done,restarted,since,start_mark FROM handoff_apps WHERE environment=? ORDER BY ordinal`, s.env)
 	if err != nil {
 		return nil, err
 	}
@@ -886,7 +904,7 @@ func (s *Store) HandoffApps(ctx context.Context) ([]HandoffApp, error) {
 		var a HandoffApp
 		var pins []byte
 		var since int64
-		if err := rows.Scan(&a.Name, &a.Ordinal, &a.Release, &a.Digest, &a.Compose, &a.Image, &pins, &a.Stateful, &a.Pulled, &a.Done, &a.Restarted, &since); err != nil {
+		if err := rows.Scan(&a.Name, &a.Ordinal, &a.Release, &a.Digest, &a.Compose, &a.Image, &pins, &a.Stateful, &a.Pulled, &a.Done, &a.Restarted, &since, &a.StartMark); err != nil {
 			return nil, err
 		}
 		a.Since = time.UnixMilli(since).UTC()
@@ -898,9 +916,9 @@ func (s *Store) HandoffApps(ctx context.Context) ([]HandoffApp, error) {
 	return apps, s.closed(rows.Err())
 }
 
-// LatestOperation returns the newest operation of kind for app admitted at or after since. Both times are this host's.
-func (s *Store) LatestOperation(ctx context.Context, app, kind string, since time.Time) (Operation, bool, error) {
-	op, err := operationQuery(s.queryRow(ctx, `SELECT id,request_id,actor_id,actor_name,remote,kind,app,commit_sha,request_hash,public_request,state,started,error,schema_before,schema_after,reason,modified,no_return FROM operations WHERE environment=? AND app=? AND kind=? AND started>=? ORDER BY started DESC, rowid DESC LIMIT 1`, s.env, app, kind, since.UnixMilli()))
+// LatestOperation returns the newest operation of kind for app admitted after mark, an app's StartMark.
+func (s *Store) LatestOperation(ctx context.Context, app, kind string, mark int64) (Operation, bool, error) {
+	op, err := operationQuery(s.queryRow(ctx, `SELECT id,request_id,actor_id,actor_name,remote,kind,app,commit_sha,request_hash,public_request,state,started,error,schema_before,schema_after,reason,modified,no_return FROM operations WHERE environment=? AND app=? AND kind=? AND rowid>? ORDER BY rowid DESC LIMIT 1`, s.env, app, kind, mark))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Operation{}, false, nil
 	}
@@ -935,6 +953,10 @@ func AdoptCopy(ctx context.Context, path string, id scope.ID, attempt, sha strin
 	}
 	if got != sha {
 		return fmt.Errorf("%w: the uploaded state does not match its SHA-256", ErrConflict)
+	}
+	// The SHA-256 covers only the main file: a sidecar beside it could feed in changes it does not cover (review F3).
+	if err := noSidecars(path); err != nil {
+		return err
 	}
 	db, err := sql.Open("sqlite", stateDSN(path, "FULL"))
 	if err != nil {

@@ -178,10 +178,10 @@ func readyMove(t *testing.T) move {
 		}
 	}
 	for _, v := range moveVolumes {
-		if err := dst.BeginImport(ctx, v.Name); err != nil {
+		if err := dst.BeginImport(ctx, h.Attempt, v.Name); err != nil {
 			t.Fatal(err)
 		}
-		if err := dst.FinishImport(ctx, v.Name, int64(len(v.Name)), volumeSum(v.Name)); err != nil {
+		if err := dst.FinishImport(ctx, h.Attempt, v.Name, int64(len(v.Name)), volumeSum(v.Name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -421,11 +421,11 @@ func TestHandoffTransitions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", h.Since)
+		latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", appNamed(t, m.dst, "web").StartMark)
 		if err != nil || !found || latest.ID != op.ID {
 			t.Fatalf("latest start since activation = %+v, %t, %v, want %s", latest, found, err, op.ID)
 		}
-		if _, found, err := m.dst.LatestOperation(ctx, "worker", "handoff_start", h.Since); err != nil || found {
+		if _, found, err := m.dst.LatestOperation(ctx, "worker", "handoff_start", appNamed(t, m.dst, "worker").StartMark); err != nil || found {
 			t.Fatalf("latest start of worker = %t, %v, want none", found, err)
 		}
 	})
@@ -444,9 +444,13 @@ func TestBeginParkRecordsAppsAtomically(t *testing.T) {
 		if h.Phase != HandoffStopping || h.Side != HandoffSource || h.From != moveFrom || h.To != moveTo || !attemptPattern.MatchString(h.Attempt) {
 			t.Fatalf("park = %+v", h)
 		}
-		// Each recorded app starts from the park's own time.
+		// Each recorded app starts from the park's own time, and from the newest operation admitted before it.
+		var mark int64
+		if err := s.db.QueryRowContext(ctx, `SELECT MAX(rowid) FROM operations`).Scan(&mark); err != nil {
+			t.Fatal(err)
+		}
 		for i := range apps {
-			apps[i].Since = h.Since
+			apps[i].Since, apps[i].StartMark = h.Since, mark
 		}
 		got, err := s.HandoffApps(ctx)
 		if err != nil || !reflect.DeepEqual(got, apps) {
@@ -532,7 +536,11 @@ func TestBeginParkRefusesUnsealedArrived(t *testing.T) {
 		_, err := m.dst.BeginPark(ctx, mover, moveTo, "192.0.2.3:7443", nil, parkList(t, m.dst))
 		return err
 	}
-	wantConflict(t, "park an arrived copy with no seal", park())
+	err := park()
+	wantConflict(t, "park an arrived copy with no seal", err)
+	if err.Error() != "finish the earlier move first: run kedgr migrate again" {
+		t.Fatalf("park an arrived copy with no seal = %q, want the fixed text", err)
+	}
 	h := wantPhase(t, m.dst, HandoffArrived)
 	seal := sealJSON(t, m.dst, handoffCompleteRecord, HandoffSeal{Attempt: h.Attempt, From: h.From, To: h.To, Side: string(HandoffTarget)})
 	sealed := func(attempt, from, to string, completion []byte) Handoff {
@@ -1002,7 +1010,7 @@ func TestResetAppDone(t *testing.T) {
 	if !web.Done || !web.Restarted || !web.Since.Equal(h.Since) {
 		t.Fatalf("web after done = %+v, want done, restarted, since %s", web, h.Since)
 	}
-	if latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.Since); err != nil || !found || latest.ID != op.ID {
+	if latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.StartMark); err != nil || !found || latest.ID != op.ID {
 		t.Fatalf("start before the reset = %+v, %t, %v, want %s", latest, found, err, op.ID)
 	}
 
@@ -1012,11 +1020,12 @@ func TestResetAppDone(t *testing.T) {
 	if err := m.dst.ResetAppDone(ctx, mover, h.Attempt, "web"); err != nil {
 		t.Fatal(err)
 	}
+	markBefore := web.StartMark
 	web = appNamed(t, m.dst, "web")
-	if web.Done || web.Restarted || !web.Since.After(op.Started) {
-		t.Fatalf("web after reset = %+v, want not done, not restarted, since after the start admitted at %s", web, op.Started)
+	if web.Done || web.Restarted || web.StartMark <= markBefore {
+		t.Fatalf("web after reset = %+v, want not done, not restarted, a start mark past %d", web, markBefore)
 	}
-	if latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.Since); err != nil || found {
+	if latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.StartMark); err != nil || found {
 		t.Fatalf("a start from before the reset = %+v, %t, %v, want none", latest, found, err)
 	}
 	if worker := appNamed(t, m.dst, "worker"); !worker.Since.Equal(h.Since) {
@@ -1048,31 +1057,31 @@ func TestResetAppDone(t *testing.T) {
 func TestImportStates(t *testing.T) {
 	ctx := context.Background()
 	src, h, key := parkedSource(t)
-	wantConflict(t, "import on the source", src.BeginImport(ctx, "dev_data"))
+	wantConflict(t, "import on the source", src.BeginImport(ctx, h.Attempt, "dev_data"))
 	dst, _ := targetCopy(t, src, key, h)
-	wantConflict(t, "finish an unclaimed import", dst.FinishImport(ctx, "dev_data", 1, volumeSum("dev_data")))
-	wantConflict(t, "reset an unclaimed import", dst.ResetImport(ctx, "dev_data"))
-	wantConflict(t, "import an unrecorded volume", dst.BeginImport(ctx, "dev_other"))
-	if err := dst.BeginImport(ctx, "dev_data"); err != nil {
+	wantConflict(t, "finish an unclaimed import", dst.FinishImport(ctx, h.Attempt, "dev_data", 1, volumeSum("dev_data")))
+	wantConflict(t, "reset an unclaimed import", dst.ResetImport(ctx, h.Attempt, "dev_data"))
+	wantConflict(t, "import an unrecorded volume", dst.BeginImport(ctx, h.Attempt, "dev_other"))
+	if err := dst.BeginImport(ctx, h.Attempt, "dev_data"); err != nil {
 		t.Fatal(err)
 	}
-	wantConflict(t, "claim an import twice", dst.BeginImport(ctx, "dev_data"))
-	if err := dst.ResetImport(ctx, "dev_data"); err != nil {
+	wantConflict(t, "claim an import twice", dst.BeginImport(ctx, h.Attempt, "dev_data"))
+	if err := dst.ResetImport(ctx, h.Attempt, "dev_data"); err != nil {
 		t.Fatalf("reset an importing volume: %v", err)
 	}
-	if err := dst.BeginImport(ctx, "dev_data"); err != nil {
+	if err := dst.BeginImport(ctx, h.Attempt, "dev_data"); err != nil {
 		t.Fatal(err)
 	}
-	if err := dst.FinishImport(ctx, "dev_data", 8, volumeSum("dev_data")); err != nil {
+	if err := dst.FinishImport(ctx, h.Attempt, "dev_data", 8, volumeSum("dev_data")); err != nil {
 		t.Fatal(err)
 	}
-	wantConflict(t, "claim a done import", dst.BeginImport(ctx, "dev_data"))
+	wantConflict(t, "claim a done import", dst.BeginImport(ctx, h.Attempt, "dev_data"))
 	vols, err := dst.HandoffVolumes(ctx)
 	want := HandoffVolume{Name: "dev_data", Labels: moveVolumes[1].Labels, Created: moveVolumes[1].Created, Status: "done", Size: 8, SHA256: volumeSum("dev_data")}
 	if err != nil || len(vols) != 2 || !reflect.DeepEqual(vols[1], want) {
 		t.Fatalf("volumes after an import = %+v, %v", vols, err)
 	}
-	if err := dst.ResetImport(ctx, "dev_data"); err != nil {
+	if err := dst.ResetImport(ctx, h.Attempt, "dev_data"); err != nil {
 		t.Fatalf("reset a done import: %v", err)
 	}
 	if vols, err := dst.HandoffVolumes(ctx); err != nil || vols[1].Status != "" || vols[1].Size != 0 || vols[1].SHA256 != "" {
@@ -1418,5 +1427,154 @@ func TestRotateKeyLeavesHandoffSealsUntouched(t *testing.T) {
 	// The source opens the seal under the key the target made it with.
 	if err := m.src.AcceptCompletion(ctx, mover, m.h.Attempt, again); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A retire that fails after sealing returns no receipt and leaves the source parked (review F1).
+func TestRetireFailureReturnsNoReceipt(t *testing.T) {
+	ctx := context.Background()
+	m := readyMove(t)
+	m.exportAll(t)
+	inventory, err := m.dst.Inventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.src.db.ExecContext(ctx, `CREATE TRIGGER fail_retire BEFORE UPDATE OF phase ON handoff WHEN NEW.phase='moved' BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := m.src.RetireHandoff(ctx, mover, m.h.Attempt, inventory)
+	if err == nil || receipt != nil {
+		t.Fatalf("a retire whose phase change failed = %x, %v, want no receipt and an error", receipt, err)
+	}
+	if h := wantPhase(t, m.src, HandoffParked); h.Receipt != nil {
+		t.Fatalf("a failed retire stored receipt %x", h.Receipt)
+	}
+}
+
+// A restart's eligibility follows admission order on this host, not the clock an operation copied from the source carries
+// (review F2).
+func TestResetAppDoneIgnoresCopiedClock(t *testing.T) {
+	ctx := context.Background()
+	m := readyMove(t)
+	m.arrive(t)
+	// The source's clock ran an hour ahead: the deploy copied with the state is stamped in this host's future.
+	if _, err := m.dst.db.ExecContext(ctx, `UPDATE operations SET started=? WHERE environment=? AND app='web'`, time.Now().Add(time.Hour).UnixMilli(), m.dst.env); err != nil {
+		t.Fatal(err)
+	}
+	start := func(id string) Operation {
+		t.Helper()
+		op, _, err := m.dst.Admit(ctx, Admission{RequestID: id, ActorID: "a", Kind: "handoff_start", App: "web", PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.dst.Finish(ctx, op.ID, Outcome{State: "succeeded"}); err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	first := start("start-web-1")
+	if err := m.dst.HandoffAppDone(ctx, mover, m.h.Attempt, "web", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.dst.ResetAppDone(ctx, mover, m.h.Attempt, "web"); err != nil {
+		t.Fatal(err)
+	}
+	web := appNamed(t, m.dst, "web")
+	// Both starts are stamped in the reset's millisecond: only admission order tells them apart.
+	stamp := func(id string) {
+		t.Helper()
+		if _, err := m.dst.db.ExecContext(ctx, `UPDATE operations SET started=? WHERE id=?`, web.Since.UnixMilli(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp(first.ID)
+	if latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.StartMark); err != nil || found {
+		t.Fatalf("a start from before the reset = %+v, %t, %v, want none", latest, found, err)
+	}
+	second := start("start-web-2")
+	stamp(second.ID)
+	if latest, found, err := m.dst.LatestOperation(ctx, "web", "handoff_start", web.StartMark); err != nil || !found || latest.ID != second.ID {
+		t.Fatalf("the start after the reset = %+v, %t, %v, want %s", latest, found, err, second.ID)
+	}
+}
+
+// A stale import step of an earlier attempt changes nothing of the current attempt's volume (review F5).
+func TestStaleImportStepKeepsCurrentVolume(t *testing.T) {
+	ctx := context.Background()
+	src, h, key := parkedSource(t)
+	dst, _ := targetCopy(t, src, key, h)
+	const stale = "0123456789abcdef"
+	wantConflict(t, "claim for an earlier attempt", dst.BeginImport(ctx, stale, "dev_data"))
+	if err := dst.BeginImport(ctx, h.Attempt, "dev_data"); err != nil {
+		t.Fatal(err)
+	}
+	wantConflict(t, "finish for an earlier attempt", dst.FinishImport(ctx, stale, "dev_data", 8, volumeSum("dev_data")))
+	if err := dst.FinishImport(ctx, h.Attempt, "dev_data", 8, volumeSum("dev_data")); err != nil {
+		t.Fatal(err)
+	}
+	wantConflict(t, "reset for an earlier attempt", dst.ResetImport(ctx, stale, "dev_data"))
+	vols, err := dst.HandoffVolumes(ctx)
+	if err != nil || vols[1].Name != "dev_data" || vols[1].Status != VolumeDone || vols[1].Size != 8 || vols[1].SHA256 != volumeSum("dev_data") {
+		t.Fatalf("volume after stale steps = %+v, %v, want done with its size and digest", vols, err)
+	}
+}
+
+// A WAL beside an uploaded copy is not covered by its SHA-256, so the copy is refused before it is opened (review F3).
+func TestAdoptCopyRefusesCommittedWAL(t *testing.T) {
+	ctx := context.Background()
+	src, h, _ := parkedSource(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "upload.db")
+	if _, err := src.Snapshot(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`PRAGMA journal_mode=WAL`)
+	sha := fileSHA(t, path)
+	main, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A write committed to the WAL and never checkpointed: the main file keeps its hash.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_autocheckpoint=0; UPDATE handoff SET handoff_to='192.0.2.9:7443'`); err != nil {
+		t.Fatal(err)
+	}
+	wal, err := os.ReadFile(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{path: main, path + "-wal": wal} {
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fileSHA(t, path); got != sha {
+		t.Fatal("the fixture changed the main file")
+	}
+	if err := AdoptCopy(ctx, path, moveScope, h.Attempt, sha); err == nil {
+		t.Fatal("a copy with a committed WAL beside it was adopted")
+	}
+	if got := fileSHA(t, path); got != sha {
+		t.Fatal("a refused adoption changed the main file")
+	}
+	if got, err := os.ReadFile(path + "-wal"); err != nil || !bytes.Equal(got, wal) {
+		t.Fatalf("a refused adoption changed the WAL: %v", err)
 	}
 }
