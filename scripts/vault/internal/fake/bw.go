@@ -175,14 +175,18 @@ func fakeVaultCommand(st *State, statePath, command string, args []string, stdin
 	respond := json.NewEncoder(stdout).Encode
 	switch command {
 	case "list folders", "list items":
-		if len(args) != 2 || args[0] != "--search" {
+		var search string
+		if len(args) == 2 && args[0] == "--search" {
+			search = strings.ToLower(args[1])
+		} else if command != "list folders" || len(args) != 0 {
 			return fmt.Errorf("%s needs --search", command)
 		}
 		matches := func(name string) bool {
-			return strings.Contains(strings.ToLower(name), strings.ToLower(args[1]))
+			return strings.Contains(strings.ToLower(name), search)
 		}
 		found := []map[string]any{}
 		if command == "list folders" {
+			found = append(found, map[string]any{"id": "", "name": "No Folder"})
 			for _, folder := range st.Folders {
 				if matches(folder.Name) {
 					found = append(found, map[string]any{"id": folder.ID, "name": folder.Name})

@@ -6,9 +6,9 @@ set -eu
 # Inherited shell variables keep their export attribute. Clear them before
 # assignment, along with the variables that change bw's output and exit code.
 unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_compact found_item found_count \
-  note_json note_err note_id folder_id folder_err field_status project work \
-  environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked shape_step shape_filter \
-  folder_matches folder_count env_project env_name key_status attachment_matches attachment_count attachment_id download_path cmp_code failed \
+  note_json note_err note_id note_step folder_id folder_err field_status project work \
+  environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked bw_checked_id shape_step shape_filter \
+  folder_matches folder_count env_project env_name key_status attachment_matches attachment_count download_path cmp_code failed \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
@@ -96,6 +96,13 @@ bw_shape() {
   return 1
 }
 
+bw_id() {
+  bw_checked_id=$(printf '%s' "$2" |
+    jq -er "$3"' | select(type == "string" and test("\\A[0-9A-Za-z][0-9A-Za-z-]*\\z"))' 2>/dev/null) && return 0
+  bw_msg="bw could not $1 (unexpected output)"
+  return 1
+}
+
 require_unlocked() {
   bw_in=''
   bw_call 'report its status' status || die "$bw_msg"
@@ -119,7 +126,11 @@ bw_create() {
 }
 
 list_matches() {
-  bw_call "list $1" list "$1" --search "$2" || return 1
+  if [ "$1" = folders ]; then
+    bw_call 'list folders' list folders || return 1
+  else
+    bw_call 'list items' list items --search "$2" || return 1
+  fi
   # shellcheck disable=SC2016 # jq expands $name from --arg.
   bw_shape "list $1" 'select(type == "array" and all(.[]; type == "object" and
     (.id | type) == "string" and (.name | type) == "string")) | map(select(.name == $name))' --arg name "$2"
@@ -152,15 +163,21 @@ resolve_folder() {
     0)
       bw_in=$(jq -nc --arg name "$folder" '{name: $name}')
       if ! bw_create 'create the folder' create folder ||
-        ! bw_shape 'create the folder' 'select(type == "object" and (.id | type) == "string") | .id'; then
+        ! bw_shape 'create the folder' 'select(type == "object" and (.id | type) == "string") | .id' ||
+        ! bw_id 'create the folder' "$bw_checked" '.'; then
         folder_err=$bw_msg
         return 1
       fi
-      folder_id=$bw_checked
       ;;
-    1) folder_id=$(printf '%s' "$folder_matches" | jq -c '.[0].id') ;;
+    1)
+      if ! bw_id 'list folders' "$folder_matches" '.[0].id'; then
+        folder_err=$bw_msg
+        return 1
+      fi
+      ;;
     *) folder_err="the vault has $folder_count folders named \"$folder\""; return 1 ;;
   esac
+  folder_id="\"$bw_checked_id\""
 }
 
 create_note() {
@@ -169,11 +186,12 @@ create_note() {
      favorite: false, fields: [], login: null, secureNote: {type: 0},
      card: null, identity: null, reprompt: 1}')
   if ! bw_create 'create the note' create item ||
-    ! bw_shape 'create the note' 'select(type == "object" and (.id | type) == "string")'; then
+    ! bw_shape 'create the note' 'select(type == "object" and (.id | type) == "string")' ||
+    ! bw_id 'create the note' "$bw_checked" '.id'; then
     note_err=$bw_msg
     return 1
   fi
-  note_json=$bw_checked
+  note_json=$bw_checked note_id=$bw_checked_id note_step='create the note'
 }
 
 resolve_env_note() {
@@ -196,7 +214,11 @@ resolve_env_note() {
         note_err="the vault item \"$2\" is not a personal Secure Note"
         return 1
       fi
-      note_json=$found_item
+      if ! bw_id 'list items' "$found_item" '.id'; then
+        note_err=$bw_msg
+        return 1
+      fi
+      note_json=$found_item note_id=$bw_checked_id note_step='list items'
       ;;
     *) note_err="the vault has $found_count items named \"$2\""; return 1 ;;
   esac
@@ -216,8 +238,8 @@ find_attachments() {
 
 verify_attachment() {
   download_path=$work/$2
-  attachment_id=$(printf '%s' "$attachment_matches" | jq -jr '.[0].id, "x"')
-  if ! bw_call "download the vault's copy" get attachment "${attachment_id%x}" --itemid "${note_id%x}" --output "$download_path"; then
+  bw_id "$note_step" "$attachment_matches" '.[0].id' || return 1
+  if ! bw_call "download the vault's copy" get attachment "$bw_checked_id" --itemid "$note_id" --output "$download_path"; then
     rm -f "$download_path" 2>/dev/null || :
     return 1
   fi
@@ -242,15 +264,13 @@ save_attachment() {
     bw_msg=$note_err
     return 1
   fi
-  # A sentinel keeps command substitution from trimming data from an ID.
-  note_id=$(printf '%s' "$note_json" | jq -jr '.id, "x"')
   find_attachments "$2" || return 1
   key_status='already saved'
   if [ "$attachment_count" -eq 0 ]; then
-    bw_call 'attach the file' create attachment --file "$1" --itemid "${note_id%x}" &&
-      bw_shape 'attach the file' 'select(type == "object" and (.id | type) == "string" and (.attachments | type) == "array")' || return 1
-    note_json=$bw_checked
-    note_id=$(printf '%s' "$note_json" | jq -jr '.id, "x"')
+    bw_call 'attach the file' create attachment --file "$1" --itemid "$note_id" &&
+      bw_shape 'attach the file' 'select(type == "object" and (.id | type) == "string" and (.attachments | type) == "array")' &&
+      bw_id 'attach the file' "$bw_checked" '.id' || return 1
+    note_json=$bw_checked note_id=$bw_checked_id note_step='attach the file'
     find_attachments "$2" || return 1
     if [ "$attachment_count" -eq 0 ]; then
       bw_msg='bw could not attach the file (unexpected output)'

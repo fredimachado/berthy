@@ -30,6 +30,10 @@ function Exit-Backfill {
 }
 
 function Invoke-Bw([string]$Step, [string[]]$Arguments, [string]$InputText) {
+    # Batch shims pass arguments through cmd.exe.
+    if (([IO.Path]::GetExtension($bw) -in '.cmd', '.bat') -and ($Arguments -match '[%&|<>^!"]')) {
+        throw [VaultFailure]::new("bw could not $Step (bw.cmd cannot pass an argument safely: use the standalone bw.exe)")
+    }
     # A caller can opt into terminating errors for native exit codes.
     $PSNativeCommandUseErrorActionPreference = $false
     $all = if ($PSBoundParameters.ContainsKey('InputText')) {
@@ -69,6 +73,12 @@ function ConvertFrom-BwToken([Newtonsoft.Json.Linq.JToken]$Token) {
     return ([Newtonsoft.Json.Linq.JValue]$Token).Value
 }
 
+function Assert-BwId([string]$Step, [object]$Id) {
+    if ($Id -isnot [string] -or $Id -cnotmatch '^[0-9A-Za-z][0-9A-Za-z-]*\z') {
+        throw [VaultFailure]::new("bw could not $Step (unexpected output)")
+    }
+}
+
 function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
     $message = "bw could not $Step (unexpected output)"
     try {
@@ -95,8 +105,9 @@ function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
     }
     if ($data -is [hashtable]) {
         if ($Shape -ceq 'status' -and $data['status'] -is [string]) { return $data }
-        if ($data['id'] -is [string]) {
-            if ($Shape -ceq 'id' -or ($Shape -ceq 'attachment' -and $data['attachments'] -is [array])) { return $data }
+        if ($Shape -ceq 'id' -or ($Shape -ceq 'attachment' -and $data['attachments'] -is [array])) {
+            Assert-BwId $Step $data['id']
+            return $data
         }
     }
     throw [VaultFailure]::new($message)
@@ -138,7 +149,7 @@ function Resolve-Folder {
         $folderState.Resolved = $true
         try {
             if (-not $noFolder) {
-                $text = Invoke-Bw 'list folders' @('list', 'folders', '--search', $folder)
+                $text = Invoke-Bw 'list folders' @('list', 'folders')
                 $folders = ConvertFrom-BwJson 'list folders' $text 'list'
                 $matches = @($folders | Where-Object { [string]::Equals($_['name'], $folder, [StringComparison]::Ordinal) })
                 switch ($matches.Count) {
@@ -147,7 +158,10 @@ function Resolve-Folder {
                         $created = Invoke-BwCreate 'create the folder' 'folder' $json
                         $folderState.Id = $created['id']
                     }
-                    1 { $folderState.Id = $matches[0]['id'] }
+                    1 {
+                        Assert-BwId 'list folders' $matches[0]['id']
+                        $folderState.Id = $matches[0]['id']
+                    }
                     default { throw [VaultFailure]::new("the vault has $($matches.Count) folders named `"$folder`"") }
                 }
             }
@@ -184,13 +198,15 @@ function Resolve-EnvNote([string]$Project, [string]$Env) {
     switch ($items.Count) {
         0 {
             $text = "Encryption key copies for the Kedgr environment $Project/$Env. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file."
-            return New-Note $note $text @()
+            $item = New-Note $note $text @()
+            return @{Item = $item; Step = 'create the note'; Error = $null}
         }
         1 {
             if (-not (Test-PersonalNote $items[0])) {
                 throw [VaultFailure]::new("the vault item `"$note`" is not a personal Secure Note")
             }
-            return $items[0]
+            Assert-BwId 'list items' $items[0]['id']
+            return @{Item = $items[0]; Step = 'list items'; Error = $null}
         }
         default { throw [VaultFailure]::new("the vault has $($items.Count) items named `"$note`"") }
     }
@@ -239,6 +255,7 @@ function Save-Key([IO.FileInfo]$File, [hashtable]$NoteState) {
         if ($attachments.Count -eq 0) {
             $text = Invoke-Bw 'attach the file' @('create', 'attachment', '--file', $File.FullName, '--itemid', $NoteState.Item['id'])
             $NoteState.Item = ConvertFrom-BwJson 'attach the file' $text 'attachment'
+            $NoteState.Step = 'attach the file'
             $attachments = @(Find-Attachments $NoteState.Item $File.Name)
             if ($attachments.Count -eq 0) {
                 throw [VaultFailure]::new('bw could not attach the file (unexpected output)')
@@ -248,6 +265,7 @@ function Save-Key([IO.FileInfo]$File, [hashtable]$NoteState) {
         if ($attachments.Count -gt 1) {
             throw [VaultFailure]::new("the note has $($attachments.Count) attachments named $($File.Name)")
         }
+        Assert-BwId $NoteState.Step $attachments[0]['id']
         Confirm-Attachment $File $NoteState.Item['id'] $attachments[0]['id']
         [Console]::Out.WriteLine("$($File.Name): $status")
         return $true
@@ -341,11 +359,10 @@ function Invoke-Keys([string[]]$Rest) {
             $scope = "$($parts[1])/$($parts[2])"
             if ($scope -cne $currentScope) {
                 $currentScope = $scope
-                $noteState = @{Item = $null; Error = $null}
                 try {
-                    $noteState.Item = Resolve-EnvNote $parts[1] $parts[2]
+                    $noteState = Resolve-EnvNote $parts[1] $parts[2]
                 } catch [VaultFailure] {
-                    $noteState.Error = $_.Exception.Message
+                    $noteState = @{Error = $_.Exception.Message}
                 }
             }
             if (-not (Save-Key $file $noteState)) { $exitCode = 1 }

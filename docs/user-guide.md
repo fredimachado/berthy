@@ -512,11 +512,16 @@ FILE: not saved: could not compare the vault's copy with this file
 FILE: not saved: the vault needs Premium or an organization for attachments
 FILE: not saved: bw could not STEP (exit N)
 FILE: not saved: bw could not STEP (unexpected output)
+FILE: not saved: bw could not STEP (bw.cmd cannot pass an argument safely: use the standalone bw.exe)
 ```
 
 Here `P` and `E` are the project and environment. For a Bitwarden CLI error on a key, `STEP` is `list items`, `list folders`, `encode the request`, `create the folder`, `create the note`, `attach the file` or `download the vault's copy`. In an `exit N` message, `N` is the Bitwarden CLI exit code.
 
+On Windows the npm `bw` runs through a `bw.cmd` shim, so use the standalone `bw.exe` for arguments the script refuses to pass to the shim because they contain `%`, `&`, `|`, `<`, `>`, `^`, `!` or `"`, such as a key folder path with `&`.
+
 The script never replaces, edits or deletes anything in the vault. If it says the vault's copy differs, delete that attachment in the vault yourself, then run the script again.
+
+If `bw could not download the vault's copy` keeps coming back for one key, its attachment may be incomplete because `bw` was stopped during the upload. Delete that attachment in the vault, then run the script again.
 
 On the first run, the script saves the key.
 
