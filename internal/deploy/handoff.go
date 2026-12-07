@@ -151,6 +151,19 @@ func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, 
 	return apps, vols, stays, nil
 }
 
+// HandoffStays lists the claimed volumes a move leaves on this server, each with its fixed reason, read live for the apps
+// a park recorded. They stay on the source whatever the phase, so its status keeps showing them after the park. A volume
+// the park recorded is never listed here.
+func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, recorded []state.HandoffVolume) ([]UnmovableVolume, error) {
+	_, stays, err := c.handoffVolumes(ctx, apps)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(stays, func(v UnmovableVolume) bool {
+		return slices.ContainsFunc(recorded, func(r state.HandoffVolume) bool { return r.Name == v.Name })
+	}), nil
+}
+
 // composePins maps each service of project that has a container to the registry digest of the image it runs. A service
 // whose image has no registry digest gets no pin.
 func (c *Controller) composePins(ctx context.Context, project string) (map[string]string, error) {

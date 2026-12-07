@@ -77,6 +77,18 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		for _, v := range vols {
 			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true, Status: v.Status, Size: v.Size, SHA256: v.SHA256})
 		}
+		// The volumes a move leaves stay on the source, so they are read live there in every phase (review S2-F23).
+		if h.Side == state.HandoffSource {
+			stays, err := d.HandoffStays(ctx, apps, vols)
+			if err != nil {
+				writeError(w, 503, "unavailable", "the volumes could not be read")
+				return
+			}
+			for _, v := range stays {
+				out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Reason: v.Reason})
+			}
+			slices.SortFunc(out.Volumes, func(a, b api.HandoffVolumeStatus) int { return strings.Compare(a.Name, b.Name) })
+		}
 	} else {
 		live, vols, stays, err := d.HandoffInventory(ctx)
 		var refusal *api.Error

@@ -469,6 +469,14 @@ func TestHandoffStatusListsVolumesThatStay(t *testing.T) {
 	if !reflect.DeepEqual(got.Volumes, want) {
 		t.Fatalf("volumes\n got %+v\nwant %+v", got.Volumes, want)
 	}
+	// After the park the volumes that stay are still on this server, so they are still listed with their reasons, beside
+	// the recorded ones (review S2-F23).
+	if op := f.parkAndWait(); op.State != "succeeded" {
+		t.Fatalf("park %+v, want it to succeed", op)
+	}
+	if got = handoffStatus(t, f); got.Phase != string(state.HandoffParked) || !reflect.DeepEqual(got.Volumes, want) {
+		t.Fatalf("after the park: phase %s, volumes %+v, want %+v", got.Phase, got.Volumes, want)
+	}
 }
 
 // parkWith parks through the route under requestID and counts the phase changes the park reports to the runtime.
