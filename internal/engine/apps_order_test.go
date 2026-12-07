@@ -21,6 +21,9 @@ func TestAppsReadsHostsBeforeTheCluster(t *testing.T) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/v1.44/containers/json":
+			if r.URL.Query().Get("all") != "1" {
+				t.Errorf("container list %s, want all containers, stopped ones too", r.URL.String())
+			}
 			return response(listing, `[]`), nil
 		case "/v1.44/services":
 			return response(200, `[]`), nil
