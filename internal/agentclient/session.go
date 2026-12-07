@@ -25,8 +25,16 @@ func OpenSession(ctx context.Context, t *Target, req session.Request) (net.Conn,
 	if err != nil {
 		return nil, nil, err
 	}
+	return openUpgrade(ctx, t, "sessions", body, false)
+}
+
+// openUpgrade sends a POST of body to path under t's environment that asks to switch to the session protocol, and returns
+// the connection once the agent answers 101, with the reader that holds whatever followed the answer. Any other answer is
+// an error carrying Message(status, body). Ending ctx before the answer drops the connection; with closeOnCancel, ending
+// it later closes the connection too.
+func openUpgrade(ctx context.Context, t *Target, path string, body []byte, closeOnCancel bool) (net.Conn, *bufio.Reader, error) {
 	u := *t.Base
-	u.Path = t.Prefix + "sessions"
+	u.Path = t.Prefix + path
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
@@ -72,6 +80,12 @@ func OpenSession(ctx context.Context, t *Target, req session.Request) (net.Conn,
 			data = nil
 		}
 		return fail(errors.New(Message(resp.StatusCode, data)))
+	}
+	if closeOnCancel {
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		return conn, br, nil
 	}
 	if !stop() {
 		// The context ended while the answer was read, and the connection is closed.
