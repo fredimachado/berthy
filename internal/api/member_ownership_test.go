@@ -166,6 +166,16 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"setup/steps.go:StepResult:tag:status":           1,
 		"setup/steps.go:StepResult:tag:step":             1,
 		"tui/model.go:poll:index:apps":                   1,
+		// The line kedgr agent handoff-state prints for setup on the same server: a helper's output, not the agent API.
+		"setup/handoff_state.go:handoffStateLine:tag:phase":   1,
+		"setup/handoff_state.go:handoffStateLine:tag:side":    1,
+		"setup/handoff_state.go:handoffStateLine:tag:attempt": 1,
+		"setup/handoff_state.go:handoffStateLine:tag:done":    1,
+		"setup/handoff_state.go:handoffStateLine:tag:key_id":  1,
+		"setup/handoff_state.go:handoffStateToken:tag:name":   1,
+		"setup/handoff_state.go:handoffStateToken:tag:digest": 1,
+		"setup/handoff_state.go:handoffStateToken:tag:scope":  1,
+		"setup/handoff_state.go:handoffStateToken:tag:agent":  1,
 	}
 
 	// The text log row is a second view of the same agent contract.

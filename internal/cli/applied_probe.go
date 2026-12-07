@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"path"
-	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -27,28 +24,32 @@ func runHasAppliedApps(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, "has-applied-apps:", err)
 		return 2
 	}
-	if runtime.GOOS != "linux" {
-		fmt.Fprintln(errout, "has-applied-apps runs on the server")
-		return 1
-	}
-	u, err := user.Lookup("kedgr")
-	if err != nil || u.Uid != strconv.Itoa(os.Geteuid()) {
-		fmt.Fprintln(errout, "has-applied-apps: must run as the agent user")
-		return 1
+	if code := asAgentUser("has-applied-apps", errout); code != 0 {
+		return code
 	}
 	ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
 	defer finishInterrupt(ctx, stop, &code)
 	return printAppliedApps(ctx, args[2], id, out, errout)
 }
 
+// printAppliedApps answers moving when the environment is being moved away or has moved (state.HandoffClosed), else
+// applied or empty (plan-39 N39-9).
 func printAppliedApps(ctx context.Context, stateDir string, id scope.ID, out, errout io.Writer) int {
+	moving, err := state.HandoffClosed(ctx, stateDir, id)
+	if err != nil {
+		fmt.Fprintln(errout, "has-applied-apps: could not read applied apps")
+		return 1
+	}
 	applied, err := state.HasAppliedApps(ctx, stateDir, id)
 	if err != nil {
 		fmt.Fprintln(errout, "has-applied-apps: could not read applied apps")
 		return 1
 	}
 	answer := "empty\n"
-	if applied {
+	switch {
+	case moving:
+		answer = "moving\n"
+	case applied:
 		answer = "applied\n"
 	}
 	if _, err := io.WriteString(out, answer); err != nil {

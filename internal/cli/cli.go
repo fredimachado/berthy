@@ -154,6 +154,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if cmd == "agent" && len(args) > 0 && args[0] == "has-applied-apps" {
 		return runHasAppliedApps(args[1:], out, errout)
 	}
+	if cmd == "agent" && len(args) > 0 && slices.Contains([]string{handoffStateCommand, handoffAdoptCommand, handoffSwapCommand}, args[0]) {
+		return runHandoffHelper(args[0], args[1:], out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && args[0] == agentTokenSubcommand {
 		return runAgentToken(args[1:], out, errout)
 	}
