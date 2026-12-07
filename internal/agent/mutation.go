@@ -935,6 +935,7 @@ func operationError(w http.ResponseWriter, err error) {
 	}
 	writeAPIError(w, err)
 }
+
 // closedRefusal is the answer to a change while a move holds the environment closed, or nil while it does not. The texts are
 // fixed; they name no address. A row it cannot read refuses nothing here: the route keeps its own refusal order, and the
 // write that follows checks the gate again in its transaction.
