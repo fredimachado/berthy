@@ -289,7 +289,7 @@ func TestVerboseLogOfAKeyFileInstallNeverHoldsTheKey(t *testing.T) {
 	got, log := verboseRun(t, f, exe, false, func(o *Options) { o.KeyFile = writeKey(t, key) })
 	forms := []string{string(key), hex.EncodeToString(key), base64.StdEncoding.EncodeToString(key), base64.RawStdEncoding.EncodeToString(key),
 		base64.URLEncoding.EncodeToString(key), base64.RawURLEncoding.EncodeToString(key)}
-	if !f.ran("cat > \"$tmp\"") {
+	if !f.ran("cat > \"$in\"") {
 		t.Fatal("the key was not uploaded: the test proves nothing")
 	}
 	for _, form := range forms {

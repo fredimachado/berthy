@@ -79,8 +79,8 @@ func TestSetupUsesTheKeyReadAtCheck(t *testing.T) {
 			}
 		}
 	})
-	c, found := f.find("cat > \"$tmp\"")
-	if !ok || !found || !bytes.Equal(c.stdin, key) {
+	c, found := f.find("cat > \"$in\"")
+	if !ok || !found || !bytes.Equal(c.stdin, withKeyEnd(key)) {
 		t.Fatalf("got %+v, uploaded=%v", got, found)
 	}
 }

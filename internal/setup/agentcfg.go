@@ -308,7 +308,8 @@ func (s *Session) prepareKey(ctx context.Context, fix []string, upload []byte) e
 	}
 	var stdin io.Reader
 	if upload != nil {
-		stdin = bytes.NewReader(upload)
+		// The marker after the key tells the script the whole key arrived (keyUploadScript).
+		stdin = io.MultiReader(bytes.NewReader(upload), strings.NewReader(keyUploadEnd))
 	}
 	res, err := s.R.Run(ctx, script, stdin)
 	if err != nil {
@@ -374,13 +375,28 @@ func keyGenerateScript(keyPath string) string {
 		"mv -f \"$tmp\" " + shellQuote(keyPath)
 }
 
-// keyUploadScript installs the key from standard input and prints its SHA-256.
+// keyUploadEnd follows the 32 bytes of an uploaded key on stdin: the key is put in place only when both arrived.
+const keyUploadEnd = "kedgr-key-complete\n"
+
+// keyUploadScript installs the key from standard input and prints its SHA-256. The input is the 32 key bytes followed by
+// keyUploadEnd. The script takes the whole input first and puts the key in place only when the input has exactly that
+// length and ends with the marker, so a stream cut anywhere leaves no short key and keeps a key already there. It never
+// prints the input.
 func keyUploadScript(keyPath string) string {
 	dir := shellQuote(path.Dir(keyPath))
+	temp := shellQuote(path.Dir(keyPath) + "/.key.XXXXXX")
 	return "if [ ! -d " + dir + " ]; then install -d -o kedgr -g kedgr -m 0700 " + dir + "; fi\n" +
-		"tmp=$(mktemp " + shellQuote(path.Dir(keyPath)+"/.key.XXXXXX") + ")\n" +
-		"trap 'rm -f \"$tmp\"' EXIT\n" +
-		"cat > \"$tmp\"\n" +
+		"in=$(mktemp " + temp + ")\n" +
+		"trap 'rm -f \"$in\"' EXIT\n" +
+		"tmp=$(mktemp " + temp + ")\n" +
+		"trap 'rm -f \"$in\" \"$tmp\"' EXIT\n" +
+		"cat > \"$in\"\n" +
+		"if [ \"$(($(wc -c <\"$in\")))\" -ne " + strconv.Itoa(32+len(keyUploadEnd)) + " ] || " +
+		"[ \"$(tail -c +33 \"$in\")\" != " + shellQuote(strings.TrimSuffix(keyUploadEnd, "\n")) + " ]; then\n" +
+		"  echo 'the key did not arrive whole; nothing was installed' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"head -c 32 \"$in\" > \"$tmp\"\n" +
 		"chown kedgr:kedgr \"$tmp\"\n" +
 		"chmod 0600 \"$tmp\"\n" +
 		"mv -f \"$tmp\" " + shellQuote(keyPath) + "\n" +
