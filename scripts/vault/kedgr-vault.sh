@@ -467,7 +467,8 @@ secret_from_vault_main() {
       -h|--help|help) usage; exit 0 ;;
       -e|--registry)
         case "${2-}" in
-          ''|-e|--registry|-h|--help|--) usage_error "$1 needs a value" ;;
+          # A flag in the value's place means the value is missing.
+          ''|-*) usage_error "$1 needs a value" ;;
         esac
         if [ "$1" = -e ]; then
           [ -z "$environment" ] || usage_error '-e was given twice'

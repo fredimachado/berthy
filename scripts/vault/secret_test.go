@@ -273,19 +273,23 @@ func TestFromVaultNeedsAProject(t *testing.T) {
 func TestFromVaultUsage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		args []string
+		name, diagnostic string // diagnostic, when set, is the exact first stderr line
+		args             []string
 	}{
-		{"no NAME", []string{"secret", "from-vault", "-e", "prod"}},
-		{"invalid NAME", []string{"secret", "from-vault", "1BAD", "-e", "prod"}},
-		{"no -e", []string{"secret", "from-vault", "B"}},
+		{"no NAME", "", []string{"secret", "from-vault", "-e", "prod"}},
+		{"invalid NAME", "", []string{"secret", "from-vault", "1BAD", "-e", "prod"}},
+		{"no -e", "", []string{"secret", "from-vault", "B"}},
+		{"registry flag as value", "kedgr-vault: --registry needs a value\n",
+			[]string{"secret", "from-vault", "B", "-e", "prod", "--registry", "--replace"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			testKeysScripts(t, func(t *testing.T, s script) {
-				got := newSecretEnv(t).runSecret(t, s, tc.args...)
+				e := newSecretEnv(t, secretsNote("note-1", hiddenField("B", randomValue())))
+				got := e.runSecret(t, s, tc.args...)
 				if got.code != 2 || got.stdout != "" || !strings.HasPrefix(got.stderr, "kedgr-vault: ") ||
-					!strings.HasSuffix(got.stderr, "\n"+usage) || len(got.calls) != 0 {
+					!strings.HasSuffix(got.stderr, "\n"+usage) || len(got.calls) != 0 ||
+					(tc.diagnostic != "" && got.stderr != tc.diagnostic+usage) {
 					t.Fatalf("exit %d, stdout %q, stderr %q, calls %v", got.code, got.stdout, got.stderr, got.calls)
 				}
 			})

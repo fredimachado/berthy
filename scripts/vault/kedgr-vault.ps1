@@ -469,7 +469,8 @@ function Invoke-SecretFromVault([string[]]$Rest) {
         }
         if ($flag -cin '-e', '--registry') {
             $i++
-            if ($i -ge $Rest.Count -or $Rest[$i] -cin '', '-e', '--registry', '-h', '--help', '--') {
+            # A flag in the value's place means the value is missing.
+            if ($i -ge $Rest.Count -or $Rest[$i] -ceq '' -or $Rest[$i].StartsWith('-')) {
                 Exit-Usage "$flag needs a value"
             }
             if ($flag -ceq '-e') {
