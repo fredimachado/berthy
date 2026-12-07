@@ -36,6 +36,8 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff", apAgentAdmin, ""},
 		{"POST", "/handoff/park", apAgentAdmin, parkBody},
 		{"POST", "/handoff/resume", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"GET", "/handoff/state", apAgentAdmin, ""},
+		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
 	} {
 		w := f.call(tc.method, tc.path, tc.token, tc.body)
 		var got struct{ Code, Message string }

@@ -1,0 +1,387 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"kedgr/internal/backup"
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
+)
+
+// handoffDocker is the Docker of a move's transfers: the volumes it holds, each with its labels and the bytes its archive
+// helper prints, and the archive and restore helpers. It records the log driver of each helper it creates.
+type handoffDocker struct {
+	mu         sync.Mutex
+	volumes    map[string]*fakeVolume
+	helpers    map[string]handoffHelper
+	logDrivers []string
+	n          int
+	// cutAfter, when above zero, ends each archive stream with an error after that many bytes.
+	cutAfter int
+}
+
+type fakeVolume struct {
+	labels  map[string]string
+	payload string
+}
+
+type handoffHelper struct {
+	volume  string
+	restore bool
+}
+
+func newHandoffDocker() *handoffDocker {
+	return &handoffDocker{volumes: map[string]*fakeVolume{}, helpers: map[string]handoffHelper{}}
+}
+
+func (d *handoffDocker) put(name, payload string, labels map[string]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels), payload: payload}
+}
+
+func (d *handoffDocker) volume(name string) (fakeVolume, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, ok := d.volumes[name]
+	if !ok {
+		return fakeVolume{}, false
+	}
+	return fakeVolume{labels: maps.Clone(v.labels), payload: v.payload}, true
+}
+
+func (d *handoffDocker) drivers() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.logDrivers...)
+}
+
+func (d *handoffDocker) CreateContainer(_ context.Context, _ string, spec json.RawMessage) (string, error) {
+	var s struct {
+		Entrypoint []string
+		HostConfig struct {
+			Mounts    []struct{ Source string }
+			LogConfig struct{ Type string }
+		}
+	}
+	if err := json.Unmarshal(spec, &s); err != nil || len(s.HostConfig.Mounts) != 1 || len(s.Entrypoint) != 2 {
+		return "", fmt.Errorf("unexpected spec %s", spec)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.n++
+	id := fmt.Sprintf("helper-%d", d.n)
+	d.helpers[id] = handoffHelper{volume: s.HostConfig.Mounts[0].Source, restore: s.Entrypoint[1] == "volume-extract"}
+	d.logDrivers = append(d.logDrivers, s.HostConfig.LogConfig.Type)
+	return id, nil
+}
+
+// cutReader yields at most left bytes of r, then fails as a cut stream does.
+type cutReader struct {
+	r    io.Reader
+	left int
+}
+
+func (c *cutReader) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, errors.New("the helper's stream was cut")
+	}
+	if len(p) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= n
+	return n, err
+}
+
+// volumeWriter fills a volume as the restore helper does.
+type volumeWriter struct {
+	d    *handoffDocker
+	name string
+}
+
+func (w volumeWriter) Write(p []byte) (int, error) {
+	w.d.mu.Lock()
+	defer w.d.mu.Unlock()
+	v, ok := w.d.volumes[w.name]
+	if !ok {
+		return 0, errors.New("no such volume")
+	}
+	v.payload += string(p)
+	return len(p), nil
+}
+
+func (volumeWriter) Close() error { return nil }
+
+func (d *handoffDocker) Attach(_ context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	h, ok := d.helpers[id]
+	if !ok {
+		return nil, nil, nil, &engine.StatusError{Code: 404}
+	}
+	if stdin {
+		return io.NopCloser(strings.NewReader("")), volumeWriter{d, h.volume}, engine.NewBoundedBuffer(16), nil
+	}
+	var r io.Reader = strings.NewReader(d.volumes[h.volume].payload)
+	if d.cutAfter > 0 {
+		r = &cutReader{r: r, left: d.cutAfter}
+	}
+	return io.NopCloser(r), nil, engine.NewBoundedBuffer(16), nil
+}
+
+func (d *handoffDocker) StartContainer(context.Context, string) error     { return nil }
+func (d *handoffDocker) WaitContainer(context.Context, string) (int, error) { return 0, nil }
+func (d *handoffDocker) RemoveContainer(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.helpers, id)
+	return nil
+}
+func (d *handoffDocker) InventoryContainers(context.Context) ([]engine.InventoryContainer, error) {
+	return nil, nil
+}
+func (d *handoffDocker) VolumeExists(_ context.Context, name string) (bool, error) {
+	_, ok := d.volume(name)
+	return ok, nil
+}
+func (d *handoffDocker) CreateVolume(_ context.Context, name string, labels map[string]string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.volumes[name]; ok {
+		return &engine.StatusError{Code: 409}
+	}
+	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels)}
+	return nil
+}
+func (d *handoffDocker) RemoveVolume(_ context.Context, name string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.volumes[name]; !ok {
+		return &engine.StatusError{Code: 404}
+	}
+	delete(d.volumes, name)
+	return nil
+}
+func (d *handoffDocker) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	v, ok := d.volume(name)
+	if !ok {
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
+	}
+	return engine.VolumeInfo{Driver: "local", Labels: v.labels, CreatedAt: "2026-12-01T10:00:00Z"}, nil
+}
+
+// transferEngine is the controller's Docker in a transfer test: the plan fake, with the volume reads of handoffDocker.
+type transferEngine struct {
+	planEngine
+	docker *handoffDocker
+}
+
+func (e transferEngine) InspectVolume(ctx context.Context, name string) (engine.VolumeInfo, error) {
+	return e.docker.InspectVolume(ctx, name)
+}
+
+func (e transferEngine) RemoveVolume(ctx context.Context, name string) error {
+	return e.docker.RemoveVolume(ctx, name)
+}
+
+// The volume every transfer fixture records for its move.
+const (
+	movedVolume  = "demo-lab_data"
+	movedPayload = "the archive of demo-lab_data"
+)
+
+var movedLabels = map[string]string{"com.docker.compose.project": "demo-lab-api"}
+
+// transferFixture is an environment parked for a move on one side, served over HTTP, with a Docker that holds its volume
+// (the source) or does not yet (the target).
+type transferFixture struct {
+	*approvalFixture
+	docker  *handoffDocker
+	attempt string
+	srv     *httptest.Server
+}
+
+func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
+	t.Helper()
+	ctx := t.Context()
+	f := &transferFixture{approvalFixture: newApprovalFixture(t, false, nil), docker: newHandoffDocker()}
+	f.ctrl.StateDir = f.dir
+	f.ctrl.Engine = transferEngine{docker: f.docker}
+	h, err := f.s.BeginPark(ctx, state.Actor{ID: "admin"}, "10.0.0.1:7443", "10.0.0.2:7443", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.FinishPark(ctx, h.Attempt, []state.HandoffVolume{{Name: movedVolume, Labels: movedLabels, Created: "2026-12-01T10:00:00Z"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.attempt = h.Attempt
+	if side == state.HandoffTarget {
+		h.Phase, h.Side = state.HandoffParked, state.HandoffTarget
+		if err = f.s.SetHandoffForTest(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		f.docker.put(movedVolume, movedPayload, movedLabels)
+	}
+	arch := &backup.Archiver{Engine: f.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
+	f.h = NewDeploymentHandlerWithBackups(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil))
+	f.srv = httptest.NewServer(f.h)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// get requests path of the environment over HTTP with the admin token.
+func (f *transferFixture) get(path string) *http.Response {
+	f.t.Helper()
+	req, err := http.NewRequestWithContext(f.t.Context(), "GET", f.srv.URL+"/v1/projects/demo/environments/lab"+path, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+apAdminToken)
+	resp, err := f.srv.Client().Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func (f *transferFixture) exports() []state.HandoffExport {
+	f.t.Helper()
+	got, err := f.s.HandoffExportsForTest(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return got
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// wantRefusal reads a JSON refusal with its status and message.
+func wantRefusal(t *testing.T, name string, resp *http.Response, status int, message string) {
+	t.Helper()
+	var got struct{ Code, Message string }
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || json.Unmarshal(body, &got) != nil || resp.StatusCode != status || got.Message != message ||
+		resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("%s = %d %s %q (%v), want %d %q as JSON", name, resp.StatusCode, resp.Header.Get("Content-Type"), body, err, status, message)
+	}
+}
+
+// A parked source streams a snapshot of its state, taken beside it, with the ID of the key that seals it and its SHA-256.
+// The copy is recorded as an export of the move before a byte goes out, and the snapshot is removed after.
+func TestHandoffStateStreamsSnapshot(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffSource)
+	resp := f.get("/handoff/state")
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET handoff/state = %d, %v", resp.StatusCode, err)
+	}
+	sum := sha256Hex(body)
+	if resp.Header.Get("Content-Type") != "application/octet-stream" || resp.Header.Get("Kedgr-Key-Id") != f.s.KeyID() ||
+		resp.Header.Get("Kedgr-Sha256") != sum || resp.ContentLength != int64(len(body)) {
+		t.Fatalf("headers %v, length %d, want the key %s and the SHA-256 %s of %d bytes", resp.Header, resp.ContentLength, f.s.KeyID(), sum, len(body))
+	}
+	if !bytes.HasPrefix(body, []byte("SQLite format 3")) {
+		t.Fatalf("body starts %q, want a SQLite database", body[:min(len(body), 16)])
+	}
+	if got, want := f.exports(), []state.HandoffExport{{Kind: "state", SHA256: sum, Size: int64(len(body))}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("exports %+v, want %+v", got, want)
+	}
+	// The handler removes its snapshot as it returns, after the last byte: closing the server waits for it.
+	f.srv.Close()
+	if left, err := filepath.Glob(filepath.Join(f.dir, "snapshot-*")); err != nil || len(left) != 0 {
+		t.Fatalf("snapshots left %v (%v), want none", left, err)
+	}
+
+	// Only a parked source exports its state.
+	target := newTransferFixture(t, state.HandoffTarget)
+	wantRefusal(t, "GET handoff/state on a target", target.get("/handoff/state"), http.StatusConflict, notParkedSource)
+	if got := target.exports(); len(got) != 0 {
+		t.Fatalf("exports on the target %+v, want none", got)
+	}
+}
+
+// A complete archive is recorded as an export of the move with the SHA-256 and size of what was streamed. A cut one records
+// nothing: only a copy the source streamed whole can later prove what the target holds.
+func TestExportsRecorded(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffSource)
+	resp := f.get("/handoff/volumes/" + movedVolume + "/archive")
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || string(body) != movedPayload {
+		t.Fatalf("archive = %d %q, %v, want the volume's archive", resp.StatusCode, body, err)
+	}
+	want := []state.HandoffExport{{Kind: "volume", Name: movedVolume, SHA256: sha256Hex(body), Size: int64(len(body))}}
+	if got := f.exports(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("exports %+v, want %+v", got, want)
+	}
+
+	cut := newTransferFixture(t, state.HandoffSource)
+	cut.docker.cutAfter = 5
+	resp = cut.get("/handoff/volumes/" + movedVolume + "/archive")
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("a cut archive read to its end, want an error")
+	}
+	if got := cut.exports(); len(got) != 0 {
+		t.Fatalf("exports after a cut archive %+v, want none", got)
+	}
+}
+
+// An archive that fails once bytes went out cuts the response, so the client sees a stream cut inside its body, never a
+// complete one. One that fails before any byte answers with a fixed refusal. The helpers keep no log of the volume's data.
+func TestHandoffArchiveCutsTheStreamOnFailure(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffSource)
+	f.docker.cutAfter = 5
+	resp := f.get("/handoff/volumes/" + movedVolume + "/archive")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("cut archive = %d %s, want the stream started", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	body, err := io.ReadAll(resp.Body)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || string(body) != movedPayload[:5] {
+		t.Fatalf("cut archive read %q, %v, want its first bytes and io.ErrUnexpectedEOF", body, err)
+	}
+	if drivers := f.docker.drivers(); len(drivers) == 0 || slices.ContainsFunc(drivers, func(d string) bool { return d != "none" }) {
+		t.Fatalf("helper log drivers %v, want none for each", drivers)
+	}
+
+	// Docker no longer holds the volume: the archive fails before a byte, with the fixed refusal.
+	gone := newTransferFixture(t, state.HandoffSource)
+	if err := gone.docker.RemoveVolume(t.Context(), movedVolume); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "archive of a missing volume", gone.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusServiceUnavailable, archiveFailed)
+	wantRefusal(t, "archive of an unlisted volume", gone.get("/handoff/volumes/demo-lab_other/archive"), http.StatusNotFound, volumeNotListed)
+	target := newTransferFixture(t, state.HandoffTarget)
+	wantRefusal(t, "archive on a target", target.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusConflict, notParkedSource)
+	for _, fx := range []*transferFixture{f, gone, target} {
+		if got := fx.exports(); len(got) != 0 {
+			t.Fatalf("exports %+v, want none", got)
+		}
+	}
+
+	// An agent without backups has no archiver.
+	none := newTransferFixture(t, state.HandoffSource)
+	none.srv = httptest.NewServer(NewDeploymentHandlerWithBackups(none.cfg, nil, nil, none.ctrl, nil, nil, nil))
+	t.Cleanup(none.srv.Close)
+	wantRefusal(t, "archive without backups", none.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusServiceUnavailable, archivesDisabled)
+}

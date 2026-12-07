@@ -67,6 +67,25 @@ func (s *Store) SetHandoffAppForTest(ctx context.Context, a HandoffApp) error {
 	return err
 }
 
+// HandoffExportsForTest lists the copies the environment's move recorded as streamed out, by kind and name. It is for tests
+// only.
+func (s *Store) HandoffExportsForTest(ctx context.Context) ([]HandoffExport, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT kind,name,sha256,size FROM handoff_exports WHERE environment=? ORDER BY kind,name,sha256`, s.env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HandoffExport{}
+	for rows.Next() {
+		var e HandoffExport
+		if err := rows.Scan(&e.Kind, &e.Name, &e.SHA256, &e.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 var testDatabase = sync.OnceValues(buildTestDatabase)
 
 // CopyTestDatabase creates an empty, migrated state.db for the all-zero fixture key.

@@ -169,6 +169,8 @@ func declaredRoutes() []envRoute {
 		jsonRoute[api.DryRunRequest](envRoute{pattern: "key/rotate", method: "POST", scope: "admin"}, (*routeRuntime).serveKeyRotate),
 		// A move: only a person's admin token moves the environment, and its status records no token use.
 		{pattern: "handoff", method: "GET", scope: "admin", lane: queryRoute, handle: (*routeRuntime).handleHandoffStatus},
+		{pattern: "handoff/state", method: "GET", scope: "admin", handle: (*routeRuntime).handleHandoffState},
+		{pattern: "handoff/volumes/{name}/archive", method: "GET", scope: "admin", handle: (*routeRuntime).handleHandoffArchive},
 		jsonRoute[api.HandoffPark](envRoute{pattern: "handoff/park", method: "POST", scope: "admin", kind: "handoff park", summary: fixedSummary("stop the environment for a move")}, (*routeRuntime).handlePark),
 		jsonRoute[api.HandoffAttempt](envRoute{pattern: "handoff/resume", method: "POST", scope: "admin", kind: "handoff resume", summary: fixedSummary("give up a stopped move")}, (*routeRuntime).handleResume),
 		jsonRoute[session.Request](envRoute{pattern: "sessions", method: "POST", scope: "admin", lane: sessionRoute}, (*routeRuntime).serveSession),
