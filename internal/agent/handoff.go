@@ -25,7 +25,8 @@ func fileTokens(tokens []Token) []state.FileToken {
 }
 
 // handleHandoffStatus answers GET handoff: the environment's move, if any, and what a move would take. It records no token
-// use. Before a move the apps are read live; once a park has recorded them, the recorded list is what it shows.
+// use. Whenever a new move can begin (no move, or a sealed arrival here) the apps and volumes are read live, as a park would
+// record them; during an unfinished move the recorded ones are what it shows.
 func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 	w, r := call.w, call.r
 	ctx, d := r.Context(), rt.d
@@ -59,6 +60,8 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		if h.Side == state.HandoffSource && h.Phase == state.HandoffMoved {
 			out.Receipt = base64.StdEncoding.EncodeToString(h.Receipt)
 		}
+	}
+	if ok && (h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !out.Completed) {
 		if apps, err = d.Store.HandoffApps(ctx); err != nil {
 			writeError(w, 503, "state_unavailable", "state unavailable")
 			return
@@ -71,14 +74,21 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		for _, v := range vols {
 			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true, Status: v.Status, Size: v.Size, SHA256: v.SHA256})
 		}
-	} else if apps, err = d.HandoffApps(ctx); err != nil {
+	} else {
+		live, vols, err := d.HandoffInventory(ctx)
 		var refusal *api.Error
 		if errors.As(err, &refusal) {
 			writeAPIError(w, refusal)
 			return
 		}
-		writeError(w, 503, "unavailable", "the apps could not be read")
-		return
+		if err != nil {
+			writeError(w, 503, "unavailable", "the apps could not be read")
+			return
+		}
+		apps = live
+		for _, v := range vols {
+			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true})
+		}
 	}
 	startable := d.HandoffStartable(ctx, apps)
 	for _, a := range apps {

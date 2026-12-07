@@ -133,6 +133,24 @@ func (c *Controller) HandoffApps(ctx context.Context) ([]state.HandoffApp, error
 	return apps, nil
 }
 
+// HandoffInventory is what a park would record if it began now, read live: the apps HandoffApps lists, and the volumes the
+// park would leave, less the external ones.
+func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, []state.HandoffVolume, error) {
+	apps, err := c.HandoffApps(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	externals, err := c.handoffExternals(ctx, apps)
+	if err != nil {
+		return nil, nil, err
+	}
+	vols, err := c.handoffVolumes(ctx, apps, externals)
+	if err != nil {
+		return nil, nil, err
+	}
+	return apps, vols, nil
+}
+
 // composePins maps each service of project that has a container to the registry digest of the image it runs. A service
 // whose image has no registry digest gets no pin.
 func (c *Controller) composePins(ctx context.Context, project string) (map[string]string, error) {
@@ -362,12 +380,10 @@ func (c *Controller) handoffExternals(ctx context.Context, apps []state.HandoffA
 
 // handoffVolumes is every volume the stopped environment leaves: the volumes it claims, the named volumes of its image
 // apps, and the volumes Compose made for its projects, less the external ones. Each carries its labels and creation time; a
-// volume Docker does not hold is left out.
+// volume Docker does not hold is left out. An environment with no volume to look for does not need Docker.
 func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp, externals map[string]bool) ([]state.HandoffVolume, error) {
 	he, ok := c.agentHostOr().(handoffEngine)
-	if !ok {
-		return nil, errors.New("volume inventory unavailable")
-	}
+	errInventory := errors.New("volume inventory unavailable")
 	names := map[string]bool{}
 	claims, err := c.Store.Claims(ctx)
 	if err != nil {
@@ -384,6 +400,9 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 			return nil, err
 		}
 		if a.Compose {
+			if !ok {
+				return nil, errInventory
+			}
 			project, err := he.ProjectVolumes(ctx, m.ComposeProject(c.Environment, a.Name))
 			if err != nil {
 				return nil, err
@@ -401,6 +420,9 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 	for _, name := range sortedKeys(names) {
 		if externals[name] {
 			continue
+		}
+		if !ok {
+			return nil, errInventory
 		}
 		info, err := he.InspectVolume(ctx, name)
 		if statusIs(err, 404) {

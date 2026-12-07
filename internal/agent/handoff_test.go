@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kedgr/internal/api"
+	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
@@ -327,5 +328,87 @@ func TestHandoffStatusRefusesADependencyCycle(t *testing.T) {
 	want := "apps a, b depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again"
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != want {
 		t.Fatalf("GET handoff = %d %s, want 409 %q", w.Code, w.Body, want)
+	}
+}
+
+// moveInventoryEngine is planEngine with the Docker reads of a move's inventory: it holds the named volumes and runs no container.
+type moveInventoryEngine struct {
+	planEngine
+	volumes map[string]bool
+}
+
+func (e moveInventoryEngine) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	if !e.volumes[name] {
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
+	}
+	return engine.VolumeInfo{CreatedAt: "2026-01-02T03:04:05Z"}, nil
+}
+
+func (e moveInventoryEngine) VolumeExists(_ context.Context, name string) (bool, error) {
+	return e.volumes[name], nil
+}
+
+func (moveInventoryEngine) ProjectVolumes(context.Context, string) ([]string, error) { return nil, nil }
+
+func (moveInventoryEngine) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return nil, nil
+}
+
+func (moveInventoryEngine) InventoryContainers(context.Context) ([]engine.InventoryContainer, error) {
+	return nil, nil
+}
+
+func handoffStatus(t *testing.T, f *approvalFixture) api.HandoffStatus {
+	t.Helper()
+	w := f.call("GET", "/handoff", apAdminToken, "")
+	var got api.HandoffStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("GET handoff = %d %s", w.Code, w.Body)
+	}
+	return got
+}
+
+func volumeManifest(volumes ...string) string {
+	raw, _ := json.Marshal(volumes) //nolint:errcheck // A string slice always encodes.
+	return `{"project":"demo","network":"demo","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{"volumes":` + string(raw) + `}}}}}`
+}
+
+// Whenever a new move can begin, the status shows what it would take, read live: the applied releases and the volumes
+// Docker holds for them. A sealed arrival keeps its completion facts, but not the earlier move's apps and volumes.
+func TestHandoffStatusReadsTheInventoryOfANewMove(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	mie := moveInventoryEngine{volumes: map[string]bool{"demo-lab_data": true, "demo-lab_cache": true}}
+	f.ctrl.Engine, f.ctrl.Hosts = mie, hostOf(mie)
+	recordAppRelease(t, f.s, "r1", "api", volumeManifest("data:/data"))
+	got := handoffStatus(t, f)
+	if len(got.Apps) != 1 || got.Apps[0].Name != "api" || !reflect.DeepEqual(got.Volumes, []api.HandoffVolumeStatus{{Name: "demo-lab_data", Movable: true}}) {
+		t.Fatalf("first move: apps %+v volumes %+v, want api with demo-lab_data", got.Apps, got.Volumes)
+	}
+
+	// The environment arrived here in an earlier move, which the target sealed, and changed since.
+	const attempt = "00112233445566aa"
+	sealed := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.9:7443", To: "10.0.0.1:7443",
+		Since: time.Now(), Completion: []byte("sealed"), CompletionAttempt: attempt, CompletionFrom: "10.0.0.9:7443", CompletionTo: "10.0.0.1:7443"}
+	if err := f.s.SetHandoffForTest(t.Context(), sealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "legacy", Release: 999, Done: true}); err != nil {
+		t.Fatal(err)
+	}
+	recordAppRelease(t, f.s, "r2", "api", volumeManifest("data:/data", "cache:/cache"))
+	current, err := f.s.Applied(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = handoffStatus(t, f)
+	if got.Phase != string(state.HandoffArrived) || got.Side != string(state.HandoffTarget) || got.Attempt != attempt || !got.Completed {
+		t.Fatalf("second move: row %+v, want the sealed arrival's facts", got)
+	}
+	if len(got.Apps) != 1 || got.Apps[0].Name != "api" || got.Apps[0].Release != current.ID {
+		t.Fatalf("second move: apps %+v, want api at release %d", got.Apps, current.ID)
+	}
+	want := []api.HandoffVolumeStatus{{Name: "demo-lab_cache", Movable: true}, {Name: "demo-lab_data", Movable: true}}
+	if !reflect.DeepEqual(got.Volumes, want) {
+		t.Fatalf("second move: volumes %+v, want %+v", got.Volumes, want)
 	}
 }
