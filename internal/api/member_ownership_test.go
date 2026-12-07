@@ -152,11 +152,20 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"mcp/server.go:waitInput:tag:timeout":             1,
 		// SSH fact records, setup progress and TUI polling task names.
 		"setup/facts.go:ParseFacts:switch:docker": 1,
-		"setup/steps.go:pastTense:map key:start":  1,
-		"setup/steps.go:StepResult:tag:detail":    1,
-		"setup/steps.go:StepResult:tag:status":    1,
-		"setup/steps.go:StepResult:tag:step":      1,
-		"tui/model.go:poll:index:apps":            1,
+		// Names the handoff status shares with older local formats: a command name, a version field, the MCP rollback
+		// target and an SSH fact.
+		"cli/alias.go:commandSummaries:map key:stateful": 1,
+		"cli/deploy.go:changeKey:switch:stateful":        1,
+		"cli/version.go:runVersion:tag:release":          1,
+		"mcp/server.go:executeInput:tag:to":              1,
+		"mcp/server.go:check:map key:to":                 1,
+		"mcp/server.go:check:list:to":                    1,
+		"setup/facts.go:ParseFacts:switch:network":       1,
+		"setup/steps.go:pastTense:map key:start":         1,
+		"setup/steps.go:StepResult:tag:detail":           1,
+		"setup/steps.go:StepResult:tag:status":           1,
+		"setup/steps.go:StepResult:tag:step":             1,
+		"tui/model.go:poll:index:apps":                   1,
 	}
 
 	// The text log row is a second view of the same agent contract.
