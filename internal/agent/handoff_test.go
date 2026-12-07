@@ -864,7 +864,7 @@ func TestHandoffStatusComputesRunningOnlyWhenAsked(t *testing.T) {
 	if compose.count() == 0 {
 		t.Fatal("GET handoff?running=1 checked no workload")
 	}
-	for _, q := range []string{"running=0", "running=1&running=1", "other=1", "running=1&other=1", "running"} {
+	for _, q := range []string{"running=0", "running=1&running=1", "other=1", "running=1&other=1", "running", "running=1&extra=%zz", "running=1&%zz", "running=%zz", "running=1;x=1"} {
 		if w := f.call("GET", "/handoff?"+q, apAdminToken, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
 			t.Fatalf("GET handoff?%s = %d %s, want 400", q, w.Code, w.Body)
 		}

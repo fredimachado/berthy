@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -41,9 +42,10 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		refuseToken(w, status)
 		return
 	}
-	query := r.URL.Query()
-	running := len(query) == 1 && len(query["running"]) == 1 && query.Get("running") == "1"
-	if len(query) != 0 && !running {
+	// ParseQuery reports a malformed pair that URL.Query would drop, so only the one known query is accepted (review S5-F6).
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	running := err == nil && len(query) == 1 && len(query["running"]) == 1 && query.Get("running") == "1"
+	if err != nil || len(query) != 0 && !running {
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
