@@ -183,8 +183,16 @@ You need:
 - A **private address** on that server that stays the same. Use a static address or a DHCP reservation because the agent and Docker's Swarm both bind to it. This guide uses `192.168.50.5`. See [The server's address changed](#the-servers-address-changed) if the server loses that address. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
 - An account that is `root` or can run `sudo` **without a password prompt**. Setup runs `sudo -n` and never asks for a password.
 - If that account is not `root`, a writable `/dev/shm` (tmpfs). Setup stages there what it sends to `sudo`, such as the agent binary and the encryption key.
-- Over SSH, a working `ssh` on your laptop that **logs in with a key**. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key.
+- Over SSH, a working `ssh` on your laptop that **logs in with a key**. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key. If the server refuses key login, or `sudo` asks for a password, setup names the section [Log in with a key, and sudo without a password](#log-in-with-a-key-and-sudo-without-a-password).
 - The repository checked out, so setup can read `network`, `protected` and the server's SSH destination (`servers`) from the manifest. Run it from the repository root.
+
+**On a Raspberry Pi**, the firmware starts the kernel with `cgroup_disable=memory`, so the kernel's memory cgroup is off. Docker then cannot enforce an app's `resources.memory`, and `kedgr doctor` (and setup's last step) warns `memory_limit`. Check on the server: `grep -w memory /sys/fs/cgroup/cgroup.controllers` prints the controllers line when memory is on and nothing when it is off. Keep a copy of `/boot/firmware/cmdline.txt`, append ` cgroup_enable=memory cgroup_memory=1` to its single line (it must stay one line), reboot, and check again. Checked on a Raspberry Pi 4 running Debian 13 (trixie), arm64:
+
+```bash
+sudo cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.bak
+grep -q cgroup_memory=1 /boot/firmware/cmdline.txt || sudo sed -i '1 s/$/ cgroup_enable=memory cgroup_memory=1/' /boot/firmware/cmdline.txt
+sudo reboot
+```
 
 #### Log in with a key, and sudo without a password
 
@@ -627,6 +635,7 @@ The agent's checks are:
 | `orphan_apps` | Apps that are deployed but no longer in the manifest. |
 | `drift:<app>` | A warning, not a failure: what an app runs differs from its applied release. See **Drift** in step 8. |
 | `compose_log_limit` | A warning, not a failure: services of deployed Compose apps whose logs grow without a size limit. See **Log rotation** in step 2. |
+| `memory_limit` | A warning, not a failure, shown only when Docker reports that it cannot limit memory: an app's `resources.memory` is then not enforced. See **On a Raspberry Pi** in [step 1](#step-1-prepare-a-server-and-set-it-up). |
 | `public_ports` | A warning, not a failure: TCP ports that listen on an address that is not loopback, private or VPN, and the ports that containers publish on one. Each port says what it is where Kedgr knows it, such as `2375 Docker API without TLS` or `5432 PostgreSQL`. Ports 22, 80 and 443 are listed without a warning. A listening port is not proof that it is reachable, because a firewall may sit in front. |
 | `reboot_required` | A warning, not a failure: the host has a reboot pending, and the packages that asked for it when the host lists them. A host without the update notifier has no such check. |
 | telemetry | The OTLP exporter, when configured. |
