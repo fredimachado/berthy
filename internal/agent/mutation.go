@@ -509,6 +509,12 @@ func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
 		operationError(w, err)
 		return
 	}
+	rt.writeAccepted(call, op)
+}
+
+// writeAccepted answers an admitted operation with its events URL.
+func (rt *routeRuntime) writeAccepted(call routeCall, op state.Operation) {
+	w := call.w
 	path := apiPrefix(rt.c) + "operations/" + op.ID + "/events"
 	// A resent admission names its lease too, as Admit answers it with the operation it admitted first.
 	accepted := api.OperationAccepted{OperationID: op.ID, EventsURL: path, Lease: call.run.LeaseOf(op.ID)}

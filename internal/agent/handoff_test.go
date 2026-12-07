@@ -412,3 +412,72 @@ func TestHandoffStatusReadsTheInventoryOfANewMove(t *testing.T) {
 		t.Fatalf("second move: volumes %+v, want %+v", got.Volumes, want)
 	}
 }
+
+// parkWith parks through the route under requestID and counts the phase changes the park reports to the runtime.
+func (f *approvalFixture) parkWith(requestID string, changes *atomic.Int32) *httptest.ResponseRecorder {
+	f.t.Helper()
+	f.ctrl.HandoffChanged = func(context.Context) { changes.Add(1) }
+	return f.call("POST", "/handoff/park", apAdminToken, `{"from":"10.0.0.1:7443","to":"10.0.0.2:7443","request_id":"`+requestID+`"}`)
+}
+
+// A request id that belongs to another operation is refused before the environment closes: no move is recorded and the
+// workers are not stopped.
+func TestParkRefusesAnotherRequestsID(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	recordAppRelease(t, f.s, "r1", "api", monitoredManifest(""))
+	var changes atomic.Int32
+	w := f.parkWith("r1-api", &changes)
+	var got struct{ Code, Message string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != "the request id belongs to another request" {
+		t.Fatalf("park = %d %s, want 409 for the deploy's request id", w.Code, w.Body)
+	}
+	noHandoffRow(t, f.s)
+	if n := changes.Load(); n != 0 {
+		t.Fatalf("the park reported %d phase changes, want none", n)
+	}
+}
+
+// A park's request id is bound to its move. Resent during that move it answers the operation it admitted; resent after the
+// move was given up, it is refused before a new move is recorded.
+func TestParkRequestIDBelongsToItsMove(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	// The fixture's Docker cannot list containers, so the park fails and the move stays stopping.
+	first := f.parkAndWait()
+	var changes atomic.Int32
+	w := f.parkWith("park-1", &changes)
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted || accepted.OperationID != first.ID {
+		t.Fatalf("resent park = %d %s, want the first park %s", w.Code, w.Body, first.ID)
+	}
+	h, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok || h.Phase != state.HandoffStopping {
+		t.Fatalf("handoff %+v %v %v, want stopping", h, ok, err)
+	}
+	// The environment has no app, so resuming ends the move.
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+h.Attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+	noHandoffRow(t, f.s)
+	changes.Store(0)
+	w = f.parkWith("park-1", &changes)
+	var got struct{ Code, Message string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != "the request id belongs to another request" {
+		t.Fatalf("park after the abort = %d %s, want 409 for the earlier move's request id", w.Code, w.Body)
+	}
+	noHandoffRow(t, f.s)
+	if n := changes.Load(); n != 0 {
+		t.Fatalf("the refused park reported %d phase changes, want none", n)
+	}
+	// Resent while a later move of the same addresses is stopping, it is not that move's park either.
+	if w = f.parkWith("park-2", &changes); w.Code != http.StatusAccepted {
+		t.Fatalf("second park = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w = f.parkWith("park-1", &changes); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the request id belongs to another request") {
+		t.Fatalf("park-1 during the second move = %d %s, want 409", w.Code, w.Body)
+	}
+}

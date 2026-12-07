@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"kedgr/internal/api"
+	"kedgr/internal/deploy"
 	"kedgr/internal/state"
 )
 
@@ -102,9 +103,9 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 	json.NewEncoder(w).Encode(out) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-// handlePark stops the environment for a move. It records the move first, so the gate closes before anything stops: then
-// it stops the service workers, closes the interactive sessions, and admits the park operation. A retry keeps the app list
-// the first park recorded.
+// handlePark stops the environment for a move. Controller.Park resolves the request id first, then records the move, so the
+// gate closes before anything stops: then it stops the service workers, closes the interactive sessions, and admits the park
+// operation. A retry keeps the app list the first park recorded.
 func (rt *routeRuntime) handlePark(call routeCall, read readRouteBody[api.HandoffPark]) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	body, err := read()
@@ -120,19 +121,22 @@ func (rt *routeRuntime) handlePark(call routeCall, read readRouteBody[api.Handof
 		writeError(w, 409, "conflict", "invalid move address")
 		return
 	}
-	if _, err = d.BeginPark(ctx, call.stateActor(), body.From, body.To, fileTokens(rt.c.Tokens)); err != nil {
-		if errors.Is(err, state.ErrEarlierMove) {
-			writeError(w, 409, "conflict", state.ErrEarlierMove.Error())
-			return
+	req := deploy.Request{DeployRequest: api.DeployRequest{Kind: "park", RequestID: body.RequestID}}.InRun(call.run)
+	op, err := d.Park(ctx, call.actor, req, body.From, body.To, fileTokens(rt.c.Tokens), func() {
+		if d.HandoffChanged != nil {
+			d.HandoffChanged(ctx)
 		}
+		d.ParkSessions(ctx)
+	})
+	if errors.Is(err, state.ErrEarlierMove) {
+		writeError(w, 409, "conflict", state.ErrEarlierMove.Error())
+		return
+	}
+	if err != nil {
 		operationError(w, err)
 		return
 	}
-	if d.HandoffChanged != nil {
-		d.HandoffChanged(ctx)
-	}
-	d.ParkSessions(ctx)
-	rt.planOrAdmit(call, api.DeployRequest{Kind: "park", RequestID: body.RequestID})
+	rt.writeAccepted(call, op)
 }
 
 // handleResume gives up a move that has not passed its fence: the apps start again through handoff starts, and the service

@@ -41,6 +41,36 @@ type Request struct {
 	// it, and it is not in the request hash.
 	recordTag string
 	rollback  bool
+
+	// move binds a park admission to its move: the attempt and the addresses are in the request hash, so a park's request
+	// id resent for another move is another request. It is unexported, so it is not public and not persisted.
+	move string
+}
+
+// ForMove returns req as the park of the move attempt from from to to. Only Controller.Park sets it.
+func (req Request) ForMove(attempt, from, to string) Request {
+	req.move = attempt + "\x00" + from + "\x00" + to
+	return req
+}
+
+// requestSum is the hash that makes a resent request the same request: everything but its id and dry run, with the
+// connector app of an ingress admission and the move of a park.
+func requestSum(req Request) ([32]byte, error) {
+	// An ingress admission records the connector app before hashing the request.
+	hashReq := req
+	if hashReq.Kind == "ingress" {
+		hashReq.App = manifest.ConnectorAppName
+	}
+	hashReq.RequestID = ""
+	hashReq.DryRun = false
+	encoded, err := json.Marshal(hashReq)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if req.move != "" {
+		encoded = append(append(encoded, 0), req.move...)
+	}
+	return sha256.Sum256(encoded), nil
 }
 
 // InRun returns req as an admission of the deploy run r. Only the agent route that read the run from its client sets it.
@@ -509,18 +539,10 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if req.Kind == "park" && !actor.Admin {
 		return state.Operation{}, false, errors.New("administrator required")
 	}
-	// An ingress admission records the connector app before hashing the request.
-	hashReq := req
-	if hashReq.Kind == "ingress" {
-		hashReq.App = manifest.ConnectorAppName
-	}
-	hashReq.RequestID = ""
-	hashReq.DryRun = false
-	encoded, err := json.Marshal(hashReq)
+	sum, err := requestSum(req)
 	if err != nil {
 		return state.Operation{}, false, err
 	}
-	sum := sha256.Sum256(encoded)
 	if c.Store != nil {
 		op, err := c.Store.AdmissionForRequest(ctx, req.RequestID, actor.ID, sum)
 		if err == nil {

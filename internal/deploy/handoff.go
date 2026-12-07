@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -197,6 +198,39 @@ func (c *Controller) BeginPark(ctx context.Context, actor state.Actor, from, to 
 		}
 	}
 	return c.Store.BeginPark(ctx, actor, from, to, tokens, apps)
+}
+
+// Park begins a move to the agent at to and admits its park operation, bound to that move. The request id is resolved
+// before anything changes: one already admitted answers only as this move's park, resent while the move is stopping or
+// parked; any other is refused. closed runs once the move is recorded, before the admission, to stop what a closed
+// environment does not run.
+func (c *Controller) Park(ctx context.Context, actor Actor, req Request, from, to string, tokens []state.FileToken, closed func()) (state.Operation, error) {
+	stateActor := state.Actor{ID: actor.ID, Name: actor.Name, Remote: actor.Remote}
+	if _, err := c.Store.OperationForRequest(ctx, req.RequestID); err == nil {
+		h, ok, err := c.Store.Handoff(ctx)
+		if err != nil {
+			return state.Operation{}, err
+		}
+		if ok && h.Side == state.HandoffSource && (h.Phase == state.HandoffStopping || h.Phase == state.HandoffParked) {
+			sum, err := requestSum(req.ForMove(h.Attempt, from, to))
+			if err != nil {
+				return state.Operation{}, err
+			}
+			if op, err := c.Store.AdmissionForRequest(ctx, req.RequestID, actor.ID, sum); err == nil {
+				return op, nil
+			}
+		}
+		return state.Operation{}, api.NewError(409, "conflict", "the request id belongs to another request", nil)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return state.Operation{}, err
+	}
+	h, err := c.BeginPark(ctx, stateActor, from, to, tokens)
+	if err != nil {
+		return state.Operation{}, err
+	}
+	closed()
+	op, _, err := c.Admit(ctx, actor, req.ForMove(h.Attempt, from, to))
+	return op, err
 }
 
 // HandoffStartable reports, for each recorded app, whether its recorded release can be started again here.
