@@ -571,24 +571,26 @@ func TestHandoffArchiveEndsAtShutdown(t *testing.T) {
 				start := time.Now()
 				set.closeAll()
 				set.wait()
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Fatalf("shutdown waited %v, want the download ended at once", elapsed)
+				}
+				// The join is what shutdown waits for before the store closes: by then the helper is gone and nothing was
+				// recorded. The handler's goroutine reports its end after it released the transfer, so it is read apart.
+				if n := f.docker.helperCount(); n != 0 {
+					t.Fatalf("%d helpers left when the transfers were joined, want the archive helper removed", n)
+				}
+				if got := f.exports(); len(got) != 0 {
+					t.Fatalf("exports %+v, want none", got)
+				}
 				select {
 				case p := <-served:
 					if p != tc.ended {
 						t.Fatalf("handler ended with %v, want %v", p, tc.ended)
 					}
-				default:
-					t.Fatal("the transfers were joined while the download still ran")
-				}
-				if elapsed := time.Since(start); elapsed != 0 {
-					t.Fatalf("shutdown waited %v, want the download ended at once", elapsed)
+				case <-time.After(time.Hour): // A failure-only watchdog, in fake time.
+					t.Fatal("the handler did not return after the transfers were joined")
 				}
 			})
-			if got := f.exports(); len(got) != 0 {
-				t.Fatalf("exports %+v, want none", got)
-			}
-			if n := f.docker.helperCount(); n != 0 {
-				t.Fatalf("%d helpers left, want the archive helper removed", n)
-			}
 		})
 	}
 }
