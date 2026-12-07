@@ -1,8 +1,13 @@
 package setup
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"kedgr/internal/agent"
+	"kedgr/internal/setuptest"
 )
 
 func stepNames(steps []Step) []string {
@@ -39,5 +44,38 @@ func TestStepsOrderUnchanged(t *testing.T) {
 		if !slices.Equal(got, wantLists[name]) {
 			t.Errorf("%s steps %v, want %v", name, got, wantLists[name])
 		}
+	}
+}
+
+// A move prepares the target in one run and installs in a second run of the same session. The network it takes from the
+// source is set before the first run, so check probes for it and the configuration names it (plan-39 C39-7, R6-4).
+func TestPrepareThenInstallFreshTargetCustomNetwork(t *testing.T) {
+	exe := elfFile(t, emX86)
+	f := &agentFake{probe: setuptest.NewProbeFacts("shopnet").Lines()}
+	s := agentSession(t, f, exe, false, func(o *Options) {
+		o.Network, o.CLIConfig = "shopnet", filepath.Join(t.TempDir(), "cli.json")
+	})
+	var got []StepResult
+	report := func(r StepResult) { got = append(got, r) }
+	if !Run(context.Background(), s, PrepareSteps(), report) {
+		t.Fatalf("prepare failed: %s", statuses(got))
+	}
+	if !Run(context.Background(), s, slices.Concat(InstallSteps(), []Step{VerifyStep()}), report) {
+		t.Fatalf("install failed: %s", statuses(got))
+	}
+	want := "connect=ok check=ok docker=ok swarm=ok network=ok user=changed binary=changed key=changed token=changed config=changed service=changed verify=ok"
+	if statuses(got) != want {
+		t.Fatalf("statuses = %s\nwant       %s", statuses(got), want)
+	}
+	c, ok := f.find("cat > " + configPath + ".new")
+	if !ok {
+		t.Fatal("no configuration was written")
+	}
+	file, err := agent.ParseFile(c.stdin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg := file.Configs()[0]; cfg.Network != "shopnet" {
+		t.Fatalf("configuration network %q, want shopnet", cfg.Network)
 	}
 }
