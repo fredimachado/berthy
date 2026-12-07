@@ -348,13 +348,18 @@ func TestHandoffStatusRefusesADependencyCycle(t *testing.T) {
 type moveInventoryEngine struct {
 	planEngine
 	volumes map[string]bool
+	// info is what Docker answers for a volume it holds, when it is not a plain local volume without labels.
+	info map[string]engine.VolumeInfo
 }
 
 func (e moveInventoryEngine) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
 	if !e.volumes[name] {
 		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
 	}
-	return engine.VolumeInfo{CreatedAt: "2026-01-02T03:04:05Z"}, nil
+	if v, ok := e.info[name]; ok {
+		return v, nil
+	}
+	return engine.VolumeInfo{Driver: "local", CreatedAt: "2026-01-02T03:04:05Z"}, nil
 }
 
 func (e moveInventoryEngine) VolumeExists(_ context.Context, name string) (bool, error) {
@@ -423,6 +428,42 @@ func TestHandoffStatusReadsTheInventoryOfANewMove(t *testing.T) {
 	want := []api.HandoffVolumeStatus{{Name: "demo-lab_cache", Movable: true}, {Name: "demo-lab_data", Movable: true}}
 	if !reflect.DeepEqual(got.Volumes, want) {
 		t.Fatalf("second move: volumes %+v, want %+v", got.Volumes, want)
+	}
+}
+
+// GET handoff lists every claimed volume Docker holds: those a park would record as movable, and those a move leaves where
+// they are with their fixed reason (amendments A9-1, A9-2). The rule reads each volume, not the Compose files or the claims.
+func TestHandoffStatusListsVolumesThatStay(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	mine := map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab"}
+	f.ctrl.Engine = moveInventoryEngine{
+		volumes: map[string]bool{"demo-lab_data": true, "demo-lab_cache": true, "restored": true, "restored-bind": true, "team-shared": true},
+		info: map[string]engine.VolumeInfo{
+			// The image app's derived name, made by a Compose project: not the app's.
+			"demo-lab_cache": {Driver: "local", Labels: map[string]string{"com.docker.compose.project": "demo-lab"}},
+			"restored":       {Driver: "local", Labels: mine},
+			"restored-bind":  {Driver: "local", Labels: mine, Options: map[string]string{"type": "none", "o": "bind", "device": "/srv/data"}},
+		},
+	}
+	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
+	recordAppRelease(t, f.s, "r1", "api", volumeManifest("data:/data", "cache:/cache"))
+	var claims []state.Claim
+	for _, name := range []string{"restored", "restored-bind", "team-shared"} {
+		claims = append(claims, state.Claim{Kind: state.ClaimVolume, Name: name})
+	}
+	if err := f.s.AddClaims(t.Context(), claims); err != nil {
+		t.Fatal(err)
+	}
+	got := handoffStatus(t, f)
+	want := []api.HandoffVolumeStatus{
+		{Name: "demo-lab_cache", Reason: "created outside this environment"},
+		{Name: "demo-lab_data", Movable: true},
+		{Name: "restored", Movable: true},
+		{Name: "restored-bind", Reason: "bind-backed"},
+		{Name: "team-shared", Reason: "created outside this environment"},
+	}
+	if !reflect.DeepEqual(got.Volumes, want) {
+		t.Fatalf("volumes\n got %+v\nwant %+v", got.Volumes, want)
 	}
 }
 

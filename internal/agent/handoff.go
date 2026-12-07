@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"kedgr/internal/api"
@@ -76,7 +78,7 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true, Status: v.Status, Size: v.Size, SHA256: v.SHA256})
 		}
 	} else {
-		live, vols, err := d.HandoffInventory(ctx)
+		live, vols, stays, err := d.HandoffInventory(ctx)
 		var refusal *api.Error
 		if errors.As(err, &refusal) {
 			writeAPIError(w, refusal)
@@ -90,6 +92,11 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		for _, v := range vols {
 			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Movable: true})
 		}
+		// A claimed volume a move leaves where it is shows with its fixed reason (amendment A9-1).
+		for _, v := range stays {
+			out.Volumes = append(out.Volumes, api.HandoffVolumeStatus{Name: v.Name, Reason: v.Reason})
+		}
+		slices.SortFunc(out.Volumes, func(a, b api.HandoffVolumeStatus) int { return strings.Compare(a.Name, b.Name) })
 	}
 	startable := d.HandoffStartable(ctx, apps)
 	for _, a := range apps {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
 
@@ -134,22 +136,18 @@ func (c *Controller) HandoffApps(ctx context.Context) ([]state.HandoffApp, error
 	return apps, nil
 }
 
-// HandoffInventory is what a park would record if it began now, read live: the apps HandoffApps lists, and the volumes the
-// park would leave, less the external ones.
-func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, []state.HandoffVolume, error) {
+// HandoffInventory is what a park would record if it began now, read live: the apps HandoffApps lists, the volumes the park
+// would record, and the claimed volumes a move leaves where they are, each with its fixed reason.
+func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, []state.HandoffVolume, []UnmovableVolume, error) {
 	apps, err := c.HandoffApps(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	externals, err := c.handoffExternals(ctx, apps)
+	vols, stays, err := c.handoffVolumes(ctx, apps)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	vols, err := c.handoffVolumes(ctx, apps, externals)
-	if err != nil {
-		return nil, nil, err
-	}
-	return apps, vols, nil
+	return apps, vols, stays, nil
 }
 
 // composePins maps each service of project that has a container to the registry digest of the image it runs. A service
@@ -259,11 +257,6 @@ func (c *Controller) runPark(ctx context.Context) state.Outcome {
 	if err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkState)}
 	}
-	// What the Compose files declare external is read before anything stops: those volumes are the operator's.
-	externals, err := c.handoffExternals(ctx, apps)
-	if err != nil {
-		return state.Outcome{State: "failed", Err: string(errParkVolumes)}
-	}
 	if c.DropProbeHelper != nil {
 		if err := c.DropProbeHelper(ctx); err != nil {
 			return state.Outcome{State: "failed", Err: string(errParkHelper)}
@@ -279,7 +272,7 @@ func (c *Controller) runPark(ctx context.Context) state.Outcome {
 	if err := c.waitContainersGone(ctx, apps); err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkContainers)}
 	}
-	vols, err := c.handoffVolumes(ctx, apps, externals)
+	vols, _, err := c.handoffVolumes(ctx, apps)
 	if err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkVolumes)}
 	}
@@ -373,55 +366,64 @@ func (c *Controller) anyOwnedLive(containers []engine.InventoryContainer, claims
 	return false
 }
 
-// handoffExternals is every volume the Compose apps' stored files declare external. A claim can reserve such a name, but the
-// volume is the operator's: a move never copies or removes it. A Compose app whose files cannot be read fails the inventory,
-// as it cannot say which of its volumes are external.
-func (c *Controller) handoffExternals(ctx context.Context, apps []state.HandoffApp) (map[string]bool, error) {
-	externals := map[string]bool{}
-	for _, a := range apps {
-		if !a.Compose {
-			continue
-		}
-		m, err := c.recordedManifest(ctx, a)
-		if err != nil {
-			return nil, err
-		}
-		project := m.ComposeProject(c.Environment, a.Name)
-		if c.Compose == nil || c.StateDir == "" {
-			return nil, errComposeUnavailable
-		}
-		out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
-		if err != nil {
-			return nil, errComposeConfig
-		}
-		var cfg composeConfigFile
-		if json.Unmarshal(out, &cfg) != nil {
-			return nil, errComposeConfig
-		}
-		for key, v := range cfg.Volumes {
-			if !v.external() {
-				continue
-			}
-			name := v.Name
-			if name == "" {
-				name = key
-			}
-			externals[name] = true
-		}
-	}
-	return externals, nil
+// The reasons a claimed volume stays where it is (amendment A9-1). Each is fixed text; a driver is named only when its name
+// is a Docker driver name.
+const (
+	volumeNotOwned   = "created outside this environment"
+	volumeBindBacked = "bind-backed"
+)
+
+// composeProjectLabel is the label Compose writes on what it creates for a project, volumes included, at creation.
+const composeProjectLabel = "com.docker.compose.project"
+
+// driverName is Docker's grammar of a volume driver: a plugin reference, [host/]name[/name...][:tag].
+var driverName = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$`)
+
+// UnmovableVolume is a volume the environment claims that a move neither copies nor removes, with its fixed reason.
+type UnmovableVolume struct{ Name, Reason string }
+
+// volumeOwners is what says a volume was created by this environment (amendments A9-1, A9-2), read from the applied apps.
+type volumeOwners struct {
+	id       scope.ID
+	projects map[string]bool // the Compose projects of the applied Compose apps
+	images   map[string]bool // the derived names of the volumes the applied image releases mount
 }
 
-// handoffVolumes is every volume the stopped environment leaves: the volumes it claims, the named volumes of its image
-// apps, and the volumes Compose made for its projects, less the external ones. Each carries its labels and creation time; a
-// volume Docker does not hold is left out. An environment with no volume to look for does not need Docker.
-func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp, externals map[string]bool) ([]state.HandoffVolume, error) {
+// movableVolume reports whether a volume moves with the environment, or the fixed reason it stays. It moves only when this
+// environment created it and it holds its own data. Created here means one of: Compose's project label names an applied
+// Compose app's project; its name is an applied image release's derived volume name and it has no Compose project label,
+// so no Compose project can alias it; or it carries the environment's own labels, as a restore writes them. Its own data
+// means the local driver with no device and no bind option. What a Compose file declares today does not enter.
+func (o volumeOwners) movableVolume(name string, v engine.VolumeInfo) (bool, string) {
+	project, composed := v.Labels[composeProjectLabel]
+	owned := composed && o.projects[project] || !composed && o.images[name] || o.id.Owns(v.Labels)
+	_, device := v.Options["device"]
+	switch {
+	case !owned:
+		return false, volumeNotOwned
+	case v.Driver != "local":
+		if len(v.Driver) <= 255 && driverName.MatchString(v.Driver) {
+			return false, "driver " + v.Driver
+		}
+		return false, "driver"
+	case device || strings.Contains(v.Options["o"], "bind"):
+		return false, volumeBindBacked
+	}
+	return true, ""
+}
+
+// handoffVolumes sorts the volumes of the stopped environment: the volumes it claims, the named volumes of its image apps,
+// and the volumes Compose made for its projects, each read once. A volume movableVolume accepts is recorded with its labels
+// and creation time; any other stays where it is, with its reason. A volume Docker does not hold is left out. An environment
+// with no volume to look for does not need Docker.
+func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp) ([]state.HandoffVolume, []UnmovableVolume, error) {
 	he, ok := c.agentHostOr().(handoffEngine)
 	errInventory := errors.New("volume inventory unavailable")
 	names := map[string]bool{}
+	owners := volumeOwners{id: c.id(), projects: map[string]bool{}, images: map[string]bool{}}
 	claims, err := c.Store.Claims(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, claim := range claims {
 		if claim.Kind == state.ClaimVolume {
@@ -431,41 +433,45 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 	for _, a := range apps {
 		m, err := c.recordedManifest(ctx, a)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if a.Compose {
 			if !ok {
-				return nil, errInventory
+				return nil, nil, errInventory
 			}
-			project, err := he.ProjectVolumes(ctx, m.ComposeProject(c.Environment, a.Name))
+			project := m.ComposeProject(c.Environment, a.Name)
+			owners.projects[project] = true
+			made, err := he.ProjectVolumes(ctx, project)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			for _, name := range project {
+			for _, name := range made {
 				names[name] = true
 			}
 			continue
 		}
 		for _, name := range declaredVolumes(m.Apps[a.Name], func(v string) string { return m.VolumeName(c.Environment, v) }) {
-			names[name] = true
+			names[name], owners.images[name] = true, true
 		}
 	}
 	var vols []state.HandoffVolume
+	var stays []UnmovableVolume
 	for _, name := range sortedKeys(names) {
-		if externals[name] {
-			continue
-		}
 		if !ok {
-			return nil, errInventory
+			return nil, nil, errInventory
 		}
 		info, err := he.InspectVolume(ctx, name)
 		if statusIs(err, 404) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if movable, reason := owners.movableVolume(name, info); !movable {
+			stays = append(stays, UnmovableVolume{Name: name, Reason: reason})
+			continue
 		}
 		vols = append(vols, state.HandoffVolume{Name: name, Labels: info.Labels, Created: info.CreatedAt})
 	}
-	return vols, nil
+	return vols, stays, nil
 }

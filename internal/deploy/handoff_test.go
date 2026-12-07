@@ -33,6 +33,30 @@ type parkDocker struct {
 	composeReads    int
 	failVolumes     bool
 	inspectedImages []string
+	// volumes is what Docker answers for each volume it holds; any other name is 404.
+	volumes map[string]engine.VolumeInfo
+	// projectVolumes, when it is not nil, is what Docker lists for the Compose project.
+	projectVolumes []string
+}
+
+// parkVolume is a local volume Docker holds with these labels, and one that names the volume.
+func parkVolume(name string, labels map[string]string) engine.VolumeInfo {
+	l := maps.Clone(labels)
+	if l == nil {
+		l = map[string]string{}
+	}
+	l["source"] = name
+	return engine.VolumeInfo{Driver: "local", Options: map[string]string{}, Labels: l, CreatedAt: "2026-12-01T10:00:00Z"}
+}
+
+func (d *parkDocker) ProjectVolumes(ctx context.Context, project string) ([]string, error) {
+	d.mu.Lock()
+	names := d.projectVolumes
+	d.mu.Unlock()
+	if names != nil {
+		return slices.Clone(names), nil
+	}
+	return d.destroyDocker.ProjectVolumes(ctx, project)
 }
 
 func (d *parkDocker) ComposeContainers(ctx context.Context, project string) ([]engine.ComposeContainer, error) {
@@ -58,7 +82,11 @@ func (d *parkDocker) InspectVolume(_ context.Context, name string) (engine.Volum
 	if d.failVolumes {
 		return engine.VolumeInfo{}, errors.New("volume inspect failed")
 	}
-	return engine.VolumeInfo{Driver: "local", Labels: map[string]string{"source": name}, CreatedAt: "2026-12-01T10:00:00Z"}, nil
+	v, ok := d.volumes[name]
+	if !ok {
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
+	}
+	return v, nil
 }
 
 func (d *parkDocker) reads() int {
@@ -93,6 +121,13 @@ func newParkFixture(t *testing.T) *parkFixture {
 		t.Fatal(err)
 	}
 	mine := map[string]string{"kedgr.project": "demo", "kedgr.environment": ingressEnv}
+	// Each volume is the environment's by Docker's labels or its derived name (amendments A9-1, A9-2): the claimed one was
+	// made by a restore, the image app's has its derived name, and the Compose project's carries the project label.
+	pd.volumes = map[string]engine.VolumeInfo{
+		"demo-test-claimed": parkVolume("demo-test-claimed", mine),
+		"demo-test_data":    parkVolume("demo-test_data", nil),
+		"shop-db_data":      parkVolume("shop-db_data", map[string]string{"com.docker.compose.project": f.project}),
+	}
 	d.docker.imu.Lock()
 	d.docker.project = []engine.ComposeContainer{{ID: "c1", Service: "database", State: "running", ImageID: "id-db"}}
 	d.docker.containers = []engine.InventoryContainer{
@@ -245,31 +280,113 @@ func TestParkCapturesComposePins(t *testing.T) {
 	}
 }
 
-// A volume the Compose file declares external is the operator's, not the environment's: the park leaves it out of the
-// volumes it records, so a move never copies or removes it, even when its name is claimed.
-func TestParkLeavesExternalVolumesOut(t *testing.T) {
-	f := newParkFixture(t)
-	f.runner.mu.Lock()
-	f.runner.config = `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"},{"type":"volume","source":"shared","target":"/shared"}]}},` +
-		`"volumes":{"data":{"name":"shop-test-db_data"},"shared":{"name":"team-shared","external":true}}}`
-	f.runner.mu.Unlock()
-	if err := f.store.AddClaims(context.Background(), []state.Claim{{Kind: state.ClaimVolume, Name: "team-shared"}}); err != nil {
-		t.Fatal(err)
+// Which volumes move is read from each volume itself (amendments A9-1, A9-2), never from what a Compose file declares today
+// or from a claim: a volume moves when Docker's labels, or its derived name, say this environment created it, and it holds
+// its own data. The live inventory GET handoff shows and the volumes a park records agree.
+func TestMovableVolumesFollowTheVolumeItself(t *testing.T) {
+	mine := map[string]string{"kedgr.project": "demo", "kedgr.environment": ingressEnv}
+	base := []string{"demo-test-claimed", "demo-test_data", "shop-db_data"}
+	for _, tc := range []struct {
+		name    string
+		prepare func(f *parkFixture) []state.Claim
+		moved   []string
+		stays   []UnmovableVolume
+	}{
+		{name: "the fixture's restored, image and Compose volumes", moved: base},
+		{name: "an external declaration that a redeploy dropped while the volume survives (F17)", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.volumes["team-shared"] = parkVolume("team-shared", nil)
+			return []state.Claim{{Kind: state.ClaimVolume, Name: "team-shared"}}
+		}, moved: base, stays: []UnmovableVolume{{Name: "team-shared", Reason: "created outside this environment"}}},
+		{name: "a volume one project owns and another consumes as external (F18)", prepare: func(f *parkFixture) []state.Claim {
+			f.runner.mu.Lock()
+			f.runner.config = `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"shared","target":"/shared"}]}},` +
+				`"volumes":{"shared":{"name":"shared-data","external":true}}}`
+			f.runner.mu.Unlock()
+			f.docker.projectVolumes = []string{"shop-db_data", "shared-data"}
+			f.docker.volumes["shared-data"] = parkVolume("shared-data", map[string]string{"com.docker.compose.project": f.project})
+			return []state.Claim{{Kind: state.ClaimVolume, Name: "shared-data"}}
+		}, moved: []string{"demo-test-claimed", "demo-test_data", "shared-data", "shop-db_data"}},
+		{name: "a bind-backed local volume (F19)", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.projectVolumes = []string{"shop-db_data", "shop-db_files"}
+			v := parkVolume("shop-db_files", map[string]string{"com.docker.compose.project": f.project})
+			v.Options = map[string]string{"type": "none", "o": "bind", "device": "/srv/data"}
+			f.docker.volumes["shop-db_files"] = v
+			return nil
+		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_files", Reason: "bind-backed"}}},
+		{name: "a local volume with a bind option and no device", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.projectVolumes = []string{"shop-db_data", "shop-db_rbind"}
+			v := parkVolume("shop-db_rbind", map[string]string{"com.docker.compose.project": f.project})
+			v.Options = map[string]string{"o": "rbind,ro"}
+			f.docker.volumes["shop-db_rbind"] = v
+			return nil
+		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_rbind", Reason: "bind-backed"}}},
+		{name: "a local volume with a device and no bind option", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.projectVolumes = []string{"shop-db_data", "shop-db_nfs"}
+			v := parkVolume("shop-db_nfs", map[string]string{"com.docker.compose.project": f.project})
+			v.Options = map[string]string{"type": "nfs", "o": "addr=10.0.0.5", "device": ":/exports"}
+			f.docker.volumes["shop-db_nfs"] = v
+			return nil
+		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_nfs", Reason: "bind-backed"}}},
+		{name: "a volume of another driver, named only when the name is a driver name", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.projectVolumes = []string{"shop-db_data", "shop-db_ebs", "shop-db_odd"}
+			ebs := parkVolume("shop-db_ebs", map[string]string{"com.docker.compose.project": f.project})
+			ebs.Driver = "rexray/ebs:latest"
+			odd := parkVolume("shop-db_odd", map[string]string{"com.docker.compose.project": f.project})
+			odd.Driver = "odd driver!"
+			f.docker.volumes["shop-db_ebs"], f.docker.volumes["shop-db_odd"] = ebs, odd
+			return nil
+		}, moved: base, stays: []UnmovableVolume{{Name: "shop-db_ebs", Reason: "driver rexray/ebs:latest"}, {Name: "shop-db_odd", Reason: "driver"}}},
+		{name: "the image app's volume name made by a Compose project", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.volumes["demo-test_data"] = parkVolume("demo-test_data", map[string]string{"com.docker.compose.project": "demo-test"})
+			return nil
+		}, moved: []string{"demo-test-claimed", "shop-db_data"}, stays: []UnmovableVolume{{Name: "demo-test_data", Reason: "created outside this environment"}}},
+		{name: "a restored volume of another environment", prepare: func(f *parkFixture) []state.Claim {
+			f.docker.volumes["demo-test-copy"] = parkVolume("demo-test-copy", map[string]string{"kedgr.project": "demo", "kedgr.environment": "prod"})
+			f.docker.volumes["demo-test-mine"] = parkVolume("demo-test-mine", mine)
+			return []state.Claim{{Kind: state.ClaimVolume, Name: "demo-test-copy"}, {Kind: state.ClaimVolume, Name: "demo-test-mine"}}
+		}, moved: []string{"demo-test-claimed", "demo-test-mine", "demo-test_data", "shop-db_data"},
+			stays: []UnmovableVolume{{Name: "demo-test-copy", Reason: "created outside this environment"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newParkFixture(t)
+			ctx := context.Background()
+			if tc.prepare != nil {
+				if claims := tc.prepare(f); len(claims) > 0 {
+					if err := f.store.AddClaims(ctx, claims); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			_, live, stays, err := f.ctrl.HandoffInventory(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := volumeNames(live); !slices.Equal(got, tc.moved) {
+				t.Errorf("live inventory moves %v, want %v", got, tc.moved)
+			}
+			if want := tc.stays; !slices.Equal(stays, want) && (len(stays) != 0 || len(want) != 0) {
+				t.Errorf("live inventory leaves %+v, want %+v", stays, want)
+			}
+			if op := f.park("park"); op.State != "succeeded" {
+				t.Fatalf("park %s: %s", op.State, op.Err)
+			}
+			recorded, err := f.store.HandoffVolumes(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := volumeNames(recorded); !slices.Equal(got, tc.moved) {
+				t.Errorf("park recorded %v, want %v", got, tc.moved)
+			}
+		})
 	}
-	if op := f.park("park"); op.State != "succeeded" {
-		t.Fatalf("park %s: %s", op.State, op.Err)
-	}
-	vols, err := f.store.HandoffVolumes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
+}
+
+func volumeNames(vols []state.HandoffVolume) []string {
+	names := []string{}
 	for _, v := range vols {
 		names = append(names, v.Name)
 	}
-	if !slices.Equal(names, []string{"demo-test-claimed", "demo-test_data", "shop-db_data"}) {
-		t.Fatalf("volumes %v, want the managed ones without the external team-shared", names)
-	}
+	return names
 }
 
 // A park that failed after the Compose project went keeps the list it recorded first, pins included.
