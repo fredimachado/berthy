@@ -294,3 +294,55 @@
   `docs/spec-v1.md` on `main` every day, one page per heading. Renaming or
   renumbering a `##` or `###` heading, or an anchor a link points to, breaks
   the site build until berthy-web's split map is updated.
+
+## Releases
+
+These steps make a stable release that becomes Latest; a version with a `-`
+is published as a prerelease. The owner picks the version. Do each step only
+after the one before it passed.
+
+- Merge pull requests with a squash merge whose subject ends with ` (#N)`.
+  `internal/relnotes` fetches pull request N's body for that commit and reads
+  its blocks (see CONTRIBUTING.md, "Release notes"). A commit on `main`
+  without the suffix, as a rebase merge usually leaves, lands under
+  "Other changes" without a note.
+- Preview the notes on an up-to-date `main` with tags fetched, before the
+  prepare commit:
+  `GITHUB_REPOSITORY=fredimachado/kedgr go run ./internal/relnotes/cmd/relnotes`.
+  Every user-facing pull request should appear under Changes and nothing
+  under "Other changes". A pull request lands there too when its body has no
+  completed block.
+- Prepare the release in one pull request, `Prepare Kedgr vX.Y.Z` on
+  `chore/prepare-vX.Y.Z`, with the release note `NONE`:
+  - Stamp manifest keys as the Docs section says.
+  - In `README.md`, set the version in the release link, the `VERSION=` line
+    and the `gh release download` line. Rewrite the first `## Status`
+    paragraph: the latest release, what it adds, and what an operator must
+    do when upgrading. Dated runs and records keep their versions.
+  - `KEDGR_RELEASE_VERSION=vX.Y.Z go test ./internal/manifest -run '^TestReleaseKeyVersions$'`
+    passes.
+- After the merge, record the merge commit's full SHA and wait for `ci.yml`
+  to succeed on it (see "Before and after a push"). The release gate refuses
+  a commit without a successful CI run. `gh run list --commit` needs the
+  full SHA.
+- Dry run: `gh workflow run release.yml --ref main -f version=vX.Y.Z`. It
+  builds the tip of `main`, signs with a key of its own, previews the release
+  notes in its summary and publishes nothing. Check that the run's `headSha`
+  is the recorded SHA and that it succeeded.
+- Do the pre-tag check in CONTRIBUTING.md, "Release signing key
+  (maintainers)". Then tag the recorded SHA with a lightweight tag and push
+  only the tag: `git tag vX.Y.Z <SHA>`, then
+  `git push origin refs/tags/vX.Y.Z`.
+- The tag starts the release workflow. Its Publish job waits for a reviewer
+  of the `release` environment. An agent approves it only when the owner
+  said so for this release. `gh api repos/fredimachado/kedgr/actions/runs/RUN/pending_deployments`
+  gives the environment id; approve with
+  `gh api -X POST repos/fredimachado/kedgr/actions/runs/RUN/pending_deployments -F 'environment_ids[]=ID' -f state=approved -f comment=TEXT`.
+- After publishing, check the release: marked Latest, five binaries,
+  `checksums.txt` and `checksums.txt.sig`. In WSL, run the README install
+  commands in a temporary folder, without the move to `/usr/local/bin`: the
+  checksum passes and `./kedgr-linux-amd64 version --json` shows the version
+  with `release: true`. Then verify a downloaded binary FILE with
+  `gh attestation verify FILE -R fredimachado/kedgr --signer-workflow fredimachado/kedgr/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z`.
+- A published release's files are never replaced: a fix ships as a new patch
+  version. Edit the notes with `gh release edit`.
