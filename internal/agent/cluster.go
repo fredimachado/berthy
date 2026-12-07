@@ -174,10 +174,11 @@ func (c *Cluster) dockerDataRoot(ctx context.Context) string {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var info struct {
-		DockerRootDir string
+	h, err := agentHost(c.shared.Engine)
+	if err != nil {
+		return c.root
 	}
-	if err := c.shared.Engine.Get(dctx, "/info", &info); err == nil {
+	if info, err := h.Info(dctx); err == nil {
 		c.root = info.DockerRootDir
 	}
 	return c.root
