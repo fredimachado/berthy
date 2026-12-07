@@ -496,9 +496,10 @@ read_pasted() {
     esac
     return 0
   fi
-  printf 'Value of %s (hidden): ' "$1" >&2
+  # Echo goes off before the prompt, so nothing typed after the prompt appears can be echoed.
   tty_state=$(stty -g)
   stty -echo
+  printf 'Value of %s (hidden): ' "$1" >&2
   IFS= read -r value || :
   stty "$tty_state"
   tty_state=''
