@@ -21,6 +21,12 @@ func TestLinuxHostReportsAvailableValues(t *testing.T) {
 	if s.MemoryTotal == nil || *s.MemoryTotal == 0 || len(s.Load) != 3 || s.NetworkRXBytes == nil || len(s.Mounts) == 0 {
 		t.Fatalf("incomplete host: %+v", s)
 	}
+	if s.CPUCount == nil || *s.CPUCount < 1 {
+		t.Error("host did not report any CPUs")
+	}
+	if s.UptimeSeconds == nil {
+		t.Error("host did not report uptime")
+	}
 }
 
 func TestParseMountinfoAndSkip(t *testing.T) {

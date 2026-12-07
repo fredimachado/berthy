@@ -104,3 +104,4 @@ test/e2e/scenarios/77-disk-inodes.sh	75	for i in $(seq 1 180); do ready && break
 test/e2e/scenarios/77-disk-inodes.sh	111	for i in $(seq 1 180); do inode_metrics_exported && break; sleep 1; done	Space attempts while waiting for inode metrics export.
 test/e2e/scenarios/93-stateful-protection.sh	8	keep='["sleep", "3600"]'	Keep the compose fixture containers running for the scenario.
 test/e2e/scenarios/95-compose-volume-config.sh	29	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
+test/e2e/scenarios/99-host-facts.sh	43	    for i in $(seq 1 180); do newer_sample && break; sleep 1; done	Space attempts while waiting for the next host sample.

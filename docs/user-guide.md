@@ -1711,7 +1711,7 @@ kedgr stats -e prod --since 5m # the last 5 minutes (at most 1h)
 kedgr df    -e prod
 ```
 
-`stats` shows CPU, memory, swap, load, network and disk I/O for the server, and CPU, memory against limit, block and network I/O and restarts for each container. The agent samples every 10 seconds and keeps the last hour in memory. `df` shows disk space per mount and what Docker's images, containers, volumes and build cache use. Both commands include each mount's total and free inode counts as `inodes_total` and `inodes_free`, including zero values.
+`stats` shows CPU usage and temperature, the number of cores, uptime, memory, swap, load, network and disk I/O for the server, and CPU, memory against limit, block and network I/O and restarts for each container. Servers without a CPU temperature sensor, including most virtual machines, show no temperature. The agent samples every 10 seconds and keeps the last hour in memory. `df` shows disk space per mount and what Docker's images, containers, volumes and build cache use. Both commands include each mount's total and free inode counts as `inodes_total` and `inodes_free`, including zero values.
 
 #### History
 
@@ -2458,7 +2458,7 @@ telemetry:
   headers_secret: OTLP_HEADERS
 ```
 
-Per mount, `kedgr.filesystem.inodes.total` and `kedgr.filesystem.inodes.free` report inode counts with unit `{inode}` and the `system.filesystem.mountpoint` attribute. Mounts reporting zero total inodes have no inode measurements; a counted mount with no free inodes reports zero free.
+Per mount, `kedgr.filesystem.inodes.total` and `kedgr.filesystem.inodes.free` report inode counts with unit `{inode}` and the `system.filesystem.mountpoint` attribute. Mounts reporting zero total inodes have no inode measurements; a counted mount with no free inodes reports zero free. Host metrics include `system.cpu.logical.count` (`{cpu}`), `system.uptime` (`s`), and, when the host has a CPU temperature reading, `hw.temperature` (`Cel`, with `hw.id` set to `cpu`).
 
 `headers_secret` names a secret that holds request headers in the standard `OTEL_EXPORTER_OTLP_HEADERS` form (`name=value,name=value`), for backends that need authorization. The agent runs on the host, so the endpoint must be an address the host can reach, such as a port published on a private address. A Docker service name does not resolve there. `doctor` shows a `telemetry` check.
 

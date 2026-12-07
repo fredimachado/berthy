@@ -14,6 +14,9 @@ import (
 // latest sample and the stored check states, so no value is recorded twice.
 type instruments struct {
 	cpuUtilization        metric.Float64ObservableGauge
+	cpuTemperature        metric.Float64ObservableGauge
+	cpuLogicalCount       metric.Int64ObservableGauge
+	uptime                metric.Float64ObservableGauge
 	memoryUsage           metric.Int64ObservableGauge
 	memoryLimit           metric.Int64ObservableGauge
 	pagingUsage           metric.Int64ObservableGauge
@@ -38,6 +41,15 @@ func newInstruments(meter metric.Meter) (*instruments, []metric.Observable, erro
 	var in instruments
 	var err error
 	if in.cpuUtilization, err = meter.Float64ObservableGauge("system.cpu.utilization", metric.WithUnit("1"), metric.WithDescription("Fraction of CPU time in use across all CPUs")); err != nil {
+		return nil, nil, err
+	}
+	if in.cpuTemperature, err = meter.Float64ObservableGauge("hw.temperature", metric.WithUnit("Cel"), metric.WithDescription("Temperature of the CPU")); err != nil {
+		return nil, nil, err
+	}
+	if in.cpuLogicalCount, err = meter.Int64ObservableGauge("system.cpu.logical.count", metric.WithUnit("{cpu}"), metric.WithDescription("Number of logical CPUs")); err != nil {
+		return nil, nil, err
+	}
+	if in.uptime, err = meter.Float64ObservableGauge("system.uptime", metric.WithUnit("s"), metric.WithDescription("Time since the host booted")); err != nil {
 		return nil, nil, err
 	}
 	if in.memoryUsage, err = meter.Int64ObservableGauge("system.memory.usage", metric.WithUnit("By"), metric.WithDescription("Memory in use (state used) or available (state free)")); err != nil {
@@ -92,7 +104,8 @@ func newInstruments(meter metric.Meter) (*instruments, []metric.Observable, erro
 		return nil, nil, err
 	}
 	observables := []metric.Observable{
-		in.cpuUtilization, in.memoryUsage, in.memoryLimit, in.pagingUsage, in.loadAverage1m, in.loadAverage5m, in.loadAverage15m,
+		in.cpuUtilization, in.cpuTemperature, in.cpuLogicalCount, in.uptime,
+		in.memoryUsage, in.memoryLimit, in.pagingUsage, in.loadAverage1m, in.loadAverage5m, in.loadAverage15m,
 		in.filesystemUsage, in.filesystemInodesTotal, in.filesystemInodesFree, in.diskIO, in.networkIO, in.containerCPU, in.containerMemory, in.containerLimit, in.containerNetwork,
 		in.containerDisk, in.checkState,
 	}
@@ -145,6 +158,15 @@ func (e *Exporter) observe(ctx context.Context, o metric.Observer, in *instrumen
 func observeHost(o metric.Observer, in *instruments, h metrics.Host) {
 	if h.CPUPercent != nil {
 		o.ObserveFloat64(in.cpuUtilization, *h.CPUPercent/100)
+	}
+	if h.CPUTempCelsius != nil {
+		o.ObserveFloat64(in.cpuTemperature, *h.CPUTempCelsius, metric.WithAttributes(attribute.String("hw.id", "cpu"), attribute.String("hw.sensor_location", "cpu")))
+	}
+	if h.CPUCount != nil {
+		o.ObserveInt64(in.cpuLogicalCount, toInt64(*h.CPUCount))
+	}
+	if h.UptimeSeconds != nil {
+		o.ObserveFloat64(in.uptime, float64(*h.UptimeSeconds))
 	}
 	if h.MemoryTotal != nil && h.MemoryAvailable != nil {
 		total, available := *h.MemoryTotal, *h.MemoryAvailable

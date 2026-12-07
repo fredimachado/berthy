@@ -34,6 +34,9 @@ func (h *LinuxHost) Read(ctx context.Context) Host {
 		}
 	}
 	read("/proc/stat", func(lines []string) error {
+		if n := countCPUs(lines); n > 0 {
+			out.CPUCount = ptr(n)
+		}
 		if len(lines) == 0 {
 			return fmt.Errorf("missing cpu")
 		}
@@ -95,6 +98,17 @@ func (h *LinuxHost) Read(ctx context.Context) Host {
 		}
 		return nil
 	})
+	read("/proc/uptime", func(lines []string) error {
+		seconds, err := parseUptime(lines)
+		if err != nil {
+			return err
+		}
+		out.UptimeSeconds = ptr(seconds)
+		return nil
+	})
+	if v, ok := cpuTemperature(os.DirFS("/sys")); ok {
+		out.CPUTempCelsius = &v
+	}
 	read("/proc/diskstats", func(lines []string) error {
 		rd, wr, err := sumDiskstats(lines, isPartitionDevice)
 		if err != nil {
