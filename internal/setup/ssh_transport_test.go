@@ -83,6 +83,16 @@ func TestSSHKeepaliveTimeoutUsesSafeDiagnostic(t *testing.T) {
 	}
 }
 
+func TestSSHRefusedKeyLoginNamesTheGuide(t *testing.T) {
+	r := fakeSSH(t, `echo 'ops@s1: Permission denied (publickey,password). private-secret' >&2; echo private-out; exit 255`)
+	_, err := Connect(context.Background(), r)
+	want := `could not run commands on ops@s1: SSH connection to ops@s1 failed: Permission denied: the server refused key login, and setup never types a password; see "Log in with a key, and sudo without a password" in the user guide`
+	var transport *SSHTransportError
+	if !errors.As(err, &transport) || err.Error() != want || strings.Contains(err.Error(), "private") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestSudoProbeConnectionFailure(t *testing.T) {
 	r := fakeSSH(t, `case "$*" in *"sudo -n true"*) exit 255;; *) printf '1000\nops\n';; esac`)
 	_, err := Connect(context.Background(), r)
