@@ -175,6 +175,8 @@ func (r *SSH) run(ctx context.Context, sudo bool, script string, stdin io.Reader
 	switch {
 	case strings.Contains(string(res.Stderr), "Host key verification failed"):
 		reason = ": Host key verification failed; connect once with ssh " + r.Dest + " to check and accept the server's host key"
+	case strings.Contains(string(res.Stderr), "Permission denied ("):
+		reason = ": Permission denied: the server refused key login, and setup never types a password; " + loginGuide
 	case strings.Contains(string(res.Stderr), "Connection refused"):
 		reason = ": Connection refused"
 	case strings.Contains(string(res.Stderr), "Connection timed out") || strings.Contains(string(res.Stderr), "Operation timed out") ||
@@ -256,6 +258,10 @@ type Login struct {
 	Sudo bool
 }
 
+// loginGuide names the user guide section that sets up key login and sudo without a password. Hints name the
+// section, not a URL: the website's page addresses are not part of this repository.
+const loginGuide = `see "Log in with a key, and sudo without a password" in the user guide`
+
 const loginScript = `uid=$(id -u) || exit 1
 user=$(id -un) || exit 1
 if [ "$uid" != 0 ]; then
@@ -271,7 +277,7 @@ func Connect(ctx context.Context, r Runner) (Login, error) {
 		return Login{}, fmt.Errorf("could not run commands on %s: %w", r.Target(), err)
 	}
 	if res.Code == 10 {
-		return Login{}, errors.New("the account must be root or able to run sudo without a password")
+		return Login{}, errors.New("the account must be root or able to run sudo without a password; " + loginGuide)
 	}
 	if res.Code != 0 {
 		return Login{}, fmt.Errorf("could not run commands on %s: %s", r.Target(), failureText(res))

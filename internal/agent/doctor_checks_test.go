@@ -31,8 +31,16 @@ func doctorDocker(t *testing.T, networks map[string]string) (*engine.Engine, fun
 	return doctorDockerContainers(t, networks, "[]")
 }
 
+const doctorInfoDefault = `{"LoggingDriver":"json-file","Swarm":{"ControlAvailable":true,"LocalNodeState":"active"}}`
+
 // doctorDockerContainers is doctorDocker whose containers route answers containers, the JSON of the running containers.
 func doctorDockerContainers(t *testing.T, networks map[string]string, containers string) (*engine.Engine, func() []string) {
+	t.Helper()
+	return doctorDockerWithInfo(t, networks, containers, doctorInfoDefault)
+}
+
+// doctorDockerWithInfo is doctorDockerContainers with a chosen /info body.
+func doctorDockerWithInfo(t *testing.T, networks map[string]string, containers, info string) (*engine.Engine, func() []string) {
 	t.Helper()
 	// The directory is short on purpose: a Unix socket path holds about 108 bytes, and a test's temporary directory can be longer.
 	dir, err := os.MkdirTemp("", "bd")
@@ -52,7 +60,7 @@ func doctorDockerContainers(t *testing.T, networks map[string]string, containers
 		case r.URL.Path == "/version":
 			w.Write([]byte(`{"ApiVersion":"1.50","MinAPIVersion":"1.24"}`))
 		case r.URL.Path == "/v1.44/info":
-			w.Write([]byte(`{"LoggingDriver":"json-file","Swarm":{"ControlAvailable":true,"LocalNodeState":"active"}}`))
+			w.Write([]byte(info))
 		case r.URL.Path == "/v1.44/containers/json":
 			w.Write([]byte(containers))
 		case strings.HasPrefix(r.URL.Path, "/v1.44/networks/"):
@@ -117,6 +125,32 @@ func TestDoctorNetworkIsOKForAnAttachableSwarmOverlay(t *testing.T) {
 	c, ok := findCheck(doctorChecks(t, NewDeploymentHandler(doctorConfig("lab-net"), e, nil, nil)), "network")
 	if !ok || !c.OK || !c.Critical || c.Detail != "lab-net" {
 		t.Fatalf("network: %+v found %v", c, ok)
+	}
+}
+
+func TestDoctorWarnsWhenDockerCannotLimitMemory(t *testing.T) {
+	const detail = "Docker cannot limit memory on this server, so resources.memory is not enforced; turn on the kernel's memory cgroup (Step 1 of the user guide shows how on a Raspberry Pi)"
+	for _, tc := range []struct {
+		name, info string
+		want       bool
+	}{
+		{"false", `{"MemoryLimit":false,"Swarm":{"ControlAvailable":true,"LocalNodeState":"active"}}`, true},
+		{"true", `{"MemoryLimit":true,"Swarm":{"ControlAvailable":true,"LocalNodeState":"active"}}`, false},
+		{"absent", doctorInfoDefault, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := doctorDockerWithInfo(t, map[string]string{"lab-net": attachableOverlay}, "[]", tc.info)
+			c, ok := findCheck(doctorChecks(t, NewDeploymentHandler(doctorConfig("lab-net"), e, nil, nil)), "memory_limit")
+			if tc.want {
+				if !ok || c.OK || c.Critical || c.Detail != detail {
+					t.Fatalf("memory_limit: %+v found %v", c, ok)
+				}
+				return
+			}
+			if ok {
+				t.Fatalf("unexpected memory_limit: %+v", c)
+			}
+		})
 	}
 }
 

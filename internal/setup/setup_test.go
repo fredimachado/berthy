@@ -321,7 +321,7 @@ func TestSudoRefusedFailsConnect(t *testing.T) {
 	if ok || lastResult(got).Step != "connect" || lastResult(got).Status != StatusFailed {
 		t.Fatalf("got %+v ok=%v", got, ok)
 	}
-	if want := "the account must be root or able to run sudo without a password"; lastResult(got).Detail != want {
+	if want := `the account must be root or able to run sudo without a password; see "Log in with a key, and sudo without a password" in the user guide`; lastResult(got).Detail != want {
 		t.Fatalf("detail = %q", lastResult(got).Detail)
 	}
 	if len(got) != 1 {
