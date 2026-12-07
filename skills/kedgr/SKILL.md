@@ -266,7 +266,9 @@ nothing. You can run it from start to finish.
 The server needs systemd, a private address, and an account that is root or
 has sudo without a password prompt. Setup uses the `ssh` on this machine with
 the person's keys, and never takes a password. Run it from the repository root
-so it reads the project, the network and `protected` from the manifest.
+so it reads the project, the network and `protected` from the manifest. If SSH
+needs a password or sudo asks for one, the person fixes that first: the user
+guide's section "Log in with a key, and sudo without a password" shows how.
 
 1. Preview it:
    `kedgr setup -e ENV --host USER@SERVER --listen PRIVATE_ADDRESS:7710 --dry-run`.

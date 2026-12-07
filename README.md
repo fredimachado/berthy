@@ -36,7 +36,7 @@ Kedgr makes choices so that you do not have to. If you disagree with several of 
 
 ## Quick start
 
-You need a Linux server with systemd (amd64 or arm64), a private address on it, and an account that is `root` or has passwordless `sudo`. Setup does not create the server, its firewall or your VPN. Read the [user guide](docs/user-guide.md#step-1-prepare-a-server-and-set-it-up) before you point it at a server you care about.
+You need a Linux server with systemd (amd64 or arm64), a private address on it, and an account that is `root` or has passwordless `sudo`, and SSH key login to that account: setup never types a password ([how to set both up](docs/user-guide.md#log-in-with-a-key-and-sudo-without-a-password)). Setup does not create the server, its firewall or your VPN. Read the [user guide](docs/user-guide.md#step-1-prepare-a-server-and-set-it-up) before you point it at a server you care about.
 
 **1. Install the CLI** from the [release](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0). The files are named `kedgr-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `kedgr-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
 
