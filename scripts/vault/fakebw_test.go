@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -101,11 +103,22 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if len(operands) != 1 || !slices.Contains([]string{"status", "sync", "encode"}, operands[0]) {
+	command := strings.Join(operands[:min(2, len(operands))], " ")
+	if !slices.Contains([]string{"status", "sync", "encode", "list folders", "list items", "create folder",
+		"create item", "create attachment", "get attachment"}, command) {
 		violate("unsupported bw command")
 		return 99
 	}
-	command := operands[0]
+	status := st.Status
+	if status == "" {
+		status = "locked"
+		if os.Getenv("BW_SESSION") == st.Session {
+			status = "unlocked"
+		}
+	}
+	if len(operands) >= 2 && status != "unlocked" {
+		return fakeBWFailure(fakeFailure{Stderr: "Vault is locked."}, stdout, stderr)
+	}
 	if failure, found := st.Fail[command]; found {
 		return fakeBWFailure(failure, stdout, stderr)
 	}
@@ -115,13 +128,6 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch command {
 	case "status":
-		status := st.Status
-		if status == "" {
-			status = "locked"
-			if os.Getenv("BW_SESSION") == st.Session {
-				status = "unlocked"
-			}
-		}
 		data := map[string]string{"serverUrl": "https://vault.invalid", "status": status}
 		if err := json.NewEncoder(stdout).Encode(data); err != nil {
 			violate("bw could not write status")
@@ -140,8 +146,161 @@ func fakeBW(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			violate("bw could not encode stdin")
 			return 99
 		}
+	default:
+		if err := fakeVaultCommand(&st, filepath.Join(dir, "state.json"), command, operands[2:], stdin, stdout, violate); err != nil {
+			violate(err.Error())
+			return 99
+		}
 	}
 	return 0
+}
+
+func fakeVaultCommand(st *fakeState, statePath, command string, args []string, stdin io.Reader, stdout io.Writer, violate func(string)) error {
+	respond := json.NewEncoder(stdout).Encode
+	switch command {
+	case "list folders", "list items":
+		if len(args) != 2 || args[0] != "--search" {
+			return fmt.Errorf("%s needs --search", command)
+		}
+		matches := func(name string) bool {
+			return strings.Contains(strings.ToLower(name), strings.ToLower(args[1]))
+		}
+		found := []map[string]any{}
+		if command == "list folders" {
+			for _, folder := range st.Folders {
+				if matches(folder.Name) {
+					found = append(found, map[string]any{"id": folder.ID, "name": folder.Name})
+				}
+			}
+		} else {
+			for _, item := range st.Items {
+				name, _ := item["name"].(string)
+				if matches(name) {
+					found = append(found, withoutNulls(item))
+				}
+			}
+		}
+		return respond(found)
+	case "create folder", "create item":
+		if len(args) != 0 {
+			return fmt.Errorf("%s expects only stdin", command)
+		}
+		var payload map[string]any
+		data, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, stdin))
+		if err != nil || json.Unmarshal(data, &payload) != nil || payload == nil {
+			return fmt.Errorf("%s needs base64-encoded JSON object", command)
+		}
+		st.NextID++
+		if command == "create folder" {
+			name, ok := payload["name"].(string)
+			if !ok {
+				return fmt.Errorf("create folder needs a name")
+			}
+			id := fmt.Sprintf("folder-%d", st.NextID)
+			st.Folders = append(st.Folders, fakeFolder{ID: id, Name: name})
+			payload = map[string]any{"id": id, "name": name}
+		} else {
+			keys := []string{"organizationId", "folderId", "type", "name", "notes", "favorite",
+				"fields", "login", "secureNote", "card", "identity", "reprompt"}
+			if len(payload) != len(keys) || slices.ContainsFunc(keys, func(key string) bool {
+				_, present := payload[key]
+				return !present
+			}) {
+				violate("create item needs all 12 request keys")
+			}
+			payload["id"] = fmt.Sprintf("item-%d", st.NextID)
+			st.Items = append(st.Items, payload)
+		}
+		if err := st.write(statePath); err != nil {
+			return err
+		}
+		return respond(withoutNulls(payload))
+	case "create attachment":
+		if len(args) != 4 || args[0] != "--file" || args[2] != "--itemid" {
+			return fmt.Errorf("create attachment needs --file and --itemid")
+		}
+		item := st.item(args[3])
+		if item == nil {
+			return fmt.Errorf("cannot attach to missing item")
+		}
+		data, err := os.ReadFile(args[1])
+		if err != nil {
+			return err
+		}
+		st.NextID++
+		id := fmt.Sprintf("att-%d", st.NextID)
+		size := strconv.Itoa(len(data) + 65)
+		attachments, _ := item["attachments"].([]any)
+		item["attachments"] = append(attachments, map[string]any{
+			"id": id, "fileName": filepath.Base(args[1]), "size": size, "sizeName": size + " Bytes",
+			"url": "https://vault.invalid/attachments/" + id,
+		})
+		if st.Blobs == nil {
+			st.Blobs = make(map[string][]byte)
+		}
+		st.Blobs[id] = data
+		if err := st.write(statePath); err != nil {
+			return err
+		}
+		return respond(withoutNulls(item))
+	case "get attachment":
+		if len(args) != 5 || args[1] != "--itemid" || args[3] != "--output" {
+			return fmt.Errorf("get attachment needs an ID, --itemid and --output")
+		}
+		out := args[4]
+		if filepath.Base(out) == out {
+			violate("get attachment output needs a path separator")
+		}
+		item := st.item(args[2])
+		attachments, _ := item["attachments"].([]any)
+		for _, entry := range attachments {
+			att, _ := entry.(map[string]any)
+			if att["id"] != args[0] {
+				continue
+			}
+			data, ok := st.Blobs[args[0]]
+			if !ok {
+				break
+			}
+			name, _ := att["fileName"].(string)
+			if st.Corrupt[name] && len(data) > 0 {
+				data[0] ^= 1
+			}
+			if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(out, data, 0o600); err != nil {
+				return err
+			}
+			fmt.Fprintln(stdout, "Saved "+out)
+			return nil
+		}
+		return fmt.Errorf("attachment missing from fixture")
+	}
+	return fmt.Errorf("unsupported vault command")
+}
+
+func withoutNulls(item map[string]any) map[string]any {
+	output := maps.Clone(item)
+	maps.DeleteFunc(output, func(_ string, value any) bool { return value == nil })
+	return output
+}
+
+func (st *fakeState) write(path string) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func (st *fakeState) item(id string) map[string]any {
+	for _, item := range st.Items {
+		if item["id"] == id {
+			return item
+		}
+	}
+	return nil
 }
 
 func fakeBWFailure(failure fakeFailure, stdout, stderr io.Writer) int {
