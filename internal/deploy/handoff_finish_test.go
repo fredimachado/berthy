@@ -368,6 +368,7 @@ func TestDoneNeedsTheAppsOwnHandoffStart(t *testing.T) {
 	f.docker.containers[0].ImageID = "id-moved-tag"
 	wantConflict(t, "done off the pin", f.done(op.ID), string(errDoneOperation))
 	f.runningOnPins()
+	wantConflict(t, "done with the deploy once a start ran", f.done(deployOp.ID), string(errDoneOperation))
 	if err := f.done(op.ID); err != nil {
 		t.Fatalf("done: %v", err)
 	}
@@ -393,6 +394,9 @@ func TestDoneRefusesAFailedOrEarlierStart(t *testing.T) {
 	}
 	f.runningOnPins()
 	wantConflict(t, "done with a failed start", f.done(failed.ID), string(errDoneOperation))
+	if _, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); reconcile != "" {
+		t.Fatalf("a failed start is offered as reconcile %q", reconcile)
+	}
 
 	f.runner.mu.Lock()
 	f.runner.upErr = nil
@@ -432,6 +436,17 @@ func TestConfirmRunningAppWithoutRollback(t *testing.T) {
 	if _, ok, err := f.ctrl.Store.Handoff(context.Background()); err != nil || ok {
 		t.Fatalf("row %v %v, want the restore ended", ok, err)
 	}
+
+	// On an arrived target the row stays, and shows the app done but not restarted.
+	arrived := newStartFixture(t, false)
+	arrived.recordMove(state.HandoffArrived, state.HandoffTarget)
+	arrived.runningOnPins()
+	if err := arrived.done(""); err != nil {
+		t.Fatalf("confirm on the target: %v", err)
+	}
+	if got := arrived.recordedApp(); !got.Done || got.Restarted {
+		t.Fatalf("app %+v, want it done and not restarted", got)
+	}
 }
 
 // A reset takes back the done mark of an arrived target's app only when its workload is lost: it is refused while the app
@@ -466,6 +481,9 @@ func TestResetLostDoneWorkload(t *testing.T) {
 	}
 	f.runningOnPins()
 	wantConflict(t, "done with the start before the reset", f.done(op.ID), string(errDoneOperation))
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); !running || reconcile != "" {
+		t.Fatalf("after the reset: running %t, reconcile %q, want the old start not offered", running, reconcile)
+	}
 }
 
 // A stateful Compose app's handoff start that succeeded with no done posted is named as the app's Reconcile while its
