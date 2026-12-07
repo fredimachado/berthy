@@ -125,6 +125,27 @@ func TestHandoffPullIsAnOperation(t *testing.T) {
 			t.Fatalf("app %s not marked pulled", a.Name)
 		}
 	}
+	// A later pull, as a rerun of the move sends, skips every app marked pulled: it reads no image again.
+	f.docker.mu.Lock()
+	f.docker.local, f.docker.pulls = map[string]bool{}, nil
+	f.docker.mu.Unlock()
+	synctest.Test(t, func(t *testing.T) {
+		op, err := f.ctrl.HandoffPull(t.Context(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "pull-again"}}, f.attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		if err := f.ctrl.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if op, err = f.store.Operation(ctx, op.ID); err != nil || op.State != "succeeded" {
+			t.Fatalf("second pull %+v %v", op, err)
+		}
+	})
+	if len(f.docker.pulls) != 0 {
+		t.Fatalf("a second pull pulled %v, want nothing: every app is marked pulled", f.docker.pulls)
+	}
 }
 
 // A failed pull fails the operation with fixed text and marks nothing pulled for that app.
