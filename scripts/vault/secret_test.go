@@ -687,7 +687,9 @@ func TestNewReplaceRotates(t *testing.T) {
 	testKeysScripts(t, func(t *testing.T, s script) {
 		old := randomValue()
 		a, c := hiddenField("A", randomValue()), hiddenField("C", randomValue())
-		note := secretsNote("note-1", a, hiddenField("DB_PASSWORD", old), c)
+		// A culture-aware comparison ignores the soft hyphen, so it would treat this field as DB_PASSWORD.
+		softHyphen := hiddenField("DB\u00ad_PASSWORD", randomValue())
+		note := secretsNote("note-1", a, hiddenField("DB_PASSWORD", old), softHyphen, c)
 		note["notes"], note["folderId"] = "my own notes", "folder-9"
 		note["attachments"] = []any{map[string]any{"id": "att-1", "fileName": "x.key", "size": "97"}}
 		e := newEnv(t, fakeState{Items: []map[string]any{note}, Folders: []fakeFolder{{ID: "folder-9", Name: "Mine"}},
@@ -698,7 +700,7 @@ func TestNewReplaceRotates(t *testing.T) {
 			t.Fatalf("value was not rotated to a new hex value")
 		}
 		after := secretsNoteIn(t, got.state)
-		wantFields := []any{a, c, map[string]any{"name": "DB_PASSWORD", "value": value, "type": float64(1)}}
+		wantFields := []any{a, softHyphen, c, map[string]any{"name": "DB_PASSWORD", "value": value, "type": float64(1)}}
 		if !reflect.DeepEqual(after["fields"], wantFields) {
 			t.Errorf("fields %v; want the others kept in order and the new value last", after["fields"])
 		}

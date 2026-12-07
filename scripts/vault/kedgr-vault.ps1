@@ -687,7 +687,10 @@ function Invoke-SecretNew([string[]]$Rest) {
         $field = [ordered]@{name = $name; value = $value; type = 1}
         if ($items.Count -eq 1) {
             $item = ConvertTo-EditableItem $items[0]
-            $item['fields'] = @(@($fields | Where-Object { $_['name'] -cne $name }) + @($field))
+            # Ordinal, as the field count above: -cne is culture-aware and ignores characters such as a soft hyphen.
+            $item['fields'] = @(@($fields | Where-Object {
+                -not ($_['name'] -is [string] -and [string]::Equals($_['name'], $name, [StringComparison]::Ordinal))
+            }) + @($field))
             $json = ConvertTo-Json -InputObject $item -Depth 10 -Compress
             $encoded = Invoke-Bw 'encode the request' @('encode') $json
             $json = $null
