@@ -217,7 +217,9 @@ func TestHandoffPullRefusesAnIncompleteInspect(t *testing.T) {
 // incompleteInspect answers every image inspect with 200 and {}, which decodes to an image with no ID.
 type incompleteInspect struct{ *positiveEngine }
 
-func (incompleteInspect) InspectImage(context.Context, string) (engine.Image, error) { return engine.Image{}, nil }
+func (incompleteInspect) InspectImage(context.Context, string) (engine.Image, error) {
+	return engine.Image{}, nil
+}
 
 // The same incomplete inspect means two things: an ordinary deploy carries on with the reference it prepared, as it
 // always did, while a move, which must know the image is held, refuses it (review S4-F9).
