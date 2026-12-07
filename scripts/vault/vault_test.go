@@ -1004,6 +1004,126 @@ func TestKeysFolderOptions(t *testing.T) {
 	})
 }
 
+func TestKeysChecksBwIds(t *testing.T) {
+	t.Parallel()
+	const note = "kedgr shop/prod key"
+	file := keycopy.FileName(scope.ID{Project: "shop", Environment: "prod"}, oldKeyID)
+	for _, tc := range []struct {
+		name, id, step string
+		state          fakeState
+	}{
+		{"note-metacharacter", "a&b", "list items", fakeState{
+			Items: []map[string]any{{"id": "a&b", "name": note, "type": 2}},
+		}},
+		{"note-leading-hyphen", "-x", "list items", fakeState{
+			Items: []map[string]any{{"id": "-x", "name": note, "type": 2}},
+		}},
+		{"attachment-metacharacter", "x&calc", "list items", fakeState{
+			Items: []map[string]any{{
+				"id": "seed", "name": note, "type": 2,
+				"attachments": []any{map[string]any{"id": "x&calc", "fileName": file}},
+			}},
+			Blobs: map[string][]byte{"x&calc": make([]byte, 32)},
+		}},
+		{"created-folder", "-f", "create the folder", fakeState{
+			Garbage: map[string]string{"create folder": `{"id":"-f"}`},
+		}},
+		{"attachment-response-item", "a&b", "attach the file", fakeState{
+			Garbage: map[string]string{
+				"create attachment": fmt.Sprintf(`{"id":"a&b","attachments":[{"id":"att-safe","fileName":%q}]}`, file),
+			},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, tc.state)
+				e.keyFile(t, "shop", "prod", oldKeyID, make([]byte, 32))
+				got := e.run(t, s, "keys")
+				for _, call := range got.calls {
+					if slices.Contains(call.Args, tc.id) {
+						t.Errorf("bw was called with invalid id %q", tc.id)
+					}
+				}
+				checkKeysOutput(t, got, 1, file+": not saved: bw could not "+tc.step+" (unexpected output)")
+			})
+		})
+	}
+}
+
+func TestKeysFolderNameStaysOffTheCommandLine(t *testing.T) {
+	t.Parallel()
+	const folder = "R&D %USERNAME%"
+	for _, tc := range []struct {
+		name    string
+		folders []fakeFolder
+		creates int
+	}{
+		{"create", nil, 1},
+		{"reuse", []fakeFolder{{ID: "existing", Name: folder}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{Folders: tc.folders})
+				file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+				got := e.run(t, s, "keys", "--folder", folder)
+				checkKeysOutput(t, got, 0, file+": saved")
+				for _, call := range got.calls {
+					for _, arg := range call.Args {
+						if strings.Contains(arg, "R&D") || strings.Contains(arg, "%USERNAME%") {
+							t.Errorf("folder name reached the bw command line: %q", call.Args)
+						}
+					}
+				}
+				if len(got.state.Folders) != 1 || got.state.Folders[0].Name != folder ||
+					countBWCalls(got.calls, "create", "folder") != tc.creates ||
+					len(got.state.Items) != 1 || got.state.Items[0]["folderId"] != got.state.Folders[0].ID {
+					t.Fatalf("wanted one folder named %q and %d folder creates, got %+v and calls %v",
+						folder, tc.creates, got.state.Folders, got.calls)
+				}
+			})
+		})
+	}
+}
+
+func TestPowerShellThroughCmdShim(t *testing.T) {
+	// Windows runs .cmd shims through cmd.exe. Other platforms have no such shim.
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows cmd.exe")
+	}
+	t.Parallel()
+	shimDir := t.TempDir()
+	wrapper := fmt.Sprintf("@\"%s\" %%*\r\n", fakeBWPath())
+	if err := os.WriteFile(filepath.Join(shimDir, "bw.cmd"), []byte(wrapper), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, reason string
+		code         int
+		attaches     int
+	}{
+		{"safe", "saved", 0, 1},
+		{"unsafe-profile", "not saved: bw could not attach the file (bw.cmd cannot pass an argument safely: use the standalone bw.exe)", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testKeysScripts(t, func(t *testing.T, s script) {
+				e := newEnv(t, fakeState{})
+				e.path = shimDir
+				if tc.name == "unsafe-profile" {
+					e.home = filepath.Join(e.home, "a&b")
+				}
+				file := filepath.Base(e.keyFile(t, "shop", "prod", oldKeyID, randomKey(32)))
+				got := e.run(t, s, "keys")
+				if countBWCalls(got.calls, "create", "attachment") != tc.attaches {
+					t.Errorf("wanted %d create attachment calls, got %v", tc.attaches, got.calls)
+				}
+				checkKeysOutput(t, got, tc.code, file+": "+tc.reason)
+			})
+		})
+	}
+}
+
 func TestKeysOtherBwFailure(t *testing.T) {
 	t.Parallel()
 	const canary = "kedgr-vault-canary-stderr"
