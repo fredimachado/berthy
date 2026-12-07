@@ -35,6 +35,7 @@ type movedFake struct {
 	stateDB    bool
 	probe      state.HandoffProbe
 	probeCode  int
+	edit       func(string) string // rewrites handoff-state's line, when set
 	uploadCode int
 	scripts    []string
 	uploads    [][]byte
@@ -54,6 +55,9 @@ func (f *movedFake) Run(_ context.Context, script string, stdin io.Reader) (Resu
 		return Result{Stdout: []byte(out)}, nil
 	case strings.HasPrefix(script, "# read handoff state"):
 		line, err := EncodeHandoffState(f.probe)
+		if f.edit != nil {
+			line = []byte(f.edit(string(line)))
+		}
 		return Result{Code: f.probeCode, Stdout: line}, err
 	case strings.Contains(script, "handoff-adopt"):
 		_, disk := stdin.(diskInput)
@@ -286,5 +290,25 @@ func TestTokenStepInstallsSourceFileTokens(t *testing.T) {
 	h := cfg.Environments[len(cfg.Environments)-1]
 	if len(h.Tokens) != 2 || h.Tokens[0].Name != "admin" || h.Tokens[1].Name != "claude" || !h.Tokens[1].Agent || h.Tokens[1].Scope != "deploy" {
 		t.Fatalf("hosted tokens %+v, want the moved state's", h.Tokens)
+	}
+}
+
+// A handoff-state line whose volume count is missing, null or misspelled decides nothing: the earlier copy holds imported
+// volumes, and reading the count as zero would replace it. Nothing is uploaded or swapped (review S6-F3).
+func TestMalformedVolumeCountStopsInstall(t *testing.T) {
+	for name, edit := range map[string]func(string) string{
+		"null":       func(l string) string { return strings.Replace(l, `"importing":1`, `"importing":null`, 1) },
+		"misspelled": func(l string) string { return strings.Replace(l, `"importing":1`, `"Importing":1`, 1) },
+		"unknown":    func(l string) string { return strings.Replace(l, `"importing":1`, `"imported":1`, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &movedFake{stateDB: true, probe: parkedCopy(earlierAttempt, 1, 0), edit: edit}
+			if _, _, err := movedSession(f).installMovedState(context.Background()); err == nil || len(f.uploads) != 0 {
+				t.Fatalf("install: %v, %d uploads, want a refusal and no upload", err, len(f.uploads))
+			}
+			if slices.ContainsFunc(f.scripts, func(s string) bool { return strings.Contains(s, "handoff-swap") }) {
+				t.Fatal("a swap ran")
+			}
+		})
 	}
 }

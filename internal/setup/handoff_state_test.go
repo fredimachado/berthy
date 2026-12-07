@@ -36,6 +36,19 @@ func TestHandoffStateLineRoundTrip(t *testing.T) {
 		strings.Replace(string(line), `"attempt":"00112233445566ff"`, `"attempt":"0011"`, 1),
 		strings.Replace(string(line), `"tokens":[`, `"tokens":null,"x":[`, 1),
 		strings.Replace(string(line), `"done":2`, `"done":-2`, 1),
+		// Each decision field by its exact name, never null, never twice (review S6-F3).
+		strings.Replace(string(line), `"done":2`, `"other":2`, 1),
+		strings.Replace(string(line), `"done":2`, `"Done":2`, 1),
+		strings.Replace(string(line), `"done":2`, `"done":null`, 1),
+		strings.Replace(string(line), `"importing":1`, `"importing":null`, 1),
+		strings.Replace(string(line), `"has_row":true`, `"has_row":null`, 1),
+		strings.Replace(string(line), `"phase":"parked"`, `"phase":null`, 1),
+		strings.Replace(string(line), `"key_id":"c42f09266aabacab"`, `"key_id":null`, 1),
+		strings.Replace(string(line), `"agent":true`, `"agent":null`, 1),
+		strings.Replace(string(line), `"agent":true`, `"name":"x"`, 1),
+		strings.Replace(string(line), `"scope":"deploy",`, ``, 1),
+		strings.Replace(string(line), `"purged":3`, `"done":2,"purged":3`, 1),
+		strings.Replace(string(line), `"name":"alice"`, `"name":"alice","name":"bob"`, 1),
 	} {
 		if _, err := decodeHandoffState([]byte(bad)); err != errHandoffState {
 			t.Errorf("decoded %q: %v, want the fixed refusal", bad, err)
