@@ -41,6 +41,8 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
 		{"POST", "/handoff/volumes/demo-lab_data/import", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/discard", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"POST", "/handoff/apps/web/done", apAgentAdmin, `{"attempt":"00112233445566ff","operation":""}`},
+		{"POST", "/handoff/apps/web/reset", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/apps/web/start", apAgentAdmin, `{"attempt":"00112233445566ff","release_id":1,"request_id":"start-1"}`},
 	} {
 		w := f.call(tc.method, tc.path, tc.token, tc.body)
@@ -698,8 +700,8 @@ func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
 func TestHandoffStartRoute(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
 	const attempt = "00112233445566ff"
-	recordAppRelease(t, f.s, "seed", "web", monitoredManifest(""))
-	rel, err := f.s.Applied(t.Context(), "web")
+	recordAppRelease(t, f.s, "seed", "api", monitoredManifest(""))
+	rel, err := f.s.Applied(t.Context(), "api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +709,7 @@ func TestHandoffStartRoute(t *testing.T) {
 	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "web", Release: rel.ID, Digest: rel.Digest, Since: time.Now()}); err != nil {
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "api", Release: rel.ID, Digest: rel.Digest, Since: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	body := func(attempt, id string) string {
@@ -723,12 +725,12 @@ func TestHandoffStartRoute(t *testing.T) {
 		{"a deploy token", apDeployToken, body(attempt, "start-1"), http.StatusForbidden, ""},
 		{"another attempt", apAdminToken, body("ffeeddccbbaa9988", "start-1"), http.StatusConflict, "the move is not starting its apps here"},
 	} {
-		if w := f.call("POST", "/handoff/apps/web/start", tc.token, tc.body); w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+		if w := f.call("POST", "/handoff/apps/api/start", tc.token, tc.body); w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
 			t.Fatalf("%s = %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.text)
 		}
 	}
 	f.noOperation()
-	w := f.call("POST", "/handoff/apps/web/start", apAdminToken, body(attempt, "start-1"))
+	w := f.call("POST", "/handoff/apps/api/start", apAdminToken, body(attempt, "start-1"))
 	var accepted api.OperationAccepted
 	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
 		t.Fatalf("start = %d %s", w.Code, w.Body)
@@ -738,7 +740,56 @@ func TestHandoffStartRoute(t *testing.T) {
 	if err := f.ctrl.Drain(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if op, err := f.s.Operation(ctx, accepted.OperationID); err != nil || op.Kind != "handoff_start" || op.RequestID != "start-1" || op.App != "web" {
-		t.Fatalf("start operation %+v %v, want a handoff_start of web with its request id", op, err)
+	if op, err := f.s.Operation(ctx, accepted.OperationID); err != nil || op.Kind != "handoff_start" || op.RequestID != "start-1" || op.App != "api" {
+		t.Fatalf("start operation %+v %v, want a handoff_start of api with its request id", op, err)
+	}
+}
+
+// POST handoff/apps/{app}/done and .../reset answer the controller's refusals with 409 and its fixed text; a reset of a
+// done app whose workload is gone succeeds, and only an admin token may ask (plan-39 R5-1, R5-2).
+func TestHandoffDoneAndResetRoutes(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	recordAppRelease(t, f.s, "seed", "api", monitoredManifest(""))
+	rel, err := f.s.Applied(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	app := state.HandoffApp{Name: "api", Release: rel.ID, Digest: rel.Digest, Since: time.Now()}
+	if err := f.s.SetHandoffAppForTest(t.Context(), app); err != nil {
+		t.Fatal(err)
+	}
+	attemptBody := `{"attempt":"` + attempt + `"}`
+	for _, tc := range []struct {
+		name, path, token, body string
+		status                  int
+		text                    string
+	}{
+		{"confirm a stopped app", "/handoff/apps/api/done", apAdminToken, `{"attempt":"` + attempt + `","operation":""}`, http.StatusConflict, "an app of the environment is not running on this server"},
+		{"done with another operation", "/handoff/apps/api/done", apAdminToken, `{"attempt":"` + attempt + `","operation":"00000000000000000000000000000000"}`, http.StatusConflict, "the operation did not start the app from its recorded release"},
+		{"done with an unknown key", "/handoff/apps/api/done", apAdminToken, `{"attempt":"` + attempt + `","operation":"","extra":1}`, http.StatusBadRequest, "invalid request"},
+		{"done with a deploy token", "/handoff/apps/api/done", apDeployToken, `{"attempt":"` + attempt + `","operation":""}`, http.StatusForbidden, ""},
+		{"reset an app not done", "/handoff/apps/api/reset", apAdminToken, attemptBody, http.StatusConflict, "the app is not marked done"},
+		{"reset for another attempt", "/handoff/apps/api/reset", apAdminToken, `{"attempt":"ffeeddccbbaa9988"}`, http.StatusConflict, "the move is not starting its apps here"},
+	} {
+		if w := f.call("POST", tc.path, tc.token, tc.body); w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+			t.Fatalf("%s = %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.text)
+		}
+	}
+	app.Done = true
+	if err := f.s.SetHandoffAppForTest(t.Context(), app); err != nil {
+		t.Fatal(err)
+	}
+	// api has no service bound, so its workload is gone.
+	if w := f.call("POST", "/handoff/apps/api/reset", apAdminToken, attemptBody); w.Code != http.StatusNoContent {
+		t.Fatalf("reset = %d %s", w.Code, w.Body)
+	}
+	apps, err := f.s.HandoffApps(t.Context())
+	if err != nil || len(apps) != 1 || apps[0].Done {
+		t.Fatalf("apps %+v %v, want api no longer done", apps, err)
 	}
 }

@@ -228,6 +228,48 @@ func (rt *routeRuntime) handleStart(call routeCall, read readRouteBody[api.Hando
 	rt.writeAccepted(call, op)
 }
 
+// handleAppDone marks a recorded app started on a restoring source or an arrived target. On a source the last app ends the
+// move, so the service workers may run again.
+func (rt *routeRuntime) handleAppDone(call routeCall, read readRouteBody[api.HandoffDone]) {
+	w, ctx, d, app := call.w, call.r.Context(), rt.d, call.rest[2]
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	if err := d.HandoffAppDone(ctx, call.stateActor(), body.Attempt, app, body.Operation); err != nil {
+		operationError(w, err)
+		return
+	}
+	if d.HandoffChanged != nil {
+		d.HandoffChanged(ctx)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleAppReset takes back the done mark of an arrived target's app whose workload is lost.
+func (rt *routeRuntime) handleAppReset(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w, app := call.w, call.rest[2]
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	if err := rt.d.HandoffAppReset(call.r.Context(), call.stateActor(), body.Attempt, app); err != nil {
+		operationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleResume gives up a move that has not passed its fence: the apps start again through handoff starts, and the service
 // workers run again.
 func (rt *routeRuntime) handleResume(call routeCall, read readRouteBody[api.HandoffAttempt]) {

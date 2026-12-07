@@ -97,6 +97,13 @@ type HandoffStart struct {
 	RequestID string `json:"request_id"`
 }
 
+// HandoffDone is POST handoff/apps/{app}/done: mark the recorded app started for the move Attempt, by Operation, the
+// handoff start that restarted it, or with Operation "" because it runs already.
+type HandoffDone struct {
+	Attempt   string `json:"attempt"`
+	Operation string `json:"operation"`
+}
+
 // HandoffAttempt names the move a request acts on: resume, and later discard and purge.
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`
