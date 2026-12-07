@@ -548,8 +548,8 @@ func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 		_ = os.RemoveAll(dir)
 	}()
 	engine2 := engine.New(path, "test")
-	c.Engine = engine2
-	c.Hosts = hostOf(engine2)
+	c.Engine = engine2.Cluster()
+	c.Hosts = EngineHosts(engine2.Hosts())
 
 	// A run always has its time limit as a deadline; this one is far off, and the cancel ends the run.
 	runCtx, cancel := context.WithCancelCause(context.Background())

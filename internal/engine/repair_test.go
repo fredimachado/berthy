@@ -12,7 +12,7 @@ import (
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-func fakeEngine(f transportFunc) *Engine                                  { return &Engine{client: &http.Client{Transport: f}} }
+func fakeEngine(f transportFunc) *testDocker                              { return testEngine(&http.Client{Transport: f}) }
 func response(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Status: fmt.Sprint(status), Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
 }

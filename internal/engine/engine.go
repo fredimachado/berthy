@@ -21,20 +21,42 @@ import (
 // dialFunc opens one connection to Docker. The HTTP client and an exec or attach session both use it.
 type dialFunc func(ctx context.Context) (net.Conn, error)
 
+// Engine is the agent's view of Docker: the cluster's manager, and the host of each server, which it hands out only by the
+// server's name through Hosts. It is no Host itself.
 type Engine struct {
-	client *http.Client
+	manager *manager
+	// docker is the connection to the agent server's daemon, the one host Hosts names.
+	docker *client
+	// hosts is the lookup of each server's host. Only Hosts builds it, once, so every reader of the lookup shares it,
+	// including an Engine built without New.
+	hostsOnce sync.Once
+	hosts     *Hosts
+	// server names the agent's server. New sets it.
+	server string
+}
+
+// client is one connection to a Docker daemon's API. The manager and the daemon of the agent's server share it.
+type client struct {
+	http *http.Client
 	// dial opens every connection to Docker: the HTTP client's and an exec or attach session's.
 	dial dialFunc
+}
+
+// manager is the Swarm manager API of the agent's cluster, which the agent's daemon serves.
+type manager struct {
+	*client
 	// hub reads Docker's event feed for the callers of Watch. It is set by NewEventHub before anything watches; nil means no
 	// events, and callers poll.
 	hub *EventHub
-	// hosts holds this Engine as the one host of the agent's server. Only Hosts builds it, once, so every reader of the
-	// lookup shares it, including an Engine built without New.
-	hostsOnce sync.Once
-	hosts     *Hosts
-	// server names the agent's server, the one this Engine is the host of. New sets it.
-	server string
 }
+
+// daemon is one server's Docker daemon: its containers, images, volumes and its own state.
+type daemon struct{ *client }
+
+var (
+	_ Cluster = (*manager)(nil)
+	_ Host    = (*daemon)(nil)
+)
 
 // agentServerName names the agent's server in an Engine built without New, as the tests of this package build one.
 const agentServerName = "agent"
@@ -58,10 +80,10 @@ func New(socket, server string) *Engine {
 
 // Cluster is the engine's Swarm manager API. A nil Engine has none.
 func (e *Engine) Cluster() Cluster {
-	if e == nil {
+	if e == nil || e.manager == nil {
 		return nil
 	}
-	return e
+	return e.manager
 }
 
 // Hosts is the engine's lookup of each server's Docker host.
@@ -71,7 +93,7 @@ func (e *Engine) Hosts() *Hosts {
 	}
 	e.hostsOnce.Do(func() {
 		server := cmp.Or(e.server, agentServerName)
-		e.hosts = &Hosts{agent: server, byName: map[string]Host{server: e}}
+		e.hosts = &Hosts{agent: server, byName: map[string]Host{server: &daemon{client: e.docker}}}
 	})
 	return e.hosts
 }
@@ -81,9 +103,14 @@ func newEngine(dial dialFunc) *Engine {
 	tr := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dial(ctx)
 	}}
-	return &Engine{client: &http.Client{Transport: tr, Timeout: 5 * time.Second}, dial: dial}
+	return engineOf(&client{http: &http.Client{Transport: tr, Timeout: 5 * time.Second}, dial: dial})
 }
-func (e *Engine) Get(ctx context.Context, path string, out any) error {
+
+// engineOf is the Engine whose manager and agent server's daemon both use c.
+func engineOf(c *client) *Engine {
+	return &Engine{manager: &manager{client: c}, docker: c}
+}
+func (e *client) get(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker"+func() string {
 		if path == "/version" {
 			return ""
@@ -93,7 +120,7 @@ func (e *Engine) Get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	resp, err := doDocker(e.client, req)
+	resp, err := doDocker(e.http, req)
 	if err != nil {
 		return fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}
@@ -118,11 +145,11 @@ type PublishedPort struct {
 
 // PublishedPorts returns the ports that the running containers publish on the host. A port that a container exposes without
 // publishing has no PublicPort, and is left out.
-func (e *Engine) PublishedPorts(ctx context.Context) ([]PublishedPort, error) {
+func (e *daemon) PublishedPorts(ctx context.Context) ([]PublishedPort, error) {
 	var containers []struct {
 		Ports []PublishedPort
 	}
-	if err := e.Get(ctx, "/containers/json", &containers); err != nil {
+	if err := e.get(ctx, "/containers/json", &containers); err != nil {
 		return nil, err
 	}
 	var out []PublishedPort
@@ -198,7 +225,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 			return nil, err
 		}
 	}
-	swarm, taskNodes, err := e.swarmApps(ctx)
+	swarm, taskNodes, err := e.manager.swarmApps(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -287,20 +314,20 @@ func addComposeApp(apps map[string]*api.App, c api.App) {
 }
 
 // SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details.
-func (e *Engine) SwarmApps(ctx context.Context) ([]api.App, error) {
+func (e *manager) SwarmApps(ctx context.Context) ([]api.App, error) {
 	apps, _, err := e.swarmApps(ctx)
 	return apps, err
 }
 
 // swarmApps lists each service with its active tasks, and the node ID of each listed task. A task that Swarm has not placed
 // yet has an empty node ID.
-func (e *Engine) swarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
+func (e *manager) swarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
 	var ss []service
-	if err := e.Get(ctx, "/services", &ss); err != nil {
+	if err := e.get(ctx, "/services", &ss); err != nil {
 		var info struct {
 			Swarm struct{ ControlAvailable bool }
 		}
-		if x := e.Get(ctx, "/info", &info); x != nil {
+		if x := e.get(ctx, "/info", &info); x != nil {
 			return nil, nil, x
 		}
 		if !info.Swarm.ControlAvailable {
@@ -310,7 +337,7 @@ func (e *Engine) swarmApps(ctx context.Context) ([]api.App, map[string]string, e
 	}
 	var tasks []task
 	if len(ss) > 0 {
-		if err := e.Get(ctx, "/tasks", &tasks); err != nil {
+		if err := e.get(ctx, "/tasks", &tasks); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -338,9 +365,9 @@ func (e *Engine) swarmApps(ctx context.Context) ([]api.App, map[string]string, e
 }
 
 // ReplicaInventory lists the daemon's containers once: its Compose apps, and the container of each Swarm task it runs.
-func (e *Engine) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
+func (e *daemon) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
 	var cs []container
-	if err := e.Get(ctx, "/containers/json?all=1", &cs); err != nil {
+	if err := e.get(ctx, "/containers/json?all=1", &cs); err != nil {
 		return HostReplicas{}, err
 	}
 	inv := HostReplicas{TaskContainers: map[string]string{}}
@@ -396,7 +423,7 @@ func activeTask(t task) bool {
 // out after a failure or a dead context: details then fails fast in e.Get, so a
 // parent deadline is reported as an error instead of being skipped. A container
 // this daemon does not have (404) leaves its replica without details.
-func (e *Engine) FillReplicaDetails(ctx context.Context, targets []*api.Replica) error {
+func (e *daemon) FillReplicaDetails(ctx context.Context, targets []*api.Replica) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	jobs := make(chan *api.Replica)
@@ -426,12 +453,12 @@ func (e *Engine) FillReplicaDetails(ctx context.Context, targets []*api.Replica)
 	wg.Wait()
 	return firstErr
 }
-func (e *Engine) details(ctx context.Context, r *api.Replica) error {
+func (e *client) details(ctx context.Context, r *api.Replica) error {
 	if r.ContainerID == "" {
 		return nil
 	}
 	var d inspect
-	if err := e.Get(ctx, "/containers/"+url.PathEscape(r.ContainerID)+"/json", &d); err != nil {
+	if err := e.get(ctx, "/containers/"+url.PathEscape(r.ContainerID)+"/json", &d); err != nil {
 		if status, ok := err.(*StatusError); ok && status.Code == 404 {
 			return nil
 		}
@@ -448,9 +475,9 @@ func (e *Engine) details(ctx context.Context, r *api.Replica) error {
 	}
 	return nil
 }
-func (e *Engine) Containers(ctx context.Context) ([]metrics.ContainerRef, error) {
+func (e *daemon) Containers(ctx context.Context) ([]metrics.ContainerRef, error) {
 	var cs []container
-	if err := e.Get(ctx, "/containers/json", &cs); err != nil {
+	if err := e.get(ctx, "/containers/json", &cs); err != nil {
 		return nil, err
 	}
 	out := make([]metrics.ContainerRef, 0, len(cs))
@@ -459,7 +486,7 @@ func (e *Engine) Containers(ctx context.Context) ([]metrics.ContainerRef, error)
 	}
 	return out, nil
 }
-func (e *Engine) Stats(ctx context.Context, id string) (metrics.RawContainer, error) {
+func (e *daemon) Stats(ctx context.Context, id string) (metrics.RawContainer, error) {
 	var v struct {
 		CPUStats struct {
 			CPUUsage struct {
@@ -484,7 +511,7 @@ func (e *Engine) Stats(ctx context.Context, id string) (metrics.RawContainer, er
 			} `json:"io_service_bytes_recursive"`
 		} `json:"blkio_stats"`
 	}
-	if err := e.Get(ctx, "/containers/"+url.PathEscape(id)+"/stats?stream=false&one-shot=true", &v); err != nil {
+	if err := e.get(ctx, "/containers/"+url.PathEscape(id)+"/stats?stream=false&one-shot=true", &v); err != nil {
 		return metrics.RawContainer{}, err
 	}
 	if v.CPUStats.CPUUsage.TotalUsage == nil || v.CPUStats.SystemCPUUsage == nil || v.MemoryStats.Usage == nil || v.MemoryStats.Limit == nil {
@@ -512,9 +539,9 @@ func (e *Engine) Stats(ctx context.Context, id string) (metrics.RawContainer, er
 }
 
 // NodeID returns the Swarm node ID of the node the daemon runs on. It fails when the node is not in a swarm.
-func (e *Engine) NodeID(ctx context.Context) (string, error) {
+func (e *daemon) NodeID(ctx context.Context) (string, error) {
 	var info struct{ Swarm struct{ NodeID string } }
-	if err := e.Get(ctx, "/info", &info); err != nil {
+	if err := e.get(ctx, "/info", &info); err != nil {
 		return "", err
 	}
 	if info.Swarm.NodeID == "" {
@@ -525,9 +552,9 @@ func (e *Engine) NodeID(ctx context.Context) (string, error) {
 
 // LoggingDriver returns the daemon's default log driver, as /info reports it ("json-file", "local", "journald", ...). A
 // daemon that reports none is an error, so a caller never takes a missing driver for Docker's default.
-func (e *Engine) LoggingDriver(ctx context.Context) (string, error) {
+func (e *daemon) LoggingDriver(ctx context.Context) (string, error) {
 	var info struct{ LoggingDriver string }
-	if err := e.Get(ctx, "/info", &info); err != nil {
+	if err := e.get(ctx, "/info", &info); err != nil {
 		return "", err
 	}
 	if info.LoggingDriver == "" {
@@ -537,40 +564,40 @@ func (e *Engine) LoggingDriver(ctx context.Context) (string, error) {
 }
 
 // Info reads the daemon's /info.
-func (e *Engine) Info(ctx context.Context) (DaemonInfo, error) {
+func (e *daemon) Info(ctx context.Context) (DaemonInfo, error) {
 	var info DaemonInfo
-	if err := e.Get(ctx, "/info", &info); err != nil {
+	if err := e.get(ctx, "/info", &info); err != nil {
 		return DaemonInfo{}, err
 	}
 	return info, nil
 }
 
 // Version reads the API version range the daemon serves, from /version, which has no API version prefix.
-func (e *Engine) Version(ctx context.Context) (DaemonVersion, error) {
+func (e *daemon) Version(ctx context.Context) (DaemonVersion, error) {
 	var v DaemonVersion
-	if err := e.Get(ctx, "/version", &v); err != nil {
+	if err := e.get(ctx, "/version", &v); err != nil {
 		return DaemonVersion{}, err
 	}
 	return v, nil
 }
 
 // DiskUsage reads the daemon's /system/df.
-func (e *Engine) DiskUsage(ctx context.Context) (api.DockerDisk, error) {
+func (e *daemon) DiskUsage(ctx context.Context) (api.DockerDisk, error) {
 	var d api.DockerDisk
-	if err := e.Get(ctx, "/system/df", &d); err != nil {
+	if err := e.get(ctx, "/system/df", &d); err != nil {
 		return api.DockerDisk{}, err
 	}
 	return d, nil
 }
 
 // ProjectNetworks names the networks that carry the Compose project label of project, even when its files are gone.
-func (e *Engine) ProjectNetworks(ctx context.Context, project string) ([]string, error) {
+func (e *daemon) ProjectNetworks(ctx context.Context, project string) ([]string, error) {
 	filters, err := json.Marshal(map[string][]string{"label": {"com.docker.compose.project=" + project}})
 	if err != nil {
 		return nil, err
 	}
 	var networks []struct{ Name string }
-	if err := e.Get(ctx, "/networks?"+url.Values{"filters": {string(filters)}}.Encode(), &networks); err != nil {
+	if err := e.get(ctx, "/networks?"+url.Values{"filters": {string(filters)}}.Encode(), &networks); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(networks))

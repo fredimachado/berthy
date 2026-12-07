@@ -1484,8 +1484,8 @@ func TestReservationDoesNotReadPeerReleaseHistory(t *testing.T) {
 func TestPruneAndDestroyReportUnreadableForeignHistory(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
 	engine4 := inventoryDocker(t)
-	f.ctrl.Engine = engine4
-	f.ctrl.Hosts = hostOf(engine4)
+	f.ctrl.Engine = engine4.Cluster()
+	f.ctrl.Hosts = deploy.EngineHosts(engine4.Hosts())
 	f.ctrl.Foreign = func(context.Context) (deploy.Foreign, error) {
 		return deploy.Foreign{}, errors.New("peer history broken")
 	}

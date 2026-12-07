@@ -152,7 +152,7 @@ type ComposeContainer struct {
 }
 
 // ComposeContainers lists every container of a Compose project, stopped ones included.
-func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]ComposeContainer, error) {
+func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]ComposeContainer, error) {
 	if !composeProject.MatchString(project) {
 		return nil, fmt.Errorf("invalid Compose project")
 	}
@@ -212,7 +212,7 @@ func (e *Engine) ComposeContainers(ctx context.Context, project string) ([]Compo
 
 // ProjectVolumes lists the names of the volumes Compose created for a project, found by the project label, in name order.
 // A volume the Compose file declares external carries no such label, so it is never listed.
-func (e *Engine) ProjectVolumes(ctx context.Context, project string) ([]string, error) {
+func (e *daemon) ProjectVolumes(ctx context.Context, project string) ([]string, error) {
 	if !composeProject.MatchString(project) {
 		return nil, fmt.Errorf("invalid Compose project")
 	}
@@ -242,7 +242,7 @@ func (e *Engine) ProjectVolumes(ctx context.Context, project string) ([]string, 
 }
 
 // VolumeLabels returns the labels of the named volume, and false when Docker holds no such volume.
-func (e *Engine) VolumeLabels(ctx context.Context, name string) (map[string]string, bool, error) {
+func (e *daemon) VolumeLabels(ctx context.Context, name string) (map[string]string, bool, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return nil, false, err
@@ -268,7 +268,7 @@ type VolumeInfo struct {
 
 // InspectVolume returns the driver, options and labels of a named volume. Docker answers 404 for a volume it does not
 // hold.
-func (e *Engine) InspectVolume(ctx context.Context, name string) (VolumeInfo, error) {
+func (e *daemon) InspectVolume(ctx context.Context, name string) (VolumeInfo, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return VolumeInfo{}, err
@@ -281,7 +281,7 @@ func (e *Engine) InspectVolume(ctx context.Context, name string) (VolumeInfo, er
 }
 
 // VolumeExists reports whether Docker holds a volume with this name. Docker answers 404 for a volume it does not hold.
-func (e *Engine) VolumeExists(ctx context.Context, name string) (bool, error) {
+func (e *daemon) VolumeExists(ctx context.Context, name string) (bool, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return false, err

@@ -14,8 +14,8 @@ func TestAgentHostIsTheNamedAgentServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h != engine.Host(e) {
-		t.Fatalf("the agent host is %v; want the engine", h)
+	if want, err := e.Hosts().Host("box"); err != nil || h != want {
+		t.Fatalf("the agent host is %v; want the host of box, %v (%v)", h, want, err)
 	}
 	if got := e.Hosts().Servers(); !slices.Equal(got, []string{"box"}) {
 		t.Fatalf("servers %v; want [box]", got)

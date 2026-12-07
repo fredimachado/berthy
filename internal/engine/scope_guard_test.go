@@ -1,13 +1,16 @@
 package engine_test
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/tools/go/packages"
@@ -95,22 +98,206 @@ type Engine interface {
 	}
 }
 
+var (
+	moduleOnce   sync.Once
+	modulePkgs   []*packages.Package
+	moduleFailed error
+)
+
+// loadModule loads the production files of every package of the module, with types, once for all the guards.
+func loadModule(t *testing.T) []*packages.Package {
+	t.Helper()
+	moduleOnce.Do(func() {
+		cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports, Dir: filepath.Join("..", "..")}
+		modulePkgs, moduleFailed = packages.Load(cfg, "./...")
+		if moduleFailed == nil && packages.PrintErrors(modulePkgs) != 0 {
+			moduleFailed = errors.New("loading module packages failed")
+		}
+	})
+	if moduleFailed != nil {
+		t.Fatal(moduleFailed)
+	}
+	return modulePkgs
+}
+
+// enginePackage is the loaded internal/engine package.
+func enginePackage(t *testing.T) *packages.Package {
+	t.Helper()
+	for _, pkg := range loadModule(t) {
+		if pkg.PkgPath == "kedgr/internal/engine" {
+			return pkg
+		}
+	}
+	t.Fatal("internal/engine was not loaded")
+	return nil
+}
+
 func TestClusterValuesAreNotAskedForHostMethods(t *testing.T) {
-	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports, Dir: filepath.Join("..", "..")}
-	loaded, err := packages.Load(cfg, "./...")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if packages.PrintErrors(loaded) != 0 {
-		t.Fatal("loading module packages failed")
-	}
-	for _, pkg := range loaded {
+	for _, pkg := range loadModule(t) {
 		if pkg.PkgPath == "kedgr/internal/engine" || strings.HasPrefix(pkg.PkgPath, "kedgr/internal/engine/") {
 			continue
 		}
 		for _, pos := range hostAsksOfClusters(pkg.Syntax, pkg.TypesInfo) {
 			position := pkg.Fset.Position(pos)
 			t.Errorf("%s:%d: a cluster value is asked for a Host method; look the Host up by server name", position.Filename, position.Line)
+		}
+	}
+}
+
+func TestEngineIsNotAHost(t *testing.T) {
+	for name := range scopeMethodNames(reflect.TypeOf((*engine.Engine)(nil))) {
+		if hostMethods[name] {
+			t.Errorf("*Engine.%s is a Host method; the Engine hands out the Host of a server by name", name)
+		}
+	}
+}
+
+// exportedMethods names the exported methods of *T, promoted ones included, for the unexported type T of internal/engine.
+func exportedMethods(t *testing.T, pkg *packages.Package, name string) map[string]bool {
+	t.Helper()
+	obj, ok := pkg.Types.Scope().Lookup(name).(*types.TypeName)
+	if !ok {
+		t.Fatalf("internal/engine has no type %s", name)
+	}
+	names := map[string]bool{}
+	set := types.NewMethodSet(types.NewPointer(obj.Type()))
+	for i := 0; i < set.Len(); i++ {
+		if m := set.At(i).Obj(); m.Exported() {
+			names[m.Name()] = true
+		}
+	}
+	return names
+}
+
+func TestDaemonAndManagerExportOnlyTheirScope(t *testing.T) {
+	pkg := enginePackage(t)
+	for _, scope := range []struct {
+		typ  string
+		want map[string]bool
+	}{{"daemon", hostMethods}, {"manager", clusterMethods}} {
+		got := exportedMethods(t, pkg, scope.typ)
+		for name := range got {
+			if !scope.want[name] {
+				t.Errorf("*%s exports %s, which is not in its scope", scope.typ, name)
+			}
+		}
+		for name := range scope.want {
+			if !got[name] {
+				t.Errorf("*%s lacks %s of its scope", scope.typ, name)
+			}
+		}
+	}
+}
+
+// yieldsHost reports whether a value of type typ is, or holds as an element or a result, a Host: the interface, or any type
+// that implements it.
+func yieldsHost(typ types.Type, host *types.Interface, seen map[types.Type]bool) bool {
+	if seen[typ] {
+		return false
+	}
+	seen[typ] = true
+	if types.Implements(typ, host) {
+		return true
+	}
+	if _, isPointer := typ.Underlying().(*types.Pointer); !isPointer {
+		if _, isInterface := typ.Underlying().(*types.Interface); !isInterface && types.Implements(types.NewPointer(typ), host) {
+			return true
+		}
+	}
+	switch u := typ.Underlying().(type) {
+	case *types.Slice:
+		return yieldsHost(u.Elem(), host, seen)
+	case *types.Array:
+		return yieldsHost(u.Elem(), host, seen)
+	case *types.Map:
+		return yieldsHost(u.Elem(), host, seen)
+	case *types.Chan:
+		return yieldsHost(u.Elem(), host, seen)
+	case *types.Pointer:
+		return yieldsHost(u.Elem(), host, seen)
+	case *types.Signature:
+		return resultsYieldHost(u, host)
+	}
+	return false
+}
+
+func resultsYieldHost(sig *types.Signature, host *types.Interface) bool {
+	for i := 0; i < sig.Results().Len(); i++ {
+		if yieldsHost(sig.Results().At(i).Type(), host, map[types.Type]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
+	pkg := enginePackage(t)
+	scope := pkg.Types.Scope()
+	host := scope.Lookup("Host").Type().Underlying().(*types.Interface)
+	var found []string
+	for _, name := range scope.Names() {
+		switch obj := scope.Lookup(name).(type) {
+		case *types.Func:
+			if obj.Exported() && resultsYieldHost(obj.Type().(*types.Signature), host) {
+				found = append(found, name)
+			}
+		case *types.Var:
+			if obj.Exported() && yieldsHost(obj.Type(), host, map[types.Type]bool{}) {
+				found = append(found, name)
+			}
+		case *types.TypeName:
+			if !obj.Exported() {
+				continue
+			}
+			set := types.NewMethodSet(types.NewPointer(obj.Type()))
+			for i := 0; i < set.Len(); i++ {
+				m := set.At(i).Obj()
+				if m.Exported() && resultsYieldHost(m.Type().(*types.Signature), host) {
+					found = append(found, "(*"+name+")."+m.Name())
+				}
+			}
+			if st, ok := obj.Type().Underlying().(*types.Struct); ok {
+				for i := 0; i < st.NumFields(); i++ {
+					if f := st.Field(i); f.Exported() && yieldsHost(f.Type(), host, map[types.Type]bool{}) {
+						found = append(found, name+"."+f.Name())
+					}
+				}
+			}
+		}
+	}
+	if !slices.Equal(found, []string{"(*Hosts).Host"}) {
+		t.Errorf("internal/engine hands out a Host through %v; want only (*Hosts).Host", found)
+	}
+}
+
+func TestOnlyTheCompositionRootBuildsAnEngine(t *testing.T) {
+	builders := map[string]bool{"New": true, "Assemble": true, "NewEventHub": true}
+	for _, pkg := range loadModule(t) {
+		if pkg.PkgPath == "kedgr/internal/cli" || pkg.PkgPath == "kedgr/internal/engine" || strings.HasPrefix(pkg.PkgPath, "kedgr/internal/engine/") {
+			continue
+		}
+		for _, f := range pkg.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var id *ast.Ident
+				switch fun := call.Fun.(type) {
+				case *ast.SelectorExpr:
+					id = fun.Sel
+				case *ast.Ident:
+					id = fun
+				default:
+					return true
+				}
+				fn, ok := pkg.TypesInfo.Uses[id].(*types.Func)
+				if ok && fn.Pkg() != nil && fn.Pkg().Path() == "kedgr/internal/engine" && builders[fn.Name()] && fn.Type().(*types.Signature).Recv() == nil {
+					position := pkg.Fset.Position(call.Pos())
+					t.Errorf("%s:%d: engine.%s is called outside the composition root in internal/cli", position.Filename, position.Line, fn.Name())
+				}
+				return true
+			})
 		}
 	}
 }

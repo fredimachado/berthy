@@ -35,7 +35,7 @@ const cannedRollingUpdate = `[
 ]`
 
 // tasksEngine returns an engine whose task list for service svc1 is body.
-func tasksEngine(t *testing.T, body string) *Engine {
+func tasksEngine(t *testing.T, body string) *testDocker {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1.44/tasks" || !strings.Contains(r.URL.Query().Get("filters"), `"svc1"`) {
@@ -44,7 +44,7 @@ func tasksEngine(t *testing.T, body string) *Engine {
 		fmt.Fprint(w, body)
 	}))
 	t.Cleanup(s.Close)
-	return &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	return testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 }
 
 func TestServiceTasksFeedFailureCounts(t *testing.T) {

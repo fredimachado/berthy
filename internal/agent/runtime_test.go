@@ -463,7 +463,7 @@ func TestStartupRecordsRecoveryRequiredAfterRestoreDeadline(t *testing.T) {
 		if err := s.RecordIntent(ctx, op.ID, state.Intent{Kind: "update", Role: "web", Name: "svc", ServiceID: "id", Before: before, Desired: desired}); err != nil {
 			t.Fatal(err)
 		}
-		f := &stalledStartupService{deployEngineHost: sh.Engine, live: desired}
+		f := &stalledStartupService{deployEngineHost: bothOf(sh.Engine), live: desired}
 		rt.deployment.Engine = f
 		rt.deployment.Hosts = hostOf(f)
 		startErr := rt.Start(ctx)
@@ -498,7 +498,7 @@ func TestStartupRecordsInterruptedAfterServiceDeleteDeadline(t *testing.T) {
 				if err := s.RecordIntent(ctx, op.ID, intent); err != nil {
 					t.Fatal(err)
 				}
-				f := &stalledStartupService{deployEngineHost: sh.Engine, live: live}
+				f := &stalledStartupService{deployEngineHost: bothOf(sh.Engine), live: live}
 				rt.deployment.Engine = f
 				rt.deployment.Hosts = hostOf(f)
 				startErr := rt.Start(ctx)

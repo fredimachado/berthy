@@ -24,7 +24,7 @@ func execFrames(frames, size int) string {
 }
 
 // execEngine fakes the three Docker calls of an exec: create, start (which streams output) and inspect (the exit code).
-func execEngine(t *testing.T, stream string, exit string) *Engine {
+func execEngine(t *testing.T, stream string, exit string) *testDocker {
 	return fakeEngine(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/v1.44/containers/c1/exec":

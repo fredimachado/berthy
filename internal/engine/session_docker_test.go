@@ -15,19 +15,19 @@ import (
 // socket (a path, or unix://path). They use the local image KEDGR_DOCKER_IMAGE, alpine:3.20 by default, and label what they
 // create kedgr.environment=e2e-session-test.
 
-func dockerSessionEngine(t *testing.T) (*Engine, context.Context) {
+func dockerSessionEngine(t *testing.T) (*testDocker, context.Context) {
 	sock := strings.TrimPrefix(os.Getenv("KEDGR_DOCKER_SOCKET"), "unix://")
 	if sock == "" {
 		t.Skip("KEDGR_DOCKER_SOCKET is not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	return New(sock, "test"), ctx
+	return testDockerOf(New(sock, "test")), ctx
 }
 
 // sessionContainer creates a container that is removed when the test ends. stdin makes it a console container: a terminal with
 // its input open until the client ends it.
-func sessionContainer(t *testing.T, e *Engine, name string, cmd []string, stdin bool) string {
+func sessionContainer(t *testing.T, e *testDocker, name string, cmd []string, stdin bool) string {
 	t.Helper()
 	image := os.Getenv("KEDGR_DOCKER_IMAGE")
 	if image == "" {

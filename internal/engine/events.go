@@ -40,7 +40,7 @@ type EventStream interface {
 // Events opens Docker's event feed. since, when set, asks Docker to replay the events from that time first. It returns once
 // Docker has accepted the request. The stream has no timeout of its own: it lasts until ctx ends, Close is called, or the
 // connection drops.
-func (e *Engine) Events(ctx context.Context, since time.Time, f EventFilter) (EventStream, error) {
+func (e *daemon) Events(ctx context.Context, since time.Time, f EventFilter) (EventStream, error) {
 	filters := map[string][]string{}
 	if len(f.Types) > 0 {
 		filters["type"] = f.Types
@@ -52,7 +52,7 @@ func (e *Engine) Events(ctx context.Context, since time.Time, f EventFilter) (Ev
 }
 
 // LastContainerExitCode looks for the last die event of this container within the given history window.
-func (e *Engine) LastContainerExitCode(ctx context.Context, id string, since, until time.Time) (int, bool, error) {
+func (e *daemon) LastContainerExitCode(ctx context.Context, id string, since, until time.Time) (int, bool, error) {
 	if id == "" || since.IsZero() || until.IsZero() || until.Before(since) {
 		return 0, false, fmt.Errorf("invalid container event history window")
 	}
@@ -82,7 +82,7 @@ func (e *Engine) LastContainerExitCode(ctx context.Context, id string, since, un
 	return code, true, nil
 }
 
-func (e *Engine) openEvents(ctx context.Context, since, until time.Time, filters map[string][]string) (EventStream, error) {
+func (e *client) openEvents(ctx context.Context, since, until time.Time, filters map[string][]string) (EventStream, error) {
 	q := url.Values{}
 	if !since.IsZero() {
 		q.Set("since", fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()))
@@ -105,10 +105,10 @@ func (e *Engine) openEvents(ctx context.Context, since, until time.Time, filters
 	if err != nil {
 		return nil, err
 	}
-	client := e.client
+	client := e.http
 	if until.IsZero() {
 		// A live feed shares the transport without the timeout used for finite requests.
-		client = &http.Client{Transport: e.client.Transport}
+		client = &http.Client{Transport: e.http.Transport}
 	}
 	resp, err := doDocker(client, req)
 	if err != nil {

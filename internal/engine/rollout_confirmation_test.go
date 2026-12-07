@@ -55,7 +55,7 @@ func TestInspectStoppedContainerAtRolloutConfirmation(t *testing.T) {
 		fmt.Fprintf(w, `{"State":{"Running":%t,"Health":{"Status":"healthy"}}}`, running)
 	}))
 	defer s.Close()
-	e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 	if health, err := e.InspectContainerHealth(context.Background(), "c1"); err != nil || health != "healthy" {
 		t.Fatalf("initial health = %q, %v", health, err)
 	}

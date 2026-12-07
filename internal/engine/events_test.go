@@ -19,7 +19,7 @@ import (
 
 // eventsServer answers /events with the lines it is given, one JSON object each, then holds the stream open until the test
 // closes it or the client leaves. It records the query of each request.
-func eventsServer(t *testing.T, lines []string, hold bool) (*Engine, func() []url.Values) {
+func eventsServer(t *testing.T, lines []string, hold bool) (*testDocker, func() []url.Values) {
 	t.Helper()
 	var mu sync.Mutex
 	var queries []url.Values
@@ -41,7 +41,7 @@ func eventsServer(t *testing.T, lines []string, hold bool) (*Engine, func() []ur
 		}
 	}))
 	t.Cleanup(s.Close)
-	return &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}, Timeout: time.Second}}, func() []url.Values {
+	return testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}, Timeout: time.Second}), func() []url.Values {
 		mu.Lock()
 		defer mu.Unlock()
 		return queries
@@ -141,7 +141,7 @@ func TestLastContainerExitCode(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e, queries := eventsServer(t, tt.lines, false)
-			e.client.Timeout = 0 // The fixture ends the response after the last record.
+			e.http.Timeout = 0 // The fixture ends the response after the last record.
 			code, found, err := e.LastContainerExitCode(t.Context(), id, since, until)
 			if code != tt.code || found != tt.found || (err != nil) != tt.bad {
 				t.Errorf("last exit code = %d, %v, %v; want %d, %v, error=%v", code, found, err, tt.code, tt.found, tt.bad)
@@ -165,7 +165,7 @@ func TestLastContainerExitCode(t *testing.T) {
 func TestEventsRefusedWhenDockerAnswersAnError(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
 	defer s.Close()
-	e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 	_, err := e.Events(context.Background(), time.Time{}, EventFilter{})
 	var status *StatusError
 	if !errors.As(err, &status) || status.Code != 500 {
@@ -192,7 +192,7 @@ func TestEventsStreamOutlivesTheClientTimeout(t *testing.T) {
 			}()
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: reader}, nil
 		})
-		e.client.Timeout = 50 * time.Millisecond
+		e.http.Timeout = 50 * time.Millisecond
 		defer func() { cancel(); _ = reader.Close(); producer.Wait() }()
 		st, err := e.Events(ctx, time.Time{}, EventFilter{})
 		if err != nil {

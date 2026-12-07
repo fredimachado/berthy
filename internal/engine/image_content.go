@@ -30,13 +30,13 @@ const manifestsAPI = "1.48"
 // InspectImageContent reads the daemon's API version from /version. From 1.48 it inspects ref with
 // GET /v1.48/images/{ref}/json?manifests=1; below that with the usual /v1.44 inspect and no manifests, as Compose does.
 // The classic image store answers without Manifests even when asked, and Manifests then stays nil.
-func (e *Engine) InspectImageContent(ctx context.Context, ref string) (ImageContent, error) {
+func (e *daemon) InspectImageContent(ctx context.Context, ref string) (ImageContent, error) {
 	p, err := refPath(ref)
 	if err != nil {
 		return ImageContent{}, err
 	}
 	var v struct{ APIVersion string }
-	if err = e.Get(ctx, "/version", &v); err != nil {
+	if err = e.get(ctx, "/version", &v); err != nil {
 		return ImageContent{}, err
 	}
 	cmp, ok := CompareAPIVersion(v.APIVersion, manifestsAPI)

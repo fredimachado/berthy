@@ -93,7 +93,7 @@ func TestDockerDebugRecordsEachCallOnce(t *testing.T) {
 			ctx, cancel := context.WithCancel(dockerDebugContext(t.Context(), &output, level))
 			defer cancel()
 			var info struct{ Name string }
-			if err := d.engine.Get(ctx, "/info", &info); err != nil || info.Name != "test" {
+			if err := d.engine.get(ctx, "/info", &info); err != nil || info.Name != "test" {
 				t.Fatalf("get info: %+v, %v", info, err)
 			}
 			eventFeed, err := d.engine.openEvents(ctx, time.Time{}, time.Time{}, nil)
@@ -150,8 +150,8 @@ func TestDockerDebugRecordsEachCallOnce(t *testing.T) {
 			if _, err := d.engine.AttachSession(ctx, "c2"); !errors.As(err, &status) || status.Code != http.StatusNotFound {
 				t.Fatalf("upgrade refusal: %v", err)
 			}
-			unavailable := newEngine(func(context.Context) (net.Conn, error) { return nil, errors.New("fixture dial failure") })
-			if err := unavailable.Get(ctx, "/version", &info); err == nil {
+			unavailable := newTestEngine(func(context.Context) (net.Conn, error) { return nil, errors.New("fixture dial failure") })
+			if err := unavailable.get(ctx, "/version", &info); err == nil {
 				t.Fatal("HTTP dial unexpectedly succeeded")
 			}
 			if _, err := unavailable.AttachSession(ctx, "c3"); err == nil {
@@ -231,7 +231,7 @@ func TestDockerDebugOmitsWireData(t *testing.T) {
 	if err := resp.Body.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Get(ctx, "/unclassified/"+pathData, nil); err == nil || !strings.Contains(err.Error(), transportErr) {
+	if err := e.get(ctx, "/unclassified/"+pathData, nil); err == nil || !strings.Contains(err.Error(), transportErr) {
 		t.Fatalf("caller did not receive the transport error: %v", err)
 	}
 	requireDockerDebugCalls(t, &output, dockerDebugCall{"POST", "/services/{id}/update", 200}, dockerDebugCall{"GET", "unknown", 0})

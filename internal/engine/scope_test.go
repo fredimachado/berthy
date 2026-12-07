@@ -12,7 +12,7 @@ import (
 )
 
 func TestHostsLookup(t *testing.T) {
-	a, b := &Engine{}, &Engine{}
+	a, b := &daemon{}, &daemon{}
 	if _, err := HostsOf("a", map[string]Host{"b": b}); err == nil {
 		t.Fatal("HostsOf accepted an agent server that has no host")
 	}
@@ -52,7 +52,7 @@ func TestHostsLookup(t *testing.T) {
 
 // Transitional: slice 2a deletes this test, and its three ServerOf tests replace it.
 func TestServerOfIsTheAgentUntilNodesAreRead(t *testing.T) {
-	hs, err := HostsOf("a", map[string]Host{"a": &Engine{}, "b": &Engine{}})
+	hs, err := HostsOf("a", map[string]Host{"a": &daemon{}, "b": &daemon{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,26 +85,6 @@ func TestScopesAreDisjoint(t *testing.T) {
 	}
 }
 
-// Transitional: slice 1d replaces this test with TestEngineIsNotAHost and compile-time checks on manager and daemon.
-func TestEngineMethodsAreClassified(t *testing.T) {
-	engine := reflect.TypeOf((*Engine)(nil))
-	if !engine.Implements(clusterType) || !engine.Implements(hostType) {
-		t.Fatalf("*Engine implements Cluster %t, Host %t; want both", engine.Implements(clusterType), engine.Implements(hostType))
-	}
-	known := methodNames(clusterType)
-	for name := range methodNames(hostType) {
-		known[name] = true
-	}
-	for _, name := range []string{"Apps", "Cluster", "Hosts", "Get", "Watch", "EventsLive"} {
-		known[name] = true
-	}
-	for name := range methodNames(engine) {
-		if !known[name] {
-			t.Errorf("*Engine.%s is neither a Cluster nor a Host method", name)
-		}
-	}
-}
-
 func TestNewEngineIsTheHostOfItsAgentServer(t *testing.T) {
 	e := New(filepath.Join(t.TempDir(), "none.sock"), "box")
 	hs := e.Hosts()
@@ -114,8 +94,9 @@ func TestNewEngineIsTheHostOfItsAgentServer(t *testing.T) {
 	if got := hs.Servers(); !slices.Equal(got, []string{"box"}) || hs.AgentServer() != "box" {
 		t.Fatalf("servers %v, agent server %q; want [box], box", got, hs.AgentServer())
 	}
-	if h, err := hs.Host(hs.AgentServer()); err != nil || h != Host(e) {
-		t.Fatalf("the agent server's host is %v, %v; want the engine", h, err)
+	h, err := hs.Host(hs.AgentServer())
+	if d, ok := h.(*daemon); err != nil || !ok || d.client != e.docker {
+		t.Fatalf("the agent server's host is %v, %v; want the daemon of the engine's connection", h, err)
 	}
 	if again := e.Hosts(); again != hs {
 		t.Fatal("Hosts built a second lookup")
@@ -128,11 +109,12 @@ func TestAppsReadsTheEnginesHosts(t *testing.T) {
 	if hs == nil {
 		t.Fatal("an Engine built without New has no Hosts")
 	}
-	if h, err := hs.Host(hs.AgentServer()); err != nil || h != Host(e) {
-		t.Fatalf("the agent server's host is %v, %v; want the engine", h, err)
+	h, err := hs.Host(hs.AgentServer())
+	if d, ok := h.(*daemon); err != nil || !ok || d.client != e.docker {
+		t.Fatalf("the agent server's host is %v, %v; want the daemon of the engine's connection", h, err)
 	}
 	// The cached lookup's host is swapped for one with an inventory of its own. Only an Apps that reads this lookup sees it.
-	hs.byName[hs.AgentServer()] = markedHost{Host: e}
+	hs.byName[hs.AgentServer()] = markedHost{Host: e.daemon}
 	apps, err := e.Apps(context.Background())
 	if err != nil {
 		t.Fatal(err)

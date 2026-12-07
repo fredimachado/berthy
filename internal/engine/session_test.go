@@ -30,7 +30,7 @@ type dockerCall struct {
 // fakeDocker is a Docker daemon on TCP loopback that answers by route ("METHOD /path") and records what it was asked.
 type fakeDocker struct {
 	t      *testing.T
-	engine *Engine
+	engine *testDocker
 	mu     sync.Mutex
 	calls  []dockerCall
 }
@@ -46,9 +46,9 @@ func listenFakeDocker(t *testing.T) net.Listener {
 	return l
 }
 
-func engineFor(l net.Listener) *Engine {
+func engineFor(l net.Listener) *testDocker {
 	addr := l.Addr().String()
-	return newEngine(func(ctx context.Context) (net.Conn, error) {
+	return newTestEngine(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	})
 }
@@ -322,7 +322,7 @@ func TestStartExecSessionStopsWhenTheExecCannotBeCreated(t *testing.T) {
 		"empty command": func() error { _, _, err := e.StartExecSession(attachCtx(t), "c1", nil, true); return err },
 		"empty program": func() error { _, _, err := e.StartExecSession(attachCtx(t), "c1", []string{""}, true); return err },
 		"no socket": func() error {
-			_, _, err := New(filepath.Join(t.TempDir(), "none.sock"), "test").StartExecSession(attachCtx(t), "c1", []string{"sh"}, true)
+			_, _, err := testDockerOf(New(filepath.Join(t.TempDir(), "none.sock"), "test")).StartExecSession(attachCtx(t), "c1", []string{"sh"}, true)
 			return err
 		},
 	} {
@@ -383,7 +383,7 @@ func TestExecExitCode(t *testing.T) {
 			t.Errorf("%s: %d %v", name, code, err)
 		}
 	}
-	if _, err := New("", "test").ExecExitCode(attachCtx(t), "bad id/.."); err == nil {
+	if _, err := testDockerOf(New("", "test")).ExecExitCode(attachCtx(t), "bad id/.."); err == nil {
 		t.Error("invalid exec id accepted")
 	}
 }
@@ -506,7 +506,7 @@ func TestExecRunning(t *testing.T) {
 			t.Errorf("%s: %v %v", name, running, err)
 		}
 	}
-	if _, err := New("", "test").ExecRunning(attachCtx(t), "bad id/.."); err == nil {
+	if _, err := testDockerOf(New("", "test")).ExecRunning(attachCtx(t), "bad id/.."); err == nil {
 		t.Error("invalid exec id accepted")
 	}
 }

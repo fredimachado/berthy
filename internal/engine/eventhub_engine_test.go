@@ -10,11 +10,11 @@ func TestHubKeepsEventsOfEveryHostedEnvironment(t *testing.T) {
 	compose := `{"Type":"container","Action":"die","Actor":{"ID":"k","Attributes":{"com.docker.compose.project":"shop-prod-db"}},"time":2,"timeNano":2000000000}`
 	stranger := `{"Type":"container","Action":"die","Actor":{"ID":"s","Attributes":{"name":"somebody-else"}},"time":3,"timeNano":3000000000}`
 	e, queries := eventsServer(t, []string{stranger, prod, dieLine, compose, updateLine}, true)
-	h := NewEventHub(e)
+	h := NewEventHub(e.Engine)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	defer func() { cancel(); <-done }()
-	ch, stop := e.Watch(func(Event) bool { return true })
+	ch, stop := e.Engine.Watch(func(Event) bool { return true })
 	defer stop()
 	go func() { defer close(done); h.Run(ctx) }()
 	var ids []string
