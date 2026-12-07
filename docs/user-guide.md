@@ -470,7 +470,7 @@ usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folde
 | Note text | `Encryption key copies for the Kedgr environment <project>/<env>. Each attachment is one key; the part of its name before .key is the key ID. Keep every attachment: backups and state snapshots need the key they were made with. To rebuild a server, download the attachment and pass it to kedgr setup with --key-file.` |
 | Attachments | One attachment per key file, with the same name as the file. |
 
-The script downloads each attachment and checks it against your local file. It prints one line per selected key file, in ordinal order by file name.
+The script downloads each attachment and checks it against your local file. It prints per-file results in ordinal order by file name. A run error goes to stderr and can stop the script before it prints a line for every selected file.
 
 ```text
 FILE: saved
