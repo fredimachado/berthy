@@ -325,11 +325,13 @@ func TestShellUnsetsInheritedVariables(t *testing.T) {
 			t.Fatal("kedgr-vault.sh has no top unset list")
 		}
 		unset := strings.Fields(strings.ReplaceAll(string(match[1]), "\\\n", " "))
+		names := slices.Clone(unset)
 		// The list must cover every name the script assigns, or that name keeps an inherited export.
 		code := shellComment.ReplaceAllString(string(source), "")
 		for _, m := range shellAssigned.FindAllStringSubmatch(code, -1) {
 			if name := m[1] + m[2]; !slices.Contains(unset, name) {
 				t.Errorf("kedgr-vault.sh assigns %s, which the top unset list misses", name)
+				names = append(names, name)
 			}
 		}
 		const canary = "kedgr-vault-canary"
@@ -339,7 +341,7 @@ func TestShellUnsetsInheritedVariables(t *testing.T) {
 			Items:  []map[string]any{secretsNote("note-1", hiddenField("B", value))},
 			Kedgr:  fake.Kedgr{Project: "shop"},
 		})
-		for _, name := range unset {
+		for _, name := range names {
 			// The upper-case names are bw and locale settings, which TestInheritedBwOutputVariables covers.
 			if strings.ToLower(name) == name {
 				e.extra[name] = canary + "-" + name
