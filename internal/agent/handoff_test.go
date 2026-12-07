@@ -338,7 +338,7 @@ func TestHandoffStatusRefusesADependencyCycle(t *testing.T) {
 	}
 	w := f.call("GET", "/handoff", apAdminToken, "")
 	var got struct{ Code, Message string }
-	want := "apps a, b depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again"
+	want := "apps a, b cannot be ordered because of a dependency cycle; deploy them so their dependencies form no cycle, then run kedgr migrate again"
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != want {
 		t.Fatalf("GET handoff = %d %s, want 409 %q", w.Code, w.Body, want)
 	}

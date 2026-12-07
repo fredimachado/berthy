@@ -479,10 +479,12 @@ func TestHandoffAppsOrderAppliedDependencies(t *testing.T) {
 	seedAppRelease(t, cyclic.Store, "a", dependentApp("a", "b"))
 	seedAppRelease(t, cyclic.Store, "b", dependentApp("b", "a"))
 	seedAppRelease(t, cyclic.Store, "c", dependentApp("c"))
+	// d is in no cycle, but it waits on one: the refusal names it as blocked, not as part of the cycle (review F22).
+	seedAppRelease(t, cyclic.Store, "d", dependentApp("d", "b"))
 	_, err = cyclic.HandoffApps(ctx)
 	var public *api.Error
-	if !errors.As(err, &public) || public.Status != 409 || public.Message != "apps a, b depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again" {
-		t.Fatalf("cyclic apps: %v, want the fixed refusal naming a and b", err)
+	if !errors.As(err, &public) || public.Status != 409 || public.Message != "apps a, b, d cannot be ordered because of a dependency cycle; deploy them so their dependencies form no cycle, then run kedgr migrate again" {
+		t.Fatalf("cyclic apps: %v, want the fixed refusal naming a, b and d as blocked", err)
 	}
 	if _, err := cyclic.BeginPark(ctx, parkActor, parkFrom, parkTo, nil); !errors.As(err, &public) {
 		t.Fatalf("park of cyclic apps: %v, want the refusal", err)

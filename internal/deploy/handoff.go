@@ -94,19 +94,19 @@ func (c *Controller) appliedApps(ctx context.Context) ([]string, map[string]appl
 	return order, out, nil
 }
 
-// dependencyCycle is the refusal of applied apps whose dependencies form a cycle: the apps the order could not place. It
-// names them only when every name is a valid app name.
+// dependencyCycle is the refusal of applied apps that a dependency cycle blocks: the apps the order could not place, those in
+// the cycle and those that wait on it. It names them only when every name is a valid app name.
 func dependencyCycle(apps map[string]manifest.App, placed []string) error {
 	var stuck []string
 	for _, name := range sortedKeys(apps) {
 		if !slices.Contains(placed, name) {
 			if !manifest.ValidAppName(name) {
-				return api.NewError(409, "conflict", "apps of the environment depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again", nil)
+				return api.NewError(409, "conflict", "apps of the environment cannot be ordered because of a dependency cycle; deploy them so their dependencies form no cycle, then run kedgr migrate again", nil)
 			}
 			stuck = append(stuck, name)
 		}
 	}
-	return api.NewError(409, "conflict", "apps "+strings.Join(stuck, ", ")+" depend on each other; deploy them so the dependencies form no cycle, then run kedgr migrate again", nil)
+	return api.NewError(409, "conflict", "apps "+strings.Join(stuck, ", ")+" cannot be ordered because of a dependency cycle; deploy them so their dependencies form no cycle, then run kedgr migrate again", nil)
 }
 
 // HandoffApps is the app list a first park records, read live: every applied app at its applied release, in deploy order with
