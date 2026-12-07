@@ -76,6 +76,16 @@ func stateKeyCheck(s *state.Store) (api.Check, bool) {
 	return api.Check{Name: "state_key", OK: true, Detail: "previous key kept until the next state snapshot succeeds"}, true
 }
 
+// memoryLimitCheck warns when Docker reports that it cannot limit memory, as on a Raspberry Pi whose firmware starts
+// the kernel with cgroup_disable=memory: resources.memory is then not enforced. Docker always sends MemoryLimit, so
+// an answer without it (nil) proves nothing and adds no row.
+func memoryLimitCheck(limit *bool) (api.Check, bool) {
+	if limit == nil || *limit {
+		return api.Check{}, false
+	}
+	return api.Check{Name: "memory_limit", Detail: "Docker cannot limit memory on this server, so resources.memory is not enforced; turn on the kernel's memory cgroup (Step 1 of the user guide shows how on a Raspberry Pi)"}, true
+}
+
 // lockCheck reports the deploy lock: free, or held by its holder for its age, with the reason it was taken. A held lock is a
 // state, not a failure, so the check is never critical. It never shows a token.
 func lockCheck(ctx context.Context, s *state.Store, now time.Time) api.Check {

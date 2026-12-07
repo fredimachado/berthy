@@ -454,7 +454,8 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		checks = append(checks, api.Check{Name: "docker_api", OK: compatible, Critical: true, Detail: dockerVersion.MinAPIVersion + " - " + dockerVersion.APIVersion})
 		if compatible {
 			var info struct {
-				Swarm struct {
+				MemoryLimit *bool
+				Swarm       struct {
 					ControlAvailable bool
 					LocalNodeState   string
 				}
@@ -463,6 +464,9 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 				checks = append(checks, api.Check{Name: "swarm_manager", Critical: true, Detail: "unavailable"})
 			} else {
 				checks = append(checks, api.Check{Name: "swarm_manager", OK: info.Swarm.ControlAvailable, Critical: true, Detail: info.Swarm.LocalNodeState})
+				if check, ok := memoryLimitCheck(info.MemoryLimit); ok {
+					checks = append(checks, check)
+				}
 			}
 		}
 	}
