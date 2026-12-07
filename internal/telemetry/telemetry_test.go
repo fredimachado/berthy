@@ -54,10 +54,14 @@ func (fakeDocker) Stats(context.Context, string) (metrics.RawContainer, error) {
 // testHost is a host sample with round numbers, so every expected value is easy to read.
 func testHost() metrics.Host {
 	cpu := 25.0
+	temperature, count, uptime := 48.5, uint64(4), uint64(15599)
 	total, available, swapTotal, swapFree := uint64(1000), uint64(400), uint64(500), uint64(500)
 	read, written, rx, tx := uint64(4096), uint64(2048), uint64(100), uint64(200)
 	return metrics.Host{
 		CPUPercent:      &cpu,
+		CPUTempCelsius:  &temperature,
+		CPUCount:        &count,
+		UptimeSeconds:   &uptime,
 		MemoryTotal:     &total,
 		MemoryAvailable: &available,
 		SwapTotal:       &swapTotal,
@@ -187,6 +191,9 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 	points := fromSDK(rm)
 
 	checkPoint(t, points, "system.cpu.utilization", nil, 0.25)
+	checkPoint(t, points, "hw.temperature", map[string]string{"hw.id": "cpu", "hw.sensor_location": "cpu"}, 48.5)
+	checkPoint(t, points, "system.cpu.logical.count", nil, 4)
+	checkPoint(t, points, "system.uptime", nil, 15599)
 	checkPoint(t, points, "system.memory.usage", map[string]string{"system.memory.state": "used"}, 600)
 	checkPoint(t, points, "system.memory.usage", map[string]string{"system.memory.state": "free"}, 400)
 	checkPoint(t, points, "system.memory.limit", nil, 1000)
@@ -229,8 +236,10 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 		}
 	}
 	counters := map[string]bool{"system.disk.io": true, "system.network.io": true, "container.network.io": true, "container.disk.io": true}
+	units := map[string]string{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
+			units[m.Name] = m.Unit
 			if strings.HasPrefix(m.Name, "kedgr.filesystem.inodes.") {
 				if _, ok := m.Data.(metricdata.Gauge[int64]); !ok || m.Unit != "{inode}" {
 					t.Errorf("%s: data %T unit %q, want int64 gauge with unit {inode}", m.Name, m.Data, m.Unit)
@@ -241,6 +250,53 @@ func TestObservationsCoverHostContainersAndChecks(t *testing.T) {
 			}
 		}
 	}
+	for name, want := range map[string]string{"hw.temperature": "Cel", "system.cpu.logical.count": "{cpu}", "system.uptime": "s"} {
+		if got := units[name]; got != want {
+			t.Errorf("%s: unit %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestAbsentHostFactsAreNotExported(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	meter := mp.Meter("test")
+	in, observables, err := newInstruments(meter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := testHost()
+	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		observeHost(o, in, host)
+		return nil
+	}, observables...); err != nil {
+		t.Fatal(err)
+	}
+	collect := func() map[string][]point {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(t.Context(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		return fromSDK(rm)
+	}
+
+	names := []string{"hw.temperature", "system.cpu.logical.count", "system.uptime"}
+	present := collect()
+	for _, name := range names {
+		if got := len(present[name]); got != 1 {
+			t.Errorf("%s: got %d data points before clearing the host facts, want 1", name, got)
+		}
+	}
+	host.CPUTempCelsius, host.CPUCount, host.UptimeSeconds = nil, nil, nil
+	points := collect()
+	for _, name := range names {
+		if got := points[name]; len(got) != 0 {
+			t.Errorf("%s reported with no host value: %v", name, got)
+		}
+	}
+	checkPoint(t, points, "system.cpu.utilization", nil, 0.25)
 }
 
 // receiver is an OTLP/HTTP metrics endpoint. It decodes each accepted request and keeps the headers it arrived with.
