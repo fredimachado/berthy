@@ -199,6 +199,59 @@ func (c *Controller) HandoffProgress(ctx context.Context, a state.HandoffApp) (r
 	return running, latest.ID
 }
 
+// The refusals of the target's seal, each answered with 409.
+const (
+	errSealState   Refusal = "the move is not waiting for its seal here"
+	errSealNotDone Refusal = "an app of the environment has not started yet"
+	errSealChanged Refusal = "the environment changed while it was checked: run kedgr migrate again"
+)
+
+// SealHandoff seals an arrived target's completion of attempt and stores it (amendments A6-6, A8-1, A8-6, A8-10, A8-13).
+// A seal already stored for this attempt comes back before any live check. Otherwise every recorded app must be done and
+// run now on its recorded digest. Those checks read Docker and the store's pool outside any transaction; the store then
+// rechecks the attempt, the phase, the done marks and the applied releases read before the checks, in one transaction.
+func (c *Controller) SealHandoff(ctx context.Context, attempt string) ([]byte, error) {
+	h, ok, err := c.Store.Handoff(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || h.Attempt != attempt || h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived {
+		return nil, api.NewError(409, "conflict", string(errSealState), nil)
+	}
+	if h.Completed() {
+		return h.Completion, nil
+	}
+	names, err := c.Store.AppliedApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	applied := make(map[string]int64, len(names))
+	for _, name := range names {
+		rel, err := c.Store.Applied(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		applied[name] = rel.ID
+	}
+	apps, err := c.Store.HandoffApps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range apps {
+		if !a.Done {
+			return nil, api.NewError(409, "conflict", string(errSealNotDone), nil)
+		}
+		if err := c.confirmRunning(ctx, a); err != nil {
+			return nil, err
+		}
+	}
+	seal, err := c.Store.SealCompletion(ctx, attempt, applied)
+	if errors.Is(err, state.ErrConflict) {
+		return nil, api.NewError(409, "conflict", string(errSealChanged), err)
+	}
+	return seal, err
+}
+
 // confirmRunning requires the applied release of a to have the recorded digest and a to run now (plan-39 R5-1).
 func (c *Controller) confirmRunning(ctx context.Context, a state.HandoffApp) error {
 	refused := api.NewError(409, "conflict", string(errNotRunning), nil)

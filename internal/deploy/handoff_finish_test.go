@@ -500,3 +500,38 @@ func TestReconciledDoneRecordsRestarted(t *testing.T) {
 		t.Fatalf("a done app: running %t, reconcile %q, want running and no reconcile", running, reconcile)
 	}
 }
+
+// The target's seal needs every app done and running now, checked outside the store transaction; then it is stored and
+// returned. A repeat returns the stored seal without a live check, so a workload lost since does not take it back
+// (plan-39 A6-6, A8-1, A8-6, A8-10, A8-13).
+func TestSealNeedsEveryAppDoneAndRunning(t *testing.T) {
+	f := newStartFixture(t, false)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	ctx := context.Background()
+	_, err := f.ctrl.SealHandoff(ctx, "ffeeddccbbaa9988")
+	wantConflict(t, "seal another attempt", err, string(errSealState))
+	_, err = f.ctrl.SealHandoff(ctx, moveAttempt)
+	wantConflict(t, "seal with an app not done", err, string(errSealNotDone))
+
+	f.runningOnPins()
+	if err := f.done(""); err != nil {
+		t.Fatal(err)
+	}
+	f.docker.containers = nil
+	_, err = f.ctrl.SealHandoff(ctx, moveAttempt)
+	wantConflict(t, "seal with a workload gone", err, string(errNotRunning))
+
+	f.runningOnPins()
+	seal, err := f.ctrl.SealHandoff(ctx, moveAttempt)
+	if err != nil || len(seal) == 0 {
+		t.Fatalf("seal %q %v", seal, err)
+	}
+	if h, _, err := f.ctrl.Store.Handoff(ctx); err != nil || !h.Completed() || string(h.Completion) != string(seal) {
+		t.Fatalf("row %+v %v, want the seal stored", h, err)
+	}
+	f.docker.containers = nil
+	if again, err := f.ctrl.SealHandoff(ctx, moveAttempt); err != nil || string(again) != string(seal) {
+		t.Fatalf("repeated seal %q %v, want the stored one", again, err)
+	}
+}
