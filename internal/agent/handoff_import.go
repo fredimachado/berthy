@@ -332,3 +332,55 @@ func importFailure(err error, stopping bool) string {
 	}
 	return importFailed
 }
+
+// handleDiscard is POST handoff/discard on a parked target: it removes what this move's imports created, so the move can be
+// given up or the volumes imported again. Each recorded volume claimed as importing or imported is cleared by the ownership
+// rule: a volume with this attempt's label is removed and confirmed gone, and an absent one needs nothing; either way its
+// claim is forgotten. A volume of that name without the label is never removed: its claim stays, and the route answers 409
+// with the fixed text once it has cleared the rest.
+func (rt *routeRuntime) handleDiscard(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w, ctx, d := call.w, call.r.Context(), rt.d
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	h, ok := rt.parkedTarget(call, body.Attempt)
+	if !ok {
+		return
+	}
+	docker := rt.volumeAdmin()
+	if docker == nil {
+		writeError(w, 503, "unavailable", dockerUnavailable)
+		return
+	}
+	vols, err := d.Store.HandoffVolumes(ctx)
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	foreign := false
+	for _, v := range vols {
+		if v.Status != state.VolumeImporting && v.Status != state.VolumeDone {
+			continue
+		}
+		free, err := clearOwnVolume(ctx, docker, v.Name, h.Attempt)
+		if err != nil {
+			writeError(w, 503, "unavailable", dockerUnavailable)
+			return
+		}
+		if !free {
+			foreign = true
+			continue
+		}
+		if err = d.Store.ResetImport(ctx, h.Attempt, v.Name); err != nil {
+			writeHandoffStepError(w, err)
+			return
+		}
+	}
+	if foreign {
+		writeError(w, 409, "conflict", foreignVolume)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

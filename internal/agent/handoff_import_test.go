@@ -456,3 +456,56 @@ func TestHostCloseJoinsTransfers(t *testing.T) {
 		}
 	})
 }
+
+// discard asks the parked target to discard what the move imported.
+func (f *transferFixture) discard(attempt string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	return f.call("POST", "/handoff/discard", apAdminToken, `{"attempt":"`+attempt+`"}`)
+}
+
+// Discard removes only what this move's imports created, by the move's label. A volume that took the imported one's name
+// without the label keeps its bytes and its place, the claim stays, and the answer is the fixed text.
+func TestDiscardSkipsSameNameVolumeWithoutLabel(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	end := endOf(importedPayload)
+	if err := f.s.BeginImport(t.Context(), f.attempt, movedVolume); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.FinishImport(t.Context(), f.attempt, movedVolume, end.Size, end.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	// Someone replaced the imported volume with one of their own.
+	f.docker.put(movedVolume, "someone's data", nil)
+	var got struct{ Code, Message string }
+	if w := f.discard(f.attempt); json.Unmarshal(w.Body.Bytes(), &got) != nil || w.Code != http.StatusConflict || got.Message != foreignVolume {
+		t.Fatalf("discard = %d %s, want 409 %q", w.Code, w.Body, foreignVolume)
+	}
+	if v, ok := f.docker.volume(movedVolume); !ok || v.payload != "someone's data" {
+		t.Fatalf("volume %+v %v, want it and its bytes in place", v, ok)
+	}
+	if row := importedRow(t, f.s); row.Status != state.VolumeDone {
+		t.Fatalf("row %+v, want it kept", row)
+	}
+
+	// The volume this move imported is removed and its claim forgotten.
+	f.docker.put(movedVolume, importedPayload, map[string]string{state.HandoffVolumeLabel: f.attempt})
+	if w := f.discard(f.attempt); w.Code != http.StatusNoContent {
+		t.Fatalf("discard = %d %s, want 204", w.Code, w.Body)
+	}
+	wantUndone(t, f)
+
+	// A claim whose volume is already gone is forgotten; a discard of another attempt changes nothing.
+	if err := f.s.BeginImport(t.Context(), f.attempt, movedVolume); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.discard("ffeeddccbbaa9988"); w.Code != http.StatusConflict {
+		t.Fatalf("discard of another attempt = %d %s, want 409", w.Code, w.Body)
+	}
+	if row := importedRow(t, f.s); row.Status != state.VolumeImporting {
+		t.Fatalf("row %+v after a refused discard, want it claimed", row)
+	}
+	if w := f.discard(f.attempt); w.Code != http.StatusNoContent {
+		t.Fatalf("discard = %d %s, want 204", w.Code, w.Body)
+	}
+	wantUndone(t, f)
+}
