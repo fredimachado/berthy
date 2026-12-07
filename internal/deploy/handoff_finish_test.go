@@ -106,6 +106,36 @@ func TestVerifyWorkloadsRefusesAGoneWorkload(t *testing.T) {
 	})
 }
 
+// Readiness comes from compose ps, read after the containers that were counted against the pins. When that later read
+// does not show every counted container, nothing says those containers are ready: the app does not run, and a target
+// cannot seal (review S5-F3).
+func TestReadinessCoversThePinnedContainers(t *testing.T) {
+	ctx := context.Background()
+	for name, ps := range map[string]string{
+		"empty":               "",
+		"without the worker":  psRunning,
+		"without the db":      psJobDone,
+		"another db instance": `{"ID":"database-2","Service":"database","State":"running"}` + "\n" + psJobDone,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStartFixture(t, false)
+			f.recordMove(state.HandoffArrived, state.HandoffTarget)
+			f.runningOnPins()
+			if err := f.done(""); err != nil {
+				t.Fatal(err)
+			}
+			f.runner.mu.Lock()
+			f.runner.ps = []string{ps}
+			f.runner.mu.Unlock()
+			if err := f.ctrl.VerifyWorkloads(ctx, startedDB); !errors.Is(err, errNotRunning) {
+				t.Fatalf("verify: %v, want %q", err, errNotRunning)
+			}
+			_, err := f.ctrl.SealHandoff(ctx, moveAttempt)
+			wantConflict(t, "seal", err, string(errNotRunning))
+		})
+	}
+}
+
 // scaleRoles sets every bound service of app to replicas, as kedgr scale does.
 func (f *parkFixture) scaleRoles(app string, replicas int) {
 	f.t.Helper()
