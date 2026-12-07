@@ -604,6 +604,23 @@ func TestPinCaptureRefusesAServiceNameOutsideTheGrammar(t *testing.T) {
 	f.refusedPark("app db: " + reasonServiceName)
 }
 
+// A service that mounts an image (a Compose volume of type image) needs that second image to start, and a move pins only
+// the service's own. Though its main image has a valid pin, GET handoff/images reports the app not reproducible and the
+// park is refused before it records anything (review S4-F6).
+func TestPinCaptureRefusesAnImageMount(t *testing.T) {
+	const cfg = `{"services":{"database":{"image":"ghcr.io/acme/db:1","volumes":[{"type":"image","source":"ghcr.io/acme/data:1","target":"/data"}]}},"volumes":{"data":{"name":"shop-test-db_data"}}}`
+	f := newParkFixture(t)
+	f.setConfig(cfg)
+	got, err := f.ctrl.HandoffImages(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Apps) != 3 || got.Apps[1] != (api.HandoffAppImages{Name: "db", Reason: reasonImageMount}) {
+		t.Fatalf("images %+v, want db not reproducible because of its image mount", got)
+	}
+	f.refusedPark("app db: " + reasonImageMount)
+}
+
 // GET handoff/images reports, by app, whether a move can reproduce it, before anything is parked. Any pull_policy counts:
 // the handoff up passes --pull never (plan-39 R6-1). A Compose app that cannot be moved has its fixed reason.
 func TestHandoffImagesAcceptsAnyPullPolicy(t *testing.T) {

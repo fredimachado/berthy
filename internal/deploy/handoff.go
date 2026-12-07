@@ -126,6 +126,7 @@ const (
 	reasonMissingReference = "a service uses a service that has no container; deploy the app, then run kedgr migrate again"
 	reasonMixedImages      = "the containers of a Compose service run different images; deploy the app, then run kedgr migrate again"
 	reasonServiceName      = "a Compose service name must start with a letter or digit and hold only letters, digits, '.', '_' and '-'"
+	reasonImageMount       = "a Compose service mounts an image, which kedgr migrate cannot move yet"
 )
 
 // HandoffApps is the app list a first park records, read live. A Compose app that cannot be moved refuses the park with its
@@ -220,8 +221,8 @@ func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, 
 // no container gets no pin; a handoff start leaves it alone. reason is why the app cannot be moved, or "": a service with a
 // container whose image has no digest of its repository, or that uses a service with no container, which up --no-deps
 // cannot start alone (amendment A6-1). The names in that reason come from the live configuration and are checked first
-// (amendment A7-n). A service with a container must also have a name of that grammar, since a start names it to up. Only
-// the containers that survive their inspect count.
+// (amendment A7-n). A service with a container must also have a name of that grammar, since a start names it to up, and
+// must not mount an image, a second image no pin covers. Only the containers that survive their inspect count.
 func (c *Controller) composePins(ctx context.Context, app, project string) (pins map[string]string, reason string, err error) {
 	h := c.agentHostOr()
 	ce, ok := h.(interface {
@@ -274,6 +275,10 @@ func (c *Controller) composePins(ctx context.Context, app, project string) (pins
 		// A handoff start names each of these services in up's arguments (review S4-F4).
 		if !composeServiceName.MatchString(name) {
 			return nil, reasonServiceName, nil
+		}
+		// An image mount's source is a second image the pin does not cover (review S4-F6).
+		if slices.ContainsFunc(cfg.Services[name].Volumes, func(m composeConfigMount) bool { return m.Type == "image" }) {
+			return nil, reasonImageMount, nil
 		}
 		for _, other := range referencedServices(cfg.Services[name]) {
 			if _, ok := images[other]; !ok {
