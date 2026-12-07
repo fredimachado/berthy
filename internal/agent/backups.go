@@ -38,10 +38,12 @@ type Backups struct {
 	// newStore builds an object store client. It is objectstore.New except in tests.
 	newStore func(objectstore.Config) (objectstore.Store, error)
 
-	mu      sync.Mutex
-	base    context.Context // Start's context, which started runs end with
-	wg      sync.WaitGroup  // the runs in progress, and the scheduler
-	started sync.Once
+	mu   sync.Mutex
+	base context.Context // Start's context, which started runs end with
+	wg   sync.WaitGroup  // the runs in progress
+	// schedRunning is true from the Start that started the schedulers until the Wait that joined them; sched joins them.
+	schedRunning bool
+	sched        sync.WaitGroup
 }
 
 // NewBackups returns the backups of an agent with state and Docker, or nil for an agent without either. sched runs a backup's
@@ -178,9 +180,7 @@ func (b *Backups) Start(ctx context.Context) {
 	if b == nil {
 		return
 	}
-	b.mu.Lock()
-	b.base = ctx
-	b.mu.Unlock()
+	b.bindRuns(ctx)
 	if n, err := b.State.RemoveLeftovers(); err != nil {
 		b.logf("state backup: cannot remove leftover snapshots: %v", err)
 	} else if n > 0 {
@@ -200,18 +200,30 @@ func (b *Backups) Start(ctx context.Context) {
 	if _, err := b.Runner.Archiver.RemoveLeftovers(ctx); err != nil {
 		b.logf("backups: cannot remove leftover helper containers: %v", err)
 	}
-	// The schedules run from now on, once: a second Start only changes the context of the runs that requests start.
-	b.started.Do(func() {
-		b.wg.Add(2)
-		go func() {
-			defer b.wg.Done()
-			b.Scheduler.Run(ctx)
-		}()
-		go func() {
-			defer b.wg.Done()
-			b.StateScheduler.Run(ctx)
-		}()
-	})
+	// The schedules run from now on, until Wait joins them: a second Start before that only changes the context of the runs
+	// that requests start.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.schedRunning {
+		return
+	}
+	b.schedRunning = true
+	b.sched.Add(2)
+	go func() {
+		defer b.sched.Done()
+		b.Scheduler.Run(ctx)
+	}()
+	go func() {
+		defer b.sched.Done()
+		b.StateScheduler.Run(ctx)
+	}()
+}
+
+// bindRuns makes ctx the life of the runs that API requests start from now on.
+func (b *Backups) bindRuns(ctx context.Context) {
+	b.mu.Lock()
+	b.base = ctx
+	b.mu.Unlock()
 }
 
 // RunBackup runs the backup of a deploy hook and waits for it, on the manifest that is being deployed, as the deploy controller
@@ -226,12 +238,17 @@ func (b *Backups) RunBackup(ctx context.Context, m manifest.Manifest, name strin
 
 var _ deploy.BackupRunner = (*Backups)(nil)
 
-// Wait returns once the runs in progress have recorded their outcome. Cancel the context given to Start first, or it waits
-// for the runs to end by themselves.
+// Wait returns once the runs in progress have recorded their outcome and the schedulers have ended. Cancel the context
+// given to Start first, or it waits for them to end by themselves. A later Start starts the schedulers again.
 func (b *Backups) Wait() {
-	if b != nil {
-		b.wg.Wait()
+	if b == nil {
+		return
 	}
+	b.wg.Wait()
+	b.sched.Wait()
+	b.mu.Lock()
+	b.schedRunning = false
+	b.mu.Unlock()
 }
 
 func (b *Backups) logf(format string, args ...any) {
