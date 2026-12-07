@@ -1225,6 +1225,10 @@ func (s *Store) AcquireManual(ctx context.Context, actor Actor, holder, reason s
 		return err
 	}
 	defer tx.Rollback()
+	// A lock taken during an unfinished move would hold off the starts that finish it.
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return err
+	}
 	if err = s.dropExpiredLease(ctx, tx); err != nil {
 		return err
 	}

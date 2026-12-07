@@ -1254,6 +1254,10 @@ func TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds(t *testing.T) {
 			},
 			func() error { return s.Gate(ctx) },
 			func() error {
+				return s.CreateToken(ctx, mover, Token{Name: "gate-token", Digest: "gate-digest", Scope: "read", Created: time.Now()})
+			},
+			func() error { return s.RevokeToken(ctx, mover, "gate-token", nil) },
+			func() error {
 				_, err := s.RotateKey(ctx, mover, false)
 				return err
 			},
@@ -1265,6 +1269,10 @@ func TestAdmitRefusesOrdinaryMutationsUntilTheHandoffEnds(t *testing.T) {
 		// A dry run changes nothing, so the gate leaves it open (amendment A8-7).
 		if _, err := s.RotateKey(ctx, mover, true); err != nil {
 			t.Fatalf("key rotation dry run = %v, want an answer", err)
+		}
+		// Last: the manual lock it takes holds off every write after it.
+		if err := s.AcquireManual(ctx, mover, "ops", "hold"); want == nil && err != nil || want != nil && !errors.Is(err, want) {
+			t.Fatalf("manual lock = %v, want %v", err, want)
 		}
 	}
 	start := func(t *testing.T, s *Store) {

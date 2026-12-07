@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,6 +41,17 @@ var gatedRoutes = []struct{ name, method, path, body string }{
 	{"backup run", "POST", "/backups/uploads/run", ``},
 	{"state backup", "POST", "/state-backup", ``},
 	{"key rotation", "POST", "/key/rotate", `{}`},
+	{"token create", "POST", "/tokens", `{"name":"gate-token","scope":"read"}`},
+	{"token revoke", "DELETE", "/tokens/kept-token", `{}`},
+	{"lock acquire", "POST", "/lock/acquire", `{"message":"hold"}`},
+}
+
+// keepToken stores an API token for the revoke route to aim at.
+func keepToken(t *testing.T, s *state.Store) {
+	t.Helper()
+	if err := s.CreateToken(t.Context(), state.Actor{ID: "ops"}, state.Token{Name: "kept-token", Digest: Digest("kept-token-value"), Scope: "read", Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // sessionCall opens an interactive session through the real route, with the upgrade it requires.
@@ -88,6 +101,7 @@ func TestHandoffGateRefusesOrdinaryMutations(t *testing.T) {
 			if err := f.s.PutSecret(t.Context(), state.Actor{ID: "ops"}, state.SecretInfo{Name: "KEPT"}, []byte("v")); err != nil {
 				t.Fatal(err)
 			}
+			keepToken(t, f.s)
 			setHandoffRow(t, f.s, tc.row)
 			for _, route := range gatedRoutes {
 				wantMoving(t, route.name, f.call(route.method, route.path, apAdminToken, route.body), tc.text)
@@ -104,6 +118,21 @@ func TestHandoffGateRefusesOrdinaryMutations(t *testing.T) {
 			}
 			if infos, err := f.s.Secrets(t.Context()); err != nil || len(infos) != 1 || infos[0].Name != "KEPT" {
 				t.Fatalf("secrets after the refusals = %+v, %v, want KEPT only", infos, err)
+			}
+			for _, dry := range []struct{ method, path, body string }{
+				{"POST", "/tokens", `{"name":"gate-token","scope":"read","dry_run":true}`},
+				{"DELETE", "/tokens/kept-token", `{"dry_run":true}`},
+				{"POST", "/lock/acquire", `{"message":"hold","dry_run":true}`},
+			} {
+				if w := f.call(dry.method, dry.path, apAdminToken, dry.body); w.Code != http.StatusOK {
+					t.Fatalf("%s %s dry run = %d %s, want an answer", dry.method, dry.path, w.Code, w.Body)
+				}
+			}
+			if tokens, err := f.s.Tokens(t.Context()); err != nil || len(tokens) != 1 || tokens[0].Name != "kept-token" {
+				t.Fatalf("tokens after the refusals = %+v, %v, want kept-token only", tokens, err)
+			}
+			if _, err := f.s.Lock(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("lock after the refusals: %v, want none", err)
 			}
 		})
 	}
@@ -137,6 +166,7 @@ func TestClosedEnvironmentRefusesMutations(t *testing.T) {
 	} {
 		t.Run(string(tc.phase)+" "+string(tc.side), func(t *testing.T) {
 			f := newApprovalFixture(t, false, nil)
+			keepToken(t, f.s)
 			setHandoffRow(t, f.s, state.Handoff{Phase: tc.phase, Side: tc.side})
 			for _, route := range gatedRoutes {
 				wantMoving(t, route.name, f.call(route.method, route.path, apAdminToken, route.body), tc.text)
