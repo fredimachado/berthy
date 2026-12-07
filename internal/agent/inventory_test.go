@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -139,6 +140,102 @@ func TestInventoryUsesAppliedComposeProject(t *testing.T) {
 		if !seen["custom-db"] || (path == "apps" && !seen["unrelated"]) {
 			t.Errorf("%s missing projects: %+v", path, apps)
 		}
+	}
+}
+
+func TestComposeAppAnswersToItsKeyProjectAndRef(t *testing.T) {
+	get := composeInventoryFixture(t, `[]`)
+	for _, name := range []string{"db", "custom-db", "compose:custom-db"} {
+		t.Run(name+"/describe", func(t *testing.T) {
+			assertManagedComposeApp(t, getInventoryApp(t, get, "apps/"+name))
+		})
+		t.Run(name+"/logs", func(t *testing.T) {
+			assertComposeInventoryLogs(t, get, "apps/"+name+"/logs")
+		})
+	}
+}
+
+func TestBareNamePrefersTheManagedAppKey(t *testing.T) {
+	get := composeInventoryFixture(t, `[{"ID":"svc","Spec":{"Name":"db"}}]`)
+	t.Run("bare describe", func(t *testing.T) {
+		assertManagedComposeApp(t, getInventoryApp(t, get, "apps/db"))
+	})
+	t.Run("qualified describe", func(t *testing.T) {
+		app := getInventoryApp(t, get, "apps/swarm:db")
+		if app.Ref != (api.AppRef{Kind: "swarm", Name: "db"}) || app.Managed == nil || *app.Managed {
+			t.Errorf("apps/swarm:db: got %+v, want unmanaged swarm:db", app)
+		}
+	})
+	t.Run("bare logs", func(t *testing.T) {
+		assertComposeInventoryLogs(t, get, "apps/db/logs")
+	})
+}
+
+func composeInventoryFixture(t *testing.T, services string) func(string) *httptest.ResponseRecorder {
+	t.Helper()
+	id := scope.ID{Project: "demo", Environment: "lab"}
+	sh, f := hostedFile(t, id)
+	sh.Engine = inventoryEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/v1.44") {
+		case "/containers/json":
+			fmt.Fprint(w, `[{"Id":"ours","State":"exited","Labels":{"com.docker.compose.project":"custom-db","com.docker.compose.service":"db"}}]`)
+		case "/containers/ours/json":
+			fmt.Fprint(w, `{}`)
+		case "/containers/ours/logs":
+			if _, err := w.Write(dockerFrame(1, []byte("2026-01-02T03:04:05Z compose-420\n"))); err != nil {
+				t.Error(err)
+			}
+		case "/services":
+			fmt.Fprint(w, services)
+		case "/tasks":
+			fmt.Fprint(w, `[]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	h, err := Open(sh, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	recordBoundRelease(t, h.runtimes[id].deployment.Store, "compose", `{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yml","project_name":"custom-db"}}}`, nil)
+	return func(path string) *httptest.ResponseRecorder {
+		return serve(h, http.MethodGet, id.APIPath()+path, adminOf(f, 0), "")
+	}
+}
+
+func getInventoryApp(t *testing.T, get func(string) *httptest.ResponseRecorder, path string) api.App {
+	t.Helper()
+	w := get(path)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s: HTTP %d %s", path, w.Code, w.Body.String())
+	}
+	var app api.App
+	if err := json.Unmarshal(w.Body.Bytes(), &app); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func assertManagedComposeApp(t *testing.T, app api.App) {
+	t.Helper()
+	if app.Ref != (api.AppRef{Kind: "compose", Name: "custom-db"}) || app.AppKey != "db" {
+		t.Errorf("got ref %+v, app key %q, want compose:custom-db with app key db", app.Ref, app.AppKey)
+	}
+}
+
+func assertComposeInventoryLogs(t *testing.T, get func(string) *httptest.ResponseRecorder, path string) {
+	t.Helper()
+	w := get(path)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s: HTTP %d %s", path, w.Code, w.Body.String())
+	}
+	var records []api.LogRecord
+	if err := json.Unmarshal(w.Body.Bytes(), &records); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].Role != "db" || records[0].Message != "compose-420" {
+		t.Errorf("%s: got %s, want one record for role db with message compose-420", path, w.Body.String())
 	}
 }
 

@@ -13,19 +13,6 @@ import (
 	"testing"
 )
 
-func TestSelect(t *testing.T) {
-	a := []api.App{{Ref: api.AppRef{Kind: "swarm", Name: "web"}}, {Ref: api.AppRef{Kind: "compose", Name: "web"}}}
-	for _, c := range []struct {
-		s    string
-		code int
-	}{{"web", 409}, {"swarm:web", 200}, {"missing", 404}} {
-		_, got := Select(a, c.s)
-		if got != c.code {
-			t.Errorf("%s: %d", c.s, got)
-		}
-	}
-}
-
 func TestStatsDecodesDockerCounters(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "stream=false&one-shot=true" {

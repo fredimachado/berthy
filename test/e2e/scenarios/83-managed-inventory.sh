@@ -193,6 +193,61 @@ else
   fail "Compose detail preserves the canonical project ref" "$detail"
 fi
 
+# Logs and describe accept the app key shown by ps as well as the project name and reference.
+marker="$PROJECT-$ENVN-logs83-$(openssl rand -hex 6)"
+out=$(printf '%s\n' "$marker" | d exec -i "$compose_id" sh -c 'cat > /proc/1/fd/1' 2>&1); code=$?
+expect_code "write a marker to the managed Compose container" 0 "$code" "$out"
+seen_marker() { d logs "$compose_id" 2>/dev/null | grep -F "$marker" >/dev/null; }
+wait_for "Docker records the Compose marker" seen_marker
+expect_code "Docker records the Compose marker" 0 "$?"
+for name in db "$managed_project" "compose:$managed_project"; do
+  out=$(adm logs "$name" --tail 50 --json 2>"$RUN/inventory-logs.err"); code=$?
+  expect_code "logs $name" 0 "$code" "$(cat "$RUN/inventory-logs.err")"
+  if [ "$code" -eq 0 ]; then
+    if jq -e --arg marker "$marker" 'any(.[]; .role == "db" and (.message | contains($marker)))' <<< "$out" >/dev/null; then
+      pass "logs $name shows the Compose marker"
+    else
+      fail "logs $name shows the Compose marker" "$out"
+    fi
+  fi
+  out=$(adm describe "$name" --json 2>"$RUN/inventory-describe.err"); code=$?
+  expect_code "describe $name" 0 "$code" "$(cat "$RUN/inventory-describe.err")"
+  if [ "$code" -eq 0 ]; then
+    if jq -e --arg project "$managed_project" '.ref.kind == "compose" and .ref.name == $project and .app_key == "db"' <<< "$out" >/dev/null; then
+      pass "describe $name identifies the managed Compose app"
+    else
+      fail "describe $name identifies the managed Compose app" "$out"
+    fi
+  fi
+done
+
+mcp_dir=$LOG/mcp-83
+mkdir -p "$mcp_dir" || exit 1
+cat > "$mcp_dir/calls.json" <<'JSON'
+[{"tool":"describe_resource","args":{"resource_name":"db"}},{"tool":"list_console_logs","args":{"resource_name":"db","tail":50}}]
+JSON
+out=$("$MCP_BIN" --command "$BIN mcp -e $ENVN --project $PROJECT --config $RUN/admin.json --manifest-dir $MAN" \
+  --script "$mcp_dir/calls.json" --out "$mcp_dir/results.json" --timeout 60s 2>&1); code=$?
+expect_code "MCP calls for app key db" 0 "$code" "$out"
+if [ "$code" -eq 0 ]; then
+  description=$(jq -c '.calls[0]' "$mcp_dir/results.json")
+  if jq -e --arg project "$managed_project" '
+    .is_error == false and (.structured | .ref.kind == "compose" and .ref.name == $project and .app_key == "db")
+  ' <<< "$description" >/dev/null; then
+    pass "MCP describe_resource db identifies the managed Compose app"
+  else
+    fail "MCP describe_resource db identifies the managed Compose app" "$description"
+  fi
+  records=$(jq -c '.calls[1]' "$mcp_dir/results.json")
+  if jq -e --arg marker "$marker" '
+    .is_error == false and any(.structured.records[]; .role == "db" and (.message | contains($marker)))
+  ' <<< "$records" >/dev/null; then
+    pass "MCP list_console_logs db shows the Compose marker"
+  else
+    fail "MCP list_console_logs db shows the Compose marker" "$records"
+  fi
+fi
+
 # Exercise the same scopes and role names through the terminal interface.
 out=$(drive inventory "$BIN ui -e $ENVN --project $PROJECT --config $RUN/admin.json" <<JSON
 [
