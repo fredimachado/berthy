@@ -10,7 +10,7 @@ unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_co
   environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked bw_checked_id shape_step shape_filter \
   folder_matches folder_count env_project env_name key_status attachment_matches attachment_count download_path cmp_code failed \
   name registry note kedgr_json kedgr_code field_out nl cr \
-  replace paste format bytes response read_back note_fields tty_state normalize_filter value_b64 \
+  replace paste format bytes response read_back note_fields tty_state normalize_filter value_b64 utf8_check \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
@@ -626,8 +626,13 @@ secret_new_main() {
     generate_value "${format:-hex}" "${bytes:-32}"
   fi
   [ -n "$value" ] || die 'no value entered'
-  check_value 'the value'
   value_b64=$(printf '%s' "$value" | base64 | tr -d '\n')
+  # jq decodes the value and encodes it again: only valid UTF-8 comes back unchanged. A decoder
+  # would store other bytes in the vault than kedgr receives.
+  utf8_check=$(printf '"%s"\n' "$value_b64" |
+    jq -r 'if (@base64d | @base64) == . then "same" else "different" end' 2>/dev/null) || utf8_check=different
+  [ "$utf8_check" = same ] || die 'the value is not valid UTF-8'
+  check_value 'the value'
   if [ "$found_count" -eq 1 ]; then
     item_json=$(printf '%s\n"%s"\n' "$found_item" "$value_b64" |
       jq -cn --arg n "$name" "$normalize_filter" 2>/dev/null) || die 'bw could not update the note (unexpected output)'

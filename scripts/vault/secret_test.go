@@ -596,6 +596,39 @@ func TestNewPasteRefusals(t *testing.T) {
 	}
 }
 
+// TestNewPasteRefusesInvalidUTF8 checks that a pasted value that is not UTF-8 is refused before
+// any write: a decoder would replace its bytes, so the vault would hold another value.
+func TestNewPasteRefusesInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, stdin string }{
+		{"stray byte", "a\xffb\n"},
+		{"truncated sequence", "ab\xc3\n"},
+		{"encoded surrogate", "\xed\xa0\x80x\n"},
+		{"overlong encoding", "\xc0\x80x\n"},
+	} {
+		for _, replace := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s replace %v", tc.name, replace), func(t *testing.T) {
+				t.Parallel()
+				testKeysScripts(t, func(t *testing.T, s script) {
+					e := newSecretEnv(t)
+					args := []string{"secret", "new", "DB_PASSWORD", "-e", "prod", "--paste"}
+					if replace {
+						e = newSecretEnv(t, secretsNote("note-1", hiddenField("DB_PASSWORD", randomValue())))
+						args = append(args, "--replace")
+					}
+					e.stdin = tc.stdin
+					before := e.readState(t).Items
+					got := e.runSecret(t, s, args...)
+					checkSecretRefused(t, got, "kedgr-vault: the value is not valid UTF-8\n")
+					if !reflect.DeepEqual(got.state.Items, before) {
+						t.Fatalf("items changed: %v", got.state.Items)
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestNewSizeBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

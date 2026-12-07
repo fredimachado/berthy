@@ -532,10 +532,13 @@ function New-SecretValue([string]$Format, [int]$Bytes) {
 # At a terminal, it reads one line without echo.
 function Read-PastedValue([string]$Name) {
     if ([Console]::IsInputRedirected) {
-        # A reader on the raw stream leaves the console code page alone.
-        $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false))
+        # A reader on the raw stream leaves the console code page alone. The decoder throws on bytes
+        # that are not UTF-8: replacing them would store other bytes in the vault than kedgr receives.
+        $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false, $true))
         try {
             $text = $reader.ReadToEnd()
+        } catch [Text.DecoderFallbackException] {
+            throw [VaultFailure]::new('the value is not valid UTF-8')
         } finally {
             $reader.Close()
         }
