@@ -305,34 +305,49 @@ func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
 	}
 }
 
+// builderReferences returns each identifier in the files that refers to a function isBuilder accepts: a call, and also a
+// function value taken from it, such as a local alias that is called later.
+func builderReferences(files []*ast.File, info *types.Info, isBuilder func(*types.Func) bool) []*ast.Ident {
+	var found []*ast.Ident
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if fn, ok := info.Uses[id].(*types.Func); ok && isBuilder(fn) {
+					found = append(found, id)
+				}
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func TestBuilderReferencesSeesALocalAlias(t *testing.T) {
+	pkg, f, info := checkPackage(t, `package fixture
+func New(string) int { return 0 }
+func f() int {
+	build := New
+	return build("socket")
+}
+`)
+	builder := pkg.Scope().Lookup("New")
+	if got := builderReferences([]*ast.File{f}, info, func(fn *types.Func) bool { return fn == builder }); len(got) != 1 {
+		t.Errorf("references to New through a local alias: %d; want 1", len(got))
+	}
+}
+
 func TestOnlyTheCompositionRootBuildsAnEngine(t *testing.T) {
 	builders := map[string]bool{"New": true, "Assemble": true, "NewEventHub": true}
+	isBuilder := func(fn *types.Func) bool {
+		return fn.Pkg() != nil && fn.Pkg().Path() == "kedgr/internal/engine" && builders[fn.Name()] && fn.Type().(*types.Signature).Recv() == nil
+	}
 	for _, pkg := range loadModule(t) {
 		if pkg.PkgPath == "kedgr/internal/cli" || pkg.PkgPath == "kedgr/internal/engine" || strings.HasPrefix(pkg.PkgPath, "kedgr/internal/engine/") {
 			continue
 		}
-		for _, f := range pkg.Syntax {
-			ast.Inspect(f, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				var id *ast.Ident
-				switch fun := call.Fun.(type) {
-				case *ast.SelectorExpr:
-					id = fun.Sel
-				case *ast.Ident:
-					id = fun
-				default:
-					return true
-				}
-				fn, ok := pkg.TypesInfo.Uses[id].(*types.Func)
-				if ok && fn.Pkg() != nil && fn.Pkg().Path() == "kedgr/internal/engine" && builders[fn.Name()] && fn.Type().(*types.Signature).Recv() == nil {
-					position := pkg.Fset.Position(call.Pos())
-					t.Errorf("%s:%d: engine.%s is called outside the composition root in internal/cli", position.Filename, position.Line, fn.Name())
-				}
-				return true
-			})
+		for _, id := range builderReferences(pkg.Syntax, pkg.TypesInfo, isBuilder) {
+			position := pkg.Fset.Position(id.Pos())
+			t.Errorf("%s:%d: engine.%s is used outside the composition root in internal/cli", position.Filename, position.Line, id.Name)
 		}
 	}
 }
