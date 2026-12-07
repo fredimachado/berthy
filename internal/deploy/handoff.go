@@ -721,6 +721,56 @@ func (o volumeOwners) movableVolume(name string, v engine.VolumeInfo) (bool, str
 	return true, ""
 }
 
+// handoffOwners reads what says a volume is this environment's from the recorded apps: the Compose project of each Compose
+// app and the derived names of the volumes each image app mounts.
+func (c *Controller) handoffOwners(ctx context.Context, apps []state.HandoffApp) (volumeOwners, error) {
+	owners := volumeOwners{id: c.id(), projects: map[string]bool{}, images: map[string]bool{}}
+	for _, a := range apps {
+		m, err := c.recordedManifest(ctx, a)
+		if err != nil {
+			return volumeOwners{}, err
+		}
+		if a.Compose {
+			owners.projects[m.ComposeProject(c.Environment, a.Name)] = true
+			continue
+		}
+		for _, name := range declaredVolumes(m.Apps[a.Name], func(v string) string { return m.VolumeName(c.Environment, v) }) {
+			owners.images[name] = true
+		}
+	}
+	return owners, nil
+}
+
+// HandoffVolumeIntact reports whether Docker still holds, under a recorded volume's name, the volume the park recorded: the
+// same creation time and labels, and still one that moves with the environment. A volume made under that name after the
+// park, such as an operator's, is not, and a move must not copy it as the environment's. An error means Docker or the state
+// could not be read, including a volume Docker no longer holds.
+func (c *Controller) HandoffVolumeIntact(ctx context.Context, v state.HandoffVolume) (bool, error) {
+	ve, ok := c.agentHostOr().(interface {
+		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
+	})
+	if !ok {
+		return false, errors.New("volume inspect unavailable")
+	}
+	info, err := ve.InspectVolume(ctx, v.Name)
+	if err != nil {
+		return false, err
+	}
+	if info.CreatedAt != v.Created || !maps.Equal(info.Labels, v.Labels) {
+		return false, nil
+	}
+	apps, err := c.Store.HandoffApps(ctx)
+	if err != nil {
+		return false, err
+	}
+	owners, err := c.handoffOwners(ctx, apps)
+	if err != nil {
+		return false, err
+	}
+	movable, _ := owners.movableVolume(v.Name, info)
+	return movable, nil
+}
+
 // handoffVolumes sorts the volumes of the stopped environment: the volumes it claims, the named volumes of its image apps,
 // and the volumes Compose made for its projects, each read once. A volume movableVolume accepts is recorded with its labels
 // and creation time; any other stays where it is, with its reason. A volume Docker does not hold is left out. An environment
@@ -728,8 +778,11 @@ func (o volumeOwners) movableVolume(name string, v engine.VolumeInfo) (bool, str
 func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp) ([]state.HandoffVolume, []UnmovableVolume, error) {
 	he, ok := c.agentHostOr().(handoffEngine)
 	errInventory := errors.New("volume inventory unavailable")
-	names := map[string]bool{}
-	owners := volumeOwners{id: c.id(), projects: map[string]bool{}, images: map[string]bool{}}
+	owners, err := c.handoffOwners(ctx, apps)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := maps.Clone(owners.images)
 	claims, err := c.Store.Claims(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -739,28 +792,16 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 			names[claim.Name] = true
 		}
 	}
-	for _, a := range apps {
-		m, err := c.recordedManifest(ctx, a)
+	for _, project := range sortedKeys(owners.projects) {
+		if !ok {
+			return nil, nil, errInventory
+		}
+		made, err := he.ProjectVolumes(ctx, project)
 		if err != nil {
 			return nil, nil, err
 		}
-		if a.Compose {
-			if !ok {
-				return nil, nil, errInventory
-			}
-			project := m.ComposeProject(c.Environment, a.Name)
-			owners.projects[project] = true
-			made, err := he.ProjectVolumes(ctx, project)
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, name := range made {
-				names[name] = true
-			}
-			continue
-		}
-		for _, name := range declaredVolumes(m.Apps[a.Name], func(v string) string { return m.VolumeName(c.Environment, v) }) {
-			names[name], owners.images[name] = true, true
+		for _, name := range made {
+			names[name] = true
 		}
 	}
 	var vols []state.HandoffVolume

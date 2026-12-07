@@ -433,6 +433,52 @@ func TestMovableVolumesFollowTheVolumeItself(t *testing.T) {
 	}
 }
 
+// A recorded volume is intact while Docker holds the volume the park recorded under its name: the same creation time and
+// labels, and still owned by a recorded app and holding its own data. A volume made under the name after the park, or one
+// that no longer moves with the environment, is not; a volume Docker no longer holds cannot be judged.
+func TestHandoffVolumeIntact(t *testing.T) {
+	f := newParkFixture(t)
+	ctx := context.Background()
+	if op := f.park("park"); op.State != "succeeded" {
+		t.Fatalf("park %s: %s", op.State, op.Err)
+	}
+	recorded, err := f.store.HandoffVolumes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The claimed volume carries the environment's labels; the image app's and the Compose project's are owned by their apps.
+	if got := volumeNames(recorded); !slices.Equal(got, []string{"demo-test-claimed", "demo-test_data", "shop-db_data"}) {
+		t.Fatalf("recorded %v", got)
+	}
+	for _, v := range recorded {
+		if intact, err := f.ctrl.HandoffVolumeIntact(ctx, v); err != nil || !intact {
+			t.Fatalf("%s intact = %v, %v, want true", v.Name, intact, err)
+		}
+	}
+	data := recorded[2]
+	for name, change := range map[string]func(*engine.VolumeInfo){
+		"made later":         func(v *engine.VolumeInfo) { v.CreatedAt = "2026-12-02T09:00:00Z" },
+		"another label":      func(v *engine.VolumeInfo) { v.Labels["made-by"] = "operator" },
+		"another project":    func(v *engine.VolumeInfo) { v.Labels = map[string]string{"com.docker.compose.project": "operator"} },
+		"now bind-backed":    func(v *engine.VolumeInfo) { v.Options = map[string]string{"o": "bind", "device": "/srv/data"} },
+		"now another driver": func(v *engine.VolumeInfo) { v.Driver = "rexray/ebs" },
+	} {
+		live := f.docker.volumes[data.Name]
+		changed := live
+		changed.Labels = maps.Clone(live.Labels)
+		change(&changed)
+		f.docker.volumes[data.Name] = changed
+		if intact, err := f.ctrl.HandoffVolumeIntact(ctx, data); err != nil || intact {
+			t.Errorf("%s: intact = %v, %v, want false", name, intact, err)
+		}
+		f.docker.volumes[data.Name] = live
+	}
+	delete(f.docker.volumes, data.Name)
+	if intact, err := f.ctrl.HandoffVolumeIntact(ctx, data); err == nil || intact {
+		t.Fatalf("missing volume intact = %v, %v, want an error", intact, err)
+	}
+}
+
 func volumeNames(vols []state.HandoffVolume) []string {
 	names := []string{}
 	for _, v := range vols {

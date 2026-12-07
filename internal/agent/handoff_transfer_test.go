@@ -22,6 +22,7 @@ import (
 
 	"kedgr/internal/backup"
 	"kedgr/internal/engine"
+	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
 
@@ -44,6 +45,9 @@ type handoffDocker struct {
 type fakeVolume struct {
 	labels  map[string]string
 	payload string
+	// created and driver are what an inspect shows; a volume put or created here has the fixture's creation time and the
+	// local driver.
+	created, driver string
 }
 
 type handoffHelper struct {
@@ -58,7 +62,17 @@ func newHandoffDocker() *handoffDocker {
 func (d *handoffDocker) put(name, payload string, labels map[string]string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels), payload: payload}
+	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels), payload: payload, created: movedCreated, driver: "local"}
+}
+
+// replace swaps the volume Docker holds under name for another of the same name, changed by change.
+func (d *handoffDocker) replace(name string, change func(*fakeVolume)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v := *d.volumes[name]
+	v.labels = maps.Clone(v.labels)
+	change(&v)
+	d.volumes[name] = &v
 }
 
 func (d *handoffDocker) volume(name string) (fakeVolume, bool) {
@@ -68,7 +82,7 @@ func (d *handoffDocker) volume(name string) (fakeVolume, bool) {
 	if !ok {
 		return fakeVolume{}, false
 	}
-	return fakeVolume{labels: maps.Clone(v.labels), payload: v.payload}, true
+	return fakeVolume{labels: maps.Clone(v.labels), payload: v.payload, created: v.created, driver: v.driver}, true
 }
 
 func (d *handoffDocker) drivers() []string {
@@ -180,7 +194,7 @@ func (d *handoffDocker) CreateVolume(_ context.Context, name string, labels map[
 	if _, ok := d.volumes[name]; ok {
 		return &engine.StatusError{Code: 409}
 	}
-	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels)}
+	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels), created: movedCreated, driver: "local"}
 	return nil
 }
 func (d *handoffDocker) RemoveVolume(ctx context.Context, name string) error {
@@ -209,7 +223,7 @@ func (d *handoffDocker) InspectVolume(_ context.Context, name string) (engine.Vo
 	if !ok {
 		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
 	}
-	return engine.VolumeInfo{Driver: "local", Labels: v.labels, CreatedAt: "2026-12-01T10:00:00Z"}, nil
+	return engine.VolumeInfo{Driver: v.driver, Labels: v.labels, CreatedAt: v.created}, nil
 }
 
 // transferEngine is the controller's Docker in a transfer test: the plan fake, with the volume reads of handoffDocker.
@@ -230,9 +244,11 @@ func (e transferEngine) RemoveVolume(ctx context.Context, name string) error {
 const (
 	movedVolume  = "demo-lab_data"
 	movedPayload = "the archive of demo-lab_data"
+	movedCreated = "2026-12-01T10:00:00Z"
 )
 
-var movedLabels = map[string]string{"com.docker.compose.project": "demo-lab-api"}
+// movedLabels say the environment made the volume, so it moves without a recorded app (amendment A9-1).
+var movedLabels = map[string]string{"com.docker.compose.project": "demo-lab-api", scope.LabelProject: "demo", scope.LabelEnvironment: "lab"}
 
 // transferFixture is an environment parked for a move on one side, served over HTTP, with a Docker that holds its volume
 // (the source) or does not yet (the target).
@@ -256,7 +272,7 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.s.FinishPark(ctx, h.Attempt, []state.HandoffVolume{{Name: movedVolume, Labels: movedLabels, Created: "2026-12-01T10:00:00Z"}}); err != nil {
+	if err = f.s.FinishPark(ctx, h.Attempt, []state.HandoffVolume{{Name: movedVolume, Labels: movedLabels, Created: movedCreated}}); err != nil {
 		t.Fatal(err)
 	}
 	f.attempt = h.Attempt
@@ -421,4 +437,29 @@ func TestHandoffArchiveCutsTheStreamOnFailure(t *testing.T) {
 	none := newTransferFixture(t, state.HandoffSource)
 	none.h = NewDeploymentHandlerWithBackups(none.cfg, nil, nil, none.ctrl, nil, nil, nil)
 	wantRefusal(t, "archive without backups", none.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusServiceUnavailable, archivesDisabled)
+}
+
+// A volume replaced under the recorded name after the park is not the copy the move recorded: an operator's volume of the
+// same name would otherwise be streamed and its checksum recorded as a valid export. The archive is refused before a
+// helper starts, with a fixed text, and nothing is recorded. The creation time and the labels are the volume's identity
+// (the replacement with another label still carries the environment's labels, so only the identity tells it apart), and
+// the volume must still be one that moves with the environment.
+func TestHandoffArchiveRefusesAReplacedVolume(t *testing.T) {
+	for name, change := range map[string]func(*fakeVolume){
+		"created": func(v *fakeVolume) { v.created = "2026-12-02T09:00:00Z"; v.payload = "the operator's data" },
+		"labels":  func(v *fakeVolume) { v.labels["made-by"] = "operator" },
+		"driver":  func(v *fakeVolume) { v.driver = "nfs" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTransferFixture(t, state.HandoffSource)
+			f.docker.replace(movedVolume, change)
+			wantRefusal(t, "archive of a replaced volume", f.get("/handoff/volumes/"+movedVolume+"/archive"), http.StatusConflict, volumeReplaced)
+			if got := f.exports(); len(got) != 0 {
+				t.Fatalf("exports %+v, want none", got)
+			}
+			if drivers := f.docker.drivers(); len(drivers) != 0 {
+				t.Fatalf("helpers %v, want none started", drivers)
+			}
+		})
+	}
 }

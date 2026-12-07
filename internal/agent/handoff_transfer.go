@@ -22,6 +22,7 @@ const (
 	exportFailed     = "the copy could not be made"
 	archiveFailed    = "the volume could not be archived"
 	archivesDisabled = "volume archives are unavailable on this agent"
+	volumeReplaced   = "the volume is not the one the move recorded: run kedgr migrate again"
 )
 
 // parkedSource reads the environment's move and answers with a refusal unless it is parked on this, its source, server.
@@ -110,10 +111,20 @@ func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 		writeError(w, 503, "unavailable", archivesDisabled)
 		return
 	}
+	// The name alone does not prove the volume: one replaced since the park would be streamed and recorded as the move's.
+	intact, err := d.HandoffVolumeIntact(ctx, vol)
+	if err != nil {
+		writeError(w, 503, "unavailable", archiveFailed)
+		return
+	}
+	if !intact {
+		writeError(w, 409, "conflict", volumeReplaced)
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	sum := sha256.New()
 	out := &countingWriter{w: io.MultiWriter(&flushingWriter{w: w, rc: http.NewResponseController(w)}, sum)}
-	_, err := archiver.Archive(ctx, vol.Name, out)
+	_, err = archiver.Archive(ctx, vol.Name, out)
 	if err == nil {
 		err = d.Store.RecordExport(ctx, h.Attempt, state.HandoffExport{Kind: "volume", Name: vol.Name, SHA256: hex.EncodeToString(sum.Sum(nil)), Size: out.n})
 	}
