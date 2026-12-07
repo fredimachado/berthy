@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -42,6 +43,9 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
 		{"POST", "/handoff/volumes/demo-lab_data/import", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/discard", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"POST", "/handoff/seal", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"GET", "/handoff/completion", apAgentAdmin, ""},
+		{"POST", "/handoff/complete", apAgentAdmin, `{"attempt":"00112233445566ff","completion":"AAAA"}`},
 		{"POST", "/handoff/apps/web/done", apAgentAdmin, `{"attempt":"00112233445566ff","operation":""}`},
 		{"POST", "/handoff/apps/web/reset", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/apps/web/start", apAgentAdmin, `{"attempt":"00112233445566ff","release_id":1,"request_id":"start-1"}`},
@@ -860,5 +864,54 @@ func TestHandoffStatusComputesRunningOnlyWhenAsked(t *testing.T) {
 		if w := f.call("GET", "/handoff?"+q, apAdminToken, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
 			t.Fatalf("GET handoff?%s = %d %s, want 400", q, w.Code, w.Body)
 		}
+	}
+}
+
+// POST handoff/seal stores an arrived target's seal once its apps are done and running, GET handoff/completion returns
+// only what is stored, and POST handoff/complete stores that seal on the source of the same attempt (plan-39 A6-6, A8-6,
+// A8-12, N39-7). One store plays both sides here: it holds the key both would share.
+func TestSealCompletionAndCompleteRoutes(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"attempt":"` + attempt + `"}`
+	if w := f.call("GET", "/handoff/completion", apAdminToken, ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the move holds no seal here") {
+		t.Fatalf("completion before the seal = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/seal", apDeployToken, body); w.Code != http.StatusForbidden {
+		t.Fatalf("seal with a deploy token = %d %s", w.Code, w.Body)
+	}
+	// The move records no app here, so every app is done.
+	w := f.call("POST", "/handoff/seal", apAdminToken, body)
+	var sealed api.HandoffSealed
+	if err := json.Unmarshal(w.Body.Bytes(), &sealed); err != nil || w.Code != http.StatusOK || len(sealed.Seal) == 0 {
+		t.Fatalf("seal = %d %s", w.Code, w.Body)
+	}
+	w = f.call("GET", "/handoff/completion", apAdminToken, "")
+	var stored api.HandoffSealed
+	if err := json.Unmarshal(w.Body.Bytes(), &stored); err != nil || w.Code != http.StatusOK || string(stored.Seal) != string(sealed.Seal) {
+		t.Fatalf("completion = %d %s, want the stored seal", w.Code, w.Body)
+	}
+	if got := handoffStatus(t, f); !got.Completed {
+		t.Fatal("GET handoff does not report the stored seal")
+	}
+
+	source := row
+	source.Side, source.Phase = state.HandoffSource, state.HandoffMoved
+	if err := f.s.SetHandoffForTest(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	complete := `{"attempt":"` + attempt + `","completion":"` + base64.StdEncoding.EncodeToString(sealed.Seal) + `"}`
+	if w := f.call("POST", "/handoff/complete", apAdminToken, `{"attempt":"`+attempt+`","completion":"AAAA"}`); w.Code != http.StatusConflict {
+		t.Fatalf("complete with a forged seal = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/complete", apAdminToken, complete); w.Code != http.StatusNoContent {
+		t.Fatalf("complete = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || !h.Completed() {
+		t.Fatalf("source row %+v %v, want the completion stored", h, err)
 	}
 }

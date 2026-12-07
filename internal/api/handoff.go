@@ -104,6 +104,18 @@ type HandoffDone struct {
 	Operation string `json:"operation"`
 }
 
+// HandoffSealed carries a sealed proof of a move as the server that issued it stores it: an inventory, a receipt or a
+// completion. Only the peer it is meant for opens it.
+type HandoffSealed struct {
+	Seal []byte `json:"seal"`
+}
+
+// HandoffComplete is POST handoff/complete: store on the source the target's Completion of the move Attempt.
+type HandoffComplete struct {
+	Attempt    string `json:"attempt"`
+	Completion []byte `json:"completion"`
+}
+
 // HandoffAttempt names the move a request acts on: resume, and later discard and purge.
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`

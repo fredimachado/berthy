@@ -286,6 +286,59 @@ func (rt *routeRuntime) handleAppReset(call routeCall, read readRouteBody[api.Ha
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleSeal seals and stores an arrived target's completion, or returns the one stored for the attempt (amendments A8-6,
+// A8-10, A8-13).
+func (rt *routeRuntime) handleSeal(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	seal, err := rt.d.SealHandoff(call.r.Context(), body.Attempt)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: seal}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleCompletion answers GET handoff/completion with the seal an arrived target stored for its own attempt. It checks
+// nothing live and changes nothing, so a dry run may call it. It records no token use.
+func (rt *routeRuntime) handleCompletion(call routeCall) {
+	w, r := call.w, call.r
+	if _, _, status := rt.tokens.verify(r); status != http.StatusOK {
+		refuseToken(w, status)
+		return
+	}
+	h, ok, err := rt.d.Store.Handoff(r.Context())
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	if !ok || h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !h.Completed() {
+		writeError(w, 409, "conflict", "the move holds no seal here")
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: h.Completion}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleComplete stores on a moved or cleared source the target's completion of the attempt (plan-39 N39-7). Only then
+// may the source's copy be purged.
+func (rt *routeRuntime) handleComplete(call routeCall, read readRouteBody[api.HandoffComplete]) {
+	w, ctx := call.w, call.r.Context()
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err := rt.d.Store.AcceptCompletion(ctx, call.stateActor(), body.Attempt, body.Completion); err != nil {
+		operationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleResume gives up a move that has not passed its fence: the apps start again through handoff starts, and the service
 // workers run again.
 func (rt *routeRuntime) handleResume(call routeCall, read readRouteBody[api.HandoffAttempt]) {
