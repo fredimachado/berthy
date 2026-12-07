@@ -353,3 +353,28 @@ func TestHandoffPlanCoversOnlyNamedServices(t *testing.T) {
 		})
 	}
 }
+
+// The handoff fields are the start route's, set after its checks: they are not public and not in the request hash, so a
+// resent start is the same request (AGENTS.md: a new Request field needs a visibility decision).
+func TestHandoffFieldsStayOutOfTheRequest(t *testing.T) {
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "start", App: "db", Kind: "rollback", TargetRelease: 7}}
+	started := req.forHandoff(startPins)
+	if !slices.Equal(started.handoffServices, []string{"database", "worker"}) || started.handoffPins["worker"] != workerPin {
+		t.Fatalf("forHandoff set %v %v", started.handoffServices, started.handoffPins)
+	}
+	if none := req.forHandoff(nil); none.handoffServices == nil || len(none.handoffServices) != 0 {
+		t.Fatalf("a start with no pins has services %#v, want a non-nil empty list", none.handoffServices)
+	}
+	plain, err := requestSum(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := requestSum(started); err != nil || sum != plain {
+		t.Fatalf("the request hash changed with the handoff fields: %v", err)
+	}
+	a, err1 := req.publicRequest()
+	b, err2 := started.publicRequest()
+	if err1 != nil || err2 != nil || string(a) != string(b) {
+		t.Fatalf("public request %s, with the handoff fields %s", a, b)
+	}
+}
