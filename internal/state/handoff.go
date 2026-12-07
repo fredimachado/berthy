@@ -50,6 +50,11 @@ const (
 	VolumeForeign   = "foreign"
 )
 
+// HandoffVolumeLabel marks a volume a target's import created, with the move's attempt as its value. Only a volume that
+// carries it with the current attempt is ever removed by a later import or a discard: a volume of that name the move did not
+// create is never touched.
+const HandoffVolumeLabel = "kedgr.handoff-attempt"
+
 // Handoff is the environment's one handoff row.
 type Handoff struct {
 	Phase          HandoffPhase

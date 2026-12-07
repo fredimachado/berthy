@@ -10,6 +10,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // Compose (v5.5.1 reconcileVolumes, v2.38.2 ensureVolume) records the hash of a volume's configuration (name, driver,
@@ -257,11 +258,11 @@ func volumeDriver(driver string) string {
 	return driver
 }
 
-// userLabels returns labels without Compose's own.
+// userLabels returns labels without Compose's own, and without the label a move's import adds: Compose never wrote it.
 func userLabels(labels map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range labels {
-		if !strings.HasPrefix(k, composeLabelPrefix) {
+		if !strings.HasPrefix(k, composeLabelPrefix) && k != state.HandoffVolumeLabel {
 			out[k] = v
 		}
 	}
