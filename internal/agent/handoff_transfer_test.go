@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"kedgr/internal/backup"
 	"kedgr/internal/engine"
@@ -34,6 +35,8 @@ type handoffDocker struct {
 	n          int
 	// cutAfter, when above zero, ends each archive stream with an error after that many bytes.
 	cutAfter int
+	// removeDelay is how long a volume removal takes.
+	removeDelay time.Duration
 }
 
 type fakeVolume struct {
@@ -170,7 +173,19 @@ func (d *handoffDocker) CreateVolume(_ context.Context, name string, labels map[
 	d.volumes[name] = &fakeVolume{labels: maps.Clone(labels)}
 	return nil
 }
-func (d *handoffDocker) RemoveVolume(_ context.Context, name string) error {
+func (d *handoffDocker) RemoveVolume(ctx context.Context, name string) error {
+	d.mu.Lock()
+	delay := d.removeDelay
+	d.mu.Unlock()
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, ok := d.volumes[name]; !ok {
@@ -216,6 +231,8 @@ type transferFixture struct {
 	docker  *handoffDocker
 	attempt string
 	srv     *httptest.Server
+	// inflight counts the server's handlers: one that took its connection over is not tracked by the server.
+	inflight sync.WaitGroup
 }
 
 func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
@@ -224,6 +241,7 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 	f := &transferFixture{approvalFixture: newApprovalFixture(t, false, nil), docker: newHandoffDocker()}
 	f.ctrl.StateDir = f.dir
 	f.ctrl.Engine = transferEngine{docker: f.docker}
+	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
 	h, err := f.s.BeginPark(ctx, state.Actor{ID: "admin"}, "10.0.0.1:7443", "10.0.0.2:7443", nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -242,8 +260,16 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 	}
 	arch := &backup.Archiver{Engine: f.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
 	f.h = NewDeploymentHandlerWithBackups(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil))
-	f.srv = httptest.NewServer(f.h)
-	t.Cleanup(f.srv.Close)
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.inflight.Add(1)
+		defer f.inflight.Done()
+		f.h.ServeHTTP(w, r)
+	}))
+	// A handler that writes the store returns before the store closes.
+	t.Cleanup(func() {
+		f.srv.Close()
+		f.inflight.Wait()
+	})
 	return f
 }
 

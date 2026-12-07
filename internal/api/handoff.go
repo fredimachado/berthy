@@ -75,3 +75,16 @@ type HandoffPark struct {
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`
 }
+
+// HandoffImportStart is the request body of a volume import's upgrade: the move the bytes belong to. The client sends the
+// attempt it verified on the target, and the agent refuses any other.
+type HandoffImportStart struct {
+	Attempt string `json:"attempt"`
+}
+
+// HandoffImportEnd is the CloseStdin frame of a volume import: the size and SHA-256 of the archive the client sent. The
+// agent keeps the volume only when what it received matches.
+type HandoffImportEnd struct {
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}

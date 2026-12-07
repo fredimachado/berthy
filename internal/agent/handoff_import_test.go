@@ -1,0 +1,458 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/backup"
+	"kedgr/internal/engine"
+	"kedgr/internal/scope"
+	"kedgr/internal/session"
+	"kedgr/internal/state"
+)
+
+// hijackWriter serves an upgrade over an in-memory pipe: Hijack hands the handler the agent's end.
+type hijackWriter struct {
+	*httptest.ResponseRecorder
+	conn     net.Conn
+	hijacked atomic.Bool
+}
+
+func (w *hijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.hijacked.Store(true)
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+// bodyProbe is a request body that records whether the handler read it.
+type bodyProbe struct {
+	r    io.Reader
+	read atomic.Bool
+}
+
+func (b *bodyProbe) Read(p []byte) (int, error) {
+	b.read.Store(true)
+	return b.r.Read(p)
+}
+
+// importCall is one import request served over a pipe: the handler runs until served is closed, and the test is the client
+// at peer.
+type importCall struct {
+	w      *hijackWriter
+	body   *bodyProbe
+	peer   net.Conn
+	in     *bufio.Reader
+	served chan struct{}
+}
+
+const importPath = "/v1/projects/demo/environments/lab/handoff/volumes/"
+
+// startImport sends an import request for name with body to h, with the admin token. upgrade sets the upgrade headers.
+func startImport(t *testing.T, h http.Handler, name, body string, upgrade bool) *importCall {
+	t.Helper()
+	return startImportAs(t, h, apAdminToken, name, body, upgrade)
+}
+
+func startImportAs(t *testing.T, h http.Handler, token, name, body string, upgrade bool) *importCall {
+	t.Helper()
+	agentEnd, peer := net.Pipe()
+	probe := &bodyProbe{r: strings.NewReader(body)}
+	r := httptest.NewRequest("POST", importPath+name+"/import", probe)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Content-Type", "application/json")
+	if upgrade {
+		r.Header.Set("Upgrade", session.Upgrade)
+		r.Header.Set("Connection", "Upgrade")
+	}
+	c := &importCall{w: &hijackWriter{ResponseRecorder: httptest.NewRecorder(), conn: agentEnd}, body: probe, peer: peer,
+		in: bufio.NewReader(peer), served: make(chan struct{})}
+	go func() {
+		defer close(c.served)
+		h.ServeHTTP(c.w, r)
+	}()
+	t.Cleanup(func() {
+		_ = peer.Close()     //nolint:errcheck // The test is over; closing ends the agent's side too.
+		_ = agentEnd.Close() //nolint:errcheck // As above.
+	})
+	return c
+}
+
+// refused waits for a refusal: the handler answered without taking the connection over.
+func (c *importCall) refused(t *testing.T, name string, status int, message string) {
+	t.Helper()
+	<-c.served
+	var got struct{ Code, Message string }
+	if c.w.hijacked.Load() || json.Unmarshal(c.w.Body.Bytes(), &got) != nil || c.w.Code != status || got.Message != message {
+		t.Fatalf("%s = %d %s (hijacked %v), want %d %q", name, c.w.Code, c.w.Body, c.w.hijacked.Load(), status, message)
+	}
+}
+
+// upgraded reads the agent's 101 and sets a failure-only watchdog on the client's end: a test that waits for a frame the
+// agent never sends fails at the deadline instead of hanging.
+func (c *importCall) upgraded(t *testing.T) {
+	t.Helper()
+	_ = c.peer.SetDeadline(time.Now().Add(time.Hour)) //nolint:errcheck // A pipe accepts deadlines.
+	resp, err := http.ReadResponse(c.in, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade = %v, %v, want 101", resp, err)
+	}
+}
+
+func (c *importCall) send(t *testing.T, kind session.Kind, payload []byte) {
+	t.Helper()
+	if err := session.WriteFrame(c.peer, kind, payload); err != nil {
+		t.Fatalf("frame %d: %v", kind, err)
+	}
+}
+
+// sendArchive sends payload as Stdin frames and its declared end.
+func (c *importCall) sendArchive(t *testing.T, payload string, end api.HandoffImportEnd) {
+	t.Helper()
+	c.send(t, session.Stdin, []byte(payload[:len(payload)/2]))
+	c.send(t, session.Stdin, []byte(payload[len(payload)/2:]))
+	raw, err := json.Marshal(end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(t, session.CloseStdin, raw)
+}
+
+// last reads the agent's last frame, closes the client's end as a client does, and waits for the handler.
+func (c *importCall) last(t *testing.T) (session.Kind, string) {
+	t.Helper()
+	kind, payload, err := session.ReadFrame(c.in)
+	if err != nil {
+		t.Fatalf("last frame: %v", err)
+	}
+	_ = c.peer.Close() //nolint:errcheck // The client leaves once it has the last frame.
+	<-c.served
+	return kind, string(payload)
+}
+
+func endOf(payload string) api.HandoffImportEnd {
+	sum := sha256.Sum256([]byte(payload))
+	return api.HandoffImportEnd{Size: int64(len(payload)), SHA256: hex.EncodeToString(sum[:])}
+}
+
+// importedRow is the recorded volume of the move.
+func importedRow(t *testing.T, s *state.Store) state.HandoffVolume {
+	t.Helper()
+	vols, err := s.HandoffVolumes(t.Context())
+	if err != nil || len(vols) != 1 {
+		t.Fatalf("recorded volumes %+v, %v, want one", vols, err)
+	}
+	return vols[0]
+}
+
+const importedPayload = "the archive the source streamed"
+
+// The import's request is checked whole before the connection is taken over: the upgrade first, before the body is read,
+// then a strict body naming the move's attempt. The client sends exactly the attempt it was given, with the upgrade headers.
+func TestImportUpgradeBodyContract(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	noUpgrade := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, false)
+	noUpgrade.refused(t, "an import without the upgrade", http.StatusBadRequest, importNeedsUpgrade)
+	if noUpgrade.body.read.Load() {
+		t.Fatal("the body of a request without the upgrade was read")
+	}
+	for _, body := range []string{``, `{}`, `{"attempt":""}`, `[]`, `{"attempt":"` + f.attempt + `","volume":"x"}`,
+		`{"attempt":"` + f.attempt + `","attempt":"` + f.attempt + `"}`, `{"Attempt":"` + f.attempt + `"}`} {
+		startImport(t, f.h, movedVolume, body, true).refused(t, "body "+body, http.StatusBadRequest, "invalid request")
+	}
+	startImport(t, f.h, movedVolume, `{"attempt":"ffeeddccbbaa9988"}`, true).refused(t, "another attempt", http.StatusConflict, otherAttempt)
+	if row := importedRow(t, f.s); row.Status != "" {
+		t.Fatalf("row %+v after the refusals, want it unclaimed", row)
+	}
+
+	// The client: the body is the attempt it was given and nothing else.
+	var got struct {
+		body                         string
+		upgrade, connection, content string
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body) //nolint:errcheck // A short body fails the comparison below.
+		got.body, got.upgrade, got.connection, got.content = string(b), r.Header.Get("Upgrade"), r.Header.Get("Connection"), r.Header.Get("Content-Type")
+		writeError(w, 409, "conflict", otherAttempt)
+	}))
+	defer srv.Close()
+	target := clientTarget(t, srv.URL)
+	if _, _, err := agentclient.OpenHandoffImport(t.Context(), target, movedVolume, f.attempt); err == nil || !strings.Contains(err.Error(), otherAttempt) {
+		t.Fatalf("OpenHandoffImport = %v, want the refusal", err)
+	}
+	if got.body != `{"attempt":"`+f.attempt+`"}` || got.upgrade != session.Upgrade || got.connection != "Upgrade" || got.content != "application/json" {
+		t.Fatalf("client sent %+v", got)
+	}
+}
+
+// clientTarget is the agentclient target of the environment at a test server.
+func clientTarget(t *testing.T, base string) *agentclient.Target {
+	t.Helper()
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &agentclient.Target{Project: "demo", Env: "lab", Base: u, Prefix: "/v1/projects/demo/environments/lab/", Token: apAdminToken}
+}
+
+// testImportBodyAccepted sends the body OpenHandoffImport sends to the real route and expects the upgrade. A client that
+// leaves at once cuts the import, which removes the volume it created and forgets the claim.
+func testImportBodyAccepted(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	conn, in, err := agentclient.OpenHandoffImport(t.Context(), clientTarget(t, f.srv.URL), movedVolume, f.attempt)
+	if err != nil {
+		t.Fatalf("OpenHandoffImport = %v, want the upgrade", err)
+	}
+	_ = conn.Close() //nolint:errcheck // Leaving at once is the case under test.
+	_ = in
+	f.waitTransfers()
+	if row := importedRow(t, f.s); row.Status != "" {
+		t.Fatalf("row %+v after a cut import, want it unclaimed", row)
+	}
+}
+
+// A volume of the recorded name that this move did not create is never claimed or touched: the import is refused before the
+// connection is taken over, with the fixed text, whether the volume has no move label or another move's.
+func TestImportNeverClaimsExistingVolume(t *testing.T) {
+	for _, labels := range []map[string]string{nil, {state.HandoffVolumeLabel: "ffeeddccbbaa9988"}} {
+		f := newTransferFixture(t, state.HandoffTarget)
+		f.docker.put(movedVolume, "someone's data", labels)
+		startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true).refused(t, "import over a foreign volume", http.StatusConflict, foreignVolume)
+		if v, ok := f.docker.volume(movedVolume); !ok || v.payload != "someone's data" || !maps.Equal(v.labels, labels) && len(labels) != 0 {
+			t.Fatalf("volume %+v %v, want it untouched", v, ok)
+		}
+		if row := importedRow(t, f.s); row.Status != "" {
+			t.Fatalf("row %+v, want it unclaimed", row)
+		}
+	}
+}
+
+// A volume an earlier import of this move left behind carries the move's label: the next import removes it, confirms it gone,
+// and fills a new volume with the recorded labels and the move's label. The row ends done with what was received.
+func TestImportLeftoverWithOurLabelReplaced(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	if err := f.s.BeginImport(t.Context(), f.attempt, movedVolume); err != nil {
+		t.Fatal(err)
+	}
+	f.docker.put(movedVolume, "half an archive", map[string]string{state.HandoffVolumeLabel: f.attempt})
+	synctest.Test(t, func(t *testing.T) {
+		c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+		c.upgraded(t)
+		c.sendArchive(t, importedPayload, endOf(importedPayload))
+		if kind, payload := c.last(t); kind != session.Exit || payload != `{"code":0}` {
+			t.Fatalf("last frame %d %q, want exit 0", kind, payload)
+		}
+	})
+	want := maps.Clone(movedLabels)
+	want[state.HandoffVolumeLabel] = f.attempt
+	if v, ok := f.docker.volume(movedVolume); !ok || v.payload != importedPayload || !maps.Equal(v.labels, want) {
+		t.Fatalf("volume %+v %v, want the import with labels %v", v, ok, want)
+	}
+	end := endOf(importedPayload)
+	if row := importedRow(t, f.s); row.Status != state.VolumeDone || row.Size != end.Size || row.SHA256 != end.SHA256 {
+		t.Fatalf("row %+v, want done with %+v", row, end)
+	}
+	if drivers := f.docker.drivers(); len(drivers) != 1 || drivers[0] != "none" {
+		t.Fatalf("restore helper log drivers %v, want none", drivers)
+	}
+	// Imported is final for the attempt: a second import is refused.
+	startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true).refused(t, "a second import", http.StatusConflict, alreadyImported)
+}
+
+// wantUndone checks that a failed import left no volume and no claim, so it can run again.
+func wantUndone(t *testing.T, f *transferFixture) {
+	t.Helper()
+	if v, ok := f.docker.volume(movedVolume); ok {
+		t.Fatalf("volume %+v left after a failed import", v)
+	}
+	if row := importedRow(t, f.s); row.Status != "" {
+		t.Fatalf("row %+v after a failed import, want it unclaimed", row)
+	}
+}
+
+// A client that stops sending is given up after importIdle: the agent tells it so, removes the volume it created, and
+// forgets the claim.
+func TestImportStalledPeer(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	synctest.Test(t, func(t *testing.T) {
+		c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+		c.upgraded(t)
+		c.send(t, session.Stdin, []byte("the first bytes"))
+		stalled := time.Now()
+		kind, payload := c.last(t)
+		if kind != session.Failure || payload != importStalled {
+			t.Fatalf("last frame %d %q, want the stall", kind, payload)
+		}
+		if waited := time.Since(stalled); waited < importIdle || waited > importIdle+time.Second {
+			t.Fatalf("the stall was reported after %v, want %v", waited, importIdle)
+		}
+	})
+	wantUndone(t, f)
+}
+
+// A client that leaves before its declared end, between frames or inside one, cuts the import: a partial archive is never
+// kept as a whole one.
+func TestImportCleanDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cut  func(c *importCall, t *testing.T)
+	}{
+		{"between frames", func(c *importCall, t *testing.T) {}},
+		{"inside a frame", func(c *importCall, t *testing.T) {
+			// A frame header that promises 100 bytes, then 10 of them.
+			if _, err := c.peer.Write(append([]byte{byte(session.Stdin), 0, 0, 0, 100}, "ten bytes!"...)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransferFixture(t, state.HandoffTarget)
+			synctest.Test(t, func(t *testing.T) {
+				c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+				c.upgraded(t)
+				c.send(t, session.Stdin, []byte(importedPayload))
+				tc.cut(c, t)
+				_ = c.peer.Close() //nolint:errcheck // Leaving is the case under test.
+				<-c.served
+			})
+			wantUndone(t, f)
+		})
+	}
+}
+
+// An end that does not match what was received, or that is not the strict JSON of the end, fails the import with fixed text:
+// the volume is removed and the claim forgotten.
+func TestImportRejectsAMismatchedEnd(t *testing.T) {
+	wrong := endOf(importedPayload)
+	wrong.Size++
+	other := endOf("another archive")
+	for _, end := range []string{string(mustJSON(t, wrong)), string(mustJSON(t, other)), `{"size":31,"sha256":"` + endOf(importedPayload).SHA256 + `","extra":1}`, `{}`} {
+		f := newTransferFixture(t, state.HandoffTarget)
+		synctest.Test(t, func(t *testing.T) {
+			c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+			c.upgraded(t)
+			c.send(t, session.Stdin, []byte(importedPayload))
+			c.send(t, session.CloseStdin, []byte(end))
+			if kind, payload := c.last(t); kind != session.Failure || payload != importMismatch {
+				t.Fatalf("end %s: last frame %d %q, want the mismatch", end, kind, payload)
+			}
+		})
+		wantUndone(t, f)
+	}
+}
+
+
+// waitTransfers waits for every handler the fixture's server started to return. A hijacked connection is not tracked by
+// the server, so the fixture counts its handlers itself.
+func (f *transferFixture) waitTransfers() {
+	f.inflight.Wait()
+}
+
+// hostTransferEngine is a hosted runtime's Docker host in a transfer test: the real engine's host of the agent's server, with
+// the volume reads of handoffDocker.
+type hostTransferEngine struct {
+	engine.Host
+	docker *handoffDocker
+}
+
+func (e hostTransferEngine) InspectVolume(ctx context.Context, name string) (engine.VolumeInfo, error) {
+	return e.docker.InspectVolume(ctx, name)
+}
+
+func (e hostTransferEngine) RemoveVolume(ctx context.Context, name string) error {
+	return e.docker.RemoveVolume(ctx, name)
+}
+
+// Closing the host closes a transfer in flight and joins it, the goroutine that reads its client included, before any store
+// closes: the transfer's last write, which forgets the claim of the volume it removed, lands in an open store. The removal
+// takes time, so a store closed without the join would refuse that write.
+func TestHostCloseJoinsTransfers(t *testing.T) {
+	id := scope.ID{Project: "demo", Environment: "lab"}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		sh, file := hostedFile(t, id)
+		env := file.Environments[0]
+		s, err := state.OpenForTest(env.StateDir, env.KeyFile, id.Environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := s.BeginPark(ctx, state.Actor{ID: "admin"}, "10.0.0.1:7443", "10.0.0.2:7443", nil, nil)
+		if err == nil {
+			err = s.FinishPark(ctx, h.Attempt, []state.HandoffVolume{{Name: movedVolume, Labels: movedLabels, Created: "2026-12-01T10:00:00Z"}})
+		}
+		if err == nil {
+			h.Phase, h.Side = state.HandoffParked, state.HandoffTarget
+			err = s.SetHandoffForTest(ctx, h)
+		}
+		if err == nil {
+			err = s.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, err := Open(sh, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := host.runtimes[id]
+		docker := newHandoffDocker()
+		docker.removeDelay = 20 * time.Second
+		hs := sh.Engine.Hosts()
+		agentHost, err := hs.Host(hs.AgentServer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.deployment.Hosts = hostOf(hostTransferEngine{Host: agentHost, docker: docker})
+		r.backups.Runner.Archiver = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
+		if err = host.Start(ctx); err != nil {
+			host.Close()
+			t.Fatal(err)
+		}
+		c := startImportAs(t, r.Handler, adminOf(file, 0), movedVolume, `{"attempt":"`+h.Attempt+`"}`, true)
+		c.upgraded(t)
+		c.send(t, session.Stdin, []byte("the first bytes"))
+		// The transfer now waits for its client's next frame.
+		synctest.Wait()
+		host.Close()
+		joined := false
+		select {
+		case <-c.served:
+			joined = true
+		default:
+		}
+		// A transfer the close did not join still ends, once its removal is done in fake time; the test waits for it so the
+		// bubble ends clean.
+		<-c.served
+		if !joined {
+			t.Fatal("the host closed before the transfer ended")
+		}
+		if _, _, err := session.ReadFrame(c.in); err == nil {
+			t.Fatal("the client read a frame after the host closed, want the connection closed")
+		}
+		if v, ok := docker.volume(movedVolume); ok {
+			t.Fatalf("volume %+v left after the shutdown", v)
+		}
+		s, err = state.OpenForTest(env.StateDir, env.KeyFile, id.Environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if row := importedRow(t, s); row.Status != "" {
+			t.Fatalf("row %+v after the shutdown, want the claim forgotten before the store closed", row)
+		}
+	})
+}
