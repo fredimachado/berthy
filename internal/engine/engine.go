@@ -27,8 +27,10 @@ type Engine struct {
 	// hub reads Docker's event feed for the callers of Watch. It is set by NewEventHub before anything watches; nil means no
 	// events, and callers poll.
 	hub *EventHub
-	// hosts is the lookup New builds, holding this Engine as the one host of the agent's server.
-	hosts *Hosts
+	// hosts holds this Engine as the one host of the agent's server. Only Hosts builds it, once, so every reader of the
+	// lookup shares it, including an Engine built without New.
+	hostsOnce sync.Once
+	hosts     *Hosts
 }
 
 // agentServerName names the agent's server in an Engine that New builds, until New is given the server's name.
@@ -43,11 +45,9 @@ func New(socket string) *Engine {
 	if socket == "" {
 		socket = "/var/run/docker.sock"
 	}
-	e := newEngine(func(ctx context.Context) (net.Conn, error) {
+	return newEngine(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	})
-	e.hosts = &Hosts{agent: agentServerName, byName: map[string]Host{agentServerName: e}}
-	return e
 }
 
 // Cluster is the engine's Swarm manager API. A nil Engine has none.
@@ -63,15 +63,10 @@ func (e *Engine) Hosts() *Hosts {
 	if e == nil {
 		return nil
 	}
+	e.hostsOnce.Do(func() {
+		e.hosts = &Hosts{agent: agentServerName, byName: map[string]Host{agentServerName: e}}
+	})
 	return e.hosts
-}
-
-// appHosts is the lookup Apps reads. An Engine built without New, as this package's tests build one, is the only host.
-func (e *Engine) appHosts() *Hosts {
-	if e.hosts != nil {
-		return e.hosts
-	}
-	return &Hosts{agent: agentServerName, byName: map[string]Host{agentServerName: e}}
 }
 
 // newEngine builds an Engine whose connections come from dial. Tests in this package pass a TCP loopback dialer.
@@ -184,7 +179,7 @@ type inspect struct {
 // Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
 // that runs it reports them. Every host's containers are listed before the cluster's services.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
-	hs := e.appHosts()
+	hs := e.Hosts()
 	servers := hs.Servers()
 	inventories := make(map[string]HostReplicas, len(servers))
 	for _, server := range servers {

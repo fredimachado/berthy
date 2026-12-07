@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -99,5 +101,36 @@ func TestEngineMethodsAreClassified(t *testing.T) {
 		if !known[name] {
 			t.Errorf("*Engine.%s is neither a Cluster nor a Host method", name)
 		}
+	}
+}
+
+func TestNewEngineIsTheHostOfItsAgentServer(t *testing.T) {
+	e := New(filepath.Join(t.TempDir(), "none.sock"))
+	hs := e.Hosts()
+	if hs == nil {
+		t.Fatal("New(socket).Hosts() is nil")
+	}
+	if h, err := hs.Host(hs.AgentServer()); err != nil || h != Host(e) {
+		t.Fatalf("the agent server's host is %v, %v; want the engine", h, err)
+	}
+	if again := e.Hosts(); again != hs {
+		t.Fatal("Hosts built a second lookup")
+	}
+}
+
+func TestAppsReadsTheEnginesHosts(t *testing.T) {
+	e := fakeEngine(func(*http.Request) (*http.Response, error) { return response(200, `[]`), nil })
+	hs := e.Hosts()
+	if hs == nil {
+		t.Fatal("an Engine built without New has no Hosts")
+	}
+	if h, err := hs.Host(hs.AgentServer()); err != nil || h != Host(e) {
+		t.Fatalf("the agent server's host is %v, %v; want the engine", h, err)
+	}
+	if _, err := e.Apps(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.Hosts() != hs {
+		t.Fatal("Apps built its own lookup")
 	}
 }
