@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -115,32 +115,60 @@ func dependencyCycle(apps map[string]manifest.App, placed []string) error {
 // HandoffApps is the app list a first park records, read live: every applied app at its applied release, in deploy order with
 // the connector last. An image app carries its release's repo@sha256 reference. A Compose app carries, for each service that
 // has a container, the registry digest of the image the container runs, read before anything is stopped.
+// A Compose app that cannot be moved is refused with one of these fixed reasons (plan-39 slice 4 and amendment A6-1).
+const (
+	reasonNoRegistryDigest = "a Compose service image has no registry digest"
+	reasonMissingReference = "a service uses a service that has no container; deploy the app, then run kedgr migrate again"
+)
+
+// HandoffApps is the app list a first park records, read live. A Compose app that cannot be moved refuses the park with its
+// reason, before anything is recorded.
 func (c *Controller) HandoffApps(ctx context.Context) ([]state.HandoffApp, error) {
-	order, applied, err := c.appliedApps(ctx)
+	apps, reasons, err := c.handoffApps(ctx)
 	if err != nil {
 		return nil, err
 	}
-	apps := make([]state.HandoffApp, 0, len(order))
+	for _, a := range apps {
+		if reason := reasons[a.Name]; reason != "" {
+			if !strings.HasPrefix(reason, "app ") && manifest.ValidAppName(a.Name) {
+				reason = "app " + a.Name + ": " + reason
+			}
+			return nil, api.NewError(409, "conflict", reason, nil)
+		}
+	}
+	return apps, nil
+}
+
+// handoffApps reads every applied app at its applied release, in deploy order with the connector last. An image app
+// carries its release's repo@sha256 reference. A Compose app carries, for each service that has a container, the registry
+// digest of the image the container runs, read before anything is stopped. reasons holds, by app, why a Compose app
+// cannot be moved; such an app's pins are incomplete.
+func (c *Controller) handoffApps(ctx context.Context) (apps []state.HandoffApp, reasons map[string]string, err error) {
+	order, applied, err := c.appliedApps(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	apps, reasons = make([]state.HandoffApp, 0, len(order)), map[string]string{}
 	for i, name := range order {
 		a := applied[name]
 		h := state.HandoffApp{Name: name, Ordinal: i, Release: a.release.ID, Digest: a.release.Digest, Pins: map[string]string{}}
 		if a.app.Kind == "compose" {
 			h.Compose, h.Stateful = true, a.app.Stateful
-			if h.Pins, err = c.composePins(ctx, a.m.ComposeProject(c.Environment, name)); err != nil {
-				return nil, err
+			if h.Pins, reasons[name], err = c.composePins(ctx, name, a.m.ComposeProject(c.Environment, name)); err != nil {
+				return nil, nil, err
 			}
 		} else if ref, err := a.m.ImageReference(name, a.release.Digest); err == nil {
 			h.Image = ref.String()
 		}
 		apps = append(apps, h)
 	}
-	return apps, nil
+	return apps, reasons, nil
 }
 
 // HandoffInventory is what a park would record if it began now, read live: the apps HandoffApps lists, the volumes the park
 // would record, and the claimed volumes a move leaves where they are, each with its fixed reason.
 func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, []state.HandoffVolume, []UnmovableVolume, error) {
-	apps, err := c.HandoffApps(ctx)
+	apps, _, err := c.handoffApps(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -164,36 +192,108 @@ func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, 
 	}), nil
 }
 
-// composePins maps each service of project that has a container to the registry digest of the image it runs. A service
-// whose image has no registry digest gets no pin.
-func (c *Controller) composePins(ctx context.Context, project string) (map[string]string, error) {
+// composePins maps each service of the Compose app's project that has a container to the registry digest of the image it
+// runs: the digest, among the image's RepoDigests, of the repository the service's configured image names. A service with
+// no container gets no pin; a handoff start leaves it alone. reason is why the app cannot be moved, or "": a service with a
+// container whose image has no digest of its repository, or that uses a service with no container, which up --no-deps
+// cannot start alone (amendment A6-1). The names in that reason come from the live configuration and are checked first
+// (amendment A7-n).
+func (c *Controller) composePins(ctx context.Context, app, project string) (pins map[string]string, reason string, err error) {
 	h := c.agentHostOr()
 	ce, ok := h.(interface {
 		ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error)
 	})
 	if !ok {
-		return nil, errComposeUnavailable
+		return nil, "", errComposeUnavailable
 	}
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	pins := map[string]string{}
+	// A project with no service container has nothing to pin and nothing to start.
+	if !slices.ContainsFunc(containers, func(ct engine.ComposeContainer) bool { return !ct.OneOff && ct.Service != "" }) {
+		return map[string]string{}, "", nil
+	}
+	if c.Compose == nil {
+		return nil, "", errComposeUnavailable
+	}
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	if err != nil {
+		return nil, "", errComposeConfig
+	}
+	var cfg composeConfigFile
+	if json.Unmarshal(out, &cfg) != nil {
+		return nil, "", errComposeConfig
+	}
+	// The first container of each configured service by name, as Compose picks one.
+	first := map[string]engine.ComposeContainer{}
 	for _, ct := range containers {
-		if ct.OneOff || ct.Service == "" || ct.ImageID == "" {
+		if _, configured := cfg.Services[ct.Service]; !configured || ct.OneOff {
 			continue
 		}
-		img, err := h.InspectImage(ctx, ct.ImageID)
-		if err != nil {
-			return nil, err
-		}
-		digests := slices.Clone(img.RepoDigests)
-		sort.Strings(digests)
-		if len(digests) > 0 {
-			pins[ct.Service] = digests[0]
+		if have, ok := first[ct.Service]; !ok || ct.Name < have.Name {
+			first[ct.Service] = ct
 		}
 	}
-	return pins, nil
+	for _, name := range sortedKeys(first) {
+		for _, other := range referencedServices(cfg.Services[name]) {
+			if _, ok := first[other]; !ok {
+				return nil, missingReference(app, name, other), nil
+			}
+		}
+	}
+	pins = map[string]string{}
+	for _, name := range sortedKeys(first) {
+		img, err := h.InspectImage(ctx, first[name].ImageID)
+		if err != nil {
+			return nil, "", err
+		}
+		pin, ok := repositoryDigest(cfg.Services[name].Image, img.RepoDigests)
+		if !ok {
+			return nil, reasonNoRegistryDigest, nil
+		}
+		pins[name] = pin
+	}
+	return pins, "", nil
+}
+
+// missingReference is the refusal of a service that uses a service with no container. It names the app and both services
+// only when each is a valid name and the text stays printable in full.
+func missingReference(app, service, other string) string {
+	text := "app " + app + ": service " + service + " uses service " + other + ", which has no container; deploy the app, then run kedgr migrate again"
+	if manifest.ValidAppName(app) && composeServiceName.MatchString(service) && composeServiceName.MatchString(other) && len(text) <= 300 {
+		return text
+	}
+	if manifest.ValidAppName(app) {
+		return "app " + app + ": " + reasonMissingReference
+	}
+	return reasonMissingReference
+}
+
+// composeServiceName is the service grammar of the public Compose refusals (composeMessage).
+var composeServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// repositoryDigest returns the digest among digests (an image's RepoDigests) of the repository image names, as the
+// normalized repo@sha256 reference, the smallest when there are several.
+func repositoryDigest(image string, digests []string) (string, bool) {
+	configured, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return "", false
+	}
+	var pins []string
+	for _, d := range digests {
+		ref, err := reference.ParseNormalizedNamed(d)
+		if err != nil {
+			continue
+		}
+		if digested, ok := ref.(reference.Canonical); ok && ref.Name() == configured.Name() {
+			pins = append(pins, digested.String())
+		}
+	}
+	if len(pins) == 0 {
+		return "", false
+	}
+	return slices.Min(pins), true
 }
 
 // BeginPark records the start of a move to the agent at to. Only a first park reads the apps live; a retry of a park that

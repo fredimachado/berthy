@@ -34,6 +34,8 @@ type parkDocker struct {
 	composeReads    int
 	failVolumes     bool
 	inspectedImages []string
+	// dbDigests, when it is not nil, is the RepoDigests of the Compose container's image in place of dbPin.
+	dbDigests []string
 	// volumes is what Docker answers for each volume it holds; any other name is 404.
 	volumes map[string]engine.VolumeInfo
 	// projectVolumes, when it is not nil, is what Docker lists for the Compose project.
@@ -70,9 +72,13 @@ func (d *parkDocker) ComposeContainers(ctx context.Context, project string) ([]e
 func (d *parkDocker) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
 	if ref == "id-db" {
 		d.mu.Lock()
+		defer d.mu.Unlock()
 		d.inspectedImages = append(d.inspectedImages, ref)
-		d.mu.Unlock()
-		return engine.Image{ID: ref, RepoDigests: []string{dbPin}}, nil
+		digests := []string{dbPin}
+		if d.dbDigests != nil {
+			digests = slices.Clone(d.dbDigests)
+		}
+		return engine.Image{ID: ref, RepoDigests: digests}, nil
 	}
 	return d.destroyDocker.InspectImage(ctx, ref)
 }
@@ -113,6 +119,7 @@ func newParkFixture(t *testing.T) *parkFixture {
 	f := &parkFixture{destroyFixture: d, docker: pd}
 	f.ctrl.Engine = pd
 	f.ctrl.Hosts = hostOf(pd)
+	f.setConfig(parkConfig)
 	m := composeApp(true)
 	m.Project = "demo"
 	f.project = m.ComposeProject(ingressEnv, "db")
@@ -153,6 +160,30 @@ func newParkFixture(t *testing.T) *parkFixture {
 		return nil // a retry finds it gone
 	}
 	return f
+}
+
+// parkConfig is the Compose app's configuration with an image of the pin's repository.
+var parkConfig = strings.Replace(configOne, `"image":"alpine:3.20"`, `"image":"ghcr.io/acme/db:1"`, 1)
+
+// setConfig makes cfg what `compose config` answers for the Compose app.
+func (f *parkFixture) setConfig(cfg string) {
+	f.runner.mu.Lock()
+	f.runner.config = cfg
+	f.runner.mu.Unlock()
+}
+
+// refusedPark asserts that a park is refused with want before it records anything.
+func (f *parkFixture) refusedPark(want string) {
+	f.t.Helper()
+	ctx := context.Background()
+	_, err := f.ctrl.BeginPark(ctx, parkActor, parkFrom, parkTo, nil)
+	var public *api.Error
+	if !errors.As(err, &public) || public.Status != 409 || public.Message != want {
+		f.t.Fatalf("park: %v, want the refusal %q", err, want)
+	}
+	if _, ok, err := f.store.Handoff(ctx); err != nil || ok {
+		f.t.Fatalf("a refused park left a row: %v %v", ok, err)
+	}
 }
 
 func (f *parkFixture) park(requestID string) state.Operation {
@@ -299,10 +330,8 @@ func TestMovableVolumesFollowTheVolumeItself(t *testing.T) {
 			return []state.Claim{{Kind: state.ClaimVolume, Name: "team-shared"}}
 		}, moved: base, stays: []UnmovableVolume{{Name: "team-shared", Reason: "created outside this environment"}}},
 		{name: "a volume one project owns and another consumes as external (F18)", prepare: func(f *parkFixture) []state.Claim {
-			f.runner.mu.Lock()
-			f.runner.config = `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"shared","target":"/shared"}]}},` +
-				`"volumes":{"shared":{"name":"shared-data","external":true}}}`
-			f.runner.mu.Unlock()
+			f.setConfig(`{"services":{"database":{"image":"ghcr.io/acme/db:1","volumes":[{"type":"volume","source":"shared","target":"/shared"}]}},` +
+				`"volumes":{"shared":{"name":"shared-data","external":true}}}`)
 			f.docker.projectVolumes = []string{"shop-db_data", "shared-data"}
 			f.docker.volumes["shared-data"] = parkVolume("shared-data", map[string]string{"com.docker.compose.project": f.project})
 			return []state.Claim{{Kind: state.ClaimVolume, Name: "shared-data"}}
@@ -410,6 +439,85 @@ func TestParkFailedMidwayKeepsAppList(t *testing.T) {
 	if h, ok, err := f.store.Handoff(context.Background()); err != nil || !ok || h.Phase != state.HandoffStopping {
 		t.Fatalf("handoff %+v %v %v, want stopping", h, ok, err)
 	}
+}
+
+// A pin is a registry digest of the repository the service's configured image names. An image with no digest there cannot
+// be pulled by digest on the target, so the park is refused before it records anything (plan-39 slice 4).
+func TestPinCaptureRefusesMissingDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name, image string
+		digests     []string
+	}{
+		{"a digest of another repository only", "ghcr.io/acme/other:1", nil},
+		{"no digest at all", "ghcr.io/acme/db:1", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newParkFixture(t)
+			f.setConfig(strings.Replace(configOne, `"image":"alpine:3.20"`, `"image":"`+tc.image+`"`, 1))
+			f.docker.dbDigests = tc.digests
+			f.refusedPark("app db: a Compose service image has no registry digest")
+		})
+	}
+}
+
+// The pin is the digest of the configured repository, normalized as Docker names it, whatever other digests the image has.
+func TestPinCaptureMatchesTheConfiguredRepository(t *testing.T) {
+	f := newParkFixture(t)
+	f.setConfig(strings.Replace(configOne, `"image":"alpine:3.20"`, `"image":"postgres:16"`, 1))
+	sum := "sha256:" + strings.Repeat("4", 64)
+	f.docker.dbDigests = []string{dbPin, "postgres@" + sum, "registry.example:5000/postgres@sha256:" + strings.Repeat("5", 64)}
+	apps, err := f.ctrl.HandoffApps(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range apps {
+		if a.Name == "db" && !maps.Equal(a.Pins, map[string]string{"database": "docker.io/library/postgres@" + sum}) {
+			t.Fatalf("pins %v, want the Docker Hub digest of postgres", a.Pins)
+		}
+	}
+}
+
+// A service with no container at park gets no pin: a handoff start never creates it (plan-39 R5-4, R6-1).
+func TestUnpinnedServiceLeftOut(t *testing.T) {
+	f := newParkFixture(t)
+	f.setConfig(`{"services":{"database":{"image":"ghcr.io/acme/db:1"},"migrate":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`)
+	want := f.wantApps()
+	if op := f.park("park"); op.State != "succeeded" {
+		t.Fatalf("park %s: %s", op.State, op.Err)
+	}
+	if got := f.recorded(); !sameApps(got, want) {
+		t.Fatalf("recorded apps\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// A service that has a container and uses a service that has none cannot be started alone: up --no-deps fails on the
+// missing container (gate G1). The park is refused before it records anything, with the names when they are valid service
+// names (amendments A6-1 and A7-n). A reference to a service that has a container, or to a container by name, is fine.
+func TestPinCaptureRefusesReferenceToServiceWithoutContainer(t *testing.T) {
+	const tail = `"seed":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`
+	named := "app db: service database uses service seed, which has no container; deploy the app, then run kedgr migrate again"
+	for _, tc := range []struct{ name, config, want string }{
+		{"volumes_from", `{"services":{"database":{"image":"ghcr.io/acme/db:1","volumes_from":["seed:ro"]},` + tail, named},
+		{"network_mode", `{"services":{"database":{"image":"ghcr.io/acme/db:1","network_mode":"service:seed"},` + tail, named},
+		{"a name outside the service grammar", `{"services":{"database":{"image":"ghcr.io/acme/db:1","ipc":"service:-seed"},"-seed":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`,
+			"app db: a service uses a service that has no container; deploy the app, then run kedgr migrate again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newParkFixture(t)
+			f.setConfig(tc.config)
+			f.refusedPark(tc.want)
+		})
+	}
+	t.Run("a reference that has its container", func(t *testing.T) {
+		f := newParkFixture(t)
+		f.setConfig(`{"services":{"database":{"image":"ghcr.io/acme/db:1","volumes_from":["container:other","database-peer"]},"database-peer":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`)
+		f.docker.imu.Lock()
+		f.docker.project = append(f.docker.project, engine.ComposeContainer{ID: "c2", Service: "database-peer", State: "exited", ImageID: "id-db"})
+		f.docker.imu.Unlock()
+		if _, err := f.ctrl.BeginPark(context.Background(), parkActor, parkFrom, parkTo, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // A retry after the Compose project is gone reads nothing live: it parks from the recorded list and pins.

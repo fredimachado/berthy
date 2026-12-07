@@ -137,9 +137,32 @@ func TestResumeFromFailedPark(t *testing.T) {
 
 // A park closes the open sessions without stopping their admission: once the move is given up and the app is back, an
 // interactive session opens again.
+// pinnedWebDocker is the session Docker whose web container runs an image with a registry digest, so a park can pin it.
+type pinnedWebDocker struct{ *sessionDocker }
+
+func (pinnedWebDocker) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return []engine.ComposeContainer{{ID: "c1", Service: "web", State: "running", Number: 1, ImageID: "id-web"}}, nil
+}
+
+func (pinnedWebDocker) InspectImage(_ context.Context, ref string) (engine.Image, error) {
+	return engine.Image{ID: ref, RepoDigests: []string{"ghcr.io/acme/web@sha256:" + strings.Repeat("1", 64)}}, nil
+}
+
+// configOnlyCompose answers `compose config` with a web service and fails every other command.
+type configOnlyCompose struct{}
+
+func (configOnlyCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	if r.Args[0] == "config" {
+		return []byte(`{"services":{"web":{"image":"ghcr.io/acme/web:1"}}}`), nil, nil
+	}
+	return nil, nil, errors.New("compose exited with status 1")
+}
+
 func TestExecAfterParkAndResume(t *testing.T) {
 	f := newSessionFixture(t, false)
-	// The fixture has no Compose runner, so the park cannot stop the app and fails.
+	// The park pins the app, but Compose cannot stop it, so the park fails.
+	f.ctrl.Engine, f.ctrl.Compose = pinnedWebDocker{f.docker}, configOnlyCompose{}
+	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
 	if op := f.parkAndWait(); op.State != "failed" {
 		t.Fatalf("park %+v, want it to fail", op)
 	}
