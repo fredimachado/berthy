@@ -108,6 +108,7 @@ func fixtureSample(at time.Time, cpu float64) metrics.Sample {
 		Time: at,
 		Host: metrics.Host{
 			CPUPercent: f64(cpu), MemoryTotal: u64(4 << 30), MemoryAvailable: u64(1 << 30), SwapTotal: u64(1 << 30), SwapFree: u64(1 << 30),
+			CPUTempCelsius: f64(48), CPUCount: u64(4), UptimeSeconds: u64(259200),
 			Load: []float64{0.5, 0.4, 0.3}, DiskReadBytes: u64(1000), DiskWriteBytes: u64(2000), NetworkRXBytes: u64(5000), NetworkTXBytes: u64(6000),
 			Mounts: []metrics.Mount{{Path: "/", Total: 100 << 30, Available: 40 << 30}, {Path: "/var/lib/docker", Total: 200 << 30, Available: 20 << 30}},
 		},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -362,7 +363,7 @@ func (s *serverModel) containerRows(st styles) []table.Row {
 	return rows
 }
 
-// barLine is a label, a bar and its numbers on one line w cells wide.
+// barLine puts a label, a bar and the styled numbers on one line w cells wide.
 func (s *serverModel) barLine(st styles, name, label, numbers string, w int, animate bool) string {
 	const labelW = 8
 	nw := lipgloss.Width(numbers)
@@ -383,10 +384,23 @@ func (s *serverModel) barLine(st styles, name, label, numbers string, w int, ani
 			pct = st.text.Render(pct)
 		}
 	}
-	return st.muted.Render(fit(label, labelW)) + bar + " " + pct + " " + st.muted.Render(numbers)
+	return st.muted.Render(fit(label, labelW)) + bar + " " + pct + " " + numbers
 }
 
-// hostLines are the meters of the host: CPU with its history, memory, swap, load and traffic.
+// cpuTempText is the CPU temperature for the CPU line: whole degrees, coloured by how hot it is.
+func cpuTempText(st styles, celsius float64) string {
+	rounded := math.Round(celsius)
+	style := st.muted
+	switch {
+	case rounded >= 85:
+		style = st.err
+	case rounded >= 70:
+		style = st.warn
+	}
+	return style.Render(fmt.Sprintf("%.0f°C", rounded))
+}
+
+// hostLines draws the host's resource usage and uptime.
 func (s *serverModel) hostLines(st styles, w int, animate bool) []string {
 	sm, ok := s.latest()
 	if !ok {
@@ -394,7 +408,11 @@ func (s *serverModel) hostLines(st styles, w int, animate bool) []string {
 	}
 	h := sm.Host
 	var lines []string
-	lines = append(lines, s.barLine(st, "cpu", "CPU", "", w, animate))
+	temp := st.muted.Render("") // Keep the original styled slot when the temperature is absent.
+	if h.CPUTempCelsius != nil {
+		temp = cpuTempText(st, *h.CPUTempCelsius)
+	}
+	lines = append(lines, s.barLine(st, "cpu", "CPU", temp, w, animate))
 	// The history of the CPU: the newest ten minutes or so.
 	values := make([]float64, 0, len(s.samples))
 	for _, x := range s.samples {
@@ -408,10 +426,10 @@ func (s *serverModel) hostLines(st styles, w int, animate bool) []string {
 	spark := sparkline(values, max(w-8-lipgloss.Width(span)-2, 4), 100)
 	lines = append(lines, st.muted.Render(fit("history", 8))+st.info.Render(spark)+" "+st.faint.Render(span))
 	if used, tot, ok := memoryUsed(h.MemoryTotal, h.MemoryAvailable); ok {
-		lines = append(lines, s.barLine(st, "mem", "Memory", compactBytes(used)+"/"+compactBytes(tot), w, animate))
+		lines = append(lines, s.barLine(st, "mem", "Memory", st.muted.Render(compactBytes(used)+"/"+compactBytes(tot)), w, animate))
 	}
 	if used, tot, ok := memoryUsed(h.SwapTotal, h.SwapFree); ok {
-		lines = append(lines, s.barLine(st, "swap", "Swap", compactBytes(used)+"/"+compactBytes(tot), w, animate))
+		lines = append(lines, s.barLine(st, "swap", "Swap", st.muted.Render(compactBytes(used)+"/"+compactBytes(tot)), w, animate))
 	} else if h.SwapTotal != nil {
 		lines = append(lines, st.muted.Render(fit("Swap", 8))+st.faint.Render("none"))
 	}
@@ -419,10 +437,21 @@ func (s *serverModel) hostLines(st styles, w int, animate bool) []string {
 	if len(h.Load) >= 3 {
 		load = st.text.Render(fmt.Sprintf("%.2f  %.2f  %.2f", h.Load[0], h.Load[1], h.Load[2])) + st.faint.Render("  (1m 5m 15m)")
 	}
+	if h.CPUCount != nil {
+		unit := "cores"
+		if *h.CPUCount == 1 {
+			unit = "core"
+		}
+		load += st.faint.Render(" "+glyphDot+" ") + st.text.Render(fmt.Sprintf("%d %s", *h.CPUCount, unit))
+	}
 	lines = append(lines, st.muted.Render(fit("Load", 8))+load)
 	if rx, tx, rd, wr, ok := s.rates(); ok {
 		lines = append(lines, st.muted.Render(fit("Network", 8))+st.text.Render("↓ "+rateText(rx)+"  ↑ "+rateText(tx))+
 			st.faint.Render("   disk ")+st.text.Render("r "+rateText(rd)+"  w "+rateText(wr)))
+	}
+	if h.UptimeSeconds != nil {
+		seconds := min(*h.UptimeSeconds, uint64(math.MaxInt64/time.Second))
+		lines = append(lines, st.muted.Render(fit("Uptime", 8))+st.text.Render(api.HumanAge(time.Duration(seconds)*time.Second)))
 	}
 	return lines
 }
@@ -444,7 +473,7 @@ func (s *serverModel) diskLines(st styles, w int, animate bool) []string {
 			continue
 		}
 		used := mt.Total - min(mt.Available, mt.Total)
-		lines = append(lines, s.barLine(st, "mount:"+mt.Path, mountLabel(mt.Path), compactBytes(used)+"/"+compactBytes(mt.Total), w, animate))
+		lines = append(lines, s.barLine(st, "mount:"+mt.Path, mountLabel(mt.Path), st.muted.Render(compactBytes(used)+"/"+compactBytes(mt.Total)), w, animate))
 	}
 	if len(lines) == 0 {
 		lines = append(lines, st.faint.Render("no disk data"))
