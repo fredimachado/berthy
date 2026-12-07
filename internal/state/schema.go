@@ -34,7 +34,12 @@ const bootstrapSchema = `
  CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, environment TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL, remote TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, request_sealed BLOB NOT NULL, summary TEXT NOT NULL, plan BLOB NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL, decided_by TEXT NOT NULL, decided_at INTEGER NOT NULL, result TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS approvals_environment ON approvals(environment, status, created);
  CREATE TABLE IF NOT EXISTS tokens (environment TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, agent INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER, PRIMARY KEY(environment,name));
- CREATE TABLE IF NOT EXISTS token_use (environment TEXT NOT NULL, digest TEXT NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY(environment,digest));`
+ CREATE TABLE IF NOT EXISTS token_use (environment TEXT NOT NULL, digest TEXT NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY(environment,digest));
+ CREATE TABLE IF NOT EXISTS handoff (environment TEXT PRIMARY KEY, phase TEXT NOT NULL, side TEXT NOT NULL, attempt TEXT NOT NULL, handoff_from TEXT NOT NULL, handoff_to TEXT NOT NULL, since INTEGER NOT NULL, receipt BLOB, completion BLOB, snapshot_sha256 TEXT NOT NULL DEFAULT '', completion_attempt TEXT NOT NULL DEFAULT '', completion_from TEXT NOT NULL DEFAULT '', completion_to TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS handoff_volumes (environment TEXT NOT NULL, name TEXT NOT NULL, labels BLOB NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, name));
+ CREATE TABLE IF NOT EXISTS handoff_apps (environment TEXT NOT NULL, app TEXT NOT NULL, ordinal INTEGER NOT NULL, release_id INTEGER NOT NULL, digest TEXT NOT NULL, compose INTEGER NOT NULL, image TEXT NOT NULL, pins BLOB NOT NULL, stateful INTEGER NOT NULL DEFAULT 0, pulled INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, restarted INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, app));
+ CREATE TABLE IF NOT EXISTS handoff_file_tokens (environment TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, scope TEXT NOT NULL, agent INTEGER NOT NULL, PRIMARY KEY(environment, name));
+ CREATE TABLE IF NOT EXISTS handoff_exports (environment TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(environment, kind, name, sha256));`
 
 type schemaStep struct {
 	apply        func(*sql.Tx) error
@@ -57,6 +62,7 @@ var schemaSteps = [...]schemaStep{
 	23: {apply: schema23},
 	24: {apply: schema24},
 	25: {apply: schema25, existingOnly: true},
+	26: {}, // The handoff tables are created by the unconditional bootstrap DDL.
 }
 
 const schemaVersion = len(schemaSteps) - 1
