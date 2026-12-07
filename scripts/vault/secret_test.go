@@ -503,28 +503,38 @@ func TestNewLengths(t *testing.T) {
 func TestNewUsage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		args []string
+		name       string
+		diagnostic string // the exact first stderr line, without "kedgr-vault: "
+		args       []string
 	}{
-		{"bytes 15", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "15"}},
-		{"bytes 257", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "257"}},
-		{"bytes x", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "x"}},
-		{"format base64", []string{"DB_PASSWORD", "-e", "prod", "--format", "base64"}},
-		{"paste with format", []string{"DB_PASSWORD", "-e", "prod", "--paste", "--format", "hex"}},
-		{"paste with bytes", []string{"DB_PASSWORD", "-e", "prod", "--paste", "--bytes", "32"}},
-		{"no -e", []string{"DB_PASSWORD"}},
-		{"bad NAME", []string{"1BAD", "-e", "prod"}},
-		{"flag as value", []string{"DB_PASSWORD", "-e", "prod", "--registry", "--replace"}},
-		{"folder and no-folder", []string{"DB_PASSWORD", "-e", "prod", "--folder", "X", "--no-folder"}},
+		{"bytes 15", "invalid --bytes: use 16 to 256", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "15"}},
+		{"bytes 257", "invalid --bytes: use 16 to 256", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "257"}},
+		{"bytes x", "invalid --bytes: use 16 to 256", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "x"}},
+		{"bytes twice", "--bytes was given twice", []string{"DB_PASSWORD", "-e", "prod", "--bytes", "16", "--bytes", "16"}},
+		{"format base64", "invalid --format: use hex or alnum", []string{"DB_PASSWORD", "-e", "prod", "--format", "base64"}},
+		{"paste with format", "--paste cannot be combined with --format or --bytes",
+			[]string{"DB_PASSWORD", "-e", "prod", "--paste", "--format", "hex"}},
+		{"paste with bytes", "--paste cannot be combined with --format or --bytes",
+			[]string{"DB_PASSWORD", "-e", "prod", "--paste", "--bytes", "32"}},
+		{"no NAME", "expected a secret name", []string{"-e", "prod"}},
+		{"no -e", "-e is required", []string{"DB_PASSWORD"}},
+		{"-e twice", "-e was given twice", []string{"DB_PASSWORD", "-e", "prod", "-e", "prod"}},
+		{"bad NAME", "invalid secret name", []string{"1BAD", "-e", "prod"}},
+		{"second NAME", "unknown argument for secret new", []string{"DB_PASSWORD", "OTHER", "-e", "prod"}},
+		{"unknown flag", "unknown argument for secret new", []string{"DB_PASSWORD", "-e", "prod", "--bogus"}},
+		{"flag as value", "--registry needs a value", []string{"DB_PASSWORD", "-e", "prod", "--registry", "--replace"}},
+		{"folder and no-folder", "--folder and --no-folder cannot be combined",
+			[]string{"DB_PASSWORD", "-e", "prod", "--folder", "X", "--no-folder"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			testKeysScripts(t, func(t *testing.T, s script) {
 				args := append([]string{"secret", "new"}, tc.args...)
 				got := newSecretEnv(t).runSecret(t, s, args...)
-				if got.code != 2 || got.stdout != "" || !strings.HasPrefix(got.stderr, "kedgr-vault: ") ||
-					!strings.HasSuffix(got.stderr, "\n"+usage) || len(got.calls) != 0 {
-					t.Fatalf("exit %d, stdout %q, stderr %q, calls %v", got.code, got.stdout, got.stderr, got.calls)
+				want := "kedgr-vault: " + tc.diagnostic + "\n" + usage
+				if got.code != 2 || got.stdout != "" || got.stderr != want || len(got.calls) != 0 {
+					t.Fatalf("exit %d, stdout %q, stderr %q, calls %v; want exit 2, stderr %q, no calls",
+						got.code, got.stdout, got.stderr, got.calls, want)
 				}
 			})
 		})
