@@ -624,8 +624,9 @@ func TestHandoffWaitIgnoresEventsOfUnnamedServices(t *testing.T) {
 		}
 		c := Controller{Engine: docker, Hosts: hostOf(docker), Compose: runner, rolloutHold: zeroTestRolloutHold()}
 		upStarted := time.Now()
+		dir := t.TempDir() // on the test goroutine: the worker below never calls t.Fatal (review S4-F14)
 		done := goWait(t, t.Context(), func(ctx context.Context) error {
-			return c.waitComposeServices(ctx, "shop-db", t.TempDir(), []string{"database"}, upStarted, upStarted.Add(time.Minute), time.Minute)
+			return c.waitComposeServices(ctx, "shop-db", dir, []string{"database"}, upStarted, upStarted.Add(time.Minute), time.Minute)
 		})
 		select {
 		case err := <-done:
