@@ -496,31 +496,23 @@ func TestHostCloseJoinsTransfers(t *testing.T) {
 		host, docker := th.host, th.docker
 		docker.removeDelay = 20 * time.Second
 		c := startImportAs(t, th.r.Handler, th.token, movedVolume, `{"attempt":"`+th.attempt+`"}`, true)
+		// The test's wrapper around the handler returns after the transfer's done; teardown joins it on its own (review
+		// S3-F7). A transfer the close did not join still ends, once its removal is done in fake time.
+		defer func() { <-c.served }()
 		c.upgraded(t)
 		c.send(t, session.Stdin, []byte("the first bytes"))
 		// The transfer now waits for its client's next frame.
 		synctest.Wait()
 		host.Close()
-		joined := false
-		select {
-		case <-c.served:
-			joined = true
-		default:
-		}
-		// A transfer the close did not join still ends, once its removal is done in fake time; the test waits for it so the
-		// bubble ends clean.
-		<-c.served
-		if !joined {
-			t.Fatal("the host closed before the transfer ended")
-		}
-		if _, _, err := session.ReadFrame(c.in); err == nil {
-			t.Fatal("the client read a frame after the host closed, want the connection closed")
-		}
+		// The close returned: the transfer's removal and its last write are done, in a store that was still open.
 		if v, ok := docker.volume(movedVolume); ok {
-			t.Fatalf("volume %+v left after the shutdown", v)
+			t.Fatalf("volume %+v left when the host closed", v)
 		}
 		if row := importedRow(t, th.reopen()); row.Status != "" {
 			t.Fatalf("row %+v after the shutdown, want the claim forgotten before the store closed", row)
+		}
+		if _, _, err := session.ReadFrame(c.in); err == nil {
+			t.Fatal("the client read a frame after the host closed, want the connection closed")
 		}
 	})
 }
