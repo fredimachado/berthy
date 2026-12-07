@@ -333,7 +333,7 @@ func writeAgentBinary(t *testing.T, version string, progs ...elf.ProgType) strin
 // newHfHelper returns the helper of environment lab, on the fake Docker f, for the agent binary at exe.
 func newHfHelper(f *hfDocker, exe string, clk *hfClock) *helperManager {
 	m := newHelperManager(scope.ID{Environment: "lab"}, nil, nil)
-	m.engine = f
+	m.cluster, m.host = f, f
 	m.exe = func() (string, error) { return exe, nil }
 	m.goos = "linux"
 	m.now = clk.now

@@ -85,7 +85,7 @@ func (w *Monitoring) clock() time.Time {
 // HelperImage returns the helper image of the agent's binary, importing it when Docker lacks it. The backup containers run
 // from it, and it shares the import with the overlay helper.
 func (w *Monitoring) HelperImage(ctx context.Context) (string, error) {
-	if w == nil || w.helper == nil || w.helper.engine == nil {
+	if w == nil || w.helper == nil || w.helper.host == nil {
 		return "", errors.New("helper image unavailable")
 	}
 	return w.helper.Image(ctx)
