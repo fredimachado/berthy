@@ -513,7 +513,7 @@ func (w *Monitoring) taskFailures(ctx context.Context, now time.Time) (map[strin
 	since := now.Add(-monitor.RestartWindow)
 	out := make(map[string]int, len(bindings))
 	for _, b := range bindings {
-		tasks, err := w.engine.ServiceTasks(tctx, b.ServiceID)
+		tasks, err := w.engine.Cluster().ServiceTasks(tctx, b.ServiceID)
 		if err != nil {
 			return nil, err
 		}
