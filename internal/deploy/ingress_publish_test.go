@@ -773,7 +773,8 @@ func TestConnectorLookupFailureIsNotHeld(t *testing.T) {
 	}
 	// A full deploy would hit the damaged table in the app's own release lookup first.
 	ing, err := f.ctrl.publishCheck(ctx, "", m, "api", wants, false)
-	if ing != nil || err == nil || errors.Is(err, errIngressNotApplied) || ingressFailure(err, errIngressPublish) != "ingress publish failed" {
+	if ing != nil || err == nil || errors.Is(err, errIngressNotApplied) ||
+		heldRoles(err, wants) != nil || ingressFailure(err, errIngressPublish) != "ingress publish failed" {
 		t.Errorf("publish check returned ingress %+v, error %v, want a publish failure", ing, err)
 	}
 
