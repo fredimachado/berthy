@@ -1,0 +1,194 @@
+package deploy
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"kedgr/internal/engine"
+	"kedgr/internal/state"
+)
+
+// purgeDocker holds named volumes, refuses one removal of each name in failOnce, and records every removal.
+type purgeDocker struct {
+	engineAndHost
+	mu       sync.Mutex
+	volumes  map[string]engine.VolumeInfo
+	failOnce map[string]bool
+	removed  []string
+}
+
+func (d *purgeDocker) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, ok := d.volumes[name]
+	if !ok {
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
+	}
+	return v, nil
+}
+
+func (d *purgeDocker) VolumeExists(_ context.Context, name string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, ok := d.volumes[name]
+	return ok, nil
+}
+
+func (d *purgeDocker) RemoveVolume(_ context.Context, name string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.failOnce[name] {
+		delete(d.failOnce, name)
+		return errors.New("docker refused the request")
+	}
+	if _, ok := d.volumes[name]; !ok {
+		return &engine.StatusError{Code: 404}
+	}
+	delete(d.volumes, name)
+	d.removed = append(d.removed, name)
+	return nil
+}
+
+func (d *purgeDocker) removals() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.removed)
+}
+
+// purgeFixture is a moved source whose completion is stored, with the recorded volumes vols; Docker holds each of them as
+// recorded unless the test changes it.
+type purgeFixture struct {
+	t      *testing.T
+	ctrl   *Controller
+	docker *purgeDocker
+}
+
+func newPurgeFixture(t *testing.T, completed bool, vols ...state.HandoffVolume) *purgeFixture {
+	t.Helper()
+	s := openStore(t)
+	ctx := context.Background()
+	h := state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource, Attempt: moveAttempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if completed {
+		h.Completion, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo = []byte("sealed"), h.Attempt, h.From, h.To
+	}
+	if err := s.SetHandoffForTest(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	d := &purgeDocker{volumes: map[string]engine.VolumeInfo{}, failOnce: map[string]bool{}}
+	for _, v := range vols {
+		if err := s.SetHandoffVolumeForTest(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+		d.volumes[v.Name] = engine.VolumeInfo{Driver: "local", Labels: maps.Clone(v.Labels), CreatedAt: v.Created}
+	}
+	return &purgeFixture{t: t, ctrl: &Controller{Store: s, Engine: d, Hosts: hostOf(d), Environment: "test"}, docker: d}
+}
+
+func (f *purgeFixture) purge() error {
+	return f.ctrl.PurgeHandoff(context.Background(), state.Actor{ID: "admin"}, moveAttempt)
+}
+
+// statuses is each recorded volume's status by name.
+func (f *purgeFixture) statuses() map[string]string {
+	f.t.Helper()
+	vols, err := f.ctrl.Store.HandoffVolumes(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, v := range vols {
+		out[v.Name] = v.Status
+	}
+	return out
+}
+
+func (f *purgeFixture) phase() state.HandoffPhase {
+	f.t.Helper()
+	h, _, err := f.ctrl.Store.Handoff(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return h.Phase
+}
+
+var (
+	purgeData  = state.HandoffVolume{Name: "demo-test_data", Labels: map[string]string{"kedgr.environment": "test"}, Created: "2026-12-01T10:00:00Z"}
+	purgeCache = state.HandoffVolume{Name: "shop-db_cache", Labels: map[string]string{"com.docker.compose.project": "shop-db"}, Created: "2026-12-01T10:00:01Z"}
+)
+
+// A purge needs the target's completion stored first; without it nothing is removed (plan-39 N39-7).
+func TestPurgeRefusedWithoutStoredCompletion(t *testing.T) {
+	f := newPurgeFixture(t, false, purgeData)
+	wantConflict(t, "purge without a completion", f.purge(), string(errPurgeState))
+	if got := f.docker.removals(); len(got) != 0 {
+		t.Fatalf("removed %v", got)
+	}
+}
+
+// A volume recreated under a recorded name since park, with another creation time or other labels, is someone else's:
+// it is kept and recorded foreign, while the recorded one is removed, and the move ends cleared (plan-39 C39-2).
+func TestPurgeKeepsReplacementVolume(t *testing.T) {
+	f := newPurgeFixture(t, true, purgeData, purgeCache)
+	replaced := f.docker.volumes[purgeCache.Name]
+	replaced.CreatedAt = "2026-12-02T08:00:00Z"
+	f.docker.volumes[purgeCache.Name] = replaced
+	if err := f.purge(); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if got := f.docker.removals(); !slices.Equal(got, []string{purgeData.Name}) {
+		t.Fatalf("removed %v, want only %s", got, purgeData.Name)
+	}
+	if got := f.statuses(); got[purgeData.Name] != state.VolumePurged || got[purgeCache.Name] != state.VolumeForeign {
+		t.Fatalf("statuses %v", got)
+	}
+	if p := f.phase(); p != state.HandoffCleared {
+		t.Fatalf("phase %s, want cleared", p)
+	}
+
+	relabelled := newPurgeFixture(t, true, purgeData)
+	v := relabelled.docker.volumes[purgeData.Name]
+	v.Labels = map[string]string{"kedgr.environment": "other"}
+	relabelled.docker.volumes[purgeData.Name] = v
+	if err := relabelled.purge(); err != nil || len(relabelled.docker.removals()) != 0 || relabelled.statuses()[purgeData.Name] != state.VolumeForeign {
+		t.Fatalf("purge of a relabelled volume: %v, removed %v", err, relabelled.docker.removals())
+	}
+}
+
+// A volume already gone counts as purged. A purge interrupted after its first volume is run again: it keeps what it
+// recorded, removes the rest, and then clears (plan-39 C39-15).
+func TestPurgeResumable(t *testing.T) {
+	f := newPurgeFixture(t, true, purgeData, purgeCache)
+	f.docker.failOnce[purgeCache.Name] = true
+	if err := f.purge(); err == nil {
+		t.Fatal("purge with a removal Docker refused succeeded")
+	}
+	if got := f.statuses(); got[purgeData.Name] != state.VolumePurged || got[purgeCache.Name] != "" {
+		t.Fatalf("statuses after the interruption %v", got)
+	}
+	if p := f.phase(); p != state.HandoffMoved {
+		t.Fatalf("phase %s, want still moved", p)
+	}
+	if err := f.purge(); err != nil {
+		t.Fatalf("purge again: %v", err)
+	}
+	if got := f.statuses(); got[purgeData.Name] != state.VolumePurged || got[purgeCache.Name] != state.VolumePurged {
+		t.Fatalf("statuses %v", got)
+	}
+	if p := f.phase(); p != state.HandoffCleared {
+		t.Fatalf("phase %s, want cleared", p)
+	}
+	if err := f.purge(); err != nil {
+		t.Fatalf("purge of a cleared source: %v", err)
+	}
+
+	gone := newPurgeFixture(t, true, purgeData)
+	delete(gone.docker.volumes, purgeData.Name)
+	if err := gone.purge(); err != nil || gone.statuses()[purgeData.Name] != state.VolumePurged || gone.phase() != state.HandoffCleared {
+		t.Fatalf("purge of a volume already gone: %v %v", err, gone.statuses())
+	}
+}

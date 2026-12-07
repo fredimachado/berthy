@@ -164,3 +164,14 @@ func writeTestDatabase(path string, contents []byte) error {
 	}
 	return nil
 }
+
+// SetHandoffVolumeForTest records one volume of the environment's move as v gives it. It is for tests only.
+func (s *Store) SetHandoffVolumeForTest(ctx context.Context, v HandoffVolume) error {
+	labels, err := json.Marshal(v.Labels)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_volumes(environment,name,labels,created,status,size,sha256) VALUES(?,?,?,?,?,?,?)`,
+		s.env, v.Name, labels, v.Created, v.Status, v.Size, v.SHA256)
+	return err
+}
