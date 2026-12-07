@@ -20,7 +20,7 @@ type transferSet struct {
 	wg     sync.WaitGroup
 }
 
-// transfer is one transfer in flight. Its context ends when the transfer set closes it.
+// transfer is one transfer in flight. Its context ends when the transfer set closes it. conn is nil until attach.
 type transfer struct {
 	set    *transferSet
 	conn   net.Conn
@@ -32,28 +32,44 @@ func newTransferSet() *transferSet {
 	return &transferSet{live: map[*transfer]struct{}{}}
 }
 
-// add takes a transfer over conn into the set, or refuses it once closeAll ran. The caller calls done when the transfer and
-// every goroutine it started have ended.
-func (s *transferSet) add(conn net.Conn) (*transfer, error) {
+// reserve takes a transfer into the set before its handler changes anything, or refuses it once closeAll ran. From here
+// shutdown waits for it, so whatever the handler claims it can forget in an open store, also when it is refused later. The
+// caller calls done when the transfer and every goroutine it started have ended.
+func (s *transferSet) reserve() (*transfer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, errTransfersClosed
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &transfer{set: s, conn: conn, ctx: ctx, cancel: cancel}
+	t := &transfer{set: s, ctx: ctx, cancel: cancel}
 	s.live[t] = struct{}{}
 	s.wg.Add(1)
 	return t, nil
+}
+
+// attach gives the transfer the connection its handler took over, or refuses it once closeAll ran: the handler then still
+// owns conn and cleans up before done.
+func (t *transfer) attach(conn net.Conn) error {
+	t.set.mu.Lock()
+	defer t.set.mu.Unlock()
+	if t.set.closed {
+		return errTransfersClosed
+	}
+	t.conn = conn
+	return nil
 }
 
 // done ends the transfer: its context, its connection, and its place in the set.
 func (t *transfer) done() {
 	t.set.mu.Lock()
 	delete(t.set.live, t)
+	conn := t.conn
 	t.set.mu.Unlock()
 	t.cancel()
-	_ = t.conn.Close() //nolint:errcheck // The transfer has ended; a connection already closed by the peer or closeAll is fine.
+	if conn != nil {
+		_ = conn.Close() //nolint:errcheck // The transfer has ended; a connection already closed by the peer or closeAll is fine.
+	}
 	t.set.wg.Done()
 }
 
@@ -72,7 +88,9 @@ func (s *transferSet) closeAll() {
 	s.closed = true
 	for t := range s.live {
 		t.cancel()
-		_ = t.conn.Close() //nolint:errcheck // Closing is how shutdown ends the transfer; its own end reports the outcome.
+		if t.conn != nil {
+			_ = t.conn.Close() //nolint:errcheck // Closing is how shutdown ends the transfer; its own end reports the outcome.
+		}
 	}
 }
 

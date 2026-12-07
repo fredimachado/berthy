@@ -27,17 +27,22 @@ import (
 	"kedgr/internal/state"
 )
 
-// hijackWriter serves an upgrade over an in-memory pipe: Hijack hands the handler the agent's end and closes took.
+// hijackWriter serves an upgrade over an in-memory pipe: Hijack hands the handler the agent's end and closes took. onHijack,
+// when set, runs inside Hijack, before the handler has the connection.
 type hijackWriter struct {
 	*httptest.ResponseRecorder
 	conn     net.Conn
 	hijacked atomic.Bool
 	took     chan struct{}
+	onHijack func()
 }
 
 func (w *hijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !w.hijacked.Swap(true) {
 		close(w.took)
+	}
+	if w.onHijack != nil {
+		w.onHijack()
 	}
 	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
@@ -73,6 +78,12 @@ func startImport(t *testing.T, h http.Handler, name, body string, upgrade bool) 
 
 func startImportAs(t *testing.T, h http.Handler, token, name, body string, upgrade bool) *importCall {
 	t.Helper()
+	return startImportHooked(t, h, token, name, body, upgrade, nil)
+}
+
+// startImportHooked is startImportAs with onHijack run inside the handler's Hijack.
+func startImportHooked(t *testing.T, h http.Handler, token, name, body string, upgrade bool, onHijack func()) *importCall {
+	t.Helper()
 	agentEnd, peer := net.Pipe()
 	probe := &bodyProbe{r: strings.NewReader(body)}
 	r := httptest.NewRequest("POST", importPath+name+"/import", probe)
@@ -82,7 +93,7 @@ func startImportAs(t *testing.T, h http.Handler, token, name, body string, upgra
 		r.Header.Set("Upgrade", session.Upgrade)
 		r.Header.Set("Connection", "Upgrade")
 	}
-	c := &importCall{w: &hijackWriter{ResponseRecorder: httptest.NewRecorder(), conn: agentEnd, took: make(chan struct{})}, body: probe, peer: peer,
+	c := &importCall{w: &hijackWriter{ResponseRecorder: httptest.NewRecorder(), conn: agentEnd, took: make(chan struct{}), onHijack: onHijack}, body: probe, peer: peer,
 		in: bufio.NewReader(peer), served: make(chan struct{})}
 	go func() {
 		defer close(c.served)
@@ -388,49 +399,103 @@ func (e hostTransferEngine) RemoveVolume(ctx context.Context, name string) error
 // Closing the host closes a transfer in flight and joins it, the goroutine that reads its client included, before any store
 // closes: the transfer's last write, which forgets the claim of the volume it removed, lands in an open store. The removal
 // takes time, so a store closed without the join would refuse that write.
-func TestHostCloseJoinsTransfers(t *testing.T) {
+// targetHost is a real Host of one parked target environment, started, with a fake Docker for its volumes.
+type targetHost struct {
+	host    *Host
+	r       *Runtime
+	docker  *handoffDocker
+	attempt string
+	token   string
+	reopen  func() *state.Store // opens the environment's store again once the host is closed
+}
+
+// newTargetHost opens and starts a host whose environment is a parked target of a move recording movedVolume. It runs inside
+// a synctest bubble.
+func newTargetHost(t *testing.T) *targetHost {
+	t.Helper()
 	id := scope.ID{Project: "demo", Environment: "lab"}
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		sh, file := hostedFile(t, id)
-		env := file.Environments[0]
+	ctx := context.Background()
+	sh, file := hostedFile(t, id)
+	env := file.Environments[0]
+	s, err := state.OpenForTest(env.StateDir, env.KeyFile, id.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.BeginPark(ctx, state.Actor{ID: "admin"}, "10.0.0.1:7443", "10.0.0.2:7443", nil, nil)
+	if err == nil {
+		err = s.FinishPark(ctx, h.Attempt, []state.HandoffVolume{{Name: movedVolume, Labels: movedLabels, Created: "2026-12-01T10:00:00Z"}})
+	}
+	if err == nil {
+		h.Phase, h.Side = state.HandoffParked, state.HandoffTarget
+		err = s.SetHandoffForTest(ctx, h)
+	}
+	if err == nil {
+		err = s.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := Open(sh, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := host.runtimes[id]
+	docker := newHandoffDocker()
+	hs := sh.Engine.Hosts()
+	agentHost, err := hs.Host(hs.AgentServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.deployment.Hosts = hostOf(hostTransferEngine{Host: agentHost, docker: docker})
+	r.backups.Runner.Archiver = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
+	if err = host.Start(ctx); err != nil {
+		host.Close()
+		t.Fatal(err)
+	}
+	reopen := func() *state.Store {
+		t.Helper()
 		s, err := state.OpenForTest(env.StateDir, env.KeyFile, id.Environment)
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, err := s.BeginPark(ctx, state.Actor{ID: "admin"}, "10.0.0.1:7443", "10.0.0.2:7443", nil, nil)
-		if err == nil {
-			err = s.FinishPark(ctx, h.Attempt, []state.HandoffVolume{{Name: movedVolume, Labels: movedLabels, Created: "2026-12-01T10:00:00Z"}})
+		t.Cleanup(func() { _ = s.Close() }) //nolint:errcheck // The test has read what it needs.
+		return s
+	}
+	return &targetHost{host: host, r: r, docker: docker, attempt: h.Attempt, token: adminOf(file, 0), reopen: reopen}
+}
+
+// A shutdown that begins while an import's handler takes its connection over still waits for that handler: the claim it
+// made is forgotten in an open store, and the client is told the agent is stopping (review S3-F1).
+func TestHostCloseAtHandoverForgetsTheClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		th := newTargetHost(t)
+		closed := make(chan struct{})
+		c := startImportHooked(t, th.r.Handler, th.token, movedVolume, `{"attempt":"`+th.attempt+`"}`, true, func() {
+			go func() {
+				th.host.Close()
+				close(closed)
+			}()
+			// Hold the handover until the shutdown has done all it can without this handler.
+			synctest.Wait()
+		})
+		resp, err := http.ReadResponse(c.in, nil)
+		if err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("answer %v, %v, want 503", resp, err)
 		}
-		if err == nil {
-			h.Phase, h.Side = state.HandoffParked, state.HandoffTarget
-			err = s.SetHandoffForTest(ctx, h)
+		<-closed
+		<-c.served
+		if row := importedRow(t, th.reopen()); row.Status != "" {
+			t.Fatalf("row %+v after the shutdown, want the claim forgotten", row)
 		}
-		if err == nil {
-			err = s.Close()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		host, err := Open(sh, file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := host.runtimes[id]
-		docker := newHandoffDocker()
+	})
+}
+
+func TestHostCloseJoinsTransfers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		th := newTargetHost(t)
+		host, docker := th.host, th.docker
 		docker.removeDelay = 20 * time.Second
-		hs := sh.Engine.Hosts()
-		agentHost, err := hs.Host(hs.AgentServer())
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.deployment.Hosts = hostOf(hostTransferEngine{Host: agentHost, docker: docker})
-		r.backups.Runner.Archiver = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
-		if err = host.Start(ctx); err != nil {
-			host.Close()
-			t.Fatal(err)
-		}
-		c := startImportAs(t, r.Handler, adminOf(file, 0), movedVolume, `{"attempt":"`+h.Attempt+`"}`, true)
+		c := startImportAs(t, th.r.Handler, th.token, movedVolume, `{"attempt":"`+th.attempt+`"}`, true)
 		c.upgraded(t)
 		c.send(t, session.Stdin, []byte("the first bytes"))
 		// The transfer now waits for its client's next frame.
@@ -454,12 +519,7 @@ func TestHostCloseJoinsTransfers(t *testing.T) {
 		if v, ok := docker.volume(movedVolume); ok {
 			t.Fatalf("volume %+v left after the shutdown", v)
 		}
-		s, err = state.OpenForTest(env.StateDir, env.KeyFile, id.Environment)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		if row := importedRow(t, s); row.Status != "" {
+		if row := importedRow(t, th.reopen()); row.Status != "" {
 			t.Fatalf("row %+v after the shutdown, want the claim forgotten before the store closed", row)
 		}
 	})

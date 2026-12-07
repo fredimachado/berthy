@@ -146,6 +146,13 @@ func (rt *routeRuntime) serveHandoffImport(call routeCall, read readRouteBody[ap
 		writeError(w, 409, "conflict", alreadyImported)
 		return
 	}
+	// The transfer is the runtime's before anything changes, so a shutdown waits for every cleanup below (review S3-F1).
+	t, err := rt.transfers.reserve()
+	if err != nil {
+		writeError(w, 503, "unavailable", errAgentStopping)
+		return
+	}
+	defer t.done()
 	free, err := clearOwnVolume(ctx, docker, name, h.Attempt)
 	switch {
 	case err != nil:
@@ -176,14 +183,12 @@ func (rt *routeRuntime) serveHandoffImport(call routeCall, read readRouteBody[ap
 		writeError(w, 500, "internal", importFailed)
 		return
 	}
-	t, err := rt.transfers.add(conn)
-	if err != nil {
+	if err = t.attach(conn); err != nil {
 		release()
 		_, _ = io.WriteString(conn, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") //nolint:errcheck // The agent is stopping; the connection closes next.
 		_ = conn.Close()                                                                                                  //nolint:errcheck // The refusal is written; nothing is left to report.
 		return
 	}
-	defer t.done()
 	_ = conn.SetDeadline(time.Time{}) //nolint:errcheck // A closed connection is handled by the upgrade write that follows.
 	if _, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+session.Upgrade+"\r\n\r\n"); err != nil {
 		release()
