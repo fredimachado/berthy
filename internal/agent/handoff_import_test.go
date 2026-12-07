@@ -27,15 +27,18 @@ import (
 	"kedgr/internal/state"
 )
 
-// hijackWriter serves an upgrade over an in-memory pipe: Hijack hands the handler the agent's end.
+// hijackWriter serves an upgrade over an in-memory pipe: Hijack hands the handler the agent's end and closes took.
 type hijackWriter struct {
 	*httptest.ResponseRecorder
 	conn     net.Conn
 	hijacked atomic.Bool
+	took     chan struct{}
 }
 
 func (w *hijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	w.hijacked.Store(true)
+	if !w.hijacked.Swap(true) {
+		close(w.took)
+	}
 	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
 
@@ -79,7 +82,7 @@ func startImportAs(t *testing.T, h http.Handler, token, name, body string, upgra
 		r.Header.Set("Upgrade", session.Upgrade)
 		r.Header.Set("Connection", "Upgrade")
 	}
-	c := &importCall{w: &hijackWriter{ResponseRecorder: httptest.NewRecorder(), conn: agentEnd}, body: probe, peer: peer,
+	c := &importCall{w: &hijackWriter{ResponseRecorder: httptest.NewRecorder(), conn: agentEnd, took: make(chan struct{})}, body: probe, peer: peer,
 		in: bufio.NewReader(peer), served: make(chan struct{})}
 	go func() {
 		defer close(c.served)
@@ -92,10 +95,16 @@ func startImportAs(t *testing.T, h http.Handler, token, name, body string, upgra
 	return c
 }
 
-// refused waits for a refusal: the handler answered without taking the connection over.
+// refused waits for a refusal: the handler answered without taking the connection over. A handler that takes it over
+// instead is released by closing the client's end, which cuts its import, and the test fails.
 func (c *importCall) refused(t *testing.T, name string, status int, message string) {
 	t.Helper()
-	<-c.served
+	select {
+	case <-c.served:
+	case <-c.w.took:
+		_ = c.peer.Close() //nolint:errcheck // Releasing a handler that should have refused; the check below fails the test.
+		<-c.served
+	}
 	var got struct{ Code, Message string }
 	if c.w.hijacked.Load() || json.Unmarshal(c.w.Body.Bytes(), &got) != nil || c.w.Code != status || got.Message != message {
 		t.Fatalf("%s = %d %s (hijacked %v), want %d %q", name, c.w.Code, c.w.Body, c.w.hijacked.Load(), status, message)
