@@ -1,0 +1,197 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+
+	"kedgr/internal/agent"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+)
+
+// TargetCopy is what the target server holds of the environment a move installs.
+type TargetCopy struct {
+	Hosted, OnlyHosted, ServiceActive, HasState bool
+	Probe                                       state.HandoffProbe // what the state says of a move; zero without state
+}
+
+// ProbeTarget reads what the target holds of the environment: whether the agent configuration hosts it, and alone, whether
+// the agent runs, and, when there is a state.db, what it says of a move (kedgr agent handoff-state).
+func ProbeTarget(ctx context.Context, s *Session) (TargetCopy, error) {
+	f, err := s.facts(ctx)
+	if err != nil {
+		return TargetCopy{}, err
+	}
+	file, err := s.loadConfig(ctx, true)
+	if err != nil {
+		return TargetCopy{}, err
+	}
+	t := TargetCopy{ServiceActive: f.ServiceActive, Hosted: s.hosted() != nil}
+	t.OnlyHosted = t.Hosted && file != nil && len(file.Environments) == 1
+	stateDir, keyPath := s.paths()
+	pf, err := probePaths(ctx, s.R, stateDir, keyPath)
+	if err != nil {
+		return TargetCopy{}, err
+	}
+	if t.HasState = pf.StateDB; t.HasState {
+		if t.Probe, err = s.handoffState(ctx, stateDir); err != nil {
+			return TargetCopy{}, err
+		}
+	}
+	return t, nil
+}
+
+// agentHelper runs a helper of the installed binary as the agent user.
+const agentHelper = "setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent "
+
+// handoffState runs kedgr agent handoff-state on the environment's state and reads its line.
+func (s *Session) handoffState(ctx context.Context, stateDir string) (state.HandoffProbe, error) {
+	script := "# read handoff state\nexec " + agentHelper + "handoff-state " + shellQuote(s.Opts.Project) + " " + shellQuote(s.Opts.Env) +
+		" " + shellQuote(stateDir)
+	res, err := s.R.Run(ctx, script, nil)
+	if err != nil {
+		return state.HandoffProbe{}, err
+	}
+	if res.Code != 0 {
+		return state.HandoffProbe{}, errHandoffState
+	}
+	return decodeHandoffState(res.Stdout)
+}
+
+// The refusals of a moved state's install.
+var (
+	errStateClaimed = errors.New("a stopped copy of an earlier attempt still holds imported volumes: run kedgr migrate again to discard them")
+	errStateExists  = errors.New("the server already has state for this environment; migrate never replaces it")
+	errStateUpload  = errors.New("the moved state did not arrive whole; nothing was installed")
+)
+
+// stateSHA256 is the grammar of Opts.StateSHA256.
+var stateSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// installMovedState puts Opts.State in place as the environment's state.db, by what the target holds (plan-39 slice 6):
+//
+//  1. no state: upload state.db.part, check its SHA-256, adopt it as the target's copy, rename it to state.db;
+//  2. the copy of this attempt, parked on the target: it is already installed;
+//  3. a parked copy of an earlier attempt that imported nothing: upload state.db.next-<attempt>, check and adopt it while
+//     the agent runs, then stop the agent and swap it in, keeping the old copy as state.db.discarded-<earlier attempt>. A
+//     re-run uploads again over a leftover .next and repeats the swap, which picks up where it stopped (C39-16);
+//  4. the same with imported volumes: refused;
+//  5. any other state: refused.
+//
+// It reports whether it changed the server, and what it did.
+func (s *Session) installMovedState(ctx context.Context) (bool, string, error) {
+	if !ValidMoveAttempt(s.Opts.StateAttempt) || !stateSHA256.MatchString(s.Opts.StateSHA256) {
+		return false, "", errors.New("the moved state has no valid attempt and SHA-256")
+	}
+	stateDir, keyPath := s.paths()
+	pf, err := probePaths(ctx, s.R, stateDir, keyPath)
+	if err != nil {
+		return false, "", err
+	}
+	if !pf.StateDB {
+		if err := s.uploadState(ctx, stateDir, ""); err != nil {
+			return false, "", err
+		}
+		return true, "installed the state from the source", nil
+	}
+	p, err := s.handoffState(ctx, stateDir)
+	if err != nil {
+		return false, "", err
+	}
+	parkedTarget := p.HasRow && p.Handoff.Phase == state.HandoffParked && p.Handoff.Side == state.HandoffTarget
+	switch {
+	case parkedTarget && p.Handoff.Attempt == s.Opts.StateAttempt:
+		return false, "the state from the source is already installed", nil
+	case parkedTarget && p.Importing+p.Done > 0:
+		return false, "", errStateClaimed
+	case parkedTarget:
+		if err := s.uploadState(ctx, stateDir, p.Handoff.Attempt); err != nil {
+			return false, "", err
+		}
+		return true, "replaced a stopped copy of an earlier attempt", nil
+	}
+	return false, "", errStateExists
+}
+
+// uploadState is the script of cases 1 and 3. Without earlier it uploads state.db.part and renames it to state.db; with
+// it, it uploads state.db.next-<attempt>, then stops the agent and swaps the copy in. The state is staged on disk
+// (StageOnDisk): it can be larger than memory-backed staging holds. Each step runs only after the one before it
+// succeeded; an agent the script stopped is started again on every exit path. The script never prints the state.
+func (s *Session) uploadState(ctx context.Context, stateDir, earlier string) error {
+	if s.DryRun {
+		s.Log.Would("upload the moved state to " + stateDir)
+		return nil
+	}
+	script := movedStateScript(scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}, stateDir, s.Opts.StateAttempt, s.Opts.StateSHA256, earlier)
+	res, err := s.R.Run(ctx, script, StageOnDisk(bytes.NewReader(s.Opts.State)))
+	if err != nil {
+		return fmt.Errorf("installing the moved state: %w", err)
+	}
+	switch res.Code {
+	case 0:
+		return nil
+	case movedStateCut:
+		return errStateUpload
+	case movedStateExists:
+		return errStateExists
+	}
+	return errors.New("installing the moved state failed: run kedgr migrate again")
+}
+
+// The exit codes of movedStateScript that setup names.
+const (
+	movedStateCut    = 3 // the upload does not have the SHA-256 the source reported
+	movedStateExists = 4 // a state.db appeared before the rename
+)
+
+// movedStateScript is the root script uploadState runs. Its standard input is the state.
+func movedStateScript(id scope.ID, stateDir, attempt, sha, earlier string) string {
+	q, helper := shellQuote, agentHelper
+	file := q(stateDir + "/state.db.part")
+	if earlier != "" {
+		file = q(stateDir + "/state.db.next-" + attempt)
+	}
+	script := "set -e\numask 077\n" +
+		"f=" + file + "\n" +
+		"rm -f \"$f\"\n" +
+		"cat > \"$f\"\n" +
+		"chown kedgr:kedgr \"$f\"\n" +
+		"chmod 0600 \"$f\"\n" +
+		"[ \"$(sha256sum \"$f\" | cut -d ' ' -f 1)\" = " + q(sha) + " ] || { rm -f \"$f\"; exit " + fmt.Sprint(movedStateCut) + "; }\n" +
+		helper + "handoff-adopt " + q(id.Project) + " " + q(id.Environment) + " \"$f\" " + q(attempt) + " " + q(sha) + "\n"
+	if earlier == "" {
+		return script +
+			"[ ! -e " + q(stateDir+"/state.db") + " ] || exit " + fmt.Sprint(movedStateExists) + "\n" +
+			"mv -f \"$f\" " + q(stateDir+"/state.db") + "\n"
+	}
+	return script +
+		"was=$(systemctl is-active kedgr 2>/dev/null || true)\n" +
+		"trap 'if [ \"$was\" = active ]; then systemctl start kedgr; fi' EXIT\n" +
+		"systemctl stop kedgr\n" +
+		helper + "handoff-swap " + q(id.Project) + " " + q(id.Environment) + " " + q(stateDir) + " " + q(attempt) + " " + q(earlier) + "\n"
+}
+
+// movedTokenStep gives the hosted entry of a moved environment exactly the file tokens its state holds, read from the
+// installed state: the source's tokens, so every client keeps working after the move. Nothing is created or printed
+// (plan-39 C39-9).
+func (s *Session) movedTokenStep(ctx context.Context) (string, string, error) {
+	if s.DryRun {
+		return StatusWouldChange, "would keep the tokens of the moved environment", nil
+	}
+	stateDir, _ := s.paths()
+	p, err := s.handoffState(ctx, stateDir)
+	if err != nil {
+		return "", "", err
+	}
+	if len(p.Tokens) == 0 {
+		return "", "", errors.New("the moved state holds no tokens")
+	}
+	s.movedTokens = make([]agent.Token, 0, len(p.Tokens))
+	for _, t := range p.Tokens {
+		s.movedTokens = append(s.movedTokens, agent.Token{Name: t.Name, Digest: t.Digest, Scope: t.Scope, Agent: t.Agent})
+	}
+	return StatusOK, fmt.Sprintf("kept the %d %s of the moved environment", len(p.Tokens), plural(len(p.Tokens), "token", "tokens")), nil
+}

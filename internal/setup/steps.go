@@ -166,8 +166,9 @@ type Session struct {
 	clusterAdded     bool
 	configRead       bool
 	newToken         *agent.Token
-	hostedCount      int    // environments in the desired configuration
-	staged           Staged // what this run staged for the service step
+	movedTokens      []agent.Token // a move's install: exactly the file tokens of the moved state (tokenStep)
+	hostedCount      int           // environments in the desired configuration
+	staged           Staged        // what this run staged for the service step
 	removal          *removal
 	removalCandidate []byte // nil when the removal's candidate is already live
 	removalNetwork   *removalNetwork

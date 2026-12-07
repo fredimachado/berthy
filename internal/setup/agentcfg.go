@@ -192,7 +192,25 @@ func rootNeedsRepair(stat string, writable bool) bool {
 }
 
 // keyStep makes sure the encryption key and the directories of the agent's state are in place. It never replaces a key.
+// With Opts.State, a move's install, it then puts the moved state in place (installMovedState).
 func keyStep(ctx context.Context, s *Session) (string, string, error) {
+	status, detail, err := keyAndDirsStep(ctx, s)
+	if err != nil || s.Opts.State == nil {
+		return status, detail, err
+	}
+	changed, did, err := s.installMovedState(ctx)
+	switch {
+	case err != nil:
+		return "", "", err
+	case !changed:
+		return status, detail + "; " + did, nil
+	case s.DryRun:
+		return StatusWouldChange, detail + "; would " + wouldText([]string{did}), nil
+	}
+	return StatusChanged, detail + "; " + did, nil
+}
+
+func keyAndDirsStep(ctx context.Context, s *Session) (string, string, error) {
 	f, err := s.facts(ctx)
 	if err != nil {
 		return "", "", err
@@ -340,6 +358,8 @@ func wouldText(did []string) string {
 			verb = "install"
 		case "generated":
 			verb = "generate"
+		case "replaced":
+			verb = "replace"
 		case "created":
 			verb = "create"
 		case "added":
@@ -409,6 +429,9 @@ const adminTokenName = "admin"
 func tokenStep(ctx context.Context, s *Session) (string, string, error) {
 	if _, err := s.loadConfig(ctx, true); err != nil {
 		return "", "", err
+	}
+	if s.Opts.State != nil {
+		return s.movedTokenStep(ctx)
 	}
 	more := s.hosted() != nil
 	if more && !s.Opts.NewToken {
@@ -529,7 +552,10 @@ func (s *Session) desiredFile(f *Facts) (agent.File, error) {
 	h.Tokens = slices.Clone(h.Tokens)
 	h.Network = s.Opts.Network
 	h.Protected = h.Protected || s.Opts.Protected
-	if s.newToken != nil {
+	switch {
+	case s.movedTokens != nil:
+		h.Tokens = slices.Clone(s.movedTokens)
+	case s.newToken != nil:
 		h.Tokens = append(h.Tokens, *s.newToken)
 	}
 	check := file

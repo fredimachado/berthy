@@ -1,0 +1,290 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+)
+
+const (
+	movedAttempt   = "00112233445566ff"
+	earlierAttempt = "ffeeddccbbaa9988"
+)
+
+var movedBytes = []byte("the moved state.db")
+
+func movedSHA() string { sum := sha256.Sum256(movedBytes); return hex.EncodeToString(sum[:]) }
+
+// movedFake is the target of a moved install. It answers the path probe with stateDB, handoff-state with probe, and the
+// upload script with uploadCode; it records each script and what the upload received. installed makes a successful upload
+// of a fresh copy leave the state in place, as the real script does.
+type movedFake struct {
+	stateDB    bool
+	probe      state.HandoffProbe
+	probeCode  int
+	uploadCode int
+	scripts    []string
+	uploads    [][]byte
+	onDisk     []bool
+}
+
+func (*movedFake) Target() string { return "ops@s1" }
+
+func (f *movedFake) Run(_ context.Context, script string, stdin io.Reader) (Result, error) {
+	f.scripts = append(f.scripts, script)
+	switch {
+	case strings.HasPrefix(script, "# hosted path probe"):
+		out := "state_dir_stat=kedgr:kedgr 700\nkey_stat=32 kedgr:kedgr 600\n"
+		if f.stateDB {
+			out += "state_db=yes\n"
+		}
+		return Result{Stdout: []byte(out)}, nil
+	case strings.HasPrefix(script, "# read handoff state"):
+		line, err := EncodeHandoffState(f.probe)
+		return Result{Code: f.probeCode, Stdout: line}, err
+	case strings.Contains(script, "handoff-adopt"):
+		_, disk := stdin.(diskInput)
+		in, err := io.ReadAll(stdin)
+		f.uploads, f.onDisk = append(f.uploads, in), append(f.onDisk, disk)
+		if err == nil && f.uploadCode == 0 && !strings.Contains(script, "handoff-swap") {
+			// A fresh copy is now the parked target's state.
+			f.stateDB = true
+			f.probe = parkedCopy(movedAttempt, 0, 0)
+		}
+		return Result{Code: f.uploadCode}, err
+	}
+	return Result{}, nil // key and directory preparation
+}
+
+func parkedCopy(attempt string, importing, done int) state.HandoffProbe {
+	return state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffParked, Side: state.HandoffTarget, Attempt: attempt},
+		Importing: importing, Done: done, KeyID: "c42f09266aabacab",
+		Tokens: []state.FileToken{{Name: "admin", Digest: strings.Repeat("d", 64), Scope: "admin"}, {Name: "claude", Digest: strings.Repeat("e", 64), Scope: "deploy", Agent: true}}}
+}
+
+func movedSession(f *movedFake) *Session {
+	return &Session{R: f, Opts: Options{Project: "shop", Env: "p5", State: bytes.Clone(movedBytes), StateAttempt: movedAttempt, StateSHA256: movedSHA()}}
+}
+
+// The key step puts the moved state in place after the key and the directories, and only on a move; a refusal of the
+// install fails the step (plan-39 slice 6, C39-7).
+func TestKeyStepInstallsMovedStateAfterTheKey(t *testing.T) {
+	ctx := context.Background()
+	f := &movedFake{}
+	s := movedSession(f)
+	s.F = &Facts{}
+	status, detail, err := keyStep(ctx, s)
+	if err != nil || status != StatusChanged || !strings.HasSuffix(detail, "; installed the state from the source") || len(f.uploads) != 1 {
+		t.Fatalf("key step = %q %q %v, %d uploads", status, detail, err, len(f.uploads))
+	}
+	if last := f.scripts[len(f.scripts)-1]; !strings.Contains(last, "handoff-adopt") {
+		t.Fatalf("the last script is not the upload: %q", last)
+	}
+
+	dry := &movedFake{}
+	s = movedSession(dry)
+	s.F, s.DryRun = &Facts{}, true
+	if status, detail, err := keyStep(ctx, s); err != nil || status != StatusWouldChange || !strings.HasSuffix(detail, "; would install the state from the source") || len(dry.uploads) != 0 {
+		t.Fatalf("dry run = %q %q %v, %d uploads", status, detail, err, len(dry.uploads))
+	}
+
+	claimed := &movedFake{stateDB: true, probe: parkedCopy(earlierAttempt, 1, 0)}
+	s = movedSession(claimed)
+	s.F = &Facts{}
+	if _, _, err := keyStep(ctx, s); err != errStateClaimed || len(claimed.uploads) != 0 {
+		t.Fatalf("claimed copy: %v, %d uploads", err, len(claimed.uploads))
+	}
+
+	plain := &movedFake{stateDB: true}
+	s = movedSession(plain)
+	s.F, s.Opts.State = &Facts{}, nil
+	if _, _, err := keyStep(ctx, s); err != nil || slices.ContainsFunc(plain.scripts, func(s string) bool { return strings.HasPrefix(s, "# read handoff state") }) {
+		t.Fatalf("setup without a move: %v, scripts %q", err, plain.scripts)
+	}
+}
+
+// The moved state goes in place by what the target holds (plan-39 slice 6, C39-1, C39-2, C39-6, C39-16).
+func TestMovedStateCases(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		stateDB       bool
+		probe         state.HandoffProbe
+		changed       bool
+		detail, err   string
+		upload, swaps bool
+	}{
+		{"no state", false, state.HandoffProbe{}, true, "installed the state from the source", "", true, false},
+		{"this attempt's copy", true, parkedCopy(movedAttempt, 0, 0), false, "the state from the source is already installed", "", false, false},
+		{"an earlier attempt's copy", true, parkedCopy(earlierAttempt, 0, 0), true, "replaced a stopped copy of an earlier attempt", "", true, true},
+		{"an earlier copy with imports", true, parkedCopy(earlierAttempt, 1, 0), false, "", errStateClaimed.Error(), false, false},
+		{"an earlier copy with a done volume", true, parkedCopy(earlierAttempt, 0, 1), false, "", errStateClaimed.Error(), false, false},
+		{"state of its own", true, state.HandoffProbe{KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
+		{"a source copy", true, state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: movedAttempt}, Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
+		{"an arrived copy", true, state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: earlierAttempt}, Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &movedFake{stateDB: tc.stateDB, probe: tc.probe}
+			changed, detail, err := movedSession(f).installMovedState(context.Background())
+			if changed != tc.changed || detail != tc.detail || (err == nil) != (tc.err == "") || err != nil && err.Error() != tc.err {
+				t.Fatalf("install = %t %q %v, want %t %q %q", changed, detail, err, tc.changed, tc.detail, tc.err)
+			}
+			if got := len(f.uploads) == 1; got != tc.upload {
+				t.Fatalf("%d uploads, want upload %t", len(f.uploads), tc.upload)
+			}
+			if tc.upload && (!bytes.Equal(f.uploads[0], movedBytes) || !f.onDisk[0]) {
+				t.Fatalf("upload %q on disk %t, want the state staged on disk", f.uploads[0], f.onDisk[0])
+			}
+			if swapped := slices.ContainsFunc(f.scripts, func(s string) bool { return strings.Contains(s, "handoff-swap") }); swapped != tc.swaps {
+				t.Fatalf("swap %t, want %t", swapped, tc.swaps)
+			}
+		})
+	}
+}
+
+// An install cut at any point is finished by a re-run: a failed upload of a fresh copy leaves no state and the re-run
+// uploads again; once the copy is in place a re-run uploads nothing. A cut swap of an earlier attempt's copy re-uploads the
+// .next copy over the leftover, adopts it and swaps again (slice 6 Q2).
+func TestInstallInterruptedAtEachBoundary(t *testing.T) {
+	ctx := context.Background()
+	f := &movedFake{uploadCode: 1}
+	if _, _, err := movedSession(f).installMovedState(ctx); err == nil || f.stateDB {
+		t.Fatalf("a failed upload: %v, state %t", err, f.stateDB)
+	}
+	f.uploadCode = movedStateCut
+	if _, _, err := movedSession(f).installMovedState(ctx); err != errStateUpload {
+		t.Fatalf("a cut upload: %v, want %v", err, errStateUpload)
+	}
+	f.uploadCode = 0
+	if changed, _, err := movedSession(f).installMovedState(ctx); err != nil || !changed || !f.stateDB {
+		t.Fatalf("re-run: %t %v", changed, err)
+	}
+	if changed, detail, err := movedSession(f).installMovedState(ctx); err != nil || changed || detail != "the state from the source is already installed" || len(f.uploads) != 3 {
+		t.Fatalf("after the install: %t %q %v, %d uploads", changed, detail, err, len(f.uploads))
+	}
+
+	// Before adopt, after adopt, or after the swap started: the earlier copy is still state.db, so the re-run starts over.
+	stale := &movedFake{stateDB: true, probe: parkedCopy(earlierAttempt, 0, 0), uploadCode: 1}
+	for range 3 {
+		if _, _, err := movedSession(stale).installMovedState(ctx); err == nil {
+			t.Fatal("a cut swap succeeded")
+		}
+	}
+	stale.uploadCode = 0
+	if changed, _, err := movedSession(stale).installMovedState(ctx); err != nil || !changed || len(stale.uploads) != 4 {
+		t.Fatalf("re-run after cut swaps: %t %v, %d uploads", changed, err, len(stale.uploads))
+	}
+	for _, s := range stale.scripts {
+		if strings.Contains(s, "handoff-adopt") && !strings.Contains(s, "rm -f \"$f\"\ncat > \"$f\"") {
+			t.Fatalf("a re-run does not upload over the leftover .next: %q", s)
+		}
+	}
+	// Once the swap is done, the probe finds this attempt's copy.
+	stale.probe = parkedCopy(movedAttempt, 0, 0)
+	if changed, _, err := movedSession(stale).installMovedState(ctx); err != nil || changed || len(stale.uploads) != 4 {
+		t.Fatalf("after the swap: %t %v", changed, err)
+	}
+}
+
+// The moved state's script, run in sh with fakes for the server's commands: it uploads, checks the SHA-256 and adopts
+// before anything else, renames a fresh copy into place, and for an earlier attempt's copy stops the agent only after the
+// adopt and starts it again on every exit path, the swap's failure included.
+func TestStaleCopySwapScriptOrder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the script needs sh")
+	}
+	run := func(t *testing.T, earlier, failAt string, in []byte, existing bool) (string, int, string) {
+		t.Helper()
+		dir := t.TempDir()
+		bin, stateDir := filepath.Join(dir, "bin"), filepath.Join(dir, "state")
+		for _, d := range []string{bin, stateDir} {
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if existing {
+			if err := os.WriteFile(filepath.Join(stateDir, "state.db"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		log := filepath.Join(dir, "log")
+		fake := func(name, body string) {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake("chown", "exit 0\n")
+		fake("systemctl", "echo \"systemctl $1\" >> \"$LOG\"\n[ \"$1\" = is-active ] && echo active\nexit 0\n")
+		fake("setpriv", "shift 3\necho \"$3\" >> \"$LOG\"\n[ \"$3\" = \"$FAIL_AT\" ] && exit 1\nexit 0\n")
+		script := strings.ReplaceAll(movedStateScript(scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), earlier), "/usr/local/bin/kedgr", "kedgr")
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Stdin = bytes.NewReader(in)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LOG="+log, "FAIL_AT="+failAt)
+		err := cmd.Run()
+		code := 0
+		if exit, ok := err.(*exec.ExitError); ok {
+			code = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(log) // An absent log means no fake ran, which the comparison reports.
+		entries, err := os.ReadDir(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return strings.Join(strings.Fields(string(b)), ","), code, strings.Join(names, ",")
+	}
+	if got, code, files := run(t, "", "", movedBytes, false); got != "handoff-adopt" || code != 0 || files != "state.db" {
+		t.Fatalf("fresh copy: ran %q, exit %d, files %q", got, code, files)
+	}
+	if got, code, files := run(t, "", "", movedBytes[:4], false); got != "" || code != movedStateCut || files != "" {
+		t.Fatalf("cut upload: ran %q, exit %d, files %q", got, code, files)
+	}
+	if got, code, _ := run(t, earlierAttempt, "", movedBytes, false); got != "handoff-adopt,systemctl,is-active,systemctl,stop,handoff-swap,systemctl,start" || code != 0 {
+		t.Fatalf("earlier copy: ran %q, exit %d", got, code)
+	}
+	if got, code, _ := run(t, earlierAttempt, "handoff-swap", movedBytes, false); got != "handoff-adopt,systemctl,is-active,systemctl,stop,handoff-swap,systemctl,start" || code == 0 {
+		t.Fatalf("a failed swap: ran %q, exit %d, want the agent started again", got, code)
+	}
+	if got, code, _ := run(t, earlierAttempt, "handoff-adopt", movedBytes, false); got != "handoff-adopt" || code == 0 {
+		t.Fatalf("a failed adopt: ran %q, exit %d, want the agent left running", got, code)
+	}
+	if got, code, files := run(t, "", "", movedBytes, true); got != "handoff-adopt" || code != movedStateExists || files != "state.db,state.db.part" {
+		t.Fatalf("a state.db that appeared: ran %q, exit %d, files %q, want it kept", got, code, files)
+	}
+}
+
+// A move's token step gives the hosted entry exactly the file tokens of the installed state, and creates none.
+func TestTokenStepInstallsSourceFileTokens(t *testing.T) {
+	f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0)}
+	s := movedSession(f)
+	s.Opts.Network, s.Opts.ListenIP, s.Opts.ListenPort = "p5net", net.ParseIP("10.0.0.2"), 7710
+	status, detail, err := tokenStep(context.Background(), s)
+	if err != nil || status != StatusOK || detail != "kept the 2 tokens of the moved environment" || s.Token != "" || s.newToken != nil {
+		t.Fatalf("token step = %q %q %v, token %q", status, detail, err, s.Token)
+	}
+	cfg, err := s.desiredFile(&Facts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := cfg.Environments[len(cfg.Environments)-1]
+	if len(h.Tokens) != 2 || h.Tokens[0].Name != "admin" || h.Tokens[1].Name != "claude" || !h.Tokens[1].Agent || h.Tokens[1].Scope != "deploy" {
+		t.Fatalf("hosted tokens %+v, want the moved state's", h.Tokens)
+	}
+}
