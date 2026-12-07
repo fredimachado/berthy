@@ -25,6 +25,8 @@ type pullDocker struct {
 	local     map[string]bool
 	pulls     []string
 	pullTakes time.Duration
+	// incomplete, when set, answers an inspect of a held digest reference with no image ID, as Docker's {} decodes.
+	incomplete bool
 }
 
 func (d *pullDocker) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
@@ -35,6 +37,9 @@ func (d *pullDocker) InspectImage(ctx context.Context, ref string) (engine.Image
 	defer d.mu.Unlock()
 	if !d.local[ref] {
 		return engine.Image{}, &engine.StatusError{Code: 404}
+	}
+	if d.incomplete {
+		return engine.Image{}, nil
 	}
 	return engine.Image{ID: "id-" + ref}, nil
 }
@@ -170,6 +175,41 @@ func TestHandoffPullFailureIsFixedText(t *testing.T) {
 	for _, a := range f.recorded() {
 		if a.Pulled && a.Image != "" {
 			t.Fatalf("app %s marked pulled after a failed pull", a.Name)
+		}
+	}
+}
+
+// An inspect that succeeds with no image ID does not show the image is held: the pull fails and marks nothing (review
+// S4-F8).
+func TestHandoffPullRefusesAnIncompleteInspect(t *testing.T) {
+	f := newPullFixture(t, state.HandoffTarget)
+	// Every image is held, so only the first inspect runs: its answer alone must not count as the image.
+	for _, a := range f.recorded() {
+		for _, ref := range append(slices.Collect(maps.Values(a.Pins)), a.Image) {
+			f.docker.local[ref] = true
+		}
+	}
+	f.docker.incomplete = true
+	synctest.Test(t, func(t *testing.T) {
+		op, err := f.ctrl.HandoffPull(t.Context(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "pull"}}, f.attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		if err := f.ctrl.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if op, err = f.store.Operation(ctx, op.ID); err != nil || op.State != "failed" || op.Err != "image pull failed" {
+			t.Fatalf("pull %+v %v, want it failed with the fixed text", op, err)
+		}
+	})
+	if len(f.docker.pulls) != 0 {
+		t.Fatalf("pulled %v, want nothing: every image is held", f.docker.pulls)
+	}
+	for _, a := range f.recorded() {
+		if a.Pulled {
+			t.Fatalf("app %s marked pulled after an incomplete inspect", a.Name)
 		}
 	}
 }
