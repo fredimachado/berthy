@@ -182,6 +182,23 @@ func (c *Controller) verifyAppDone(ctx context.Context, a state.HandoffApp, oper
 	return nil
 }
 
+// HandoffProgress is what GET handoff?running=1 shows of a recorded app on a restoring source or an arrived target
+// (plan-39 n1, R5-1, N39-3): whether it runs now on the recorded digest, and, for an app not done, the id of its handoff
+// start to reconcile. That is its newest handoff start since its start mark, when it passes verifyAppDone and the app
+// runs; so a start whose workload is gone is never reconciled. It reads Docker and runs Compose, so only that query calls
+// it.
+func (c *Controller) HandoffProgress(ctx context.Context, a state.HandoffApp) (running bool, reconcile string) {
+	running = c.confirmRunning(ctx, a) == nil
+	if a.Done || !running {
+		return running, ""
+	}
+	latest, found, err := c.Store.LatestOperation(ctx, a.Name, handoffStartKind, a.StartMark)
+	if err != nil || !found || c.verifyAppDone(ctx, a, latest.ID) != nil {
+		return running, ""
+	}
+	return running, latest.ID
+}
+
 // confirmRunning requires the applied release of a to have the recorded digest and a to run now (plan-39 R5-1).
 func (c *Controller) confirmRunning(ctx context.Context, a state.HandoffApp) error {
 	refused := api.NewError(409, "conflict", string(errNotRunning), nil)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -791,5 +792,73 @@ func TestHandoffDoneAndResetRoutes(t *testing.T) {
 	apps, err := f.s.HandoffApps(t.Context())
 	if err != nil || len(apps) != 1 || apps[0].Done {
 		t.Fatalf("apps %+v %v, want api no longer done", apps, err)
+	}
+}
+
+// countingCompose records each Compose command and fails it, as if the project were gone.
+type countingCompose struct {
+	mu   sync.Mutex
+	runs []string
+}
+
+func (c *countingCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.runs = append(c.runs, r.Args[0])
+	return nil, nil, errors.New("compose exited with status 1")
+}
+
+func (c *countingCompose) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.runs)
+}
+
+// composeListing is the plan engine with a Compose project that has no container.
+type composeListing struct{ planEngine }
+
+func (composeListing) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return nil, nil
+}
+
+// A plain GET handoff on an arrived target runs no Compose command: Running stays false and Reconcile empty, while Target
+// names the release a start runs. ?running=1 checks the workloads, running Compose; any other query answers 400 (plan-39
+// n1, A6-5).
+func TestHandoffStatusComputesRunningOnlyWhenAsked(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	compose := &countingCompose{}
+	f.ctrl.Engine, f.ctrl.Hosts, f.ctrl.Compose = composeListing{}, hostOf(composeListing{}), compose
+	const raw = `{"project":"demo","network":"demo","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}`
+	recordAppRelease(t, f.s, "seed", "db", raw)
+	rel, err := f.s.Applied(t.Context(), "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: "00112233445566ff", From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	pins := map[string]string{"database": "ghcr.io/acme/db@sha256:" + strings.Repeat("1", 64)}
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "db", Release: rel.ID, Digest: rel.Digest, Compose: true, Pins: pins, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	got := handoffStatus(t, f)
+	if len(got.Apps) != 1 || got.Apps[0].Running || got.Apps[0].Reconcile != "" || got.Apps[0].Target != rel.ID {
+		t.Fatalf("plain GET apps %+v, want db with target %d and nothing computed", got.Apps, rel.ID)
+	}
+	if n := compose.count(); n != 0 {
+		t.Fatalf("a plain GET handoff ran %d Compose commands", n)
+	}
+	w := f.call("GET", "/handoff?running=1", apAdminToken, "")
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Apps) != 1 || got.Apps[0].Running {
+		t.Fatalf("GET handoff?running=1 = %d %s, want db not running", w.Code, w.Body)
+	}
+	if compose.count() == 0 {
+		t.Fatal("GET handoff?running=1 checked no workload")
+	}
+	for _, q := range []string{"running=0", "running=1&running=1", "other=1", "running=1&other=1", "running"} {
+		if w := f.call("GET", "/handoff?"+q, apAdminToken, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+			t.Fatalf("GET handoff?%s = %d %s, want 400", q, w.Code, w.Body)
+		}
 	}
 }

@@ -30,13 +30,21 @@ func fileTokens(tokens []Token) []state.FileToken {
 
 // handleHandoffStatus answers GET handoff: the environment's move, if any, and what a move would take. It records no token
 // use. Whenever a new move can begin (no move, or a sealed arrival here) the apps and volumes are read live, as a park would
-// record them; during an unfinished move the recorded ones are what it shows.
+// record them; during an unfinished move the recorded ones are what it shows, each with the release a handoff start runs.
+// Only GET handoff?running=1, the one query it accepts, checks the workloads of a restoring source or an arrived target
+// (plan-39 n1): each Compose app costs a config and a ps run.
 func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 	w, r := call.w, call.r
 	ctx, d := r.Context(), rt.d
 	entry, _, status := rt.tokens.verify(r)
 	if status != http.StatusOK {
 		refuseToken(w, status)
+		return
+	}
+	query := r.URL.Query()
+	running := len(query) == 1 && len(query["running"]) == 1 && query.Get("running") == "1"
+	if len(query) != 0 && !running {
+		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
 	origin := originConfig
@@ -65,7 +73,9 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 			out.Receipt = base64.StdEncoding.EncodeToString(h.Receipt)
 		}
 	}
-	if ok && (h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !out.Completed) {
+	recorded := ok && (h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !out.Completed)
+	starting := recorded && (h.Phase == state.HandoffArrived || h.Phase == state.HandoffRestoring)
+	if recorded {
 		if apps, err = d.Store.HandoffApps(ctx); err != nil {
 			writeError(w, 503, "state_unavailable", "state unavailable")
 			return
@@ -117,6 +127,12 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 			Done: a.Done, Restarted: a.Restarted, Startable: startable[a.Name]}
 		if !s.Startable {
 			s.Reason = notStartable
+		}
+		if recorded {
+			s.Target = d.HandoffTarget(ctx, a)
+		}
+		if running && starting {
+			s.Running, s.Reconcile = d.HandoffProgress(ctx, a)
 		}
 		out.Apps = append(out.Apps, s)
 	}

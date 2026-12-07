@@ -174,7 +174,7 @@ func (f *startFixture) recordMove(phase state.HandoffPhase, side state.HandoffSi
 	if err := f.ctrl.Store.SetHandoffForTest(ctx, h); err != nil {
 		f.t.Fatal(err)
 	}
-	a := state.HandoffApp{Name: "db", Release: rel.ID, Digest: rel.Digest, Compose: true, Pins: startPins, Since: time.Now()}
+	a := state.HandoffApp{Name: "db", Release: rel.ID, Digest: rel.Digest, Compose: true, Pins: startPins, Stateful: f.m.Apps["db"].Stateful, Since: time.Now()}
 	if err := f.ctrl.Store.SetHandoffAppForTest(ctx, a); err != nil {
 		f.t.Fatal(err)
 	}
@@ -466,4 +466,37 @@ func TestResetLostDoneWorkload(t *testing.T) {
 	}
 	f.runningOnPins()
 	wantConflict(t, "done with the start before the reset", f.done(op.ID), string(errDoneOperation))
+}
+
+// A stateful Compose app's handoff start that succeeded with no done posted is named as the app's Reconcile while its
+// workload runs, and done with that id records it restarted. A workload that is gone is not reconciled (plan-39 N39-3,
+// R6-2).
+func TestReconciledDoneRecordsRestarted(t *testing.T) {
+	f := newStartFixture(t, true)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); running || reconcile != "" {
+		t.Fatalf("before any start: running %t, reconcile %q", running, reconcile)
+	}
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); running || reconcile != "" {
+		t.Fatalf("with the workload gone: running %t, reconcile %q, want neither", running, reconcile)
+	}
+	f.runningOnPins()
+	running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp())
+	if !running || reconcile != op.ID {
+		t.Fatalf("running %t, reconcile %q, want running and %s", running, reconcile, op.ID)
+	}
+	if err := f.done(reconcile); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.recordedApp(); !got.Done || !got.Restarted || !got.Stateful {
+		t.Fatalf("app %+v, want it done, restarted and stateful", got)
+	}
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); !running || reconcile != "" {
+		t.Fatalf("a done app: running %t, reconcile %q, want running and no reconcile", running, reconcile)
+	}
 }
