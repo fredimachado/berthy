@@ -701,7 +701,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	c.recoverMu.Lock()
 	defer c.recoverMu.Unlock()
 	ctx = context.WithValue(ctx, recoveringKey{}, true)
-	if c.Store == nil || c.Engine == nil {
+	if c.Store == nil || !c.hasDocker() {
 		return errors.New("recovery unavailable")
 	}
 	op, err := c.Store.Active(ctx)
@@ -1214,7 +1214,7 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 	if count != 1 {
 		return schemaRevert{}, errBadRevertCommand
 	}
-	if c.Engine == nil {
+	if !c.hasDocker() {
 		return schemaRevert{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	p, err := c.prepareExecution(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Manifest: source.Manifest}}, Plan{Image: source.Image})

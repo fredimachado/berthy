@@ -175,7 +175,7 @@ func (c *Controller) removalFor(ctx context.Context, actor Actor, req Request) (
 // routes and records.
 func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) error {
 	r.plan.Kind = "image"
-	if c.Engine == nil {
+	if !c.hasDocker() {
 		return errDockerUnavailable
 	}
 	bindings, err := c.Store.Bindings(ctx, req.App)

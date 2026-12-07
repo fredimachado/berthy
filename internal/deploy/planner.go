@@ -129,7 +129,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	}
 
 	check = "deployment overlay network"
-	if c.Engine == nil {
+	if !c.hasDocker() {
 		return Plan{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	n, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
@@ -294,7 +294,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 	if !ok || app.Kind != "image" {
 		return Plan{}, nil, errors.New("image app required")
 	}
-	if c.Engine == nil {
+	if !c.hasDocker() {
 		return Plan{}, nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	check = "adoption network"

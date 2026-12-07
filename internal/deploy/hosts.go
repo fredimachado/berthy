@@ -59,6 +59,11 @@ func (o oneServer) Servers() []string                                { return []
 func (o oneServer) AgentServer() string                              { return o.name }
 func (o oneServer) ServerOf(context.Context, string) (string, error) { return o.name, nil }
 
+// hasDocker reports whether the controller has Docker: its cluster together with the hosts of the cluster's servers. A
+// controller with one and not the other refuses as Docker unavailable at the same entries as one with neither, so missing
+// hosts never read as a cluster without tasks or containers.
+func (c *Controller) hasDocker() bool { return c.Engine != nil && c.Hosts != nil }
+
 // agentHost is the host of the server the agent runs on: pulls, prunes, Compose, one-off containers and volumes run there
 // until placement chooses a server.
 func (c *Controller) agentHost() (Host, error) {

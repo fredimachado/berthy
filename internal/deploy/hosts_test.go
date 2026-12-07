@@ -204,7 +204,8 @@ func TestControllerWithoutHostsRefusesHostWork(t *testing.T) {
 	s := openStore(t)
 	deploy := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
 	got := runBound(t, s, deploy, Request{DeployRequest: api.DeployRequest{RequestID: "pull", App: "web", Version: "sha256:" + strings.Repeat("d", 64), Manifest: dockerManifest(nil)}})
-	if got.State != "failed" || got.Err != "Docker unavailable" {
+	// The preflight refuses a cluster without hosts as it refuses no Docker at all, before the pull.
+	if got.State != "failed" || got.Err != "deployment preflight failed" {
 		t.Fatalf("deploy %s: %q", got.State, got.Err)
 	}
 }

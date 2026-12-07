@@ -104,7 +104,7 @@ func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, ope
 	return out, n, err
 }
 func (c *Controller) operationBinding(ctx context.Context, app, role string) (state.Binding, error) {
-	if c.Store == nil || c.Engine == nil || app == "" {
+	if c.Store == nil || !c.hasDocker() || app == "" {
 		return state.Binding{}, errors.New("managed app unavailable")
 	}
 	bindings, err := c.Store.Bindings(ctx, app)
@@ -402,7 +402,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errors.New("wait requires a deadline")
 	}
-	if c.Store == nil || c.Engine == nil || app == "" {
+	if c.Store == nil || !c.hasDocker() || app == "" {
 		return errors.New("managed app unavailable")
 	}
 	bindings, err := c.Store.Bindings(ctx, app)

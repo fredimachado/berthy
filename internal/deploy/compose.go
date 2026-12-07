@@ -681,7 +681,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	project := req.Manifest.ComposeProject(c.Environment, req.App)
 	app := req.Manifest.Apps[req.App]
 	if !req.rollback {
-		if c.Engine == nil {
+		if !c.hasDocker() {
 			return composeChecked{}, errComposeOverlay
 		}
 		networkName := req.Manifest.NetworkName(c.Environment)
