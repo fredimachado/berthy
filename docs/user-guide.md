@@ -505,6 +505,7 @@ These errors appear on the line for the affected key.
 FILE: not saved: not 32 bytes
 FILE: not saved: the vault has N items named "kedgr P/E key"
 FILE: not saved: the vault item "kedgr P/E key" is not a personal Secure Note
+FILE: not saved: the vault item "kedgr P/E key" is archived: unarchive it, then run this again
 FILE: not saved: the vault has N folders named "FOLDER"
 FILE: not saved: the note has N attachments named FILE
 FILE: not saved: the vault's copy differs from this file: delete that attachment in the vault, then run this again
@@ -521,7 +522,7 @@ On Windows the npm `bw` runs through a `bw.cmd` shim, so use the standalone `bw.
 
 The script never replaces, edits or deletes anything in the vault. If it says the vault's copy differs, delete that attachment in the vault yourself, then run the script again.
 
-If `bw could not download the vault's copy` keeps coming back for one key, its attachment may be incomplete because `bw` was stopped during the upload. Delete that attachment in the vault, then run the script again.
+If `bw could not download the vault's copy` keeps coming back for one key while the others download, open that note in the web vault and download the attachment there. If that fails too, the upload was cut short. Delete that attachment, then run the script again to upload the key from your local copy.
 
 On the first run, the script saves the key.
 

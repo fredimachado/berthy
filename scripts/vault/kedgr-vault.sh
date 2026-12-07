@@ -129,15 +129,17 @@ list_matches() {
   if [ "$1" = folders ]; then
     bw_call 'list folders' list folders || return 1
   else
-    bw_call 'list items' list items --search "$2" || return 1
+    bw_call 'list items' list items --search "$2" ${3:+"$3"} || return 1
   fi
   # shellcheck disable=SC2016 # jq expands $name from --arg.
   bw_shape "list $1" 'select(type == "array" and all(.[]; type == "object" and
-    (.id | type) == "string" and (.name | type) == "string")) | map(select(.name == $name))' --arg name "$2"
+    (.name | type) == "string" and
+    ((.id | type) == "string" or ($kind == "folders" and has("id") and .id == null))))
+    | map(select(($kind != "folders" or (.id != null and .id != "")) and .name == $name))' --arg kind "$1" --arg name "$2"
 }
 
 find_items() {
-  list_matches items "$1" || return 1
+  list_matches items "$@" || return 1
   found_count=$(printf '%s' "$bw_checked" | jq 'length')
   found_item=$(printf '%s' "$bw_checked" | jq -c '.[0]')
 }
@@ -203,6 +205,14 @@ resolve_env_note() {
   fi
   case "$found_count" in
     0)
+      if ! find_items "$2" --archived; then
+        note_err=$bw_msg
+        return 1
+      fi
+      if [ "$found_count" -ne 0 ]; then
+        note_err="the vault item \"$2\" is archived: unarchive it, then run this again"
+        return 1
+      fi
       if ! resolve_folder; then
         note_err=$folder_err
         return 1
