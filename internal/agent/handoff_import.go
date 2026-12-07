@@ -214,7 +214,22 @@ type importStream struct {
 	end      api.HandoffImportEnd
 	ended    bool
 	cause    error
+	terminal bool          // the restore's end set the read deadline; nothing changes it again
 	received chan struct{} // closed once the client's frames are no longer read
+}
+
+// setReadDeadline is the only way an import sets its connection's read deadline. The frame reader renews it before each
+// frame and clears it at the declared end; the restore's end sets the terminal deadline, after which neither can clear or
+// extend it, whichever goroutine runs last. So a client that keeps its connection open after the agent's last frame is
+// cut at the terminal deadline (review FX-F1).
+func (s *importStream) setReadDeadline(t time.Time, terminal bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminal {
+		return
+	}
+	s.terminal = terminal
+	_ = s.conn.SetReadDeadline(t) //nolint:errcheck // A closed connection fails the read that follows.
 }
 
 // read feeds the restore until the client's CloseStdin, which ends its input, and keeps reading until the client leaves, so
@@ -224,7 +239,7 @@ type importStream struct {
 func (s *importStream) read() {
 	defer close(s.received)
 	for {
-		_ = s.conn.SetReadDeadline(time.Now().Add(importIdle)) //nolint:errcheck // A closed connection fails the read that follows.
+		s.setReadDeadline(time.Now().Add(importIdle), false)
 		kind, payload, err := session.ReadFrame(s.in)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -254,10 +269,10 @@ func (s *importStream) read() {
 			s.mu.Lock()
 			s.end, s.ended = end, true
 			s.mu.Unlock()
-			// The frame deadline is cleared before the pipe closes: closing it lets the restore end and set the terminal
-			// deadline, which must be the last one set (review S3-F2).
-			_ = s.conn.SetReadDeadline(time.Time{}) //nolint:errcheck // A closed connection ends the drain that follows.
-			_ = s.out.Close()                       //nolint:errcheck // Closing a pipe writer always succeeds.
+			// The frame deadline is cleared before the pipe closes, which lets the restore end (review S3-F2); once the
+			// restore's end set the terminal deadline, the clear changes nothing (review FX-F1).
+			s.setReadDeadline(time.Time{}, false)
+			_ = s.out.Close() //nolint:errcheck // Closing a pipe writer always succeeds.
 			s.drain()
 			return
 		default:
@@ -320,8 +335,8 @@ func (rt *routeRuntime) runImport(t *transfer, in *bufio.Reader, attempt string,
 	finish := func(kind session.Kind, payload []byte) {
 		_ = t.conn.SetWriteDeadline(time.Now().Add(importIdle)) //nolint:errcheck // A closed connection fails the write that follows.
 		_ = out.Frame(kind, payload)                            //nolint:errcheck // This terminal frame has no later frame to report a write failure.
-		// The client closes once it has read the last frame; the transfer's end closes the connection otherwise.
-		_ = t.conn.SetReadDeadline(time.Now().Add(importIdle)) //nolint:errcheck // The drain then ends at the deadline.
+		// The client closes once it has read the last frame; the terminal deadline ends the drain otherwise.
+		stream.setReadDeadline(time.Now().Add(importIdle), true)
 		<-stream.received
 	}
 	if err == nil {

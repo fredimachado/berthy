@@ -676,6 +676,42 @@ func TestImportCutsAPeerThatStaysAfterTheLastFrame(t *testing.T) {
 	}
 }
 
+// When Docker rejects the helper, the restore ends before it reads a byte, and the agent sends its failure and sets the
+// terminal deadline while the frame reader still waits. A client that then declares its end and keeps its connection open
+// is cut at that deadline: nothing the frame reader does after it clears or extends it (review FX-F1).
+func TestImportFailureDeadlineOutlastsALateEnd(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffTarget)
+	f.docker.mu.Lock()
+	f.docker.failStart = true
+	f.docker.mu.Unlock()
+	synctest.Test(t, func(t *testing.T) {
+		c := startImport(t, f.h, movedVolume, `{"attempt":"`+f.attempt+`"}`, true)
+		c.upgraded(t)
+		kind, payload, err := session.ReadFrame(c.in)
+		if err != nil || kind != session.Failure {
+			t.Fatalf("last frame %d %q %v, want a failure", kind, payload, err)
+		}
+		last := time.Now()
+		// The agent has set its terminal deadline and the frame reader waits for the next frame.
+		synctest.Wait()
+		end, err := json.Marshal(endOf(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.send(t, session.CloseStdin, end)
+		select {
+		case <-c.served:
+		case <-time.After(10 * importIdle): // a failure-only watchdog, in fake time
+			t.Error("the handler outlived its terminal deadline")
+			_ = c.peer.Close() //nolint:errcheck // Releasing the handler; the test has failed.
+			<-c.served
+		}
+		if waited := time.Since(last); waited != importIdle {
+			t.Fatalf("the handler ended %v after its last frame, want %v", waited, importIdle)
+		}
+	})
+}
+
 // An empty Stdin frame carries no archive byte, so it is refused before the pipe: the restore's reader never sees a read
 // that returns no byte and no error, and an empty frame cannot keep a stalled import alive (review S3-F4).
 func TestImportRefusesAnEmptyFrame(t *testing.T) {
