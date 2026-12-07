@@ -104,7 +104,7 @@ func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, ope
 	return out, n, err
 }
 func (c *Controller) operationBinding(ctx context.Context, app, role string) (state.Binding, error) {
-	if c.Store == nil || !c.hasDocker() || app == "" {
+	if c.Store == nil || c.engine() == nil || app == "" {
 		return state.Binding{}, errors.New("managed app unavailable")
 	}
 	bindings, err := c.Store.Bindings(ctx, app)
@@ -129,7 +129,7 @@ func (c *Controller) inspectOperation(ctx context.Context, req Request, operatio
 	if err != nil {
 		return b, engine.ServiceSnapshot{}, nil, 0, err
 	}
-	live, err := c.Engine.InspectService(ctx, b.Name)
+	live, err := c.engine().InspectService(ctx, b.Name)
 	if err != nil || live.ID != b.ServiceID {
 		return b, live, nil, 0, errors.New("bound service unavailable")
 	}
@@ -309,7 +309,7 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	i := state.Intent{Ordinal: 1, Kind: "update", Role: b.Role, Name: b.Name, ServiceID: b.ServiceID, SeenVersion: live.Version, Generation: op.ID, Deadline: deadline, Before: live.Spec, Desired: desired, Uptime: uptime}
-	if err = applyIntent(ctx, c.Store, c.Engine, op.ID, i, auth); err != nil {
+	if err = applyIntent(ctx, c.Store, c.engine(), op.ID, i, auth); err != nil {
 		if errors.Is(err, errPreviousUpdateUnsettled) {
 			return state.Outcome{State: "failed", Err: string(errRuntimePreviousUpdateUnsettled)}
 		}
@@ -323,7 +323,7 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	}
 	// Scaling to or from zero leaves Swarm with no tasks to replace and no update status to wait for.
 	if n > 0 && updateHasTasks(i.Before) {
-		if err = waitUpdate(ctx, c.Engine, b.Name, b.ServiceID); err != nil {
+		if err = waitUpdate(ctx, c.engine(), b.Name, b.ServiceID); err != nil {
 			return c.runtimeRecovery(ctx, "completion", "service update requires recovery", err)
 		}
 	}
@@ -402,7 +402,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errors.New("wait requires a deadline")
 	}
-	if c.Store == nil || !c.hasDocker() || app == "" {
+	if c.Store == nil || c.engine() == nil || app == "" {
 		return errors.New("managed app unavailable")
 	}
 	bindings, err := c.Store.Bindings(ctx, app)
@@ -422,7 +422,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 			continue
 		}
 		matched = true
-		live, err := c.Engine.InspectService(ctx, b.Name)
+		live, err := c.engine().InspectService(ctx, b.Name)
 		if err != nil || live.ID != b.ServiceID {
 			return errors.New("bound service unavailable")
 		}
@@ -487,7 +487,7 @@ type hostInventory interface {
 // inventories are the cluster's service inventory and the agent host's image and container inventory. ok is false when
 // either is missing.
 func (c *Controller) inventories() (services serviceInventory, host hostInventory, ok bool) {
-	services, sok := c.Engine.(serviceInventory)
+	services, sok := c.engine().(serviceInventory)
 	host, hok := c.agentHostOr().(hostInventory)
 	return services, host, sok && hok
 }
@@ -773,7 +773,7 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (execTarget, e
 	if err != nil {
 		return execTarget{}, err
 	}
-	if c.Hosts == nil {
+	if c.hosts() == nil {
 		return execTarget{}, errHostsUnavailable
 	}
 	if compose {
@@ -783,7 +783,7 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (execTarget, e
 	if err != nil {
 		return execTarget{}, err
 	}
-	live, err := c.Engine.InspectService(ctx, b.Name)
+	live, err := c.engine().InspectService(ctx, b.Name)
 	if err != nil || live.ID != b.ServiceID {
 		return execTarget{}, errors.New("bound service unavailable")
 	}
@@ -805,7 +805,7 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (execTarget, e
 	if err != nil {
 		return execTarget{}, err
 	}
-	tasks, err := c.Engine.ServiceTasks(ctx, b.ServiceID)
+	tasks, err := c.engine().ServiceTasks(ctx, b.ServiceID)
 	if err != nil {
 		return execTarget{}, errors.New("task inspection failed")
 	}

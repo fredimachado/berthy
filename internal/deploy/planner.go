@@ -129,10 +129,10 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	}
 
 	check = "deployment overlay network"
-	if !c.hasDocker() {
+	if c.engine() == nil {
 		return Plan{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
-	n, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
+	n, err := c.engine().InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
 	if err != nil {
 		return Plan{}, errors.New("overlay network unavailable")
 	}
@@ -211,7 +211,7 @@ func (c *Controller) registryAuth(ctx context.Context, m manifest.Manifest, host
 }
 
 func (c *Controller) prepareExecution(ctx context.Context, req Request, p Plan) (preparedPlan, error) {
-	n, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
+	n, err := c.engine().InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
 	if err != nil || n.Name != req.Manifest.NetworkName(c.Environment) || n.Driver != "overlay" || n.Scope != "swarm" || !n.Attachable {
 		return preparedPlan{}, errors.New("overlay network unavailable")
 	}
@@ -294,11 +294,11 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 	if !ok || app.Kind != "image" {
 		return Plan{}, nil, errors.New("image app required")
 	}
-	if !c.hasDocker() {
+	if c.engine() == nil {
 		return Plan{}, nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	check = "adoption network"
-	net, err := c.Engine.InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
+	net, err := c.engine().InspectNetwork(ctx, req.Manifest.NetworkName(c.Environment))
 	if err != nil || net.Name != req.Manifest.NetworkName(c.Environment) || net.Driver != "overlay" || net.Scope != "swarm" || !net.Attachable {
 		return Plan{}, nil, errors.New("overlay network unavailable")
 	}
@@ -334,7 +334,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 			return Plan{}, nil, errors.New("adoption requires a service name for every role")
 		}
 		check = "adoption service inspection"
-		live, e := c.Engine.InspectService(ctx, r.Service)
+		live, e := c.engine().InspectService(ctx, r.Service)
 		if e != nil || live.ID == "" {
 			return Plan{}, nil, errors.New("adoption service unavailable")
 		}
@@ -405,7 +405,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 			p.Changes = append(p.Changes, fmt.Sprintf("role %s: the first deploy disables the Docker health check and applies uptime %s", role, threshold))
 		}
 		check = "adoption health"
-		tasks, e := c.Engine.ServiceTasks(ctx, live.ID)
+		tasks, e := c.engine().ServiceTasks(ctx, live.ID)
 		if e != nil {
 			return Plan{}, nil, &preflightFailure{check: check, category: "task list unavailable", err: errors.New("adoption health unavailable")}
 		}

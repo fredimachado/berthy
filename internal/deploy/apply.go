@@ -36,9 +36,9 @@ func (c *Controller) ApplySettings(ctx context.Context, actor Actor, req ApplyRe
 	if err := c.checkProject(ctx, Request{DeployRequest: api.DeployRequest{Manifest: req.Manifest}}); err != nil {
 		return ApplyResult{}, err
 	}
-	if c.Engine != nil {
+	if c.engine() != nil {
 		name := req.Manifest.NetworkName(c.Environment)
-		network, err := c.Engine.InspectNetwork(ctx, name)
+		network, err := c.engine().InspectNetwork(ctx, name)
 		if err != nil && !statusIs(err, 404) || err == nil && network.Name != name {
 			return ApplyResult{}, errors.New("overlay network unavailable")
 		}

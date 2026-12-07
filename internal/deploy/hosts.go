@@ -59,18 +59,30 @@ func (o oneServer) Servers() []string                                { return []
 func (o oneServer) AgentServer() string                              { return o.name }
 func (o oneServer) ServerOf(context.Context, string) (string, error) { return o.name, nil }
 
-// hasDocker reports whether the controller has Docker: its cluster together with the hosts of the cluster's servers. A
-// controller with one and not the other refuses as Docker unavailable at the same entries as one with neither, so missing
-// hosts never read as a cluster without tasks or containers.
-func (c *Controller) hasDocker() bool { return c.Engine != nil && c.Hosts != nil }
+// engine and hosts are the controller's only readers of its Engine and Hosts fields. Each is nil unless both are set: a
+// controller with one part of Docker and not the other reads exactly as one without Docker, on every path.
+// TestControllerReadsDockerOnlyThroughItsAccessors keeps every other read out.
+func (c *Controller) engine() Engine {
+	if c.Engine == nil || c.Hosts == nil {
+		return nil
+	}
+	return c.Engine
+}
+
+func (c *Controller) hosts() Hosts {
+	if c.Engine == nil || c.Hosts == nil {
+		return nil
+	}
+	return c.Hosts
+}
 
 // agentHost is the host of the server the agent runs on: pulls, prunes, Compose, one-off containers and volumes run there
 // until placement chooses a server.
 func (c *Controller) agentHost() (Host, error) {
-	if c.Hosts == nil {
+	if c.hosts() == nil {
 		return nil, errHostsUnavailable
 	}
-	return c.Hosts.Host(c.Hosts.AgentServer())
+	return c.hosts().Host(c.hosts().AgentServer())
 }
 
 // agentHostOr is the agent's host, or nil when there is none, for a capability check that treats both alike.
@@ -84,7 +96,7 @@ func (c *Controller) agentHostOr() Host {
 
 // taskHost is the host of the server that runs the Swarm task.
 func (c *Controller) taskHost(ctx context.Context, t engine.ServiceTask) (Host, error) {
-	return hostOfTask(ctx, c.Hosts, t)
+	return hostOfTask(ctx, c.hosts(), t)
 }
 
 func hostOfTask(ctx context.Context, hs Hosts, t engine.ServiceTask) (Host, error) {
@@ -104,7 +116,7 @@ func (c *Controller) taskHealth(ctx context.Context, t engine.ServiceTask) (stri
 }
 
 // rollout is what a rollout wait reads: the cluster's services and tasks, and each task's health on its own server.
-func (c *Controller) rollout() rolloutView { return rolloutView{Engine: c.Engine, hosts: c.Hosts} }
+func (c *Controller) rollout() rolloutView { return rolloutView{Engine: c.engine(), hosts: c.hosts()} }
 
 type rolloutView struct {
 	Engine

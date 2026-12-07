@@ -32,7 +32,7 @@ type DriftReport struct {
 // file would make: the services it would recreate and the volumes it would create. It makes no change, and it pulls nothing.
 // It returns sql.ErrNoRows for an app that has no applied release.
 func (c *Controller) Drift(ctx context.Context, app string) (DriftReport, error) {
-	if c.Store == nil || !c.hasDocker() {
+	if c.Store == nil || c.engine() == nil {
 		return DriftReport{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	release, err := c.Store.Applied(ctx, app)
@@ -95,7 +95,7 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 			continue
 		}
 		bound := release.Bindings[bi]
-		live, err := c.Engine.InspectService(ctx, bound.Name)
+		live, err := c.engine().InspectService(ctx, bound.Name)
 		if err != nil {
 			var status *engine.StatusError
 			if errors.As(err, &status) && status.Code == 404 {

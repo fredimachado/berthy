@@ -175,7 +175,7 @@ func (c *Controller) removalFor(ctx context.Context, actor Actor, req Request) (
 // routes and records.
 func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) error {
 	r.plan.Kind = "image"
-	if !c.hasDocker() {
+	if c.engine() == nil {
 		return errDockerUnavailable
 	}
 	bindings, err := c.Store.Bindings(ctx, req.App)
@@ -183,7 +183,7 @@ func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) 
 		return err
 	}
 	for _, b := range bindings {
-		live, err := c.Engine.InspectService(ctx, b.Name)
+		live, err := c.engine().InspectService(ctx, b.Name)
 		if serviceMissing(err) {
 			// The name is free. The service is gone only if its ID is gone too; a service that was renamed is not Kedgr's to delete.
 			gone, e := c.boundServiceGone(ctx, b, err)
@@ -582,7 +582,7 @@ func (c *Controller) removeServices(ctx context.Context, opID string, r *removal
 // Docker no longer knows it. A service that is already gone counts as deleted.
 func (c *Controller) deleteBoundService(ctx context.Context, i state.Intent) error {
 	defer c.settle(ctx, []state.Claim{{Kind: state.ClaimService, Name: i.Name}})
-	live, err := c.Engine.InspectService(ctx, i.Name)
+	live, err := c.engine().InspectService(ctx, i.Name)
 	if serviceMissing(err) {
 		return nil
 	}
@@ -590,14 +590,14 @@ func (c *Controller) deleteBoundService(ctx context.Context, i state.Intent) err
 		return errors.New("bound service changed")
 	}
 	commitCtx, cancelCommit := context.WithTimeout(ctx, removeServiceCommitTimeout)
-	err = c.Engine.DeleteService(commitCtx, live.ID)
+	err = c.engine().DeleteService(commitCtx, live.ID)
 	cancelCommit()
 	if err != nil && !serviceMissing(err) {
 		return err
 	}
 	deadline := time.Now().Add(removeServiceWait)
 	for {
-		_, err = c.Engine.InspectService(ctx, i.Name)
+		_, err = c.engine().InspectService(ctx, i.Name)
 		if serviceMissing(err) {
 			return nil
 		}

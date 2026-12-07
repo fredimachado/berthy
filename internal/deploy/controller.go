@@ -701,7 +701,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	c.recoverMu.Lock()
 	defer c.recoverMu.Unlock()
 	ctx = context.WithValue(ctx, recoveringKey{}, true)
-	if c.Store == nil || !c.hasDocker() {
+	if c.Store == nil || c.engine() == nil {
 		return errors.New("recovery unavailable")
 	}
 	op, err := c.Store.Active(ctx)
@@ -943,7 +943,7 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if json.Unmarshal(i.Receipt, &receipt) != nil || receipt.ID == "" {
 			return errors.New("missing service observation")
 		}
-		live, err := c.Engine.InspectService(ctx, i.Name)
+		live, err := c.engine().InspectService(ctx, i.Name)
 		if err != nil {
 			return finalRolloutFailure("final verification unavailable")
 		}
@@ -1214,7 +1214,7 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 	if count != 1 {
 		return schemaRevert{}, errBadRevertCommand
 	}
-	if !c.hasDocker() {
+	if c.engine() == nil {
 		return schemaRevert{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	p, err := c.prepareExecution(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Manifest: source.Manifest}}, Plan{Image: source.Image})
@@ -1392,7 +1392,7 @@ func (c *Controller) reportClaimCleanup(ctx context.Context, err error) {
 
 // absentClaims reports names Docker confirms are gone; an inspection failure keeps a claim.
 func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []state.Claim {
-	if c.Engine == nil {
+	if c.engine() == nil {
 		return nil
 	}
 	var gone []state.Claim
@@ -1402,10 +1402,10 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 		absent := false
 		switch claim.Kind {
 		case state.ClaimService:
-			_, err := c.Engine.InspectService(ctx, claim.Name)
+			_, err := c.engine().InspectService(ctx, claim.Name)
 			absent = serviceMissing(err)
 		case state.ClaimNetwork:
-			_, err := c.Engine.InspectNetwork(ctx, claim.Name)
+			_, err := c.engine().InspectNetwork(ctx, claim.Name)
 			absent = statusIs(err, 404)
 		case state.ClaimVolume:
 			if e, ok := c.agentHostOr().(interface {

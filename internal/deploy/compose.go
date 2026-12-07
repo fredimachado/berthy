@@ -681,11 +681,11 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	project := req.Manifest.ComposeProject(c.Environment, req.App)
 	app := req.Manifest.Apps[req.App]
 	if !req.rollback {
-		if !c.hasDocker() {
+		if c.engine() == nil {
 			return composeChecked{}, errComposeOverlay
 		}
 		networkName := req.Manifest.NetworkName(c.Environment)
-		network, err := c.Engine.InspectNetwork(ctx, networkName)
+		network, err := c.engine().InspectNetwork(ctx, networkName)
 		if err != nil || network.Name != networkName || network.Driver != "overlay" || network.Scope != "swarm" || !network.Attachable {
 			return composeChecked{}, errComposeOverlay
 		}
@@ -1304,7 +1304,7 @@ func composeVerdict(services map[string][]composeObservation) (ready bool, pendi
 // waitCompose requires a fresh ready poll started after the hold, within the deploy deadline. Docker events can wake a poll
 // during the hold. A pending observation or failed ps breaks the hold, and malformed output ends the wait immediately.
 func (c *Controller) waitCompose(ctx context.Context, project, dir string, upStarted, deadline time.Time, budget time.Duration) error {
-	pace := newPacer(c.Engine, projectEvents(project))
+	pace := newPacer(c.engine(), projectEvents(project))
 	defer pace.close()
 	wctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -1488,13 +1488,13 @@ func namedComposeNetworkMode(mode string) bool {
 func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeConfigFile) error {
 	for _, key := range sortedKeys(cfg.Networks) {
 		name := cfg.Networks[key].Name
-		if !composeResourceKey.MatchString(key) || name == "" || c.Engine == nil {
+		if !composeResourceKey.MatchString(key) || name == "" || c.engine() == nil {
 			return errComposeConfig
 		}
 		if !engine.ValidName(name) {
 			return invalidComposeName("networks", key)
 		}
-		network, err := c.Engine.InspectNetwork(ctx, name)
+		network, err := c.engine().InspectNetwork(ctx, name)
 		if err != nil && (!statusIs(err, 404) || cfg.Networks[key].external()) || err == nil && network.Name != name {
 			return errComposeNetwork
 		}
@@ -1504,10 +1504,10 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeCo
 		if !namedComposeNetworkMode(mode) {
 			continue
 		}
-		if !engine.ValidName(mode) || c.Engine == nil {
+		if !engine.ValidName(mode) || c.engine() == nil {
 			return errComposeConfig
 		}
-		network, err := c.Engine.InspectNetwork(ctx, mode)
+		network, err := c.engine().InspectNetwork(ctx, mode)
 		if err != nil || network.Name != mode {
 			return errComposeConfig
 		}

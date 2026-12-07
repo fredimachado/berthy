@@ -41,10 +41,10 @@ func (c *Controller) registryTargets(ctx context.Context, host string) ([]regist
 		if err != nil || compose {
 			continue
 		}
-		if !c.hasDocker() {
+		if c.engine() == nil {
 			return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 		}
-		live, err := c.Engine.InspectService(ctx, b.Name)
+		live, err := c.engine().InspectService(ctx, b.Name)
 		if err != nil || live.ID != b.ServiceID {
 			if h, e := imageHost(m.Apps[b.App].Image); e == nil && h == host {
 				out = append(out, registryTarget{b: b, fail: "bound service unavailable"})
@@ -105,10 +105,10 @@ func (c *Controller) RefreshRegistryAuth(ctx context.Context, host string) ([]Re
 // refreshService sends the service's spec with its credential. When Docker rejects it, another writer such as a deploy may
 // have changed the service meanwhile, so it reads the service again and tries once more with the version and spec it has now.
 func (c *Controller) refreshService(ctx context.Context, t registryTarget, host string) bool {
-	if c.Engine.UpdateService(ctx, t.live.ID, t.live.Version, t.live.Spec, t.auth) == nil {
+	if c.engine().UpdateService(ctx, t.live.ID, t.live.Version, t.live.Spec, t.auth) == nil {
 		return true
 	}
-	live, err := c.Engine.InspectService(ctx, t.b.Name)
+	live, err := c.engine().InspectService(ctx, t.b.Name)
 	if err != nil || live.ID != t.b.ServiceID {
 		return false
 	}
@@ -116,5 +116,5 @@ func (c *Controller) refreshService(ctx context.Context, t registryTarget, host 
 	if err != nil || auth == nil || auth.ServerAddress != host {
 		return false
 	}
-	return c.Engine.UpdateService(ctx, live.ID, live.Version, live.Spec, auth) == nil
+	return c.engine().UpdateService(ctx, live.ID, live.Version, live.Spec, auth) == nil
 }

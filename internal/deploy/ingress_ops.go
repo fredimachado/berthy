@@ -200,7 +200,7 @@ func (c *Controller) storeTunnelToken(ctx context.Context, opID, token string) (
 // tunnel token. Health is not checked here; status and doctor report it. Anything that cannot be read counts as not
 // current, so the rollout runs. It changes nothing.
 func (c *Controller) connectorCurrent(ctx context.Context, creq Request, image string, tokenChanged bool) bool {
-	if tokenChanged || c.Engine == nil {
+	if tokenChanged || c.engine() == nil {
 		return false
 	}
 	rel, err := c.Store.Applied(ctx, manifest.ConnectorAppName)
@@ -234,7 +234,7 @@ func (c *Controller) connectorCurrent(ctx context.Context, creq Request, image s
 		if !ok {
 			return false
 		}
-		live, err := c.Engine.InspectService(ctx, b.Name)
+		live, err := c.engine().InspectService(ctx, b.Name)
 		if err != nil || live.ID != b.ServiceID {
 			return false
 		}
@@ -659,7 +659,7 @@ func (c *Controller) removeConnector(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(bindings) > 0 && !c.hasDocker() {
+	if len(bindings) > 0 && c.engine() == nil {
 		return errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	var project string
@@ -675,7 +675,7 @@ func (c *Controller) removeConnector(ctx context.Context) error {
 		project = m.Project
 	}
 	for _, b := range bindings {
-		live, err := c.Engine.InspectService(ctx, b.Name)
+		live, err := c.engine().InspectService(ctx, b.Name)
 		if serviceMissing(err) {
 			c.settle(ctx, []state.Claim{{Kind: state.ClaimService, Name: b.Name}})
 			continue
@@ -693,7 +693,7 @@ func (c *Controller) removeConnector(ctx context.Context) error {
 		if err = c.deleteBoundService(ctx, state.Intent{Name: b.Name, ServiceID: live.ID}); err != nil {
 			return err
 		}
-		if _, err = c.Engine.InspectService(ctx, b.Name); !serviceMissing(err) {
+		if _, err = c.engine().InspectService(ctx, b.Name); !serviceMissing(err) {
 			if err != nil {
 				return err
 			}
@@ -806,10 +806,10 @@ func (c *Controller) recordState(ctx context.Context, cf *cloudflare.Client, r s
 // serviceReplicas returns how many replicas of a bound service run healthy on its current generation, and how many it
 // should run.
 func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int, int, error) {
-	if !c.hasDocker() {
+	if c.engine() == nil {
 		return 0, 0, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
-	live, err := c.Engine.InspectService(ctx, b.Name)
+	live, err := c.engine().InspectService(ctx, b.Name)
 	if err != nil || live.ID != b.ServiceID {
 		return 0, 0, errors.New("bound service unavailable")
 	}
@@ -823,7 +823,7 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 		return 0, 0, errors.New("invalid bound service")
 	}
 	generation := spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
-	tasks, err := c.Engine.ServiceTasks(ctx, live.ID)
+	tasks, err := c.engine().ServiceTasks(ctx, live.ID)
 	if err != nil {
 		return 0, 0, errors.New("task inspection failed")
 	}

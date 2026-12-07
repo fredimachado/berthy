@@ -195,7 +195,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 	callCtx, cancel := context.WithTimeout(ctx, diagnosticCallTimeout)
 	defer cancel()
 	if serviceID == "" {
-		live, err := c.Engine.InspectService(callCtx, name)
+		live, err := c.engine().InspectService(callCtx, name)
 		if err != nil {
 			var status *engine.StatusError
 			if errors.As(err, &status) && status.Code == 404 {
@@ -205,7 +205,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		}
 		serviceID = live.ID
 	}
-	tasks, err := c.Engine.ServiceTasks(callCtx, serviceID)
+	tasks, err := c.engine().ServiceTasks(callCtx, serviceID)
 	if err != nil {
 		return unavailable("tasks unavailable"), false
 	}

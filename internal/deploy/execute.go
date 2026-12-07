@@ -210,7 +210,7 @@ func (c *Controller) boundServiceGone(ctx context.Context, b state.Binding, name
 	if !errors.As(nameErr, &status) || status.Code != 404 {
 		return false, nil
 	}
-	_, err := c.Engine.InspectService(ctx, b.ServiceID)
+	_, err := c.engine().InspectService(ctx, b.ServiceID)
 	if err == nil {
 		return false, nil
 	}
@@ -341,7 +341,7 @@ func (c *Controller) compensateRollout(ctx context.Context, app string, intents 
 
 func (c *Controller) inspectCompensationService(ctx context.Context, name, message string) (engine.ServiceSnapshot, error) {
 	deadline := compensationDeadline(ctx)
-	live, err := c.Engine.InspectService(ctx, name)
+	live, err := c.engine().InspectService(ctx, name)
 	if err != nil {
 		return live, &compensationStepError{message: message, cause: err, deadline: deadline}
 	}
@@ -383,7 +383,7 @@ func (c *Controller) removeCreated(ctx context.Context, i state.Intent) error {
 		}
 	}
 	deadline := compensationDeadline(ctx)
-	if e = c.Engine.DeleteService(ctx, live.ID); e != nil {
+	if e = c.engine().DeleteService(ctx, live.ID); e != nil {
 		return &compensationStepError{message: compensationRemove, cause: e, deadline: deadline}
 	}
 	_, e = c.inspectCompensationService(ctx, i.Name, compensationRemove)
@@ -419,7 +419,7 @@ func (c *Controller) inspectRestoreTarget(ctx context.Context, i state.Intent) (
 // restoreBeforeSpec puts the intent's before spec back on the service it updated.
 func (c *Controller) restoreBeforeSpec(ctx context.Context, app string, i state.Intent) error {
 	// The pacer listens before the first inspection, so the write that moves the version after it wakes a retry at once.
-	pace := newPacer(c.Engine, serviceEvents(i.ServiceID))
+	pace := newPacer(c.engine(), serviceEvents(i.ServiceID))
 	defer pace.close()
 	live, restored, err := c.inspectRestoreTarget(ctx, i)
 	if err != nil || restored {
@@ -431,7 +431,7 @@ func (c *Controller) restoreBeforeSpec(ctx context.Context, app string, i state.
 	}
 	for {
 		deadline := compensationDeadline(ctx)
-		err = c.Engine.UpdateService(ctx, live.ID, live.Version, i.Before, auth)
+		err = c.engine().UpdateService(ctx, live.ID, live.Version, i.Before, auth)
 		if err == nil {
 			break
 		}

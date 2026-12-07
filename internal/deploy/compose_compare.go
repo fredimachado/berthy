@@ -190,7 +190,7 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 			if _, seen := networkIDs[key]; !ok || seen || svc.NetworkMode != "" {
 				continue
 			}
-			network, err := c.Engine.InspectNetwork(ctx, n.Name)
+			network, err := c.engine().InspectNetwork(ctx, n.Name)
 			switch {
 			case statusIs(err, 404):
 				networkIDs[key] = ""

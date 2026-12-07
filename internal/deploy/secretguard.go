@@ -81,7 +81,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 		if deployed[app] || attempted {
 			return &GuardFinding{App: app}, nil
 		}
-		if c.Engine == nil {
+		if c.engine() == nil {
 			return fail()
 		}
 		var names []string
@@ -125,7 +125,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 					services = append(services, explicit)
 				}
 				for _, service := range services {
-					_, err := c.Engine.InspectService(ctx, service)
+					_, err := c.engine().InspectService(ctx, service)
 					if err == nil {
 						return &GuardFinding{App: app}, nil
 					}
