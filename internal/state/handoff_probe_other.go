@@ -25,3 +25,8 @@ func HandoffClosed(context.Context, string, scope.ID) (bool, error) {
 func SwapCopy(context.Context, string, string, string) error {
 	return errHostedStateLinux
 }
+
+// PublishCopy runs on the Linux server, in the agent's handoff helper.
+func PublishCopy(string, string) error {
+	return errHostedStateLinux
+}

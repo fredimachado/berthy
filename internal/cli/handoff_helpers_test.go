@@ -45,6 +45,12 @@ func TestHandoffHelpers(t *testing.T) {
 			{"alpha", "dev", "/var/lib/kedgr/state", attempt, "x"},
 			{"alpha", "dev", "C:/state", attempt, other},
 		},
+		"handoff-publish": {
+			{"alpha", "dev"},
+			{"alpha", "dev", "state"},
+			{"alpha", "dev", "/var/lib/kedgr/state/"},
+			{"alpha", "dev", "/var/lib/kedgr/state", attempt},
+		},
 	} {
 		for _, args := range bad {
 			var out, diag bytes.Buffer
@@ -201,11 +207,28 @@ func TestInstalledCopyIsSideTarget(t *testing.T) {
 
 	part := filepath.Join(target, "state.db.part")
 	upload(first, part)
-	if err := os.Rename(part, filepath.Join(target, "state.db")); err != nil {
-		t.Fatal(err)
+	publish := func() (int, string) {
+		var diag bytes.Buffer
+		return handoffHelper(ctx, handoffPublishCommand, id, []string{id.Project, id.Environment, target}, &bytes.Buffer{}, &diag), diag.String()
+	}
+	if code, diag := publish(); code != 0 {
+		t.Fatalf("handoff-publish: exit %d, %s", code, diag)
 	}
 	if p := probe(); !p.HasRow || p.Handoff.Phase != state.HandoffParked || p.Handoff.Side != state.HandoffTarget || p.Handoff.Attempt != first {
 		t.Fatalf("installed copy: %+v, want a parked target copy of %s", p.Handoff, first)
+	}
+	// A re-run only syncs the directory; a new copy beside the installed state.db is refused with exit 4.
+	if code, diag := publish(); code != 0 {
+		t.Fatalf("handoff-publish again: exit %d, %s", code, diag)
+	}
+	if err := os.WriteFile(part, []byte("another copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, diag := publish(); code != 4 || diag != "handoff-publish: the environment already has a state.db\n" {
+		t.Fatalf("handoff-publish beside a state.db: exit %d, %q", code, diag)
+	}
+	if err := os.Remove(part); err != nil {
+		t.Fatal(err)
 	}
 
 	upload(second, filepath.Join(target, "state.db.next-"+second))

@@ -81,8 +81,10 @@ var stateSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // installMovedState puts Opts.State in place as the environment's state.db, by what the target holds (plan-39 slice 6):
 //
-//  1. no state: upload state.db.part, check its SHA-256, adopt it as the target's copy, rename it to state.db;
-//  2. the copy of this attempt, parked on the target: it is already installed;
+//  1. no state: upload state.db.part, check its SHA-256, adopt it as the target's copy, publish it as state.db
+//     (handoff-publish renames it and syncs the directory);
+//  2. the copy of this attempt, parked on the target: it is already installed, and handoff-publish syncs the directory
+//     again;
 //  3. a parked copy of an earlier attempt that imported nothing: upload state.db.next-<attempt>, check and adopt it while
 //     the agent runs, then stop the agent and swap it in, keeping the old copy as state.db.discarded-<earlier attempt>. A
 //     re-run uploads again over a leftover .next and repeats the swap, which picks up where it stopped (C39-16);
@@ -112,6 +114,10 @@ func (s *Session) installMovedState(ctx context.Context) (bool, string, error) {
 	parkedTarget := p.HasRow && p.Handoff.Phase == state.HandoffParked && p.Handoff.Side == state.HandoffTarget
 	switch {
 	case parkedTarget && p.Handoff.Attempt == s.Opts.StateAttempt:
+		// The run that put it there may have failed before its directory sync; publish again, which only syncs.
+		if err := s.publishInstalledState(ctx, stateDir); err != nil {
+			return false, "", err
+		}
 		return false, "the state from the source is already installed", nil
 	case parkedTarget && p.Importing+p.Done > 0:
 		return false, "", errStateClaimed
@@ -124,7 +130,7 @@ func (s *Session) installMovedState(ctx context.Context) (bool, string, error) {
 	return false, "", errStateExists
 }
 
-// uploadState is the script of cases 1 and 3. Without earlier it uploads state.db.part and renames it to state.db; with
+// uploadState is the script of cases 1 and 3. Without earlier it uploads state.db.part and publishes it as state.db; with
 // it, it uploads state.db.next-<attempt>, then stops the agent and swaps the copy in. The state is staged on disk
 // (StageOnDisk): it can be larger than memory-backed staging holds. Each step runs only after the one before it
 // succeeded; an agent the script stopped is started again on every exit path. The script never prints the state.
@@ -149,10 +155,28 @@ func (s *Session) uploadState(ctx context.Context, stateDir, earlier string) err
 	return errors.New("installing the moved state failed: run kedgr migrate again")
 }
 
+// publishInstalledState runs handoff-publish on a copy already in place: with no state.db.part beside it, the helper
+// syncs the state directory, so a rename an earlier run made becomes durable (review S6-F4).
+func (s *Session) publishInstalledState(ctx context.Context, stateDir string) error {
+	if s.DryRun {
+		return nil
+	}
+	script := "# publish moved state\nexec " + agentHelper + "handoff-publish " + shellQuote(s.Opts.Project) + " " +
+		shellQuote(s.Opts.Env) + " " + shellQuote(stateDir)
+	res, err := s.R.Run(ctx, script, nil)
+	if err != nil {
+		return fmt.Errorf("installing the moved state: %w", err)
+	}
+	if res.Code != 0 {
+		return errors.New("installing the moved state failed: run kedgr migrate again")
+	}
+	return nil
+}
+
 // The exit codes of movedStateScript that setup names.
 const (
 	movedStateCut    = 3 // the upload does not have the SHA-256 the source reported
-	movedStateExists = 4 // a state.db appeared before the rename
+	movedStateExists = 4 // a state.db appeared before the rename: handoff-publish exits with it
 )
 
 // movedStateScript is the root script uploadState runs. Its standard input is the state.
@@ -173,9 +197,9 @@ func movedStateScript(id scope.ID, stateDir, attempt, sha, earlier string) strin
 		"[ \"$(sha256sum \"$f\" | cut -d ' ' -f 1)\" = " + q(sha) + " ] || { rm -f \"$f\"; exit " + fmt.Sprint(movedStateCut) + "; }\n" +
 		helper + "handoff-adopt " + q(id.Project) + " " + q(id.Environment) + " \"$f\" " + q(attempt) + " " + q(sha) + "\n"
 	if earlier == "" {
-		return script +
-			"[ ! -e " + q(stateDir+"/state.db") + " ] || exit " + fmt.Sprint(movedStateExists) + "\n" +
-			"mv -f \"$f\" " + q(stateDir+"/state.db") + "\n"
+		// handoff-publish refuses an existing state.db with movedStateExists, renames, and syncs the directory before it
+		// succeeds (review S6-F4).
+		return script + helper + "handoff-publish " + q(id.Project) + " " + q(id.Environment) + " " + q(stateDir) + "\n"
 	}
 	return script +
 		"was=$(systemctl is-active kedgr 2>/dev/null || true)\n" +

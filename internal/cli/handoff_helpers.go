@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,10 +22,15 @@ import (
 // The helpers setup runs on the server as the agent user, under setpriv, while it installs a moved environment (plan-39
 // slice 6). Setup parses what they print and never shows it.
 const (
-	handoffStateCommand = "handoff-state" // PROJECT ENV STATE_DIR: the state's view of a move, as one JSON line
-	handoffAdoptCommand = "handoff-adopt" // PROJECT ENV FILE ATTEMPT SHA256: state.AdoptCopy on an uploaded state
-	handoffSwapCommand  = "handoff-swap"  // PROJECT ENV STATE_DIR ATTEMPT OLD_ATTEMPT: state.SwapCopy with the agent stopped
+	handoffStateCommand   = "handoff-state"   // PROJECT ENV STATE_DIR: the state's view of a move, as one JSON line
+	handoffAdoptCommand   = "handoff-adopt"   // PROJECT ENV FILE ATTEMPT SHA256: state.AdoptCopy on an uploaded state
+	handoffSwapCommand    = "handoff-swap"    // PROJECT ENV STATE_DIR ATTEMPT OLD_ATTEMPT: state.SwapCopy with the agent stopped
+	handoffPublishCommand = "handoff-publish" // PROJECT ENV STATE_DIR: state.PublishCopy of state.db.part
 )
+
+// handoffPublishExists is handoff-publish's exit code when the environment already has a state.db; the moved-state script
+// passes it on as setup's movedStateExists.
+const handoffPublishExists = 4
 
 // sha256Hex is the grammar of a SHA-256 in lowercase hex.
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -56,7 +62,7 @@ func asAgentUser(name string, errout io.Writer) int {
 
 // handoffHelperUsage checks the arguments of the helper name, answering a usage error with exit 2.
 func handoffHelperUsage(name string, args []string) (scope.ID, bool) {
-	want := map[string]int{handoffStateCommand: 3, handoffAdoptCommand: 5, handoffSwapCommand: 5}[name]
+	want := map[string]int{handoffStateCommand: 3, handoffAdoptCommand: 5, handoffSwapCommand: 5, handoffPublishCommand: 3}[name]
 	if len(args) != want || !serverPath(args[2]) {
 		return scope.ID{}, false
 	}
@@ -71,9 +77,10 @@ func handoffHelperUsage(name string, args []string) (scope.ID, bool) {
 }
 
 var handoffHelperUsageText = map[string]string{
-	handoffStateCommand: "expected a project, an environment and an absolute clean state path",
-	handoffAdoptCommand: "expected a project, an environment, an absolute clean file path, a move attempt and a SHA-256",
-	handoffSwapCommand:  "expected a project, an environment, an absolute clean state path, a move attempt and the earlier attempt",
+	handoffStateCommand:   "expected a project, an environment and an absolute clean state path",
+	handoffAdoptCommand:   "expected a project, an environment, an absolute clean file path, a move attempt and a SHA-256",
+	handoffSwapCommand:    "expected a project, an environment, an absolute clean state path, a move attempt and the earlier attempt",
+	handoffPublishCommand: "expected a project, an environment and an absolute clean state path",
 }
 
 func runHandoffHelper(name string, args []string, out, errout io.Writer) (code int) {
@@ -104,6 +111,15 @@ func handoffHelper(ctx context.Context, name string, id scope.ID, args []string,
 		dir := args[2]
 		if err := state.SwapCopy(ctx, dir, path.Join(dir, "state.db.next-"+args[3]), path.Join(dir, "state.db.discarded-"+args[4])); err != nil {
 			fmt.Fprintln(errout, "handoff-swap: the state was not replaced")
+			return 1
+		}
+	case handoffPublishCommand:
+		dir := args[2]
+		if err := state.PublishCopy(dir, path.Join(dir, "state.db.part")); errors.Is(err, state.ErrStateExists) {
+			fmt.Fprintln(errout, "handoff-publish: the environment already has a state.db")
+			return handoffPublishExists
+		} else if err != nil {
+			fmt.Fprintln(errout, "handoff-publish: the state was not put in place")
 			return 1
 		}
 	}

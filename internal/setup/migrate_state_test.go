@@ -37,6 +37,8 @@ type movedFake struct {
 	probeCode  int
 	edit       func(string) string // rewrites handoff-state's line, when set
 	uploadCode int
+	publishes  int // runs of the publish script of an installed copy
+	publishErr int // its exit code
 	scripts    []string
 	uploads    [][]byte
 	onDisk     []bool
@@ -59,6 +61,9 @@ func (f *movedFake) Run(_ context.Context, script string, stdin io.Reader) (Resu
 			line = []byte(f.edit(string(line)))
 		}
 		return Result{Code: f.probeCode, Stdout: line}, err
+	case strings.HasPrefix(script, "# publish moved state"):
+		f.publishes++
+		return Result{Code: f.publishErr}, nil
 	case strings.Contains(script, "handoff-adopt"):
 		_, disk := stdin.(diskInput)
 		in, err := io.ReadAll(stdin)
@@ -231,7 +236,9 @@ func TestStaleCopySwapScriptOrder(t *testing.T) {
 		}
 		fake("chown", "exit 0\n")
 		fake("systemctl", "echo \"systemctl $1\" >> \"$LOG\"\n[ \"$1\" = is-active ] && echo active\nexit 0\n")
-		fake("setpriv", "shift 3\necho \"$3\" >> \"$LOG\"\n[ \"$3\" = \"$FAIL_AT\" ] && exit 1\nexit 0\n")
+		// The fake publish does what handoff-publish does: refuse with 4 beside a state.db, otherwise rename the copy.
+		fake("setpriv", "shift 3\necho \"$3\" >> \"$LOG\"\n[ \"$3\" = \"$FAIL_AT\" ] && exit 1\n"+
+			"if [ \"$3\" = handoff-publish ]; then [ ! -e \"$6/state.db\" ] || exit 4; mv \"$6/state.db.part\" \"$6/state.db\"; fi\nexit 0\n")
 		script := strings.ReplaceAll(movedStateScript(scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), earlier), "/usr/local/bin/kedgr", "kedgr")
 		cmd := exec.Command("sh", "-c", script)
 		cmd.Stdin = bytes.NewReader(in)
@@ -254,8 +261,12 @@ func TestStaleCopySwapScriptOrder(t *testing.T) {
 		}
 		return strings.Join(strings.Fields(string(b)), ","), code, strings.Join(names, ",")
 	}
-	if got, code, files := run(t, "", "", movedBytes, false); got != "handoff-adopt" || code != 0 || files != "state.db" {
+	if got, code, files := run(t, "", "", movedBytes, false); got != "handoff-adopt,handoff-publish" || code != 0 || files != "state.db" {
 		t.Fatalf("fresh copy: ran %q, exit %d, files %q", got, code, files)
+	}
+	// Only the publish helper, which syncs the directory before it succeeds, puts the copy in place (review S6-F4).
+	if got, code, files := run(t, "", "handoff-publish", movedBytes, false); got != "handoff-adopt,handoff-publish" || code == 0 || files != "state.db.part" {
+		t.Fatalf("a failed publish: ran %q, exit %d, files %q, want the copy left at its staged name", got, code, files)
 	}
 	if got, code, files := run(t, "", "", movedBytes[:4], false); got != "" || code != movedStateCut || files != "" {
 		t.Fatalf("cut upload: ran %q, exit %d, files %q", got, code, files)
@@ -269,8 +280,32 @@ func TestStaleCopySwapScriptOrder(t *testing.T) {
 	if got, code, _ := run(t, earlierAttempt, "handoff-adopt", movedBytes, false); got != "handoff-adopt" || code == 0 {
 		t.Fatalf("a failed adopt: ran %q, exit %d, want the agent left running", got, code)
 	}
-	if got, code, files := run(t, "", "", movedBytes, true); got != "handoff-adopt" || code != movedStateExists || files != "state.db,state.db.part" {
+	if got, code, files := run(t, "", "", movedBytes, true); got != "handoff-adopt,handoff-publish" || code != movedStateExists || files != "state.db,state.db.part" {
 		t.Fatalf("a state.db that appeared: ran %q, exit %d, files %q, want it kept", got, code, files)
+	}
+}
+
+// A re-run that finds this attempt's copy already installed runs the publish helper again, which syncs the state
+// directory, so a copy whose rename was not yet durable when the last run failed becomes durable before setup goes on
+// (review S6-F4). A dry run changes nothing.
+func TestInstalledCopyIsSyncedOnARerun(t *testing.T) {
+	ctx := context.Background()
+	f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0)}
+	if changed, detail, err := movedSession(f).installMovedState(ctx); err != nil || changed || detail != "the state from the source is already installed" || f.publishes != 1 {
+		t.Fatalf("re-run = %t %q %v, %d publishes", changed, detail, err, f.publishes)
+	}
+	if s := f.scripts[len(f.scripts)-1]; !strings.Contains(s, "handoff-publish 'shop' 'p5' '/var/lib/kedgr/environments/shop/p5/state'") {
+		t.Fatalf("the publish script is %q", s)
+	}
+	f.publishErr = 1
+	if _, _, err := movedSession(f).installMovedState(ctx); err == nil || f.publishes != 2 {
+		t.Fatalf("a failed sync: %v, %d publishes", err, f.publishes)
+	}
+	dry := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0)}
+	s := movedSession(dry)
+	s.DryRun = true
+	if _, _, err := s.installMovedState(ctx); err != nil || dry.publishes != 0 {
+		t.Fatalf("dry run: %v, %d publishes", err, dry.publishes)
 	}
 }
 

@@ -982,6 +982,9 @@ type HandoffProbe struct {
 	KeyID                            string
 }
 
+// ErrStateExists is PublishCopy's refusal: the environment already has a state.db or one of its sidecars.
+var ErrStateExists = errors.New("the environment already has a state.db")
+
 // AdoptCopy runs on an uploaded snapshot before it is put in place. The file must hash to sha. In one transaction the
 // parked source row of attempt becomes a target copy that records sha and holds no completion (amendment A8-4). The file is then checkpointed and closed, so it
 // leaves no sidecar for the swap to carry.

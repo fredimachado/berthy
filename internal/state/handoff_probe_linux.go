@@ -153,6 +153,48 @@ func SwapCopy(ctx context.Context, dir, next, discarded string) error {
 	return afterSwapStep(5)
 }
 
+// publishSyncDir syncs the directory after PublishCopy's rename. Tests make it fail.
+var publishSyncDir = syncDir
+
+// PublishCopy puts the adopted copy part in place as dir's state.db, which must not exist yet, and reports success only
+// once the directory is synced. It holds the state's owner lock, so an agent cannot create state.db meanwhile. A
+// state.db or a sidecar already in place is refused with ErrStateExists. A re-run after the rename, when part is gone and
+// state.db is in place, syncs the directory again (review S6-F4).
+func PublishCopy(dir, part string) error {
+	if err := checkDir(dir); err != nil {
+		return err
+	}
+	owner, err := lockOwner(filepath.Join(dir, "owner.lock"))
+	if err != nil {
+		return err
+	}
+	defer owner.Close()
+	path := filepath.Join(dir, "state.db")
+	if _, err := os.Lstat(part); errors.Is(err, os.ErrNotExist) {
+		if _, perr := os.Lstat(path); perr == nil {
+			return publishSyncDir(dir)
+		}
+		return err
+	}
+	if err := checkPrivateFile(part, false); err != nil {
+		return err
+	}
+	if err := noSidecars(part); err != nil {
+		return err
+	}
+	for _, name := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		if _, err := os.Lstat(name); err == nil {
+			return ErrStateExists
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := fsretry.Rename(part, path); err != nil {
+		return err
+	}
+	return publishSyncDir(dir)
+}
+
 // keepOldCopy is steps 3 and 4: a synced private copy of path, renamed into place as discarded.
 func keepOldCopy(path, discarded string) error {
 	part := discarded + ".part"

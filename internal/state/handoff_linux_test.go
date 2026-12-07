@@ -291,3 +291,87 @@ func TestSwapCopySyncsAfterAFailedFinalSync(t *testing.T) {
 		t.Fatalf("the re-run synced %v, want the directory once", synced)
 	}
 }
+
+// PublishCopy puts an adopted copy in place as state.db only where there is none, and reports success only after the
+// directory is synced; a re-run after a failed sync syncs again (review S6-F4).
+func TestPublishCopy(t *testing.T) {
+	setup := func(t *testing.T, names ...string) (string, string) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir, filepath.Join(dir, "state.db.part")
+	}
+	var synced []string
+	fail := 0
+	publishSyncDir = func(d string) error {
+		synced = append(synced, d)
+		if fail > 0 {
+			fail--
+			return errStopSwap
+		}
+		return nil
+	}
+	defer func() { publishSyncDir = syncDir }()
+	read := func(t *testing.T, path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	t.Run("publishes", func(t *testing.T) {
+		dir, part := setup(t, "state.db.part")
+		synced = nil
+		if err := PublishCopy(dir, part); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, filepath.Join(dir, "state.db")); got != "state.db.part" || !slices.Equal(synced, []string{dir}) {
+			t.Fatalf("state.db holds %q, synced %v", got, synced)
+		}
+		if _, err := os.Lstat(part); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the copy is still at its staged name: %v", err)
+		}
+	})
+	for _, live := range []string{"state.db", "state.db-wal", "state.db-shm", "state.db-journal"} {
+		t.Run("refuses an existing "+live, func(t *testing.T) {
+			dir, part := setup(t, "state.db.part", live)
+			synced = nil
+			if err := PublishCopy(dir, part); !errors.Is(err, ErrStateExists) {
+				t.Fatalf("publish = %v, want ErrStateExists", err)
+			}
+			if read(t, filepath.Join(dir, live)) != live || read(t, part) != "state.db.part" || len(synced) != 0 {
+				t.Fatalf("the refusal changed the directory, synced %v", synced)
+			}
+		})
+	}
+	t.Run("syncs again after a failed sync", func(t *testing.T) {
+		dir, part := setup(t, "state.db.part")
+		synced, fail = nil, 1
+		if err := PublishCopy(dir, part); !errors.Is(err, errStopSwap) {
+			t.Fatalf("publish with a failing sync = %v", err)
+		}
+		synced = nil
+		if err := PublishCopy(dir, part); err != nil || !slices.Equal(synced, []string{dir}) {
+			t.Fatalf("re-run after the failed sync: %v, synced %v, want the directory once", err, synced)
+		}
+		if got := read(t, filepath.Join(dir, "state.db")); got != "state.db.part" {
+			t.Fatalf("state.db holds %q", got)
+		}
+	})
+	t.Run("refuses a missing copy", func(t *testing.T) {
+		dir, part := setup(t)
+		synced = nil
+		if err := PublishCopy(dir, part); !errors.Is(err, os.ErrNotExist) || len(synced) != 0 {
+			t.Fatalf("publish without a copy = %v, synced %v", err, synced)
+		}
+	})
+}
