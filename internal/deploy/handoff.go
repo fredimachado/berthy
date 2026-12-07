@@ -125,7 +125,7 @@ const (
 	reasonNoRegistryDigest = "a Compose service image has no registry digest"
 	reasonMissingReference = "a service uses a service that has no container; deploy the app, then run kedgr migrate again"
 	reasonMixedImages      = "the containers of a Compose service run different images; deploy the app, then run kedgr migrate again"
-	reasonServiceName      = "a Compose service name must start with a letter or digit and hold only letters, digits, '.', '_' and '-'"
+	reasonServiceName      = "a Compose service name must start with a letter or digit, hold only letters, digits, '.', '_' and '-', and be at most 128 characters long"
 	reasonImageMount       = "a Compose service mounts an image, which kedgr migrate cannot move yet"
 )
 

@@ -604,6 +604,18 @@ func TestPinCaptureRefusesAServiceNameOutsideTheGrammar(t *testing.T) {
 	f.refusedPark("app db: " + reasonServiceName)
 }
 
+// The refusal names every rule of the grammar, its length limit too: a name that breaks only that limit is refused with a
+// text that says what to change (review S4-F12).
+func TestServiceNameRefusalStatesTheLengthLimit(t *testing.T) {
+	long := strings.Repeat("d", 129)
+	f := newParkFixture(t)
+	f.setConfig(`{"services":{"` + long + `":{"image":"ghcr.io/acme/db:1"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`)
+	f.docker.imu.Lock()
+	f.docker.project = []engine.ComposeContainer{{ID: "c1", Service: long, State: "running", ImageID: "id-db"}}
+	f.docker.imu.Unlock()
+	f.refusedPark("app db: a Compose service name must start with a letter or digit, hold only letters, digits, '.', '_' and '-', and be at most 128 characters long")
+}
+
 // A service that mounts an image (a Compose volume of type image) needs that second image to start, and a move pins only
 // the service's own. Though its main image has a valid pin, GET handoff/images reports the app not reproducible and the
 // park is refused before it records anything (review S4-F6).
