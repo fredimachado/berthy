@@ -124,6 +124,7 @@ func dependencyCycle(apps map[string]manifest.App, placed []string) error {
 const (
 	reasonNoRegistryDigest = "a Compose service image has no registry digest"
 	reasonMissingReference = "a service uses a service that has no container; deploy the app, then run kedgr migrate again"
+	reasonMixedImages      = "the containers of a Compose service run different images; deploy the app, then run kedgr migrate again"
 )
 
 // HandoffApps is the app list a first park records, read live. A Compose app that cannot be moved refuses the park with its
@@ -212,8 +213,9 @@ func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, 
 	}), nil
 }
 
-// composePins maps each service of the Compose app's project that has a container to the registry digest of the image it
-// runs: the digest, among the image's RepoDigests, of the repository the service's configured image names. A service with
+// composePins maps each service of the Compose app's project that has a container to the registry digest of the image its
+// containers run: the digest, among the image's RepoDigests, of the repository the service's configured image names. A
+// service whose containers run different images cannot be moved. A service with
 // no container gets no pin; a handoff start leaves it alone. reason is why the app cannot be moved, or "": a service with a
 // container whose image has no digest of its repository, or that uses a service with no container, which up --no-deps
 // cannot start alone (amendment A6-1). The names in that reason come from the live configuration and are checked first
@@ -253,26 +255,32 @@ func (c *Controller) composePins(ctx context.Context, app, project string) (pins
 	if containers, err = ce.ComposeContainerImages(ctx, containers); err != nil {
 		return nil, "", err
 	}
-	// The first container of each configured service by name, as Compose picks one.
-	first := map[string]engine.ComposeContainer{}
+	// The image of each configured service that has a container. Every replica must run it: one pin starts them all on
+	// the target, so replicas a partial update left on two images cannot move (review S4-F1).
+	images := map[string]string{}
+	mixed := false
 	for _, ct := range containers {
 		if _, configured := cfg.Services[ct.Service]; !configured || ct.OneOff {
 			continue
 		}
-		if have, ok := first[ct.Service]; !ok || ct.Name < have.Name {
-			first[ct.Service] = ct
+		if have, ok := images[ct.Service]; ok && have != ct.ImageID {
+			mixed = true
 		}
+		images[ct.Service] = ct.ImageID
 	}
-	for _, name := range sortedKeys(first) {
+	for _, name := range sortedKeys(images) {
 		for _, other := range referencedServices(cfg.Services[name]) {
-			if _, ok := first[other]; !ok {
+			if _, ok := images[other]; !ok {
 				return nil, missingReference(app, name, other), nil
 			}
 		}
 	}
+	if mixed {
+		return nil, reasonMixedImages, nil
+	}
 	pins = map[string]string{}
-	for _, name := range sortedKeys(first) {
-		img, err := h.InspectImage(ctx, first[name].ImageID)
+	for _, name := range sortedKeys(images) {
+		img, err := h.InspectImage(ctx, images[name])
 		if err != nil {
 			return nil, "", err
 		}

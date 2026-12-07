@@ -567,6 +567,32 @@ func TestPinCaptureCountsOnlyContainersThatSurviveTheirInspect(t *testing.T) {
 	f.refusedPark("app db: service database uses service seed, which has no container; deploy the app, then run kedgr migrate again")
 }
 
+// A pin must reproduce every surviving replica of its service. Replicas left on two images by a partial update cannot
+// both start from one digest, so the park is refused before it records anything; replicas of one image share its pin
+// (review S4-F1).
+func TestPinCaptureChecksEveryReplica(t *testing.T) {
+	t.Run("two images", func(t *testing.T) {
+		f := newParkFixture(t)
+		f.docker.imu.Lock()
+		f.docker.project = append(f.docker.project, engine.ComposeContainer{ID: "c0", Name: "a-first", Service: "database", State: "running", ImageID: "id-db-old"})
+		f.docker.imu.Unlock()
+		f.refusedPark("app db: " + reasonMixedImages)
+	})
+	t.Run("one image", func(t *testing.T) {
+		f := newParkFixture(t)
+		f.docker.imu.Lock()
+		f.docker.project = append(f.docker.project, engine.ComposeContainer{ID: "c0", Name: "a-first", Service: "database", State: "running", ImageID: "id-db"})
+		f.docker.imu.Unlock()
+		apps, err := f.ctrl.HandoffApps(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameApps(apps, f.wantApps()) {
+			t.Fatalf("apps %+v, want the database pin for both replicas", apps)
+		}
+	})
+}
+
 // GET handoff/images reports, by app, whether a move can reproduce it, before anything is parked. Any pull_policy counts:
 // the handoff up passes --pull never (plan-39 R6-1). A Compose app that cannot be moved has its fixed reason.
 func TestHandoffImagesAcceptsAnyPullPolicy(t *testing.T) {
