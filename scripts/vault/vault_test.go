@@ -27,7 +27,9 @@ import (
 	"kedgr/scripts/vault/internal/fake"
 )
 
-const usage = "usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]\n"
+const usage = "usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]\n" +
+	"     kedgr-vault secret new NAME -e ENV [--paste | [--format hex|alnum] [--bytes N]] [--registry HOST] [--replace] [--folder NAME | --no-folder]\n" +
+	"     kedgr-vault secret from-vault NAME -e ENV [--registry HOST]\n"
 
 var fakeBin string
 

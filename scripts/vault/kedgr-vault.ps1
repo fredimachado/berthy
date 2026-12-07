@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# kedgr-vault: copy Kedgr key files to a Bitwarden vault.
+# kedgr-vault: keep copies of Kedgr key files and secrets in a Bitwarden vault.
 # Layout: docs/user-guide.md "Copy the key to a Bitwarden vault".
 
 $ErrorActionPreference = 'Stop'
@@ -9,7 +9,11 @@ class VaultFailure : Exception {
     VaultFailure([string]$message) : base($message) {}
 }
 
-$usage = 'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]'
+$usage = @(
+    'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]'
+    '     kedgr-vault secret new NAME -e ENV [--paste | [--format hex|alnum] [--bytes N]] [--registry HOST] [--replace] [--folder NAME | --no-folder]'
+    '     kedgr-vault secret from-vault NAME -e ENV [--registry HOST]'
+) -join [Environment]::NewLine
 $lockedMessage = 'the vault is locked: unlock it with bw, set BW_SESSION, then run this again'
 $notLoggedInMessage = 'bw is not logged in: log in and unlock with bw, set BW_SESSION, then run this again'
 
@@ -108,6 +112,7 @@ function ConvertFrom-BwJson([string]$Step, [string]$Text, [string]$Shape) {
         return ,$data
     }
     if ($data -is [hashtable]) {
+        if ($Shape -ceq 'object') { return $data }
         if ($Shape -ceq 'status' -and $data['status'] -is [string]) { return $data }
         if ($Shape -ceq 'id' -or ($Shape -ceq 'attachment' -and $data['attachments'] -is [array])) {
             Assert-BwId $Step $data['id']
@@ -394,6 +399,126 @@ function Invoke-Keys([string[]]$Rest) {
     }
 }
 
+# Returns the project as kedgr resolves it for other commands. kedgr's stderr is not redirected, so it passes through.
+function Get-KedgrProject([string]$Env) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = @(& $kedgr context current -e $Env --json) -join "`n"
+    $project = $null
+    if ($LASTEXITCODE -eq 0) {
+        try {
+            $project = (ConvertFrom-BwJson 'report the project' $text 'object')['project']['value']
+        } catch {
+            $project = $null
+        }
+    }
+    if ($project -isnot [string] -or $project -cnotmatch '^[a-z0-9][a-z0-9_-]{0,62}\z') {
+        Exit-Vault "kedgr could not choose the project for -e ${Env}: run this from the project folder"
+    }
+    return $project
+}
+
+# Returns the value of the one field of the note named $Name.
+function Get-FieldValue([hashtable]$Item, [string]$Name) {
+    $note = $Item['name']
+    $fields = $Item['fields']
+    if ($null -eq $fields) { $fields = @() }
+    if ($fields -isnot [array]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+    $found = @(foreach ($field in $fields) {
+        if ($field -isnot [hashtable]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+        if ($field['name'] -is [string] -and [string]::Equals($field['name'], $Name, [StringComparison]::Ordinal)) { $field }
+    })
+    if ($found.Count -eq 0) { throw [VaultFailure]::new("$Name is not in `"$note`"") }
+    if ($found.Count -gt 1) { throw [VaultFailure]::new("`"$note`" has $($found.Count) fields named $Name") }
+    $value = $found[0]['value']
+    if ($null -eq $value) { return '' }
+    if ($value -isnot [string]) { throw [VaultFailure]::new('bw could not list items (unexpected output)') }
+    return $value
+}
+
+# Refuses an empty value, a line break, and more than Kedgr's api.MaxSecretValue.
+function Test-Value([string]$Value, [string]$Label) {
+    if ($Value -ceq '') { throw [VaultFailure]::new("$Label is empty") }
+    if ($Value.Contains("`r") -or $Value.Contains("`n")) {
+        throw [VaultFailure]::new("$Label has a line break: a Compose app cannot take one")
+    }
+    # Kedgr counts bytes, not characters.
+    if ([Text.Encoding]::UTF8.GetByteCount($Value) -gt 65536) {
+        throw [VaultFailure]::new("$Label is longer than 65536 bytes")
+    }
+}
+
+# Pipes the value to kedgr secret set. kedgr's output passes through.
+function Send-ToKedgr([string]$Name, [string]$Env, [string]$Project, [string]$Registry, [string]$Value) {
+    $kargs = @('secret', 'set', $Name, '-e', $Env, '--project', $Project)
+    if ($Registry -ne '') { $kargs += '--registry', $Registry }
+    $PSNativeCommandUseErrorActionPreference = $false
+    # The value goes only to stdin. PowerShell ends it with a newline, which kedgr strips.
+    $Value | & $kedgr @kargs | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw [VaultFailure]::new("kedgr secret set failed with exit $LASTEXITCODE") }
+}
+
+function Invoke-SecretFromVault([string[]]$Rest) {
+    $name = ''
+    $environment = ''
+    $registry = ''
+    for ($i = 0; $i -lt $Rest.Count; $i++) {
+        $flag = $Rest[$i]
+        if ($flag -cin '-h', '--help', 'help') {
+            [Console]::Out.WriteLine($usage)
+            exit 0
+        }
+        if ($flag -cin '-e', '--registry') {
+            $i++
+            if ($i -ge $Rest.Count -or $Rest[$i] -cin '', '-e', '--registry', '-h', '--help', '--') {
+                Exit-Usage "$flag needs a value"
+            }
+            if ($flag -ceq '-e') {
+                if ($environment -ne '') { Exit-Usage '-e was given twice' }
+                $environment = $Rest[$i]
+                if ($environment -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}\z') { Exit-Usage 'invalid environment' }
+            } else {
+                if ($registry -ne '') { Exit-Usage '--registry was given twice' }
+                $registry = $Rest[$i]
+            }
+            continue
+        }
+        if ($flag.StartsWith('-') -or $name -ne '') { Exit-Usage 'unknown argument for secret from-vault' }
+        # api.CheckSecretName refuses these; TUNNEL_TOKEN gets Kedgr's own text.
+        if ($flag -ceq 'TUNNEL_TOKEN') { Exit-Usage 'TUNNEL_TOKEN is reserved for managed ingress' }
+        if ($flag -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { Exit-Usage 'invalid secret name' }
+        $name = $flag
+    }
+    if ($name -eq '') { Exit-Usage 'expected a secret name' }
+    if ($environment -eq '') { Exit-Usage '-e is required' }
+    $bwCommand = Get-Command bw -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $bwCommand) { Exit-Vault 'bw is not on PATH: install the Bitwarden CLI' }
+    $bw = $bwCommand.Path
+    $kedgrCommand = Get-Command kedgr -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $kedgrCommand) { Exit-Vault 'kedgr is not on PATH: install the Kedgr CLI' }
+    $kedgr = $kedgrCommand.Path
+    $project = Get-KedgrProject $environment
+    try {
+        Require-Unlocked
+        $note = "kedgr $project/$environment secrets"
+        $items = @(Find-Items $note)
+        switch ($items.Count) {
+            0 { throw [VaultFailure]::new("the vault has no item named `"$note`"") }
+            1 {
+                if (-not (Test-PersonalNote $items[0])) {
+                    throw [VaultFailure]::new("the vault item `"$note`" is not a personal Secure Note")
+                }
+            }
+            default { throw [VaultFailure]::new("the vault has $($items.Count) items named `"$note`"") }
+        }
+        $value = Get-FieldValue $items[0] $name
+        Test-Value $value "the vault's value of $name"
+        Send-ToKedgr $name $environment $project $registry $value
+        exit 0
+    } catch [VaultFailure] {
+        Exit-Vault $_.Exception.Message
+    }
+}
+
 # The script can run in the caller's PowerShell process. Restore its settings
 # even when help or a usage error exits early.
 $saved = @{}
@@ -413,6 +538,16 @@ try {
         exit 0
     }
     if ($args[0] -ceq 'keys') { Invoke-Keys @($args | Select-Object -Skip 1) }
+    if ($args[0] -ceq 'secret') {
+        $command = if ($args.Count -gt 1) { $args[1] } else { '' }
+        if ($command -cin '-h', '--help', 'help') {
+            [Console]::Out.WriteLine($usage)
+            exit 0
+        }
+        if ($command -ceq 'from-vault') { Invoke-SecretFromVault @($args | Select-Object -Skip 2) }
+        if ($command -ceq '') { Exit-Usage 'expected a secret command' }
+        Exit-Usage 'unknown secret command'
+    }
     Exit-Usage 'unknown command'
 }
 finally {

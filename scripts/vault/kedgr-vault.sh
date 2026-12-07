@@ -1,5 +1,5 @@
 #!/bin/sh
-# kedgr-vault: copy Kedgr key files to a Bitwarden vault.
+# kedgr-vault: keep copies of Kedgr key files and secrets in a Bitwarden vault.
 # Layout: docs/user-guide.md "Copy the key to a Bitwarden vault".
 set -eu
 
@@ -9,9 +9,13 @@ unset value pasted bw_in bw_out bw_code bw_step bw_msg encoded item_json item_co
   note_json note_err note_id note_step folder_id folder_err field_status project work \
   environment folder no_folder key_dir key_path key_file key_project key_env key_size bw_checked bw_checked_id shape_step shape_filter \
   folder_matches folder_count env_project env_name key_status attachment_matches attachment_count download_path cmp_code failed \
+  name registry note kedgr_json kedgr_code field_out nl cr \
   LC_ALL BW_CLEANEXIT BW_RESPONSE BW_RAW BW_PRETTY BW_QUIET
 LC_ALL=C
 export LC_ALL
+nl='
+'
+cr=$(printf '\r')
 
 work=''
 trap '
@@ -24,7 +28,9 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 usage() {
-  printf '%s\n' 'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]'
+  printf '%s\n' 'usage: kedgr-vault keys [--project PROJECT] [-e ENV] [--folder NAME | --no-folder]' \
+    '     kedgr-vault secret new NAME -e ENV [--paste | [--format hex|alnum] [--bytes N]] [--registry HOST] [--replace] [--folder NAME | --no-folder]' \
+    '     kedgr-vault secret from-vault NAME -e ENV [--registry HOST]'
 }
 
 usage_error() {
@@ -44,6 +50,18 @@ require_bw() {
 
 require_jq() {
   command -v jq >/dev/null 2>&1 || die 'jq is not on PATH: the sh script needs jq'
+}
+
+require_kedgr() {
+  command -v kedgr >/dev/null 2>&1 || die 'kedgr is not on PATH: install the Kedgr CLI'
+}
+
+make_work() {
+  work=$(mktemp -d "${TMPDIR:-/tmp}/kedgr-vault.XXXXXX" 2>/dev/null) || die 'could not make a private temporary folder'
+  case "$work" in
+    /*) ;;
+    *) work=$(pwd -P)/$work ;;
+  esac
 }
 
 valid_key_name() {
@@ -362,11 +380,7 @@ keys_main() {
     set -- "$@" "$key_path"
   done
   [ "$#" -gt 0 ] || die "no key copies to save in $key_dir"
-  work=$(mktemp -d "${TMPDIR:-/tmp}/kedgr-vault.XXXXXX" 2>/dev/null) || die 'could not make a private temporary folder'
-  case "$work" in
-    /*) ;;
-    *) work=$(pwd -P)/$work ;;
-  esac
+  make_work
   require_unlocked
   folder=${folder:-Kedgr}
   folder_id='' folder_err='' env_project='' env_name='' failed=0
@@ -387,9 +401,135 @@ keys_main() {
   exit "$failed"
 }
 
+# check_name NAME refuses what Kedgr's api.CheckSecretName refuses, with Kedgr's text for TUNNEL_TOKEN.
+check_name() {
+  case "$1" in
+    TUNNEL_TOKEN) usage_error 'TUNNEL_TOKEN is reserved for managed ingress' ;;
+    ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) usage_error 'invalid secret name' ;;
+  esac
+}
+
+# kedgr_project ENV sets project as kedgr resolves it for other commands. kedgr's stderr passes through.
+kedgr_project() {
+  if kedgr_json=$(kedgr context current -e "$1" --json) &&
+    project=$(printf '%s' "$kedgr_json" | jq -r '.project.value | select(type == "string")' 2>/dev/null); then
+    case "$project" in
+      ''|[!a-z0-9]*|*[!a-z0-9_-]*) ;;
+      *) [ "${#project}" -gt 63 ] || return 0 ;;
+    esac
+  fi
+  die "kedgr could not choose the project for -e $1: run this from the project folder"
+}
+
+# field_value ITEM_JSON NAME sets field_status to "ok" and value, or to "count N" when N fields
+# have that name. jq ends an ok value with a dot so command substitution cannot strip its newlines.
+field_value() {
+  # shellcheck disable=SC2016 # jq expands $n from --arg.
+  field_out=$(printf '%s' "$1" | jq -r --arg n "$2" '
+    [(.fields // []) | if type == "array" then .[] else error end |
+      if type == "object" then select(.name == $n) else error end] |
+    if length != 1 then "count \(length)"
+    else .[0].value | if . == null then "" else . end |
+      if type == "string" then "ok\n\(.)." else error end end' 2>/dev/null) || {
+    bw_msg='bw could not list items (unexpected output)'
+    return 1
+  }
+  field_status=${field_out%%"$nl"*}
+  if [ "$field_status" = ok ]; then
+    value=${field_out#ok"$nl"}
+    value=${value%.}
+  fi
+  field_out=''
+}
+
+# check_value LABEL refuses an empty value, a line break, and more than Kedgr's api.MaxSecretValue.
+check_value() {
+  case "$value" in
+    '') die "$1 is empty" ;;
+    *"$cr"*|*"$nl"*) die "$1 has a line break: a Compose app cannot take one" ;;
+  esac
+  # LC_ALL=C makes this a byte count.
+  [ "${#value}" -le 65536 ] || die "$1 is longer than 65536 bytes"
+}
+
+# send_to_kedgr NAME pipes value to kedgr secret set and sets kedgr_code. kedgr's output passes through.
+send_to_kedgr() {
+  set -- secret set "$1" -e "$environment" --project "$project"
+  [ -z "$registry" ] || set -- "$@" --registry "$registry"
+  kedgr_code=0
+  printf '%s' "$value" | kedgr "$@" || kedgr_code=$?
+}
+
+secret_from_vault_main() {
+  name='' environment='' registry=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help|help) usage; exit 0 ;;
+      -e|--registry)
+        case "${2-}" in
+          ''|-e|--registry|-h|--help|--) usage_error "$1 needs a value" ;;
+        esac
+        if [ "$1" = -e ]; then
+          [ -z "$environment" ] || usage_error '-e was given twice'
+          case "$2" in
+            [!a-z0-9]*|*[!a-z0-9-]*) usage_error 'invalid environment' ;;
+          esac
+          [ "${#2}" -le 63 ] || usage_error 'invalid environment'
+          environment=$2
+        else
+          [ -z "$registry" ] || usage_error '--registry was given twice'
+          registry=$2
+        fi
+        shift 2
+        ;;
+      -*) usage_error 'unknown argument for secret from-vault' ;;
+      *)
+        [ -z "$name" ] || usage_error 'unknown argument for secret from-vault'
+        check_name "$1"
+        name=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$name" ] || usage_error 'expected a secret name'
+  [ -n "$environment" ] || usage_error '-e is required'
+  require_bw
+  require_jq
+  require_kedgr
+  kedgr_project "$environment"
+  make_work
+  require_unlocked
+  note="kedgr $project/$environment secrets"
+  find_items "$note" || die "$bw_msg"
+  case "$found_count" in
+    0) die "the vault has no item named \"$note\"" ;;
+    1) note_eligible || die "the vault item \"$note\" is not a personal Secure Note" ;;
+    *) die "the vault has $found_count items named \"$note\"" ;;
+  esac
+  field_value "$found_item" "$name" || die "$bw_msg"
+  case "$field_status" in
+    ok) ;;
+    'count 0') die "$name is not in \"$note\"" ;;
+    *) die "\"$note\" has ${field_status#count } fields named $name" ;;
+  esac
+  check_value "the vault's value of $name"
+  send_to_kedgr "$name"
+  [ "$kedgr_code" -eq 0 ] || die "kedgr secret set failed with exit $kedgr_code"
+  exit 0
+}
+
 case "${1-}" in
   -h|--help|help) usage; exit 0 ;;
   keys) shift; keys_main "$@" ;;
+  secret)
+    shift
+    case "${1-}" in
+      -h|--help|help) usage; exit 0 ;;
+      from-vault) shift; secret_from_vault_main "$@" ;;
+      '') usage_error 'expected a secret command' ;;
+      *) usage_error 'unknown secret command' ;;
+    esac
+    ;;
   '') usage_error 'expected a command' ;;
   *) usage_error 'unknown command' ;;
 esac
