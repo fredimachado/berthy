@@ -66,6 +66,18 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 	if err != nil {
 		return "", "", err
 	}
+	// The applied-apps answer is read once, while the live configuration still hosts the environment: before the last
+	// environment is refused below, so a copy being moved away always gets the move's text (plan-39 N39-9). A removal
+	// resumed after its entry left the configuration does not read it.
+	apps := ""
+	if h := s.hosted(); h != nil {
+		if apps, err = appliedApps(ctx, s.R, id, h.StateDir); err != nil {
+			return "", "", err
+		}
+		if apps == appsMoving {
+			return "", "", movingRefusal(id)
+		}
+	}
 	pending, err := readRemovalRecord(ctx, s.R, id)
 	if err != nil {
 		return "", "", err
@@ -125,8 +137,8 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 	if pending != nil && !sameRemovalFiles(rec, *pending) {
 		return "", "", retireRemovalRecord(id, "the removal file identities changed since this removal started")
 	}
-	if err := requireNoAppliedApps(ctx, s.R, id, rec.StateDir); err != nil {
-		return "", "", err
+	if apps != appsEmpty {
+		return "", "", appliedRefusal(id)
 	}
 	if rec.Network != "" {
 		docker, err := removalDockerCommand(ctx, s.R, cfg.DockerSocket, rec.Network)
