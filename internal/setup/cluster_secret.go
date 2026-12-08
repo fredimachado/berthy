@@ -58,12 +58,20 @@ func clusterSecretCommand(ctx context.Context, r Runner, name string) (string, e
 	if err := api.CheckSecretName(name); err != nil {
 		return "", err
 	}
+	return clusterWriterCommand(ctx, r, "# store cluster credential", "cluster credentials require an installed and running kedgr.service",
+		binPath+" agent setup-cluster-secret "+shellQuote(name)+" >/dev/null 2>&1")
+}
+
+// clusterWriterCommand checks that kedgr.service is installed and running with a cluster store, and returns the script
+// that stops it, runs writer as the agent user, starts it again and waits until it answers. notReady is the error when the
+// service is not running.
+func clusterWriterCommand(ctx context.Context, r Runner, comment, notReady, writer string) (string, error) {
 	if _, err := Connect(ctx, r); err != nil {
 		return "", err
 	}
 	const ready = "test -x " + binPath + " && systemctl is-active --quiet kedgr </dev/null"
 	if res, err := r.Run(ctx, ready, nil); err != nil || res.Code != 0 {
-		return "", errors.New("cluster credentials require an installed and running kedgr.service")
+		return "", errors.New(notReady)
 	}
 	res, err := r.Run(ctx, "cat "+configPath, nil)
 	if err != nil || res.Code != 0 {
@@ -74,11 +82,14 @@ func clusterSecretCommand(ctx context.Context, r Runner, name string) (string, e
 		return "", err
 	}
 	wait := wholeSeconds((Options{}).healthTimeout(len(f.Environments)))
-	return clusterSecretScript(ready, f.Listen, name, wait), nil
+	return clusterWriterScript(comment, ready, f.Listen, writer, wait), nil
 }
 
-func clusterSecretScript(ready, listen, name string, wait int) string {
-	return "# store cluster credential\n" + ready + " || exit 25\n" + `
+// clusterWriterScript exits 0 when writer succeeded and the service came up again, 21 when the service did not stop, 22
+// when writer failed, 23 when writer succeeded but the service did not come up, 24 when both failed, and 25 when the
+// service was not running. Only writer's standard output reaches the script's.
+func clusterWriterScript(comment, ready, listen, writer string, wait int) string {
+	return comment + "\n" + ready + " || exit 25\n" + `
 status=21
 restore_service() {
   trap - EXIT
@@ -93,7 +104,7 @@ restore_service() {
 trap 'restore_service </dev/null' EXIT HUP INT TERM
 if systemctl stop kedgr </dev/null >/dev/null 2>&1; then
   status=22
-  if ` + probeAsAgent + binPath + " agent setup-cluster-secret " + shellQuote(name) + ` >/dev/null 2>&1; then
+  if ` + probeAsAgent + writer + `; then
     status=0
   fi
 fi
