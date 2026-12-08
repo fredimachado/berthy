@@ -196,6 +196,11 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			}
 			i++
 			value = args[i]
+			if value == "--" && cmd == "server" {
+				// -- ends the arguments wherever it stands, so it is never a flag's value.
+				printRefusal(errout, serverUsage, !jsonOutput)
+				return 2
+			}
 		}
 		switch name {
 		case "--config":
