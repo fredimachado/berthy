@@ -35,9 +35,11 @@ const (
 	migrateRowZeroAgain  = "the earlier move is finished: run kedgr migrate again to start the new move"
 	migrateRestored      = "the move stopped; the environment runs on the old server again"
 	migrateRestoreFailed = "the source is restoring: run kedgr migrate --abort to finish"
-	migrateRunAgain      = "run kedgr migrate again to finish"
-	migrateTokenLeft     = "the token saved for the old server's address could not be removed from the credential store"
-	migrateNotThisRun    = "the old server holds a move this run did not start; nothing was restored: run kedgr migrate --abort to restore it"
+	// migrateRecoveryUnconfirmed is a read in restore that failed before any resume was sent (review S8-F15).
+	migrateRecoveryUnconfirmed = "recovery could not confirm the source's state and sent nothing: run kedgr migrate --abort"
+	migrateRunAgain            = "run kedgr migrate again to finish"
+	migrateTokenLeft           = "the token saved for the old server's address could not be removed from the credential store"
+	migrateNotThisRun          = "the old server holds a move this run did not start; nothing was restored: run kedgr migrate --abort to restore it"
 )
 
 // migrateRowZeroPreview is row 0's dry run with a selector: what it previews is the earlier move, on the configured server
@@ -604,7 +606,8 @@ func (m *migrateRun) restore(ctx context.Context, attempt string) {
 		m.lines = append(m.lines, "stopped at: restore; "+refuseAbortStopping)
 		return
 	case err != nil:
-		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
+		// No resume was sent, so the source is not restoring on this run's account (review S8-F15).
+		m.lines = append(m.lines, "stopped at: restore; "+migrateRecoveryUnconfirmed)
 		return
 	}
 	m.c = c

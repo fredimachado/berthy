@@ -659,6 +659,43 @@ func TestRecoveryBudgetEndsDuringARead(t *testing.T) {
 	}
 }
 
+// A read that fails in restore before any resume is sent, with no park seen running, gets one fixed text: recovery could
+// not confirm the source's state and sent nothing (review S8-F15).
+func TestRestoreReadFailureSendsNothing(t *testing.T) {
+	reads := []string{"GET handoff", "GET lock", "GET operations/op9"}
+	for _, read := range reads {
+		for _, phase := range []string{"stopping", "parked"} {
+			t.Run(read+" "+phase, func(t *testing.T) {
+				h := newMoveHarness(t)
+				at := 0
+				h.src.locked(func() {
+					r := &h.src.row
+					r.Phase, r.Side, r.Attempt = phase, "source", "00000000000000a1"
+					h.src.ops["op9"] = api.Operation{ID: "op9", Kind: "park", State: "running"}
+					h.src.parkLock = "op9"
+					// The read fails without an answer the first time restore makes it, and the agent stays away, so a retry
+					// fails too.
+					at = len(h.src.calls) + 1 + slices.Index(reads, read)
+					h.src.interruptAt, h.src.interrupt = at, func() { h.src.down = true }
+				})
+				m := h.newRun(false, false)
+				m.stoppedAt = "park"
+				m.restore(context.Background(), "00000000000000a1")
+				calls := h.src.requests()
+				if len(calls) < at || calls[at-1] != read {
+					t.Fatalf("the failed request is not %s: %q", read, calls)
+				}
+				if want := []string{"stopped at: restore; " + migrateRecoveryUnconfirmed}; !slices.Equal(m.lines, want) {
+					t.Fatalf("lines = %q", m.lines)
+				}
+				if slices.Contains(calls, "POST handoff/resume") {
+					t.Fatalf("restore sent a resume: %q", calls)
+				}
+			})
+		}
+	}
+}
+
 // Recovery's own pause is one operationPoll, or less when its context ends first.
 func TestRecoveryPauseFollowsTheOperationPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
