@@ -17,13 +17,27 @@ export HOME="$FS_HOME"
 notes_repo="$REG/$PROJECT/notes"
 notes_tag="$notes_repo:stable"
 tagged=
+# The background kedgr migrate and docker events reader of step 9 each lead their own process group: setsid runs in place
+# in a background child, which never leads one, so $! is the process and its group. Teardown ends each with every child
+# it started, then reaps it, before the servers and the private directory go.
 back=
 events_pid=
+# stop_events: ends the events reader inside A through its pid file, then the local fixture and docker clients.
+stop_events() {
+  [ -n "$events_pid" ] || return 0
+  bash "$fixture" exec "$server_a" sh -c 'kill "$(cat /run/kedgr-e2e-events.pid)"' </dev/null >/dev/null 2>&1 || true
+  kill -KILL -- "-$events_pid" 2>/dev/null || kill -KILL "$events_pid" 2>/dev/null || true
+  wait "$events_pid" 2>/dev/null || true
+  events_pid=
+}
 migrate_cleanup() {
   local rc=$?
-  # A step that failed while a move or an events reader ran in the background stops and reaps it before the servers go.
-  [ -z "$events_pid" ] || { kill "$events_pid" 2>/dev/null; wait "$events_pid" 2>/dev/null; } || true
-  [ -z "$back" ] || { kill "$back" 2>/dev/null; wait "$back" 2>/dev/null; } || true
+  stop_events
+  if [ -n "$back" ]; then
+    echo "teardown: stopping the background kedgr migrate (pid $back) and its children" >&2
+    kill -KILL -- "-$back" 2>/dev/null || kill -KILL "$back" 2>/dev/null || true
+    wait "$back" 2>/dev/null || true
+  fi
   [ -z "$tagged" ] || d rmi "$notes_tag" >/dev/null 2>&1 || echo "could not remove the local tag $notes_tag" >&2
   two_servers_cleanup "$rc"
 }
@@ -119,18 +133,21 @@ config_for() {
   printf '%s\n' "$out"
 }
 entry_url() { jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].url' "$cfg"; }
-# migrate NAME ARGS: one kedgr migrate --json run; its exit code is in $code and its report in $private/NAME.json. A move
-# installs this build without installing Docker; --cleanup takes neither flag.
-migrate() {
-  local name=$1 arg
-  local install=(--binary "$BIN" --no-install-docker)
-  shift
+# migrate_cmd ARGS: sets cmd to one kedgr migrate --json command line. A move installs this build without installing
+# Docker; --cleanup takes neither flag.
+migrate_cmd() {
+  local arg install=(--binary "$BIN" --no-install-docker)
   for arg in "$@"; do [ "$arg" != --cleanup ] || install=(); done
+  cmd=("$BIN" migrate -e "$ENVN" --config "$cfg" "${install[@]}" --json "$@")
+}
+# migrate NAME ARGS: one kedgr migrate --json run; its exit code is in $code and its report in $private/NAME.json.
+migrate() {
+  local name=$1
+  shift
+  migrate_cmd "$@"
   code=0
-  "$BIN" migrate -e "$ENVN" --config "$cfg" "${install[@]}" --json "$@" \
-    </dev/null > "$private/$name.json" 2>"$LOG/migrate-$name.stderr" || code=$?
+  "${cmd[@]}" </dev/null > "$private/$name.json" 2>"$LOG/migrate-$name.stderr" || code=$?
   cp "$private/$name.json" "$LOG/migrate-$name.json"
-  printf '%s\n' "$code" > "$private/$name.code"
 }
 stopped_at() { jq -r '.stopped_at // ""' "$private/$1.json"; }
 messages() { jq -r '.messages[]?' "$private/$1.json"; }
@@ -338,21 +355,24 @@ pass "--cleanup removed A's copy and retired its agent"
 cli exec web -- touch /tmp/ready </dev/null
 cli exec web -- touch /usr/share/nginx/html/hold </dev/null
 since=$(inside "$server_a" date +%s </dev/null)
-migrate back --host "ops@$server_a" --listen "$ip_a:7710" &
+migrate_cmd --host "ops@$server_a" --listen "$ip_a:7710"
+setsid "${cmd[@]}" </dev/null > "$private/back.json" 2>"$LOG/migrate-back.stderr" &
 back=$!
-exec {events}< <(inside "$server_a" timeout 900 docker events --since "$since" --filter type=container --filter event=start \
-  --filter "label=com.docker.swarm.service.name=$NETWORK-web-main" --format '{{.Actor.ID}}' </dev/null)
+mkfifo "$private/events"
+setsid bash "$fixture" exec "$server_a" sh -c 'echo $$ > /run/kedgr-e2e-events.pid && exec timeout 900 "$@"' sh \
+  docker events --since "$since" --filter type=container --filter event=start \
+  --filter "label=com.docker.swarm.service.name=$NETWORK-web-main" --format '{{.Actor.ID}}' </dev/null > "$private/events" &
 events_pid=$!
+exec {events}< "$private/events"
 read -r web_container <&"$events" || die "A started no web container"
-kill "$events_pid" 2>/dev/null || true
-wait "$events_pid" 2>/dev/null || true
-events_pid=
+stop_events
 exec {events}<&-
 inside "$server_b" systemctl stop kedgr.service </dev/null
 inside "$server_a" docker exec "$web_container" touch /tmp/ready </dev/null
-wait "$back"
+code=0
+wait "$back" || code=$?
 back=
-code=$(cat "$private/back.code")
+cp "$private/back.json" "$LOG/migrate-back.json"
 [ "$code" -eq 1 ] && [ "$(stopped_at back)" = complete ] || die "the cut move back: exit $code, stopped at $(stopped_at back)"
 attempt2=$(handoff "$ip_a" | jq -er 'select(.phase == "arrived" and .completed) | .attempt') || die "A did not seal the move back"
 [ "$attempt2" != "$attempt1" ] || die "the move back reused the first attempt"
