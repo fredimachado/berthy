@@ -1004,6 +1004,10 @@ func (e *daemon) RemoveUnusedImage(ctx context.Context, ref string) error {
 // ImportImage creates the image repo:tag from archive, a tar of its root filesystem, with the Dockerfile instructions in
 // changes applied. Docker reports a failed import in its progress stream, which is read to the end.
 func (e *daemon) ImportImage(ctx context.Context, repo, tag string, changes []string, archive []byte) error {
+	// A node accepts an import only with a non-empty repo and tag, and the combined reference alone allows either empty.
+	if repo == "" || tag == "" {
+		return fmt.Errorf("image repository and tag required")
+	}
 	if _, err := refPath(repo + ":" + tag); err != nil {
 		return err
 	}
