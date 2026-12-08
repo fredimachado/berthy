@@ -135,6 +135,10 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Context commands inspect or edit local configuration; list --check also contacts each agent.
 		return runContext(args, out, errout)
 	}
+	if cmd == "migrate" {
+		// Local to the operator: it reaches the configured agent and, over ssh, the new server.
+		return runMigrate(args, out, errout)
+	}
 	if cmd == "state-restore" {
 		// Local: it reads a snapshot from object storage and needs no agent, so it runs when the server is gone.
 		return runStateRestore(args, out, errout)
