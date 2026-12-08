@@ -45,8 +45,9 @@ func identityOf(t *testing.T, path string) fileIdentity {
 	return fileIdentity{Device: uint64(st.Dev), Inode: st.Ino} //nolint:unconvert // Dev is uint32 on some Linux architectures.
 }
 
-// The generated re-check, run under sh: the key's ID is read through setpriv as the agent user, and a key that is gone is
-// never read (review S7-F7).
+// The generated re-check, run under sh: the key's ID is read through setpriv as the agent user (review S7-F7), and only
+// when the key path still has the recorded identity and is a regular file. A key that is gone, or a FIFO or anything else
+// in its place, is never opened, so a FIFO with no writer cannot hang cleanup (review S7-F6).
 func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 	const keyID = "c42f09266aabacab"
 	setup := func(t *testing.T, answer string) (*Session, string, string) {
@@ -117,4 +118,58 @@ func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 			t.Fatalf("setpriv ran for a key that is gone: %q", got)
 		}
 	})
+	t.Run("another file in place", func(t *testing.T) {
+		s, key, calls := setup(t, keyID)
+		if err := os.Rename(key, key+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key, bytes.Repeat([]byte{8}, 32), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+			t.Fatalf("recheck: %v", err)
+		}
+		if got := helperCalls(t, calls); got != "" {
+			t.Fatalf("setpriv ran for a file with another identity: %q", got)
+		}
+	})
+	t.Run("a symlink with its own identity", func(t *testing.T) {
+		s, key, calls := setup(t, keyID)
+		if err := os.Rename(key, key+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(key+".old", key); err != nil {
+			t.Fatal(err)
+		}
+		s.decommission.KeyIdentity = identityOf(t, key)
+		if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+			t.Fatalf("recheck: %v", err)
+		}
+		if got := helperCalls(t, calls); got != "" {
+			t.Fatalf("setpriv ran for a symlink: %q", got)
+		}
+	})
+	for _, recorded := range []string{"the old key's identity", "the FIFO's own identity"} {
+		t.Run("a FIFO with "+recorded, func(t *testing.T) {
+			s, key, calls := setup(t, keyID)
+			// The old key is kept aside, so the FIFO cannot take its inode number.
+			if err := os.Rename(key, key+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(key, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if recorded == "the FIFO's own identity" {
+				s.decommission.KeyIdentity = identityOf(t, key)
+			} else if s.decommission.KeyIdentity == identityOf(t, key) {
+				t.Fatal("the FIFO has the old key's identity")
+			}
+			if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+				t.Fatalf("recheck: %v", err)
+			}
+			if got := helperCalls(t, calls); got != "" {
+				t.Fatalf("setpriv ran for a FIFO: %q", got)
+			}
+		})
+	}
 }

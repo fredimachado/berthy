@@ -115,6 +115,12 @@ func errDecommissionMismatch(id scope.ID) error {
 func (s *Session) recheckDecommission(ctx context.Context) error {
 	d := *s.decommission
 	q := shellQuote
+	identity := func(id *fileIdentity) string {
+		if id == nil {
+			return "absent"
+		}
+		return fmt.Sprintf("%d %d", id.Device, id.Inode)
+	}
 	script := "# recheck decommission\nset -eu\n" + removalStat + `
 ident() {
   stat_entry "$1"
@@ -133,20 +139,18 @@ digest() {
 		script += "ident " + q(path) + line
 	}
 	// A key written over in place keeps its inode, so the agent's helper also reads the public ID of the key the file holds
-	// now; the key itself never leaves the server (review S7-F3).
-	script += "ident " + q(d.KeyFile) + "\nif [ \"$v\" != absent ]; then\n" + s.helperBinary() +
-		"v=$(" + agentHelper + "handoff-key-id " + q(d.ID.Project) + " " + q(d.ID.Environment) + " " + q(d.KeyFile) + ")\nfi" + line
+	// now; the key itself never leaves the server (review S7-F3). The helper opens the path only when it still has the
+	// recorded identity and is a regular file: a FIFO there would block the open, and anything else is refused as "other"
+	// before it is read (review S7-F6).
+	key := q(d.KeyFile)
+	script += "ident " + key + "\nif [ \"$v\" = absent ]; then :\nelif [ \"$v\" = " + q(identity(&d.KeyIdentity)) + " ] && [ -f " + key +
+		" ] && [ ! -L " + key + " ]; then\n" + s.helperBinary() +
+		"v=$(" + agentHelper + "handoff-key-id " + q(d.ID.Project) + " " + q(d.ID.Environment) + " " + key + ")\nelse v=other\nfi" + line
 	script += "ident " + q(d.StateDir+"/state.db") + "\nif [ \"$v\" = absent ]; then printf 'no\\n'; else printf 'yes\\n'; fi\n"
 	res, err := s.R.Run(ctx, script, nil)
 	var transport *SSHTransportError
 	if errors.As(err, &transport) {
 		return err
-	}
-	identity := func(id *fileIdentity) string {
-		if id == nil {
-			return "absent"
-		}
-		return fmt.Sprintf("%d %d", id.Device, id.Inode)
 	}
 	want := []string{d.ConfigSHA, d.ConfigSHA, identity(&d.StateIdentity), identity(&d.KeyIdentity), identity(d.NextIdentity), identity(d.PrevIdentity),
 		d.KeyID}
