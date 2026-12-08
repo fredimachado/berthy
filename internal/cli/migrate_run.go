@@ -325,7 +325,7 @@ func (m *migrateRun) forward(ctx context.Context, step migrationStep, v migratio
 			ok = m.switchConfig(ctx)
 		}
 		if !ok {
-			return m.afterFailure(ctx, s)
+			return m.afterFailure(ctx, s, attempt)
 		}
 	}
 	m.lines = append(m.lines, migrateNextSteps)
@@ -421,7 +421,7 @@ func (m *migrateRun) retire(ctx context.Context, attempt string) ([]byte, bool) 
 	inventory, err := m.target.inventory(ctx)
 	if err != nil {
 		m.fail("inventory", m.errText(err))
-		m.restore(ctx)
+		m.restore(ctx, attempt)
 		return nil, false
 	}
 	m.report("inventory", setup.StatusOK, "the new server holds every image and volume")
@@ -431,9 +431,9 @@ func (m *migrateRun) retire(ctx context.Context, attempt string) ([]byte, bool) 
 		return receipt, true
 	}
 	m.fail("retire", m.errText(err))
-	c, readErr := m.source.status(ctx, false)
+	c, readErr := m.sourceNow(ctx)
 	if readErr == nil && c.Phase == "parked" && c.Side == "source" && c.Attempt == attempt {
-		m.restore(ctx)
+		m.restore(ctx, attempt)
 		return nil, false
 	}
 	m.lines = append(m.lines, "stopped at: retire; "+migrateRunAgain)
@@ -548,14 +548,12 @@ func (m *migrateRun) switchConfig(ctx context.Context) bool {
 	return true
 }
 
-// afterFailure is the automatic restore range: before the fence the source is restored; after it the move only goes
-// forward on a re-run. Where retire failed, retire decided already.
-func (m *migrateRun) afterFailure(ctx context.Context, step migrationStep) bool {
+// afterFailure is the automatic restore range: before the fence the source's move of attempt is restored; after it the
+// move only goes forward on a re-run. Where retire failed, retire decided already.
+func (m *migrateRun) afterFailure(ctx context.Context, step migrationStep, attempt string) bool {
 	switch step {
 	case migratePark, migrateState, migratePull, migrateVolumes:
-		rctx, cancel := recoveryContext(ctx)
-		defer cancel()
-		m.restore(rctx)
+		m.restore(ctx, attempt)
 	default:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
 	}
@@ -572,8 +570,20 @@ func recoveryContext(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.WithoutCancel(ctx), migrateRecoveryBudget)
 }
 
-// restore runs the abort sequence after a failure before the fence, from what the source says now.
-func (m *migrateRun) restore(ctx context.Context) {
+// sourceNow reads the source's row on a context of its own, so a retire whose answer an interrupt cut is still judged
+// (review S8-F1).
+func (m *migrateRun) sourceNow(ctx context.Context) (api.HandoffStatus, error) {
+	ctx, cancel := recoveryContext(ctx)
+	defer cancel()
+	return m.source.status(ctx, false)
+}
+
+// restore runs the abort sequence after a failure before the fence, from what the source says now, on a context of its
+// own whatever ctx is (review S8-F1). It resumes only this run's move of attempt; with attempt empty, when the park this run
+// asked for did not answer as asked, the move the source holds is the one this run started.
+func (m *migrateRun) restore(ctx context.Context, attempt string) {
+	ctx, cancel := recoveryContext(ctx)
+	defer cancel()
 	c, err := m.source.status(ctx, false)
 	if err != nil {
 		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
@@ -584,7 +594,8 @@ func (m *migrateRun) restore(ctx context.Context) {
 	case c.Phase == "":
 		m.lines = append(m.lines, migrateRestored)
 		return
-	case c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked", "restoring"):
+	case c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked", "restoring") ||
+		attempt != "" && c.Attempt != attempt:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -324,5 +325,87 @@ func TestImportExitNeedsAnExplicitZero(t *testing.T) {
 		if err := importResult(bufio.NewReader(&frames), "secret-token"); (err == nil) != ok {
 			t.Errorf("exit frame %s: %v", payload, err)
 		}
+	}
+}
+
+// An interrupt during any request before the fence leaves the source running its apps again, and one after the fence
+// only goes forward. The restore, and the read that judges a retire whose answer was lost, run on a context of their own
+// whatever context they are given, and resume only the attempt this run parked (review S8-F1, second round).
+func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
+	// The requests of a move up to the fence: the source's through its retire, the target's through its inventory.
+	probe := newMoveHarness(t)
+	if !probe.newRun(false, false).run(context.Background()) {
+		t.Fatalf("the probe move failed: %s", probe.stepLine())
+	}
+	upTo := func(calls []string, last string) []string {
+		i := slices.Index(calls, last)
+		if i < 0 {
+			t.Fatalf("no %s in %q", last, calls)
+		}
+		return calls[:i+1]
+	}
+	type cutCase struct {
+		name    string
+		target  bool // the target's request, not the source's
+		at      int  // the request's position, from 1
+		after   bool // the route ran before the answer was lost
+		other   bool // meanwhile the source holds another attempt of a move, still parked
+		crossed bool // the fence was crossed
+	}
+	var cases []cutCase
+	for side, calls := range [][]string{upTo(probe.src.requests(), "POST handoff/retire"), upTo(probe.dst.requests(), "GET handoff/inventory")} {
+		for i, key := range calls {
+			for _, after := range []bool{false, true} {
+				crossed := side == 0 && after && key == "POST handoff/retire"
+				cases = append(cases, cutCase{name: fmt.Sprintf("%s %d %s after=%v", []string{"source", "target"}[side], i+1, key, after), target: side == 1, at: i + 1,
+					after: after, crossed: crossed})
+			}
+		}
+	}
+	srcRetire := len(upTo(probe.src.requests(), "POST handoff/retire"))
+	dstInventory := len(upTo(probe.dst.requests(), "GET handoff/inventory"))
+	dstPull := len(upTo(probe.dst.requests(), "POST handoff/images/pull"))
+	cases = append(cases, cutCase{name: "retire, another attempt parked", at: srcRetire, other: true},
+		cutCase{name: "inventory, another attempt parked", target: true, at: dstInventory, other: true},
+		cutCase{name: "pull, another attempt parked", target: true, at: dstPull, other: true})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := h.src
+			if tc.target {
+				f = h.dst
+			}
+			f.interruptAt, f.interruptAfter = tc.at, tc.after
+			f.interrupt = func() { // under f's lock
+				cancel() // Ctrl-C while the request is out
+				switch {
+				case tc.other && f == h.src:
+					h.src.row.Attempt = "00000000000000aa"
+				case tc.other:
+					h.src.locked(func() { h.src.row.Attempt = "00000000000000aa" })
+				}
+			}
+			m := h.newRun(false, false)
+			if m.run(ctx) {
+				t.Fatal("an interrupted move succeeded")
+			}
+			resumed := slices.Contains(posts(h.src), "POST handoff/resume")
+			h.src.locked(func() {
+				switch {
+				case tc.crossed:
+					if h.src.row.Phase != "moved" || resumed || !slices.Contains(m.lines, "stopped at: retire; "+migrateRunAgain) {
+						t.Errorf("after the fence: source %+v, resumed %v, lines %q", h.src.row, resumed, m.lines)
+					}
+				case tc.other:
+					if h.src.row.Phase != "parked" || resumed || slices.Contains(m.lines, migrateRestored) {
+						t.Errorf("another attempt: source %+v, resumed %v, lines %q", h.src.row, resumed, m.lines)
+					}
+				case h.src.row.Phase != "" || !h.src.running["web"] || !h.src.running["db"]:
+					t.Errorf("before the fence: source %+v running %v, lines %q", h.src.row, h.src.running, m.lines)
+				}
+			})
+		})
 	}
 }

@@ -53,6 +53,11 @@ type fakeMoveAgent struct {
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
+	// interrupt runs, under the lock, at the fake's interruptAt-th request (from 1), which then fails without an answer:
+	// before the route runs, or after it when interruptAfter is set. It runs once.
+	interrupt      func()
+	interruptAt    int
+	interruptAfter bool
 }
 
 func newFakeMoveAgent(t *testing.T, row api.HandoffStatus) *fakeMoveAgent {
@@ -126,7 +131,18 @@ func (f *fakeMoveAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.drop, f.down = "", f.downAfterDrop
 		panic(http.ErrAbortHandler)
 	}
+	cut := f.interrupt
+	if cut == nil || len(f.calls) != f.interruptAt {
+		cut = nil
+	} else if f.interrupt = nil; !f.interruptAfter {
+		cut()
+		panic(http.ErrAbortHandler)
+	}
 	f.serve(w, r, key, body)
+	if cut != nil {
+		cut()
+		panic(http.ErrAbortHandler)
+	}
 	if f.drop == key {
 		f.drop, f.down = "", f.downAfterDrop
 		panic(http.ErrAbortHandler)
