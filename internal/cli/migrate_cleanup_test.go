@@ -599,6 +599,8 @@ func TestCleanupRefusesAVolumeWithoutAnOutcome(t *testing.T) {
 		{"movable without status", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true}},
 		{"movable importing", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true, Status: "importing"}},
 		{"movable done", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true, Status: "done"}},
+		{"movable purged with a reason", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true, Reason: "created outside this environment", Status: "purged"}},
+		{"movable with a reason and no status", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true, Reason: "created outside this environment"}},
 		{"left with an outcome", api.HandoffVolumeStatus{Name: "shared", Reason: "created outside this environment", Status: "foreign"}},
 		{"left without a reason", api.HandoffVolumeStatus{Name: "shared"}},
 	} {
