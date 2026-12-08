@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -31,7 +32,8 @@ type recorded struct {
 }
 
 // fakeDocker is a Docker daemon on a loopback listener that records every request. It answers /v1.44/info with info,
-// status and, when infoLocation is set, that Location header, and anything else with 200 and an empty object.
+// status and, when infoLocation is set, that Location header; an inspect of a container, exec or volume from objects
+// (500 for one in broken, Docker's 404 for any other); and anything else with 200 and an empty object.
 type fakeDocker struct {
 	srv          *httptest.Server
 	mu           sync.Mutex
@@ -39,11 +41,92 @@ type fakeDocker struct {
 	infoStatus   int
 	info         string
 	infoLocation string
+	objects      map[string]fakeObject // "containers/NAME", "exec/NAME" or "volumes/NAME", for every name Docker resolves
+	broken       map[string]bool       // the same keys, whose inspect answers 500
+}
+
+// fakeObject is one object the fake Docker inspects: its full ID (a volume's is its name), its labels, and an exec's
+// container.
+type fakeObject struct {
+	id        string
+	labels    map[string]string
+	container string
+}
+
+// addContainer adds a container with its full ID, found by that ID and by names.
+func (d *fakeDocker) addContainer(id string, labels map[string]string, names ...string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, name := range append(names, id) {
+		d.objects["containers/"+name] = fakeObject{id: id, labels: labels}
+	}
+}
+
+// addExec adds an exec of container, found by its full ID and by names.
+func (d *fakeDocker) addExec(id, container string, names ...string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, name := range append(names, id) {
+		d.objects["exec/"+name] = fakeObject{id: id, container: container}
+	}
+}
+
+func (d *fakeDocker) addVolume(name string, labels map[string]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.objects["volumes/"+name] = fakeObject{id: name, labels: labels}
+}
+
+// addBroken makes the inspect of container name answer 500.
+func (d *fakeDocker) addBroken(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.broken["containers/"+name] = true
+}
+
+// inspect answers r when it inspects a container (GET /v1.44/containers/NAME/json), an exec (GET /v1.44/exec/NAME/json)
+// or a volume (GET /v1.44/volumes/NAME), as Docker would, and reports whether it did.
+func (d *fakeDocker) inspect(w http.ResponseWriter, r *http.Request) bool {
+	segs := strings.Split(r.URL.Path, "/")
+	if r.Method != http.MethodGet || len(segs) < 4 || segs[1] != "v1.44" {
+		return false
+	}
+	kind, name := segs[2], segs[3]
+	switch {
+	case len(segs) == 5 && (kind == "containers" || kind == "exec") && segs[4] == "json":
+	case len(segs) == 4 && kind == "volumes":
+	default:
+		return false
+	}
+	d.mu.Lock()
+	o, ok := d.objects[kind+"/"+name]
+	broken := d.broken[kind+"/"+name]
+	d.mu.Unlock()
+	var status int
+	var answer any
+	switch {
+	case broken:
+		status, answer = http.StatusInternalServerError, map[string]string{"message": "boom"}
+	case !ok:
+		missing := map[string]string{"containers": "No such container: " + name, "exec": "No such exec instance: " + name, "volumes": "get " + name + ": no such volume"}
+		status, answer = http.StatusNotFound, map[string]string{"message": missing[kind]}
+	case kind == "containers":
+		status, answer = http.StatusOK, map[string]any{"Id": o.id, "Name": "/" + name, "Config": map[string]any{"Labels": o.labels}}
+	case kind == "exec":
+		status, answer = http.StatusOK, map[string]any{"ID": o.id, "ContainerID": o.container, "Running": false}
+	default:
+		status, answer = http.StatusOK, map[string]any{"Name": o.id, "Driver": "local", "Labels": o.labels}
+	}
+	b, _ := json.Marshal(answer) // maps of strings and string maps always marshal
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b) // the test reads what the node made of it
+	return true
 }
 
 func newFakeDocker(t *testing.T) *fakeDocker {
 	t.Helper()
-	d := &fakeDocker{infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}
+	d := &fakeDocker{objects: map[string]fakeObject{}, broken: map[string]bool{}, infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}
 `}
 	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body) // a cut body shows in the recorded bytes, which the tests compare
@@ -57,6 +140,9 @@ func newFakeDocker(t *testing.T) *fakeDocker {
 			}
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, info) // the test reads what the node made of it
+			return
+		}
+		if d.inspect(w, r) {
 			return
 		}
 		_, _ = io.WriteString(w, "{}") // the test reads what the node made of it
@@ -89,12 +175,18 @@ func (h fakeHost) Read(context.Context) metrics.Host { return h.sample }
 
 func newTestHandler(t *testing.T, dial DialFunc, host metrics.HostReader) http.Handler {
 	t.Helper()
+	return newTestHandlerAt(t, dial, host, t.TempDir())
+}
+
+// newTestHandlerAt is a handler whose Compose root is root.
+func newTestHandlerAt(t *testing.T, dial DialFunc, host metrics.HostReader, root string) http.Handler {
+	t.Helper()
 	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
-	return Handler(f, allow, dial, host, engine.Compose{}, t.TempDir())
+	return Handler(f, allow, dial, host, engine.Compose{}, root)
 }
 
 // serve runs one request without a body through h and answers the recorded response.
@@ -226,5 +318,9 @@ func TestNodeAnswers502WhenDockerIsUnreachable(t *testing.T) {
 	h := newTestHandler(t, func(context.Context) (net.Conn, error) { return nil, errors.New("no socket") }, fakeHost{})
 	if w := serve(h, "GET", "/v1.44/containers/json", authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
 		t.Fatalf("Docker unreachable: %d %q", w.Code, w.Body)
+	}
+	// The scope check cannot read Docker either: that is not a refusal.
+	if w := serve(h, "POST", "/v1.44/containers/web/stop", authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
+		t.Errorf("scope check: %d %q", w.Code, w.Body)
 	}
 }

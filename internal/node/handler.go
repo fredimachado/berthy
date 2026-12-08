@@ -24,7 +24,7 @@ type DialFunc func(ctx context.Context) (net.Conn, error)
 // Handler serves one node: token check, then HelloPath, HostPath, ComposePath (4d), or a Docker request matched against
 // the allowlist. composeRoot is nodeproto.ComposeRoot in production and a temp dir in tests.
 func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) http.Handler {
-	_, _ = compose, composeRoot // 4d runs Compose; until then a Compose request is not a route
+	_ = compose // 4d runs Compose; until then a Compose request is not a route
 	// Every request to Docker gets its own connection, so nothing stays open on the socket between requests.
 	transport := &http.Transport{
 		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return docker(ctx) },
@@ -32,7 +32,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		// The proxy forwards bytes as Docker sent them; the transport must not ask for or undo compression.
 		DisableCompression: true,
 	}
-	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: transport, host: host}
+	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: transport, host: host, composeRoot: composeRoot}
 	n.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "docker", "docker"
@@ -53,6 +53,8 @@ type node struct {
 	hostMu sync.Mutex
 	host   metrics.HostReader
 	proxy  *httputil.ReverseProxy
+	// composeRoot holds a directory for each Compose project deployed on this node, which makes its objects Kedgr's.
+	composeRoot string
 }
 
 func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +70,17 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, n.readHost(r.Context()))
 		return
 	}
-	if _, _, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r)); !ok || formBody(r) {
+	route, id, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r))
+	if !ok || formBody(r) {
 		refuse(w, http.StatusForbidden, nodeproto.FaultRoute)
 		return
 	}
-	n.proxy.ServeHTTP(w, r)
+	forward, err := n.scoped(r, route, id)
+	if err != nil {
+		answerUnscoped(w, err)
+		return
+	}
+	n.proxy.ServeHTTP(w, forward)
 }
 
 // readHost reads one sample of the server, one request at a time.
