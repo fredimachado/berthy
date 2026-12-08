@@ -91,26 +91,38 @@ type Route struct {
 	Scope   Scope
 }
 
-// Allowlist is a validated route set.
+// Allowlist is a validated route set. It holds its own copy of the routes, so nothing outside it can change them.
 type Allowlist struct {
 	routes []Route
 }
 
 // NewAllowlist refuses a route whose scope is invalid, whose Path is empty or holds more than one {id}, an empty segment,
 // "." or "..", whose scope needs an {id} it lacks (or has one it must not), whose Version is not one of the protocol's (only
-// GET /version has none), whose Path starts with a version, or two routes that match the same request.
+// GET /version has none), whose Path starts with a version, or two routes that match the same request. It validates and
+// keeps a deep copy of routes.
 func NewAllowlist(routes []Route) (Allowlist, error) {
+	own := make([]Route, len(routes))
 	for i, r := range routes {
+		own[i] = r.clone()
+	}
+	for i, r := range own {
 		if err := r.check(); err != nil {
 			return Allowlist{}, fmt.Errorf("route %d (%s %s): %w", i, r.Method, strings.Join(r.Path, "/"), err)
 		}
-		for _, o := range routes[:i] {
+		for _, o := range own[:i] {
 			if r.overlaps(o) {
 				return Allowlist{}, fmt.Errorf("route %d (%s %s) matches the same request as another route", i, r.Method, strings.Join(r.Path, "/"))
 			}
 		}
 	}
-	return Allowlist{routes: routes}, nil
+	return Allowlist{routes: own}, nil
+}
+
+// clone copies r with its own Path and Query.
+func (r Route) clone() Route {
+	r.Path = slices.Clone(r.Path)
+	r.Query = slices.Clone(r.Query)
+	return r
 }
 
 // apiVersions are the Docker API version segments the protocol's routes use.
@@ -171,7 +183,8 @@ func (r Route) overlaps(o Route) bool {
 }
 
 // Match finds the route of a request by its method, its escaped path (never the decoded one), its raw query, and whether
-// it asks to upgrade the connection. It answers the route and the {id}, unescaped once and valid for the route's scope.
+// it asks to upgrade the connection. It answers a copy of the route and the {id}, unescaped once and valid for the route's
+// scope.
 //
 // The path splits on "/". An empty segment, or a segment that is "." or ".." escaped or not, refuses. The first segment is
 // the route's Version, except for /version. Every literal segment equals the route's byte for byte, so an escape in it
@@ -197,7 +210,7 @@ func (a Allowlist) Match(method, escapedPath, rawQuery string, upgrade bool) (Ro
 		if (upgrade && !r.Upgrade) || !r.allowsQuery(rawQuery) {
 			return Route{}, "", false
 		}
-		return r, id, true
+		return r.clone(), id, true
 	}
 	return Route{}, "", false
 }

@@ -67,6 +67,55 @@ func TestAllowlistRefusesInvalidRoutes(t *testing.T) {
 	}
 }
 
+// TestAllowlistOwnsItsRoutes checks that neither the slice given to NewAllowlist nor a route Match answers can change
+// what the allowlist matches afterwards.
+func TestAllowlistOwnsItsRoutes(t *testing.T) {
+	newRoutes := func() []nodeproto.Route {
+		return []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"containers", "json"}, Query: []string{"all"}, Scope: nodeproto.ScopeRead}}
+	}
+	matches := func(allow nodeproto.Allowlist, path, query string) bool {
+		_, _, ok := allow.Match("GET", path, query, false)
+		return ok
+	}
+	unchanged := func(t *testing.T, allow nodeproto.Allowlist) {
+		t.Helper()
+		if !matches(allow, "/v1.44/containers/json", "all=1") {
+			t.Error("the allowlist no longer matches GET /v1.44/containers/json?all=1")
+		}
+		if matches(allow, "/v1.44/swarm/json", "") {
+			t.Error("the allowlist matches GET /v1.44/swarm/json")
+		}
+		if matches(allow, "/v1.44/containers/json", "size=1") {
+			t.Error("the allowlist matches the query key size")
+		}
+	}
+
+	t.Run("constructor input", func(t *testing.T) {
+		routes := newRoutes()
+		allow, err := nodeproto.NewAllowlist(routes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes[0].Path[0] = "swarm"
+		routes[0].Query[0] = "size"
+		routes[0].Upgrade = true
+		unchanged(t, allow)
+	})
+	t.Run("match result", func(t *testing.T) {
+		allow, err := nodeproto.NewAllowlist(newRoutes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _, ok := allow.Match("GET", "/v1.44/containers/json", "all=1", false)
+		if !ok {
+			t.Fatal("no match for GET /v1.44/containers/json?all=1")
+		}
+		r.Path[0] = "swarm"
+		r.Query[0] = "size"
+		unchanged(t, allow)
+	})
+}
+
 func TestAllowlistMatchesUpgrade(t *testing.T) {
 	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
 	if err != nil {
