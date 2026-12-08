@@ -178,11 +178,20 @@ func TestConfigSwitchOrderAndRetries(t *testing.T) {
 			t.Fatalf("switch = %s %q %v", status, warning, err)
 		}
 	})
+	// A token from the variable is not saved for the new address, but the credential stored for the old one is removed once
+	// the configuration names the new server, and a failed removal only warns (review S8-F7).
 	t.Run("a token from the variable", func(t *testing.T) {
 		path, src, store, seen := setupCase(t)
 		src.source = agentclient.TokenFromEnv
-		if _, _, warning, err := switchMigrateConfig(path, id, src, addrB, false); err != nil || warning != "" || len(*seen) != 0 || store.Len() != 1 {
-			t.Fatalf("switch: %q %v, store calls %q", warning, err, *seen)
+		_, _, warning, err := switchMigrateConfig(path, id, src, addrB, false)
+		if err != nil || warning != "" || strings.Join(*seen, " ") != "http://"+addrB || store.Len() != 0 {
+			t.Fatalf("switch: %q %v, store calls %q, %d stored", warning, err, *seen, store.Len())
+		}
+		path, src, store, _ = setupCase(t)
+		src.source = agentclient.TokenFromEnv
+		store.DeleteErr = errors.New("locked")
+		if status, _, warning, err := switchMigrateConfig(path, id, src, addrB, false); err != nil || status != setup.StatusChanged || warning != migrateTokenLeft {
+			t.Fatalf("switch = %s %q %v", status, warning, err)
 		}
 	})
 	for _, dry := range []bool{false, true} {

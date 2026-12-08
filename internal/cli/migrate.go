@@ -399,7 +399,8 @@ func migrateKeyCopy(id scope.ID, keyID string) (string, bool, error) {
 	return filepath.Join(home, ".kedgr", "keys", keycopy.FileName(id, keyID)), true, nil
 }
 
-// switchMigrateConfig is step 15: the CLI entry names the new server, and a stored token moves with it (C39-5).
+// switchMigrateConfig is step 15: the CLI entry names the new server, a stored token moves with it, and a credential
+// stored for the old address is removed (C39-5).
 func switchMigrateConfig(path string, id scope.ID, src migrateSourceEntry, addr string, dry bool) (string, string, string, error) {
 	if src.addr == addr {
 		return setup.StatusOK, "the CLI configuration names the new server", "", nil
@@ -426,8 +427,10 @@ func switchMigrateConfig(path string, id scope.ID, src migrateSourceEntry, addr 
 	if err := agentclient.WriteConfig(path, c); err != nil {
 		return "", "", "", fmt.Errorf("writing the CLI configuration: %w", err)
 	}
+	// The old address's credential is stale once the configuration names the new server, wherever this run's token came
+	// from: a token from the variable can hide one stored earlier (review S8-F7).
 	warning := ""
-	if stored && oldKey != newKey {
+	if src.store != nil && oldKey != newKey {
 		if _, err := src.store.Delete(oldKey); err != nil {
 			warning = migrateTokenLeft
 		}
