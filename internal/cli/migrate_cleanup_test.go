@@ -547,3 +547,30 @@ func TestCleanupNeedsATokenOnlyToAskTheAgent(t *testing.T) {
 		}
 	})
 }
+
+// A dry run of a moved copy's cleanup stops after the purge it would ask, and says what would follow: the copy's removal on
+// a server that keeps other environments, or the agent's retirement on its last one. It changes nothing (review S9-F5).
+func TestCleanupDryRunPreviewsRemovalOrDecommission(t *testing.T) {
+	for _, tc := range []struct {
+		last bool
+		want string
+	}{
+		{false, "remove: would remove shop/dev from this server after the purge"},
+		{true, "decommission: would retire this server's agent after the purge: stop and disable kedgr.service, move agent.json aside, and remove shop/dev"},
+	} {
+		t.Run(fmt.Sprintf("last=%v", tc.last), func(t *testing.T) {
+			h := newCleanupHarness(t, tc.last)
+			code, r := h.run("--dry-run")
+			if code != 0 || !r.OK || len(r.Steps) == 0 {
+				t.Fatalf("exit %d, %s", code, failure(r))
+			}
+			final := r.Steps[len(r.Steps)-1]
+			if got := final.Step + ": " + final.Detail; got != tc.want || final.Status != setup.StatusWouldChange {
+				t.Fatalf("last step %q (%s), want %q", got, final.Status, tc.want)
+			}
+			if len(h.srv.Mutations) != 0 || slices.Contains(h.agent.requests(), "POST handoff/purge") {
+				t.Fatalf("mutations %q, agent requests %q", h.srv.Mutations, h.agent.requests())
+			}
+		})
+	}
+}

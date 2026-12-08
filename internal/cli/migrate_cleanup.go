@@ -162,8 +162,13 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 		return false
 	}
 	if purge && c.s.DryRun {
-		// The removal refuses a copy the purge has not cleared, so a dry run cannot preview it yet.
-		c.show(setup.StepResult{Step: "remove", Status: setup.StatusWouldChange, Detail: "would remove " + c.id.String() + " from this server after the purge"})
+		// The removal refuses a copy the purge has not cleared, so a dry run cannot run its steps yet; it says which path
+		// the live run takes (review S9-F5).
+		preview := setup.StepResult{Step: "remove", Status: setup.StatusWouldChange, Detail: "would remove " + c.id.String() + " from this server after the purge"}
+		if found.OnlyHosted {
+			preview.Step, preview.Detail = "decommission", "would retire this server's agent after the purge: stop and disable kedgr.service, move agent.json aside, and remove "+c.id.String()
+		}
+		c.show(preview)
 		return true
 	}
 	if found.OnlyHosted {
