@@ -276,17 +276,16 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	if cmd.manifestProject {
 		sel.ManifestDir = f.dir
 	}
+	if f.cleanup {
+		return runCleanup(ctx, cmd, path, sel, out, errout)
+	}
 	src, err := migrateSource(ctx, path, sel)
 	if err != nil {
 		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
 		return 1
 	}
 	id := scope.ID{Project: src.target.Project, Environment: src.target.Env}
-	where := "from " + src.target.Base.Host
-	if f.cleanup {
-		where = "on " + cmd.host
-	}
-	printBanner(errout, id, where, cmd.envFromVariable, !f.asJSON)
+	printBanner(errout, id, "from "+src.target.Base.Host, cmd.envFromVariable, !f.asJSON)
 
 	report := migrateReport{Project: id.Project, Environment: id.Environment, DryRun: f.dry, Abort: f.abort, Steps: []setup.StepResult{}}
 	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
@@ -299,22 +298,6 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		if !f.asJSON {
 			progress.Finish(out, r, words)
 		}
-	}
-	if f.cleanup {
-		c, err := newCleanupRun(cmd, id, src, show, progress.Start, errout)
-		if err != nil {
-			progress.Close()
-			printRefusal(errout, terminalSafe(redactSecretText(err.Error(), src.target.Token)), !f.asJSON)
-			return 1
-		}
-		report.Cleanup = true
-		report.OK = c.run(ctx)
-		progress.Close()
-		report.StoppedAt = c.failed
-		for _, line := range c.lines {
-			report.Messages = append(report.Messages, terminalSafe(line))
-		}
-		return finishMigrateReport(out, errout, report, f.asJSON, cmd.selector, src.target.Token)
 	}
 	m := &migrateRun{
 		id: id, source: handoffAgent{c: agentclient.NewHTTPClient(), t: src.target}, srcAddr: src.addr, selector: cmd.selector,

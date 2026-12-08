@@ -476,3 +476,74 @@ func TestCleanupNamesKeptVolumes(t *testing.T) {
 		})
 	}
 }
+
+// noEntry leaves the local CLI configuration without shop/dev, or without any file, and the token variable unset.
+func (h *cleanupHarness) noEntry(file bool) {
+	h.t.Helper()
+	if !file {
+		if err := os.Remove(h.config); err != nil {
+			h.t.Fatal(err)
+		}
+	} else if err := os.WriteFile(h.config, []byte(`{"projects":{}}`), 0600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Setenv("CLEANUP_TOKEN", "")
+}
+
+// Cleanup resolves the environment from --project and -e without credentials, reads the records and probes the server
+// first, and needs the local entry's token only to ask the old agent: an already clean server, or a recorded
+// decommission whose agent is stopped, needs no entry; a purge without a token is refused with fixed text before any
+// request (review S9-F3).
+func TestCleanupNeedsATokenOnlyToAskTheAgent(t *testing.T) {
+	id := scope.ID{Project: "shop", Environment: "dev"}
+	for _, file := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clean server, config file %v", file), func(t *testing.T) {
+			h := newCleanupHarness(t, false)
+			h.srv.Locked(func(s *setuptest.Server) { s.Config, s.StateDB = nil, false })
+			h.noEntry(file)
+			code, r := h.run()
+			if code != 0 || !slices.Contains(r.Messages, cleanupNothing(id)) {
+				t.Fatalf("exit %d, messages %q, %s", code, r.Messages, failure(r))
+			}
+			if len(h.agent.requests()) != 0 {
+				t.Fatalf("agent requests %q", h.agent.requests())
+			}
+		})
+		t.Run(fmt.Sprintf("recorded decommission, agent stopped, config file %v", file), func(t *testing.T) {
+			h := newCleanupHarness(t, true)
+			h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = 2 }) // the agent service is stopped
+			if code, _ := h.run(); code != 1 {
+				t.Fatalf("the cut cleanup exited %d", code)
+			}
+			h.agent.locked(func() { h.agent.down = true })
+			h.noEntry(file)
+			if code, r := h.run(); code != 0 {
+				t.Fatalf("the resumed decommission failed: %s", failure(r))
+			}
+			h.converged(true)
+		})
+		t.Run(fmt.Sprintf("purge without a token, config file %v", file), func(t *testing.T) {
+			h := newCleanupHarness(t, false)
+			h.noEntry(file)
+			code, r := h.run()
+			const want = "check: cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
+			if code != 1 || failure(r) != want {
+				t.Fatalf("exit %d, failure %q", code, failure(r))
+			}
+			if len(h.agent.requests()) != 0 || len(h.srv.Mutations) != 0 {
+				t.Fatalf("agent requests %q, mutations %q", h.agent.requests(), h.srv.Mutations)
+			}
+		})
+	}
+	t.Run("token variable unset", func(t *testing.T) {
+		h := newCleanupHarness(t, false)
+		t.Setenv("CLEANUP_TOKEN", "")
+		code, r := h.run()
+		if code != 1 || !strings.HasPrefix(failure(r), "check: cleanup needs this environment's token") {
+			t.Fatalf("exit %d, failure %q", code, failure(r))
+		}
+		if len(h.agent.requests()) != 0 || len(h.srv.Mutations) != 0 {
+			t.Fatalf("agent requests %q, mutations %q", h.agent.requests(), h.srv.Mutations)
+		}
+	})
+}

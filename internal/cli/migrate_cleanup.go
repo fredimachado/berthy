@@ -18,6 +18,7 @@ import (
 const (
 	cleanupKeptVolume  = "kept: this volume was replaced after the move"
 	cleanupKeptUnknown = "could not read which volumes the purge kept, so nothing was removed: run kedgr migrate --cleanup again"
+	cleanupNeedsToken  = "cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
 )
 
 func cleanupNothing(id scope.ID) string {
@@ -37,7 +38,7 @@ func cleanupNotMoved(id scope.ID) error {
 type cleanupRun struct {
 	id    scope.ID
 	s     *setup.Session
-	agent func(listen string) handoffAgent // the old server's agent at its agent.json address, with the local entry's token
+	agent func(listen string) (handoffAgent, error) // the old server's agent at its agent.json address, with the local entry's token
 	show  func(setup.StepResult)
 	// What the run found and left to say.
 	failed string
@@ -140,7 +141,11 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 			if s.DryRun {
 				return setup.StatusWouldChange, "would remove the volumes the move copied", nil
 			}
-			if err := c.agent(found.Listen).purge(ctx, found.Probe.Handoff.Attempt); err != nil {
+			a, err := c.agent(found.Listen)
+			if err != nil {
+				return "", "", err
+			}
+			if err := a.purge(ctx, found.Probe.Handoff.Attempt); err != nil {
 				return "", "", err
 			}
 			status, detail = setup.StatusChanged, "removed the volumes the move copied"
@@ -188,7 +193,11 @@ func cleanupDecision(id scope.ID, p state.HandoffProbe) (bool, error) {
 // completed refuses a moved copy whose agent does not hold the new server's completion of the move the state names. The
 // state helper's line carries no completion, so the agent is asked (GET handoff), which changes nothing.
 func (c *cleanupRun) completed(ctx context.Context, found setup.CleanupCopy) error {
-	st, err := c.agent(found.Listen).status(ctx, false)
+	a, err := c.agent(found.Listen)
+	if err != nil {
+		return err
+	}
+	st, err := a.status(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -201,7 +210,11 @@ func (c *cleanupRun) completed(ctx context.Context, found setup.CleanupCopy) err
 // keptVolumes reads from the old server's agent the volumes the cleared move kept. Anything but the cleared move of the
 // attempt the state names is refused, before cleanup removes anything.
 func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) ([]string, error) {
-	st, err := c.agent(found.Listen).status(ctx, false)
+	a, err := c.agent(found.Listen)
+	if err != nil {
+		return nil, err
+	}
+	st, err := a.status(ctx, false)
 	if err != nil || st.Side != "source" || st.Phase != "cleared" || st.Attempt != found.Probe.Handoff.Attempt {
 		return nil, errors.New(cleanupKeptUnknown)
 	}
@@ -252,9 +265,78 @@ func (a handoffAgent) purge(ctx context.Context, attempt string) error {
 	return a.call(ctx, http.MethodPost, "handoff/purge", "", api.HandoffAttempt{Attempt: attempt}, nil)
 }
 
-// newCleanupRun reaches the old server the command selected. The purge request carries the token the local entry
-// resolves: the move carried the tokens, so it is valid on the old server too.
-func newCleanupRun(cmd migrateCommand, id scope.ID, src migrateSourceEntry, show func(setup.StepResult), started func(string),
+// runCleanup is kedgr migrate --cleanup. The environment is resolved without credentials, and the local entry's token only
+// when the run asks the old server's agent (review S9-F3): the move carried the tokens, so it is valid there too.
+func runCleanup(ctx context.Context, cmd migrateCommand, path string, sel agentclient.Selector, out, errout io.Writer) int {
+	f := cmd.f
+	id, err := cleanupIdentity(cmd, path, sel)
+	if err != nil {
+		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
+		return 1
+	}
+	printBanner(errout, id, "on "+cmd.host, cmd.envFromVariable, !f.asJSON)
+	report := migrateReport{Project: id.Project, Environment: id.Environment, DryRun: f.dry, Cleanup: true, Steps: []setup.StepResult{}}
+	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
+	words := !f.verbose && stderrTerminal(out)
+	token := ""
+	// Every step's detail is redacted with the token once it is resolved, as a move's are (review S8-F6).
+	show := func(r setup.StepResult) {
+		r.Detail = redactSecretText(r.Detail, token)
+		report.Steps = append(report.Steps, r)
+		if !f.asJSON {
+			progress.Finish(out, r, words)
+		}
+	}
+	sel.Project = id.Project
+	resolve := func() (string, error) {
+		if token == "" {
+			src, err := migrateSource(ctx, path, sel)
+			if err != nil || src.target.Token == "" {
+				return "", errors.New(cleanupNeedsToken)
+			}
+			token = src.target.Token
+		}
+		return token, nil
+	}
+	c, err := newCleanupRun(cmd, id, resolve, show, progress.Start, errout)
+	if err != nil {
+		progress.Close()
+		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
+		return 1
+	}
+	report.OK = c.run(ctx)
+	progress.Close()
+	report.StoppedAt = c.failed
+	for _, line := range c.lines {
+		report.Messages = append(report.Messages, terminalSafe(line))
+	}
+	return finishMigrateReport(out, errout, report, f.asJSON, cmd.selector, token)
+}
+
+// cleanupIdentity is the environment cleanup works on: -e with --project or the manifest's project, which need no local
+// entry, or else the one project whose local entry has that environment.
+func cleanupIdentity(cmd migrateCommand, path string, sel agentclient.Selector) (scope.ID, error) {
+	project := cmd.f.project
+	if project == "" && cmd.manifest != nil {
+		project = cmd.manifest.Project
+	}
+	if project == "" {
+		details, err := agentclient.InspectTarget(agentclient.ChoiceValue{Value: path}, sel, "")
+		if err != nil {
+			return scope.ID{}, err
+		}
+		project = details.Project.Value
+	}
+	id := scope.ID{Project: project, Environment: cmd.f.env}
+	if !scope.ValidProject(id.Project) || !scope.ValidEnvironment(id.Environment) {
+		return scope.ID{}, errors.New("cleanup requires a valid project and environment")
+	}
+	return id, id.CheckLength()
+}
+
+// newCleanupRun reaches the old server the command selected. token resolves the local entry's token when the run first
+// asks the old server's agent.
+func newCleanupRun(cmd migrateCommand, id scope.ID, token func() (string, error), show func(setup.StepResult), started func(string),
 	errout io.Writer) (*cleanupRun, error) {
 	runner, err := newSetupRunner(cmd.host, false)
 	if err != nil {
@@ -266,6 +348,12 @@ func newCleanupRun(cmd migrateCommand, id scope.ID, src migrateSourceEntry, show
 		s.Log = setupCommandLog(errout, cmd.f.asJSON)
 		s.R = setup.Recording(runner, s.Log)
 	}
-	token := src.target.Token
-	return &cleanupRun{id: id, s: s, show: show, agent: func(listen string) handoffAgent { return cleanupAgent(id, token, listen) }}, nil
+	agent := func(listen string) (handoffAgent, error) {
+		t, err := token()
+		if err != nil {
+			return handoffAgent{}, err
+		}
+		return cleanupAgent(id, t, listen), nil
+	}
+	return &cleanupRun{id: id, s: s, show: show, agent: agent}, nil
 }
