@@ -66,6 +66,8 @@ type migrateRun struct {
 	abort    bool
 	dry      bool
 	keyCopy  func(keyID string) (path string, ok bool, err error)
+	// destination resolves the selected server once the run needs it; a *migrateUsageError when it cannot (review S8-F2).
+	destination func() error
 	// server makes the selected server's session once a run needs it, for the environment c describes: its network and
 	// whether it is protected, which the install writes into the agent's configuration there.
 	server   func(c api.HandoffStatus, keyFile string) (migrateServer, error)
@@ -89,7 +91,7 @@ type migrateRun struct {
 }
 
 // migrateUsageError is a command-line mistake found only once the run knows it needs a destination: with no --host or
-// --server, and no single server in the manifest, only row 0 can run (A8-23).
+// --server, only row 0 can run (A8-23), and --server must name a server of the manifest.
 type migrateUsageError struct{ text string }
 
 func (e *migrateUsageError) Error() string { return e.text }
@@ -152,7 +154,16 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	switch {
 	case decided && step == migrateFinish:
 		return m.finishHere(ctx)
-	case m.abort:
+	}
+	if err := m.destination(); err != nil {
+		var usage *migrateUsageError
+		if errors.As(err, &usage) {
+			m.usage = usage
+			return false
+		}
+		return m.fail("destination", m.errText(err))
+	}
+	if m.abort {
 		return m.runAbort(ctx, step)
 	}
 	if !m.keyStep() {
@@ -249,11 +260,6 @@ func (m *migrateRun) probe(ctx context.Context, v *migrationView) bool {
 		return m.fail("key_copy", migrateNoKeyCopy)
 	}
 	if m.srv, err = m.server(m.c, keyFile); err != nil {
-		var usage *migrateUsageError
-		if errors.As(err, &usage) {
-			m.usage = usage
-			return false
-		}
 		return m.fail("connect", m.errText(err))
 	}
 	selected, held, ok := m.srv.probe(ctx)

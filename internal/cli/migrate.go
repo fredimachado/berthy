@@ -60,18 +60,41 @@ func migrateFlagSet(f *migrateFlags, errout io.Writer) *flag.FlagSet {
 	return fset
 }
 
-// migrateCommand is a kedgr migrate command line once it is checked: where the selected server is, or why it cannot be
-// found, which only a run that needs it reports (A8-23).
+// migrateCommand is a kedgr migrate command line once it is checked. The selected server is resolved only once a run needs
+// it (destination), so a run that needs none, such as row 0, is not stopped by it (A8-23, review S8-F2).
 type migrateCommand struct {
 	f               migrateFlags
 	envFromVariable bool
 	selector        string // the destination flag given, "--host" or "--server", or ""
-	host            string
-	noDestination   error
+	host            string // the selected server's SSH destination, once resolved
+	manifest        *manifest.Manifest
 	listenIP        net.IP
 	listenPort      int
 	defaultListenIP net.IP
 	manifestProject bool // the project may come from the manifest in --manifest-dir
+}
+
+// errNoDestination is a run that needs the selected server without --host or --server.
+var errNoDestination = &migrateUsageError{text: "migrate needs --host USER@SERVER or --server NAME"}
+
+// destination resolves the selected server once a run needs it: --host as given, or --server's entry in the manifest. One
+// server in the manifest is not taken without --server, as the usage says. A failure is a usage mistake (review S8-F2).
+func (c *migrateCommand) destination() error {
+	switch c.selector {
+	case "--host":
+		return nil
+	case "--server":
+		dest, err := setupDestination(c.manifest, c.f.env, c.f.server, true)
+		if err != nil {
+			return &migrateUsageError{text: err.Error()}
+		}
+		c.host = dest.SSH
+		if dest.Address != "" {
+			c.defaultListenIP = net.ParseIP(dest.Address)
+		}
+		return nil
+	}
+	return errNoDestination
 }
 
 // parseMigrate checks the command line and the manifest, before any configuration, credential or request (AGENTS.md). It
@@ -119,6 +142,8 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		return usage("invalid --host %q: use USER@SERVER or SERVER", f.host)
 	case f.abort && moveOnly != "":
 		return usage("--%s cannot be used with --abort", moveOnly)
+	case f.abort && !hostGiven && !serverGiven:
+		return usage("migrate --abort needs --host USER@SERVER or --server NAME")
 	case f.project != "" && !scope.ValidProject(f.project):
 		return usage("invalid --project %q", f.project)
 	}
@@ -141,27 +166,12 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
 		return migrateCommand{}, 1
 	}
-	c.manifestProject = m != nil
+	c.manifestProject, c.manifest = m != nil, m
 	switch {
 	case hostGiven:
 		c.selector, c.host = "--host", f.host
-	case serverGiven || m != nil && len(m.Servers) > 0:
-		dest, err := setupDestination(m, f.env, f.server, serverGiven)
-		if err != nil {
-			return usage("%v", err)
-		}
-		if serverGiven {
-			c.selector = "--server"
-		}
-		c.host = dest.SSH
-		if dest.Address != "" {
-			c.defaultListenIP = net.ParseIP(dest.Address)
-		}
-	case f.abort:
-		return usage("migrate --abort needs --host USER@SERVER or --server NAME")
-	default:
-		// Only a run that finishes an arrival on the configured agent goes on without one (A8-23).
-		c.noDestination = errors.New("migrate needs --host USER@SERVER or --server NAME")
+	case serverGiven:
+		c.selector = "--server"
 	}
 	return c, 0
 }
@@ -226,11 +236,9 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	m := &migrateRun{
 		id: id, source: handoffAgent{c: agentclient.NewHTTPClient(), t: src.target}, srcAddr: src.addr, selector: cmd.selector,
 		abort: f.abort, dry: f.dry,
-		keyCopy: func(keyID string) (string, bool, error) { return migrateKeyCopy(id, keyID) },
+		keyCopy:     func(keyID string) (string, bool, error) { return migrateKeyCopy(id, keyID) },
+		destination: cmd.destination,
 		server: func(c api.HandoffStatus, keyFile string) (migrateServer, error) {
-			if cmd.noDestination != nil {
-				return nil, &migrateUsageError{text: cmd.noDestination.Error()}
-			}
 			runner, err := newSetupRunner(cmd.host, false)
 			if err != nil {
 				return nil, err

@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,3 +61,85 @@ func TestRecoveryContextHasItsOwnDeadline(t *testing.T) {
 }
 
 type recoveryKey struct{}
+
+// manifestWithServers is a manifest directory for project shop listing the servers named, each "NAME ssh ADDRESS".
+func manifestWithServers(t *testing.T, servers ...string) string {
+	t.Helper()
+	dir := projectDir(t)
+	text := ""
+	for _, s := range servers {
+		f := strings.Fields(s)
+		text += "  " + f[0] + ":\n    ssh: " + f[1] + "\n    address: " + f[2] + "\n"
+	}
+	if text != "" {
+		data, err := os.ReadFile(filepath.Join(dir, "kedgr.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), append(data, "servers:\n"+text...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// The destination is resolved after step 1 shows the run needs one, and before the key copy is checked. Only --host or
+// --server selects it, as the usage says: one server in the manifest is not taken silently, and several do not stop a run
+// that needs none. --abort needs a selector before anything is read (review S8-F2).
+func TestMigrateDestinationSelection(t *testing.T) {
+	const needs = "migrate needs --host USER@SERVER or --server NAME"
+	arrived := func(src *fakeMoveAgent) {
+		src.row.Phase, src.row.Side, src.row.Attempt, src.row.From, src.row.To = "arrived", "target", moveAttempt, addrA, src.addr()
+		src.row.Apps[0].Target, src.row.Apps[1].Target = 3, 5
+	}
+	for _, tc := range []struct {
+		name    string
+		servers []string
+		args    []string
+		row0    bool // the configured agent holds an unsealed arrival
+		noKey   bool // this machine has no key copy
+		code    int
+		text    string // in stderr for exit 2, in stdout otherwise
+		host    string // the host the setup runner was made for, or ""
+		asked   bool   // the configured agent was asked
+	}{
+		{"no servers, no key copy", nil, nil, false, true, 2, needs, "", true},
+		{"one server, no selector", []string{"b ops@b 10.0.0.2"}, nil, false, false, 2, needs, "", true},
+		{"several servers, row 0", []string{"b ops@b 10.0.0.2", "c ops@c 10.0.0.3"}, nil, true, false, 0, migrateRowZeroLine, "", true},
+		{"several servers, a new move", []string{"b ops@b 10.0.0.2", "c ops@c 10.0.0.3"}, nil, false, false, 2, needs, "", true},
+		{"--server names one", []string{"b ops@b 10.0.0.2", "c ops@c 10.0.0.3"}, []string{"--server", "c"}, false, false, 1, "", "ops@c", true},
+		{"--server names none", []string{"b ops@b 10.0.0.2"}, []string{"--server", "x"}, false, false, 2, "x", "", true},
+		{"--server without servers", nil, []string{"--server", "x"}, false, false, 2, "lists no servers", "", true},
+		{"--abort without a selector", []string{"b ops@b 10.0.0.2"}, []string{"--abort"}, false, false, 2, "migrate --abort needs --host USER@SERVER or --server NAME", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, srv, cfg := migrateCommandFixture(t, movingRow())
+			made := withSetupRunner(t, srv)
+			if tc.row0 {
+				arrived(src)
+			}
+			if tc.noKey {
+				empty := t.TempDir()
+				KeyHome = func() (string, error) { return empty, nil }
+			}
+			args := append([]string{"-e", "dev", "--config", cfg, "--manifest-dir", manifestWithServers(t, tc.servers...)}, tc.args...)
+			code, out, errs := runMigrateCmd(args...)
+			where := out
+			if code == 2 {
+				where = errs
+				if !strings.Contains(errs, migrateUsage) {
+					t.Errorf("no usage line: %q", errs)
+				}
+			}
+			if code != tc.code || !strings.Contains(where, tc.text) {
+				t.Fatalf("exit %d, want %d with %q\nstdout %s\nstderr %s", code, tc.code, tc.text, out, errs)
+			}
+			if host, _ := made[0].(string); host != tc.host {
+				t.Fatalf("setup runner made for %q, want %q", host, tc.host)
+			}
+			if asked := len(src.requests()) != 0; asked != tc.asked {
+				t.Fatalf("configured agent asked %v: %q", asked, src.requests())
+			}
+		})
+	}
+}

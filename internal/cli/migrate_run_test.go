@@ -112,6 +112,7 @@ func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
 	return &migrateRun{
 		id: scope.ID{Project: "shop", Environment: "dev"}, source: h.configured.agent(), srcAddr: h.configured.addr(), selector: "--host",
 		abort: abort, dry: dry,
+		destination: func() error { return nil },
 		keyCopy: func(keyID string) (string, bool, error) {
 			return "/home/op/.kedgr/keys/shop-dev-" + keyID, keyID == "c42f09266aabacab", nil
 		},

@@ -56,7 +56,7 @@ func TestMigrateUsageErrors(t *testing.T) {
 		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--binary", "k"}, "--binary cannot be used with --abort"},
 		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--no-install-docker"}, "--no-install-docker cannot be used with --abort"},
 		{[]string{"-e", "dev", "--abort"}, "migrate --abort needs --host USER@SERVER or --server NAME"},
-		{[]string{"-e", "dev", "--server", "b"}, "lists no servers"},
+		{[]string{"-e", "dev", "--abort", "--manifest-dir", manifestWithServers(t, "b ops@b 10.0.0.2")}, "migrate --abort needs --host USER@SERVER or --server NAME"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			code, out, errs := runMigrateCmd(append(tc.args, "--config", missing, "--manifest-dir", empty)...)
@@ -410,26 +410,25 @@ func TestMigrateSessionOptions(t *testing.T) {
 	}
 }
 
-// The destination comes from --server, or from the manifest's only server; the selector names the flag the operator gave.
+// The destination is resolved only when a run needs it: --server from the manifest, with its address as the default
+// listen IP, and never the manifest's only server without --server (review S8-F2).
 func TestMigrateDestinationFromTheManifest(t *testing.T) {
-	dir := projectDir(t)
-	data, err := os.ReadFile(filepath.Join(dir, "kedgr.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), append(data, "servers:\n  b:\n    ssh: ops@b\n    address: 10.0.0.2\n"...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dir := manifestWithServers(t, "b ops@b 10.0.0.2")
 	for _, tc := range []struct {
 		args     []string
 		selector string
+		host     string
+		err      error
 	}{
-		{[]string{"--server", "b"}, "--server"},
-		{nil, ""},
+		{[]string{"--server", "b"}, "--server", "ops@b", nil},
+		{nil, "", "", errNoDestination},
 	} {
 		cmd, code := parseMigrate(append([]string{"-e", "dev", "--manifest-dir", dir}, tc.args...), io.Discard)
-		if code != 0 || cmd.host != "ops@b" || cmd.selector != tc.selector || cmd.defaultListenIP.String() != "10.0.0.2" || cmd.noDestination != nil {
+		if code != 0 || cmd.host != "" || cmd.selector != tc.selector {
 			t.Fatalf("%v: exit %d, command %+v", tc.args, code, cmd)
+		}
+		if err := cmd.destination(); err != tc.err || cmd.host != tc.host || tc.host != "" && cmd.defaultListenIP.String() != "10.0.0.2" {
+			t.Fatalf("%v: destination %v, command %+v", tc.args, err, cmd)
 		}
 	}
 }
