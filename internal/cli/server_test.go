@@ -59,6 +59,19 @@ func TestServerListPrintsTheAgentsJSON(t *testing.T) {
 	}
 }
 
+// TestServerListReadsOnlyExactMembers checks that a member whose name differs from a field's only in case does not stand
+// in for it: the table shows the server's own name and role.
+func TestServerListReadsOnlyExactMembers(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	body := `[{"name":"desktop","NAME":"spoofed","role":"manager","Role":"worker","agent":true}]`
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+	defer agent.Close()
+	code, out, errs := runCLI("server", "list", "-e", "dev", "--config", ingressCLIConfig(t, agent.URL))
+	if code != 0 || errs != "" || !strings.Contains(out, "desktop") || !strings.Contains(out, "manager (agent)") || strings.Contains(out, "spoofed") || strings.Contains(out, "worker") {
+		t.Fatalf("server list exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
 func TestServerListMarksTerminalControlInCells(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	agent, _ := serversAgent(t, []api.Server{{Name: "evil\x1b[2J", Role: "worker", Labels: map[string]string{"k": "v\x07"}}})
@@ -73,7 +86,9 @@ func TestServerListMarksTerminalControlInCells(t *testing.T) {
 
 // TestServerListRefusesAnInvalidAnswer checks both formats: an answer that is not a list of named servers prints nothing.
 func TestServerListRefusesAnInvalidAnswer(t *testing.T) {
-	for _, body := range []string{`{}`, `[1]`, `not json`, `[null]`, `[{}]`, `[{"name":""}]`, `[{"name":"a"},null]`} {
+	for _, body := range []string{`{}`, `[1]`, `not json`, `[null]`, `[{}]`, `[{"name":""}]`, `[{"name":"a"},null]`,
+		// Only the exact member name counts, once.
+		`[{"Name":"worker"}]`, `[{"NAME":"worker"}]`, `[{"name":"a","name":"b"}]`, `[{"name":5}]`} {
 		agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
 		cfg := ingressCLIConfig(t, agent.URL)
 		for _, format := range [][]string{nil, {"--json"}} {

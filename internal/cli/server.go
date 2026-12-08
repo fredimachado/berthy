@@ -6,13 +6,47 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"kedgr/internal/api"
+	"kedgr/internal/strictjson"
 )
 
 const serverUsage = "usage: server list -e ENV [--json]"
+
+// serverMembers are the JSON member names of api.Server, exactly as the agent writes them.
+var serverMembers = func() []string {
+	t := reflect.TypeFor[api.Server]()
+	names := make([]string, 0, t.NumField())
+	for i := range t.NumField() {
+		names = append(names, api.JSONField[api.Server](t.Field(i).Name))
+	}
+	return names
+}()
+
+// decodeServer decodes one server of the agent's answer, reading only the members whose names match api.Server's exactly:
+// encoding/json alone would also take "Name" or "NAME" for "name". The record must be one object, with no key twice, and
+// with a non-empty name.
+func decodeServer(record json.RawMessage) (api.Server, bool) {
+	var members map[string]json.RawMessage
+	if strictjson.Unmarshal(record, &members) != nil || members == nil {
+		return api.Server{}, false
+	}
+	exact := make(map[string]json.RawMessage, len(serverMembers))
+	for _, name := range serverMembers {
+		if value, ok := members[name]; ok {
+			exact[name] = value
+		}
+	}
+	data, err := json.Marshal(exact)
+	var server api.Server
+	if err != nil || json.Unmarshal(data, &server) != nil || server.Name == "" {
+		return api.Server{}, false
+	}
+	return server, true
+}
 
 // printServers prints the servers of the agent's cluster as a table, or as indented JSON when asJSON is set. The agent's own
 // server shows its role as "manager (agent)". An answer that is not a list of objects, each with a name, prints nothing in
@@ -26,8 +60,8 @@ func printServers(out, errout io.Writer, body []byte, asJSON bool) int {
 	}
 	servers := make([]api.Server, len(records))
 	for i, record := range records {
-		record = bytes.TrimSpace(record)
-		if len(record) == 0 || record[0] != '{' || json.Unmarshal(record, &servers[i]) != nil || servers[i].Name == "" {
+		var ok bool
+		if servers[i], ok = decodeServer(record); !ok {
 			fmt.Fprintln(errout, "invalid agent response")
 			return 1
 		}
