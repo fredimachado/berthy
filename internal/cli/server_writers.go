@@ -10,7 +10,6 @@ import (
 	"syscall"
 
 	"kedgr/internal/agent"
-	"kedgr/internal/listenaddr"
 	"kedgr/internal/nodeproto"
 	"kedgr/internal/state"
 )
@@ -76,7 +75,7 @@ func serverCommandArgs(name string, args []string) (string, netip.AddrPort, bool
 		return args[0], netip.AddrPort{}, true
 	}
 	address, err := netip.ParseAddrPort(args[1])
-	if err != nil || listenaddr.Check(args[1]) != nil || !state.ValidServerAddress(address) {
+	if err != nil || !state.ValidServerAddress(address) {
 		return "", netip.AddrPort{}, false
 	}
 	return args[0], address, true

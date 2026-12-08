@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"strings"
 
-	"kedgr/internal/listenaddr"
 	"kedgr/internal/state"
 )
 
@@ -15,7 +14,7 @@ import (
 // stopped for the write and started again, as for a cluster credential. The digest belongs in node.json only: a caller
 // never puts it in a step detail.
 func RegisterServer(ctx context.Context, r Runner, nodeID string, address netip.AddrPort) (string, error) {
-	if !state.ValidNodeID(nodeID) || !state.ValidServerAddress(address) || listenaddr.Check(address.String()) != nil {
+	if !state.ValidNodeID(nodeID) || !state.ValidServerAddress(address) {
 		return "", errors.New("the server needs a Swarm node ID and a private ADDRESS:PORT")
 	}
 	script, err := clusterWriterCommand(ctx, r, "# register server", "server registration requires an installed and running kedgr.service",

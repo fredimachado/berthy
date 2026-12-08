@@ -45,10 +45,11 @@ func ValidNodeID(id string) bool {
 	return true
 }
 
-// ValidServerAddress reports whether a is an address PutServer stores: a specific address, neither unspecified nor
-// multicast, with a port, whose text fits the table's 64 bytes. SQLite cannot check the address itself.
+// ValidServerAddress reports whether a is an address PutServer stores and the readers accept: one the agent could listen
+// on (listenaddr.Check: a loopback, private or VPN address, neither unspecified nor multicast, with a port), whose text
+// fits the table's 64 bytes. It is the one rule for writing and reading; SQLite cannot check the address itself.
 func ValidServerAddress(a netip.AddrPort) bool {
-	return a.IsValid() && a.Port() != 0 && !a.Addr().IsUnspecified() && !a.Addr().IsMulticast() && len(a.String()) <= 64
+	return a.IsValid() && listenaddr.Check(a.String()) == nil && len(a.String()) <= 64
 }
 
 // errInvalidServer is a registration PutServer refuses before writing.
@@ -139,7 +140,7 @@ func scanServer(scan func(...any) error, sealed bool) (ServerRegistration, []byt
 	}
 	// The address passes the rule registration applies, which SQLite cannot check: the agent dials it.
 	a, err := netip.ParseAddrPort(address)
-	if err != nil || listenaddr.Check(address) != nil || !ValidServerAddress(a) {
+	if err != nil || !ValidServerAddress(a) {
 		return ServerRegistration{}, nil, fmt.Errorf("server %s: invalid address", r.NodeID)
 	}
 	r.Address, r.Registered = a, time.UnixMilli(registered)

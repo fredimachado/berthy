@@ -193,6 +193,33 @@ func TestServerReadsRefuseAnAddressRegistrationRefuses(t *testing.T) {
 	}
 }
 
+// PutServer refuses every address the readers refuse, by the same rule, before writing: a refused re-registration leaves
+// the existing registration readable and unchanged, with its address, its token and its time.
+func TestPutServerRefusesAnAddressTheReadersRefuse(t *testing.T) {
+	ctx := t.Context()
+	s := clusterStore(t)
+	first := []byte("first token")
+	if err := s.PutServer(ctx, checkNodeID, netip.MustParseAddrPort("10.0.0.5:7711"), first); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Servers(ctx)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("Servers = %+v, %v", before, err)
+	}
+	for _, address := range []string{"203.0.113.5:7711", "[2001:db8::1]:7711", "0.0.0.0:7711", "10.0.0.5:0", "224.0.0.1:7711", "[::]:7711"} {
+		if err := s.PutServer(ctx, checkNodeID, netip.MustParseAddrPort(address), []byte("second token")); err == nil {
+			t.Errorf("%s: registered", address)
+		}
+		after, err := s.Servers(ctx)
+		if err != nil || len(after) != 1 || after[0] != before[0] {
+			t.Errorf("%s: Servers = %+v, %v, want %+v", address, after, err, before)
+		}
+		if token, err := s.ServerToken(ctx, checkNodeID); err != nil || !bytes.Equal(token, first) {
+			t.Errorf("%s: ServerToken = %q, %v, want the first token", address, token, err)
+		}
+	}
+}
+
 // PutServer seals the token: the row holds none of its bytes, ServerToken opens it, a second registration replaces the
 // token and its digest, and a key rotation reseals it.
 func TestPutServerSealsTheToken(t *testing.T) {
