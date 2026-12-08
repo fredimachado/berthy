@@ -181,17 +181,34 @@ func TestMoveToAFreshServerRunsTheStagedHelper(t *testing.T) {
 	}
 }
 
-// stagedOnly is stateHeld with no live kedgr: handoff-state answers only when its script runs the staged kedgr.new
-// after checking it against the staged binary's SHA-256, and exec answers 127 otherwise.
+// stagedOnly is stateHeld where the helper that answers depends on the binaries on the server. handoff-state answers
+// only when its script runs the staged kedgr.new after checking it against staged, the staged binary's SHA-256; otherwise
+// the live helper answers 2 when old is set (it has no handoff-state), and exec answers 127 when there is no live kedgr.
+// staged is empty when there is no kedgr.new.
 type stagedOnly struct {
 	stateHeld
-	staged string // the SHA-256 of kedgr.new on the server
+	staged string
+	old    bool
 }
 
 func (r stagedOnly) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
-	if strings.HasPrefix(script, "# read handoff state") && !strings.Contains(script, shellQuote(r.staged)+" ]; then h="+binPath+".new") {
+	verified := r.staged != "" && strings.Contains(script, shellQuote(r.staged)+" ]; then h="+binPath+".new")
+	switch {
+	case strings.HasPrefix(script, "# read handoff state") && !verified:
 		r.calls = append(r.calls, call{script, nil})
+		if r.old {
+			return Result{Code: 2}, nil
+		}
 		return Result{Code: 127}, nil
+	case strings.HasPrefix(script, "# staged binary probe"):
+		r.calls = append(r.calls, call{script, nil})
+		if script != "# staged binary probe\n[ -x "+binPath+".new ]" {
+			return Result{Code: 9}, nil
+		}
+		if r.staged == "" {
+			return Result{Code: 1}, nil
+		}
+		return Result{}, nil
 	}
 	return r.stateHeld.Run(ctx, script, stdin)
 }
@@ -207,7 +224,7 @@ func TestReleaseDryRunCannotCheckAStagedHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &agentFake{probe: setuptest.NewProbeFacts("p5net").Lines(), handoff: line}
-	r := stagedOnly{stateHeld{f}, sha256Hex(releaseBinary)}
+	r := stagedOnly{stateHeld: stateHeld{f}, staged: sha256Hex(releaseBinary)}
 	s := agentSession(t, r, elfFile(t, emX86), true, func(o *Options) {
 		o.Build = Build{OS: "windows", Arch: "amd64", Version: "v1.2.3", Release: true}
 		o.StateAttempt, o.StateSHA256 = movedAttempt, movedSHA()
@@ -223,5 +240,24 @@ func TestReleaseDryRunCannotCheckAStagedHelper(t *testing.T) {
 		if strings.Contains(sc, dryRunDigest) || strings.Contains(sc, "h="+binPath+".new") || releaseScript.MatchString(sc) {
 			t.Errorf("the dry run chose a helper by a digest it never verified, or read the release site: %q", sc)
 		}
+	}
+}
+
+// The same dry run against a server with an old live kedgr and nothing staged: a real run would stop at the same old
+// helper before it provisions anything, so the dry run already says to upgrade (review S6-F11).
+func TestReleaseDryRunWithAnOldHelperAndNothingStaged(t *testing.T) {
+	ctx := context.Background()
+	f := &agentFake{probe: setuptest.NewProbeFacts("p5net").Lines()}
+	r := stagedOnly{stateHeld: stateHeld{f}, old: true}
+	s := agentSession(t, r, elfFile(t, emX86), true, func(o *Options) {
+		o.Build = Build{OS: "windows", Arch: "amd64", Version: "v1.2.3", Release: true}
+		o.StateAttempt, o.StateSHA256 = movedAttempt, movedSHA()
+	})
+	var got []StepResult
+	if !Run(ctx, s, ProbeSteps(), func(res StepResult) { got = append(got, res) }) {
+		t.Fatalf("probe failed: %s", statuses(got))
+	}
+	if _, err := ProbeTarget(ctx, s); !errors.Is(err, ErrHelperTooOld) {
+		t.Fatalf("probe target = %v, want %v", err, ErrHelperTooOld)
 	}
 }

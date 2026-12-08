@@ -66,9 +66,13 @@ func (s *Session) helperBinary() string {
 var ErrHelperTooOld = errors.New("the server's kedgr is too old to report this environment: upgrade it with kedgr setup")
 
 // ErrHelperNeedsRealRun is the answer instead when this run plans a new binary but verified no digest for it, as a dry
-// run of a release does, since it reads nothing from the release site: the kedgr.new staged on the server may well
-// answer, but only a real run can check it (review S6-F10).
+// run of a release does, since it reads nothing from the release site, and an executable kedgr.new is staged on the
+// server: it may well answer, but only a real run can check it (review S6-F10). With nothing staged, a real run would
+// stop at the same old helper, so the answer stays ErrHelperTooOld (review S6-F11).
 var ErrHelperNeedsRealRun = errors.New("the kedgr staged on the server can only be checked by a real run: run again without --dry-run")
+
+// stagedBinaryScript tests, without running or reading it, whether an executable kedgr.new is staged.
+const stagedBinaryScript = "# staged binary probe\n[ -x " + binPath + ".new ]"
 
 // handoffState runs kedgr agent handoff-state on the environment's state and reads its line.
 func (s *Session) handoffState(ctx context.Context, stateDir string) (state.HandoffProbe, error) {
@@ -81,10 +85,19 @@ func (s *Session) handoffState(ctx context.Context, stateDir string) (state.Hand
 	switch res.Code {
 	case 0:
 	case 2, 127:
-		if p := s.binary; p.src != nil && !p.installed && p.digest.hex == "" {
-			return state.HandoffProbe{}, ErrHelperNeedsRealRun
+		if p := s.binary; p.src == nil || p.installed || p.digest.hex != "" {
+			return state.HandoffProbe{}, ErrHelperTooOld
 		}
-		return state.HandoffProbe{}, ErrHelperTooOld
+		staged, err := s.R.Run(ctx, stagedBinaryScript, nil)
+		switch {
+		case err != nil:
+			return state.HandoffProbe{}, err
+		case staged.Code == 0:
+			return state.HandoffProbe{}, ErrHelperNeedsRealRun
+		case staged.Code == 1:
+			return state.HandoffProbe{}, ErrHelperTooOld
+		}
+		return state.HandoffProbe{}, errHandoffState
 	default:
 		return state.HandoffProbe{}, errHandoffState
 	}
