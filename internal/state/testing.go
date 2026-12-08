@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -52,8 +53,33 @@ func (s *Store) FailRotationCommitForTest(err error) {
 	}
 }
 
-// SetHandoffForTest writes the environment's handoff row as h gives it, with no app or volume. It is for tests only.
+// The values SetHandoffForTest fills in where a transition would have written one.
+const (
+	// TestSnapshotSHA256 stands for the snapshot SHA-256 AdoptCopy records on every target copy.
+	TestSnapshotSHA256 = "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed"
+	// TestReceipt stands for the receipt RetireHandoff stores on every moved source.
+	TestReceipt = "test receipt"
+	// TestCompletion stands for the target's completion AcceptCompletion stores on a source before ClearHandoff clears it.
+	TestCompletion = "test completion"
+)
+
+// SetHandoffForTest writes the environment's handoff row as h gives it, with no app or volume. It is for tests only. The
+// table refuses a row no transition writes, so the row gets what its transitions would have written where h leaves it
+// empty, and only there: a target its snapshot SHA-256 (TestSnapshotSHA256, as AdoptCopy records one); a moved or
+// cleared source its receipt (TestReceipt, as RetireHandoff stores one); a cleared source with no completion facts its
+// own completion (TestCompletion with h's attempt, from and to, as AcceptCompletion stores one before ClearHandoff). A
+// test that reads one of these values sets it itself.
 func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
+	if h.Side == HandoffTarget && h.SnapshotSHA256 == "" {
+		h.SnapshotSHA256 = TestSnapshotSHA256
+	}
+	if h.Side == HandoffSource && (h.Phase == HandoffMoved || h.Phase == HandoffCleared) && h.Receipt == nil {
+		h.Receipt = []byte(TestReceipt)
+	}
+	if h.Side == HandoffSource && h.Phase == HandoffCleared && h.Completion == nil &&
+		h.CompletionAttempt == "" && h.CompletionFrom == "" && h.CompletionTo == "" {
+		h.Completion, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo = []byte(TestCompletion), h.Attempt, h.From, h.To
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff(environment,`+handoffColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.env, string(h.Phase), string(h.Side), h.Attempt, h.From, h.To, h.Since.UnixMilli(), h.Receipt, h.Completion,
 		h.SnapshotSHA256, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo)
@@ -62,8 +88,16 @@ func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
 
 // SetHandoffAppForTest records one app of the environment's move, as a test needs it, for example on an arrived target.
 func (s *Store) SetHandoffAppForTest(ctx context.Context, a HandoffApp) error {
-	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,done) VALUES(?,?,?,?,?,?,?,'{}',?)`,
-		s.env, a.Name, a.Ordinal, a.Release, a.Digest, boolInt(a.Compose), a.Image, boolInt(a.Done))
+	pins := []byte("{}")
+	if a.Pins != nil {
+		var err error
+		if pins, err = json.Marshal(a.Pins); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,stateful,pulled,done,restarted,since,start_mark) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		s.env, a.Name, a.Ordinal, a.Release, a.Digest, boolInt(a.Compose), a.Image, pins, boolInt(a.Stateful), boolInt(a.Pulled), boolInt(a.Done),
+		boolInt(a.Restarted), a.Since.UnixMilli(), a.StartMark)
 	return err
 }
 
@@ -154,4 +188,15 @@ func writeTestDatabase(path string, contents []byte) error {
 		return errors.Join(err, os.Remove(path))
 	}
 	return nil
+}
+
+// SetHandoffVolumeForTest records one volume of the environment's move as v gives it. It is for tests only.
+func (s *Store) SetHandoffVolumeForTest(ctx context.Context, v HandoffVolume) error {
+	labels, err := json.Marshal(v.Labels)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_volumes(environment,name,labels,created,status,size,sha256) VALUES(?,?,?,?,?,?,?)`,
+		s.env, v.Name, labels, v.Created, v.Status, v.Size, v.SHA256)
+	return err
 }

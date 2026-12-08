@@ -345,3 +345,15 @@ func TestReadFrameAllocationTracksInput(t *testing.T) {
 		}
 	}
 }
+
+// An Exit frame's code is read only when the payload names it as a number (AGENTS.md: exit codes decode as *int).
+func TestDecodeExitStatus(t *testing.T) {
+	for payload, want := range map[string]struct {
+		code int
+		ok   bool
+	}{`{"code":0}`: {0, true}, `{"code":3}`: {3, true}, `{}`: {0, false}, `{"code":null}`: {0, false}, `{"code":"0"}`: {0, false}, `not json`: {0, false}} {
+		if code, ok := DecodeExitStatus([]byte(payload)); code != want.code || ok != want.ok {
+			t.Errorf("DecodeExitStatus(%s) = %d, %v", payload, code, ok)
+		}
+	}
+}

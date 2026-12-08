@@ -155,7 +155,7 @@ func TestSetupKeepsOneIndependentClusterKey(t *testing.T) {
 	if !found || len(gen.stdin) != 0 || !strings.Contains(gen.script, "head -c 32 /dev/urandom") || !strings.Contains(gen.script, "chmod 0600") {
 		t.Error("setup did not independently generate a private server key")
 	}
-	if upload, found := server.find("cat > \"$tmp\""); !found || !bytes.Equal(upload.stdin, local) || !strings.Contains(upload.script, shellQuote(keyPath)) {
+	if upload, found := server.find("cat > \"$in\""); !found || !bytes.Equal(upload.stdin, withKeyEnd(local)) || !strings.Contains(upload.script, shellQuote(keyPath)) {
 		t.Error("--key-file did not upload the environment key on stdin")
 	}
 	if s.KeyFile() != keyPath {

@@ -52,15 +52,37 @@ func shellQuote(s string) string {
 }
 
 // stageParent is where a sudo script's standard input is staged: memory-backed /dev/shm, in a private folder removed when the
-// command ends.
+// command ends. A key or a token is staged there.
 var stageParent = "/dev/shm"
+
+// diskStageParent is where an input StageOnDisk marks is staged instead, in the same private folder: a moved state can be
+// larger than /dev/shm holds. The same owner and mode checks apply to it.
+var diskStageParent = "/var/tmp"
+
+// diskInput is standard input to stage under diskStageParent.
+type diskInput struct{ io.Reader }
+
+// StageOnDisk marks r as an input a sudo script takes from disk-backed staging. Only the upload of a moved state uses it; a
+// secret such as a key or a token stays in memory.
+func StageOnDisk(r io.Reader) io.Reader { return diskInput{r} }
+
+// inputStage is where stdin is staged for a sudo script: "" for no input.
+func inputStage(stdin io.Reader) string {
+	switch stdin.(type) {
+	case nil:
+		return ""
+	case diskInput:
+		return diskStageParent
+	}
+	return stageParent
+}
 
 // stageFailed is the exit code of a run whose input could not be staged. The setup scripts use no 125, and 255 is ssh's own.
 const stageFailed = 125
 
 // stagedCommand is the sh command line the login user's shell runs for a sudo script that takes standard input. sudo's
 // log_input records what sudo relays to the command, so the value never passes through sudo: the login user copies it into a
-// private folder on stageParent, sudo runs with /dev/null as its input, and the root shell takes its own input from the staged
+// private folder on parent, sudo runs with /dev/null as its input, and the root shell takes its own input from the staged
 // file. The folder is removed when the command ends; the exit code is the script's, or stageFailed when staging failed.
 //
 // The stager and the script are separate arguments, each quoted once, so the login shell parses only single-quoted words.
@@ -69,30 +91,45 @@ const stageFailed = 125
 // The root shell opens the staged file by path, so no other user may be able to rename the private folder away and put their
 // own in its place: the parent must belong to root or the login user, and be sticky or writable only by its owner. The
 // checks use find, not stat, because GNU and BSD stat differ.
-func stagedCommand(script string) string {
-	stager := "p=" + shellQuote(stageParent) + "\n" +
+//
+// A moved state staged on disk would outlive a stager killed before its EXIT trap runs, so on diskStageParent the stager
+// opens the private file, then removes it and its folder before it copies anything in: the state lives only in an unnamed
+// file the kernel frees with the stager. The root shell opens it as /proc/<stager>/fd/3 (review S6-F5).
+func stagedCommand(parent, script string) string {
+	fail := func(text string) string {
+		return "{ echo " + shellQuote(text) + " >&2; exit " + strconv.Itoa(stageFailed) + "; }"
+	}
+	stager := "p=" + shellQuote(parent) + "\n" +
 		"if [ -d \"$p\" ] && [ -z \"$(find -H \"$p\" -maxdepth 0 \\( -user 0 -o -user \"$(id -u)\" \\) " +
 		"\\( -perm -1000 -o \\( ! -perm -020 ! -perm -002 \\) \\) -print 2>/dev/null)\" ]; then\n" +
-		"  echo " + shellQuote("setup will not stage its input in "+stageParent+": it must belong to root or the login user, and be sticky or writable only by its owner") + " >&2\n" +
+		"  echo " + shellQuote("setup will not stage its input in "+parent+": it must belong to root or the login user, and be sticky or writable only by its owner") + " >&2\n" +
 		"  exit " + strconv.Itoa(stageFailed) + "\n" +
 		"fi\n" +
-		"d=$(umask 077 && mktemp -d \"$p/kedgr-in.XXXXXXXX\" 2>/dev/null) || " +
-		"{ echo " + shellQuote("setup could not stage its input in "+stageParent) + " >&2; exit " + strconv.Itoa(stageFailed) + "; }\n" +
+		"d=$(umask 077 && mktemp -d \"$p/kedgr-in.XXXXXXXX\" 2>/dev/null) || " + fail("setup could not stage its input in "+parent) + "\n" +
 		"trap 'rm -rf \"$d\"' EXIT\n" +
-		"trap 'exit 129' HUP INT TERM\n" +
-		"(umask 077 && cat >\"$d/in\") 2>/dev/null || { echo 'setup could not stage its input' >&2; exit " + strconv.Itoa(stageFailed) + "; }\n" +
-		"sudo -n sh -c \"$1\" sh \"$d/in\" </dev/null\n"
+		"trap 'exit 129' HUP INT TERM\n"
+	if parent == diskStageParent {
+		stager += "(umask 077 && : >\"$d/in\") 2>/dev/null || " + fail("setup could not stage its input") + "\n" +
+			"exec 3>>\"$d/in\"\n" +
+			"rm -f \"$d/in\" && rmdir \"$d\" || " + fail("setup could not stage its input") + "\n" +
+			"[ -e \"/proc/$$/fd/3\" ] || " + fail("setup could not stage its input") + "\n" +
+			"cat >&3 2>/dev/null || " + fail("setup could not stage its input") + "\n" +
+			"sudo -n sh -c \"$1\" sh \"/proc/$$/fd/3\" </dev/null\n"
+	} else {
+		stager += "(umask 077 && cat >\"$d/in\") 2>/dev/null || " + fail("setup could not stage its input") + "\n" +
+			"sudo -n sh -c \"$1\" sh \"$d/in\" </dev/null\n"
+	}
 	root := "exec <\"$1\"\nshift\n" + script
 	return "sh -c " + shellQuote(stager) + " sh " + shellQuote(root)
 }
 
 // remoteCommand is the command line the server's shell runs for a script: sh -c SCRIPT, through sudo -n when sudo is set. A
-// sudo script with standard input runs staged (stagedCommand).
-func remoteCommand(sudo, stdin bool, script string) string {
+// sudo script with standard input runs staged in stage (stagedCommand); stage is "" for a script without input.
+func remoteCommand(sudo bool, stage, script string) string {
 	cmd := "sh -c " + shellQuote(script)
 	switch {
-	case sudo && stdin:
-		return stagedCommand(script)
+	case sudo && stage != "":
+		return stagedCommand(stage, script)
 	case sudo:
 		return "sudo -n " + cmd
 	}
@@ -101,16 +138,16 @@ func remoteCommand(sudo, stdin bool, script string) string {
 
 // sshArgs is the argument list of the ssh process for a script on dest. The destination follows "--", so it can never be an
 // option, and BatchMode keeps ssh from ever asking for a password.
-func sshArgs(dest string, sudo, stdin bool, script string) []string {
-	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-T", "--", dest, remoteCommand(sudo, stdin, script)}
+func sshArgs(dest string, sudo bool, stage, script string) []string {
+	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-T", "--", dest, remoteCommand(sudo, stage, script)}
 }
 
 // localArgs is the command and arguments that run a script on this server: sh -c directly for root, sudo -n sh -c otherwise,
 // staged as on a server reached over SSH when the script takes standard input.
-func localArgs(sudo, stdin bool, script string) (string, []string) {
+func localArgs(sudo bool, stage, script string) (string, []string) {
 	switch {
-	case sudo && stdin:
-		return "sh", []string{"-c", stagedCommand(script)}
+	case sudo && stage != "":
+		return "sh", []string{"-c", stagedCommand(stage, script)}
 	case sudo:
 		return "sudo", []string{"-n", "sh", "-c", script}
 	}
@@ -164,7 +201,7 @@ func (r *SSH) run(ctx context.Context, sudo bool, script string, stdin io.Reader
 	if !sshhost.Valid(r.Dest) {
 		return Result{}, fmt.Errorf("invalid host %q: use USER@SERVER or SERVER", r.Dest)
 	}
-	res, err := runProcess(ctx, r.Program, sshArgs(r.Dest, sudo, stdin != nil, script), stdin)
+	res, err := runProcess(ctx, r.Program, sshArgs(r.Dest, sudo, inputStage(stdin), script), stdin)
 	if err != nil {
 		return res, err
 	}
@@ -206,7 +243,7 @@ func (r *Local) Target() string { return "this server" }
 func (r *Local) SetSudo(v bool) { r.sudo = v }
 
 func (r *Local) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
-	name, args := localArgs(r.sudo, stdin != nil, script)
+	name, args := localArgs(r.sudo, inputStage(stdin), script)
 	return runProcess(ctx, name, args, stdin)
 }
 

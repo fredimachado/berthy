@@ -81,6 +81,14 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/setup.go:setupReport:tag:steps":                       1,
 		"cli/setup.go:setupReport:tag:target":                      1,
 		"cli/setup.go:setupReport:tag:token":                       1,
+		"cli/migrate.go:migrateReport:tag:dry_run":                 1,
+		"cli/migrate.go:migrateReport:tag:environment":             1,
+		"cli/migrate.go:migrateReport:tag:ok":                      1,
+		"cli/migrate.go:migrateReport:tag:project":                 1,
+		"cli/migrate.go:migrateReport:tag:steps":                   1,
+		"cli/migrate.go:migrateReport:tag:volumes":                 1,
+		"cli/migrate.go:migrateVolumeStay:tag:name":                1,
+		"cli/migrate.go:migrateVolumeStay:tag:reason":              1,
 		"cli/version.go:runVersion:tag:version":                    1,
 		"cli/agent_error.go:connectionFailure:tag:code":            1,
 		"cli/agent_error.go:connectionFailure:tag:reason":          1,
@@ -166,6 +174,16 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"setup/steps.go:StepResult:tag:status":           1,
 		"setup/steps.go:StepResult:tag:step":             1,
 		"tui/model.go:poll:index:apps":                   1,
+		// The line kedgr agent handoff-state prints for setup on the same server: a helper's output, not the agent API.
+		"setup/handoff_state.go:handoffStateLine:tag:phase":   1,
+		"setup/handoff_state.go:handoffStateLine:tag:side":    1,
+		"setup/handoff_state.go:handoffStateLine:tag:attempt": 1,
+		"setup/handoff_state.go:handoffStateLine:tag:done":    1,
+		"setup/handoff_state.go:handoffStateLine:tag:key_id":  1,
+		"setup/handoff_state.go:handoffStateToken:tag:name":   1,
+		"setup/handoff_state.go:handoffStateToken:tag:digest": 1,
+		"setup/handoff_state.go:handoffStateToken:tag:scope":  1,
+		"setup/handoff_state.go:handoffStateToken:tag:agent":  1,
 	}
 
 	// The text log row is a second view of the same agent contract.

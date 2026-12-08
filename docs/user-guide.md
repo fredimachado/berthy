@@ -663,7 +663,7 @@ kedgr setup --remove --project todo -e prod --host ops@192.168.50.5 --dry-run
 kedgr setup --remove --project todo -e prod --host ops@192.168.50.5
 ```
 
-Use `--config` consistently if you keep your CLI configuration in a separate file. The usual manifest and destination options also work with removal. The server's `agent.json` supplies the actual state path, key path and network. Setup refuses removal of the last hosted environment.
+Use `--config` consistently if you keep your CLI configuration in a separate file. The usual manifest and destination options also work with removal. The server's `agent.json` supplies the actual state path, key path and network. Setup refuses removal of the last hosted environment, and of a copy that moved to another server: `kedgr migrate --cleanup` removes that one, and retires the agent when it was the last environment.
 
 Setup removes the selected entry from `agent.json` and briefly restarts the shared agent. If the restart fails, setup invokes the activation guard to restore the previous configuration and stops before cleanup. After confirmation, setup archives the state to `<state_dir>.removed-<UTC timestamp>` and prints the exact path. It removes the server key and its rotation files. Keep the matching saved key if you may need to recover encrypted values from the archive. Use `--purge` to delete this removal's state. Previous archives and saved key copies on your machine survive either choice.
 
@@ -3514,6 +3514,61 @@ Volumes come back **separately** from the agent's state, with `kedgr restore`. C
 
 Practise this on a test server before you need it.
 
+#### Move an environment to another server
+
+When the old server still runs, `kedgr migrate` moves an environment to another server in one command. Use the same `--host` or `--server` and `--listen` you would give `kedgr setup` for the new server:
+
+```bash
+kedgr migrate -e prod --host ops@192.168.50.6 --listen 192.168.50.6:7710 --dry-run
+kedgr migrate -e prod --host ops@192.168.50.6 --listen 192.168.50.6:7710
+```
+
+The CLI configuration must name the old server's agent by IP address, and the command needs the environment's `admin` token and the saved key copy from step 1. Like `setup`, it uses your own `ssh` to prepare the new server.
+
+**What moves.** The agent's state (history, releases, settings, secrets and the audit log), the encryption key, every token (the ones in the state and the ones in the old server's `agent.json`, with their scopes, expiry and revocation), and each volume the apps use that passes two checks on the volume itself. First, this environment created it, which one of three marks on the volume shows. Its Compose project label (`com.docker.compose.project`) names the Compose project of one of the environment's Compose apps. Or it has no Compose project label and its name is the one Kedgr derives for a volume an image app's release declares; a volume of that name that a Compose project outside the environment created stays. Or it carries the environment's own `kedgr.project` and `kedgr.environment` labels, as a restore writes them. Second, it holds its own data: the `local` driver, with no `device` option and no `o` option that contains `bind`, such as `bind` or `rbind`. What a Compose file declares does not decide it: a volume that one of the environment's Compose apps created and another uses as `external: true` passes, and moves once. The copies go through your machine. The new server pulls each image by the digest that ran on the old server, so it starts the same releases. A Compose service starts from the exact image it ran before, even if its tag has since moved. A service that had no container on the old server, such as a one-shot that exited and was pruned, or one scaled to 0, stays without one until the next deploy.
+
+**What does not move.** A volume that fails either check stays on the old server, and `--cleanup` leaves it there too. Bind mounts, anything you set up on the server by hand (users, firewall, VPN, cron), and the backups in object storage stay where they are as well. Run `--dry-run` first: its `volumes to copy` line names each volume that moves, and a line `volume <name> stays on the old server: <reason>` names each one that does not, with its reason: `created outside this environment` when no mark shows the environment created it, `bind-backed` for a `device` option or a `bind` mount option, `driver <name>` for another driver, or `driver` alone when the driver's name is not one Docker gives a volume plugin. The dry run is how to check a particular volume. The new server starts without containers of its own and gets the apps' containers from the move.
+
+**Downtime.** The apps are down from the moment the old server stops them until they are healthy on the new server. There is no read-only phase.
+
+**The steps.** `migrate` probes and prepares the new server, stops the apps on the old one (`park`), copies the state and the volumes, pulls the images, and checks that the new server holds a complete, verified copy. Only then does the old server hand the environment over (`retire`). The new server takes over, starts the same releases, records that the move finished, and the CLI configuration is pointed at it. The output ends with the next steps; a stateful Compose app is named on the line `a stateful Compose app's next deploy needs --allow-recreate from an admin, once: <app>`.
+
+**The fence is the retire.** A failure before it starts the apps on the old server again from its local images, discards what the new server imported, and leaves the CLI configuration pointing at the old server: the output says `the move stopped; the environment runs on the old server again`. After the retire the move only goes forward: run `kedgr migrate` again with the same flags to finish it. It picks up where it stopped. Never deploy to finish a move.
+
+**`--dry-run`** shows where a move stands and what the next run would do, and changes nothing on either server. **`--abort`** starts the old server's apps again before the retire, and discards the new server's copy if it can reach it. After the retire there is nothing to abort.
+
+**Until the move finishes**, the new server refuses deploys, rollbacks, restarts, scaling, removal, adoption and secret changes with `this environment is arriving from another server; finish it with kedgr migrate`. `exec`, `run`, jobs, backups and key rotation wait as well, so scheduled jobs and backups on the new server fail until the move finishes. The old server refuses changes once it has handed over (`the environment moved to another server`). If an app cannot start on the new server after the retire, fix the cause outside the environment (host resources, a port held by something else, DNS) and run `kedgr migrate` again.
+
+**If the old server is lost after the retire**, point the environment's entry at the new server and run `migrate` again, without `--host`. The entry must name the new server by the address the move recorded for it, the `--listen` you gave the move, as an IP address:
+
+```bash
+kedgr context add --project todo -e prod --url "http://192.168.50.6:7710" --token-env KEDGR_TODO_PROD_TOKEN
+kedgr migrate -e prod
+```
+
+The run needs the environment's `admin` token. The move carried the tokens, so the token you used with the old server works on the new one. The CLI reads the variable the entry names (`--token-env`) first. The credential store files a token under the entry's URL as well as its project, environment and variable, so a token saved for the old server's URL is not found under the new one. Set the variable to the token, or add `--save-token` to the `context add` above and give it the token when it asks.
+
+What the run does depends on the copy the new server holds:
+
+- **It has taken over and the move has not finished.** `migrate` asks the new server to take over (`activate`) right after the retire. The run starts the apps on the new server, finishes the move there, and says `the move finished on this server; the old server was not told, so its stopped copy stays there until you remove it by hand`. An entry that reaches the new server at another IP address or port is refused with `this copy was moved to a different server; select that server`. An entry that names it by host name is refused as well, because a host name cannot be compared with the recorded address. Use the recorded IP address and port, and do not change the new server's address before this run.
+- **It has not taken over yet.** The run refuses with `the configured server holds a copy that has not taken over yet: finish the move from the old server`. The new server cannot finish this move alone, and it cannot be aborted: only the old server can finish it. Point the entry back at the old server and run `migrate` with the same flags once it is back.
+- **The move has already finished there.** There is nothing left to finish. Without `--host` or `--server` the run stops with its usage error. With the new server's `--host` (or `--server`) and `--listen` it says `the environment is already on the new server`.
+
+**If the old server comes back** after the new server finished the move alone, its stopped copy still waits for the new server's seal, and `--cleanup` refuses it until it has one. Point the entry back at the old server with `context add` and its old URL, and run `migrate` with the same `--host` (or `--server`) and `--listen` you used for the move. It delivers the seal the new server stored, without starting anything, and points the entry at the new server again. Then run `migrate --cleanup` against the old server.
+
+Do not restore either server from a VM snapshot taken while a move was under way.
+
+**The next deploy** of a Compose app recreates each of its services once, because the moved containers were started from the pinned digests; until then drift reports those services. For a stateful Compose app that deploy needs `--allow-recreate` from an admin, once.
+
+**Remove the old copy with `--cleanup`.** Once the new server has taken over and your CLI configuration points at it, run cleanup against the old server:
+
+```bash
+kedgr migrate --cleanup -e prod --host ops@192.168.50.5 --dry-run
+kedgr migrate --cleanup -e prod --host ops@192.168.50.5
+```
+
+It refuses a copy whose move has not finished, and a server your CLI configuration still points at. It removes only the volumes whose identity matches what the move recorded; a volume replaced since is kept and named with `kept: this volume was replaced after the move`. Then it removes the environment's state and key from the old server. When that was the server's last environment, it stops and disables `kedgr.service` and moves `/etc/kedgr/agent.json` aside as `agent.json.retired-<time>`. An interrupted cleanup can be run again; it resumes from its record on the server. `kedgr setup --remove` refuses a moved copy and names `kedgr migrate --cleanup`.
+
 ---
 ## 5. Reference
 
@@ -3632,6 +3687,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | Command | Flags | What it does |
 | --- | --- | --- |
 | `setup` | `-e`, `--project`, `--host`, `--server`, `--local`, `--listen` (first run; optional when setup picks the server from the manifest and it has `address`), `--config`, `--manifest-dir`, `--network`, `--protected`, `--no-install-docker`, `--dry-run`, `--json`, `--verbose`, `--binary`, `--key-file`, `--new-token`, `--show-token`, `--cluster-alerts FILE\|none`, `--cluster-secret NAME`, `--remove`, `--purge` (with `--remove`) | Prepare a server, install or upgrade the agent, manage hosted environments, and configure server alerts over SSH or on the server. Exit 0 when setup succeeds, 1 when a step fails or the manifest could not be loaded before setup starts, 2 for invalid command-line usage, and 130 when interrupted with Ctrl-C. Run one setup at a time against a server. |
+| `migrate` | `-e`, `--project`, `--host`, `--server`, `--listen`, `--manifest-dir`, `--binary`, `--no-install-docker`, `--config`, `--dry-run`, `--abort`, `--cleanup`, `--json`, `--verbose` | Move a hosted environment to another server over SSH and through both agents ([Move an environment to another server](#move-an-environment-to-another-server)). `--abort` starts the old server again before the retire; `--cleanup` removes the old server's copy once the move has finished. Exit 0 when the move, abort or cleanup succeeds or finds nothing to do, 1 when a step fails, 2 for invalid command-line usage. |
 | `context add` | `--project`, `-e`, `--url`, `--token-env`, `--host`, `--save-token`, `--config` | Add or replace one environment of one project in the CLI configuration. Prints `added`, `updated`, or `already`. With `--host LABEL`, sets the display label. With `--save-token`, reads the token and saves it in the credential store. Needs no agent. |
 | `context current` | `-e`, `--project`, `--config`, `--manifest-dir`, `--json` | Show the effective target and where each choice came from, without contacting the agent or reading credentials. |
 | `context list` | `--config`, `--check`, `--json` | With `--check`, ask each agent to confirm its project and environment; exit 1 if any check fails. One row per context: project, environment, URL, token variable, `yes` or `no` for whether the variable is set, and `stored`, `not stored`, or `unknown` for the stored token. Never a token. With no entries, or a missing file, prints `no contexts configured`; with `--json`, `[]`. |
@@ -3648,7 +3704,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | `ui` | `-e`, `--project`, `--config` | The terminal UI. Without `-e`, opens one eligible context or offers a picker. |
 | `mcp` | `-e`, `--config`, `--manifest-dir` | The MCP server on standard input and output. |
 
-`setup` is the only command that uses SSH. It uses your own `ssh` with key login, needs root or passwordless `sudo` on the server ([how to check and set up both](#log-in-with-a-key-and-sudo-without-a-password)), is not available through the API or MCP, and is not recorded in the agent's audit log (the server's SSH and `sudo` logs record it). `context` edits the CLI configuration on this machine and contacts no agent. Every other command goes through the agent's API.
+`setup` and `migrate` are the only commands that use SSH. They use your own `ssh` with key login, need root or passwordless `sudo` on the server ([how to check and set up both](#log-in-with-a-key-and-sudo-without-a-password)), and are not available through the API or MCP. `setup` is not recorded in the agent's audit log (the server's SSH and `sudo` logs record it); the requests `migrate` makes to the agents are. `context` edits the CLI configuration on this machine and contacts no agent. Every other command goes through the agent's API.
 
 ### Exit codes
 
@@ -4030,6 +4086,7 @@ Besides these, Kedgr creates Docker objects: Swarm services named `<project>-<en
 - **A Compose app has no automatic rollback, no `scale` and no `--version`.** `exec` works on a Compose app with `--service`. A Compose `build:` is refused.
 - **`hostnames` only on image apps.** Compose services are published by a rule you add in Cloudflare.
 - **Release downloads need a published release of that version.** The repository's release workflow publishes one when a version tag (`v*`) is pushed, with the `kedgr-<os>-<arch>` CLIs, `checksums.txt`, its signature `checksums.txt.sig` and a provenance attestation for each binary. A release publishes only a commit whose CI run succeeded, and the workflow can also be run by hand as a dry run that signs with a key made for that run and publishes nothing. A Linux CLI of the server's architecture uploads itself. A release CLI on another platform downloads its own version from the release site (`KEDGR_RELEASE_URL` overrides it) and installs it only when its signed checksum matches (see "Verifying a release"). A development build on another platform, or a version with no published release, uses `--binary <path>` instead.
+- **A move has downtime and moves only volumes the environment created that hold their own data.** `kedgr migrate` stops the apps for the copy; there is no read-only phase. A volume created outside the environment, a bind-backed volume and a volume of another driver stay on the old server; `--dry-run` lists them with the reason.
 - **A scheduled restore drill is not built.** You verify restores by hand (steps 10 and 15).
 
 #### Not verified against real services

@@ -301,6 +301,60 @@ func TestRestoreKeepsAContainerWhoseTagMoved(t *testing.T) {
 	}
 }
 
+// A stateful app's handoff start judges every container against its recorded pin, not against the image its configured
+// tag names now: a newer image was pulled under the tag between park and start without a redeploy (council-b F3,
+// orchestrator decision on the known gap of R5-1). In the partial park, park removed the worker and was interrupted while
+// the database container survived: the plan keeps the database, whose container runs its pin, and up recreates only the
+// worker from the override. The guard after up then judges the kept database and the new worker against their pins too,
+// so a worker that up made off its pin fails the start.
+func TestStatefulStartJudgesKeptContainersAgainstTheirPins(t *testing.T) {
+	db := engine.ComposeContainer{ID: "database", Service: "database", State: "exited", ConfigHash: "hash-0000000000000001", ImageLabel: "pinned"}
+	worker := engine.ComposeContainer{ID: "worker-1", Service: "worker", State: "exited", ConfigHash: "hash-0000000000000002", ImageLabel: "pinned"}
+	movedTag := func(f *startFixture) {
+		f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+		f.docker.imageContent = func(ref string) (engine.ImageContent, error) {
+			if strings.Contains(ref, "@sha256:") {
+				return engine.ImageContent{ID: "pinned"}, nil
+			}
+			return engine.ImageContent{ID: "moved"}, nil
+		}
+	}
+	// upMakes has up create the worker with the image label given, as Compose does for a service without a container.
+	upMakes := func(f *startFixture, image string) {
+		f.runner.onUp = func(context.Context) {
+			made := worker
+			made.ID, made.State, made.ImageLabel = "worker-2", "running", image
+			f.docker.containers = append(f.docker.containers, made)
+		}
+	}
+	t.Run("partial park", func(t *testing.T) {
+		f := newStartFixture(t, true, db)
+		movedTag(f)
+		upMakes(f, "pinned")
+		if failed := f.start("restore", startPins); failed != "" {
+			t.Fatalf("restore %s", failed)
+		}
+		if ups := f.composeRuns("up"); len(ups) != 1 || f.runner.pinsFile != pinsYAML(map[string]string{"worker": workerPin}) {
+			t.Fatalf("%d up runs with pins %q, want one that recreates the worker only", len(ups), f.runner.pinsFile)
+		}
+	})
+	t.Run("a worker up made off its pin", func(t *testing.T) {
+		f := newStartFixture(t, true, db)
+		movedTag(f)
+		upMakes(f, "moved")
+		if failed := f.start("restore", startPins); failed != "failed: "+string(errComposeGuard) {
+			t.Fatalf("restore %q, want the guard after up to fail it", failed)
+		}
+	})
+	t.Run("every container kept", func(t *testing.T) {
+		f := newStartFixture(t, true, db, worker)
+		movedTag(f)
+		if failed := f.start("restore", startPins); failed != "" {
+			t.Fatalf("restore %s", failed)
+		}
+	})
+}
+
 // The override covers only the named services that have no container now: a service that kept its container keeps the
 // hash it was created with, so the plan keeps it and no allow_recreate is needed. A container whose image is already its
 // pin was made by an earlier handoff start, so its service stays in the override and keeps its hash too. With every

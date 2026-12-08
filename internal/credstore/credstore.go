@@ -61,6 +61,15 @@ func FromEnvironment(getenv func(string) string) (Store, error) {
 // None returns a store that answers ErrUnavailable for every call. Name is "credential store".
 func None() Store { return none{} }
 
+// Disabled reports whether s, bounded or not, is None: the store $KEDGR_TOKEN_STORE=none turns off, which holds nothing.
+func Disabled(s Store) bool {
+	if b, ok := s.(*bounded); ok {
+		s = b.s
+	}
+	_, ok := s.(none)
+	return ok
+}
+
 type none struct{}
 
 func (none) Name() string { return "credential store" }

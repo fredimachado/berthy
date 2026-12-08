@@ -370,8 +370,8 @@ func TestRootRestoreWithSavedKeyRepairsWritableKeyDirectory(t *testing.T) {
 	if lastResult(got).Status != StatusChanged {
 		t.Fatalf("key step: %+v", got)
 	}
-	c, ok := f.find("cat > \"$tmp\"")
-	if !ok || !bytes.Equal(c.stdin, key) {
+	c, ok := f.find("cat > \"$in\"")
+	if !ok || !bytes.Equal(c.stdin, withKeyEnd(key)) {
 		t.Fatal("saved key not uploaded")
 	}
 	if !strings.Contains(c.script, "if [ ! -d '/var/lib/kedgr/environments/shop/p5' ]; then") {

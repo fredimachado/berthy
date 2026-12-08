@@ -89,6 +89,45 @@ type HandoffPull struct {
 	RequestID string `json:"request_id"`
 }
 
+// HandoffStart is POST handoff/apps/{app}/start: start the recorded app again at its target release ReleaseID for the
+// move Attempt, as an operation. A resend after a transport error carries the same RequestID.
+type HandoffStart struct {
+	Attempt   string `json:"attempt"`
+	ReleaseID int64  `json:"release_id"`
+	RequestID string `json:"request_id"`
+}
+
+// HandoffDone is POST handoff/apps/{app}/done: mark the recorded app started for the move Attempt, by Operation, the
+// handoff start that restarted it, or with Operation "" because it runs already.
+type HandoffDone struct {
+	Attempt   string `json:"attempt"`
+	Operation string `json:"operation"`
+}
+
+// HandoffSealed carries a sealed proof of a move as the server that issued it stores it: an inventory, a receipt or a
+// completion. Only the peer it is meant for opens it.
+type HandoffSealed struct {
+	Seal []byte `json:"seal"`
+}
+
+// HandoffComplete is POST handoff/complete: store on the source the target's Completion of the move Attempt.
+type HandoffComplete struct {
+	Attempt    string `json:"attempt"`
+	Completion []byte `json:"completion"`
+}
+
+// HandoffRetire is POST handoff/retire: the source's fence for the move Attempt, given the target's Inventory.
+type HandoffRetire struct {
+	Attempt   string `json:"attempt"`
+	Inventory []byte `json:"inventory"`
+}
+
+// HandoffActivate is POST handoff/activate: the target takes over for the move Attempt, given the source's Receipt.
+type HandoffActivate struct {
+	Attempt string `json:"attempt"`
+	Receipt []byte `json:"receipt"`
+}
+
 // HandoffAttempt names the move a request acts on: resume, and later discard and purge.
 type HandoffAttempt struct {
 	Attempt string `json:"attempt"`

@@ -195,7 +195,7 @@ func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	vols, stays, err := c.handoffVolumes(ctx, apps)
+	vols, stays, err := c.handoffVolumes(ctx, apps, false)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -204,9 +204,10 @@ func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, 
 
 // HandoffStays lists the claimed volumes a move leaves on this server, each with its fixed reason, read live for the apps
 // a park recorded. They stay on the source whatever the phase, so its status keeps showing them after the park. A volume
-// the park recorded is never listed here.
+// the park recorded is never listed here. On a restoring source a handoff start applies a new release with the recorded
+// digest, so that release is read too: the status must still answer after a start whose response was lost (review S5-F1).
 func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, recorded []state.HandoffVolume) ([]UnmovableVolume, error) {
-	_, stays, err := c.handoffVolumes(ctx, apps)
+	_, stays, err := c.handoffVolumes(ctx, apps, true)
 	if err != nil {
 		return nil, err
 	}
@@ -532,12 +533,36 @@ func (c *Controller) ensureHandoffImages(ctx context.Context, req Request) error
 	return nil
 }
 
-// HandoffStartable reports, for each recorded app, whether its recorded release can be started again here.
-func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]bool {
-	out := map[string]bool{}
+// The fixed reasons HandoffStartable gives for an app a handoff start could not start again. The connector has its own: kedgr
+// deploy does not release it, and a clean ingress apply that changes nothing else keeps its release.
+const (
+	HandoffNotStartable          = "the recorded release cannot be started again"
+	HandoffLocalChanges          = "the recorded release has local changes and the environment is protected: deploy the app from a clean checkout first"
+	HandoffConnectorLocalChanges = "the recorded ingress connector release has local changes and the environment is protected"
+)
+
+// HandoffStartable reports, for each recorded app, why the release a handoff start runs, its Target, cannot be started
+// again here, or "" when it can. A start is a rollback to that release, so this asks what Admit asks of one: that the
+// release resolves, and then the local-changes rule (refuseLocalChanges) on the request it resolves to. A move that would
+// retire the source for a start Admit refuses is refused before the park instead (council PB-F1).
+func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]string {
+	out := map[string]string{}
 	for _, a := range apps {
-		_, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: a.Release}})
-		out[a.Name] = err == nil
+		// The release a start runs: under deploy.retain: 1 an earlier start may have retired the recorded id (plan-39 R5-2).
+		planned, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: c.HandoffTarget(ctx, a)}})
+		if err == nil {
+			err = c.refuseLocalChanges(ctx, planned)
+		}
+		switch {
+		case err == nil:
+			out[a.Name] = ""
+		case errors.Is(err, errLocalChanges) && a.Name == manifest.ConnectorAppName:
+			out[a.Name] = HandoffConnectorLocalChanges
+		case errors.Is(err, errLocalChanges):
+			out[a.Name] = HandoffLocalChanges
+		default:
+			out[a.Name] = HandoffNotStartable
+		}
 	}
 	return out
 }
@@ -573,7 +598,7 @@ func (c *Controller) runPark(ctx context.Context) state.Outcome {
 	if err := c.waitContainersGone(ctx, apps); err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkContainers)}
 	}
-	vols, _, err := c.handoffVolumes(ctx, apps)
+	vols, _, err := c.handoffVolumes(ctx, apps, false)
 	if err != nil {
 		return state.Outcome{State: "failed", Err: string(errParkVolumes)}
 	}
@@ -585,11 +610,17 @@ func (c *Controller) runPark(ctx context.Context) state.Outcome {
 
 // recordedManifest is the manifest of a recorded app's release. The gate keeps the applied release what the park recorded.
 func (c *Controller) recordedManifest(ctx context.Context, a state.HandoffApp) (manifest.Manifest, error) {
+	return c.appliedManifest(ctx, a, false)
+}
+
+// appliedManifest is the manifest of a recorded app's applied release, which must be the release the park recorded or,
+// with started, one a handoff start applied: a release with the recorded digest.
+func (c *Controller) appliedManifest(ctx context.Context, a state.HandoffApp, started bool) (manifest.Manifest, error) {
 	rel, err := c.Store.Applied(ctx, a.Name)
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
-	if rel.ID != a.Release {
+	if rel.ID != a.Release && (!started || rel.Digest != a.Digest) {
 		return manifest.Manifest{}, errors.New("applied release changed")
 	}
 	var m manifest.Manifest
@@ -739,11 +770,12 @@ func sameVolume(rec state.HandoffVolume, info engine.VolumeInfo) bool {
 }
 
 // handoffOwners reads what says a volume is this environment's from the recorded apps: the Compose project of each Compose
-// app and the derived names of the volumes each image app mounts.
-func (c *Controller) handoffOwners(ctx context.Context, apps []state.HandoffApp) (volumeOwners, error) {
+// app and the derived names of the volumes each image app mounts. With started, an app's manifest may come from a release
+// a handoff start applied (appliedManifest).
+func (c *Controller) handoffOwners(ctx context.Context, apps []state.HandoffApp, started bool) (volumeOwners, error) {
 	owners := volumeOwners{id: c.id(), projects: map[string]bool{}, images: map[string]bool{}}
 	for _, a := range apps {
-		m, err := c.recordedManifest(ctx, a)
+		m, err := c.appliedManifest(ctx, a, started)
 		if err != nil {
 			return volumeOwners{}, err
 		}
@@ -780,7 +812,7 @@ func (c *Controller) HandoffVolumeIntact(ctx context.Context, v state.HandoffVol
 	if err != nil {
 		return false, err
 	}
-	owners, err := c.handoffOwners(ctx, apps)
+	owners, err := c.handoffOwners(ctx, apps, false)
 	if err != nil {
 		return false, err
 	}
@@ -791,11 +823,11 @@ func (c *Controller) HandoffVolumeIntact(ctx context.Context, v state.HandoffVol
 // handoffVolumes sorts the volumes of the stopped environment: the volumes it claims, the named volumes of its image apps,
 // and the volumes Compose made for its projects, each read once. A volume movableVolume accepts is recorded with its labels
 // and creation time; any other stays where it is, with its reason. A volume Docker does not hold is left out. An environment
-// with no volume to look for does not need Docker.
-func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp) ([]state.HandoffVolume, []UnmovableVolume, error) {
+// with no volume to look for does not need Docker. started is handoffOwners'.
+func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp, started bool) ([]state.HandoffVolume, []UnmovableVolume, error) {
 	he, ok := c.agentHostOr().(handoffEngine)
 	errInventory := errors.New("volume inventory unavailable")
-	owners, err := c.handoffOwners(ctx, apps)
+	owners, err := c.handoffOwners(ctx, apps, started)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -841,4 +873,22 @@ func (c *Controller) handoffVolumes(ctx context.Context, apps []state.HandoffApp
 		vols = append(vols, state.HandoffVolume{Name: name, Labels: info.Labels, Created: info.CreatedAt})
 	}
 	return vols, stays, nil
+}
+
+// pinnedConfig is cfg with each pinned service's image set to its pin; with no pin it is cfg. A handoff start judges a
+// container it keeps against the pin a park recorded, not against the image the service's configured tag names now:
+// the tag may have moved since park (orchestrator decision on the known gap of plan-39 R5-1).
+func pinnedConfig(cfg composeConfigFile, pins map[string]string) composeConfigFile {
+	if len(pins) == 0 {
+		return cfg
+	}
+	services := make(map[string]composeConfigService, len(cfg.Services))
+	for name, svc := range cfg.Services {
+		if pin, ok := pins[name]; ok {
+			svc.Image = pin
+		}
+		services[name] = svc
+	}
+	cfg.Services = services
+	return cfg
 }

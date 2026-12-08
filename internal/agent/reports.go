@@ -80,8 +80,9 @@ func (r *Reports) OperationStarted(ctx context.Context, e deploy.OperationEvent)
 // message. An operation that already ended as recovery_required and is decided later has its second end recorded and not
 // alerted: the channel heard of the failure when it first ended.
 func (r *Reports) OperationEnded(ctx context.Context, e deploy.OperationEvent) {
-	// Docker may have sent all its events before the applied release and bindings were committed.
-	if r.wakeAppChecks != nil && (e.Kind == "deploy" || e.Kind == "rollback") && e.State != "recovery_required" {
+	// Docker may have sent all its events before the applied release and bindings were committed. A move's handoff_start
+	// commits them as a rollback does.
+	if r.wakeAppChecks != nil && (e.Kind == "deploy" || e.Kind == "rollback" || e.Kind == "handoff_start") && e.State != "recovery_required" {
 		r.wakeAppChecks()
 	}
 	r.logs.Emit(ctx, operationRecord(r.cfg.ID(), e, e.Ended, e.Kind+" "+strings.ReplaceAll(e.State, "_", " ")))

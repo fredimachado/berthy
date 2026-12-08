@@ -110,7 +110,8 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		sum := sha256.Sum256(in)
 		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /usr/local/bin/kedgr.new\n")}, nil
 	case strings.Contains(script, "sha256sum ") && strings.Contains(script, "/key"):
-		sum := sha256.Sum256(in)
+		// The upload script installs the key without the end marker setup sends after it.
+		sum := sha256.Sum256(bytes.TrimSuffix(in, []byte("kedgr-key-complete\n")))
 		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /var/lib/kedgr/key\n")}, nil
 	case strings.Contains(script, "systemctl restart kedgr"):
 		code := 0

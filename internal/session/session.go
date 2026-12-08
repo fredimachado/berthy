@@ -5,6 +5,7 @@ package session
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -146,6 +147,18 @@ func DecodeSize(b []byte) (Size, error) {
 // ExitStatus is the payload of an Exit frame, as JSON {"code": N}.
 type ExitStatus struct {
 	Code int `json:"code"`
+}
+
+// DecodeExitStatus reads an Exit frame's payload. ok is false unless the payload names the code as a number: a missing or
+// null code is not a success (AGENTS.md: exit codes decode as *int).
+func DecodeExitStatus(payload []byte) (code int, ok bool) {
+	var status struct {
+		Code *int `json:"code"`
+	}
+	if json.Unmarshal(payload, &status) != nil || status.Code == nil {
+		return 0, false
+	}
+	return *status.Code, true
 }
 
 // Request is the JSON body of a session request.

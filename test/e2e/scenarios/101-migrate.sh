@@ -1,0 +1,405 @@
+#!/bin/bash
+# Move an environment between two servers with kedgr migrate, through the real CLI against the real agents: a move that
+# fails before the fence restores the old server, a finished move carries the images by digest, the volumes, the secret
+# and the history, a second run finds the move done, and --cleanup removes the old copy. Then the environment moves back,
+# that move is cut after the new server sealed it, the new server's key is rotated twice, and the retry finishes it.
+set -euo pipefail
+. "$(dirname "$0")/../lib.sh"
+. "$RUN/digests.env"
+umask 077
+
+TWO_SERVERS_NAME="migrate"
+. "$(dirname "$0")/../two-servers.sh"
+# two-servers.sh already isolates HOME; run.sh looks for this line in every scenario that runs setup.
+export HOME="$FS_HOME"
+
+# The notes image is pushed under a tag of this run's project. Only a local tag this run made is removed on exit.
+notes_repo="$REG/$PROJECT/notes"
+notes_tag="$notes_repo:stable"
+tagged=
+# The background kedgr migrate and docker events reader of step 9 each lead their own process group: setsid runs in place
+# in a background child, which never leads one, so $! is the process and its group. Teardown ends each with every child
+# it started, then reaps it, before the servers and the private directory go.
+back=
+events_pid=
+# stop_events: ends the events reader inside A through its pid file, then the local fixture and docker clients.
+stop_events() {
+  [ -n "$events_pid" ] || return 0
+  bash "$fixture" exec "$server_a" sh -c 'kill "$(cat /run/kedgr-e2e-events.pid)"' </dev/null >/dev/null 2>&1 || true
+  kill -KILL -- "-$events_pid" 2>/dev/null || kill -KILL "$events_pid" 2>/dev/null || true
+  wait "$events_pid" 2>/dev/null || true
+  events_pid=
+}
+migrate_cleanup() {
+  local rc=$?
+  stop_events
+  if [ -n "$back" ]; then
+    echo "teardown: stopping the background kedgr migrate (pid $back) and its children" >&2
+    kill -KILL -- "-$back" 2>/dev/null || kill -KILL "$back" 2>/dev/null || true
+    wait "$back" 2>/dev/null || true
+  fi
+  [ -z "$tagged" ] || d rmi "$notes_tag" >/dev/null 2>&1 || echo "could not remove the local tag $notes_tag" >&2
+  two_servers_cleanup "$rc"
+}
+trap migrate_cleanup EXIT
+images=$(complete_listing d image ls --filter "reference=$notes_tag" --format '{{.Repository}}:{{.Tag}}') ||
+  die "could not list the local images"
+[ -z "$images" ] || die "the local tag $notes_tag already exists"
+# The tag was absent, so from here any tag of that name is this run's. push_notes runs in a command substitution, where
+# setting tagged would not reach the EXIT trap.
+tagged=yes
+# push_notes DIGEST: pushes the web image of DIGEST as notes:stable and prints the pushed digest.
+push_notes() {
+  d pull -q "$REG/e2e/web@$1" >/dev/null
+  d tag "$REG/e2e/web@$1" "$notes_tag"
+  d push -q "$notes_tag" >/dev/null
+  d image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$notes_tag" | sed -n "s#^$notes_repo@##p" | head -n 1
+}
+notes_v1=$(push_notes "$WEB_V1_DIGEST")
+[ -n "$notes_v1" ] || die "could not push notes v1"
+
+start_server "$server_a"
+start_server "$server_b"
+ip_a=$(bash "$fixture" ip "$server_a")
+ip_b=$(bash "$fixture" ip "$server_b")
+inside "$server_a" docker swarm init --advertise-addr "$ip_a" >/dev/null </dev/null
+
+network="custom-$ENVN"
+app_secret=migrate-app-secret
+cat <<YML | write_manifest
+project: $PROJECT
+network: $network
+probes:
+  web-up:
+    service: {app: web, role: main, port: 80, path: /}
+    interval: 5s
+    timeout: 2s
+apps:
+  web:
+    kind: image
+    image: $REG/e2e/web
+    env:
+      secret: [MOVE_SECRET]
+    roles:
+      main:
+        volumes: ["data:/usr/share/nginx/html"]
+        entrypoint:
+          - sh
+          - -ec
+          - |
+            printf '%s' "\$MOVE_SECRET" | sha256sum > /usr/share/nginx/html/move-secret.sha256
+            exec nginx -g 'daemon off;'
+        # A hold file in the volume makes a new container wait for /tmp/ready, which the scenario creates: the second move
+        # is cut while the new server starts web. The long start period keeps a held container starting rather than
+        # unhealthy, so Swarm does not replace it before the scenario touches /tmp/ready.
+        health:
+          test: ["CMD-SHELL", "test -e /tmp/ready || test ! -e /usr/share/nginx/html/hold"]
+          interval: 2s
+          timeout: 2s
+          start_period: 300s
+          retries: 3
+  notes:
+    kind: compose
+    file: notes.yml
+    stateful: true
+YML
+# notes' named volume exists only on this run's two servers, which start_server made fresh, so the host daemon's
+# refuse_existing_volume check does not apply to it.
+printf '%s\n' "services:" "  notes:" "    image: $notes_tag" "    pull_policy: always"   '    entrypoint: ["tail", "-f", "/dev/null"]' '    volumes: ["store:/store"]' "volumes:" "  store: {}" > "$MAN/notes.yml"
+cd "$MAN"
+
+cfg="$private/cli.json"
+setup_on() {
+  local server=$1 ip=$2 token token_env
+  shift 2
+  if ! "$BIN" setup -e "$ENVN" --host "ops@$server" --listen "$ip:7710" \
+    --config "$cfg" --binary "$BIN" --no-install-docker --json "$@" \
+    </dev/null > "$private/setup.json" 2>"$LOG/migrate-setup-$server.stderr"; then
+    jq -r '.steps[]? | select(.status == "failed") | "\(.step): \(.detail)"' "$private/setup.json" >&2
+    die "setup failed on $server"
+  fi
+  token=$(jq -er '.token | select(startswith("bty."))' "$private/setup.json")
+  token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env' "$cfg")
+  export "$token_env=$token"
+  admin_token=$token
+}
+cli() { local cmd=$1; shift; "$BIN" "$cmd" -e "$ENVN" --config "$cfg" "$@"; }
+# on CONFIG CMD ARGS: a command against the agent CONFIG names.
+on() { local config=$1 cmd=$2; shift 2; "$BIN" "$cmd" -e "$ENVN" --config "$config" "$@"; }
+# config_for IP: a copy of the CLI configuration whose entry names the agent at IP.
+config_for() {
+  local out="$private/cli-$1.json"
+  jq --arg p "$PROJECT" --arg e "$ENVN" --arg u "http://$1:7710" '.projects[$p].environments[$e].url = $u' "$cfg" > "$out"
+  printf '%s\n' "$out"
+}
+entry_url() { jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].url' "$cfg"; }
+# migrate_cmd ARGS: sets cmd to one kedgr migrate --json command line. A move installs this build without installing
+# Docker; --cleanup takes neither flag.
+migrate_cmd() {
+  local arg install=(--binary "$BIN" --no-install-docker)
+  for arg in "$@"; do [ "$arg" != --cleanup ] || install=(); done
+  cmd=("$BIN" migrate -e "$ENVN" --config "$cfg" "${install[@]}" --json "$@")
+}
+# migrate NAME ARGS: one kedgr migrate --json run; its exit code is in $code and its report in $private/NAME.json.
+migrate() {
+  local name=$1
+  shift
+  migrate_cmd "$@"
+  code=0
+  "${cmd[@]}" </dev/null > "$private/$name.json" 2>"$LOG/migrate-$name.stderr" || code=$?
+  cp "$private/$name.json" "$LOG/migrate-$name.json"
+}
+stopped_at() { jq -r '.stopped_at // ""' "$private/$1.json"; }
+messages() { jq -r '.messages[]?' "$private/$1.json"; }
+step_detail() { jq -r --arg s "$2" '.steps[] | select(.step == $s) | .detail' "$private/$1.json"; }
+handoff() {
+  curl_local --fail --header @- "http://$1:7710/v1/projects/$PROJECT/environments/$ENVN/handoff" \
+    < <(printf 'Authorization: Bearer %s\n' "$admin_token")
+}
+service_image() {
+  inside "$1" docker service inspect "$NETWORK-web-main" --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' </dev/null
+}
+# notes_container SERVER: the one running notes container.
+notes_container() {
+  local ids
+  ids=$(complete_listing inside "$1" docker ps -q --filter "label=com.docker.compose.project=$NETWORK-notes") || return 1
+  [ "$(wc -w <<<"$ids")" -eq 1 ] || return 1
+  printf '%s\n' "$ids"
+}
+notes_image() { inside "$1" docker inspect --format '{{.Image}}' "$(notes_container "$1")" </dev/null; }
+read_web() { on "$1" exec web -i -- cat "/usr/share/nginx/html/$2" </dev/null; }
+read_notes() { inside "$1" docker exec "$(notes_container "$1")" cat "/store/$2" </dev/null; }
+volume_labels() { inside "$1" docker volume inspect --format '{{json .Labels}}' "$2" </dev/null | jq -cS .; }
+# doctor CONFIG: the doctor's JSON report; the doctor exits 1 when a check fails, which some steps expect.
+doctor() { on "$1" doctor --json || [ $? -eq 1 ]; }
+handoff_check() { doctor "$1" | jq -c '[.checks[] | select(.name == "handoff")]'; }
+# entries SERVER DIR: the names in DIR on SERVER, one per line. It fails unless DIR exists and its listing is complete
+# (complete_listing), so an absence is read from a complete listing of a known directory, never from a failed command.
+entries() {
+  local names
+  names=$(complete_listing inside "$1" find "$2" -mindepth 1 -maxdepth 1 -printf '%f\n') || die "could not list $2 on $1"
+  printf '%s\n' "$names"
+}
+# has_entry SERVER DIR NAME: DIR's listing on SERVER holds exactly NAME. Called as a condition, where set -e is off, it
+# ends the run itself when the listing fails.
+has_entry() {
+  local names
+  names=$(entries "$1" "$2") || die "could not list $2 on $1"
+  grep -Fxq -- "$3" <<<"$names"
+}
+# listing SERVER WHAT ARGS: the output of one docker listing on SERVER; a listing that fails or warns ends the run.
+listing() {
+  local server=$1 what=$2 out
+  shift 2
+  out=$(complete_listing inside "$server" docker "$@") || die "could not list $what on $server"
+  printf '%s\n' "$out"
+}
+history_of() { on "$1" history "$2" --json | jq -cS .; }
+stateful_line="a stateful Compose app's next deploy needs --allow-recreate from an admin, once: notes"
+env_dir="/var/lib/kedgr/environments/$PROJECT/$ENVN"
+
+# 1. Setup and both apps on A, with seeds in both volumes.
+setup_on "$server_a" "$ip_a"
+test -f "$(jq -er '.key_copy | strings' "$private/setup.json")" || die "setup on A did not save the key"
+cfg_a=$(config_for "$ip_a")
+printf '%s' "$app_secret" | cli secret set MOVE_SECRET
+printf '%s' "$app_secret" | sha256sum > "$private/expected-secret.sha256"
+cli deploy web --version "$WEB_V1_DIGEST" >/dev/null
+cli deploy notes >/dev/null
+printf 'web %s/%s\n\0\377\n' "$PROJECT" "$ENVN" > "$private/web-seed"
+printf 'notes %s/%s\n\377\0\n' "$PROJECT" "$ENVN" > "$private/notes-seed"
+cli exec web -i -- sh -c 'cat > /usr/share/nginx/html/seed.bin' < "$private/web-seed"
+inside "$server_a" docker exec -i "$(notes_container "$server_a")" sh -c 'cat > /store/seed.bin' < "$private/notes-seed"
+web_image=$(service_image "$server_a")
+[ "$web_image" = "$REG/e2e/web@$WEB_V1_DIGEST" ] || die "A deployed web as $web_image"
+img_a=$(notes_image "$server_a")
+[ -n "$img_a" ] || die "could not read A's notes image"
+history_web=$(history_of "$cfg" web)
+history_notes=$(history_of "$cfg" notes)
+read_web "$cfg" move-secret.sha256 > "$private/served-secret.sha256"
+cmp -s "$private/expected-secret.sha256" "$private/served-secret.sha256" || die "A served another secret digest"
+pass "A serves both apps with their seeds and the secret"
+
+# 2. notes:stable now names another image: a move must start notes from the digest A runs.
+notes_v2=$(push_notes "$WEB_V2_DIGEST")
+[ -n "$notes_v2" ] && [ "$notes_v2" != "$notes_v1" ] || die "could not push notes v2"
+
+# 3. A dry run changes nothing on either server.
+migrate dry --host "ops@$server_b" --listen "$ip_b:7710" --dry-run
+[ "$code" -eq 0 ] || die "the dry run exited $code: $(cat "$LOG/migrate-dry.stderr")"
+jq -e 'any(.steps[]; .step == "park")' "$private/dry.json" >/dev/null || die "the dry run did not plan the park"
+[ "$(handoff_check "$cfg")" = "[]" ] || die "the dry run left a handoff row on A"
+# B is fresh: no Kedgr directory may appear under /var/lib.
+if has_entry "$server_b" /var/lib kedgr; then die "the dry run left state on B"; fi
+copy=$(jq -cr '.volumes.copy' "$private/dry.json")
+data_volume=$(jq -er '.[] | select(endswith("data"))' <<<"$copy")
+store_volume=$(jq -er '.[] | select(endswith("store"))' <<<"$copy")
+labels_a=$(volume_labels "$server_a" "$store_volume")
+pass "the dry run plans the move and changes nothing"
+
+# assert_restored NAME: after a move that failed before the fence, A serves both apps as before and is the CLI's server.
+assert_restored() {
+  [ "$(messages "$1" | tail -n 1)" = "$stateful_line" ] || die "$1: the output does not end with the stateful line"
+  [ "$(entry_url)" = "http://$ip_a:7710" ] || die "$1: the CLI configuration no longer names A"
+  [ "$(handoff_check "$cfg")" = "[]" ] || die "$1: A's doctor still shows a handoff"
+  read_web "$cfg" seed.bin > "$private/served" && cmp -s "$private/web-seed" "$private/served" ||
+    die "$1: A does not serve the web seed"
+  read_notes "$server_a" seed.bin > "$private/served" && cmp -s "$private/notes-seed" "$private/served" ||
+    die "$1: A's notes lost its seed"
+  [ "$(notes_image "$server_a")" = "$img_a" ] || die "$1: A's notes runs another image"
+}
+
+# 4. Failures before the fence restore A: a pull B cannot make, then a volume B already holds.
+inside "$server_b" docker volume create --label "kedgr.e2e.owner=$nonce" "$data_volume" >/dev/null </dev/null
+inside "$server_b" sh -c 'printf blocker > "$(docker volume inspect --format "{{.Mountpoint}}" "$1")/blocker.bin"' sh "$data_volume" </dev/null
+# Neither server reaches the registry until A is shown restored, so A restores from its local images without a pull.
+close_forward "$server_a"
+close_forward "$server_b"
+migrate pull --host "ops@$server_b" --listen "$ip_b:7710"
+[ "$code" -eq 1 ] && [ "$(stopped_at pull)" = pull ] || die "the move without the registry: exit $code, stopped at $(stopped_at pull)"
+step_detail pull pull | grep -Fq "image pull failed" || die "the pull failure is not named: $(step_detail pull pull)"
+assert_restored pull
+pass "a pull B cannot make leaves A restored without the registry"
+
+open_forward "$server_a"
+open_forward "$server_b"
+migrate volumes --host "ops@$server_b" --listen "$ip_b:7710"
+[ "$code" -eq 1 ] && [ "$(stopped_at volumes)" = volumes ] || die "the move onto the blocker: exit $code, stopped at $(stopped_at volumes)"
+step_detail volumes volumes | grep -Fq "a volume of that name exists that this move did not create" ||
+  die "the volume refusal is not named: $(step_detail volumes volumes)"
+assert_restored volumes
+[ "$(inside "$server_b" cat "$(inside "$server_b" docker volume inspect --format '{{.Mountpoint}}' "$data_volume" </dev/null)/blocker.bin" </dev/null)" = blocker ] ||
+  die "the refused move changed the blocker"
+owner=$(inside "$server_b" docker volume inspect --format '{{index .Labels "kedgr.e2e.owner"}}' "$data_volume" </dev/null)
+[ "$owner" = "$nonce" ] || die "the blocker is not this run's"
+inside "$server_b" docker volume rm "$data_volume" >/dev/null </dev/null
+pass "a volume B already holds leaves A restored and the blocker as it was"
+
+# 5. The move.
+migrate move --host "ops@$server_b" --listen "$ip_b:7710"
+[ "$code" -eq 0 ] || die "the move exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/move.json")"
+grep -Fq "replaced a stopped copy of an earlier attempt" "$private/move.json" || die "B's install did not replace the earlier copy"
+[ "$(messages move | grep -Fx -- "$stateful_line")" = "$stateful_line" ] || die "the move does not name notes for --allow-recreate"
+[ "$(entry_url)" = "http://$ip_b:7710" ] || die "the CLI configuration does not name B"
+cli doctor >/dev/null || die "the CLI cannot use B with its token"
+networks=$(listing "$server_b" networks network ls --format '{{.Name}}')
+grep -Fxq -- "$network" <<<"$networks" || die "B has no $network"
+[ "$(service_image "$server_b")" = "$web_image" ] || die "B runs web from another reference"
+[ "$(notes_image "$server_b")" = "$img_a" ] || die "B's notes runs another image than A's"
+read_web "$cfg" seed.bin > "$private/served" && cmp -s "$private/web-seed" "$private/served" || die "B does not serve the web seed"
+read_notes "$server_b" seed.bin > "$private/served" && cmp -s "$private/notes-seed" "$private/served" || die "B's notes lacks the seed"
+read_web "$cfg" move-secret.sha256 > "$private/served-secret.sha256"
+cmp -s "$private/expected-secret.sha256" "$private/served-secret.sha256" || die "B served another secret digest"
+attempt1=$(handoff "$ip_b" | jq -er '.attempt')
+labels_b=$(volume_labels "$server_b" "$store_volume")
+[ "$(jq -r '."kedgr.handoff-attempt"' <<<"$labels_b")" = "$attempt1" ] || die "B's store is not labelled with the attempt"
+[ "$(jq -cS 'del(."kedgr.handoff-attempt")' <<<"$labels_b")" = "$labels_a" ] || die "B's store labels differ from A's: $labels_b, $labels_a"
+# Each start after a park records the parked release again: A's two restores in step 4, then B's start.
+for app in web notes; do
+  before=$history_web
+  [ "$app" = web ] || before=$history_notes
+  after=$(history_of "$cfg" "$app")
+  jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 3 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
+    die "B's history of $app is not A's plus three starts of its release: before $before, after $after"
+done
+left=$(listing "$server_a" "the environment's containers" ps -aq --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
+[ -z "$left" ] || die "A still has the environment's containers: $left"
+left=$(listing "$server_a" "notes' containers" ps -aq --filter "label=com.docker.compose.project=$NETWORK-notes")
+[ -z "$left" ] || die "A still has notes' containers: $left"
+left=$(listing "$server_a" "the environment's services" service ls -q --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
+[ -z "$left" ] || die "A still has the environment's services: $left"
+left=$(listing "$server_a" "probe helpers" ps -aq --filter label=kedgr.helper=probe)
+[ -z "$left" ] || die "A still runs a probe helper: $left"
+doctor "$cfg_a" | jq -e --arg to "$ip_b:7710" 'any(.checks[]; .name == "handoff" and (.detail | startswith("moved to \($to), which has taken over")))' >/dev/null ||
+  die "A's doctor does not say B took over"
+if out=$(on "$cfg_a" deploy web --version "$WEB_V1_DIGEST" 2>&1); then die "A accepted a deploy after the move"; fi
+grep -Fq "the environment moved to another server" <<<"$out" || die "A's deploy refusal: $out"
+pass "B took over with A's images, volumes, secret and history, and A refuses deploys"
+
+# 6. Running the move again finds it done.
+release_before=$(history_of "$cfg" web | jq -c 'max_by(.id).id')
+migrate again --host "ops@$server_b" --listen "$ip_b:7710"
+[ "$code" -eq 0 ] && messages again | grep -Fxq "the environment is already on the new server" || die "the second run: exit $code"
+[ "$(history_of "$cfg" web | jq -c 'max_by(.id).id')" = "$release_before" ] || die "the second run made a release"
+pass "a second run finds the environment on B"
+
+# 7. setup --remove on A refuses the moved copy and names the commands that finish it.
+if out=$("$BIN" setup --remove -e "$ENVN" --host "ops@$server_a" --config "$cfg_a" </dev/null 2>&1); then
+  die "setup --remove removed the moved copy"
+fi
+grep -Fq "finish the move with kedgr migrate, then remove this copy with kedgr migrate --cleanup" <<<"$out" ||
+  die "setup --remove's refusal: $out"
+if grep -Fq destroy <<<"$out"; then die "setup --remove's refusal suggests destroy"; fi
+pass "setup --remove sends the moved copy to kedgr migrate --cleanup"
+
+# 8. --cleanup removes A's copy and retires its agent; a second cleanup finds nothing.
+migrate cleanup-a --cleanup --host "ops@$server_a"
+[ "$code" -eq 0 ] || die "the cleanup of A exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-a.json")"
+volumes=$(listing "$server_a" volumes volume ls -q)
+if grep -Fxq -e "$data_volume" -e "$store_volume" <<<"$volumes"; then die "A kept a moved volume"; fi
+# Like setup --remove --purge (scenario 57), cleanup removes the state and the key and leaves their directory.
+names=$(entries "$server_a" "$env_dir")
+if grep -Fxq state <<<"$names"; then die "A kept the state"; fi
+if grep -Fxq key <<<"$names"; then die "A kept the key"; fi
+[ "$(inside "$server_a" systemctl is-active kedgr.service </dev/null || true)" = inactive ] || die "A's agent still runs"
+[ "$(inside "$server_a" systemctl is-enabled kedgr.service </dev/null || true)" = disabled ] || die "A's agent is still enabled"
+names=$(entries "$server_a" /etc/kedgr)
+if grep -Fxq agent.json <<<"$names"; then die "A kept agent.json in place"; fi
+[ "$(grep -c '^agent\.json\.retired-' <<<"$names")" -eq 1 ] || die "A's agent.json was not kept aside once: $names"
+if grep -Fxq "decommission-$PROJECT.$ENVN.json" <<<"$names"; then die "A kept the decommission record"; fi
+migrate cleanup-a2 --cleanup --host "ops@$server_a"
+[ "$code" -eq 0 ] && messages cleanup-a2 | grep -Fq "nothing to clean up" || die "the second cleanup of A: exit $code"
+pass "--cleanup removed A's copy and retired its agent"
+
+# 9. The way back is cut after A sealed it: B's agent is stopped while A waits for web, so B cannot record the end.
+cli exec web -- touch /tmp/ready </dev/null
+cli exec web -- touch /usr/share/nginx/html/hold </dev/null
+since=$(inside "$server_a" date +%s </dev/null)
+migrate_cmd --host "ops@$server_a" --listen "$ip_a:7710"
+setsid "${cmd[@]}" </dev/null > "$private/back.json" 2>"$LOG/migrate-back.stderr" &
+back=$!
+mkfifo "$private/events"
+setsid bash "$fixture" exec "$server_a" sh -c 'echo $$ > /run/kedgr-e2e-events.pid && exec timeout 900 "$@"' sh \
+  docker events --since "$since" --filter type=container --filter event=start \
+  --filter "label=com.docker.swarm.service.name=$NETWORK-web-main" --format '{{.Actor.ID}}' </dev/null > "$private/events" &
+events_pid=$!
+exec {events}< "$private/events"
+read -r web_container <&"$events" || die "A started no web container"
+stop_events
+exec {events}<&-
+inside "$server_b" systemctl stop kedgr.service </dev/null
+inside "$server_a" docker exec "$web_container" touch /tmp/ready </dev/null
+code=0
+wait "$back" || code=$?
+back=
+cp "$private/back.json" "$LOG/migrate-back.json"
+[ "$code" -eq 1 ] && [ "$(stopped_at back)" = complete ] || die "the cut move back: exit $code, stopped at $(stopped_at back)"
+attempt2=$(handoff "$ip_a" | jq -er 'select(.phase == "arrived" and .completed) | .attempt') || die "A did not seal the move back"
+[ "$attempt2" != "$attempt1" ] || die "the move back reused the first attempt"
+on "$cfg_a" key rotate >/dev/null
+on "$cfg_a" key rotate >/dev/null
+pass "A sealed the move back and rotated its key twice"
+
+inside "$server_b" systemctl start kedgr.service </dev/null
+migrate back2 --host "ops@$server_a" --listen "$ip_a:7710"
+[ "$code" -eq 0 ] || die "the retry of the move back exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/back2.json")"
+[ "$(entry_url)" = "http://$ip_a:7710" ] || die "the CLI configuration does not name A again"
+[ "$(handoff "$ip_b" | jq -r '.attempt + " " + .phase')" = "$attempt2 moved" ] || die "B did not record the second attempt's end"
+[ "$(service_image "$server_a")" = "$web_image" ] || die "A runs web from another reference after the move back"
+[ "$(notes_image "$server_a")" = "$img_a" ] || die "A's notes runs another image after the move back"
+read_web "$cfg" seed.bin > "$private/served" && cmp -s "$private/web-seed" "$private/served" || die "A lost the web seed"
+read_notes "$server_a" seed.bin > "$private/served" && cmp -s "$private/notes-seed" "$private/served" || die "A's notes lost the seed"
+pass "B accepted A's seal after two key rotations, and A serves the seeds and images"
+
+# 10. --cleanup on B purges the second move's copy.
+migrate cleanup-b --cleanup --host "ops@$server_b"
+[ "$code" -eq 0 ] || die "the cleanup of B exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-b.json")"
+volumes=$(listing "$server_b" volumes volume ls -q)
+if grep -Fxq -e "$data_volume" -e "$store_volume" <<<"$volumes"; then die "B kept a moved volume"; fi
+names=$(entries "$server_b" "$env_dir")
+if grep -Fxq state <<<"$names"; then die "B kept the state"; fi
+if grep -Fxq key <<<"$names"; then die "B kept the key"; fi
+labels=$(volume_labels "$server_a" "$store_volume")
+[ "$(jq -r '."kedgr.handoff-attempt"' <<<"$labels")" = "$attempt2" ] || die "A's store is not labelled with the second attempt"
+pass "--cleanup on B removed the second move's copy"
+finish

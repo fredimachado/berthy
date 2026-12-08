@@ -15,8 +15,8 @@ import (
 
 // downQuietKinds are the operations that change the containers of an app. Its down checks are not judged while one of them
 // runs, nor for monitor.DownQuietAfter after it ends. A restore writes a volume and changes no container, so it is not one.
-// A destroy quiets every app while it runs.
-var downQuietKinds = []string{"deploy", "rollback", "restart", "scale", "remove", "ingress"}
+// A destroy quiets every app while it runs. A move's handoff_start starts an app's containers as a rollback does.
+var downQuietKinds = []string{"deploy", "rollback", "restart", "scale", "remove", "ingress", "handoff_start"}
 
 // downApps returns the apps the down checks observe: the managed apps, and every Compose project of the manifest that has no
 // containers, with no roles, so that its services count as stopped.

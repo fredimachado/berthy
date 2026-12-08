@@ -28,7 +28,23 @@ type removal struct {
 	Archive                    string
 	OriginalSHA, CandidateSHA  string
 	Activated                  bool
+	// Origin is the command that started the removal (review S9-F1). The record's parse sets it; the record keeps it
+	// beside these fields (removal_record.go).
+	Origin removalOrigin `json:"-"`
 }
+
+// removalOrigin is which command started a removal: ordinaryRemoval or cleanupRemoval. Code switches on the type.
+type removalOrigin interface{ origin() }
+
+// ordinaryRemoval is a removal kedgr setup --remove started. Its record has the fields earlier releases wrote, and no Kind.
+type ordinaryRemoval struct{}
+
+// cleanupRemoval is a removal kedgr migrate --cleanup started, of the copy it checked. Its record adds Kind "moved" and
+// moved's fields, all required.
+type cleanupRemoval struct{ moved MovedCopy }
+
+func (ordinaryRemoval) origin() {}
+func (cleanupRemoval) origin()  {}
 
 func removalPathOK(p string) bool {
 	return p != "/" && path.IsAbs(p) && path.Clean(p) == p && !strings.ContainsAny(p, "\x00\r\n")

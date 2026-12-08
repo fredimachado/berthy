@@ -79,7 +79,8 @@ func TestAppliedAppsProbeIsBoundedAndFailsClosed(t *testing.T) {
 		want        string
 	}{
 		{"empty", "empty\n", 0, ""},
-		{"applied", "applied\n", 0, "kedgr destroy --project alpha -e dev --confirm alpha/dev --allow-recreate"},
+		{"applied", "applied\n", 0, ""},
+		{"moving", "moving\n", 0, ""},
 		{"no reply", "", 0, "could not verify applied apps"},
 		{"missing newline", "empty", 0, "could not verify applied apps"},
 		{"extra bytes", "payload\nempty\n", 0, "could not verify applied apps"},
@@ -97,10 +98,11 @@ func TestAppliedAppsProbeIsBoundedAndFailsClosed(t *testing.T) {
 				}
 				return Result{Code: tt.code, Stdout: []byte(tt.reply), Stderr: bytes.Repeat([]byte("payload"), 2)}
 			}}
-			err := requireNoAppliedApps(context.Background(), r, id, "/custom/it's here")
+			answer, err := appliedApps(context.Background(), r, id, "/custom/it's here")
 			if calls != 1 || (err == nil) != (tt.want == "") ||
-				(err != nil && (!strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "payload"))) {
-				t.Fatalf("probe made %d calls and returned %v", calls, err)
+				(err != nil && (!strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "payload"))) ||
+				(err == nil && answer+"\n" != tt.reply) {
+				t.Fatalf("probe made %d calls and returned %q, %v", calls, answer, err)
 			}
 		})
 	}

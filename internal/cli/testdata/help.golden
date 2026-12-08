@@ -6,6 +6,7 @@ usage: kedgr <command> [arguments]
   mcp            Run the MCP server on standard input and output
   ui             Open the terminal UI
   setup          Prepare a server and install or upgrade the agent
+  migrate        Move an environment to another server
   context        Manage CLI contexts and inspect the effective target
   state-restore  Rebuild agent state from a snapshot
   agent          Run the agent or create an offline token

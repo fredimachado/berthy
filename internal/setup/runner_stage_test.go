@@ -3,9 +3,11 @@ package setup
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,9 +29,9 @@ func stagingFixture(t *testing.T) (string, string) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("SUDO_INPUT_RECORD", record)
 	parent := t.TempDir()
-	old := stageParent
-	stageParent = parent
-	t.Cleanup(func() { stageParent = old })
+	old, oldDisk := stageParent, diskStageParent
+	stageParent, diskStageParent = parent, t.TempDir()
+	t.Cleanup(func() { stageParent, diskStageParent = old, oldDisk })
 	return record, parent
 }
 
@@ -41,7 +43,8 @@ func stagedRuns() map[string]func(context.Context, string, []byte) (Result, erro
 			return (&Local{sudo: true}).Run(ctx, script, bytes.NewReader(in))
 		},
 		"ssh": func(ctx context.Context, script string, in []byte) (Result, error) {
-			return runProcess(ctx, "sh", []string{"-c", remoteCommand(true, true, script)}, bytes.NewReader(in))
+			stdin := bytes.NewReader(in)
+			return runProcess(ctx, "sh", []string{"-c", remoteCommand(true, inputStage(stdin), script)}, stdin)
 		},
 	}
 }
@@ -242,18 +245,65 @@ func TestStagedInputIsPrivate(t *testing.T) {
 
 // A run without standard input, or as root, keeps the plain command: nothing is staged.
 func TestUnstagedRunsKeepTheirCommand(t *testing.T) {
-	if got := remoteCommand(true, false, "id"); got != `sudo -n sh -c 'id'` {
+	if got := remoteCommand(true, "", "id"); got != `sudo -n sh -c 'id'` {
 		t.Errorf("sudo without stdin: %q", got)
 	}
-	if got := remoteCommand(false, true, "cat"); got != `sh -c 'cat'` {
+	if got := remoteCommand(false, stageParent, "cat"); got != `sh -c 'cat'` {
 		t.Errorf("root with stdin: %q", got)
 	}
-	name, args := localArgs(false, true, "cat")
+	name, args := localArgs(false, stageParent, "cat")
 	if name != "sh" || strings.Join(args, " ") != "-c cat" {
 		t.Errorf("local root with stdin: %s %q", name, args)
 	}
-	name, args = localArgs(true, true, "cat")
-	if name != "sh" || len(args) != 2 || args[0] != "-c" || args[1] != stagedCommand("cat") {
+	name, args = localArgs(true, stageParent, "cat")
+	if name != "sh" || len(args) != 2 || args[0] != "-c" || args[1] != stagedCommand(stageParent, "cat") {
 		t.Errorf("local sudo with stdin: %s %q", name, args)
+	}
+}
+
+// An input marked StageOnDisk, a moved state, is staged under diskStageParent instead of memory, as a private file (0600)
+// that has no name left by the time the script reads it: a killed stager cannot leave it behind (review S6-F5). Nothing
+// is named under the parent when the script ends, whether it succeeds or fails, sudo never sees the input, and nothing
+// is staged in memory (slice 6 Q1).
+func TestDiskStagedInputIsPrivateAndRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the disk stager hands the root script its input through /proc")
+	}
+	runs := map[string]func(context.Context, string, io.Reader) (Result, error){
+		"local": func(ctx context.Context, script string, in io.Reader) (Result, error) {
+			return (&Local{sudo: true}).Run(ctx, script, in)
+		},
+		"ssh": func(ctx context.Context, script string, in io.Reader) (Result, error) {
+			return runProcess(ctx, "sh", []string{"-c", remoteCommand(true, inputStage(in), script)}, in)
+		},
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			record, memory := stagingFixture(t)
+			disk := diskStageParent
+			// The script reports what is named under the parent, the mode and link count of its input as the root shell
+			// sees them, what is in memory, then the input.
+			script := "d=$(find " + shellQuote(disk) + " -mindepth 1 | wc -l)\n" +
+				"f=$(stat -L -c '%a/%h' /dev/stdin)\n" +
+				"m=$(find " + shellQuote(memory) + " -mindepth 1 | wc -l)\n" +
+				"echo $d $f $m $(cat)\n"
+			for code, tail := range map[int]string{0: "", 3: "exit 3\n"} {
+				res, err := run(context.Background(), script+tail, StageOnDisk(strings.NewReader("moved-state")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Fields(string(res.Stdout)); !slices.Equal(got, []string{"0", "600/0", "0", "moved-state"}) || res.Code != code {
+					t.Errorf("script %q: exit %d, printed %q, want an unnamed private file, nothing in memory", tail, res.Code, got)
+				}
+				for _, dir := range []string{disk, memory} {
+					if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+						t.Errorf("script%q left %v in %s (%v)", tail, left, dir, err)
+					}
+				}
+				if recorded, err := os.ReadFile(record); err != nil || len(recorded) != 0 {
+					t.Errorf("sudo received %q (%v)", recorded, err)
+				}
+			}
+		})
 	}
 }

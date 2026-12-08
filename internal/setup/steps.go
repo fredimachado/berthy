@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,12 +61,19 @@ type Options struct {
 	ClusterAlertsGiven bool
 	ClusterAlerts      *agent.ClusterAlerts
 
-	Binary     string // --binary: the Linux build of Kedgr to install instead of this CLI or the release
-	KeyFile    string // --key-file: the saved encryption key to install
-	NewToken   bool   // --new-token: add another admin token
-	CLIConfig  string // --config: the CLI configuration to write the environment into; empty means the one the CLI finds
-	Build      Build
-	ReleaseURL string // KEDGR_RELEASE_URL: where releases are downloaded from; empty means GitHub
+	Binary  string // --binary: the Linux build of Kedgr to install instead of this CLI or the release
+	KeyFile string // --key-file: the saved encryption key to install
+	// State is a moved environment's state.db, read from the source, to install in place of a new one. It is never logged,
+	// and Run clears it when it ends, as it clears the supplied key. StateAttempt is the move it belongs to, StateSHA256
+	// its SHA-256 in hex, and StateKeyID the id of the key that seals it.
+	State        []byte
+	StateAttempt string
+	StateSHA256  string
+	StateKeyID   string
+	NewToken     bool   // --new-token: add another admin token
+	CLIConfig    string // --config: the CLI configuration to write the environment into; empty means the one the CLI finds
+	Build        Build
+	ReleaseURL   string // KEDGR_RELEASE_URL: where releases are downloaded from; empty means GitHub
 
 	// HealthTimeout overrides the wait of one minute per hosted environment plus 30 seconds.
 	HealthTimeout time.Duration
@@ -158,10 +166,13 @@ type Session struct {
 	clusterAdded     bool
 	configRead       bool
 	newToken         *agent.Token
-	hostedCount      int    // environments in the desired configuration
-	staged           Staged // what this run staged for the service step
+	movedTokens      []agent.Token // a move's install: exactly the file tokens of the moved state (tokenStep)
+	origin           removalOrigin // the command whose removal steps run: RemovalSteps or MovedRemovalSteps
+	hostedCount      int           // environments in the desired configuration
+	staged           Staged        // what this run staged for the service step
 	removal          *removal
-	removalCandidate []byte // nil when the removal's candidate is already live
+	decommission     *decommission // DecommissionSteps: the record the destructive steps re-check
+	removalCandidate []byte        // nil when the removal's candidate is already live
 	removalNetwork   *removalNetwork
 	unitChanged      bool
 	serverVer        *string // the version the agent binary on the server reports; "" when it says none
@@ -187,30 +198,47 @@ type Step struct {
 	Run  func(ctx context.Context, s *Session) (status, detail string, err error)
 }
 
-// Steps is every step of setup, in order.
+// Steps is every step of setup, in order: the server is prepared, the environment installed, the CLI configured, and the
+// agent verified before the key copy is offered.
 func Steps() []Step {
-	return []Step{
-		{"connect", connectStep},
-		{"check", checkStep},
-		{"docker", dockerStep},
-		{"swarm", swarmStep},
-		{"network", networkStep},
-		{"user", userStep},
-		{"binary", binaryStep},
-		{"key", keyStep},
-		{"token", tokenStep},
-		{"config", configStep},
-		{"service", serviceStep},
-		{"cli_config", cliConfigStep},
-		{"cli_token", tokenStoreStep},
-		{"verify", verifyStep},
-		{"cli_key", keyCopyStep},
-	}
+	return slices.Concat(PrepareSteps(), InstallSteps(),
+		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
+}
+
+// ProbeSteps connect and read what the server holds. A move sets Opts.Network before them, since check is the first step
+// that reads the facts and the session keeps them (plan-39 R6-4).
+func ProbeSteps() []Step {
+	return []Step{{"connect", connectStep}, {"check", checkStep}}
+}
+
+// ProvisionSteps make the server ready for any environment: Docker, Swarm, the network, the agent user and the binary.
+func ProvisionSteps() []Step {
+	return []Step{{"docker", dockerStep}, {"swarm", swarmStep}, {"network", networkStep}, {"user", userStep}, {"binary", binaryStep}}
+}
+
+// PrepareSteps are ProbeSteps then ProvisionSteps.
+func PrepareSteps() []Step {
+	return slices.Concat(ProbeSteps(), ProvisionSteps())
+}
+
+// InstallSteps put the environment on the server: its key, its tokens, its agent configuration and its service.
+func InstallSteps() []Step {
+	return []Step{{"key", keyStep}, {"token", tokenStep}, {"config", configStep}, {"service", serviceStep}}
+}
+
+// VerifyStep checks that the installed agent answers.
+func VerifyStep() Step {
+	return Step{"verify", verifyStep}
 }
 
 // Run runs steps in order and reports each result as it happens. It stops at the first step that fails and returns false.
 func Run(ctx context.Context, s *Session, steps []Step, report func(StepResult)) bool {
-	defer func() { clear(s.suppliedKey); s.suppliedKey = nil }()
+	defer func() {
+		clear(s.suppliedKey)
+		s.suppliedKey = nil
+		clear(s.Opts.State)
+		s.Opts.State = nil
+	}()
 	for _, step := range steps {
 		s.Log.begin(step.Name)
 		if s.Opts.StepStarted != nil {
@@ -258,6 +286,9 @@ func (s *Session) change(ctx context.Context, what, script string) (Result, erro
 	}
 	return res, nil
 }
+
+// ConnectStep is the step that logs in once and finds whether scripts need sudo.
+func ConnectStep() Step { return Step{"connect", connectStep} }
 
 func connectStep(ctx context.Context, s *Session) (string, string, error) {
 	login, err := Connect(ctx, s.R)

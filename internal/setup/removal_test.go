@@ -31,6 +31,10 @@ type removalRunner struct {
 	failTimer, restoreScheduled bool
 	onSwap                      func()
 	stateClean, networkGone     bool
+	appliedAnswer               string // has-applied-apps' answer; empty means "empty\n"
+	appliedRuns                 int
+	handoffLine                 []byte // kedgr agent handoff-state's line; nil fails the helper
+	handoffRuns                 int
 }
 
 func newRemovalRunner(t *testing.T) (*removalRunner, Options) {
@@ -95,11 +99,25 @@ func (r *removalRunner) Run(_ context.Context, script string, stdin io.Reader) (
 			r.mutations = append(r.mutations, "clear-orphan")
 		}
 		return Result{}, nil
+	case strings.HasPrefix(script, "# read handoff state\n"):
+		if !strings.Contains(script, "'/custom/target/state'") {
+			r.t.Fatalf("handoff-state did not use configured state: %q", script)
+		}
+		r.handoffRuns++
+		if r.handoffLine == nil {
+			return Result{Code: 1}, nil
+		}
+		return Result{Stdout: r.handoffLine}, nil
 	case strings.HasPrefix(script, "# check applied apps\n"):
 		if !strings.Contains(script, "'/custom/target/state'") {
 			r.t.Fatalf("probe did not use configured state: %q", script)
 		}
-		return Result{Code: r.appliedAppsCode, Stdout: []byte("empty\n")}, nil
+		r.appliedRuns++
+		answer := r.appliedAnswer
+		if answer == "" {
+			answer = "empty\n"
+		}
+		return Result{Code: r.appliedAppsCode, Stdout: []byte(answer)}, nil
 	case strings.HasPrefix(script, "# inspect removal paths\n"):
 		return Result{Code: r.pathsCode, Stdout: []byte(r.paths)}, nil
 	case strings.HasPrefix(script, "# verify removal Docker service\n"):
@@ -437,4 +455,45 @@ func TestRemovalRejectsTruncatedRecordPayload(t *testing.T) {
 	if err == nil || len(got) != 0 {
 		t.Fatalf("oversized payload returned %d bytes and %v", len(got), err)
 	}
+}
+
+// A copy being moved away, or already moved, is removed by the move, never by setup --remove: both a last and a non-last
+// environment get the move's text, which does not name destroy, before anything changes. Applied apps keep their text. A
+// removal resumed after its entry left the configuration reads no answer and finishes (plan-39 N39-9).
+func TestRemovalRefusesMovingCopyWithMigrateText(t *testing.T) {
+	const want = "alpha/dev is being moved to another server or has moved: finish the move with kedgr migrate, then remove this copy with kedgr migrate --cleanup"
+	for name, last := range map[string]bool{"not last": false, "last": true} {
+		t.Run(name, func(t *testing.T) {
+			r, opts := newRemovalRunner(t)
+			if last {
+				r.live = []byte(`{"listen":"127.0.0.1:7710","cluster":{"state_dir":"/var/lib/kedgr/cluster/state","key_file":"/var/lib/kedgr/cluster/key"},"environments":[` +
+					removalHostedJSON("alpha", "dev", "/custom/target", "1") + "]}\n")
+			}
+			r.appliedAnswer = "moving\n"
+			if _, failure := runRemoval(r, opts, false, false); failure != want || strings.Contains(failure, "destroy") || r.appliedRuns != 1 {
+				t.Fatalf("removal = %q after %d answers, want %q", failure, r.appliedRuns, want)
+			}
+			r.checkMutations("")
+		})
+	}
+	t.Run("applied", func(t *testing.T) {
+		r, opts := newRemovalRunner(t)
+		r.appliedAnswer = "applied\n"
+		_, failure := runRemoval(r, opts, false, false)
+		if !strings.Contains(failure, "kedgr destroy --project alpha -e dev --confirm alpha/dev --allow-recreate") || r.appliedRuns != 1 {
+			t.Fatalf("removal = %q after %d answers", failure, r.appliedRuns)
+		}
+		r.checkMutations("")
+	})
+	t.Run("resumed", func(t *testing.T) {
+		r, opts := newRemovalRunner(t)
+		if _, failure := runRemoval(r, opts, false, false); failure != "" {
+			t.Fatalf("first run = %q", failure)
+		}
+		r.mutations, r.appliedRuns, r.appliedAnswer = nil, 0, "moving\n"
+		r.pathsCode = 1 // Cleanup may already have moved the target.
+		if s, failure := runRemoval(r, opts, false, false); failure != "" || s.removal == nil || !s.removal.Activated || r.appliedRuns != 0 {
+			t.Fatalf("resume = %q after %d answers", failure, r.appliedRuns)
+		}
+	})
 }

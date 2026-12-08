@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -680,10 +681,9 @@ func (s *Store) RetireHandoff(ctx context.Context, actor Actor, attempt string, 
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE handoff SET receipt=? WHERE environment=?`, receipt, s.env); err != nil {
-			return false, err
-		}
-		return true, setPhase(ctx, tx, s.env, HandoffMoved)
+		// One statement stores the receipt and moves to moved: the table refuses a receipt in any other phase.
+		_, err = tx.ExecContext(ctx, `UPDATE handoff SET receipt=?, phase=? WHERE environment=?`, receipt, HandoffMoved, s.env)
+		return true, err
 	})
 	if err != nil {
 		return nil, err
@@ -749,6 +749,35 @@ func (s *Store) ActivateHandoff(ctx context.Context, actor Actor, attempt string
 		}
 		return true, restartClock(ctx, tx, s.env, HandoffArrived)
 	})
+}
+
+// discardedCopyPrefix names what a move's install keeps beside state.db when it replaces a parked copy of an earlier attempt
+// (SwapCopy): state.db.discarded-<earlier attempt>, and the .part a cut copy leaves.
+const discardedCopyPrefix = "state.db.discarded-"
+
+// RemoveDiscardedCopies removes, from the state directory, the copies of earlier attempts that a move's install kept aside,
+// then syncs the directory when it removed one. The caller runs it once this copy has taken over (ActivateHandoff): no
+// recovery reads them, since a retried install finds this attempt's copy in place and never swaps again (council PB-F4).
+// One already gone counts as removed.
+func (s *Store) RemoveDiscardedCopies() error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), discardedCopyPrefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		removed = true
+	}
+	if !removed {
+		return nil
+	}
+	return syncDir(s.dir)
 }
 
 // checkSeal opens sealed under record and requires it to be side's seal of h's attempt, from and to.
@@ -894,7 +923,7 @@ func (s *Store) BeginImport(ctx context.Context, attempt, name string) error {
 
 // FinishImport records a claimed volume as imported, with the size and SHA-256 of the stream it received.
 func (s *Store) FinishImport(ctx context.Context, attempt, name string, size int64, sum string) error {
-	if size < 0 || sum == "" {
+	if size < 0 || !hexSHA256.MatchString(sum) {
 		return errors.New("invalid import")
 	}
 	return s.importStep(ctx, attempt, name, []string{VolumeImporting}, VolumeDone, size, sum)
@@ -982,6 +1011,9 @@ type HandoffProbe struct {
 	KeyID                            string
 }
 
+// ErrStateExists is PublishCopy's refusal: the environment already has a state.db or one of its sidecars.
+var ErrStateExists = errors.New("the environment already has a state.db")
+
 // AdoptCopy runs on an uploaded snapshot before it is put in place. The file must hash to sha. In one transaction the
 // parked source row of attempt becomes a target copy that records sha and holds no completion (amendment A8-4). The file is then checkpointed and closed, so it
 // leaves no sidecar for the swap to carry.
@@ -1021,6 +1053,8 @@ func AdoptCopy(ctx context.Context, path string, id scope.ID, attempt, sha strin
 	if !ok || !h.at(HandoffParked, HandoffSource, attempt) {
 		return ErrConflict
 	}
+	// The uploaded file brings its own schema: one made before the handoff constraints can hold a completion on its parked
+	// row, so the update drops any.
 	if _, err := tx.ExecContext(ctx, `UPDATE handoff SET side=?, snapshot_sha256=?, completion=NULL, completion_attempt='', completion_from='', completion_to='' WHERE environment=?`,
 		HandoffTarget, sha, id.Environment); err != nil {
 		return err

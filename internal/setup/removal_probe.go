@@ -47,27 +47,43 @@ func withoutHosted(raw []byte, id scope.ID) ([]byte, agent.Hosted, error) {
 	return nil, agent.Hosted{}, fmt.Errorf("%s is not hosted on this server", id)
 }
 
-func requireNoAppliedApps(ctx context.Context, r Runner, id scope.ID, stateDir string) error {
+// The answers of has-applied-apps.
+const (
+	appsEmpty   = "empty"
+	appsApplied = "applied"
+	appsMoving  = "moving" // the environment is being moved away or has moved (plan-39 N39-9)
+)
+
+// appliedApps runs has-applied-apps on the environment's state as the agent user and returns its answer.
+func appliedApps(ctx context.Context, r Runner, id scope.ID, stateDir string) (string, error) {
 	script := "# check applied apps\nexec setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent has-applied-apps " +
 		shellQuote(id.Project) + " " + shellQuote(id.Environment) + " " + shellQuote(stateDir)
 	res, err := r.Run(ctx, script, nil)
 	var transport *SSHTransportError
 	if errors.As(err, &transport) {
-		return err
+		return "", err
 	}
 	if err == nil && ctx.Err() == nil {
 		switch res.Code {
 		case 0:
-			switch string(res.Stdout) {
-			case "empty\n":
-				return nil
-			case "applied\n":
-				return fmt.Errorf("%s still has applied apps. Run kedgr destroy --project %s -e %s --confirm %s --allow-recreate first",
-					id, id.Project, id.Environment, id)
+			switch answer := string(res.Stdout); answer {
+			case appsEmpty + "\n", appsApplied + "\n", appsMoving + "\n":
+				return answer[:len(answer)-1], nil
 			}
 		case 2, 127:
-			return fmt.Errorf("could not verify applied apps for %s. If the installed agent is older, upgrade the server with kedgr setup", id)
+			return "", fmt.Errorf("could not verify applied apps for %s. If the installed agent is older, upgrade the server with kedgr setup", id)
 		}
 	}
-	return fmt.Errorf("could not verify applied apps for %s", id)
+	return "", fmt.Errorf("could not verify applied apps for %s", id)
+}
+
+// movingRefusal refuses to remove an environment that is being moved away or has moved: the move removes it.
+func movingRefusal(id scope.ID) error {
+	return fmt.Errorf("%s is being moved to another server or has moved: finish the move with kedgr migrate, then remove this copy with kedgr migrate --cleanup", id)
+}
+
+// appliedRefusal refuses to remove an environment that still has applied apps.
+func appliedRefusal(id scope.ID) error {
+	return fmt.Errorf("%s still has applied apps. Run kedgr destroy --project %s -e %s --confirm %s --allow-recreate first",
+		id, id.Project, id.Environment, id)
 }

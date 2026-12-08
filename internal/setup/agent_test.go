@@ -54,6 +54,7 @@ type agentFake struct {
 	doctorBody       string
 	doctorStderr     string
 	rel              *fakeRelease // the release site; nil until a test or a release script needs it
+	handoff          []byte       // what kedgr agent handoff-state prints
 
 	calls    []call
 	restarts int
@@ -69,6 +70,8 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 	f.calls = append(f.calls, call{script, in})
 	hash := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 	switch {
+	case strings.HasPrefix(script, "# read handoff state"):
+		return Result{Stdout: f.handoff}, nil
 	case releaseScript.MatchString(script):
 		return f.release().answer(script), nil
 	case strings.Contains(script, "# setup listen port"):
@@ -115,7 +118,8 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 		}
 		return Result{Stdout: []byte(sum + "  " + binPath + ".new\n")}, nil
 	case strings.Contains(script, "sha256sum ") && strings.Contains(script, keyPath):
-		return Result{Stdout: []byte(hash(in) + "  " + keyPath + "\n")}, nil
+		// The upload script installs the key without its end marker.
+		return Result{Stdout: []byte(hash(bytes.TrimSuffix(in, []byte(keyUploadEnd))) + "  " + keyPath + "\n")}, nil
 	case strings.Contains(script, "mv -f "+binPath+".new "+binPath) || strings.Contains(script, "mv -f "+configPath+".new "+configPath):
 		var out string
 		if f.prevBin && strings.Contains(script, binPath+".new") {
@@ -703,8 +707,8 @@ func TestKeyStep(t *testing.T) {
 		{"state without a key", noKeyWithState, nil, StatusFailed, stateDir + " has state but no key: pass --key-file with the saved key", "", false},
 		{"key-file same as the server's", sameKey, key, StatusOK, "", "", false},
 		{"key-file differs", otherKey, key, StatusFailed, "the server has a different encryption key; setup never replaces it", "", false},
-		{"key-file uploaded", noKeyNoState, key, StatusChanged, "", "cat > \"$tmp\"", true},
-		{"key-file with a restored state", noKeyWithState, key, StatusChanged, "", "cat > \"$tmp\"", true},
+		{"key-file uploaded", noKeyNoState, key, StatusChanged, "", "cat > \"$in\"", true},
+		{"key-file with a restored state", noKeyWithState, key, StatusChanged, "", "cat > \"$in\"", true},
 		{"key-file of the wrong size", sameKey, []byte("short"), StatusFailed, "--key-file must hold exactly 32 bytes", "", false},
 		{"key on the server is not 32 bytes", func(f *agentFake) { f.probe = with(without(f.probe, "key_stat="), "key_stat=16 "+wantPrivate) }, nil, StatusFailed, keyPath + " is not 32 bytes; setup does not replace a key", "", false},
 		{"owner of the key repaired", func(f *agentFake) { f.probe = with(without(f.probe, "key_stat="), "key_stat=32 root:root 644") }, nil, StatusChanged, "", "chmod 0600 " + shellQuote(keyPath), false},
@@ -735,11 +739,11 @@ func TestKeyStep(t *testing.T) {
 			if tc.script != "" && !f.ran(tc.script) {
 				t.Errorf("no script with %q:\n%v", tc.script, f.scripts())
 			}
-			c, uploaded := f.find("cat > \"$tmp\"")
+			c, uploaded := f.find("cat > \"$in\"")
 			if uploaded != tc.uploads {
 				t.Fatalf("upload = %v, want %v", uploaded, tc.uploads)
 			}
-			if uploaded && !bytes.Equal(c.stdin, key) {
+			if uploaded && !bytes.Equal(c.stdin, withKeyEnd(key)) {
 				t.Errorf("the key did not arrive on stdin")
 			}
 			// No key byte is in any script, and nothing the key step prints repeats it.

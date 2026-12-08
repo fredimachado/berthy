@@ -3,18 +3,24 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"kedgr/internal/api"
+	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
@@ -40,6 +46,16 @@ func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
 		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
 		{"POST", "/handoff/volumes/demo-lab_data/import", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
 		{"POST", "/handoff/discard", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"GET", "/handoff/inventory", apAgentAdmin, ""},
+		{"POST", "/handoff/retire", apAgentAdmin, `{"attempt":"00112233445566ff","inventory":"AAAA"}`},
+		{"POST", "/handoff/activate", apAgentAdmin, `{"attempt":"00112233445566ff","receipt":"AAAA"}`},
+		{"POST", "/handoff/purge", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"POST", "/handoff/seal", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"GET", "/handoff/completion", apAgentAdmin, ""},
+		{"POST", "/handoff/complete", apAgentAdmin, `{"attempt":"00112233445566ff","completion":"AAAA"}`},
+		{"POST", "/handoff/apps/web/done", apAgentAdmin, `{"attempt":"00112233445566ff","operation":""}`},
+		{"POST", "/handoff/apps/web/reset", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"POST", "/handoff/apps/web/start", apAgentAdmin, `{"attempt":"00112233445566ff","release_id":1,"request_id":"start-1"}`},
 	} {
 		w := f.call(tc.method, tc.path, tc.token, tc.body)
 		var got struct{ Code, Message string }
@@ -550,6 +566,57 @@ func TestHandoffStatusListsVolumesThatStay(t *testing.T) {
 	}
 }
 
+// A release deployed from a checkout with local changes while the environment was unprotected cannot start again once a
+// clean deploy has protected the environment: a handoff start is a rollback to it, which Admit refuses through the
+// local-changes rule. GET handoff says so before any park, with its fixed reason, so migrate refuses before it stops
+// anything, and no move is recorded (council PB-F1). The ingress connector is recorded too, but kedgr deploy does not release
+// it, so its reason names only the cause.
+func TestHandoffStatusRefusesALocalChangesReleaseOnAProtectedEnvironment(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	mie := moveInventoryEngine{}
+	f.ctrl.Engine, f.ctrl.Hosts = mie, hostOf(mie)
+	ctx := t.Context()
+	record := func(id, app, manifestJSON string, modified, protected bool) {
+		t.Helper()
+		op, _, err := f.s.Admit(ctx, state.Admission{RequestID: id, ActorID: "ci", Kind: "deploy", App: app, Modified: modified, PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := &state.Release{App: app, Modified: modified, Manifest: []byte(manifestJSON)}
+		var settings *state.Settings
+		if app != manifest.ConnectorAppName {
+			settings = releaseSettings(t, manifestJSON)
+		}
+		if err = f.s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Protected: protected, Release: release, Settings: settings}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("api-modified", "api", monitoredManifest(""), true, false)
+	if got := handoffStatus(t, f); len(got.Apps) != 1 || !got.Apps[0].Startable {
+		t.Fatalf("unprotected: apps %+v, want api startable", got.Apps)
+	}
+	record("ingress-modified", manifest.ConnectorAppName, `{"project":"demo","network":"demo","apps":{"ingress":{"kind":"image","image":"docker.io/cloudflare/cloudflared","roles":{"connector":{"replicas":1}},"env":{"secret":["TUNNEL_TOKEN"]}}}}`, true, false)
+	record("worker-protected", "worker", `{"project":"demo","network":"demo","protected":true,"apps":{"worker":{"kind":"image","image":"ghcr.io/acme/worker","roles":{"web":{}}}}}`, false, true)
+	got := handoffStatus(t, f)
+	if len(got.Apps) != 3 {
+		t.Fatalf("protected: apps %+v, want api, worker and the connector", got.Apps)
+	}
+	want := []api.HandoffAppStatus{
+		{Name: "api", Release: got.Apps[0].Release, Reason: "the recorded release has local changes and the environment is protected: deploy the app from a clean checkout first"},
+		{Name: "worker", Release: got.Apps[1].Release, Startable: true},
+		{Name: manifest.ConnectorAppName, Release: got.Apps[2].Release, Reason: "the recorded ingress connector release has local changes and the environment is protected"},
+	}
+	if got.Phase != "" || !reflect.DeepEqual(got.Apps, want) {
+		t.Fatalf("protected: phase %q, apps\n got %+v\nwant %+v", got.Phase, got.Apps, want)
+	}
+	noHandoffRow(t, f.s)
+	// The premise: what a start would admit, a rollback to that release, is refused for its local changes.
+	rollback := deploy.Request{DeployRequest: api.DeployRequest{RequestID: "rollback-api", Kind: "rollback", App: "api", TargetRelease: got.Apps[0].Release}}
+	if _, _, err := f.ctrl.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, rollback); err == nil || err.Error() != "the manifest has local changes: commit them first" {
+		t.Fatalf("Admit of a rollback to the release with local changes: %v", err)
+	}
+}
+
 // parkWith parks through the route under requestID and counts the phase changes the park reports to the runtime.
 func (f *approvalFixture) parkWith(requestID string, changes *atomic.Int32) *httptest.ResponseRecorder {
 	f.t.Helper()
@@ -687,5 +754,355 @@ func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
 	r.service.mu.Unlock()
 	if running {
 		t.Fatal("the service workers run while the environment is parked")
+	}
+}
+
+// POST handoff/apps/{app}/start admits a handoff start of the app's target release and answers at once with the operation,
+// which records the request id; a body without request_id, with an unknown key, or for another attempt is refused, and
+// only an admin token may ask (plan-39 A6-6, A8-3, A8-11).
+func TestHandoffStartRoute(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	recordAppRelease(t, f.s, "seed", "api", monitoredManifest(""))
+	rel, err := f.s.Applied(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "api", Release: rel.ID, Digest: rel.Digest, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	body := func(attempt, id string) string {
+		return `{"attempt":"` + attempt + `","release_id":` + strconv.FormatInt(rel.ID, 10) + `,"request_id":"` + id + `"}`
+	}
+	for _, tc := range []struct {
+		name, token, body string
+		status            int
+		text              string
+	}{
+		{"no request id", apAdminToken, `{"attempt":"` + attempt + `","release_id":` + strconv.FormatInt(rel.ID, 10) + `}`, http.StatusBadRequest, "invalid request id"},
+		{"an unknown key", apAdminToken, `{"attempt":"` + attempt + `","release_id":1,"request_id":"start-1","extra":1}`, http.StatusBadRequest, "invalid request"},
+		{"a deploy token", apDeployToken, body(attempt, "start-1"), http.StatusForbidden, ""},
+		{"another attempt", apAdminToken, body("ffeeddccbbaa9988", "start-1"), http.StatusConflict, "the move is not starting its apps here"},
+	} {
+		if w := f.call("POST", "/handoff/apps/api/start", tc.token, tc.body); w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+			t.Fatalf("%s = %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.text)
+		}
+	}
+	f.noOperation()
+	w := f.call("POST", "/handoff/apps/api/start", apAdminToken, body(attempt, "start-1"))
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
+		t.Fatalf("start = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if op, err := f.s.Operation(ctx, accepted.OperationID); err != nil || op.Kind != "handoff_start" || op.RequestID != "start-1" || op.App != "api" {
+		t.Fatalf("start operation %+v %v, want a handoff_start of api with its request id", op, err)
+	}
+}
+
+// POST handoff/apps/{app}/done and .../reset answer the controller's refusals with 409 and its fixed text; a reset of a
+// done app whose workload is gone succeeds, and only an admin token may ask (plan-39 R5-1, R5-2).
+func TestHandoffDoneAndResetRoutes(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	recordAppRelease(t, f.s, "seed", "api", monitoredManifest(""))
+	rel, err := f.s.Applied(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	app := state.HandoffApp{Name: "api", Release: rel.ID, Digest: rel.Digest, Since: time.Now()}
+	if err := f.s.SetHandoffAppForTest(t.Context(), app); err != nil {
+		t.Fatal(err)
+	}
+	attemptBody := `{"attempt":"` + attempt + `"}`
+	for _, tc := range []struct {
+		name, path, token, body string
+		status                  int
+		text                    string
+	}{
+		{"confirm a stopped app", "/handoff/apps/api/done", apAdminToken, `{"attempt":"` + attempt + `","operation":""}`, http.StatusConflict, "an app of the environment is not running on this server"},
+		{"done with another operation", "/handoff/apps/api/done", apAdminToken, `{"attempt":"` + attempt + `","operation":"00000000000000000000000000000000"}`, http.StatusConflict, "the operation did not start the app from its recorded release"},
+		{"done with an unknown key", "/handoff/apps/api/done", apAdminToken, `{"attempt":"` + attempt + `","operation":"","extra":1}`, http.StatusBadRequest, "invalid request"},
+		{"done with a deploy token", "/handoff/apps/api/done", apDeployToken, `{"attempt":"` + attempt + `","operation":""}`, http.StatusForbidden, ""},
+		{"reset an app not done", "/handoff/apps/api/reset", apAdminToken, attemptBody, http.StatusConflict, "the app is not marked done"},
+		{"reset for another attempt", "/handoff/apps/api/reset", apAdminToken, `{"attempt":"ffeeddccbbaa9988"}`, http.StatusConflict, "the move is not starting its apps here"},
+	} {
+		if w := f.call("POST", tc.path, tc.token, tc.body); w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+			t.Fatalf("%s = %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.text)
+		}
+	}
+	app.Done = true
+	if err := f.s.SetHandoffAppForTest(t.Context(), app); err != nil {
+		t.Fatal(err)
+	}
+	// api has no service bound, so its workload is gone.
+	if w := f.call("POST", "/handoff/apps/api/reset", apAdminToken, attemptBody); w.Code != http.StatusNoContent {
+		t.Fatalf("reset = %d %s", w.Code, w.Body)
+	}
+	apps, err := f.s.HandoffApps(t.Context())
+	if err != nil || len(apps) != 1 || apps[0].Done {
+		t.Fatalf("apps %+v %v, want api no longer done", apps, err)
+	}
+}
+
+// countingCompose records each Compose command and fails it, as if the project were gone.
+type countingCompose struct {
+	mu   sync.Mutex
+	runs []string
+}
+
+func (c *countingCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.runs = append(c.runs, r.Args[0])
+	return nil, nil, errors.New("compose exited with status 1")
+}
+
+func (c *countingCompose) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.runs)
+}
+
+// composeListing is the plan engine with a Compose project that has no container.
+type composeListing struct{ planEngine }
+
+func (composeListing) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return nil, nil
+}
+
+// A plain GET handoff on an arrived target runs no Compose command: Running stays false and Reconcile empty, while Target
+// names the release a start runs. ?running=1 checks the workloads, running Compose; any other query answers 400 (plan-39
+// n1, A6-5).
+func TestHandoffStatusComputesRunningOnlyWhenAsked(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	compose := &countingCompose{}
+	f.ctrl.Engine, f.ctrl.Hosts, f.ctrl.Compose = composeListing{}, hostOf(composeListing{}), compose
+	const raw = `{"project":"demo","network":"demo","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}`
+	recordAppRelease(t, f.s, "seed", "db", raw)
+	rel, err := f.s.Applied(t.Context(), "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: "00112233445566ff", From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	pins := map[string]string{"database": "ghcr.io/acme/db@sha256:" + strings.Repeat("1", 64)}
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "db", Release: rel.ID, Digest: rel.Digest, Compose: true, Pins: pins, Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	got := handoffStatus(t, f)
+	if len(got.Apps) != 1 || got.Apps[0].Running || got.Apps[0].Reconcile != "" || got.Apps[0].Target != rel.ID {
+		t.Fatalf("plain GET apps %+v, want db with target %d and nothing computed", got.Apps, rel.ID)
+	}
+	if n := compose.count(); n != 0 {
+		t.Fatalf("a plain GET handoff ran %d Compose commands", n)
+	}
+	w := f.call("GET", "/handoff?running=1", apAdminToken, "")
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Apps) != 1 || got.Apps[0].Running {
+		t.Fatalf("GET handoff?running=1 = %d %s, want db not running", w.Code, w.Body)
+	}
+	if compose.count() == 0 {
+		t.Fatal("GET handoff?running=1 checked no workload")
+	}
+	for _, q := range []string{"running=0", "running=1&running=1", "other=1", "running=1&other=1", "running", "running=1&extra=%zz", "running=1&%zz", "running=%zz", "running=1;x=1"} {
+		if w := f.call("GET", "/handoff?"+q, apAdminToken, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request") {
+			t.Fatalf("GET handoff?%s = %d %s, want 400", q, w.Code, w.Body)
+		}
+	}
+}
+
+// POST handoff/seal stores an arrived target's seal once its apps are done and running, GET handoff/completion returns
+// only what is stored, and POST handoff/complete stores that seal on the source of the same attempt (plan-39 A6-6, A8-6,
+// A8-12, N39-7). One store plays both sides here: it holds the key both would share.
+func TestSealCompletionAndCompleteRoutes(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"attempt":"` + attempt + `"}`
+	if w := f.call("GET", "/handoff/completion", apAdminToken, ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the move holds no seal here") {
+		t.Fatalf("completion before the seal = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/seal", apDeployToken, body); w.Code != http.StatusForbidden {
+		t.Fatalf("seal with a deploy token = %d %s", w.Code, w.Body)
+	}
+	// The move records no app here, so every app is done.
+	w := f.call("POST", "/handoff/seal", apAdminToken, body)
+	var sealed api.HandoffSealed
+	if err := json.Unmarshal(w.Body.Bytes(), &sealed); err != nil || w.Code != http.StatusOK || len(sealed.Seal) == 0 {
+		t.Fatalf("seal = %d %s", w.Code, w.Body)
+	}
+	w = f.call("GET", "/handoff/completion", apAdminToken, "")
+	var stored api.HandoffSealed
+	if err := json.Unmarshal(w.Body.Bytes(), &stored); err != nil || w.Code != http.StatusOK || string(stored.Seal) != string(sealed.Seal) {
+		t.Fatalf("completion = %d %s, want the stored seal", w.Code, w.Body)
+	}
+	if got := handoffStatus(t, f); !got.Completed {
+		t.Fatal("GET handoff does not report the stored seal")
+	}
+
+	source := row
+	source.Side, source.Phase = state.HandoffSource, state.HandoffMoved
+	if err := f.s.SetHandoffForTest(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	complete := `{"attempt":"` + attempt + `","completion":"` + base64.StdEncoding.EncodeToString(sealed.Seal) + `"}`
+	if w := f.call("POST", "/handoff/complete", apAdminToken, `{"attempt":"`+attempt+`","completion":"AAAA"}`); w.Code != http.StatusConflict {
+		t.Fatalf("complete with a forged seal = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/complete", apAdminToken, complete); w.Code != http.StatusNoContent {
+		t.Fatalf("complete = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || !h.Completed() {
+		t.Fatalf("source row %+v %v, want the completion stored", h, err)
+	}
+}
+
+// The fence through the routes, with one store playing both sides: GET handoff/inventory seals what a parked target holds,
+// POST handoff/retire turns it into the source's receipt, and POST handoff/activate lets the target take over with it.
+// A retire without a valid inventory, or on a target, and an activate with anything but the source's receipt are refused,
+// and a refused retire leaves the source parked, so the move can still be given up (plan-39 C39-1, N39-4).
+func TestFenceRoutes(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	sha := strings.Repeat("a", 64)
+	target := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now(), SnapshotSHA256: sha}
+	source := target
+	source.Side, source.SnapshotSHA256 = state.HandoffSource, ""
+	setRow := func(h state.Handoff) {
+		t.Helper()
+		if err := f.s.SetHandoffForTest(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sealedBody := func(w *httptest.ResponseRecorder) []byte {
+		t.Helper()
+		var got api.HandoffSealed
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || len(got.Seal) == 0 {
+			t.Fatalf("= %d %s, want a seal", w.Code, w.Body)
+		}
+		return got.Seal
+	}
+	fenceBody := func(key string, seal []byte) string {
+		return `{"attempt":"` + attempt + `","` + key + `":"` + base64.StdEncoding.EncodeToString(seal) + `"}`
+	}
+
+	setRow(source)
+	if w := f.call("GET", "/handoff/inventory", apAdminToken, ""); w.Code != http.StatusConflict {
+		t.Fatalf("inventory on a source = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", []byte("forged"))); w.Code != http.StatusConflict {
+		t.Fatalf("retire with a forged inventory = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffParked {
+		t.Fatalf("source %+v %v, want it still parked", h, err)
+	}
+
+	setRow(target)
+	// What an install that replaced a parked copy of an earlier attempt keeps beside state.db (handoff-swap), and the part
+	// a cut copy leaves: only an activation removes them (council PB-F4).
+	discarded := []string{"state.db.discarded-00112233445566aa", "state.db.discarded-00112233445566bb.part"}
+	for _, name := range discarded {
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte("an earlier attempt's state"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inventory := sealedBody(f.call("GET", "/handoff/inventory", apAdminToken, ""))
+	if w := f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", inventory)); w.Code != http.StatusConflict {
+		t.Fatalf("retire on a target = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/activate", apAdminToken, fenceBody("receipt", inventory)); w.Code != http.StatusConflict {
+		t.Fatalf("activate with the target's own inventory = %d %s", w.Code, w.Body)
+	}
+	for _, name := range discarded {
+		if _, err := os.Lstat(filepath.Join(f.dir, name)); err != nil {
+			t.Fatalf("a refused activation removed %s: %v", name, err)
+		}
+	}
+
+	setRow(source)
+	if err := f.s.RecordExport(t.Context(), attempt, state.HandoffExport{Kind: "state", SHA256: sha, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	receipt := sealedBody(f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", inventory)))
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffMoved {
+		t.Fatalf("source %+v %v, want it moved", h, err)
+	}
+
+	setRow(target)
+	if w := f.call("POST", "/handoff/activate", apAdminToken, fenceBody("receipt", receipt)); w.Code != http.StatusNoContent {
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffArrived {
+		t.Fatalf("target %+v %v, want it arrived", h, err)
+	}
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if !slices.Contains(left, "state.db") || !slices.Contains(left, "key") || slices.ContainsFunc(left, func(n string) bool { return strings.HasPrefix(n, "state.db.discarded-") }) {
+		t.Fatalf("state directory after the activation: %q, want state.db and key kept and no discarded copy", left)
+	}
+}
+
+// A retire refused for want of an inventory leaves the source parked, and the move can be given up (plan-39 N39-4).
+func TestDirectRetireBeforeTargetReady(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("POST", "/handoff/retire", apAdminToken, `{"attempt":"`+attempt+`"}`); w.Code != http.StatusConflict {
+		t.Fatalf("retire without an inventory = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+}
+
+// POST handoff/purge refuses a source that holds no completion with its fixed text, and clears one that does once its
+// volumes are dealt with: here it recorded none (plan-39 N39-7).
+func TestPurgeRoute(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"attempt":"` + attempt + `"}`
+	if w := f.call("POST", "/handoff/purge", apAdminToken, body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the move holds no completion here") {
+		t.Fatalf("purge without a completion = %d %s", w.Code, w.Body)
+	}
+	row.Completion, row.CompletionAttempt, row.CompletionFrom, row.CompletionTo = []byte("sealed"), row.Attempt, row.From, row.To
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	f.ctrl.Engine = moveInventoryEngine{}
+	if w := f.call("POST", "/handoff/purge", apAdminToken, body); w.Code != http.StatusNoContent {
+		t.Fatalf("purge = %d %s", w.Code, w.Body)
+	}
+	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffCleared {
+		t.Fatalf("source %+v %v, want it cleared", h, err)
 	}
 }

@@ -768,7 +768,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	}
 	var expected map[string]composeExpected
 	if app.Stateful {
-		if expected, err = c.composeExpectations(ctx, cfg); err != nil {
+		if expected, err = c.composeExpectations(ctx, pinnedConfig(cfg, req.handoffPins)); err != nil {
 			return composeChecked{}, err
 		}
 	}
@@ -1133,7 +1133,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	} else if checked.Guarded {
 		// Read the expectations again: up may have pulled a newer image for the same reference.
 		after, e1 := c.agentHostOr().(composeEngine).ComposeContainers(upCtx, project)
-		want, e2 := c.composeExpectations(upCtx, checked.Config)
+		want, e2 := c.composeExpectations(upCtx, pinnedConfig(checked.Config, req.handoffPins))
 		before := checked.Containers
 		if handoff {
 			// A handoff start's up touches only the services it names, so only theirs are judged (R6-1).

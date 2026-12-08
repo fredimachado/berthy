@@ -1,0 +1,463 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/credstore/credtest"
+	"kedgr/internal/keycopy"
+	"kedgr/internal/scope"
+	"kedgr/internal/session"
+	"kedgr/internal/setup"
+)
+
+func runMigrateCmd(args ...string) (int, string, string) {
+	var out, errout bytes.Buffer
+	code := Run(append([]string{"migrate"}, args...), &out, &errout)
+	return code, out.String(), errout.String()
+}
+
+// A command-line mistake gets the usage line and exit 2 before the configuration, a credential or any request: the
+// configuration named here does not exist.
+func TestMigrateUsageErrors(t *testing.T) {
+	t.Setenv("KEDGR_ENV", "")
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	empty := t.TempDir()
+	for _, tc := range []struct {
+		args []string
+		text string
+	}{
+		{[]string{"-e", "dev", "--host", "op@b", "--", "x"}, "migrate takes no arguments"},
+		{[]string{"-e", "dev", "--host", "op@b", "extra"}, "migrate takes no arguments"},
+		{[]string{"--host", "op@b"}, "migrate needs -e ENV"},
+		{[]string{"-e", "Dev", "--host", "op@b"}, "migrate needs -e ENV"},
+		{[]string{"-e", "dev", "--host", "op@b", "--server", "b"}, "use only one of --host and --server"},
+		{[]string{"-e", "dev", "--host", "op@b c"}, "invalid --host"},
+		{[]string{"-e", "dev", "--host", "op@b", "--listen", "nowhere"}, ""},
+		{[]string{"-e", "dev", "--host", "op@b", "--project", "Shop"}, "invalid --project"},
+		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--dry-run"}, "--dry-run cannot be used with --abort"},
+		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--listen", "10.0.0.2:7710"}, "--listen cannot be used with --abort"},
+		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--binary", "k"}, "--binary cannot be used with --abort"},
+		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--no-install-docker"}, "--no-install-docker cannot be used with --abort"},
+		{[]string{"-e", "dev", "--abort"}, "migrate --abort needs --host USER@SERVER or --server NAME"},
+		{[]string{"-e", "dev", "--abort", "--cleanup", "--host", "op@a"}, "use only one of --abort and --cleanup"},
+		{[]string{"-e", "dev", "--cleanup", "--host", "op@a", "--listen", "10.0.0.2:7710"}, "--listen cannot be used with --cleanup"},
+		{[]string{"-e", "dev", "--cleanup", "--host", "op@a", "--binary", "k"}, "--binary cannot be used with --cleanup"},
+		{[]string{"-e", "dev", "--cleanup", "--host", "op@a", "--no-install-docker"}, "--no-install-docker cannot be used with --cleanup"},
+		{[]string{"-e", "dev", "--cleanup"}, "migrate --cleanup needs --host USER@SERVER or --server NAME"},
+		{[]string{"-e", "dev", "--abort", "--manifest-dir", manifestWithServers(t, "b ops@b 10.0.0.2")}, "migrate --abort needs --host USER@SERVER or --server NAME"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			code, out, errs := runMigrateCmd(append(tc.args, "--config", missing, "--manifest-dir", empty)...)
+			if code != 2 || out != "" || !strings.Contains(errs, tc.text) || !strings.Contains(errs, migrateUsage) {
+				t.Fatalf("exit %d\nstdout %q\nstderr %q", code, out, errs)
+			}
+		})
+	}
+}
+
+func TestMigrateHelp(t *testing.T) {
+	code, out, _ := runCLI("help", "migrate")
+	for _, want := range []string{"kedgr migrate --abort", "Give up the move", "SSH destination of the new server"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("exit %d, help %q is missing %q", code, out, want)
+		}
+	}
+}
+
+func TestEntryAgentAddr(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://10.0.0.1:7710":       "10.0.0.1:7710",
+		"http://10.0.0.1:7710/kedgr": "10.0.0.1:7710",
+		"http://10.0.0.1":            "10.0.0.1:80",
+		"http://[2001:db8::1]:7710":  "[2001:db8::1]:7710",
+		"http://[fe80::1%25eth0]:77": "",
+		"http://agent.example:7710":  "",
+		"http://localhost:7710":      "",
+		"http://10.0.0.1:0":          "",
+	} {
+		u, err := agentclient.ParseAgentURL(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got := entryAgentAddr(u); got != want {
+			t.Errorf("entryAgentAddr(%s) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// migrateConfigFile writes a CLI configuration for shop/dev at url and returns its path.
+func migrateConfigFile(t *testing.T, url string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := fmt.Sprintf(`{"projects":{"shop":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_SHOP_DEV_TOKEN","host":"old"}}}}}`, url)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readEntry(t *testing.T, path string) agentclient.Environment {
+	t.Helper()
+	c, err := agentclient.ReadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Projects["shop"].Environments["dev"]
+}
+
+// Step 15: a stored token is saved under the new address first, then the entry names the new server, then the old key is
+// deleted; a re-run with the entry already switched changes nothing (C39-5).
+func TestConfigSwitchOrderAndRetries(t *testing.T) {
+	id := scope.ID{Project: "shop", Environment: "dev"}
+	setupCase := func(t *testing.T) (string, migrateSourceEntry, *credtest.Memory, *[]string) {
+		path := migrateConfigFile(t, "http://"+addrA)
+		store := credtest.NewMemory()
+		entry := readEntry(t, path)
+		if err := store.Set(agentclient.StoreKey("shop", "dev", entry), "secret-token"); err != nil {
+			t.Fatal(err)
+		}
+		// Each call to the store records the URL the configuration names at that moment.
+		seen := &[]string{}
+		store.OnCall = func() { *seen = append(*seen, readEntry(t, path).URL) }
+		u, err := url.Parse(entry.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := migrateSourceEntry{target: &agentclient.Target{Project: "shop", Env: "dev", Base: u, Token: "secret-token"}, entry: entry, addr: addrA,
+			source: agentclient.TokenFromStore, store: store}
+		return path, src, store, seen
+	}
+	t.Run("switch", func(t *testing.T) {
+		path, src, store, seen := setupCase(t)
+		status, _, warning, err := switchMigrateConfig(path, id, src, addrB, false)
+		if err != nil || status != setup.StatusChanged || warning != "" {
+			t.Fatalf("switch = %s %q %v", status, warning, err)
+		}
+		got := readEntry(t, path)
+		if got.URL != "http://"+addrB || got.TokenEnv != "KEDGR_SHOP_DEV_TOKEN" || got.Host != "old" {
+			t.Fatalf("entry = %+v", got)
+		}
+		// Set ran while the entry still named the old server; Delete after it named the new one.
+		if want := []string{"http://" + addrA, "http://" + addrB}; strings.Join(*seen, " ") != strings.Join(want, " ") {
+			t.Fatalf("store calls saw %q, want %q", *seen, want)
+		}
+		if v, err := store.Get(agentclient.StoreKey("shop", "dev", got)); err != nil || v != "secret-token" {
+			t.Fatalf("new key = %q %v", v, err)
+		}
+		if _, err := store.Get(agentclient.StoreKey("shop", "dev", src.entry)); err == nil {
+			t.Fatal("the old key is still stored")
+		}
+	})
+	t.Run("a save that fails changes nothing", func(t *testing.T) {
+		path, src, store, _ := setupCase(t)
+		store.SetErr = errors.New("locked")
+		if _, _, _, err := switchMigrateConfig(path, id, src, addrB, false); err == nil {
+			t.Fatal("the switch succeeded")
+		}
+		if got := readEntry(t, path); got.URL != "http://"+addrA {
+			t.Fatalf("entry = %+v", got)
+		}
+	})
+	t.Run("a delete that fails warns", func(t *testing.T) {
+		path, src, store, _ := setupCase(t)
+		store.DeleteErr = errors.New("locked")
+		status, _, warning, err := switchMigrateConfig(path, id, src, addrB, false)
+		if err != nil || status != setup.StatusChanged || warning != migrateTokenLeft || readEntry(t, path).URL != "http://"+addrB {
+			t.Fatalf("switch = %s %q %v", status, warning, err)
+		}
+	})
+	// A token from the variable is not saved for the new address, but the credential stored for the old one is removed once
+	// the configuration names the new server, and a failed removal only warns (review S8-F7).
+	t.Run("a token from the variable", func(t *testing.T) {
+		path, src, store, seen := setupCase(t)
+		src.source = agentclient.TokenFromEnv
+		_, _, warning, err := switchMigrateConfig(path, id, src, addrB, false)
+		if err != nil || warning != "" || strings.Join(*seen, " ") != "http://"+addrB || store.Len() != 0 {
+			t.Fatalf("switch: %q %v, store calls %q, %d stored", warning, err, *seen, store.Len())
+		}
+		path, src, store, _ = setupCase(t)
+		src.source = agentclient.TokenFromEnv
+		store.DeleteErr = errors.New("locked")
+		if status, _, warning, err := switchMigrateConfig(path, id, src, addrB, false); err != nil || status != setup.StatusChanged || warning != migrateTokenLeft {
+			t.Fatalf("switch = %s %q %v", status, warning, err)
+		}
+	})
+	// With the store turned off (KEDGR_TOKEN_STORE=none, the process store tests use) and a token from the variable, the
+	// switch has no old credential to remove and says nothing about one (review S8-F11).
+	t.Run("the store turned off", func(t *testing.T) {
+		path := migrateConfigFile(t, "http://"+addrA)
+		t.Setenv("KEDGR_SHOP_DEV_TOKEN", "secret-token")
+		t.Setenv("KEDGR_ENV", "")
+		src, err := migrateSource(t.Context(), path, agentclient.Selector{Project: "shop", Environment: "dev"})
+		if err != nil || src.source != agentclient.TokenFromEnv {
+			t.Fatalf("source entry %+v, %v", src, err)
+		}
+		status, _, warning, err := switchMigrateConfig(path, id, src, addrB, false)
+		if err != nil || status != setup.StatusChanged || warning != "" || readEntry(t, path).URL != "http://"+addrB {
+			t.Fatalf("switch = %s %q %v", status, warning, err)
+		}
+	})
+	for _, dry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry run %v", dry), func(t *testing.T) {
+			path, src, _, seen := setupCase(t)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr, want := addrB, setup.StatusWouldChange
+			if !dry {
+				addr, want = addrA, setup.StatusOK // the entry names the selected server already: a re-run
+			}
+			status, _, _, err := switchMigrateConfig(path, id, src, addr, dry)
+			after, readErr := os.ReadFile(path)
+			if err != nil || readErr != nil || status != want || !bytes.Equal(before, after) || len(*seen) != 0 {
+				t.Fatalf("status %s %v, changed %v, store calls %q", status, err, !bytes.Equal(before, after), *seen)
+			}
+		})
+	}
+}
+
+// importAgent serves a volume's archive and its import, as the source and target agents do.
+type importAgent struct {
+	archive     []byte
+	failArchive bool
+	// answer is the import's last frame for what it received; nil reads it all and checks it.
+	answer   func(got []byte, end api.HandoffImportEnd) (session.Kind, string)
+	early    bool // the import fails at once and reads nothing more
+	received chan []byte
+}
+
+func (a *importAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/archive"):
+		if a.failArchive {
+			refuse(w, http.StatusConflict, "the volume is not recorded for this move")
+			return
+		}
+		w.Write(a.archive) //nolint:errcheck // The client reports a short archive.
+	case strings.HasSuffix(r.URL.Path, "/import"):
+		if _, err := io.ReadAll(r.Body); err != nil {
+			return
+		}
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + session.Upgrade + "\r\n\r\n")) //nolint:errcheck // The client reports a broken import.
+		if a.early {
+			session.WriteFrame(conn, session.Failure, []byte("the volume is not empty on the new server")) //nolint:errcheck // As above.
+			return
+		}
+		var got []byte
+		for {
+			kind, payload, err := session.ReadFrame(brw.Reader)
+			if err != nil {
+				return
+			}
+			if kind == session.Stdin {
+				got = append(got, payload...)
+				continue
+			}
+			var end api.HandoffImportEnd
+			json.Unmarshal(payload, &end) //nolint:errcheck // A broken end frame fails the size check below.
+			sum := sha256.Sum256(got)
+			kind, text := session.Exit, `{"code":0}`
+			if end.Size != int64(len(got)) || end.SHA256 != hex.EncodeToString(sum[:]) {
+				kind, text = session.Failure, "the archive does not match what the CLI sent"
+			}
+			session.WriteFrame(conn, kind, []byte(text)) //nolint:errcheck // As above.
+			a.received <- got
+			return
+		}
+	}
+}
+
+func TestCopyVolume(t *testing.T) {
+	archive := bytes.Repeat([]byte("0123456789abcdef"), session.MaxPayload/8+3) // three frames
+	run := func(t *testing.T, a *importAgent) error {
+		t.Helper()
+		srv := httptest.NewServer(a)
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent := handoffAgent{c: agentclient.NewHTTPClient(), t: &agentclient.Target{Project: "shop", Env: "dev", Base: u,
+			Prefix: "/v1/projects/shop/environments/dev/", Token: "secret-token"}}
+		done := make(chan error, 1)
+		go func() { done <- copyVolume(context.Background(), agent, agent, "shop-dev-data", moveAttempt) }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(time.Minute): // a failure-only watchdog: the copy ends at once when it works
+			t.Fatal("the copy did not end")
+			return nil
+		}
+	}
+	t.Run("the archive arrives whole", func(t *testing.T) {
+		a := &importAgent{archive: archive, received: make(chan []byte, 1)}
+		if err := run(t, a); err != nil {
+			t.Fatalf("copy: %v", err)
+		}
+		if got := <-a.received; !bytes.Equal(got, archive) {
+			t.Fatalf("received %d bytes, want %d", len(got), len(archive))
+		}
+	})
+	t.Run("the source refuses the archive", func(t *testing.T) {
+		err := run(t, &importAgent{failArchive: true})
+		if err == nil || !strings.Contains(err.Error(), "the volume is not recorded for this move") {
+			t.Fatalf("copy: %v", err)
+		}
+	})
+	t.Run("the target refuses while the archive is sent", func(t *testing.T) {
+		// The archive is larger than the socket buffers, so the copy must read the refusal while it is still sending.
+		a := &importAgent{archive: bytes.Repeat(archive, 64), early: true}
+		var refusal *handoffRefusal
+		if err := run(t, a); !errors.As(err, &refusal) || refusal.text != "the volume is not empty on the new server" {
+			t.Fatalf("copy: %v", err)
+		}
+	})
+}
+
+// migrateCommandFixture is kedgr migrate through Run: the CLI entry names the fake source agent, the key copy is in a
+// home of the test's own, and the selected server is a fake setup runner.
+func migrateCommandFixture(t *testing.T, row api.HandoffStatus) (*fakeMoveAgent, *setupServer, string) {
+	t.Helper()
+	src := newFakeMoveAgent(t, row)
+	srv := freshServer(t, "op@c")
+	withSetupRunner(t, srv)
+	home := t.TempDir()
+	savedHome := KeyHome
+	KeyHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { KeyHome = savedHome })
+	keys := filepath.Join(home, ".kedgr", "keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, keycopy.FileName(scope.ID{Project: "shop", Environment: "dev"}, row.KeyID)), bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KEDGR_SHOP_DEV_TOKEN", "secret-token")
+	t.Setenv("KEDGR_ENV", "")
+	return src, srv, migrateConfigFile(t, "http://"+src.addr())
+}
+
+// A wrong --host is refused at 3b, after the read-only probe and before anything is provisioned or installed; the probe
+// judged the source's network (R5-5, R6-4).
+func TestMigrateCommandRefusesAWrongHostBeforeProvisioning(t *testing.T) {
+	row := movingRow()
+	src, srv, cfg := migrateCommandFixture(t, row)
+	src.row.Phase, src.row.Side, src.row.Attempt, src.row.From, src.row.To = "parked", "source", moveAttempt, src.addr(), addrB
+	code, out, errs := runMigrateCmd("-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir(), "--json")
+	var report migrateReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 {
+		t.Fatalf("exit %d, %v\nstdout %s\nstderr %s", code, err, out, errs)
+	}
+	last := report.Steps[len(report.Steps)-1]
+	want := "the environment is being moved to " + addrB + ": finish that move or run kedgr migrate --abort"
+	if last.Step != "destination" || last.Detail != want || report.StoppedAt != "destination" {
+		t.Fatalf("steps = %+v", report.Steps)
+	}
+	var probed bool
+	for _, s := range srv.scripts {
+		if m := probedNetwork.FindStringSubmatch(s); len(m) == 2 {
+			probed = probed || m[1] == "custom-x"
+		}
+		for _, change := range []string{"cat > /usr/local/bin/kedgr.new", "systemctl restart", "systemctl enable", "docker network create", "docker swarm init", "useradd", "# key copy"} {
+			if strings.Contains(s, change) {
+				t.Fatalf("the refused run sent %q:\n%s", change, s)
+			}
+		}
+	}
+	if !probed || len(posts(src)) != 0 {
+		t.Fatalf("probed the source's network %v; source requests %q", probed, posts(src))
+	}
+}
+
+// Without --host, --server or a single server in the manifest, a run that needs the selected server is a usage mistake,
+// found once the configured agent says so; row 0 needs none (A8-23).
+func TestMigrateCommandWithoutADestination(t *testing.T) {
+	t.Run("a new move", func(t *testing.T) {
+		src, srv, cfg := migrateCommandFixture(t, movingRow())
+		code, out, errs := runMigrateCmd("-e", "dev", "--config", cfg, "--manifest-dir", t.TempDir())
+		if code != 2 || !strings.Contains(errs, "migrate needs --host USER@SERVER or --server NAME") || !strings.Contains(errs, migrateUsage) {
+			t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errs)
+		}
+		if len(srv.scripts) != 0 || len(posts(src)) != 0 {
+			t.Fatalf("scripts %d, requests %q", len(srv.scripts), posts(src))
+		}
+	})
+	t.Run("row 0", func(t *testing.T) {
+		row := movingRow()
+		src, srv, cfg := migrateCommandFixture(t, row)
+		src.row.Phase, src.row.Side, src.row.Attempt, src.row.From, src.row.To = "arrived", "target", moveAttempt, addrA, src.addr()
+		src.row.Apps[0].Target, src.row.Apps[1].Target = 3, 5
+		code, out, errs := runMigrateCmd("-e", "dev", "--config", cfg, "--manifest-dir", t.TempDir())
+		if code != 0 || !strings.Contains(out, migrateRowZeroLine) || strings.Contains(out, "was not used") {
+			t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errs)
+		}
+		if len(srv.scripts) != 0 || !src.row.Completed {
+			t.Fatalf("scripts %d, row %+v", len(srv.scripts), src.row)
+		}
+	})
+}
+
+// The selected server's session gets the environment's network, protected flag and key copy, and the install flags.
+func TestMigrateSessionOptions(t *testing.T) {
+	cmd, code := parseMigrate([]string{"-e", "dev", "--host", "op@b", "--listen", "10.0.0.2:7711", "--binary", "/tmp/kedgr", "--no-install-docker",
+		"--config", "/tmp/c.json", "--manifest-dir", t.TempDir()}, io.Discard)
+	if code != 0 {
+		t.Fatalf("parse = %d", code)
+	}
+	store := credtest.NewMemory()
+	o := migrateSessionOptions(cmd, scope.ID{Project: "shop", Environment: "dev"}, migrateSourceEntry{store: store},
+		api.HandoffStatus{Network: "custom-x", Protected: true}, "/home/op/key")
+	if o.Network != "custom-x" || !o.Protected || o.KeyFile != "/home/op/key" || o.Project != "shop" || o.Env != "dev" || o.CLIConfig != "/tmp/c.json" ||
+		o.ListenIP.String() != "10.0.0.2" || o.ListenPort != 7711 || o.Binary != "/tmp/kedgr" || !o.NoInstallDocker || o.Tokens != store || o.Local {
+		t.Fatalf("options = %+v", o)
+	}
+	if cmd.host != "op@b" || cmd.selector != "--host" {
+		t.Fatalf("command = %+v", cmd)
+	}
+}
+
+// The destination is resolved only when a run needs it: --server from the manifest, with its address as the default
+// listen IP, and never the manifest's only server without --server (review S8-F2).
+func TestMigrateDestinationFromTheManifest(t *testing.T) {
+	dir := manifestWithServers(t, "b ops@b 10.0.0.2")
+	for _, tc := range []struct {
+		args     []string
+		selector string
+		host     string
+		err      error
+	}{
+		{[]string{"--server", "b"}, "--server", "ops@b", nil},
+		{nil, "", "", errNoDestination},
+	} {
+		cmd, code := parseMigrate(append([]string{"-e", "dev", "--manifest-dir", dir}, tc.args...), io.Discard)
+		if code != 0 || cmd.host != "" || cmd.selector != tc.selector {
+			t.Fatalf("%v: exit %d, command %+v", tc.args, code, cmd)
+		}
+		if err := cmd.destination(); err != tc.err || cmd.host != tc.host || tc.host != "" && cmd.defaultListenIP.String() != "10.0.0.2" {
+			t.Fatalf("%v: destination %v, command %+v", tc.args, err, cmd)
+		}
+	}
+}

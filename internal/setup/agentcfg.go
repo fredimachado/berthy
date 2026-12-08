@@ -192,7 +192,25 @@ func rootNeedsRepair(stat string, writable bool) bool {
 }
 
 // keyStep makes sure the encryption key and the directories of the agent's state are in place. It never replaces a key.
+// With Opts.State, a move's install, it then puts the moved state in place (installMovedState).
 func keyStep(ctx context.Context, s *Session) (string, string, error) {
+	status, detail, err := keyAndDirsStep(ctx, s)
+	if err != nil || s.Opts.State == nil {
+		return status, detail, err
+	}
+	changed, did, err := s.installMovedState(ctx)
+	switch {
+	case err != nil:
+		return "", "", err
+	case !changed:
+		return status, detail + "; " + did, nil
+	case s.DryRun:
+		return StatusWouldChange, detail + "; would " + wouldText([]string{did}), nil
+	}
+	return StatusChanged, detail + "; " + did, nil
+}
+
+func keyAndDirsStep(ctx context.Context, s *Session) (string, string, error) {
 	f, err := s.facts(ctx)
 	if err != nil {
 		return "", "", err
@@ -308,7 +326,8 @@ func (s *Session) prepareKey(ctx context.Context, fix []string, upload []byte) e
 	}
 	var stdin io.Reader
 	if upload != nil {
-		stdin = bytes.NewReader(upload)
+		// The marker after the key tells the script the whole key arrived (keyUploadScript).
+		stdin = io.MultiReader(bytes.NewReader(upload), strings.NewReader(keyUploadEnd))
 	}
 	res, err := s.R.Run(ctx, script, stdin)
 	if err != nil {
@@ -339,6 +358,8 @@ func wouldText(did []string) string {
 			verb = "install"
 		case "generated":
 			verb = "generate"
+		case "replaced":
+			verb = "replace"
 		case "created":
 			verb = "create"
 		case "added":
@@ -374,13 +395,28 @@ func keyGenerateScript(keyPath string) string {
 		"mv -f \"$tmp\" " + shellQuote(keyPath)
 }
 
-// keyUploadScript installs the key from standard input and prints its SHA-256.
+// keyUploadEnd follows the 32 bytes of an uploaded key on stdin: the key is put in place only when both arrived.
+const keyUploadEnd = "kedgr-key-complete\n"
+
+// keyUploadScript installs the key from standard input and prints its SHA-256. The input is the 32 key bytes followed by
+// keyUploadEnd. The script takes the whole input first and puts the key in place only when the input has exactly that
+// length and ends with the marker, compared byte for byte in hex (command substitution would drop a NUL), so a stream
+// cut anywhere leaves no short key and keeps a key already there. It never prints the input.
 func keyUploadScript(keyPath string) string {
 	dir := shellQuote(path.Dir(keyPath))
+	temp := shellQuote(path.Dir(keyPath) + "/.key.XXXXXX")
 	return "if [ ! -d " + dir + " ]; then install -d -o kedgr -g kedgr -m 0700 " + dir + "; fi\n" +
-		"tmp=$(mktemp " + shellQuote(path.Dir(keyPath)+"/.key.XXXXXX") + ")\n" +
-		"trap 'rm -f \"$tmp\"' EXIT\n" +
-		"cat > \"$tmp\"\n" +
+		"in=$(mktemp " + temp + ")\n" +
+		"trap 'rm -f \"$in\"' EXIT\n" +
+		"tmp=$(mktemp " + temp + ")\n" +
+		"trap 'rm -f \"$in\" \"$tmp\"' EXIT\n" +
+		"cat > \"$in\"\n" +
+		"if [ \"$(($(wc -c <\"$in\")))\" -ne " + strconv.Itoa(32+len(keyUploadEnd)) + " ] || " +
+		"[ \"$(tail -c +33 \"$in\" | od -An -v -tx1 | tr -d ' \\n')\" != " + hex.EncodeToString([]byte(keyUploadEnd)) + " ]; then\n" +
+		"  echo 'the key did not arrive whole; nothing was installed' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"head -c 32 \"$in\" > \"$tmp\"\n" +
 		"chown kedgr:kedgr \"$tmp\"\n" +
 		"chmod 0600 \"$tmp\"\n" +
 		"mv -f \"$tmp\" " + shellQuote(keyPath) + "\n" +
@@ -393,6 +429,9 @@ const adminTokenName = "admin"
 func tokenStep(ctx context.Context, s *Session) (string, string, error) {
 	if _, err := s.loadConfig(ctx, true); err != nil {
 		return "", "", err
+	}
+	if s.Opts.State != nil {
+		return s.movedTokenStep(ctx)
 	}
 	more := s.hosted() != nil
 	if more && !s.Opts.NewToken {
@@ -513,7 +552,10 @@ func (s *Session) desiredFile(f *Facts) (agent.File, error) {
 	h.Tokens = slices.Clone(h.Tokens)
 	h.Network = s.Opts.Network
 	h.Protected = h.Protected || s.Opts.Protected
-	if s.newToken != nil {
+	switch {
+	case s.movedTokens != nil:
+		h.Tokens = slices.Clone(s.movedTokens)
+	case s.newToken != nil:
 		h.Tokens = append(h.Tokens, *s.newToken)
 	}
 	check := file

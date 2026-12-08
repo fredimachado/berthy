@@ -83,7 +83,7 @@ flowchart LR
 
 The agent is the only component clients talk to. It drives Docker and reaches the registry, object storage and Telegram itself; public traffic enters only through the ingress app.
 
-The one exception is `kedgr setup`. It reaches a server over SSH to install the agent, because there is no agent to talk to yet. See Server setup.
+The exceptions are `kedgr setup`, which reaches a server over SSH to install the agent, because there is no agent to talk to yet, and `kedgr migrate`, which uses SSH to prepare the new server of a move and to clean up the old one. See Server setup.
 
 | Mode | Runs on | Job |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ The one exception is `kedgr setup`. It reaches a server over SSH to install the 
 - **Private network only.** The agent listens on one configured address, which should belong to a private network such as a WireGuard-based VPN. It never listens on all interfaces.
 - **No bundled proxy.** Ingress is an app on the shared Docker network that routes to other apps by service name. With managed ingress, Kedgr runs a Cloudflare Tunnel connector as that app and configures its routes; see Managed ingress with Cloudflare Tunnel.
 - **A systemd service, not a container.** The agent keeps reporting when Docker itself is unhealthy. `kedgr setup` installs it.
-- **SSH for setup only.** Installing the agent is the single operation that uses SSH. Every other command goes through the agent's API, so Kedgr stores no SSH credentials and day-to-day access needs no shell on the server.
+- **SSH for setup and migrate only.** Installing the agent (`kedgr setup`) and moving an environment to another server (`kedgr migrate`) are the only operations that use SSH, through the operator's own `ssh`. Every other command goes through the agent's API, so Kedgr stores no SSH credentials and day-to-day access needs no shell on the server.
 - **HTTP and JSON API.** Streams (logs, metrics, deploy progress) use server-sent events, so `curl` and AI agents can read them without a client library.
 - **Go.** Docker's client library, the Compose tooling and the strongest terminal UI libraries are all written in it.
 
@@ -311,6 +311,28 @@ It works in one of two ways.
 | --- | --- | --- |
 | From a laptop | `--host <user>@<server>` connects over SSH, or the destination comes from the manifest's `servers` (the only entry, or `--server <name>`) | Setting up a remote server by hand |
 | On the server | `--local` runs the same steps directly | Provisioning tools and images that already carry the binary |
+
+**Moving an environment.** `kedgr migrate` moves an environment between two servers while the old one still runs. It prepares the new server with the same steps as setup, then drives both agents through the `handoff` routes below, relaying the state and the volumes through the operator's machine. The old server stops the apps (`park`), the new one installs the copied state, imports the volumes and pulls each app's image by the digest that ran, and seals what it holds. The old server then hands over (`retire`), which is the fence: before it, a failure starts the apps on the old server again and discards the new copy; after it, the move only goes forward, and running `migrate` again finishes it. The new server takes over (`activate`), starts the same releases, seals the completion, and the old server stores it. Until the move finishes, the new server refuses changes to the environment, and the old one refuses them once it has handed over. `migrate --cleanup` then purges the copied volumes on the old server, keeping any volume replaced since, and removes the environment's state and key; on the server's last environment it stops and disables the agent and moves `agent.json` aside. Each route needs a person's `admin` token; an agent token is refused with `403` and `an agent token cannot move the environment`.
+
+| Route | Where | What it does |
+| --- | --- | --- |
+| `GET handoff` | Either server | The environment's move, if any, and what a move would take: apps with their releases, and volumes. `?running=1` also reads the workloads of a starting copy |
+| `GET handoff/images` | Old server | Whether a move can reproduce each applied app by digest |
+| `POST handoff/park` | Old server | Stop the apps and record the move; answers with an operation |
+| `GET handoff/state` | Parked old server | A snapshot of the state, recorded as exported, with the ID of the key it is sealed with |
+| `GET handoff/volumes/{name}/archive` | Parked old server | A recorded volume's archive, streamed; recorded as exported only once complete |
+| `POST handoff/volumes/{name}/import` | Parked new server | Stream a volume's archive into a new volume carrying the move's label |
+| `POST handoff/images/pull` | Parked new server | Pull each app's image by digest; answers with an operation |
+| `GET handoff/inventory` | Parked new server | The seal of what it holds, once every app is pulled and every volume imported |
+| `POST handoff/retire` | Parked old server | The fence: check the inventory against what was exported, hand over and answer the receipt |
+| `POST handoff/activate` | Parked new server | Take over with the receipt |
+| `POST handoff/apps/{app}/start`, `POST handoff/apps/{app}/done`, `POST handoff/apps/{app}/reset` | New server, or an old server restoring | Start an app's recorded release, mark it started, or take the mark back when its workload is lost |
+| `POST handoff/seal` | New server, every app started | Seal and store the completion |
+| `GET handoff/completion` | New server | The stored completion |
+| `POST handoff/complete` | Old server, handed over | Store the new server's completion |
+| `POST handoff/purge` | Old server, with the completion | Remove the volumes the move copied, keep any replaced since, and clear the move |
+| `POST handoff/resume` | Old server, before the fence | Give the move up, which lets the old server restore. It starts no app itself: the client then sends `POST handoff/apps/{app}/start` for each app that does not run and `POST handoff/apps/{app}/done` for every app, as `migrate` does, and the last `done` clears the move |
+| `POST handoff/discard` | Parked new server | Remove what the move imported |
 
 ### What it does
 
@@ -942,7 +964,7 @@ Flags are checked before anything is sent. A read command refuses an unknown fla
 
 **Versions.** A manifest's `min_version` is checked three times: by the CLI when it loads the manifest (`config validate` too, with no server), by the CLI against the agent's version before it sends a request that carries the manifest, and by the agent. Each refuses a manifest that needs a newer release than the one doing the check. A development build on either side skips the check. A deploy or an ingress apply that an older agent refuses as invalid gets one more line when that agent runs an older release than the CLI: `the agent runs an older release than this CLI; upgrade it with kedgr setup`.
 
-Every command goes through the agent's API except `setup`, which runs over SSH or on the server and has no MCP tool, and `context`, which edits the CLI configuration on this machine.
+Every command goes through the agent's API except `setup`, which runs over SSH or on the server, `migrate`, which prepares and cleans up servers over SSH besides calling both agents' APIs, neither of which has an MCP tool, and `context`, which edits the CLI configuration on this machine.
 
 The scoped doctor response has `checks` and, when a store is available, an additive `key_id` naming its active state key. An older agent may omit the ID. For a valid ID, the CLI checks the expected local key-copy filename and warns if it is absent; it does not read the file. In text mode the warning goes to stdout. With `--json`, stdout remains the agent's report and the warning goes to stderr. The warning does not change the exit code.
 
@@ -970,6 +992,7 @@ The scoped doctor response has `checks` and, when a store is available, an addit
 | `job logs <name> [--run <id>]` | The output kept of a failed or timed-out run of a job, redacted (`deploy` scope) | No |
 | `ingress apply` | Create or repair the tunnel and connector, and sync every route and DNS record | Yes |
 | `setup` | Prepare a server and install or upgrade the agent, over SSH or locally | Yes |
+| `migrate (--host <user>@<server> \| --server <name>) [--listen <address>:<port>] [--dry-run]`, `migrate --abort`, `migrate --cleanup (--host \| --server) [--dry-run]` | Move an environment to another server: prepare the new server over SSH, stop the apps on the old one, copy the state, key, tokens and local volumes through this machine, and start the same releases on the new one. `--abort` gives a move up before the old server hands over; `--cleanup` removes the moved copy from the old server, and retires its agent when it was the last environment (a person's `admin` token, never an agent token; see "Moving an environment") | Yes |
 | `context add --project <project> -e <env> --url URL --token-env VAR [--host LABEL] [--save-token]` | Write one project's environment into the CLI configuration. `--host LABEL` sets the display label and `--host ""` removes it. Omit the flag to keep the label. With `--save-token`, save the token in the local credential store. Needs no agent. | Yes |
 | `context current [-e <env>] [--project <project>] [--config <file>] [--manifest-dir <dir>] [--json]` | Show the effective target and sources offline, without credentials | No |
 | `context list [--check]` | With `--check`, verify each configured agent identity and exit 1 if any fails. List the CLI configuration's contexts: project, environment, URL, token variable, whether the variable is set, and whether a token is stored, not stored, or unknown; never a token | No |
@@ -1534,12 +1557,12 @@ Each token belongs to one environment and one scope.
 
 ### Setup access
 
-`kedgr setup` is the only command that needs a shell on the server, so it is held to the server's own access controls instead of Kedgr's tokens.
+`kedgr setup` and `kedgr migrate` are the only commands that need a shell on a server, so what they do there is held to the server's own access controls instead of Kedgr's tokens.
 
-- It uses the operator's own SSH client and configuration. Keys, SSH agents, jump hosts and host key checks behave as they do for `ssh`.
+- They use the operator's own SSH client and configuration. Keys, SSH agents, jump hosts and host key checks behave as they do for `ssh`.
 - Kedgr never stores an SSH key, a password or a `sudo` credential.
-- It needs SSH key login and root or passwordless `sudo` on the server. No Kedgr token can run it, and it is not available through the API or MCP.
-- The agent's audit log does not record it, because it runs outside the agent. The server's SSH and `sudo` logs do.
+- They need SSH key login and root or passwordless `sudo` on the server. No Kedgr token can run their server steps, and neither is available through the API or MCP. `migrate` also needs a person's `admin` token for the agents it moves the environment between.
+- The agent's audit log does not record the server steps, because they run outside the agent; the server's SSH and `sudo` logs do. The agents' audit logs do record the changes `migrate` asks them for.
 - The Docker install script and a downloaded Kedgr release are fetched over HTTPS from their publishers (a mirror named by `KEDGR_RELEASE_URL` may use plain HTTP on a loopback or private address only). Before a downloaded release is installed, the CLI verifies that `checksums.txt.sig` signs the release's `checksums.txt` for that version with a release key built into the CLI. The server then checks the binary against the digest the CLI took from that file. Someone who can replace release files cannot make setup install another binary without the release key. Each release binary also carries a GitHub build provenance attestation that operators can check with `gh attestation verify`. A `--binary` file is not checked beyond its format.
 
 ### Approval for AI agents on protected environments

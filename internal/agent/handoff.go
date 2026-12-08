@@ -6,17 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
+	"kedgr/internal/logctx"
+	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
-
-// notStartable is the reason an app's recorded release cannot be started again here.
-const notStartable = "the recorded release cannot be started again"
 
 // fileTokens is the configuration file's tokens, as a park carries them to the server the environment moves to.
 func fileTokens(tokens []Token) []state.FileToken {
@@ -29,13 +29,22 @@ func fileTokens(tokens []Token) []state.FileToken {
 
 // handleHandoffStatus answers GET handoff: the environment's move, if any, and what a move would take. It records no token
 // use. Whenever a new move can begin (no move, or a sealed arrival here) the apps and volumes are read live, as a park would
-// record them; during an unfinished move the recorded ones are what it shows.
+// record them; during an unfinished move the recorded ones are what it shows, each with the release a handoff start runs.
+// Only GET handoff?running=1, the one query it accepts, checks the workloads of a restoring source or an arrived target
+// (plan-39 n1): each Compose app costs a config and a ps run.
 func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 	w, r := call.w, call.r
 	ctx, d := r.Context(), rt.d
 	entry, _, status := rt.tokens.verify(r)
 	if status != http.StatusOK {
 		refuseToken(w, status)
+		return
+	}
+	// ParseQuery reports a malformed pair that URL.Query would drop, so only the one known query is accepted (review S5-F6).
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	running := err == nil && len(query) == 1 && len(query["running"]) == 1 && query.Get("running") == "1"
+	if err != nil || len(query) != 0 && !running {
+		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
 	origin := originConfig
@@ -64,7 +73,9 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 			out.Receipt = base64.StdEncoding.EncodeToString(h.Receipt)
 		}
 	}
-	if ok && (h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !out.Completed) {
+	recorded := ok && (h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !out.Completed)
+	starting := recorded && (h.Phase == state.HandoffArrived || h.Phase == state.HandoffRestoring)
+	if recorded {
 		if apps, err = d.Store.HandoffApps(ctx); err != nil {
 			writeError(w, 503, "state_unavailable", "state unavailable")
 			return
@@ -110,12 +121,16 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		}
 		slices.SortFunc(out.Volumes, func(a, b api.HandoffVolumeStatus) int { return strings.Compare(a.Name, b.Name) })
 	}
-	startable := d.HandoffStartable(ctx, apps)
+	// Each reason is a fixed text of deploy.HandoffStartable; "" is an app a handoff start can start again.
+	notStartable := d.HandoffStartable(ctx, apps)
 	for _, a := range apps {
 		s := api.HandoffAppStatus{Name: a.Name, Release: a.Release, Compose: a.Compose, Stateful: a.Stateful, Pulled: a.Pulled,
-			Done: a.Done, Restarted: a.Restarted, Startable: startable[a.Name]}
-		if !s.Startable {
-			s.Reason = notStartable
+			Done: a.Done, Restarted: a.Restarted, Startable: notStartable[a.Name] == "", Reason: notStartable[a.Name]}
+		if recorded {
+			s.Target = d.HandoffTarget(ctx, a)
+		}
+		if running && starting {
+			s.Running, s.Reconcile = d.HandoffProgress(ctx, a)
 		}
 		out.Apps = append(out.Apps, s)
 	}
@@ -199,6 +214,204 @@ func (rt *routeRuntime) handlePull(call routeCall, read readRouteBody[api.Handof
 		return
 	}
 	rt.writeAccepted(call, op)
+}
+
+// handleStart admits a handoff start of a recorded app on an arrived target or a restoring source and answers with the
+// operation at once (amendments A6-6, A8-3, A8-11).
+func (rt *routeRuntime) handleStart(call routeCall, read readRouteBody[api.HandoffStart]) {
+	w, app := call.w, call.rest[2]
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !api.ValidRequestID(body.RequestID) {
+		writeError(w, 400, "bad_request", "invalid request id")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	req := deploy.Request{DeployRequest: api.DeployRequest{RequestID: body.RequestID, App: app, TargetRelease: body.ReleaseID}}.InRun(call.run)
+	op, err := rt.d.HandoffStart(call.r.Context(), call.actor, req, body.Attempt)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	rt.writeAccepted(call, op)
+}
+
+// handleAppDone marks a recorded app started on a restoring source or an arrived target. On a source the last app ends the
+// move, so the service workers may run again.
+func (rt *routeRuntime) handleAppDone(call routeCall, read readRouteBody[api.HandoffDone]) {
+	w, ctx, d, app := call.w, call.r.Context(), rt.d, call.rest[2]
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	if err := d.HandoffAppDone(ctx, call.stateActor(), body.Attempt, app, body.Operation); err != nil {
+		operationError(w, err)
+		return
+	}
+	if d.HandoffChanged != nil {
+		d.HandoffChanged(ctx)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleAppReset takes back the done mark of an arrived target's app whose workload is lost.
+func (rt *routeRuntime) handleAppReset(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w, app := call.w, call.rest[2]
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if !manifest.ValidAppName(app) {
+		writeError(w, 400, "bad_request", "invalid app name")
+		return
+	}
+	if err := rt.d.HandoffAppReset(call.r.Context(), call.stateActor(), body.Attempt, app); err != nil {
+		operationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleInventory answers GET handoff/inventory with the seal of what a parked target holds, once every app is pulled and
+// every volume imported (plan-39 N39-4). It writes nothing and records no token use.
+func (rt *routeRuntime) handleInventory(call routeCall) {
+	w, r := call.w, call.r
+	if _, _, status := rt.tokens.verify(r); status != http.StatusOK {
+		refuseToken(w, status)
+		return
+	}
+	seal, err := rt.d.Store.Inventory(r.Context())
+	if errors.Is(err, state.ErrConflict) {
+		writeError(w, 409, "conflict", "the copy here is not complete")
+		return
+	}
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: seal}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleRetire is the fence on a parked source: given the target's inventory, it moves to moved and answers the receipt
+// the target activates with (plan-39 C39-1, N39-4). A retry on a moved source returns the stored receipt.
+func (rt *routeRuntime) handleRetire(call routeCall, read readRouteBody[api.HandoffRetire]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	receipt, err := rt.d.Store.RetireHandoff(call.r.Context(), call.stateActor(), body.Attempt, body.Inventory)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: receipt}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleActivate lets a parked target take over with the source's receipt. The row becomes arrived, which is not closed,
+// so the service workers run again. Then the copies of earlier attempts an install kept aside are removed; a failure there
+// is logged and does not fail the activation, and a retried activate, which changes nothing, removes them again
+// (council PB-F4).
+func (rt *routeRuntime) handleActivate(call routeCall, read readRouteBody[api.HandoffActivate]) {
+	w, ctx, d := call.w, call.r.Context(), rt.d
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err := d.Store.ActivateHandoff(ctx, call.stateActor(), body.Attempt, body.Receipt); err != nil {
+		operationError(w, err)
+		return
+	}
+	if err := d.Store.RemoveDiscardedCopies(); err != nil {
+		logctx.From(ctx, nil).WarnContext(ctx, "discarded state copies not removed")
+	}
+	if d.HandoffChanged != nil {
+		d.HandoffChanged(ctx)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePurge removes, on a moved source whose completion is stored, the volumes the move copied, then clears the move
+// (plan-39 N39-7). A volume someone made since under a recorded name is kept, and GET handoff shows it as foreign.
+func (rt *routeRuntime) handlePurge(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err := rt.d.PurgeHandoff(call.r.Context(), call.stateActor(), body.Attempt); err != nil {
+		operationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSeal seals and stores an arrived target's completion, or returns the one stored for the attempt (amendments A8-6,
+// A8-10, A8-13).
+func (rt *routeRuntime) handleSeal(call routeCall, read readRouteBody[api.HandoffAttempt]) {
+	w := call.w
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	seal, err := rt.d.SealHandoff(call.r.Context(), body.Attempt)
+	if err != nil {
+		operationError(w, err)
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: seal}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleCompletion answers GET handoff/completion with the seal an arrived target stored for its own attempt. It checks
+// nothing live and changes nothing, so a dry run may call it. It records no token use.
+func (rt *routeRuntime) handleCompletion(call routeCall) {
+	w, r := call.w, call.r
+	if _, _, status := rt.tokens.verify(r); status != http.StatusOK {
+		refuseToken(w, status)
+		return
+	}
+	h, ok, err := rt.d.Store.Handoff(r.Context())
+	if err != nil {
+		writeError(w, 503, "state_unavailable", "state unavailable")
+		return
+	}
+	if !ok || h.Side != state.HandoffTarget || h.Phase != state.HandoffArrived || !h.Completed() {
+		writeError(w, 409, "conflict", "the move holds no seal here")
+		return
+	}
+	json.NewEncoder(w).Encode(api.HandoffSealed{Seal: h.Completion}) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
+}
+
+// handleComplete stores on a moved or cleared source the target's completion of the attempt (plan-39 N39-7). Only then
+// may the source's copy be purged.
+func (rt *routeRuntime) handleComplete(call routeCall, read readRouteBody[api.HandoffComplete]) {
+	w, ctx := call.w, call.r.Context()
+	body, err := read()
+	if err != nil {
+		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if err := rt.d.Store.AcceptCompletion(ctx, call.stateActor(), body.Attempt, body.Completion); err != nil {
+		operationError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleResume gives up a move that has not passed its fence: the apps start again through handoff starts, and the service

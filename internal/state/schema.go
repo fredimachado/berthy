@@ -35,11 +35,67 @@ const bootstrapSchema = `
  CREATE INDEX IF NOT EXISTS approvals_environment ON approvals(environment, status, created);
  CREATE TABLE IF NOT EXISTS tokens (environment TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, agent INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER, PRIMARY KEY(environment,name));
  CREATE TABLE IF NOT EXISTS token_use (environment TEXT NOT NULL, digest TEXT NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY(environment,digest));
- CREATE TABLE IF NOT EXISTS handoff (environment TEXT PRIMARY KEY, phase TEXT NOT NULL, side TEXT NOT NULL, attempt TEXT NOT NULL, handoff_from TEXT NOT NULL, handoff_to TEXT NOT NULL, since INTEGER NOT NULL, receipt BLOB, completion BLOB, snapshot_sha256 TEXT NOT NULL DEFAULT '', completion_attempt TEXT NOT NULL DEFAULT '', completion_from TEXT NOT NULL DEFAULT '', completion_to TEXT NOT NULL DEFAULT '');
- CREATE TABLE IF NOT EXISTS handoff_volumes (environment TEXT NOT NULL, name TEXT NOT NULL, labels BLOB NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, name));
- CREATE TABLE IF NOT EXISTS handoff_apps (environment TEXT NOT NULL, app TEXT NOT NULL, ordinal INTEGER NOT NULL, release_id INTEGER NOT NULL, digest TEXT NOT NULL, compose INTEGER NOT NULL, image TEXT NOT NULL, pins BLOB NOT NULL, stateful INTEGER NOT NULL DEFAULT 0, pulled INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, restarted INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 0, start_mark INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, app));
+ CREATE TABLE IF NOT EXISTS handoff ` + handoffTable + `;
+ CREATE TABLE IF NOT EXISTS handoff_volumes ` + handoffVolumesTable + `;
+ CREATE TABLE IF NOT EXISTS handoff_apps ` + handoffAppsTable + `;
  CREATE TABLE IF NOT EXISTS handoff_file_tokens (environment TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, scope TEXT NOT NULL, agent INTEGER NOT NULL, PRIMARY KEY(environment, name));
  CREATE TABLE IF NOT EXISTS handoff_exports (environment TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(environment, kind, name, sha256));`
+
+// The handoff tables' columns and CHECK constraints, shared by the bootstrap DDL and the schema 27 rebuild. Each
+// constraint holds because only the transitions in handoff.go write these tables:
+//
+//   - side and phase: a source is stopping, parked, moved, cleared or restoring; a target is parked or arrived. BeginPark
+//     inserts a stopping source; FinishPark, ResumeHandoff, RetireHandoff and ClearHandoff move a source on; AdoptCopy
+//     turns a parked source into a parked target; ActivateHandoff moves it to arrived.
+//   - attempt is 16 lowercase hex: only BeginPark writes it, from newAttempt. The pinned SQLite's length() and GLOB stop
+//     at a NUL, so a hex column is also checked as text of exactly that many bytes; = and IN compare every byte.
+//   - from and to are not empty: BeginPark refuses either empty.
+//   - a receipt is held exactly by a moved or cleared source: RetireHandoff stores it with the move to moved, BeginPark
+//     inserts none, and AdoptCopy takes only a parked source, which holds none.
+//   - a receipt or completion that is held is a non-empty BLOB, and NULL alone means absent: RetireHandoff stores the
+//     receipt the source sealed, and storeCompletion the completion the target sealed, both as bytes; a seal is never
+//     empty.
+//   - the completion and its attempt, from and to are set together and name the row's own attempt, from and to:
+//     storeCompletion writes all four from the row, BeginPark inserts none and AdoptCopy clears all four.
+//   - a completion is held only by a moved or cleared source (AcceptCompletion) or an arrived target (SealCompletion),
+//     and a cleared source always holds one: ClearHandoff requires it.
+//   - snapshot_sha256 is empty on a source and 64 lowercase hex on a target: BeginPark inserts it empty, and AdoptCopy
+//     sets it, with the side, to the hex SHA-256 it computed of the uploaded file.
+//   - a volume's status is "", importing, done, purged or foreign: FinishPark inserts "", BeginImport, FinishImport and
+//     ResetImport write importing, done and "", MarkPurged writes purged or foreign.
+//   - a volume has a size and a SHA-256 only once imported: FinishImport writes done with a size of at least 0 and the
+//     64 lowercase hex SHA-256 the importer computed; BeginImport and ResetImport write 0 and ""; MarkPurged changes only
+//     the status of a source's volume, which FinishPark inserted with 0 and "".
+//   - an app's compose, stateful, pulled, done and restarted are 0 or 1: each is written by boolInt or as 0 or 1.
+//   - an app is restarted only once done: HandoffAppDone sets done with restarted; ResetAppDone and ResumeHandoff clear
+//     both.
+//   - every INTEGER column of these three tables holds an integer, which the readers scan into Go integers: SQLite keeps a
+//     fractional or text value in an INTEGER column as it is. Every writer binds a Go integer, a boolInt or a time's
+//     UnixMilli, or selects the operations' largest rowid (operationMark).
+//
+// handoff_file_tokens and handoff_exports carry no constraint beyond their keys.
+const (
+	handoffTable = `(environment TEXT PRIMARY KEY, phase TEXT NOT NULL, side TEXT NOT NULL, attempt TEXT NOT NULL, handoff_from TEXT NOT NULL, handoff_to TEXT NOT NULL, since INTEGER NOT NULL, receipt BLOB, completion BLOB, snapshot_sha256 TEXT NOT NULL DEFAULT '', completion_attempt TEXT NOT NULL DEFAULT '', completion_from TEXT NOT NULL DEFAULT '', completion_to TEXT NOT NULL DEFAULT '',` +
+		` CHECK (side='source' AND phase IN ('stopping','parked','moved','cleared','restoring') OR side='target' AND phase IN ('parked','arrived')),` +
+		` CHECK (typeof(attempt)='text' AND length(attempt)=16 AND length(CAST(attempt AS BLOB))=16 AND attempt NOT GLOB '*[^0-9a-f]*'),` +
+		` CHECK (handoff_from<>'' AND handoff_to<>''),` +
+		` CHECK (typeof(since)='integer'),` +
+		` CHECK ((receipt IS NOT NULL) = (side='source' AND phase IN ('moved','cleared'))),` +
+		` CHECK (receipt IS NULL OR typeof(receipt)='blob' AND length(receipt)>0),` +
+		` CHECK (completion IS NULL OR typeof(completion)='blob' AND length(completion)>0),` +
+		` CHECK (completion IS NULL AND completion_attempt='' AND completion_from='' AND completion_to='' OR completion IS NOT NULL AND completion_attempt=attempt AND completion_from=handoff_from AND completion_to=handoff_to),` +
+		` CHECK (completion IS NULL OR side='source' AND phase IN ('moved','cleared') OR side='target' AND phase='arrived'),` +
+		` CHECK (phase<>'cleared' OR completion IS NOT NULL),` +
+		` CHECK (side='source' AND snapshot_sha256='' OR side='target' AND typeof(snapshot_sha256)='text' AND length(snapshot_sha256)=64 AND length(CAST(snapshot_sha256 AS BLOB))=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'))`
+	handoffVolumesTable = `(environment TEXT NOT NULL, name TEXT NOT NULL, labels BLOB NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, name),` +
+		` CHECK (status IN ('','importing','done','purged','foreign')),` +
+		` CHECK (typeof(size)='integer'),` +
+		` CHECK (status='done' AND size>=0 AND typeof(sha256)='text' AND length(sha256)=64 AND length(CAST(sha256 AS BLOB))=64 AND sha256 NOT GLOB '*[^0-9a-f]*' OR status<>'done' AND size=0 AND sha256=''))`
+	handoffAppsTable = `(environment TEXT NOT NULL, app TEXT NOT NULL, ordinal INTEGER NOT NULL, release_id INTEGER NOT NULL, digest TEXT NOT NULL, compose INTEGER NOT NULL, image TEXT NOT NULL, pins BLOB NOT NULL, stateful INTEGER NOT NULL DEFAULT 0, pulled INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, restarted INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 0, start_mark INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, app),` +
+		` CHECK (compose IN (0,1) AND stateful IN (0,1) AND pulled IN (0,1) AND done IN (0,1) AND restarted IN (0,1)),` +
+		` CHECK (typeof(ordinal)='integer' AND typeof(release_id)='integer' AND typeof(compose)='integer' AND typeof(stateful)='integer' AND typeof(pulled)='integer' AND typeof(done)='integer' AND typeof(restarted)='integer' AND typeof(since)='integer' AND typeof(start_mark)='integer'),` +
+		` CHECK (restarted<=done))`
+)
 
 type schemaStep struct {
 	apply        func(*sql.Tx) error
@@ -63,6 +119,7 @@ var schemaSteps = [...]schemaStep{
 	24: {apply: schema24},
 	25: {apply: schema25, existingOnly: true},
 	26: {}, // The handoff tables are created by the unconditional bootstrap DDL.
+	27: {apply: schema27, existingOnly: true},
 }
 
 const schemaVersion = len(schemaSteps) - 1
@@ -283,4 +340,23 @@ func schema25(tx *sql.Tx) error {
 				WHERE state IN ('warning','critical') AND notified_state=state AND notified>=since;`)
 	}
 	return err
+}
+
+// schema27 adds to the handoff tables the CHECK constraints their transitions keep (see handoffTable). SQLite cannot add
+// a constraint to an existing table, so each table is rebuilt: created under a new name with the bootstrap's columns and
+// constraints, filled from the old table, which is then dropped, and renamed. The columns keep their order, so the copy
+// moves every row as it is; a row that breaks a constraint fails the upgrade rather than being dropped.
+func schema27(tx *sql.Tx) error {
+	for _, t := range []struct{ name, columns string }{
+		{"handoff", handoffTable}, {"handoff_volumes", handoffVolumesTable}, {"handoff_apps", handoffAppsTable},
+	} {
+		rebuilt := t.name + "_checked"
+		if _, err := tx.Exec(`CREATE TABLE ` + rebuilt + ` ` + t.columns + `;
+			INSERT INTO ` + rebuilt + ` SELECT * FROM ` + t.name + `;
+			DROP TABLE ` + t.name + `;
+			ALTER TABLE ` + rebuilt + ` RENAME TO ` + t.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
