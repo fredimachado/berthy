@@ -82,11 +82,15 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route, id, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r))
-	if !ok || formBody(r) {
+	if !ok {
 		refuse(w, r, http.StatusForbidden, nodeproto.FaultRoute)
 		return
 	}
 	r = withRoute(r, routeName(route))
+	if formBody(r) {
+		refuse(w, r, http.StatusForbidden, nodeproto.FaultRoute)
+		return
+	}
 	forward, err := n.scoped(r, route, id)
 	if err != nil {
 		answerUnscoped(w, r, err)

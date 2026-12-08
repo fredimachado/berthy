@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"kedgr/internal/logctx"
+	"kedgr/internal/nodeproto"
 )
 
 // TestNodeLogsNoSecrets sends refused and forwarded requests that carry the token, a secret in the body, a header and a
@@ -113,6 +114,31 @@ func TestNodeLogsOnlyKnownMethods(t *testing.T) {
 	}
 	if want := []any{"other", "other", "other"}; !slices.Equal(methods, want) || strings.Contains(buf.String(), "S3CR3T") {
 		t.Fatalf("logged methods %v, want %v:\n%s", methods, want, buf.String())
+	}
+}
+
+// TestNodeLogsTheRouteOfAFormBodyRefusal refuses a form body on a route that matched, and logs that route's template.
+func TestNodeLogsTheRouteOfAFormBodyRefusal(t *testing.T) {
+	d := scopedDocker(t)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	r := httptest.NewRequest(http.MethodPost, "/v1.44/containers/create", strings.NewReader("Image=app"))
+	r.Header.Set("Authorization", bearer(testToken))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r.WithContext(logctx.With(r.Context(), logger)))
+	if w.Code != http.StatusForbidden || fault(t, w) != nodeproto.FaultRoute {
+		t.Fatalf("a form body: %d %s", w.Code, w.Body)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatalf("log %q: %v", buf.String(), err)
+	}
+	delete(record, "time")
+	want := map[string]any{"level": "WARN", "msg": "node refused a request", "fault": "route", "method": "POST", "route": "v1.44/containers/create"}
+	if !jsonEqual(t, record, want) {
+		t.Fatalf("log record %v, want %v", record, want)
 	}
 }
 
