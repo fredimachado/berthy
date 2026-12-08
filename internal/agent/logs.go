@@ -279,11 +279,12 @@ func logSources(app api.App, wantRole, wantReplica string, readable func(server 
 				continue
 			}
 			matched++
-			if rep.ContainerID == "" {
-				continue
-			}
+			// A task Swarm has not placed has no server, so it is unreadable before it is a task without a container.
 			if !readable(rep.Server) {
 				unreadable = unreadable || wantReplica != ""
+				continue
+			}
+			if rep.ContainerID == "" {
 				continue
 			}
 			if rep.RestartCount == nil {

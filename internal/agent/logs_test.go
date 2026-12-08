@@ -196,7 +196,8 @@ func TestLogSourcesReadEachReplicaOnItsServer(t *testing.T) {
 		{"task-b", 404, "replica is on a server this agent cannot read"},
 		{"task-lost", 404, "replica is on a server this agent cannot read"},
 		{"task-gone", 200, ""},
-		{"task-pending", 200, ""},
+		// Swarm has not placed it, so no server can read it yet.
+		{"task-pending", 404, "replica is on a server this agent cannot read"},
 	} {
 		ids, status, message := logSources(app, "", tc.replica, readableA)
 		if status != tc.status || message != tc.message || len(ids) != 0 {
