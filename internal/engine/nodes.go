@@ -58,14 +58,14 @@ func wantedName(n Node) string {
 }
 
 // ServerNames gives every node a unique server name: the agent node always gets agentName. Any other node whose wanted name
-// is empty, equals agentName, or equals another node's wanted name is named by the first 12 characters of its ID (the
-// full ID if even that collides).
+// is empty, equals agentName, or equals another node's wanted name, the agent node's included, is named by the first 12
+// characters of its ID (the full ID if even that collides).
 func ServerNames(agentNodeID, agentName string, nodes []Node) map[string]string {
+	// Every node's wanted name counts, the agent node's too: a name two nodes want belongs to neither, even when one of them
+	// is the agent's node, which is named agentName whatever it wants.
 	wanted := map[string]int{}
 	for _, n := range nodes {
-		if n.ID != agentNodeID {
-			wanted[wantedName(n)]++
-		}
+		wanted[wantedName(n)]++
 	}
 	names := map[string]string{agentNodeID: agentName}
 	taken := map[string]bool{agentName: true}

@@ -265,3 +265,16 @@ func TestReplicaJSONHasServer(t *testing.T) {
 		}
 	}
 }
+
+func TestServerNamesCountTheAgentsWantedName(t *testing.T) {
+	// The agent's node wants web, though it is named box; a worker that also wants web is not the only node that does.
+	nodes := []Node{
+		{ID: "agent00000000000000000001", Hostname: "box", Labels: map[string]string{"kedgr.server": "web"}},
+		{ID: "worker0000000000000000002", Hostname: "w2", Labels: map[string]string{"kedgr.server": "web"}},
+	}
+	got := ServerNames("agent00000000000000000001", "box", nodes)
+	want := map[string]string{"agent00000000000000000001": "box", "worker0000000000000000002": "worker000000"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("server names %v; want %v", got, want)
+	}
+}
