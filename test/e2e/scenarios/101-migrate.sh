@@ -156,6 +156,13 @@ volume_labels() { inside "$1" docker volume inspect --format '{{json .Labels}}' 
 # doctor CONFIG: the doctor's JSON report; the doctor exits 1 when a check fails, which some steps expect.
 doctor() { on "$1" doctor --json || [ $? -eq 1 ]; }
 handoff_check() { doctor "$1" | jq -c '[.checks[] | select(.name == "handoff")]'; }
+# listing SERVER WHAT ARGS: the output of one docker listing on SERVER; a failed listing ends the run.
+listing() {
+  local server=$1 what=$2 out
+  shift 2
+  out=$(inside "$server" docker "$@" </dev/null) || die "could not list $what on $server"
+  printf '%s\n' "$out"
+}
 history_of() { on "$1" history "$2" --json | jq -cS .; }
 stateful_line="a stateful Compose app's next deploy needs --allow-recreate from an admin, once: notes"
 env_dir="/var/lib/kedgr/environments/$PROJECT/$ENVN"
@@ -265,10 +272,14 @@ for app in web notes; do
   jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 3 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
     die "B's history of $app is not A's plus three starts of its release: before $before, after $after"
 done
-left=$(inside "$server_a" sh -c 'docker ps -aq --filter "label=kedgr.project=$1" --filter "label=kedgr.environment=$2"; docker service ls -q --filter "label=kedgr.project=$1" --filter "label=kedgr.environment=$2"' sh "$PROJECT" "$ENVN" </dev/null)
-[ -z "$left" ] || die "A still runs the environment's containers or services: $left"
-helpers=$(inside "$server_a" docker ps -aq --filter label=kedgr.helper=probe </dev/null)
-[ -z "$helpers" ] || die "A still runs a probe helper"
+left=$(listing "$server_a" "the environment's containers" ps -aq --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
+[ -z "$left" ] || die "A still has the environment's containers: $left"
+left=$(listing "$server_a" "notes' containers" ps -aq --filter "label=com.docker.compose.project=$NETWORK-notes")
+[ -z "$left" ] || die "A still has notes' containers: $left"
+left=$(listing "$server_a" "the environment's services" service ls -q --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
+[ -z "$left" ] || die "A still has the environment's services: $left"
+left=$(listing "$server_a" "probe helpers" ps -aq --filter label=kedgr.helper=probe)
+[ -z "$left" ] || die "A still runs a probe helper: $left"
 doctor "$cfg_a" | jq -e --arg to "$ip_b:7710" 'any(.checks[]; .name == "handoff" and (.detail | startswith("moved to \($to), which has taken over")))' >/dev/null ||
   die "A's doctor does not say B took over"
 if out=$(on "$cfg_a" deploy web --version "$WEB_V1_DIGEST" 2>&1); then die "A accepted a deploy after the move"; fi
