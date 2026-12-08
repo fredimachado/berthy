@@ -159,57 +159,65 @@ func TestNodeRefusesAnUpgradeToAnotherProtocol(t *testing.T) {
 	}
 }
 
-// TestNodeClosesAMismatchedUpgrade has Docker switch to h2c when the node asked for tcp. The node answers 502 and closes
-// its connection to Docker rather than leave it open.
+// TestNodeClosesAMismatchedUpgrade has Docker answer the node's tcp upgrade with a 101 that is not exactly one switch to
+// tcp. The node answers 502 and closes its connection to Docker rather than leave it open.
 func TestNodeClosesAMismatchedUpgrade(t *testing.T) {
 	d := scopedDocker(t)
-	closed := make(chan struct{}, 1) // Docker's read ended: the node closed the connection
 	var (
-		mu         sync.Mutex
-		dockerConn net.Conn
-		attaches   sync.WaitGroup
+		mu          sync.Mutex
+		dockerConns []net.Conn
+		attaches    sync.WaitGroup
 	)
-	d.setAttach(func(w http.ResponseWriter, r *http.Request) {
-		attaches.Add(1)
-		defer attaches.Done()
-		conn, brw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			return
-		}
-		mu.Lock()
-		dockerConn = conn
-		mu.Unlock()
-		defer conn.Close() //nolint:errcheck // the test reads the close event, not the close's result
-		_, _ = brw.WriteString("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")
-		if brw.Flush() != nil {
-			return
-		}
-		_, _ = io.Copy(io.Discard, brw) // ends when the node closes the connection
-		select {
-		case closed <- struct{}{}:
-		default:
-		}
-	})
 	t.Cleanup(func() {
-		// Release the connection a regression leaves open, then join Docker's handler.
+		// Release the connections a regression leaves open, then join Docker's handlers.
 		mu.Lock()
-		if dockerConn != nil {
-			dockerConn.Close() //nolint:errcheck // teardown: the close event is already asserted
+		for _, conn := range dockerConns {
+			conn.Close() //nolint:errcheck // teardown: the close events are already asserted
 		}
 		mu.Unlock()
 		attaches.Wait()
 	})
 	h := newTestHandler(t, d.dial, fakeHost{})
-	header := authorized()
-	header.Set("Connection", "Upgrade")
-	header.Set("Upgrade", "tcp")
-	if w := serve(h, http.MethodPost, "/v1.44/containers/web.1.abc/attach?stream=1&stdin=1&stdout=1", header); w.Code != http.StatusBadGateway {
-		t.Fatalf("a mismatched upgrade: %d %s", w.Code, w.Body)
-	}
-	select {
-	case <-closed:
-	case <-time.After(watchdog):
-		t.Fatal("the node left Docker's connection open")
+	for name, fields := range map[string]string{
+		"h2c":                    "Connection: Upgrade\r\nUpgrade: h2c\r\n",
+		"tcp, then h2c":          "Connection: Upgrade\r\nUpgrade: tcp\r\nUpgrade: h2c\r\n",
+		"tcp twice":              "Connection: Upgrade\r\nUpgrade: tcp\r\nUpgrade: tcp\r\n",
+		"tcp without Connection": "Upgrade: tcp\r\n",
+		"tcp, h2c in one field":  "Connection: Upgrade\r\nUpgrade: tcp, h2c\r\n",
+	} {
+		closed := make(chan struct{}, 1) // Docker's read ended: the node closed the connection
+		d.setAttach(func(w http.ResponseWriter, _ *http.Request) {
+			attaches.Add(1)
+			defer attaches.Done()
+			conn, brw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			dockerConns = append(dockerConns, conn)
+			mu.Unlock()
+			defer conn.Close() //nolint:errcheck // the test reads the close event, not the close's result
+			_, _ = brw.WriteString("HTTP/1.1 101 UPGRADED\r\n" + fields + "\r\n")
+			if brw.Flush() != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, brw) // ends when the node closes the connection
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		})
+		header := authorized()
+		header.Set("Connection", "Upgrade")
+		header.Set("Upgrade", "tcp")
+		if w := serve(h, http.MethodPost, "/v1.44/containers/web.1.abc/attach?stream=1&stdin=1&stdout=1", header); w.Code != http.StatusBadGateway {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+		select {
+		case <-closed:
+		case <-time.After(watchdog):
+			t.Fatalf("%s: the node left Docker's connection open", name)
+		}
 	}
 }
 

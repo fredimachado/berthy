@@ -46,7 +46,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		ModifyResponse: func(resp *http.Response) error {
 			// The proxy closes Docker's connection when this hook fails, but not when it refuses a switch itself: a 101 to
 			// anything but the tcp the node asked for ends here.
-			if resp.StatusCode == http.StatusSwitchingProtocols && (!isTCP(upgradeType(resp.Request.Header)) || !isTCP(upgradeType(resp.Header))) {
+			if resp.StatusCode == http.StatusSwitchingProtocols && (!switchesToTCP(resp.Request.Header) || !switchesToTCP(resp.Header)) {
 				return errUpgradeMismatch
 			}
 			logAnswer(resp.Request, resp.StatusCode)
@@ -173,13 +173,11 @@ func connectionUpgrade(h http.Header) bool {
 	return false
 }
 
-// upgradeType is the protocol h switches to as the proxy reads it: Upgrade's first value when Connection holds the
-// upgrade token, and "" otherwise.
-func upgradeType(h http.Header) string {
-	if !connectionUpgrade(h) {
-		return ""
-	}
-	return h.Get("Upgrade")
+// switchesToTCP reports whether h switches to tcp and nothing else: Connection holds the upgrade token and Upgrade has
+// exactly one value, tcp in any case. The proxy reads only the first Upgrade value, so a second one must not pass.
+func switchesToTCP(h http.Header) bool {
+	values := h.Values("Upgrade")
+	return connectionUpgrade(h) && len(values) == 1 && isTCP(values[0])
 }
 
 // isTCP reports whether v is "tcp" in any case. HTTP compares protocol names without regard to case; three bytes rule out
