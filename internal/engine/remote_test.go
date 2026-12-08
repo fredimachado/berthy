@@ -91,6 +91,40 @@ func TestHostOfAnUnregisteredNode(t *testing.T) {
 	}
 }
 
+// A connect the node never accepts gives up after remoteConnectTimeout on its own. A raw attach measures it: it dials
+// without the HTTP client, whose total timeout would end a hello at the same moment. If the dial outlives a watchdog, the
+// test releases it and fails.
+func TestARemoteConnectGivesUpAtTheConnectTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newPipeListener()
+		h := newRemoteHost(Remote{NodeID: "n2", Token: []byte("node token")}, l.connect)
+		type result struct {
+			elapsed time.Duration
+			err     error
+		}
+		done := make(chan result, 1)
+		started := time.Now()
+		go func() {
+			out, _, _, err := h.Attach(t.Context(), "c1", false)
+			if out != nil {
+				out.Close() //nolint:errcheck // The attach's error determines the result.
+			}
+			done <- result{time.Since(started), err}
+		}()
+		var r result
+		select {
+		case r = <-done:
+		case <-time.After(remoteConnectTimeout + time.Minute):
+			l.Close() //nolint:errcheck // Releasing the blocked dial is all the watchdog does.
+			r = <-done
+			t.Fatalf("the connect still waited after %v (released: %v)", r.elapsed, r.err)
+		}
+		if r.err == nil || r.elapsed != remoteConnectTimeout {
+			t.Fatalf("Attach = %v after %v, want an error after %v", r.err, r.elapsed, remoteConnectTimeout)
+		}
+	})
+}
+
 // Host of a registered server asks its node for a hello, once per call, and hands out the remote host only when the hello
 // names the server's node and a protocol this agent speaks. A node that never accepts the connection is unreachable once
 // the connect timeout has passed.
