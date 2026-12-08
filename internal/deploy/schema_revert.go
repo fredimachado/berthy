@@ -58,6 +58,10 @@ var invalidComposeNameMessage = regexp.MustCompile(`^Compose (project|(networks|
 
 var sharedComposeProjectMessage = regexp.MustCompile(`^Compose project [a-z0-9][a-z0-9_-]{0,200} is shared by apps [a-z0-9][a-z0-9_-]{0,62} and [a-z0-9][a-z0-9_-]{0,62}$`)
 
+// serverMessage is the text of an engine.ServerError. The name is one ServerNames gives: a kedgr.server label, a node's
+// hostname, or a node ID prefix.
+var serverMessage = regexp.MustCompile(`^server [A-Za-z0-9][A-Za-z0-9._-]{0,252} (is unreachable|refused the agent's node token|answers as another node|runs a node this agent does not support; upgrade it with kedgr setup|has no kedgr node; set it up with kedgr setup)$`)
+
 // PublicMessage reports whether s is a refusal text that may be shown to clients.
 func PublicMessage(s string) bool {
 	switch Refusal(s) {
@@ -73,7 +77,8 @@ func PublicMessage(s string) bool {
 		errParkState, errParkHelper, errParkStop, errParkContainers, errParkVolumes, errParkInterrupted, errPullState, errPullImage, errPullInterrupted:
 		return true
 	}
-	return composeClaimConflictMessage.MatchString(s) || dockerNameMessage.MatchString(s) || invalidComposeNameMessage.MatchString(s) || sharedComposeProjectMessage.MatchString(s) || networkNameMessage.MatchString(s) || roleHealthcheckPattern.MatchString(s) || s == errCancelled || backup.PublicRefusal(s) || runTimedOut.MatchString(s) || composeMessage.MatchString(s) || keepChangedMessage.MatchString(s) || secretMessage.MatchString(s)
+	return composeClaimConflictMessage.MatchString(s) || dockerNameMessage.MatchString(s) || invalidComposeNameMessage.MatchString(s) || sharedComposeProjectMessage.MatchString(s) || networkNameMessage.MatchString(s) || roleHealthcheckPattern.MatchString(s) || s == errCancelled || backup.PublicRefusal(s) || runTimedOut.MatchString(s) || composeMessage.MatchString(s) || keepChangedMessage.MatchString(s) || secretMessage.MatchString(s) ||
+		serverMessage.MatchString(s)
 }
 
 var errRevertMismatch = errors.New("schema revert did not reach target")
