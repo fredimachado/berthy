@@ -331,7 +331,7 @@ It works in one of two ways.
 | `GET handoff/completion` | New server | The stored completion |
 | `POST handoff/complete` | Old server, handed over | Store the new server's completion |
 | `POST handoff/purge` | Old server, with the completion | Remove the volumes the move copied, keep any replaced since, and clear the move |
-| `POST handoff/resume` | Old server, before the fence | Give the move up; the apps start again |
+| `POST handoff/resume` | Old server, before the fence | Give the move up, which lets the old server restore. It starts no app itself: the client then sends `POST handoff/apps/{app}/start` for each app that does not run and `POST handoff/apps/{app}/done` for every app, as `migrate` does, and the last `done` clears the move |
 | `POST handoff/discard` | Parked new server | Remove what the move imported |
 
 ### What it does
