@@ -2,9 +2,12 @@ package state
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"fmt"
 
+	"kedgr/internal/nodeproto"
 	"kedgr/internal/scope"
 )
 
@@ -58,11 +61,19 @@ func ReadRegisteredServers(ctx context.Context, stateDir string, key []byte) ([]
 			if err != nil {
 				return err
 			}
+			// The node checks the token against the digest its node.json holds, which registration printed from this row.
+			if subtle.ConstantTimeCompare([]byte(nodeproto.TokenDigest(token)), []byte(r.Digest)) != 1 {
+				clear(token)
+				return fmt.Errorf("server %s: token does not match its digest", r.NodeID)
+			}
 			out = append(out, RegisteredServer{ServerRegistration: r, Token: token})
 		}
 		return rows.Err()
 	})
 	if err != nil {
+		for _, s := range out {
+			clear(s.Token)
+		}
 		return nil, err
 	}
 	return out, nil

@@ -12,6 +12,26 @@ import (
 	"kedgr/internal/nodeproto"
 )
 
+// A row whose token does not match its stored digest fails ReadRegisteredServers whole: no partial list, no token.
+func TestReadRegisteredServersRefusesAMismatchedDigest(t *testing.T) {
+	ctx := t.Context()
+	s, dir, keyFile := testStoreEnv(t, ClusterEnvironment)
+	if err := s.Claim(ctx, ClusterProject); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutServer(ctx, checkNodeID, netip.MustParseAddrPort("10.0.0.5:7711"), []byte("first token")); err != nil {
+		t.Fatal(err)
+	}
+	insertServer(t, s, "zyxwvutsrqponmlkjihgfedcb", "10.0.0.6:7711", []byte("second token"), nodeproto.TokenDigest([]byte("another token")))
+	key, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if servers, err := ReadRegisteredServers(ctx, dir, key); err == nil || servers != nil {
+		t.Fatalf("ReadRegisteredServers = %+v, %v, want an error and nothing", servers, err)
+	}
+}
+
 // While an owning Store holds the cluster state, ServerDigest reads one registration's digest, and ReadRegisteredServers
 // every registration with its token unsealed. Neither reads a state another owner holds.
 func TestReadOnlyServerReadersWorkWhileOwned(t *testing.T) {
