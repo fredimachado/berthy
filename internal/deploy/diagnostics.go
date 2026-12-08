@@ -173,11 +173,11 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 	if !redactable {
 		redact = func(string) string { return "" }
 	}
-	de, _ := c.agentHostOr().(diagnosticEngine)
+	hostOf := c.taskDiagnosticHosts()
 	var out []rolloutDiagnostic
 	ready := make(map[string]bool)
 	for _, w := range work {
-		evidence, covered := c.captureRole(ctx, opID, w.intent, de, redact, redactable)
+		evidence, covered := c.captureRole(ctx, opID, w.intent, hostOf, redact, redactable)
 		out = append(out, evidence...)
 		if covered {
 			ready[w.intent.Role] = true
@@ -186,7 +186,47 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 	return out, ready
 }
 
-func (c *Controller) captureRole(ctx context.Context, opID string, intent state.Intent, de diagnosticEngine, redact func(string) string, redactable bool) ([]rolloutDiagnostic, bool) {
+// taskDiagnosticHost answers the server of a task, the host that reads its evidence there, or the note that says why
+// there is none.
+type taskDiagnosticHost func(ctx context.Context, t engine.ServiceTask) (server string, de diagnosticEngine, note string)
+
+// taskDiagnosticHosts reads each task's evidence on the server that runs it. It looks each server's host up once for one
+// capture. A server whose host fails gets its public ServerError text as the note, so it names the server; any other
+// failure the note "container unavailable".
+func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
+	type found struct {
+		de   diagnosticEngine
+		note string
+	}
+	servers := map[string]found{}
+	return func(ctx context.Context, t engine.ServiceTask) (string, diagnosticEngine, string) {
+		hs := c.hosts()
+		if hs == nil {
+			return "", nil, ""
+		}
+		server, err := hs.ServerOf(ctx, t.NodeID)
+		if err != nil {
+			return "", nil, "container unavailable"
+		}
+		f, ok := servers[server]
+		if !ok {
+			h, err := hs.Host(ctx, server)
+			var serverErr *engine.ServerError
+			switch {
+			case errors.As(err, &serverErr):
+				f.note = serverErr.Error()
+			case err != nil:
+				f.note = "container unavailable"
+			default:
+				f.de, _ = h.(diagnosticEngine)
+			}
+			servers[server] = f
+		}
+		return server, f.de, f.note
+	}
+}
+
+func (c *Controller) captureRole(ctx context.Context, opID string, intent state.Intent, hostOf taskDiagnosticHost, redact func(string) string, redactable bool) ([]rolloutDiagnostic, bool) {
 	role, name, serviceID, uptime := intent.Role, intent.Name, intent.ServiceID, intent.Uptime
 	unavailable := func(note string) []rolloutDiagnostic {
 		d := Diagnostic{Kind: "task", Name: name, Role: role, Captured: time.Now().UTC()}
@@ -249,12 +289,18 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 			d.ExitCode = &code
 		}
 		var notes []string
-		if t.ContainerID != "" && de != nil {
-			healthy, inspectNote := inspectInto(ctx, de, &d, redact)
-			if uptime == 0 && t.State == "running" && healthy {
-				continue
+		if t.ContainerID != "" {
+			server, de, note := hostOf(ctx, t)
+			d.Server = server
+			if de != nil {
+				healthy, inspectNote := inspectInto(ctx, de, &d, redact)
+				if uptime == 0 && t.State == "running" && healthy {
+					continue
+				}
+				notes = []string{inspectNote, logsInto(ctx, de, &d, redact, redactable)}
+			} else {
+				notes = []string{note}
 			}
-			notes = []string{inspectNote, logsInto(ctx, de, &d, redact, redactable)}
 		}
 		out = append(out, rolloutDiagnostic{Diagnostic: d, notes: notes})
 	}

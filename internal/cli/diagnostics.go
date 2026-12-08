@@ -37,6 +37,9 @@ func printDiagnostics(out, errout io.Writer, body []byte) int {
 			if d.Name != "" {
 				header = append(header, "("+terminalSafe(d.Name)+")")
 			}
+			if d.Server != "" {
+				header = append(header, "server "+terminalSafe(d.Server))
+			}
 		} else {
 			header = append(header, terminalSafe(d.Name))
 			if d.Index > 0 {

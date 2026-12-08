@@ -43,6 +43,7 @@ type Diagnostic struct {
 	Role        string        `json:"role,omitempty"`
 	Index       int           `json:"index,omitempty"`
 	TaskID      string        `json:"task_id,omitempty"`
+	Server      string        `json:"server,omitempty"`
 	Container   string        `json:"container,omitempty"`
 	State       string        `json:"state,omitempty"`
 	Error       string        `json:"error,omitempty"`
