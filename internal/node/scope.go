@@ -40,21 +40,23 @@ func (*notFound) Error() string { return "docker has no such object" }
 
 // answerUnscoped answers a scoped request the node does not forward: Docker's 404 as Docker sent it, 502 with an empty
 // body when Docker cannot be read, 400 body for a create body it cannot read, and 403 scope for anything else.
-func answerUnscoped(w http.ResponseWriter, err error) {
+func answerUnscoped(w http.ResponseWriter, r *http.Request, err error) {
 	var missing *notFound
 	switch {
 	case errors.As(err, &missing):
+		logAnswer(r, http.StatusNotFound)
 		if missing.contentType != "" {
 			w.Header().Set("Content-Type", missing.contentType)
 		}
 		w.WriteHeader(http.StatusNotFound)
 		w.Write(missing.body) //nolint:errcheck // the status is written; a client that stops reading loses only this answer
 	case errors.Is(err, errUnreachable):
+		logUnreachable(r)
 		w.WriteHeader(http.StatusBadGateway)
 	case errors.Is(err, errBody):
-		refuse(w, http.StatusBadRequest, nodeproto.FaultBody)
+		refuse(w, r, http.StatusBadRequest, nodeproto.FaultBody)
 	default:
-		refuse(w, http.StatusForbidden, nodeproto.FaultScope)
+		refuse(w, r, http.StatusForbidden, nodeproto.FaultScope)
 	}
 }
 

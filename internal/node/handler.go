@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"kedgr/internal/engine"
+	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
 	"kedgr/internal/nodeproto"
 )
@@ -40,6 +41,15 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		},
 		Transport:     transport,
 		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			logAnswer(resp.Request, resp.StatusCode)
+			return nil
+		},
+		// The default handler logs the transport's error text; the node logs a fixed line instead.
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
+			logUnreachable(r)
+			w.WriteHeader(http.StatusBadGateway)
+		},
 	}
 	return n
 }
@@ -59,25 +69,27 @@ type node struct {
 
 func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !n.authorized(r) {
-		refuse(w, http.StatusUnauthorized, nodeproto.FaultToken)
+		refuse(w, r, http.StatusUnauthorized, nodeproto.FaultToken)
 		return
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.EscapedPath() == nodeproto.HelloPath && r.URL.RawQuery == "":
-		n.hello(w, r)
+		n.hello(w, withRoute(r, nodeproto.HelloPath[1:]))
 		return
 	case r.Method == http.MethodGet && r.URL.EscapedPath() == nodeproto.HostPath && r.URL.RawQuery == "":
 		writeJSON(w, http.StatusOK, n.readHost(r.Context()))
+		logAnswer(withRoute(r, nodeproto.HostPath[1:]), http.StatusOK)
 		return
 	}
 	route, id, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r))
 	if !ok || formBody(r) {
-		refuse(w, http.StatusForbidden, nodeproto.FaultRoute)
+		refuse(w, r, http.StatusForbidden, nodeproto.FaultRoute)
 		return
 	}
+	r = withRoute(r, routeName(route))
 	forward, err := n.scoped(r, route, id)
 	if err != nil {
-		answerUnscoped(w, err)
+		answerUnscoped(w, r, err)
 		return
 	}
 	n.proxy.ServeHTTP(w, forward)
@@ -146,16 +158,19 @@ func (n *node) hello(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := n.docker.RoundTrip(req)
 	if err != nil {
+		logUnreachable(r)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	var info struct{ Swarm struct{ NodeID string } }
 	if resp.StatusCode != http.StatusOK || !decodeOne(resp.Body, &info) || info.Swarm.NodeID == "" {
+		logUnreachable(r)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, http.StatusOK, nodeproto.Hello{Protocol: nodeproto.Protocol, NodeID: info.Swarm.NodeID})
+	logAnswer(r, http.StatusOK)
 }
 
 // decodeOne decodes r into v and reports whether r held exactly that one JSON value, with only whitespace after it.
@@ -164,8 +179,43 @@ func decodeOne(r io.Reader, v any) bool {
 	return dec.Decode(v) == nil && dec.Decode(&json.RawMessage{}) == io.EOF
 }
 
-func refuse(w http.ResponseWriter, status int, fault nodeproto.Fault) {
+// refuse answers a refusal the node makes and logs one line: the fault, the method and, once a route matched, the route's
+// segments. It never logs a path ID, a body, a header or the token.
+func refuse(w http.ResponseWriter, r *http.Request, status int, fault nodeproto.Fault) {
+	attrs := []any{"fault", string(fault), "method", r.Method}
+	if route, ok := r.Context().Value(routeKey{}).(string); ok {
+		attrs = append(attrs, "route", route)
+	}
+	logctx.From(r.Context(), nil).Warn("node refused a request", attrs...)
 	writeJSON(w, status, nodeproto.ErrorBody{Fault: fault})
+}
+
+// routeKey carries the name of the route a request matched, or of the node's own endpoint, in its context.
+type routeKey struct{}
+
+// withRoute is r carrying the route name for its log lines.
+func withRoute(r *http.Request, name string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), routeKey{}, name))
+}
+
+// routeName is the route's version and segments, with "{id}" standing for the object: never the request's own path.
+func routeName(route nodeproto.Route) string {
+	if route.Version == "" {
+		return strings.Join(route.Path, "/")
+	}
+	return route.Version + "/" + strings.Join(route.Path, "/")
+}
+
+// logAnswer logs an answer the node gave or forwarded, at debug level: the method, the route and the status.
+func logAnswer(r *http.Request, status int) {
+	route, _ := r.Context().Value(routeKey{}).(string) // set on every request the node answers past the match
+	logctx.From(r.Context(), nil).Debug("node answered a request", "method", r.Method, "route", route, "status", status)
+}
+
+// logUnreachable logs that Docker could not be read for a request, in fixed text: the transport's error can name the path.
+func logUnreachable(r *http.Request) {
+	route, _ := r.Context().Value(routeKey{}).(string) // set on every request the node answers past the match
+	logctx.From(r.Context(), nil).Warn("node cannot read Docker", "method", r.Method, "route", route)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
