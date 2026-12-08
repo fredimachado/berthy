@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -67,19 +68,50 @@ func readRemovalRecord(ctx context.Context, r Runner, id scope.ID) (*removal, er
 	return &rec, nil
 }
 
+// removalKindMoved is the Kind of a removal record kedgr migrate --cleanup wrote (review S9-F1).
+const removalKindMoved = "moved"
+
+// cleanupFields are the keys a removal record of kedgr migrate --cleanup adds to an ordinary one, all required there.
+type cleanupFields struct {
+	Kind    *string
+	Attempt *string
+	Listen  *string
+	Kept    *[]string
+}
+
+// decodeRemovalRecord parses a removal record once, into its kind: an ordinary removal's record has exactly the 13 fields
+// of removal; one with Kind "moved" has those, and the cleanup's attempt, listen address and kept volumes, all required.
+// Any other Kind, or a missing or null cleanup key, is refused.
 func decodeRemovalRecord(raw []byte, rec *removal) error {
 	invalid := errors.New("invalid removal record")
-	if err := strictjson.Unmarshal(raw, rec); err != nil {
-		return invalid
-	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	if err := strictjson.Unmarshal(raw, &fields); err != nil {
 		return invalid
 	}
-	// A removal kedgr migrate --cleanup started has one key more, Moved.
-	if _, moved := fields["Moved"]; len(fields) != 13 && (!moved || len(fields) != 14) {
+	var extra cleanupFields
+	if err := json.Unmarshal(raw, &extra); err != nil {
 		return invalid
 	}
+	var origin removalOrigin = ordinaryRemoval{}
+	if extra.Kind != nil {
+		if *extra.Kind != removalKindMoved || extra.Attempt == nil || extra.Listen == nil || extra.Kept == nil {
+			return invalid
+		}
+		moved := MovedCopy{Attempt: *extra.Attempt, Listen: *extra.Listen, Kept: *extra.Kept}
+		if !moved.valid() {
+			return invalid
+		}
+		t := reflect.TypeOf(extra)
+		for i := range t.NumField() {
+			delete(fields, t.Field(i).Name)
+		}
+		origin = cleanupRemoval{moved: moved}
+	}
+	rest, err := json.Marshal(fields)
+	if err != nil || strictjson.Unmarshal(rest, rec) != nil || len(fields) != 13 {
+		return invalid
+	}
+	rec.Origin = origin
 	for name, value := range fields {
 		if bytes.Equal(value, []byte("null")) && name != "NextIdentity" && name != "PrevIdentity" {
 			return invalid
@@ -100,7 +132,7 @@ func decodeRemovalRecord(raw []byte, rec *removal) error {
 		(rec.NetworkID != "" && (rec.Network == "" || !swarmNetworkID.MatchString(rec.NetworkID))) {
 		return invalid
 	}
-	if rec.Moved != nil && (!rec.Moved.valid() || rec.Archive != "") {
+	if _, cleanup := origin.(cleanupRemoval); cleanup && rec.Archive != "" {
 		return invalid
 	}
 	if rec.Archive != "" {
@@ -112,8 +144,38 @@ func decodeRemovalRecord(raw []byte, rec *removal) error {
 	return nil
 }
 
-func writeRemovalRecord(ctx context.Context, r Runner, rec removal) error {
+// encodeRemovalRecord is rec as decodeRemovalRecord reads it.
+func encodeRemovalRecord(rec removal) ([]byte, error) {
 	raw, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	switch o := rec.Origin.(type) {
+	case ordinaryRemoval:
+		return raw, nil
+	case cleanupRemoval:
+		kind := removalKindMoved
+		added, err := json.Marshal(cleanupFields{Kind: &kind, Attempt: &o.moved.Attempt, Listen: &o.moved.Listen, Kept: &o.moved.Kept})
+		if err != nil {
+			return nil, err
+		}
+		var fields, extra map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(added, &extra); err != nil {
+			return nil, err
+		}
+		for name, value := range extra {
+			fields[name] = value
+		}
+		return json.Marshal(fields)
+	}
+	return nil, errors.New("a removal record needs its origin")
+}
+
+func writeRemovalRecord(ctx context.Context, r Runner, rec removal) error {
+	raw, err := encodeRemovalRecord(rec)
 	if err != nil {
 		return errors.New("could not encode the removal record")
 	}

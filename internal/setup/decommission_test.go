@@ -198,9 +198,9 @@ func decomOpts() Options {
 
 // runDecommission runs DecommissionSteps and returns the session, the step that failed and its text.
 func runDecommission(d *decomServer, dry bool) (*Session, string, string) {
-	s := &Session{R: d, Opts: decomOpts(), DryRun: dry, Cleanup: &MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{}}}
+	s := &Session{R: d, Opts: decomOpts(), DryRun: dry}
 	var step, detail string
-	Run(context.Background(), s, DecommissionSteps(), func(r StepResult) {
+	Run(context.Background(), s, DecommissionSteps(testMoved), func(r StepResult) {
 		if r.Status == StatusFailed {
 			step, detail = r.Step, r.Detail
 		}
@@ -573,16 +573,16 @@ func TestDecommissionRecordDecodesStrictly(t *testing.T) {
 // A decommission starts its record only for the copy the cleanup checked, and the record keeps the old agent's listen
 // address, which a resumed cleanup checks the local entry against once agent.json is retired (review S9-F2).
 func TestDecommissionRecordsTheCleanup(t *testing.T) {
-	for name, moved := range map[string]*MovedCopy{
-		"no cleanup":      nil,
+	for name, moved := range map[string]MovedCopy{
+		"no cleanup":      {},
 		"another attempt": {Attempt: "00112233445566aa", Listen: "127.0.0.1:7710", Kept: []string{}},
 		"another listen":  {Attempt: movedAttempt, Listen: "127.0.0.2:7710", Kept: []string{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDecomServer(t)
-			s := &Session{R: d, Opts: decomOpts(), Cleanup: moved}
+			s := &Session{R: d, Opts: decomOpts()}
 			var failed string
-			Run(context.Background(), s, DecommissionSteps(), func(r StepResult) {
+			Run(context.Background(), s, DecommissionSteps(moved), func(r StepResult) {
 				if r.Status == StatusFailed {
 					failed = r.Step + ": " + r.Detail
 				}
@@ -594,8 +594,8 @@ func TestDecommissionRecordsTheCleanup(t *testing.T) {
 		})
 	}
 	d := newDecomServer(t)
-	s := &Session{R: d, Opts: decomOpts(), Cleanup: &MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{"alpha-dev-cache"}}}
-	Run(context.Background(), s, DecommissionSteps()[:2], func(StepResult) {})
+	kept := MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{"alpha-dev-cache"}}
+	Run(context.Background(), &Session{R: d, Opts: decomOpts()}, DecommissionSteps(kept)[:2], func(StepResult) {})
 	rec, err := decodeDecommissionRecord(d.record)
 	if err != nil || rec.Attempt != movedAttempt || rec.Listen != "127.0.0.1:7710" || len(rec.Kept) != 1 || rec.Kept[0] != "alpha-dev-cache" {
 		t.Fatalf("record %s: %+v, %v", d.record, rec, err)

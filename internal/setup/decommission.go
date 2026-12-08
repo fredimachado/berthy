@@ -34,19 +34,27 @@ func decommissionRecordPath(id scope.ID) string {
 	return agentConfigDir + "/decommission-" + id.Slug() + ".json"
 }
 
+// moved is what the cleanup that wrote the record checked.
+func (d decommission) moved() MovedCopy {
+	return MovedCopy{Attempt: d.Attempt, Listen: d.Listen, Kept: d.Kept}
+}
+
 // purge is the removal the state step runs: the purge of the recorded state and keys, with the agent already stopped.
 func (d decommission) purge() removal {
 	return removal{ID: d.ID, StateDir: d.StateDir, KeyFile: d.KeyFile, StateIdentity: d.StateIdentity, KeyIdentity: d.KeyIdentity,
-		NextIdentity: d.NextIdentity, PrevIdentity: d.PrevIdentity, CandidateSHA: d.ConfigSHA, Activated: true}
+		NextIdentity: d.NextIdentity, PrevIdentity: d.PrevIdentity, CandidateSHA: d.ConfigSHA, Activated: true,
+		Origin: cleanupRemoval{moved: d.moved()}}
 }
 
 // DecommissionSteps retire the agent of a server whose last environment moved away: they record what they will remove,
 // stop and disable the agent, move agent.json aside, remove the state and keys, and delete the record. A re-run resumes
 // from the record, and every destructive step first checks that the recorded files are still the ones it recorded.
-func DecommissionSteps() []Step {
+//
+// moved is what the cleanup checked, which the record keeps (review S9-F2, S9-F4).
+func DecommissionSteps(moved MovedCopy) []Step {
 	return []Step{
 		{"connect", connectStep},
-		{"check", checkDecommission},
+		{"check", func(ctx context.Context, s *Session) (string, string, error) { return checkDecommission(ctx, s, moved) }},
 		{"service", decommissionServiceStep},
 		{"config", retireConfigStep},
 		{"state", decommissionStateStep},
@@ -54,7 +62,7 @@ func DecommissionSteps() []Step {
 	}
 }
 
-func checkDecommission(ctx context.Context, s *Session) (string, string, error) {
+func checkDecommission(ctx context.Context, s *Session, moved MovedCopy) (string, string, error) {
 	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
 	if !scope.ValidProject(id.Project) || !scope.ValidEnvironment(id.Environment) || id.CheckLength() != nil {
 		return "", "", errors.New("cleanup requires a valid project and environment")
@@ -85,13 +93,12 @@ func checkDecommission(ctx context.Context, s *Session) (string, string, error) 
 	if err != nil {
 		return "", "", err
 	}
-	moved, err := s.checkMovedCopy(p.Handoff.Attempt, cfg.Listen)
-	if err != nil {
+	if err := checkMovedCopy(moved, p.Handoff.Attempt, cfg.Listen); err != nil {
 		return "", "", err
 	}
 	now := s.Opts.now()
 	rec := decommission{ID: id, ConfigSHA: configDigest(s.existingRaw), StateDir: h.StateDir, KeyFile: h.KeyFile,
-		KeyID: p.KeyID, Attempt: moved.Attempt, Listen: moved.Listen, Kept: moved.Kept, RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
+		KeyID: p.KeyID, Attempt: moved.Attempt, Listen: moved.Listen, Kept: append([]string{}, moved.Kept...), RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
 	seen, err := inspectRemovalPaths(ctx, s.R, rec.purge(), *cfg)
 	if err != nil {
 		return "", "", err
@@ -352,7 +359,7 @@ func decodeDecommissionRecord(raw []byte) (decommission, error) {
 	id := rec.ID
 	if !scope.ValidProject(id.Project) || !scope.ValidEnvironment(id.Environment) || id.CheckLength() != nil ||
 		!removalPathOK(rec.StateDir) || !removalPathOK(rec.KeyFile) || !validHexID(rec.ConfigSHA) ||
-		!keyIDPattern.MatchString(rec.KeyID) || !(MovedCopy{Attempt: rec.Attempt, Listen: rec.Listen, Kept: rec.Kept}).valid() || rec.Created.IsZero() {
+		!keyIDPattern.MatchString(rec.KeyID) || !rec.moved().valid() || rec.Created.IsZero() {
 		return rec, invalid
 	}
 	return rec, nil

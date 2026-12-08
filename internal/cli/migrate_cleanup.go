@@ -47,23 +47,19 @@ type cleanupRun struct {
 
 // run returns whether the cleanup finished, or found nothing to clean up.
 func (c *cleanupRun) run(ctx context.Context) bool {
-	kind := ""
-	var recorded *setup.MovedCopy
+	var recorded setup.CleanupRecord
 	records := setup.Step{Name: "records", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
 		var err error
-		if kind, err = setup.PendingCleanup(ctx, s); err != nil {
+		if recorded, err = setup.ReadCleanupRecord(ctx, s); err != nil {
 			return "", "", err
 		}
-		if recorded, err = setup.RecordedCleanup(ctx, s, kind); err != nil {
-			return "", "", err
-		}
-		switch {
-		case kind == setup.CleanupRemoval && recorded == nil:
+		switch recorded.(type) {
+		case setup.OrdinaryRemovalRecord:
 			// kedgr setup --remove started this removal, and only it finishes one (review S9-F1).
 			return "", "", setup.OrdinaryRemovalPending(c.id)
-		case kind == setup.CleanupDecommission:
+		case setup.DecommissionRecord:
 			return setup.StatusOK, "resuming the recorded decommission", nil
-		case kind == setup.CleanupRemoval:
+		case setup.MovedRemovalRecord:
 			return setup.StatusOK, "resuming the recorded removal", nil
 		}
 		return setup.StatusOK, "no cleanup is pending", nil
@@ -71,22 +67,11 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 	if !c.steps(ctx, c.s, []setup.Step{setup.ConnectStep(), records}) {
 		return false
 	}
-	if recorded != nil {
-		// The local entry is checked again on every resume, against the address the record holds: agent.json may be
-		// retired by now (review S9-F2).
-		entry := setup.Step{Name: "entry", Run: func(_ context.Context, s *setup.Session) (string, string, error) {
-			if err := setup.CheckCleanupEntry(s.Opts, recorded.Listen); err != nil {
-				return "", "", err
-			}
-			return setup.StatusOK, "the local CLI configuration does not point at this server", nil
-		}}
-		if !c.steps(ctx, c.s, []setup.Step{entry}) {
-			return false
-		}
-		if kind == setup.CleanupDecommission {
-			return c.remove(ctx, setup.DecommissionSteps(), recorded)
-		}
-		return c.remove(ctx, setup.MovedRemovalSteps(), recorded)
+	switch r := recorded.(type) {
+	case setup.DecommissionRecord:
+		return c.resume(ctx, r.Moved, setup.DecommissionSteps(r.Moved))
+	case setup.MovedRemovalRecord:
+		return c.resume(ctx, r.Moved, setup.MovedRemovalSteps(r.Moved))
 	}
 	var found setup.CleanupCopy
 	nothing := false
@@ -172,9 +157,24 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 		return true
 	}
 	if found.OnlyHosted {
-		return c.remove(ctx, setup.DecommissionSteps(), moved)
+		return c.remove(ctx, moved.Kept, setup.DecommissionSteps(*moved))
 	}
-	return c.remove(ctx, setup.MovedRemovalSteps(), moved)
+	return c.remove(ctx, moved.Kept, setup.MovedRemovalSteps(*moved))
+}
+
+// resume finishes the removal or decommission a cleanup recorded. The local entry is checked again on every resume,
+// against the address the record holds: agent.json may be retired by now (review S9-F2).
+func (c *cleanupRun) resume(ctx context.Context, moved setup.MovedCopy, steps []setup.Step) bool {
+	entry := setup.Step{Name: "entry", Run: func(_ context.Context, s *setup.Session) (string, string, error) {
+		if err := setup.CheckCleanupEntry(s.Opts, moved.Listen); err != nil {
+			return "", "", err
+		}
+		return setup.StatusOK, "the local CLI configuration does not point at this server", nil
+	}}
+	if !c.steps(ctx, c.s, []setup.Step{entry}) {
+		return false
+	}
+	return c.remove(ctx, moved.Kept, steps)
 }
 
 // cleanupDecision says, from what the state says of the move, whether the volumes are to be purged first; it refuses a
@@ -236,16 +236,16 @@ func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) (
 	return kept, nil
 }
 
-// remove runs the removal steps after the cleanup's own connect, on a session of their own that keeps the login and
-// records moved with what it starts.
-func (c *cleanupRun) remove(ctx context.Context, steps []setup.Step, moved *setup.MovedCopy) bool {
+// remove names the volumes the purge kept, then runs the removal steps after the cleanup's own connect, on a session of
+// their own that keeps the login.
+func (c *cleanupRun) remove(ctx context.Context, kept []string, steps []setup.Step) bool {
 	if len(steps) > 0 && steps[0].Name == "connect" {
 		steps = steps[1:]
 	}
-	for _, name := range moved.Kept {
+	for _, name := range kept {
 		c.lines = append(c.lines, "volume "+name+" "+cleanupKeptVolume)
 	}
-	s := &setup.Session{R: c.s.R, Opts: c.s.Opts, DryRun: c.s.DryRun, Log: c.s.Log, Login: c.s.Login, Cleanup: moved}
+	s := &setup.Session{R: c.s.R, Opts: c.s.Opts, DryRun: c.s.DryRun, Log: c.s.Log, Login: c.s.Login}
 	return c.steps(ctx, s, steps)
 }
 

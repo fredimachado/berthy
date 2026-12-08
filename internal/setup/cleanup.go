@@ -111,47 +111,71 @@ func CleanupRemovalPending(id scope.ID) error {
 	return fmt.Errorf("kedgr migrate --cleanup started removing %s from this server: finish it with kedgr migrate --cleanup", id)
 }
 
-// RecordedCleanup reads the record PendingCleanup found, kind CleanupDecommission or CleanupRemoval, and returns what the
-// cleanup that wrote it recorded; nil for a removal record that kedgr setup --remove wrote. It changes nothing.
-func RecordedCleanup(ctx context.Context, s *Session, kind string) (*MovedCopy, error) {
+// CleanupRecord is the cleanup record a server holds for an environment, parsed once where it is read: NoCleanupRecord,
+// OrdinaryRemovalRecord, MovedRemovalRecord or DecommissionRecord. Code switches on the type.
+type CleanupRecord interface{ cleanupRecord() }
+
+// NoCleanupRecord: no cleanup is pending.
+type NoCleanupRecord struct{}
+
+// OrdinaryRemovalRecord: kedgr setup --remove started a removal, which only it finishes (review S9-F1).
+type OrdinaryRemovalRecord struct{}
+
+// MovedRemovalRecord: kedgr migrate --cleanup started removing a moved copy; MovedRemovalSteps(Moved) resume it.
+type MovedRemovalRecord struct{ Moved MovedCopy }
+
+// DecommissionRecord: kedgr migrate --cleanup started retiring the agent with the last environment; DecommissionSteps(Moved)
+// resume it.
+type DecommissionRecord struct{ Moved MovedCopy }
+
+func (NoCleanupRecord) cleanupRecord()       {}
+func (OrdinaryRemovalRecord) cleanupRecord() {}
+func (MovedRemovalRecord) cleanupRecord()    {}
+func (DecommissionRecord) cleanupRecord()    {}
+
+// ReadCleanupRecord reads, without changing anything, which cleanup record the server holds for the session's
+// environment (PendingCleanup) and parses it. A record that does not parse is refused with fixed text.
+func ReadCleanupRecord(ctx context.Context, s *Session) (CleanupRecord, error) {
+	kind, err := PendingCleanup(ctx, s)
+	if err != nil {
+		return nil, err
+	}
 	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
 	switch kind {
 	case CleanupDecommission:
 		rec, err := readDecommissionRecord(ctx, s.R, id)
-		if err != nil {
-			return nil, err
-		}
-		if rec == nil {
+		if err != nil || rec == nil {
 			return nil, errors.New("could not read the cleanup records")
 		}
-		return &MovedCopy{Attempt: rec.Attempt, Listen: rec.Listen, Kept: rec.Kept}, nil
+		return DecommissionRecord{Moved: rec.moved()}, nil
 	case CleanupRemoval:
 		rec, err := readRemovalRecord(ctx, s.R, id)
-		if err != nil {
-			return nil, err
-		}
-		if rec == nil {
+		if err != nil || rec == nil {
 			return nil, errors.New("could not read the cleanup records")
 		}
-		return rec.Moved, nil
+		switch o := rec.Origin.(type) {
+		case ordinaryRemoval:
+			return OrdinaryRemovalRecord{}, nil
+		case cleanupRemoval:
+			return MovedRemovalRecord{Moved: o.moved}, nil
+		}
+	case CleanupNone:
+		return NoCleanupRecord{}, nil
 	}
-	return nil, nil
+	return nil, errors.New("could not read the cleanup records")
 }
 
-// checkMovedCopy refuses to start a cleanup record unless the cleanup describes this copy: the attempt that cleared it and
-// the listen address agent.json gives now, the one cleanup checked the local entry against.
-func (s *Session) checkMovedCopy(attempt, listen string) (*MovedCopy, error) {
+// checkMovedCopy refuses to start a cleanup record unless moved, what the cleanup checked, describes this copy: the
+// attempt that cleared it and the listen address agent.json gives now, the one cleanup checked the local entry against.
+func checkMovedCopy(moved MovedCopy, attempt, listen string) error {
 	addr, err := NormalListen(listen)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	c := s.Cleanup
-	if c == nil || c.Attempt != attempt || c.Listen != addr || !c.valid() {
-		return nil, errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
+	if moved.Attempt != attempt || moved.Listen != addr || !moved.valid() {
+		return errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
 	}
-	moved := *c
-	moved.Kept = append([]string{}, c.Kept...)
-	return &moved, nil
+	return nil
 }
 
 // CleanupCopy is what kedgr migrate --cleanup reads of the old server before it changes anything (plan-39 slice 9 step 3).

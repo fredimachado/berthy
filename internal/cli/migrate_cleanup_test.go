@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -570,6 +571,43 @@ func TestCleanupDryRunPreviewsRemovalOrDecommission(t *testing.T) {
 			}
 			if len(h.srv.Mutations) != 0 || slices.Contains(h.agent.requests(), "POST handoff/purge") {
 				t.Fatalf("mutations %q, agent requests %q", h.srv.Mutations, h.agent.requests())
+			}
+		})
+	}
+}
+
+// A cleanup record that does not parse into one of its kinds, an unknown kind or a cleanup without its listen address,
+// is refused with fixed text where it is read, and nothing is touched (review S9-F1, owner's constraint A).
+func TestCleanupRefusesAnUnparsedRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last bool
+		edit func(*setuptest.Server)
+	}{
+		{"removal of an unknown kind", false, func(s *setuptest.Server) {
+			s.RemovalRecord = bytes.Replace(s.RemovalRecord, []byte(`"Kind":"moved"`), []byte(`"Kind":"other"`), 1)
+		}},
+		{"removal without its listen address", false, func(s *setuptest.Server) {
+			s.RemovalRecord = regexp.MustCompile(`"Listen":"[^"]*",?`).ReplaceAll(s.RemovalRecord, nil)
+		}},
+		{"decommission without its listen address", true, func(s *setuptest.Server) {
+			s.DecomRecord = regexp.MustCompile(`"Listen":"[^"]*",?`).ReplaceAll(s.DecomRecord, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCleanupHarness(t, tc.last)
+			h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = 1 })
+			if code, _ := h.run(); code != 1 {
+				t.Fatalf("the cut cleanup exited %d", code)
+			}
+			h.srv.Locked(tc.edit)
+			before := h.serverSnapshot()
+			code, r := h.run()
+			if code != 1 || failure(r) != "records: could not read the cleanup records" {
+				t.Fatalf("exit %d, failure %q", code, failure(r))
+			}
+			if after := h.serverSnapshot(); after != before {
+				t.Fatalf("the refused run changed the server:\n%s\n%s", before, after)
 			}
 		})
 	}

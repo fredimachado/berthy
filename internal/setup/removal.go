@@ -16,6 +16,7 @@ func RemovalSteps(purge bool) []Step {
 	return []Step{
 		{"connect", connectStep},
 		{"check", func(ctx context.Context, s *Session) (string, string, error) {
+			s.origin = ordinaryRemoval{}
 			return prepareRemoval(ctx, s, purge)
 		}},
 		{"config", stageRemoval},
@@ -69,13 +70,14 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 	// The applied-apps answer is read once, while the live configuration still hosts the environment: before the last
 	// environment is refused below, so a copy being moved away always gets the move's text (plan-39 N39-9). A removal
 	// resumed after its entry left the configuration does not read it.
+	want, cleanup := s.origin.(cleanupRemoval)
 	apps := ""
 	if h := s.hosted(); h != nil {
 		if apps, err = appliedApps(ctx, s.R, id, h.StateDir); err != nil {
 			return "", "", err
 		}
 		// has-applied-apps answers moving while the move is open; cleanup's own text says to finish it first (review S7-F5).
-		if apps == appsMoving && s.movedRemoval {
+		if apps == appsMoving && cleanup {
 			return "", "", ErrMoveNotFinished
 		}
 		if apps == appsMoving {
@@ -86,23 +88,28 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 	if err != nil {
 		return "", "", err
 	}
-	// A record says which command started the removal, and only that command finishes it (review S9-F1).
-	switch {
-	case pending != nil && s.movedRemoval && pending.Moved == nil:
-		return "", "", OrdinaryRemovalPending(id)
-	case pending != nil && !s.movedRemoval && pending.Moved != nil:
-		return "", "", CleanupRemovalPending(id)
-	}
-	var moved *MovedCopy
+	// A record says which command started the removal, and only that command finishes it (review S9-F1). A resumed
+	// removal keeps its record's origin.
+	origin := s.origin
 	if pending != nil {
-		moved = pending.Moved
+		switch o := pending.Origin.(type) {
+		case ordinaryRemoval:
+			if cleanup {
+				return "", "", OrdinaryRemovalPending(id)
+			}
+		case cleanupRemoval:
+			if !cleanup {
+				return "", "", CleanupRemovalPending(id)
+			}
+			origin = o
+		}
 	}
-	if h := s.hosted(); s.movedRemoval && h != nil && pending == nil {
+	if h := s.hosted(); cleanup && h != nil && pending == nil {
 		p, err := s.clearedCopy(ctx, id, h.StateDir)
 		if err != nil {
 			return "", "", err
 		}
-		if moved, err = s.checkMovedCopy(p.Handoff.Attempt, cfg.Listen); err != nil {
+		if err := checkMovedCopy(want.moved, p.Handoff.Attempt, cfg.Listen); err != nil {
 			return "", "", err
 		}
 	}
@@ -143,7 +150,7 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 		return "", "", err
 	}
 	rec := removal{ID: id, StateDir: target.StateDir, KeyFile: target.KeyFile, Network: target.Network,
-		OriginalSHA: generation, CandidateSHA: configDigest(candidate), Moved: moved}
+		OriginalSHA: generation, CandidateSHA: configDigest(candidate), Origin: origin}
 	if !purge {
 		if pending == nil || refreshRecord {
 			rec.Archive = rec.StateDir + ".removed-" + s.Opts.now().Format(removalTime)

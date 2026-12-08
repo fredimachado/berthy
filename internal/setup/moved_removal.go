@@ -11,14 +11,15 @@ import (
 
 // MovedRemovalSteps is RemovalSteps(true) for the copy a finished move left behind, with its cli_config step replaced by
 // finish, which only clears the removal record: the local CLI entry for the environment names the new server by then,
-// and cleanup must not touch it. It resumes from its own record through prepareRemoval (plan-39 slice 7).
-func MovedRemovalSteps() []Step {
+// and cleanup must not touch it. It resumes from its own record through prepareRemoval (plan-39 slice 7). moved is what
+// the cleanup checked, which the record keeps (review S9-F1).
+func MovedRemovalSteps(moved MovedCopy) []Step {
 	steps := RemovalSteps(true)
 	for i, step := range steps {
 		switch step.Name {
 		case "check":
 			steps[i].Run = func(ctx context.Context, s *Session) (string, string, error) {
-				s.movedRemoval = true
+				s.origin = cleanupRemoval{moved: moved}
 				return prepareRemoval(ctx, s, true)
 			}
 		case "cli_config":
