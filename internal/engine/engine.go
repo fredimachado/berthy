@@ -232,20 +232,19 @@ type inspect struct {
 }
 
 // Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
-// that runs it reports them. It reads the agent's own server and every server registered with a kedgr node. Every host's
-// containers are listed before the cluster's services. A task with no node yet, or on a node the cluster no longer lists,
-// keeps its replica without a server and without details; a task on a node without a registered server keeps its server
-// and has no details. The nodes are listed at most once, and only when a server is registered or a task runs elsewhere.
+// that runs it reports them. It reads the agent's own server and every server registered with a kedgr node. A task with no
+// node yet, or on a node the cluster no longer lists, keeps its replica without a server and without details; a task on a
+// node without a registered server keeps its server and has no details. The nodes are listed at most once, and only when a
+// server is registered or a task runs elsewhere.
 //
-// A registered server that fails, at its hello, its inventory or its details, leaves its Swarm replicas without details
-// and its Compose replicas out of the answer, and gets one log line. The agent's own server failing is Apps' error.
+// Every local read comes first: the containers of each server whose Host the lookup holds itself, the cluster's services,
+// the node list, and those servers' container details. Only then does Apps reach the registered servers, with whatever is
+// left of ctx, so a server that stalls can use up the caller's budget and still fail alone. A registered server that fails,
+// at its hello, its inventory or its details, leaves its Swarm replicas without details and its Compose replicas out of
+// the answer, and gets one log line. The agent's own server failing is Apps' error.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	hs := e.Hosts()
 	nodes := &nodeNamer{hs: hs, ctx: ctx}
-	servers, err := nodes.appServers()
-	if err != nil {
-		return nil, err
-	}
 	failed := map[string]bool{}
 	// fail decides a server's failure: the agent's own is the error, any other server is left out and logged.
 	fail := func(server string, err error) error {
@@ -256,27 +255,37 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 		logctx.From(ctx, nil).WarnContext(ctx, "server unavailable for apps", "server", server)
 		return nil
 	}
-	hosts := make(map[string]Host, len(servers))
-	inventories := make(map[string]HostReplicas, len(servers))
-	for _, server := range servers {
+	hosts := map[string]Host{}
+	inventories := map[string]HostReplicas{}
+	// read lists the containers of one server through its Host.
+	read := func(server string) error {
 		h, err := nodes.host(server)
 		if err == nil {
 			hosts[server] = h
 			inventories[server], err = h.ReplicaInventory(ctx)
 		}
 		if err != nil {
-			if err := fail(server, err); err != nil {
-				return nil, err
-			}
+			return fail(server, err)
+		}
+		return nil
+	}
+	local := hs.localServers()
+	for _, server := range local {
+		if err := read(server); err != nil {
+			return nil, err
 		}
 	}
 	swarm, taskNodes, err := e.cluster.SwarmApps(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// The replicas whose details each server fills: its Swarm replicas, by their task's node, and its Compose replicas.
-	// Neither slice grows after this, so the pointers stay valid.
-	targets := map[string][]*api.Replica{}
+	servers, err := nodes.appServers()
+	if err != nil {
+		return nil, err
+	}
+	// Each Swarm replica on a known node gets its server now, from the one node list. The slice does not grow after this,
+	// so the pointers stay valid.
+	var placed []*api.Replica
 	for i := range swarm {
 		a := &swarm[i]
 		for ri := range a.Roles {
@@ -295,19 +304,25 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 					return nil, err
 				}
 				r.Server = server
-				if hosts[server] == nil || failed[server] {
-					continue
-				}
-				if r.ContainerID == "" {
-					r.ContainerID = inventories[server].TaskContainers[r.TaskID]
-				}
-				targets[server] = append(targets[server], r)
+				placed = append(placed, r)
 			}
 		}
 	}
-	for _, server := range servers {
-		if failed[server] {
-			continue
+	// fill fills the details of the replicas one server runs: its Swarm replicas and its Compose replicas. The details are
+	// filled into copies and kept only when every inspect succeeds, so a failed server's replicas read as if it had none.
+	fill := func(server string) error {
+		if failed[server] || hosts[server] == nil {
+			return nil
+		}
+		var targets []*api.Replica
+		for _, r := range placed {
+			if r.Server != server {
+				continue
+			}
+			if r.ContainerID == "" {
+				r.ContainerID = inventories[server].TaskContainers[r.TaskID]
+			}
+			targets = append(targets, r)
 		}
 		compose := inventories[server].Compose
 		for ci := range compose {
@@ -315,30 +330,38 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				for pi := range compose[ci].Roles[ri].Replicas {
 					r := &compose[ci].Roles[ri].Replicas[pi]
 					r.Server = server
-					targets[server] = append(targets[server], r)
+					targets = append(targets, r)
 				}
 			}
 		}
-	}
-	for _, server := range servers {
-		if failed[server] || len(targets[server]) == 0 {
-			continue
+		if len(targets) == 0 {
+			return nil
 		}
-		// The details are filled into copies and kept only when every inspect succeeds, so a failed server's replicas read
-		// as if it had none.
-		filled := make([]api.Replica, len(targets[server]))
+		filled := make([]api.Replica, len(targets))
 		copies := make([]*api.Replica, len(filled))
-		for i, r := range targets[server] {
+		for i, r := range targets {
 			filled[i], copies[i] = *r, &filled[i]
 		}
 		if err := hosts[server].FillReplicaDetails(ctx, copies); err != nil {
-			if err := fail(server, err); err != nil {
-				return nil, err
-			}
+			return fail(server, err)
+		}
+		for i, r := range targets {
+			*r = filled[i]
+		}
+		return nil
+	}
+	for _, server := range local {
+		if err := fill(server); err != nil {
+			return nil, err
+		}
+	}
+	for _, server := range servers {
+		if slices.Contains(local, server) {
 			continue
 		}
-		for i, r := range targets[server] {
-			*r = filled[i]
+		// A registered server's failure is never Apps' error.
+		if read(server) == nil {
+			fill(server) //nolint:errcheck // fail records a registered server's failure and answers nil.
 		}
 	}
 	apps := map[string]*api.App{}
