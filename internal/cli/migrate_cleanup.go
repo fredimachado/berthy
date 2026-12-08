@@ -1,0 +1,229 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
+	"kedgr/internal/state"
+)
+
+// The fixed texts of kedgr migrate --cleanup (plan-39 slice 9, C39-15).
+const (
+	cleanupKeptVolume = "kept: this volume was replaced after the move"
+)
+
+func cleanupNothing(id scope.ID) string {
+	return "nothing to clean up: " + id.String() + " is not on this server"
+}
+
+func cleanupPartial(id scope.ID) error {
+	return errors.New("the server holds a partial copy of " + id.String() + " that cleanup did not create: remove it by hand")
+}
+
+func cleanupNotMoved(id scope.ID) error {
+	return errors.New(id.String() + " on this server has not moved: use kedgr setup --remove")
+}
+
+// cleanupRun is kedgr migrate --cleanup: it removes, from the old server a finished move left behind, the environment's
+// copy. Records are read first, so a cleanup cut short resumes from its record (plan-39 slice 9).
+type cleanupRun struct {
+	id    scope.ID
+	s     *setup.Session
+	agent func(listen string) handoffAgent // the old server's agent at its agent.json address, with the local entry's token
+	show  func(setup.StepResult)
+	// What the run found and left to say.
+	failed string
+	lines  []string
+}
+
+// run returns whether the cleanup finished, or found nothing to clean up.
+func (c *cleanupRun) run(ctx context.Context) bool {
+	kind := ""
+	records := setup.Step{Name: "records", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
+		var err error
+		if kind, err = setup.PendingCleanup(ctx, s); err != nil {
+			return "", "", err
+		}
+		switch kind {
+		case setup.CleanupDecommission:
+			return setup.StatusOK, "resuming the recorded decommission", nil
+		case setup.CleanupRemoval:
+			return setup.StatusOK, "resuming the recorded removal", nil
+		}
+		return setup.StatusOK, "no cleanup is pending", nil
+	}}
+	if !c.steps(ctx, c.s, []setup.Step{setup.ConnectStep(), records}) {
+		return false
+	}
+	switch kind {
+	case setup.CleanupDecommission:
+		return c.remove(ctx, setup.DecommissionSteps())
+	case setup.CleanupRemoval:
+		return c.remove(ctx, setup.MovedRemovalSteps())
+	}
+	var found setup.CleanupCopy
+	nothing := false
+	probe := setup.Step{Name: "probe", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
+		var err error
+		if found, err = setup.ProbeCleanup(ctx, s); err != nil {
+			return "", "", err
+		}
+		switch {
+		case !found.Hosted && !found.HasState:
+			nothing = true
+			return setup.StatusOK, cleanupNothing(c.id), nil
+		case found.Hosted != found.HasState:
+			return "", "", cleanupPartial(c.id)
+		}
+		return setup.StatusOK, "the server holds " + c.id.String(), nil
+	}}
+	if !c.steps(ctx, c.s, []setup.Step{probe}) {
+		return false
+	}
+	if nothing {
+		c.lines = append(c.lines, cleanupNothing(c.id))
+		return true
+	}
+	purge := false
+	check := setup.Step{Name: "check", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
+		var err error
+		if purge, err = cleanupDecision(c.id, found.Probe); err != nil {
+			return "", "", err
+		}
+		if err := setup.CheckCleanupEntry(s.Opts, found.Listen); err != nil {
+			return "", "", err
+		}
+		if purge {
+			if err := c.completed(ctx, found); err != nil {
+				return "", "", err
+			}
+		}
+		if purge {
+			return setup.StatusOK, "the move finished and its volumes are still here", nil
+		}
+		return setup.StatusOK, "the move finished and its volumes are gone", nil
+	}}
+	steps := []setup.Step{check, {Name: "purge", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
+		if !purge {
+			return setup.StatusSkipped, "the move's volumes were already removed", nil
+		}
+		return c.purge(ctx, s, found)
+	}}}
+	if !c.steps(ctx, c.s, steps) {
+		return false
+	}
+	if purge && c.s.DryRun {
+		// The removal refuses a copy the purge has not cleared, so a dry run cannot preview it yet.
+		c.show(setup.StepResult{Step: "remove", Status: setup.StatusWouldChange, Detail: "would remove " + c.id.String() + " from this server after the purge"})
+		return true
+	}
+	if found.OnlyHosted {
+		return c.remove(ctx, setup.DecommissionSteps())
+	}
+	return c.remove(ctx, setup.MovedRemovalSteps())
+}
+
+// cleanupDecision says, from what the state says of the move, whether the volumes are to be purged first; it refuses a
+// copy whose move is not finished, or that never moved. A moved copy is purged only once its agent shows the new server's
+// completion (completed).
+func cleanupDecision(id scope.ID, p state.HandoffProbe) (bool, error) {
+	h := p.Handoff
+	switch {
+	case !p.HasRow || h.Side != state.HandoffSource:
+		return false, cleanupNotMoved(id)
+	case h.Phase == state.HandoffCleared:
+		return false, nil
+	case h.Phase == state.HandoffMoved:
+		return true, nil
+	case h.Phase == state.HandoffStopping || h.Phase == state.HandoffParked:
+		return false, setup.ErrMoveNotFinished
+	}
+	return false, cleanupNotMoved(id)
+}
+
+// completed refuses a moved copy whose agent does not hold the new server's completion of the move the state names. The
+// state helper's line carries no completion, so the agent is asked (GET handoff), which changes nothing.
+func (c *cleanupRun) completed(ctx context.Context, found setup.CleanupCopy) error {
+	st, err := c.agent(found.Listen).status(ctx, false)
+	if err != nil {
+		return err
+	}
+	if st.Side != "source" || st.Phase != "moved" || st.Attempt != found.Probe.Handoff.Attempt || !st.Completed {
+		return setup.ErrMoveNotFinished
+	}
+	return nil
+}
+
+// purge asks the old server's agent to remove the volumes the move copied, then lists those it kept.
+func (c *cleanupRun) purge(ctx context.Context, s *setup.Session, found setup.CleanupCopy) (string, string, error) {
+	if s.DryRun {
+		return setup.StatusWouldChange, "would remove the volumes the move copied", nil
+	}
+	a := c.agent(found.Listen)
+	if err := a.purge(ctx, found.Probe.Handoff.Attempt); err != nil {
+		return "", "", err
+	}
+	if st, err := a.status(ctx, false); err == nil {
+		for _, v := range st.Volumes {
+			if v.Status == state.VolumeForeign {
+				c.lines = append(c.lines, "volume "+v.Name+" "+cleanupKeptVolume)
+			}
+		}
+	}
+	return setup.StatusChanged, "removed the volumes the move copied", nil
+}
+
+// remove runs the removal steps after the cleanup's own connect, on a session of their own that keeps the login.
+func (c *cleanupRun) remove(ctx context.Context, steps []setup.Step) bool {
+	if len(steps) > 0 && steps[0].Name == "connect" {
+		steps = steps[1:]
+	}
+	s := &setup.Session{R: c.s.R, Opts: c.s.Opts, DryRun: c.s.DryRun, Log: c.s.Log, Login: c.s.Login}
+	return c.steps(ctx, s, steps)
+}
+
+// steps runs steps on s and records the one that failed.
+func (c *cleanupRun) steps(ctx context.Context, s *setup.Session, steps []setup.Step) bool {
+	return setup.Run(ctx, s, steps, func(r setup.StepResult) {
+		if r.Status == setup.StatusFailed {
+			c.failed = r.Step
+		}
+		c.show(r)
+	})
+}
+
+// cleanupAgent is the old server's agent at listen, its agent.json address, under the environment's prefix, with token.
+func cleanupAgent(id scope.ID, token, listen string) handoffAgent {
+	t := &agentclient.Target{Project: id.Project, Env: id.Environment, Base: &url.URL{Scheme: "http", Host: listen}, Prefix: id.APIPath(),
+		Token: token}
+	return handoffAgent{c: agentclient.NewHTTPClient(), t: t}
+}
+
+func (a handoffAgent) purge(ctx context.Context, attempt string) error {
+	return a.call(ctx, http.MethodPost, "handoff/purge", "", api.HandoffAttempt{Attempt: attempt}, nil)
+}
+
+// newCleanupRun reaches the old server the command selected. The purge request carries the token the local entry
+// resolves: the move carried the tokens, so it is valid on the old server too.
+func newCleanupRun(cmd migrateCommand, id scope.ID, src migrateSourceEntry, show func(setup.StepResult), started func(string),
+	errout io.Writer) (*cleanupRun, error) {
+	runner, err := newSetupRunner(cmd.host, false)
+	if err != nil {
+		return nil, err
+	}
+	opts := setup.Options{Env: id.Environment, Project: id.Project, CLIConfig: cmd.f.config, StepStarted: started}
+	s := &setup.Session{R: runner, Opts: opts, DryRun: cmd.f.dry}
+	if cmd.f.verbose {
+		s.Log = setupCommandLog(errout, cmd.f.asJSON)
+		s.R = setup.Recording(runner, s.Log)
+	}
+	token := src.target.Token
+	return &cleanupRun{id: id, s: s, show: show, agent: func(listen string) handoffAgent { return cleanupAgent(id, token, listen) }}, nil
+}

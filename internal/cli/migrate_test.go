@@ -56,6 +56,11 @@ func TestMigrateUsageErrors(t *testing.T) {
 		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--binary", "k"}, "--binary cannot be used with --abort"},
 		{[]string{"-e", "dev", "--abort", "--host", "op@b", "--no-install-docker"}, "--no-install-docker cannot be used with --abort"},
 		{[]string{"-e", "dev", "--abort"}, "migrate --abort needs --host USER@SERVER or --server NAME"},
+		{[]string{"-e", "dev", "--abort", "--cleanup", "--host", "op@a"}, "use only one of --abort and --cleanup"},
+		{[]string{"-e", "dev", "--cleanup", "--host", "op@a", "--listen", "10.0.0.2:7710"}, "--listen cannot be used with --cleanup"},
+		{[]string{"-e", "dev", "--cleanup", "--host", "op@a", "--binary", "k"}, "--binary cannot be used with --cleanup"},
+		{[]string{"-e", "dev", "--cleanup", "--host", "op@a", "--no-install-docker"}, "--no-install-docker cannot be used with --cleanup"},
+		{[]string{"-e", "dev", "--cleanup"}, "migrate --cleanup needs --host USER@SERVER or --server NAME"},
 		{[]string{"-e", "dev", "--abort", "--manifest-dir", manifestWithServers(t, "b ops@b 10.0.0.2")}, "migrate --abort needs --host USER@SERVER or --server NAME"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

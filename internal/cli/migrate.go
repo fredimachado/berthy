@@ -34,11 +34,12 @@ import (
 
 const migrateUsage = "usage: kedgr migrate -e ENV (--host USER@SERVER | --server NAME) [--project NAME] [--listen ADDRESS:PORT]\n" +
 	"                     [--manifest-dir DIR] [--binary PATH] [--no-install-docker] [--config PATH] [--dry-run] [--json] [--verbose]\n" +
-	"       kedgr migrate --abort -e ENV (--host USER@SERVER | --server NAME) [--project NAME] [--manifest-dir DIR] [--config PATH] [--json] [--verbose]"
+	"       kedgr migrate --abort -e ENV (--host USER@SERVER | --server NAME) [--project NAME] [--manifest-dir DIR] [--config PATH] [--json] [--verbose]\n" +
+	"       kedgr migrate --cleanup -e ENV (--host USER@SERVER | --server NAME) [--project NAME] [--manifest-dir DIR] [--config PATH] [--dry-run] [--json] [--verbose]"
 
 type migrateFlags struct {
 	env, host, server, project, listen, dir, binary, config string
-	abort, noInstall, dry, asJSON, verbose                  bool
+	abort, cleanup, noInstall, dry, asJSON, verbose         bool
 }
 
 func migrateFlagSet(f *migrateFlags, errout io.Writer) *flag.FlagSet {
@@ -55,6 +56,7 @@ func migrateFlagSet(f *migrateFlags, errout io.Writer) *flag.FlagSet {
 	fset.BoolVar(&f.noInstall, "no-install-docker", false, "")
 	fset.StringVar(&f.config, "config", "", "")
 	fset.BoolVar(&f.abort, "abort", false, "")
+	fset.BoolVar(&f.cleanup, "cleanup", false, "")
 	fset.BoolVar(&f.dry, "dry-run", false, "")
 	fset.BoolVar(&f.asJSON, "json", false, "")
 	fset.BoolVar(&f.verbose, "verbose", false, "")
@@ -108,7 +110,7 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		return c, 2
 	}
 	var envGiven, hostGiven, serverGiven bool
-	var moveOnly string
+	var moveOnly, installOnly string
 	fset.Visit(func(present *flag.Flag) {
 		switch present.Name {
 		case "e":
@@ -120,6 +122,9 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		case "listen", "binary", "no-install-docker", "dry-run":
 			if moveOnly == "" {
 				moveOnly = present.Name
+			}
+			if installOnly == "" && present.Name != "dry-run" {
+				installOnly = present.Name
 			}
 		}
 	})
@@ -141,10 +146,16 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		return usage("use only one of --host and --server")
 	case hostGiven && !sshhost.Valid(f.host):
 		return usage("invalid --host %q: use USER@SERVER or SERVER", f.host)
+	case f.abort && f.cleanup:
+		return usage("use only one of --abort and --cleanup")
 	case f.abort && moveOnly != "":
 		return usage("--%s cannot be used with --abort", moveOnly)
 	case f.abort && !hostGiven && !serverGiven:
 		return usage("migrate --abort needs --host USER@SERVER or --server NAME")
+	case f.cleanup && installOnly != "":
+		return usage("--%s cannot be used with --cleanup", installOnly)
+	case f.cleanup && !hostGiven && !serverGiven:
+		return usage("migrate --cleanup needs --host USER@SERVER or --server NAME")
 	case f.project != "" && !scope.ValidProject(f.project):
 		return usage("invalid --project %q", f.project)
 	}
@@ -183,6 +194,7 @@ type migrateReport struct {
 	Environment string             `json:"environment"`
 	DryRun      bool               `json:"dry_run"`
 	Abort       bool               `json:"abort,omitempty"`
+	Cleanup     bool               `json:"cleanup,omitempty"`
 	Steps       []setup.StepResult `json:"steps"`
 	OK          bool               `json:"ok"`
 	StoppedAt   string             `json:"stopped_at,omitempty"`
@@ -243,6 +255,18 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		return code
 	}
 	f := cmd.f
+	if f.cleanup {
+		// The old server is resolved before any configuration or credential, so a mistake there is a usage mistake.
+		if err := cmd.destination(); err != nil {
+			var usage *migrateUsageError
+			if !errors.As(err, &usage) {
+				usage = &migrateUsageError{text: err.Error()}
+			}
+			printRefusal(errout, terminalSafe(usage.text), !f.asJSON)
+			fmt.Fprintln(errout, migrateUsage)
+			return 2
+		}
+	}
 	path, err := agentclient.ConfigPath(f.config)
 	if err != nil {
 		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
@@ -258,7 +282,11 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		return 1
 	}
 	id := scope.ID{Project: src.target.Project, Environment: src.target.Env}
-	printBanner(errout, id, "from "+src.target.Base.Host, cmd.envFromVariable, !f.asJSON)
+	where := "from " + src.target.Base.Host
+	if f.cleanup {
+		where = "on " + cmd.host
+	}
+	printBanner(errout, id, where, cmd.envFromVariable, !f.asJSON)
 
 	report := migrateReport{Project: id.Project, Environment: id.Environment, DryRun: f.dry, Abort: f.abort, Steps: []setup.StepResult{}}
 	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
@@ -271,6 +299,22 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		if !f.asJSON {
 			progress.Finish(out, r, words)
 		}
+	}
+	if f.cleanup {
+		c, err := newCleanupRun(cmd, id, src, show, progress.Start, errout)
+		if err != nil {
+			progress.Close()
+			printRefusal(errout, terminalSafe(redactSecretText(err.Error(), src.target.Token)), !f.asJSON)
+			return 1
+		}
+		report.Cleanup = true
+		report.OK = c.run(ctx)
+		progress.Close()
+		report.StoppedAt = c.failed
+		for _, line := range c.lines {
+			report.Messages = append(report.Messages, terminalSafe(line))
+		}
+		return finishMigrateReport(out, errout, report, f.asJSON, cmd.selector, src.target.Token)
 	}
 	m := &migrateRun{
 		id: id, source: handoffAgent{c: agentclient.NewHTTPClient(), t: src.target}, srcAddr: src.addr, selector: cmd.selector,
@@ -316,10 +360,15 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	for _, line := range m.lines {
 		report.Messages = append(report.Messages, terminalSafe(line))
 	}
+	return finishMigrateReport(out, errout, report, f.asJSON, cmd.selector, src.target.Token)
+}
+
+// finishMigrateReport redacts and writes the report, and returns the exit code.
+func finishMigrateReport(out, errout io.Writer, report migrateReport, asJSON bool, selector, token string) int {
 	// The one boundary before either renderer: every string of the public report, nested ones included, is redacted here
 	// (review S8-F13). Step details were redacted already as each step was shown.
-	redactStrings(reflect.ValueOf(&report), src.target.Token)
-	if err := writeMigrateReport(out, report, f.asJSON, cmd.selector); err != nil {
+	redactStrings(reflect.ValueOf(&report), token)
+	if err := writeMigrateReport(out, report, asJSON, selector); err != nil {
 		fmt.Fprintln(errout, "could not write the report")
 		return 1
 	}
@@ -375,8 +424,11 @@ func redactStrings(v reflect.Value, values ...string) {
 // migrateSummary is the last line of the text output, before the run's messages.
 func migrateSummary(r migrateReport, selector string, s cliStyle) string {
 	action := "move"
-	if r.Abort {
+	switch {
+	case r.Abort:
 		action = "abort"
+	case r.Cleanup:
+		action = "cleanup"
 	}
 	prefix := fmt.Sprintf("%s of %s: ", action, terminalSafe(r.Project+"/"+r.Environment))
 	switch {

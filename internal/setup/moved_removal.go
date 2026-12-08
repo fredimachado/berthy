@@ -46,13 +46,13 @@ func (s *Session) clearedCopy(ctx context.Context, id scope.ID, stateDir string)
 		return p, nil
 	case p.HasRow && p.Handoff.Side == state.HandoffSource &&
 		(p.Handoff.Phase == state.HandoffStopping || p.Handoff.Phase == state.HandoffParked || p.Handoff.Phase == state.HandoffMoved):
-		return p, errMoveNotFinished
+		return p, ErrMoveNotFinished
 	}
 	return p, fmt.Errorf("%s on this server has not moved: use kedgr setup --remove", id)
 }
 
-// errMoveNotFinished refuses cleanup of a copy whose move is still open: stopping, parked or moved on the source.
-var errMoveNotFinished = errors.New("the new server has not finished taking over this environment: run kedgr migrate first")
+// ErrMoveNotFinished refuses cleanup of a copy whose move is still open: stopping, parked or moved on the source.
+var ErrMoveNotFinished = errors.New("the new server has not finished taking over this environment: run kedgr migrate first")
 
 // clearedSourceCopy reports the probe of a source copy whose move finished and was cleared.
 func clearedSourceCopy(p state.HandoffProbe) bool {

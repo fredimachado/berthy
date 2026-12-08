@@ -52,6 +52,8 @@ type fakeMoveAgent struct {
 	parkTo     string            // a park records this destination instead of the one asked for
 	parkFrom   string            // a park records this origin instead of the one asked for
 	failPull   bool              // a pull's operation fails, with pullError as its public error
+	foreign    map[string]bool   // a purge keeps these volumes, replaced after the move, and records them foreign
+	onPurge    func()            // runs, under the lock, when a purge clears the move
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
@@ -393,6 +395,8 @@ func (f *fakeMoveAgent) moveRoute(w http.ResponseWriter, key, attempt, requestID
 			row.Completed = true
 			w.WriteHeader(http.StatusNoContent)
 		}
+	case "POST handoff/purge":
+		f.purge(w, attempt)
 	case "POST handoff/resume":
 		if op, held := f.ops[f.parkLock]; held && op.State == "running" {
 			refuse(w, http.StatusConflict, "another operation holds the deploy lock")
@@ -456,6 +460,33 @@ func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) 
 		row.Phase = "parked"
 	}
 	f.operation(w, "park", "", requestID, !f.failPark)
+}
+
+// purge is the source's purge of a finished move: the moved volumes are removed, those replaced since are kept, and the
+// move is cleared. A cleared source changes nothing.
+func (f *fakeMoveAgent) purge(w http.ResponseWriter, attempt string) {
+	row := &f.row
+	if row.Side != "source" || attempt != row.Attempt || (row.Phase != "moved" || !row.Completed) && row.Phase != "cleared" {
+		refuse(w, http.StatusConflict, "the move holds no completion here")
+		return
+	}
+	if row.Phase == "moved" {
+		for i := range row.Volumes {
+			v := &row.Volumes[i]
+			switch {
+			case !v.Movable:
+			case f.foreign[v.Name]:
+				v.Status = "foreign"
+			default:
+				v.Status = "purged"
+			}
+		}
+		row.Phase = "cleared"
+		if f.onPurge != nil {
+			f.onPurge()
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // finishPark is the last state write of the park holdPark keeps running: the row is parked while the operation still runs

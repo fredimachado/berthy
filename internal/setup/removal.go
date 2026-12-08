@@ -76,7 +76,7 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 		}
 		// has-applied-apps answers moving while the move is open; cleanup's own text says to finish it first (review S7-F5).
 		if apps == appsMoving && s.movedRemoval {
-			return "", "", errMoveNotFinished
+			return "", "", ErrMoveNotFinished
 		}
 		if apps == appsMoving {
 			return "", "", movingRefusal(id)
