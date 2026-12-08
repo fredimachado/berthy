@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -118,15 +119,20 @@ func (n *node) ownedContainer(ctx context.Context, id string) (string, error) {
 	return c.ID, nil
 }
 
+// ownedVolume answers name when it is a local volume of exactly that name and Kedgr's. On a Swarm manager the inspect can
+// answer a cluster volume, which a local volume can share a name with, so a cluster volume, or an answer that names any
+// other volume, is not Kedgr's.
 func (n *node) ownedVolume(ctx context.Context, name string) (string, error) {
 	var v struct {
-		Name   string
-		Labels map[string]string
+		Name          string
+		Labels        map[string]string
+		ClusterVolume json.RawMessage
 	}
 	if err := n.inspect(ctx, "/v1.44/volumes/"+url.PathEscape(name), &v); err != nil {
 		return "", err
 	}
-	if !dockername.Valid(v.Name) || !n.kedgrs(v.Labels) {
+	cluster := len(v.ClusterVolume) > 0 && string(v.ClusterVolume) != "null"
+	if v.Name != name || cluster || !n.kedgrs(v.Labels) {
 		return "", errNotKedgrs
 	}
 	return v.Name, nil

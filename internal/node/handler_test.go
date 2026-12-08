@@ -60,6 +60,7 @@ type fakeObject struct {
 	id        string
 	labels    map[string]string
 	container string
+	cluster   bool // a volume that is a Swarm cluster volume
 }
 
 // addContainer adds a container with its full ID, found by that ID and by names.
@@ -113,6 +114,14 @@ func (d *fakeDocker) createVolume(w http.ResponseWriter, body []byte) {
 	_, _ = w.Write(b) // the test reads what the node made of it
 }
 
+// addVolumeAnswer makes the inspect of the volume requested as key answer a volume named name, which may be a cluster
+// volume: what a Swarm manager can answer.
+func (d *fakeDocker) addVolumeAnswer(key, name string, labels map[string]string, cluster bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.objects["volumes/"+key] = fakeObject{id: name, labels: labels, cluster: cluster}
+}
+
 // addBroken makes the inspect of container name answer 500.
 func (d *fakeDocker) addBroken(name string) {
 	d.mu.Lock()
@@ -150,6 +159,9 @@ func (d *fakeDocker) inspect(w http.ResponseWriter, r *http.Request) bool {
 		status, answer = http.StatusOK, map[string]any{"Id": o.id, "Name": "/" + name, "Config": map[string]any{"Labels": o.labels}}
 	case kind == "exec":
 		status, answer = http.StatusOK, map[string]any{"ID": o.id, "ContainerID": o.container, "Running": false}
+	case o.cluster:
+		status, answer = http.StatusOK, map[string]any{"Name": o.id, "Driver": "csi", "Labels": o.labels, "Scope": "global",
+			"ClusterVolume": map[string]any{"ID": "cv" + o.id, "Spec": map[string]any{"Group": "g"}}}
 	default:
 		status, answer = http.StatusOK, map[string]any{"Name": o.id, "Driver": "local", "Labels": o.labels}
 	}

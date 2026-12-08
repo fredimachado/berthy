@@ -167,6 +167,24 @@ func TestNodeRefusesACreateOfAForeignVolume(t *testing.T) {
 	expect(t, h, d, "POST", create, []byte(`{`+labels+`}`), http.StatusCreated, "", "POST "+create)
 }
 
+// TestNodeRefusesClusterAndMisnamedVolumes checks that only the local volume of exactly the requested name counts: on a
+// Swarm manager the inspect can answer a cluster volume, and an answer can name a volume that differs from the request.
+func TestNodeRefusesClusterAndMisnamedVolumes(t *testing.T) {
+	d := scopedDocker(t)
+	d.addVolumeAnswer("clustered", "clustered", kedgrLabels, true)
+	d.addVolumeAnswer("Data", "data", kedgrLabels, false)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	labels := `"Labels":{"kedgr.project":"shop","kedgr.environment":"prod"}`
+	for _, name := range []string{"clustered", "Data"} {
+		inspect := "GET /v1.44/volumes/" + name
+		expect(t, h, d, "GET", "/v1.44/volumes/"+name, nil, http.StatusForbidden, nodeproto.FaultScope, inspect)
+		expect(t, h, d, "DELETE", "/v1.44/volumes/"+name, nil, http.StatusForbidden, nodeproto.FaultScope, inspect)
+		mount := `{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"volume","Source":"` + name + `","Target":"/data"}]}}`
+		expect(t, h, d, "POST", "/v1.44/containers/create", []byte(mount), http.StatusForbidden, nodeproto.FaultScope, inspect)
+		expect(t, h, d, "POST", "/v1.44/volumes/create", []byte(`{"Name":"`+name+`",`+labels+`}`), http.StatusForbidden, nodeproto.FaultScope, inspect)
+	}
+}
+
 func TestNodeForwardsTheCheckedID(t *testing.T) {
 	d := scopedDocker(t)
 	h := newTestHandler(t, d.dial, fakeHost{})
