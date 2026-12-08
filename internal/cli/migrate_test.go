@@ -194,6 +194,21 @@ func TestConfigSwitchOrderAndRetries(t *testing.T) {
 			t.Fatalf("switch = %s %q %v", status, warning, err)
 		}
 	})
+	// With the store turned off (KEDGR_TOKEN_STORE=none, the process store tests use) and a token from the variable, the
+	// switch has no old credential to remove and says nothing about one (review S8-F11).
+	t.Run("the store turned off", func(t *testing.T) {
+		path := migrateConfigFile(t, "http://"+addrA)
+		t.Setenv("KEDGR_SHOP_DEV_TOKEN", "secret-token")
+		t.Setenv("KEDGR_ENV", "")
+		src, err := migrateSource(t.Context(), path, agentclient.Selector{Project: "shop", Environment: "dev"})
+		if err != nil || src.source != agentclient.TokenFromEnv {
+			t.Fatalf("source entry %+v, %v", src, err)
+		}
+		status, _, warning, err := switchMigrateConfig(path, id, src, addrB, false)
+		if err != nil || status != setup.StatusChanged || warning != "" || readEntry(t, path).URL != "http://"+addrB {
+			t.Fatalf("switch = %s %q %v", status, warning, err)
+		}
+	})
 	for _, dry := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dry run %v", dry), func(t *testing.T) {
 			path, src, _, seen := setupCase(t)

@@ -3,6 +3,7 @@ package credstore
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestKeyAccountNamesTheEnvironmentTheAgentAndTheVariable(t *testing.T) {
@@ -57,5 +58,31 @@ func TestFromEnvironment(t *testing.T) {
 	}
 	if _, err := FromEnvironment(func(string) string { return "nonee" }); err == nil {
 		t.Fatal("nonee: want an error")
+	}
+}
+
+// Disabled names the store KEDGR_TOKEN_STORE=none selects, also behind Bounded, and no other (review S8-F11).
+func TestDisabled(t *testing.T) {
+	off, err := FromEnvironment(func(string) string { return "none" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := FromEnvironment(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		s    Store
+		want bool
+	}{
+		{"none", off, true},
+		{"bounded none", Bounded(t.Context(), off, time.Second), true},
+		{"the OS store", on, false},
+		{"the bounded OS store", Bounded(t.Context(), on, time.Second), false},
+	} {
+		if got := Disabled(tc.s); got != tc.want {
+			t.Errorf("%s: Disabled = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

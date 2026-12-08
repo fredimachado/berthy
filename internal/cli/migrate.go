@@ -469,9 +469,10 @@ func switchMigrateConfig(path string, id scope.ID, src migrateSourceEntry, addr 
 		return "", "", "", fmt.Errorf("writing the CLI configuration: %w", err)
 	}
 	// The old address's credential is stale once the configuration names the new server, wherever this run's token came
-	// from: a token from the variable can hide one stored earlier (review S8-F7).
+	// from: a token from the variable can hide one stored earlier (review S8-F7). A store turned off holds none to remove
+	// (review S8-F11).
 	warning := ""
-	if src.store != nil && oldKey != newKey {
+	if src.store != nil && !credstore.Disabled(src.store) && oldKey != newKey {
 		if _, err := src.store.Delete(oldKey); err != nil {
 			warning = migrateTokenLeft
 		}
