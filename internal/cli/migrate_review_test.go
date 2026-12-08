@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -153,54 +154,39 @@ func TestMigrateDestinationSelection(t *testing.T) {
 	}
 }
 
-// A dry run lists the source's volumes: those the move copies, and each one that stays on the old server with the reason
-// the source gave. The move stays admissible (A9-1, review S8-F3).
-func TestMigrateDryRunListsTheVolumes(t *testing.T) {
-	stays := []string{"volume shared stays on the old server: created outside this environment", "volume binds stays on the old server: bind-backed"}
-	t.Run("driver", func(t *testing.T) {
-		h := newMoveHarness(t)
-		h.src.row.Volumes = append(h.src.row.Volumes, api.HandoffVolumeStatus{Name: "binds", Reason: "bind-backed"})
-		m := h.newRun(false, true)
-		if !m.run(context.Background()) {
-			t.Fatalf("dry run failed: %s", h.stepLine())
+// The volume section reaches both outputs: lines after the summary in text, and a "volumes" object in JSON, and the
+// volumes that stay are no longer messages (review S8-F3).
+func TestMigrateDryRunVolumeSectionOutput(t *testing.T) {
+	row := movingRow()
+	row.Volumes = append(row.Volumes, api.HandoffVolumeStatus{Name: "binds", Reason: "bind-backed"})
+	want := migrateVolumeReport{Copy: []string{"shop-dev-data"}, Copied: []string{},
+		Stay: []migrateVolumeStay{{Name: "shared", Reason: "created outside this environment"}, {Name: "binds", Reason: "bind-backed"}}}
+	for _, asJSON := range []bool{false, true} {
+		src, _, cfg := migrateCommandFixture(t, row)
+		src.running["web"], src.running["db"] = true, true
+		src.images = api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "web", Reproducible: true}, {Name: "db", Reproducible: true}}}
+		args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir(), "--dry-run"}
+		if asJSON {
+			args = append(args, "--json")
 		}
-		if r := stepOf(h.steps, "volumes"); r.Status != setup.StatusWouldChange || r.Detail != "would copy shop-dev-data" {
-			t.Fatalf("volumes step = %+v", r)
+		code, out, errs := runMigrateCmd(args...)
+		if code != 0 {
+			t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errs)
 		}
-		if !slices.Equal(m.lines, stays) {
-			t.Fatalf("lines = %q", m.lines)
-		}
-	})
-	t.Run("command", func(t *testing.T) {
-		row := movingRow()
-		row.Volumes = append(row.Volumes, api.HandoffVolumeStatus{Name: "binds", Reason: "bind-backed"})
-		for _, asJSON := range []bool{false, true} {
-			src, _, cfg := migrateCommandFixture(t, row)
-			src.running["web"], src.running["db"] = true, true
-			src.images = api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "web", Reproducible: true}, {Name: "db", Reproducible: true}}}
-			args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir(), "--dry-run"}
-			if asJSON {
-				args = append(args, "--json")
-			}
-			code, out, errs := runMigrateCmd(args...)
-			if code != 0 {
-				t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errs)
-			}
-			if !asJSON {
-				for _, line := range stays {
-					if !strings.Contains(out, line) {
-						t.Fatalf("text output lacks %q:\n%s", line, out)
-					}
+		if !asJSON {
+			for _, line := range want.text() {
+				if !strings.Contains(out, line+"\n") {
+					t.Fatalf("text output lacks %q:\n%s", line, out)
 				}
-				continue
 			}
-			var report migrateReport
-			if err := json.Unmarshal([]byte(out), &report); err != nil || !slices.Equal(report.Messages, stays) ||
-				stepOf(report.Steps, "volumes").Detail != "would copy shop-dev-data" {
-				t.Fatalf("report %+v, %v", report, err)
-			}
+			continue
 		}
-	})
+		var report migrateReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil || report.Volumes == nil || !reflect.DeepEqual(*report.Volumes, want) ||
+			stepOf(report.Steps, "volumes").Detail != "would copy shop-dev-data" || len(report.Messages) != 0 {
+			t.Fatalf("report %+v, volumes %+v, %v", report, report.Volumes, err)
+		}
+	}
 }
 
 func stepOf(steps []setup.StepResult, name string) setup.StepResult {
@@ -406,6 +392,76 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 					t.Errorf("before the fence: source %+v running %v, lines %q", h.src.row, h.src.running, m.lines)
 				}
 			})
+		})
+	}
+}
+
+// volumeRetry is a harness whose source has two movable volumes and one bind-backed volume. With imported < 0 the move is
+// new; otherwise the source is parked and the selected server holds its copy, with the first imported volumes done and,
+// once every volume is, every image pulled.
+func volumeRetry(t *testing.T, imported int) *moveHarness {
+	t.Helper()
+	h := newMoveHarness(t)
+	r := &h.src.row
+	r.Volumes = []api.HandoffVolumeStatus{{Name: "binds", Reason: "bind-backed"}, {Name: "shop-dev-data", Movable: true}, {Name: "shop-dev-logs", Movable: true}}
+	if imported < 0 {
+		return h
+	}
+	r.Phase, r.Side, r.Attempt, r.From, r.To = "parked", "source", moveAttempt, h.src.addr(), h.dst.addr()
+	for i := range r.Apps {
+		r.Apps[i].Target = r.Apps[i].Release
+	}
+	h.src.running = map[string]bool{}
+	h.dst.adopt(h.src)
+	done := 0
+	for i := range h.dst.row.Volumes {
+		if v := &h.dst.row.Volumes[i]; v.Movable && done < imported {
+			v.Status, done = "done", done+1
+		}
+	}
+	if done == 2 {
+		for i := range h.dst.row.Apps {
+			h.dst.row.Apps[i].Pulled = true
+		}
+	}
+	return h
+}
+
+// Every dry run reports the volumes, whatever its next step: those that stay on the old server with the source's reason,
+// those the selected server already holds, and the rest to copy (review S8-F3, second round).
+func TestMigrateDryRunVolumeReport(t *testing.T) {
+	stay := []migrateVolumeStay{{Name: "binds", Reason: "bind-backed"}}
+	for _, tc := range []struct {
+		name         string
+		imported     int
+		copy, copied []string
+		step         string // the volumes step's detail; "" when the run would not copy volumes
+		other        bool   // the selected server's copy is another attempt's, which the run would discard
+	}{
+		{"a new move", -1, []string{"shop-dev-data", "shop-dev-logs"}, []string{}, "would copy shop-dev-data, shop-dev-logs", false},
+		{"a retry with one volume imported", 1, []string{"shop-dev-logs"}, []string{"shop-dev-data"}, "would copy shop-dev-logs", false},
+		{"a retry with every volume imported", 2, []string{}, []string{"shop-dev-data", "shop-dev-logs"}, "", false},
+		{"a copy of another attempt", 2, []string{"shop-dev-data", "shop-dev-logs"}, []string{}, "would copy shop-dev-data, shop-dev-logs", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := volumeRetry(t, tc.imported)
+			if tc.other {
+				h.dst.row.Attempt = otherAttempt
+			}
+			m := h.newRun(false, true)
+			if !m.run(context.Background()) {
+				t.Fatalf("dry run failed: %s %v", h.stepLine(), m.lines)
+			}
+			want := migrateVolumeReport{Copy: tc.copy, Copied: tc.copied, Stay: stay}
+			if m.volumeReport == nil || !reflect.DeepEqual(*m.volumeReport, want) {
+				t.Errorf("volume report %+v, want %+v", m.volumeReport, want)
+			}
+			if r := stepOf(h.steps, "volumes"); r.Detail != tc.step {
+				t.Errorf("steps %s: volumes %+v, want %q", h.stepLine(), r, tc.step)
+			}
+			if len(m.lines) != 0 {
+				t.Errorf("lines %q", m.lines)
+			}
 		})
 	}
 }

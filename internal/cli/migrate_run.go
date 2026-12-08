@@ -92,6 +92,8 @@ type migrateRun struct {
 	stoppedAt string
 	lines     []string
 	usage     *migrateUsageError // the destination the run needs cannot be resolved: a usage mistake, exit 2
+	// volumeReport is a dry run's volume section; nil when the run planned no move.
+	volumeReport *migrateVolumeReport
 }
 
 // migrateUsageError is a command-line mistake found only once the run knows it needs a destination: with no --host or
@@ -202,7 +204,7 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	}
 	m.report("decide", setup.StatusOK, "next: "+string(step))
 	if m.dry {
-		return m.dryRest(step)
+		return m.dryRest(step, v.TargetLive)
 	}
 	return m.forward(ctx, step, v)
 }
@@ -724,8 +726,10 @@ func (m *migrateRun) finishHere(ctx context.Context) bool {
 	return true
 }
 
-// dryRest reports, without a request that changes anything, the steps a real run would take from step.
-func (m *migrateRun) dryRest(step migrationStep) bool {
+// dryRest reports, without a request that changes anything, the steps a real run would take from step, and the volume
+// section of the move. live is the selected agent's GET handoff, nil when it was not read.
+func (m *migrateRun) dryRest(step migrationStep, live *api.HandoffStatus) bool {
+	m.volumeReport = m.dryVolumeReport(step, live)
 	// The steps of a move as the output names them: the migrationStep values, and the two steps that only follow another.
 	const install, retire migrationStep = "install", "retire"
 	order := []migrationStep{migrateAbortDiscard, migratePark, migrateState, install, migratePull, migrateVolumes, migrateInventory, retire,
@@ -740,32 +744,40 @@ func (m *migrateRun) dryRest(step migrationStep) bool {
 		}
 		detail := "would run"
 		if s == migrateVolumes {
-			detail = m.dryVolumes()
+			detail = "no volume to copy"
+			if len(m.volumeReport.Copy) > 0 {
+				detail = "would copy " + strings.Join(m.volumeReport.Copy, ", ")
+			}
 		}
 		m.report(string(s), setup.StatusWouldChange, detail)
 	}
 	return true
 }
 
-// dryVolumes is the dry run's volumes detail, the volumes the move copies, and it adds a line for each volume that stays on
-// the old server with the reason the source gave (A9-1, review S8-F3).
-func (m *migrateRun) dryVolumes() string {
-	var moved []string
+// dryVolumeReport is the dry run's volume section, whatever step the run would take first (A9-1, review S8-F3). The volumes
+// that stay come from the source's inventory, with the reason it gives. The volumes already copied are those the selected
+// server's copy of this attempt reports done; a copy the run would discard first holds none. The rest of the movable ones
+// the run would copy.
+func (m *migrateRun) dryVolumeReport(step migrationStep, live *api.HandoffStatus) *migrateVolumeReport {
+	r := &migrateVolumeReport{Copy: []string{}, Copied: []string{}, Stay: []migrateVolumeStay{}}
+	done := map[string]bool{}
+	discards := step == migrateDiscardPark || step == migrateDiscardState
+	if live != nil && !discards && live.Side == "target" && m.c.Attempt != "" && live.Attempt == m.c.Attempt {
+		for _, v := range live.Volumes {
+			done[v.Name] = v.Movable && v.Status == "done"
+		}
+	}
 	for _, v := range m.c.Volumes {
-		if v.Movable {
-			moved = append(moved, v.Name)
-			continue
+		switch {
+		case !v.Movable:
+			r.Stay = append(r.Stay, migrateVolumeStay{Name: v.Name, Reason: v.Reason})
+		case done[v.Name]:
+			r.Copied = append(r.Copied, v.Name)
+		default:
+			r.Copy = append(r.Copy, v.Name)
 		}
-		line := "volume " + v.Name + " stays on the old server"
-		if v.Reason != "" {
-			line += ": " + v.Reason
-		}
-		m.lines = append(m.lines, line)
 	}
-	if len(moved) == 0 {
-		return "no volume to copy"
-	}
-	return "would copy " + strings.Join(moved, ", ")
+	return r
 }
 
 // statefulLine adds the stateful Compose line when a handoff start restarted such an app (R5-3).

@@ -185,7 +185,42 @@ type migrateReport struct {
 	Steps       []setup.StepResult `json:"steps"`
 	OK          bool               `json:"ok"`
 	StoppedAt   string             `json:"stopped_at,omitempty"`
-	Messages    []string           `json:"messages,omitempty"`
+	// Volumes is a dry run's volume section; absent when the run planned no move.
+	Volumes  *migrateVolumeReport `json:"volumes,omitempty"`
+	Messages []string             `json:"messages,omitempty"`
+}
+
+// migrateVolumeReport is the volume section of a dry run of a move: the volumes it would copy, those the selected server
+// already holds, and those that stay on the old server with the reason the source gives (A9-1, review S8-F3).
+type migrateVolumeReport struct {
+	Copy   []string            `json:"copy"`
+	Copied []string            `json:"copied"`
+	Stay   []migrateVolumeStay `json:"stay"`
+}
+
+// migrateVolumeStay is a volume that stays on the old server.
+type migrateVolumeStay struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// text is the section as the text output shows it.
+func (r *migrateVolumeReport) text() []string {
+	list := func(names []string) string {
+		if len(names) == 0 {
+			return "none"
+		}
+		return strings.Join(names, ", ")
+	}
+	out := []string{"volumes to copy: " + list(r.Copy), "volumes already copied: " + list(r.Copied)}
+	for _, v := range r.Stay {
+		line := "volume " + v.Name + " stays on the old server"
+		if v.Reason != "" {
+			line += ": " + v.Reason
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 // runMigrate runs "migrate": it moves an environment from the server its CLI entry names to the selected one, finishes a
@@ -276,6 +311,7 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		return 2
 	}
 	report.StoppedAt = m.stoppedAt
+	report.Volumes = m.volumeReport
 	for _, line := range m.lines {
 		report.Messages = append(report.Messages, safeSecretText(line, src.target.Token))
 	}
@@ -289,6 +325,11 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		}
 	} else {
 		fmt.Fprintln(out, migrateSummary(report, cmd.selector, styleFor(out, true)))
+		if report.Volumes != nil {
+			for _, line := range report.Volumes.text() {
+				fmt.Fprintln(out, terminalSafe(line))
+			}
+		}
 		for _, line := range report.Messages {
 			fmt.Fprintln(out, line)
 		}

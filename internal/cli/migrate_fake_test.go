@@ -432,13 +432,6 @@ func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) 
 		return
 	}
 	row.Phase, row.Side, row.Attempt, row.From, row.To, row.Completed, row.Receipt = "stopping", "source", fmt.Sprintf("%016x", 0xa0+len(f.ops)), from, cmp.Or(f.parkTo, to), false, ""
-	vols := row.Volumes[:0]
-	for _, v := range row.Volumes {
-		if v.Movable {
-			vols = append(vols, v)
-		}
-	}
-	row.Volumes = vols
 	for i := range row.Apps {
 		a := &row.Apps[i]
 		a.Done, a.Restarted, a.Pulled, a.Target = false, false, false, a.Release
@@ -479,7 +472,13 @@ func (f *fakeMoveAgent) adopt(src *fakeMoveAgent) {
 	src.mu.Lock()
 	row := src.row
 	row.Apps = append([]api.HandoffAppStatus(nil), src.row.Apps...)
-	row.Volumes = append([]api.HandoffVolumeStatus(nil), src.row.Volumes...)
+	// The copy records the move's volumes; those that stay are read live on the source only, as the agent does (S2-F23).
+	row.Volumes = nil
+	for _, v := range src.row.Volumes {
+		if v.Movable {
+			row.Volumes = append(row.Volumes, v)
+		}
+	}
 	src.mu.Unlock()
 	f.mu.Lock()
 	defer f.mu.Unlock()
