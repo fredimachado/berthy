@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -227,11 +226,9 @@ func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) (
 	if err != nil {
 		return nil, err
 	}
-	var raw json.RawMessage
-	err = a.call(ctx, http.MethodGet, "handoff", "", nil, &raw)
-	var st api.HandoffStatus
-	if err != nil || json.Unmarshal(raw, &st) != nil || !api.HandoffVolumesListed(raw) || st.Side != "source" || st.Phase != "cleared" ||
-		st.Attempt != found.Probe.Handoff.Attempt {
+	// The status decodes into a fresh value, so a list left out or sent as null leaves Volumes nil, and [] makes it empty.
+	st, err := a.status(ctx, false)
+	if err != nil || st.Volumes == nil || st.Side != "source" || st.Phase != "cleared" || st.Attempt != found.Probe.Handoff.Attempt {
 		return nil, errors.New(cleanupKeptUnknown)
 	}
 	kept := []string{}
