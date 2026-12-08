@@ -133,7 +133,8 @@ func (n *node) ownedVolume(ctx context.Context, name string) (string, error) {
 }
 
 // kedgrs reports whether an object with labels is Kedgr's on this node: it carries Kedgr's scope labels, or it belongs to
-// a Compose project P that Compose would accept and whose directory exists under the Compose root (plan §2.8).
+// a Compose project P that Compose would accept and whose entry under the Compose root is a directory, not a symlink
+// (plan §2.8).
 func (n *node) kedgrs(labels map[string]string) bool {
 	if nodeproto.Kedgrs(labels) {
 		return true
@@ -142,7 +143,8 @@ func (n *node) kedgrs(labels map[string]string) bool {
 	if !engine.ValidComposeProject(p) {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(n.composeRoot, p))
+	// Lstat, not Stat: a symlink under the root, even to a directory, is not a project directory the node made.
+	info, err := os.Lstat(filepath.Join(n.composeRoot, p))
 	return err == nil && info.IsDir()
 }
 

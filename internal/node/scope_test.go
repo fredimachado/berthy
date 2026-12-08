@@ -138,6 +138,19 @@ func TestNodeRefusesForeignContainers(t *testing.T) {
 		"GET /v1.44/exec/"+idExecGone+"/json", "GET /v1.44/containers/"+strings.Repeat("0f", 32)+"/json")
 }
 
+// TestNodeRefusesASymlinkedComposeDirectory checks that a project's entry under the Compose root counts only when it is a
+// directory itself: a symlink there, even to a directory, does not make the project's objects Kedgr's.
+func TestNodeRefusesASymlinkedComposeDirectory(t *testing.T) {
+	d := scopedDocker(t)
+	root := t.TempDir()
+	h := newTestHandlerAt(t, d.dial, fakeHost{}, root)
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "shop")); err != nil {
+		t.Skipf("this system cannot create a symlink: %v", err)
+	}
+	expect(t, h, d, "POST", "/v1.44/containers/compose-web-1/stop", nil, http.StatusForbidden, nodeproto.FaultScope, "GET /v1.44/containers/compose-web-1/json")
+	expect(t, h, d, "GET", "/v1.44/volumes/compose_data", nil, http.StatusForbidden, nodeproto.FaultScope, "GET /v1.44/volumes/compose_data")
+}
+
 func TestNodeForwardsTheCheckedID(t *testing.T) {
 	d := scopedDocker(t)
 	h := newTestHandler(t, d.dial, fakeHost{})
