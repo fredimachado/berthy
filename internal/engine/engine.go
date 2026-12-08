@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"kedgr/internal/api"
+	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
 	"net"
 	"net/http"
@@ -222,35 +223,53 @@ type inspect struct {
 }
 
 // Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
-// that runs it reports them. Every host's containers are listed before the cluster's services. A task with no node yet, or on
-// a node the cluster no longer lists, keeps its replica without a server and without details. The nodes are listed at most
-// once.
+// that runs it reports them. It reads the agent's own server and every server registered with a kedgr node. Every host's
+// containers are listed before the cluster's services. A task with no node yet, or on a node the cluster no longer lists,
+// keeps its replica without a server and without details; a task on a node without a registered server keeps its server
+// and has no details. The nodes are listed at most once, and only when a server is registered or a task runs elsewhere.
+//
+// A registered server that fails, at its hello, its inventory or its details, leaves its Swarm replicas without details
+// and its Compose replicas out of the answer, and gets one log line. The agent's own server failing is Apps' error.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	hs := e.Hosts()
-	// Apps reads the servers whose Host the agent holds itself; a registered server joins once Apps keeps working while one
-	// is unreachable.
-	servers := hs.localServers()
+	nodes := &nodeNamer{hs: hs, ctx: ctx}
+	servers, err := nodes.appServers()
+	if err != nil {
+		return nil, err
+	}
+	failed := map[string]bool{}
+	// fail decides a server's failure: the agent's own is the error, any other server is left out and logged.
+	fail := func(server string, err error) error {
+		if server == hs.agent {
+			return err
+		}
+		failed[server] = true
+		logctx.From(ctx, nil).WarnContext(ctx, "server unavailable for apps", "server", server)
+		return nil
+	}
+	hosts := make(map[string]Host, len(servers))
 	inventories := make(map[string]HostReplicas, len(servers))
 	for _, server := range servers {
-		h, err := hs.Host(ctx, server)
-		if err != nil {
-			return nil, err
+		h, err := nodes.host(server)
+		if err == nil {
+			hosts[server] = h
+			inventories[server], err = h.ReplicaInventory(ctx)
 		}
-		if inventories[server], err = h.ReplicaInventory(ctx); err != nil {
-			return nil, err
+		if err != nil {
+			if err := fail(server, err); err != nil {
+				return nil, err
+			}
 		}
 	}
 	swarm, taskNodes, err := e.cluster.SwarmApps(ctx)
 	if err != nil {
 		return nil, err
 	}
-	apps := map[string]*api.App{}
-	// The server of each replica: a Swarm replica by its task ID, a Compose replica by its container ID.
-	taskServer, containerServer := map[string]string{}, map[string]string{}
-	serverOf := hs.serverNamer(ctx)
+	// The replicas whose details each server fills: its Swarm replicas, by their task's node, and its Compose replicas.
+	// Neither slice grows after this, so the pointers stay valid.
+	targets := map[string][]*api.Replica{}
 	for i := range swarm {
 		a := &swarm[i]
-		apps["swarm:"+a.Ref.Name] = a
 		for ri := range a.Roles {
 			for pi := range a.Roles[ri].Replicas {
 				r := &a.Roles[ri].Replicas[pi]
@@ -258,7 +277,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				if node == "" {
 					continue
 				}
-				server, err := serverOf(node)
+				server, err := nodes.serverOf(node)
 				var unknown *UnknownNodeError
 				if errors.As(err, &unknown) {
 					continue
@@ -266,48 +285,63 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				if err != nil {
 					return nil, err
 				}
-				taskServer[r.TaskID], r.Server = server, server
+				r.Server = server
+				if hosts[server] == nil || failed[server] {
+					continue
+				}
 				if r.ContainerID == "" {
 					r.ContainerID = inventories[server].TaskContainers[r.TaskID]
-				}
-			}
-		}
-	}
-	for _, server := range servers {
-		for _, c := range inventories[server].Compose {
-			for ri := range c.Roles {
-				for pi := range c.Roles[ri].Replicas {
-					r := &c.Roles[ri].Replicas[pi]
-					containerServer[r.ContainerID], r.Server = server, server
-				}
-			}
-			addComposeApp(apps, c)
-		}
-	}
-	// Pointers are taken only now, after every append, so they cannot go stale.
-	targets := map[string][]*api.Replica{}
-	for _, a := range apps {
-		for ri := range a.Roles {
-			for pi := range a.Roles[ri].Replicas {
-				r := &a.Roles[ri].Replicas[pi]
-				server := containerServer[r.ContainerID]
-				if r.TaskID != "" {
-					server = taskServer[r.TaskID]
 				}
 				targets[server] = append(targets[server], r)
 			}
 		}
 	}
 	for _, server := range servers {
-		if len(targets[server]) == 0 {
+		if failed[server] {
 			continue
 		}
-		h, err := hs.Host(ctx, server)
-		if err != nil {
-			return nil, err
+		compose := inventories[server].Compose
+		for ci := range compose {
+			for ri := range compose[ci].Roles {
+				for pi := range compose[ci].Roles[ri].Replicas {
+					r := &compose[ci].Roles[ri].Replicas[pi]
+					r.Server = server
+					targets[server] = append(targets[server], r)
+				}
+			}
 		}
-		if err := h.FillReplicaDetails(ctx, targets[server]); err != nil {
-			return nil, err
+	}
+	for _, server := range servers {
+		if failed[server] || len(targets[server]) == 0 {
+			continue
+		}
+		// The details are filled into copies and kept only when every inspect succeeds, so a failed server's replicas read
+		// as if it had none.
+		filled := make([]api.Replica, len(targets[server]))
+		copies := make([]*api.Replica, len(filled))
+		for i, r := range targets[server] {
+			filled[i], copies[i] = *r, &filled[i]
+		}
+		if err := hosts[server].FillReplicaDetails(ctx, copies); err != nil {
+			if err := fail(server, err); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		for i, r := range targets[server] {
+			*r = filled[i]
+		}
+	}
+	apps := map[string]*api.App{}
+	for i := range swarm {
+		apps["swarm:"+swarm[i].Ref.Name] = &swarm[i]
+	}
+	for _, server := range servers {
+		if failed[server] {
+			continue
+		}
+		for _, c := range inventories[server].Compose {
+			addComposeApp(apps, c)
 		}
 	}
 	out := make([]api.App, 0, len(apps))

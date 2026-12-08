@@ -166,6 +166,11 @@ func (hs *Hosts) Host(ctx context.Context, server string) (Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	return hs.nodeHost(ctx, server, names)
+}
+
+// nodeHost is Host for a server that is a node of names, ServerNames by node ID.
+func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]string) (Host, error) {
 	nodeID, ok := "", false
 	for id, name := range names {
 		if name == server {
@@ -242,30 +247,82 @@ func (hs *Hosts) ServerOf(ctx context.Context, nodeID string) (string, error) {
 // serverNamer is ServerOf for one caller that names many nodes: it lists the nodes at most once, and only for a node that
 // is not the agent's.
 func (hs *Hosts) serverNamer(ctx context.Context) func(nodeID string) (string, error) {
-	var names map[string]string
-	return func(nodeID string) (string, error) {
-		if nodeID == "" {
-			return "", &UnknownNodeError{}
-		}
-		agentNode, err := hs.agentNodeID(ctx)
-		if err != nil {
-			return "", err
-		}
-		if nodeID == agentNode {
-			return hs.agent, nil
-		}
-		if names == nil && hs.nodes != nil {
-			nodes, err := hs.nodes(ctx)
-			if err != nil {
-				return "", err
-			}
-			names = ServerNames(agentNode, hs.agent, nodes)
-		}
-		if name, ok := names[nodeID]; ok {
-			return name, nil
-		}
-		return "", &UnknownNodeError{NodeID: nodeID}
+	return (&nodeNamer{hs: hs, ctx: ctx}).serverOf
+}
+
+// nodeNamer names nodes for one caller. It lists the nodes at most once, and only when it needs a node other than the
+// agent's.
+type nodeNamer struct {
+	hs     *Hosts
+	ctx    context.Context
+	names  map[string]string
+	listed bool
+}
+
+// all is ServerNames over the one node list, by node ID; nil without a node list.
+func (n *nodeNamer) all() (map[string]string, error) {
+	if n.listed {
+		return n.names, nil
 	}
+	names, err := n.hs.names(n.ctx)
+	if err != nil {
+		return nil, err
+	}
+	n.names, n.listed = names, true
+	return names, nil
+}
+
+func (n *nodeNamer) serverOf(nodeID string) (string, error) {
+	if nodeID == "" {
+		return "", &UnknownNodeError{}
+	}
+	agentNode, err := n.hs.agentNodeID(n.ctx)
+	if err != nil {
+		return "", err
+	}
+	if nodeID == agentNode {
+		return n.hs.agent, nil
+	}
+	names, err := n.all()
+	if err != nil {
+		return "", err
+	}
+	if name, ok := names[nodeID]; ok {
+		return name, nil
+	}
+	return "", &UnknownNodeError{NodeID: nodeID}
+}
+
+// appServers names, sorted, the servers Apps reads: those whose Host the lookup holds itself, and each node with a
+// registered server. It lists the nodes only when a server is registered.
+func (n *nodeNamer) appServers() ([]string, error) {
+	servers := n.hs.localServers()
+	if len(n.hs.remotes) == 0 {
+		return servers, nil
+	}
+	names, err := n.all()
+	if err != nil {
+		return nil, err
+	}
+	for id, name := range names {
+		if _, local := n.hs.byName[name]; !local && n.hs.remotes[id] != nil {
+			servers = append(servers, name)
+		}
+	}
+	sort.Strings(servers)
+	return servers, nil
+}
+
+// host is the Host of a server appServers named.
+func (n *nodeNamer) host(server string) (Host, error) {
+	if h, ok := n.hs.byName[server]; ok {
+		return h, nil
+	}
+	names, err := n.all()
+	if err != nil {
+		return nil, err
+	}
+	return n.hs.nodeHost(n.ctx, server, names)
 }
 
 // agentNodeID is the Swarm node ID of the agent's server. It is read from the agent's host the first time it is needed and
