@@ -43,6 +43,14 @@ type fakeDocker struct {
 	infoLocation string
 	objects      map[string]fakeObject // "containers/NAME", "exec/NAME" or "volumes/NAME", for every name Docker resolves
 	broken       map[string]bool       // the same keys, whose inspect answers 500
+	attach       http.HandlerFunc      // when set, it serves every request that asks to upgrade
+}
+
+// setAttach makes attach serve every request that asks to upgrade.
+func (d *fakeDocker) setAttach(attach http.HandlerFunc) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.attach = attach
 }
 
 // fakeObject is one object the fake Docker inspects: its full ID (a volume's is its name), its labels, and an exec's
@@ -132,8 +140,12 @@ func newFakeDocker(t *testing.T) *fakeDocker {
 		body, _ := io.ReadAll(r.Body) // a cut body shows in the recorded bytes, which the tests compare
 		d.mu.Lock()
 		d.got = append(d.got, recorded{r.Method, r.RequestURI, r.Header.Clone(), body})
-		status, info, location := d.infoStatus, d.info, d.infoLocation
+		status, info, location, attach := d.infoStatus, d.info, d.infoLocation, d.attach
 		d.mu.Unlock()
+		if attach != nil && r.Header.Get("Upgrade") != "" {
+			attach(w, r)
+			return
+		}
 		if r.URL.Path == "/v1.44/info" {
 			if location != "" {
 				w.Header().Set("Location", location)
