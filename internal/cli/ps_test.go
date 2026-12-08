@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -167,6 +168,58 @@ func TestPSOperationalColumns(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "old:v1") {
 		t.Errorf("stopped image shown as running: %s", &out)
+	}
+}
+
+// TestPSShowsServersOnlyWhenThereAreSeveral checks that the Servers column appears only when the shown replicas run on more
+// than one server. A replica without a server, such as a pending task, does not count, and only the shown apps count.
+func TestPSShowsServersOnlyWhenThereAreSeveral(t *testing.T) {
+	managed, unmanaged := true, false
+	app := func(name string, isManaged *bool, servers ...string) api.App {
+		role := api.Role{Name: "main", Replicas: []api.Replica{}}
+		for _, server := range servers {
+			role.Replicas = append(role.Replicas, api.Replica{State: "running", Server: server})
+		}
+		return api.App{Ref: api.AppRef{Kind: "image", Name: name}, Managed: isManaged, AppKey: name, Roles: []api.Role{role}}
+	}
+	for _, tc := range []struct {
+		name    string
+		apps    []api.App
+		all     bool
+		servers string // the Servers cell of the first row, or "" when the column must not appear
+	}{
+		{"one server", []api.App{app("api", &managed, "desktop", "desktop"), app("web", &managed, "desktop")}, false, ""},
+		{"one server and a pending task", []api.App{app("api", &managed, "desktop", "")}, false, ""},
+		{"two servers in one app", []api.App{app("api", &managed, "worker-1", "desktop", "")}, false, "desktop, worker-1"},
+		{"two servers across apps", []api.App{app("api", &managed, "desktop"), app("web", &managed, "worker-1")}, false, "desktop"},
+		{"the other server only in a hidden app", []api.App{app("api", &managed, "desktop"), app("other", &unmanaged, "worker-1")}, false, ""},
+		{"the other server in a shown app", []api.App{app("api", &managed), app("other", &unmanaged, "desktop", "worker-1")}, true, "-"},
+		{"a server name with terminal control", []api.App{app("api", &managed, "evil\x1b[2J", "desktop")}, false, "desktop, evil"},
+	} {
+		body, err := json.Marshal(tc.apps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errs bytes.Buffer
+		if code := printPS(&out, &errs, body, false, tc.all); code != 0 {
+			t.Fatalf("%s: exit %d: %s", tc.name, code, &errs)
+		}
+		lines := strings.Split(out.String(), "\n")
+		header := strings.Fields(lines[0])
+		column := slices.Index(header, "Servers")
+		if tc.servers == "" {
+			if column >= 0 {
+				t.Errorf("%s: Servers column shown:\n%s", tc.name, &out)
+			}
+			continue
+		}
+		if column < 0 || header[column-1] != "Replicas" {
+			t.Errorf("%s: want Servers after Replicas:\n%s", tc.name, &out)
+			continue
+		}
+		if !strings.Contains(lines[1], tc.servers) || strings.Contains(out.String(), "\x1b") {
+			t.Errorf("%s: first row %q, want the servers %q and no escape", tc.name, lines[1], tc.servers)
+		}
 	}
 }
 

@@ -1859,6 +1859,17 @@ App  Kind   Roles  Docker name        Replicas  Health  Running image  Backup ag
 web  image  main   demo-dev-web-main  0/0       -       -              -
 ```
 
+When the replicas in the table run on more than one server, a Servers column after Replicas names the servers each app runs on:
+
+<!-- kedgr-output: ps-servers.golden -->
+```text
+App  Kind   Roles  Docker name        Replicas  Servers            Health   Running image  Backup age
+api  image  web    demo-dev-api-web   1/1       desktop            healthy  reg/api:v1     -
+web  image  main   demo-dev-web-main  2/2       desktop, worker-1  healthy  reg/web:v1     -
+```
+
+In `ps --json` and `describe --json`, each replica has `server`, the name `server list` shows for the server that runs it. It is left out when no listed server runs the task, for example while Swarm has not placed it yet.
+
 Scripts that parsed the former `ps` key-value output can use `ps --json` for managed apps or `ps --all --json` for the former full scope. Other commands also accept `--json` for machine-readable output.
 
 `server list` lists the servers of the Swarm cluster the agent runs in: each server's name, role, state, availability and address, how many of the selected environment's tasks run on it, and its labels. The agent's own server shows `manager (agent)`. A server is named by its `kedgr.server` label, else by its hostname; the agent's own server uses the agent's hostname. When two servers would get the same name, each is named by the first 12 characters of its node ID instead. `server list --json` prints the same rows as JSON objects with `name`, `role`, `agent`, `address`, `state`, `availability`, `tasks` and `labels`.
@@ -3542,7 +3553,7 @@ Scope is the least token that may run the command. `read` < `deploy` < `admin`.
 
 | Command | Scope | Flags and arguments | What it does |
 | --- | --- | --- | --- |
-| `ps` | read | `--all`, `--json` | Managed apps, roles, Docker names, replicas, health, running images and backup ages. `--all` includes other visible workloads. |
+| `ps` | read | `--all`, `--json` | Managed apps, roles, Docker names, replicas, health, running images and backup ages, and the servers when there are several. `--all` includes other visible workloads. |
 | `describe <app>` | read | | One app in full: roles, tasks, last deploys, job results, and the drift from its applied release. |
 | `logs <app>` | read | `--follow`/`-f`, `--tail <n>`, `--since <duration or time>`, `--grep <regex>`, `--role <name>`, `--replica <id>` | Container logs, read from Docker. |
 | `stats` | read | `--watch`, `--since <duration up to 1h>` | Server and container metrics. |

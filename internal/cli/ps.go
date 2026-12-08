@@ -38,12 +38,28 @@ func printPS(out, errout io.Writer, body []byte, asJSON, all bool) int {
 		fmt.Fprintln(out, string(data))
 		return 0
 	}
+	// The Servers column appears only when the shown replicas run on more than one server.
+	shownServers := map[string]bool{}
+	for _, i := range indices {
+		for _, role := range apps[i].Roles {
+			for _, replica := range role.Replicas {
+				if replica.Server != "" {
+					shownServers[replica.Server] = true
+				}
+			}
+		}
+	}
+	withServers := len(shownServers) > 1
 	s := styleFor(out, true)
 	var table cliTable
-	table.header(s, "App", "Kind", "Roles", "Docker name", "Replicas", "Health", "Running image", "Backup age")
+	header := []string{"App", "Kind", "Roles", "Docker name", "Replicas", "Health", "Running image", "Backup age"}
+	if withServers {
+		header = slices.Insert(header, 5, "Servers")
+	}
+	table.header(s, header...)
 	for _, i := range indices {
 		a := apps[i]
-		var roles, counts, health, images, backups []string
+		var roles, counts, servers, health, images, backups []string
 		for _, role := range a.Roles {
 			roles = append(roles, role.Name)
 			desired := "?"
@@ -52,6 +68,9 @@ func printPS(out, errout io.Writer, body []byte, asJSON, all bool) int {
 			}
 			counts = append(counts, fmt.Sprintf("%d/%s", role.Running, desired))
 			for _, replica := range role.Replicas {
+				if replica.Server != "" && !slices.Contains(servers, replica.Server) {
+					servers = append(servers, replica.Server)
+				}
 				status := replica.Health
 				if replica.State != "" && replica.State != "running" {
 					status = replica.State
@@ -77,7 +96,12 @@ func printPS(out, errout io.Writer, body []byte, asJSON, all bool) int {
 			}
 			return terminalSafe(strings.Join(values, ", "))
 		}
-		table.row(terminalSafe(a.DisplayName()), terminalSafe(a.Ref.Kind), cell(roles), terminalSafe(a.DisplayDockerName()), cell(counts), cell(health), cell(images), cell(backups))
+		row := []string{terminalSafe(a.DisplayName()), terminalSafe(a.Ref.Kind), cell(roles), terminalSafe(a.DisplayDockerName()), cell(counts), cell(health), cell(images), cell(backups)}
+		if withServers {
+			slices.Sort(servers)
+			row = slices.Insert(row, 5, cell(servers))
+		}
+		table.row(row...)
 	}
 	if err := table.write(out, s); err != nil {
 		fmt.Fprintln(errout, err)

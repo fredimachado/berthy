@@ -66,6 +66,41 @@ func TestGoldenLineEndingsAndUpdate(t *testing.T) {
 	checkGolden(t, path, strings.ReplaceAll(string(got), "\n", "\r\n"), false)
 }
 
+// goldenPS is the output of ps for an agent that lists these apps.
+func goldenPS(t *testing.T, apps []api.App) string {
+	t.Setenv("NO_COLOR", "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/projects/demo/environments/dev/apps" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewEncoder(w).Encode(apps); err != nil {
+			t.Errorf("encode apps: %v", err)
+		}
+	}))
+	defer server.Close()
+	code, out, errs := runCLI("ps", "-e", "dev", "--config", ingressCLIConfig(t, server.URL))
+	if code != 0 || errs != "" {
+		t.Fatalf("ps exit %d, stderr %q", code, errs)
+	}
+	return out
+}
+
+// appsOnTwoServers are two managed image apps: api with one replica on desktop, and web with one on desktop and one on
+// worker-1.
+func appsOnTwoServers() []api.App {
+	managed := true
+	one, two := uint64(1), uint64(2)
+	replica := func(image, server string) api.Replica {
+		return api.Replica{State: "running", Health: "healthy", Image: image, Server: server}
+	}
+	return []api.App{
+		{Ref: api.AppRef{Kind: "image", Name: "api"}, Managed: &managed, AppKey: "api", DockerName: "demo-dev-api-web", Roles: []api.Role{
+			{Name: "web", Desired: &one, Running: 1, Replicas: []api.Replica{replica("reg/api:v1", "desktop")}}}},
+		{Ref: api.AppRef{Kind: "image", Name: "web"}, Managed: &managed, AppKey: "web", DockerName: "demo-dev-web-main", Roles: []api.Role{
+			{Name: "main", Desired: &two, Running: 2, Replicas: []api.Replica{replica("reg/web:v1", "worker-1"), replica("reg/web:v1", "desktop")}}}},
+	}
+}
+
 func TestCLIOutput(t *testing.T) {
 	cases := map[string]func(*testing.T) string{
 		"setup-summary.golden":          goldenSetup,
@@ -108,25 +143,11 @@ func TestCLIOutput(t *testing.T) {
 			return out
 		},
 		"ps.golden": func(t *testing.T) string {
-			t.Setenv("NO_COLOR", "1")
 			zero := uint64(0)
 			managed := true
-			apps := []api.App{{Ref: api.AppRef{Kind: "image", Name: "web"}, Managed: &managed, AppKey: "web", DockerName: "demo-dev-web-main", Roles: []api.Role{{Name: "main", Desired: &zero, Replicas: []api.Replica{}}}}}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/projects/demo/environments/dev/apps" {
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-				}
-				if err := json.NewEncoder(w).Encode(apps); err != nil {
-					t.Errorf("encode apps: %v", err)
-				}
-			}))
-			defer server.Close()
-			code, out, errs := runCLI("ps", "-e", "dev", "--config", ingressCLIConfig(t, server.URL))
-			if code != 0 || errs != "" {
-				t.Fatalf("ps exit %d, stderr %q", code, errs)
-			}
-			return out
+			return goldenPS(t, []api.App{{Ref: api.AppRef{Kind: "image", Name: "web"}, Managed: &managed, AppKey: "web", DockerName: "demo-dev-web-main", Roles: []api.Role{{Name: "main", Desired: &zero, Replicas: []api.Replica{}}}}})
 		},
+		"ps-servers.golden": func(t *testing.T) string { return goldenPS(t, appsOnTwoServers()) },
 	}
 	guide, err := os.ReadFile("../../docs/user-guide.md")
 	if err != nil {
