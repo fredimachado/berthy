@@ -3,6 +3,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -177,5 +178,50 @@ func TestMoveToAFreshServerRunsTheStagedHelper(t *testing.T) {
 	// handoff-state from the target probe and from the install, then handoff-publish.
 	if n := helpers(from); n != 3 {
 		t.Fatalf("%d helper scripts in the re-run, want 3", n)
+	}
+}
+
+// stagedOnly is stateHeld with no live kedgr: handoff-state answers only when its script runs the staged kedgr.new
+// after checking it against the staged binary's SHA-256, and exec answers 127 otherwise.
+type stagedOnly struct {
+	stateHeld
+	staged string // the SHA-256 of kedgr.new on the server
+}
+
+func (r stagedOnly) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
+	if strings.HasPrefix(script, "# read handoff state") && !strings.Contains(script, shellQuote(r.staged)+" ]; then h="+binPath+".new") {
+		r.calls = append(r.calls, call{script, nil})
+		return Result{Code: 127}, nil
+	}
+	return r.stateHeld.Run(ctx, script, stdin)
+}
+
+// A release-based dry run verifies no release digest: it reads nothing from the release site. Its plan therefore holds no
+// digest, never the placeholder it shows, so no helper is chosen by one. On a fresh server whose interrupted install left
+// a published state and a staged kedgr.new, the dry run says the copy can only be checked by a real run, never that the
+// server's kedgr is too old (review S6-F10).
+func TestReleaseDryRunCannotCheckAStagedHelper(t *testing.T) {
+	ctx := context.Background()
+	line, err := EncodeHandoffState(parkedCopy(movedAttempt, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &agentFake{probe: setuptest.NewProbeFacts("p5net").Lines(), handoff: line}
+	r := stagedOnly{stateHeld{f}, sha256Hex(releaseBinary)}
+	s := agentSession(t, r, elfFile(t, emX86), true, func(o *Options) {
+		o.Build = Build{OS: "windows", Arch: "amd64", Version: "v1.2.3", Release: true}
+		o.StateAttempt, o.StateSHA256 = movedAttempt, movedSHA()
+	})
+	var got []StepResult
+	if !Run(ctx, s, ProbeSteps(), func(res StepResult) { got = append(got, res) }) {
+		t.Fatalf("probe failed: %s", statuses(got))
+	}
+	if _, err := ProbeTarget(ctx, s); !errors.Is(err, ErrHelperNeedsRealRun) {
+		t.Fatalf("probe target = %v, want %v", err, ErrHelperNeedsRealRun)
+	}
+	for _, sc := range f.scripts() {
+		if strings.Contains(sc, dryRunDigest) || strings.Contains(sc, "h="+binPath+".new") || releaseScript.MatchString(sc) {
+			t.Errorf("the dry run chose a helper by a digest it never verified, or read the release site: %q", sc)
+		}
 	}
 }

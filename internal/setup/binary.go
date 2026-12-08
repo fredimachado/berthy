@@ -162,11 +162,23 @@ func shortSHA(sha string) string {
 	return sha
 }
 
+// sha256Digest is a SHA-256 this run verified: the upload's own, or the digest the release's signed checksums.txt names.
+// Its zero value is no digest; display text such as dryRunDigest cannot become one (review S6-F10).
+type sha256Digest struct{ hex string }
+
+// verifiedDigest is s as a digest when it is 64 lowercase hex digits, and no digest otherwise.
+func verifiedDigest(s string) sha256Digest {
+	if !stateSHA256.MatchString(s) {
+		return sha256Digest{}
+	}
+	return sha256Digest{s}
+}
+
 type binaryPlan struct {
 	src       *binarySource
 	installed bool
 	script    string
-	sha       string // the SHA-256 the staged kedgr.new must have: the upload's, or the signed release's
+	digest    sha256Digest // what the staged kedgr.new must hash to; absent when the run verified none
 }
 
 func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (binaryPlan, error) {
@@ -174,7 +186,7 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 	if err != nil {
 		return binaryPlan{}, err
 	}
-	plan := binaryPlan{src: src, sha: src.sha}
+	plan := binaryPlan{src: src, digest: verifiedDigest(src.sha)}
 	if f.BinSHA != "" {
 		same := false
 		if src.local != "" {
@@ -216,7 +228,7 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 	if err != nil {
 		return plan, err
 	}
-	plan.script, plan.sha = downloadScript(src.url, asset, fetch, digest), digest
+	plan.script, plan.digest = downloadScript(src.url, asset, fetch, digest), verifiedDigest(digest)
 	return plan, nil
 }
 

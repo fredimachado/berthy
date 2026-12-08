@@ -373,7 +373,7 @@ func TestHelperBinaryIsTheVerifiedStagedOne(t *testing.T) {
 	staged := []byte("the staged kedgr")
 	sum := sha256.Sum256(staged)
 	sha := hex.EncodeToString(sum[:])
-	planned := binaryPlan{src: &binarySource{local: "kedgr", sha: sha}, sha: sha}
+	planned := binaryPlan{src: &binarySource{local: "kedgr", sha: sha}, digest: verifiedDigest(sha)}
 	installed := planned
 	installed.installed = true
 	for _, c := range []struct {
@@ -463,6 +463,25 @@ func TestProbeTargetTellsAnOldHelperFromAReadFailure(t *testing.T) {
 		s.F = &Facts{}
 		if _, err := ProbeTarget(context.Background(), s); err == nil || err.Error() != want {
 			t.Errorf("exit %d: %v, want %q", code, err, want)
+		}
+	}
+	// Only a run that stages a binary it could not verify cannot tell: one whose binary is already installed, or one
+	// that verified its digest, has nothing unchecked staged, and its old helper is still too old (review S6-F10).
+	src := &binarySource{version: "v1.2.3"}
+	for name, plan := range map[string]binaryPlan{
+		"installed":  {src: src, installed: true},
+		"verified":   {src: src, digest: verifiedDigest(movedSHA())},
+		"unverified": {src: src},
+	} {
+		f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0), probeCode: 127}
+		s := movedSession(f)
+		s.F, s.binary = &Facts{}, plan
+		want := ErrHelperTooOld
+		if name == "unverified" {
+			want = ErrHelperNeedsRealRun
+		}
+		if _, err := ProbeTarget(context.Background(), s); err != want {
+			t.Errorf("%s plan: %v, want %v", name, err, want)
 		}
 	}
 }
