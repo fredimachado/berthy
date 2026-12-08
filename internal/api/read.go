@@ -50,6 +50,21 @@ type CheckState struct {
 	Since  time.Time `json:"since"`
 	State  string    `json:"state"`
 }
+
+// Server is one server of the agent's Swarm cluster, as GET .../servers lists it. Name is the name ServerNames gives its node,
+// so a node whose label or hostname is ambiguous is listed under its node ID prefix. Tasks counts the running tasks of the
+// asking environment on it.
+type Server struct {
+	Name         string            `json:"name"`
+	Role         string            `json:"role"`
+	Agent        bool              `json:"agent"`
+	Address      string            `json:"address"`
+	State        string            `json:"state"`
+	Availability string            `json:"availability"`
+	Tasks        int               `json:"tasks"`
+	Labels       map[string]string `json:"labels"`
+}
+
 type ClusterCheckState struct {
 	Server string    `json:"server"`
 	Name   string    `json:"name"`
