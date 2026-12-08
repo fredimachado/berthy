@@ -3539,7 +3539,18 @@ The CLI configuration must name the old server's agent by IP address, and the co
 
 **Until the move finishes**, the new server refuses deploys, rollbacks, restarts, scaling, removal, adoption and secret changes with `this environment is arriving from another server; finish it with kedgr migrate`. `exec`, `run`, jobs, backups and key rotation wait as well, so scheduled jobs and backups on the new server fail until the move finishes. The old server refuses changes once it has handed over (`the environment moved to another server`). If an app cannot start on the new server after the retire, fix the cause outside the environment (host resources, a port held by something else, DNS) and run `kedgr migrate` again.
 
-**If the old server is lost after the retire**, point the environment's entry at the new server with `kedgr context add --url http://<new address>:7710` and its token, then run `kedgr migrate -e prod` again. It finishes the move from the new server alone and says `the move finished on this server; the old server was not told, so its stopped copy stays there until you remove it by hand`.
+**If the old server is lost after the retire**, the new server can finish the move alone once it has taken over (`activate`), which `migrate` asks for right after the retire. Point the environment's entry at the new server and run `migrate` again, without `--host`. Keep the same token variable: the move carried the tokens, so the token you use for the environment works on the new server, and a token in the credential store stays filed under that variable.
+
+```bash
+kedgr context add --project todo -e prod --url "http://192.168.50.6:7710" --token-env KEDGR_TODO_PROD_TOKEN
+kedgr migrate -e prod
+```
+
+The URL must be the address the move recorded for the new server, the `--listen` you gave it, as an IP address. Do not change the new server's address until the move has finished: an entry at any other address is refused with `this copy was moved to a different server; select that server`. The run finishes the move from the new server alone and says `the move finished on this server; the old server was not told, so its stopped copy stays there until you remove it by hand`. If the new server had not taken over yet, the run refuses with `the configured server holds a copy that has not taken over yet: finish the move from the old server`: only the old server can finish that move or give it up.
+
+**If the old server comes back** after you finished the move that way, its stopped copy still waits for the new server's seal, and `--cleanup` refuses it until it has one. Point the entry back at the old server with `context add` and its old URL, and run `migrate` with the same `--host` (or `--server`) and `--listen` you used for the move. It delivers the seal the new server stored and points the entry at the new server again. Then run `migrate --cleanup` against the old server.
+
+Do not restore either server from a VM snapshot taken during a move; finish or abort the move first.
 
 **The next deploy** of a Compose app recreates each of its services once, because the moved containers were started from the pinned digests; until then drift reports those services. For a stateful Compose app that deploy needs `--allow-recreate` from an admin, once.
 
