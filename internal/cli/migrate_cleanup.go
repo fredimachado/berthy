@@ -16,7 +16,8 @@ import (
 
 // The fixed texts of kedgr migrate --cleanup (plan-39 slice 9, C39-15).
 const (
-	cleanupKeptVolume = "kept: this volume was replaced after the move"
+	cleanupKeptVolume  = "kept: this volume was replaced after the move"
+	cleanupKeptUnknown = "could not read which volumes the purge kept, so nothing was removed: run kedgr migrate --cleanup again"
 )
 
 func cleanupNothing(id scope.ID) string {
@@ -134,10 +135,23 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 		return setup.StatusOK, "the move finished and its volumes are gone", nil
 	}}
 	steps := []setup.Step{check, {Name: "purge", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
-		if !purge {
-			return setup.StatusSkipped, "the move's volumes were already removed", nil
+		status, detail := setup.StatusSkipped, "the move's volumes were already removed"
+		if purge {
+			if s.DryRun {
+				return setup.StatusWouldChange, "would remove the volumes the move copied", nil
+			}
+			if err := c.agent(found.Listen).purge(ctx, found.Probe.Handoff.Attempt); err != nil {
+				return "", "", err
+			}
+			status, detail = setup.StatusChanged, "removed the volumes the move copied"
 		}
-		return c.purge(ctx, s, found)
+		// The cleared move names the volumes the purge kept, also after a lost purge answer; the record keeps them once
+		// the state is gone (review S9-F4).
+		var err error
+		if moved.Kept, err = c.keptVolumes(ctx, found); err != nil {
+			return "", "", err
+		}
+		return status, detail, nil
 	}}}
 	if !c.steps(ctx, c.s, steps) {
 		return false
@@ -184,23 +198,24 @@ func (c *cleanupRun) completed(ctx context.Context, found setup.CleanupCopy) err
 	return nil
 }
 
-// purge asks the old server's agent to remove the volumes the move copied, then lists those it kept.
-func (c *cleanupRun) purge(ctx context.Context, s *setup.Session, found setup.CleanupCopy) (string, string, error) {
-	if s.DryRun {
-		return setup.StatusWouldChange, "would remove the volumes the move copied", nil
+// keptVolumes reads from the old server's agent the volumes the cleared move kept. Anything but the cleared move of the
+// attempt the state names is refused, before cleanup removes anything.
+func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) ([]string, error) {
+	st, err := c.agent(found.Listen).status(ctx, false)
+	if err != nil || st.Side != "source" || st.Phase != "cleared" || st.Attempt != found.Probe.Handoff.Attempt {
+		return nil, errors.New(cleanupKeptUnknown)
 	}
-	a := c.agent(found.Listen)
-	if err := a.purge(ctx, found.Probe.Handoff.Attempt); err != nil {
-		return "", "", err
-	}
-	if st, err := a.status(ctx, false); err == nil {
-		for _, v := range st.Volumes {
-			if v.Status == state.VolumeForeign {
-				c.lines = append(c.lines, "volume "+v.Name+" "+cleanupKeptVolume)
-			}
+	kept := []string{}
+	for _, v := range st.Volumes {
+		if v.Status != state.VolumeForeign {
+			continue
 		}
+		if !setup.ValidKeptVolume(v.Name) {
+			return nil, errors.New(cleanupKeptUnknown)
+		}
+		kept = append(kept, v.Name)
 	}
-	return setup.StatusChanged, "removed the volumes the move copied", nil
+	return kept, nil
 }
 
 // remove runs the removal steps after the cleanup's own connect, on a session of their own that keeps the login and
@@ -208,6 +223,9 @@ func (c *cleanupRun) purge(ctx context.Context, s *setup.Session, found setup.Cl
 func (c *cleanupRun) remove(ctx context.Context, steps []setup.Step, moved *setup.MovedCopy) bool {
 	if len(steps) > 0 && steps[0].Name == "connect" {
 		steps = steps[1:]
+	}
+	for _, name := range moved.Kept {
+		c.lines = append(c.lines, "volume "+name+" "+cleanupKeptVolume)
 	}
 	s := &setup.Session{R: c.s.R, Opts: c.s.Opts, DryRun: c.s.DryRun, Log: c.s.Log, Login: c.s.Login, Cleanup: moved}
 	return c.steps(ctx, s, steps)

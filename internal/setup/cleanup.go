@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strconv"
 
 	"kedgr/internal/agentclient"
@@ -60,16 +61,32 @@ done
 // MovedCopy is what kedgr migrate --cleanup writes into the record of the removal or decommission it starts, so that a
 // cleanup cut short resumes only as a cleanup (review S9-F1, S9-F2): the attempt of the move that cleared the copy, and the
 // old agent's listen address from agent.json, normalised, taken before a decommission retires agent.json. A resumed
-// cleanup checks the local CLI entry against that address.
+// cleanup checks the local CLI entry against that address. Kept are the volumes the purge kept, which the cleared move
+// names until the state that holds it is removed (review S9-F4).
 type MovedCopy struct {
 	Attempt string
 	Listen  string
+	Kept    []string // never nil
 }
 
 func (m MovedCopy) valid() bool {
 	listen, err := NormalListen(m.Listen)
-	return ValidMoveAttempt(m.Attempt) && err == nil && listen == m.Listen && api.ValidAgentAddr(listen)
+	if !ValidMoveAttempt(m.Attempt) || err != nil || listen != m.Listen || !api.ValidAgentAddr(listen) || m.Kept == nil {
+		return false
+	}
+	for _, name := range m.Kept {
+		if !ValidKeptVolume(name) {
+			return false
+		}
+	}
+	return true
 }
+
+// keptVolume is a Docker volume name.
+var keptVolume = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+
+// ValidKeptVolume reports whether name, a volume an agent says the purge kept, is a Docker volume name a record may hold.
+func ValidKeptVolume(name string) bool { return keptVolume.MatchString(name) }
 
 // NormalListen is listen, an address from agent.json, as the ADDRESS:PORT a cleanup records and compares an entry with.
 func NormalListen(listen string) (string, error) {
@@ -107,7 +124,7 @@ func RecordedCleanup(ctx context.Context, s *Session, kind string) (*MovedCopy, 
 		if rec == nil {
 			return nil, errors.New("could not read the cleanup records")
 		}
-		return &MovedCopy{Attempt: rec.Attempt, Listen: rec.Listen}, nil
+		return &MovedCopy{Attempt: rec.Attempt, Listen: rec.Listen, Kept: rec.Kept}, nil
 	case CleanupRemoval:
 		rec, err := readRemovalRecord(ctx, s.R, id)
 		if err != nil {
@@ -133,6 +150,7 @@ func (s *Session) checkMovedCopy(attempt, listen string) (*MovedCopy, error) {
 		return nil, errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
 	}
 	moved := *c
+	moved.Kept = append([]string{}, c.Kept...)
 	return &moved, nil
 }
 

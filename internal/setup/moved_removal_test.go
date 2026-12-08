@@ -27,7 +27,7 @@ func handoffLineOf(t *testing.T, phase state.HandoffPhase, side state.HandoffSid
 
 func runRemovalSteps(r *removalRunner, opts Options, steps []Step) ([]StepResult, bool) {
 	var got []StepResult
-	s := &Session{R: r, Opts: opts, Cleanup: &MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710"}}
+	s := &Session{R: r, Opts: opts, Cleanup: &MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{}}}
 	ok := Run(context.Background(), s, steps, func(res StepResult) { got = append(got, res) })
 	return got, ok
 }
@@ -144,9 +144,9 @@ func TestMovedRemovalRecordsTheCleanup(t *testing.T) {
 	const refused = "the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again"
 	for name, moved := range map[string]*MovedCopy{
 		"no cleanup":             nil,
-		"another attempt":        {Attempt: "00112233445566aa", Listen: "127.0.0.1:7710"},
-		"another listen":         {Attempt: movedAttempt, Listen: "127.0.0.1:7711"},
-		"an unnormalised listen": {Attempt: movedAttempt, Listen: "[::ffff:127.0.0.1]:7710"},
+		"another attempt":        {Attempt: "00112233445566aa", Listen: "127.0.0.1:7710", Kept: []string{}},
+		"another listen":         {Attempt: movedAttempt, Listen: "127.0.0.1:7711", Kept: []string{}},
+		"an unnormalised listen": {Attempt: movedAttempt, Listen: "[::ffff:127.0.0.1]:7710", Kept: []string{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, opts := newRemovalRunner(t)
@@ -168,17 +168,26 @@ func TestMovedRemovalRecordsTheCleanup(t *testing.T) {
 		t.Fatalf("check: %s", statuses(got))
 	}
 	var rec removal
-	if err := decodeRemovalRecord(r.record, &rec); err != nil || rec.Moved == nil ||
-		*rec.Moved != (MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710"}) {
+	if err := decodeRemovalRecord(r.record, &rec); err != nil || rec.Moved == nil || rec.Moved.Attempt != movedAttempt ||
+		rec.Moved.Listen != "127.0.0.1:7710" || rec.Moved.Kept == nil {
 		t.Fatalf("record %s: %+v, %v", r.record, rec.Moved, err)
 	}
 	for name, edit := range map[string]func(string) string{
-		"null":          func(s string) string { return strings.Replace(s, `"Moved":{`, `"Moved":null,"x":{`, 1) },
+		"null": func(s string) string {
+			before, _, _ := strings.Cut(s, `"Moved":{`)
+			return before + `"Moved":null}`
+		},
 		"bad attempt":   func(s string) string { return strings.Replace(s, movedAttempt, "zz", 1) },
 		"bad listen":    func(s string) string { return strings.Replace(s, "127.0.0.1:7710", "0.0.0.0:7710", 1) },
+		"null kept":     func(s string) string { return strings.Replace(s, `"Kept":[]`, `"Kept":null`, 1) },
+		"bad kept":      func(s string) string { return strings.Replace(s, `"Kept":[]`, `"Kept":["a b"]`, 1) },
 		"mapped listen": func(s string) string { return strings.Replace(s, "127.0.0.1:7710", "[::ffff:127.0.0.1]:7710", 1) },
 	} {
-		if err := decodeRemovalRecord([]byte(edit(string(r.record))), &removal{}); err == nil {
+		edited := edit(string(r.record))
+		if edited == string(r.record) {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		if err := decodeRemovalRecord([]byte(edited), &removal{}); err == nil {
 			t.Errorf("%s: a record with a %s cleanup part decoded", name, name)
 		}
 	}

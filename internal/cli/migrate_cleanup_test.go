@@ -415,3 +415,64 @@ func TestCleanupResumeRechecksTheEntry(t *testing.T) {
 		})
 	}
 }
+
+// The volumes the purge kept are named even when the purge's answer is lost or the state that holds them is gone by the
+// retry: cleanup reads them from the cleared move before it removes anything, keeps them in its record, and refuses
+// rather than finish without them (review S9-F4).
+func TestCleanupNamesKeptVolumes(t *testing.T) {
+	const kept = "volume shop-dev-cache " + cleanupKeptVolume
+	for _, last := range []bool{false, true} {
+		t.Run(fmt.Sprintf("last=%v purge answer lost", last), func(t *testing.T) {
+			h := newCleanupHarness(t, last)
+			h.agent.drop, h.agent.dropAfter = "POST handoff/purge", true
+			if code, _ := h.run(); code != 1 {
+				t.Fatalf("the cut cleanup exited %d", code)
+			}
+			code, r := h.run()
+			if code != 0 || !slices.Contains(r.Messages, kept) {
+				t.Fatalf("retry: exit %d, messages %q, %s", code, r.Messages, failure(r))
+			}
+			h.converged(last)
+		})
+		t.Run(fmt.Sprintf("last=%v state removed before the retry", last), func(t *testing.T) {
+			h := newCleanupHarness(t, last)
+			h.agent.drop, h.agent.dropAfter = "POST handoff/purge", true
+			if code, _ := h.run(); code != 1 {
+				t.Fatalf("the cut cleanup exited %d", code)
+			}
+			// The retry is cut after it removed the state, which the agent's answer came from.
+			stateAt := 6
+			if last {
+				stateAt = 4
+			}
+			h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = stateAt })
+			if code, r := h.run(); code != 1 || !strings.Contains(h.serverSnapshot(), `db false`) {
+				t.Fatalf("the second run: exit %d, %s; %s", code, failure(r), h.serverSnapshot())
+			}
+			h.agent.locked(func() { h.agent.down = true })
+			code, r := h.run()
+			if code != 0 || !slices.Contains(r.Messages, kept) {
+				t.Fatalf("the last retry: exit %d, messages %q, %s", code, r.Messages, failure(r))
+			}
+			h.converged(last)
+		})
+		t.Run(fmt.Sprintf("last=%v the read after the purge fails", last), func(t *testing.T) {
+			h := newCleanupHarness(t, last)
+			purged := h.agent.onPurge
+			h.agent.onPurge = func() { purged(); h.agent.down = true }
+			code, r := h.run()
+			if code != 1 || failure(r) != "purge: could not read which volumes the purge kept, so nothing was removed: run kedgr migrate --cleanup again" {
+				t.Fatalf("exit %d, failure %q", code, failure(r))
+			}
+			if m := h.serverSnapshot(); !strings.Contains(m, "mutations []") {
+				t.Fatalf("the server changed without the kept volumes: %s", m)
+			}
+			h.agent.locked(func() { h.agent.down = false })
+			code, r = h.run()
+			if code != 0 || !slices.Contains(r.Messages, kept) {
+				t.Fatalf("retry: exit %d, messages %q, %s", code, r.Messages, failure(r))
+			}
+			h.converged(last)
+		})
+	}
+}
