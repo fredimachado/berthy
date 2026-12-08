@@ -153,6 +153,10 @@ type Session struct {
 	// Log records what the run sends, for --verbose. Nil when the run is not verbose.
 	Log *CommandLog
 
+	// Cleanup is what kedgr migrate --cleanup records with the removal or decommission it starts (MovedCopy). Their check
+	// steps refuse to start a record without it.
+	Cleanup *MovedCopy
+
 	// dryToken is set in a dry run when the run would make an admin token: a real run then checks with that token.
 	dryToken bool
 	// freshDocker is set in a dry run when Docker is missing: later steps then assume the Docker the install would leave.

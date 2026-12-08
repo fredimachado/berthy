@@ -198,7 +198,7 @@ func decomOpts() Options {
 
 // runDecommission runs DecommissionSteps and returns the session, the step that failed and its text.
 func runDecommission(d *decomServer, dry bool) (*Session, string, string) {
-	s := &Session{R: d, Opts: decomOpts(), DryRun: dry}
+	s := &Session{R: d, Opts: decomOpts(), DryRun: dry, Cleanup: &MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710"}}
 	var step, detail string
 	Run(context.Background(), s, DecommissionSteps(), func(r StepResult) {
 		if r.Status == StatusFailed {
@@ -567,5 +567,37 @@ func TestDecommissionRecordDecodesStrictly(t *testing.T) {
 				t.Fatalf("decoded %s", bad)
 			}
 		})
+	}
+}
+
+// A decommission starts its record only for the copy the cleanup checked, and the record keeps the old agent's listen
+// address, which a resumed cleanup checks the local entry against once agent.json is retired (review S9-F2).
+func TestDecommissionRecordsTheCleanup(t *testing.T) {
+	for name, moved := range map[string]*MovedCopy{
+		"no cleanup":      nil,
+		"another attempt": {Attempt: "00112233445566aa", Listen: "127.0.0.1:7710"},
+		"another listen":  {Attempt: movedAttempt, Listen: "127.0.0.2:7710"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDecomServer(t)
+			s := &Session{R: d, Opts: decomOpts(), Cleanup: moved}
+			var failed string
+			Run(context.Background(), s, DecommissionSteps(), func(r StepResult) {
+				if r.Status == StatusFailed {
+					failed = r.Step + ": " + r.Detail
+				}
+			})
+			if failed != "check: the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again" {
+				t.Fatalf("failed %q", failed)
+			}
+			d.checkMutations("")
+		})
+	}
+	d := newDecomServer(t)
+	d.lose = "# stop agent service"
+	runDecommission(d, false)
+	rec, err := decodeDecommissionRecord(d.record)
+	if err != nil || rec.Attempt != movedAttempt || rec.Listen != "127.0.0.1:7710" {
+		t.Fatalf("record %s: %+v, %v", d.record, rec, err)
 	}
 }

@@ -24,6 +24,7 @@ type decommission struct {
 	NextIdentity, PrevIdentity *fileIdentity // nil: absent at check
 	KeyID                      string        // the state's key id, from the probe
 	Attempt                    string        // the cleared handoff's attempt
+	Listen                     string        // the agent's listen address from agent.json, normalised (MovedCopy)
 	RetiredPath                string        // where the config step moves agent.json
 	Created                    time.Time
 }
@@ -83,9 +84,13 @@ func checkDecommission(ctx context.Context, s *Session) (string, string, error) 
 	if err != nil {
 		return "", "", err
 	}
+	moved, err := s.checkMovedCopy(p.Handoff.Attempt, cfg.Listen)
+	if err != nil {
+		return "", "", err
+	}
 	now := s.Opts.now()
 	rec := decommission{ID: id, ConfigSHA: configDigest(s.existingRaw), StateDir: h.StateDir, KeyFile: h.KeyFile,
-		KeyID: p.KeyID, Attempt: p.Handoff.Attempt, RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
+		KeyID: p.KeyID, Attempt: moved.Attempt, Listen: moved.Listen, RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
 	seen, err := inspectRemovalPaths(ctx, s.R, rec.purge(), *cfg)
 	if err != nil {
 		return "", "", err
@@ -322,7 +327,7 @@ func decodeDecommissionRecord(raw []byte) (decommission, error) {
 		return rec, invalid
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 12 {
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 13 {
 		return rec, invalid
 	}
 	for name, value := range fields {
@@ -346,7 +351,7 @@ func decodeDecommissionRecord(raw []byte) (decommission, error) {
 	id := rec.ID
 	if !scope.ValidProject(id.Project) || !scope.ValidEnvironment(id.Environment) || id.CheckLength() != nil ||
 		!removalPathOK(rec.StateDir) || !removalPathOK(rec.KeyFile) || !validHexID(rec.ConfigSHA) ||
-		!keyIDPattern.MatchString(rec.KeyID) || !ValidMoveAttempt(rec.Attempt) || rec.Created.IsZero() {
+		!keyIDPattern.MatchString(rec.KeyID) || !(MovedCopy{Attempt: rec.Attempt, Listen: rec.Listen}).valid() || rec.Created.IsZero() {
 		return rec, invalid
 	}
 	return rec, nil

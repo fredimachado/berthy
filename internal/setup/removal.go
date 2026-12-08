@@ -86,8 +86,23 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 	if err != nil {
 		return "", "", err
 	}
+	// A record says which command started the removal, and only that command finishes it (review S9-F1).
+	switch {
+	case pending != nil && s.movedRemoval && pending.Moved == nil:
+		return "", "", OrdinaryRemovalPending(id)
+	case pending != nil && !s.movedRemoval && pending.Moved != nil:
+		return "", "", CleanupRemovalPending(id)
+	}
+	var moved *MovedCopy
+	if pending != nil {
+		moved = pending.Moved
+	}
 	if h := s.hosted(); s.movedRemoval && h != nil && pending == nil {
-		if err := s.requireClearedCopy(ctx, id, h.StateDir); err != nil {
+		p, err := s.clearedCopy(ctx, id, h.StateDir)
+		if err != nil {
+			return "", "", err
+		}
+		if moved, err = s.checkMovedCopy(p.Handoff.Attempt, cfg.Listen); err != nil {
 			return "", "", err
 		}
 	}
@@ -128,7 +143,7 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 		return "", "", err
 	}
 	rec := removal{ID: id, StateDir: target.StateDir, KeyFile: target.KeyFile, Network: target.Network,
-		OriginalSHA: generation, CandidateSHA: configDigest(candidate)}
+		OriginalSHA: generation, CandidateSHA: configDigest(candidate), Moved: moved}
 	if !purge {
 		if pending == nil || refreshRecord {
 			rec.Archive = rec.StateDir + ".removed-" + s.Opts.now().Format(removalTime)

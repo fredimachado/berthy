@@ -46,15 +46,22 @@ type cleanupRun struct {
 // run returns whether the cleanup finished, or found nothing to clean up.
 func (c *cleanupRun) run(ctx context.Context) bool {
 	kind := ""
+	var recorded *setup.MovedCopy
 	records := setup.Step{Name: "records", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
 		var err error
 		if kind, err = setup.PendingCleanup(ctx, s); err != nil {
 			return "", "", err
 		}
-		switch kind {
-		case setup.CleanupDecommission:
+		if recorded, err = setup.RecordedCleanup(ctx, s, kind); err != nil {
+			return "", "", err
+		}
+		switch {
+		case kind == setup.CleanupRemoval && recorded == nil:
+			// kedgr setup --remove started this removal, and only it finishes one (review S9-F1).
+			return "", "", setup.OrdinaryRemovalPending(c.id)
+		case kind == setup.CleanupDecommission:
 			return setup.StatusOK, "resuming the recorded decommission", nil
-		case setup.CleanupRemoval:
+		case kind == setup.CleanupRemoval:
 			return setup.StatusOK, "resuming the recorded removal", nil
 		}
 		return setup.StatusOK, "no cleanup is pending", nil
@@ -62,11 +69,22 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 	if !c.steps(ctx, c.s, []setup.Step{setup.ConnectStep(), records}) {
 		return false
 	}
-	switch kind {
-	case setup.CleanupDecommission:
-		return c.remove(ctx, setup.DecommissionSteps())
-	case setup.CleanupRemoval:
-		return c.remove(ctx, setup.MovedRemovalSteps())
+	if recorded != nil {
+		// The local entry is checked again on every resume, against the address the record holds: agent.json may be
+		// retired by now (review S9-F2).
+		entry := setup.Step{Name: "entry", Run: func(_ context.Context, s *setup.Session) (string, string, error) {
+			if err := setup.CheckCleanupEntry(s.Opts, recorded.Listen); err != nil {
+				return "", "", err
+			}
+			return setup.StatusOK, "the local CLI configuration does not point at this server", nil
+		}}
+		if !c.steps(ctx, c.s, []setup.Step{entry}) {
+			return false
+		}
+		if kind == setup.CleanupDecommission {
+			return c.remove(ctx, setup.DecommissionSteps(), recorded)
+		}
+		return c.remove(ctx, setup.MovedRemovalSteps(), recorded)
 	}
 	var found setup.CleanupCopy
 	nothing := false
@@ -92,12 +110,17 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 		return true
 	}
 	purge := false
+	// What the removal or decommission records, so that a cut cleanup resumes as one (review S9-F1, S9-F2).
+	moved := &setup.MovedCopy{Attempt: found.Probe.Handoff.Attempt}
 	check := setup.Step{Name: "check", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
 		var err error
 		if purge, err = cleanupDecision(c.id, found.Probe); err != nil {
 			return "", "", err
 		}
 		if err := setup.CheckCleanupEntry(s.Opts, found.Listen); err != nil {
+			return "", "", err
+		}
+		if moved.Listen, err = setup.NormalListen(found.Listen); err != nil {
 			return "", "", err
 		}
 		if purge {
@@ -125,9 +148,9 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 		return true
 	}
 	if found.OnlyHosted {
-		return c.remove(ctx, setup.DecommissionSteps())
+		return c.remove(ctx, setup.DecommissionSteps(), moved)
 	}
-	return c.remove(ctx, setup.MovedRemovalSteps())
+	return c.remove(ctx, setup.MovedRemovalSteps(), moved)
 }
 
 // cleanupDecision says, from what the state says of the move, whether the volumes are to be purged first; it refuses a
@@ -180,12 +203,13 @@ func (c *cleanupRun) purge(ctx context.Context, s *setup.Session, found setup.Cl
 	return setup.StatusChanged, "removed the volumes the move copied", nil
 }
 
-// remove runs the removal steps after the cleanup's own connect, on a session of their own that keeps the login.
-func (c *cleanupRun) remove(ctx context.Context, steps []setup.Step) bool {
+// remove runs the removal steps after the cleanup's own connect, on a session of their own that keeps the login and
+// records moved with what it starts.
+func (c *cleanupRun) remove(ctx context.Context, steps []setup.Step, moved *setup.MovedCopy) bool {
 	if len(steps) > 0 && steps[0].Name == "connect" {
 		steps = steps[1:]
 	}
-	s := &setup.Session{R: c.s.R, Opts: c.s.Opts, DryRun: c.s.DryRun, Log: c.s.Log, Login: c.s.Login}
+	s := &setup.Session{R: c.s.R, Opts: c.s.Opts, DryRun: c.s.DryRun, Log: c.s.Log, Login: c.s.Login, Cleanup: moved}
 	return c.steps(ctx, s, steps)
 }
 

@@ -73,7 +73,11 @@ func decodeRemovalRecord(raw []byte, rec *removal) error {
 		return invalid
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 13 {
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return invalid
+	}
+	// A removal kedgr migrate --cleanup started has one key more, Moved.
+	if _, moved := fields["Moved"]; len(fields) != 13 && (!moved || len(fields) != 14) {
 		return invalid
 	}
 	for name, value := range fields {
@@ -94,6 +98,9 @@ func decodeRemovalRecord(raw []byte, rec *removal) error {
 		!validHexID(rec.OriginalSHA) || !validHexID(rec.CandidateSHA) || rec.OriginalSHA == rec.CandidateSHA ||
 		(rec.Network != "" && !manifest.ValidNetwork(rec.Network)) ||
 		(rec.NetworkID != "" && (rec.Network == "" || !swarmNetworkID.MatchString(rec.NetworkID))) {
+		return invalid
+	}
+	if rec.Moved != nil && (!rec.Moved.valid() || rec.Archive != "") {
 		return invalid
 	}
 	if rec.Archive != "" {

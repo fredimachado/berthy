@@ -309,3 +309,109 @@ func TestCleanupRefusesAPartialCopy(t *testing.T) {
 		})
 	}
 }
+
+// setupRemove runs kedgr setup --remove --purge's steps on the harness's server, the answer of its lose-th mutation lost
+// (0: none), and returns the failed step and its text.
+func (h *cleanupHarness) setupRemove(lose int) string {
+	h.t.Helper()
+	h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = lose })
+	s := &setup.Session{R: h.srv, Opts: setup.Options{Project: "shop", Env: "dev", CLIConfig: h.config}}
+	failed := ""
+	setup.Run(context.Background(), s, setup.RemovalSteps(true), func(r setup.StepResult) {
+		if r.Status == setup.StatusFailed {
+			failed = r.Step + ": " + r.Detail
+		}
+	})
+	return failed
+}
+
+// serverSnapshot is what a refused run must leave as it was: the records, the environment's files and state, the agent
+// configuration, the service, and the mutations so far.
+func (h *cleanupHarness) serverSnapshot() string {
+	h.t.Helper()
+	var snap string
+	h.srv.Locked(func(s *setuptest.Server) {
+		snap = fmt.Sprintf("removal %q decom %q state %q key %q db %v config %q retired %q active %v enabled %v mutations %q",
+			s.RemovalRecord, s.DecomRecord, s.StateID, s.KeyID, s.StateDB, s.Config, s.Retired, s.Active, s.Enabled, s.Mutations)
+	})
+	return snap
+}
+
+// A removal record kedgr setup --remove wrote is not a cleanup's: cleanup refuses it and touches nothing, so an
+// environment that never moved keeps its state and key (review S9-F1).
+func TestCleanupRefusesAnOrdinaryRemoval(t *testing.T) {
+	h := newCleanupHarness(t, false)
+	// The environment never moved, and kedgr setup --remove --purge was cut after it wrote its record.
+	h.srv.Locked(func(s *setuptest.Server) {
+		s.Handoff = state.HandoffProbe{KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}
+	})
+	if failed := h.setupRemove(1); !strings.HasPrefix(failed, "check: ") {
+		t.Fatalf("the cut removal failed at %q", failed)
+	}
+	before := h.serverSnapshot()
+	if !strings.Contains(before, `mutations ["removal record"]`) {
+		t.Fatalf("the cut removal left %s", before)
+	}
+	code, r := h.run()
+	const want = "records: an unfinished kedgr setup --remove of shop/dev is recorded on this server: finish it with kedgr setup --remove"
+	if code != 1 || failure(r) != want {
+		t.Fatalf("exit %d, failure %q", code, failure(r))
+	}
+	if after := h.serverSnapshot(); after != before || len(h.agent.requests()) != 0 {
+		t.Fatalf("the refused cleanup changed the server:\n%s\n%s\nagent requests %q", before, after, h.agent.requests())
+	}
+}
+
+// kedgr setup --remove refuses a removal record a cleanup wrote, and changes nothing: only cleanup finishes it (review
+// S9-F1).
+func TestSetupRemoveRefusesACleanupRecord(t *testing.T) {
+	h := newCleanupHarness(t, false)
+	h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = 1 }) // the cleanup's removal record
+	if code, _ := h.run(); code != 1 {
+		t.Fatalf("the cut cleanup exited %d", code)
+	}
+	before := h.serverSnapshot()
+	const want = "check: kedgr migrate --cleanup started removing shop/dev from this server: finish it with kedgr migrate --cleanup"
+	if failed := h.setupRemove(0); failed != want {
+		t.Fatalf("setup --remove failed at %q, want %q", failed, want)
+	}
+	if after := h.serverSnapshot(); after != before {
+		t.Fatalf("the refused removal changed the server:\n%s\n%s", before, after)
+	}
+}
+
+// A cleanup resumed from its record checks the local CLI entry again, against the address the record holds, before any
+// change: agent.json may be retired by then. With the entry fixed, the retry converges (review S9-F2).
+func TestCleanupResumeRechecksTheEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last bool
+		lose int // the server mutation whose answer the first run loses
+	}{
+		{"removal record", false, 1},
+		{"decommission record", true, 1},
+		{"decommission after agent.json is retired", true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCleanupHarness(t, tc.last)
+			h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = tc.lose })
+			if code, r := h.run(); code != 1 {
+				t.Fatalf("the cut cleanup exited %d: %+v", code, r)
+			}
+			h.entry("http://" + h.agent.addr())
+			before := h.serverSnapshot()
+			code, r := h.run()
+			if code != 1 || failure(r) != "entry: "+setup.ErrEntryNamesThisServer.Error() {
+				t.Fatalf("exit %d, failure %q", code, failure(r))
+			}
+			if after := h.serverSnapshot(); after != before {
+				t.Fatalf("the refused retry changed the server:\n%s\n%s", before, after)
+			}
+			h.entry("http://10.0.0.9:7710")
+			if code, r := h.run(); code != 0 {
+				t.Fatalf("the retry with the new server's entry failed: %s", failure(r))
+			}
+			h.converged(tc.last)
+		})
+	}
+}

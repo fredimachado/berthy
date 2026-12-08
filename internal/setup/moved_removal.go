@@ -28,14 +28,8 @@ func MovedRemovalSteps() []Step {
 	return steps
 }
 
-// requireClearedCopy refuses a moved removal of a copy that a finished move has not cleared (plan-39 §10 A9-4, N39-1).
-func (s *Session) requireClearedCopy(ctx context.Context, id scope.ID, stateDir string) error {
-	_, err := s.clearedCopy(ctx, id, stateDir)
-	return err
-}
-
 // clearedCopy reads the environment's state and returns its probe when a finished move cleared it, and the refusal
-// otherwise.
+// otherwise: a moved removal of a copy that a finished move has not cleared is refused (plan-39 §10 A9-4, N39-1).
 func (s *Session) clearedCopy(ctx context.Context, id scope.ID, stateDir string) (state.HandoffProbe, error) {
 	p, err := s.handoffState(ctx, stateDir)
 	if err != nil {

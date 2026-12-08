@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
 	"kedgr/internal/scope"
 )
 
@@ -54,6 +55,85 @@ done
 		return "", fmt.Errorf("the server holds both %s and %s: keep both and finish the cleanup by hand", decommissionRecordPath(id), removalRecordPath(id))
 	}
 	return "", errors.New("could not read the cleanup records")
+}
+
+// MovedCopy is what kedgr migrate --cleanup writes into the record of the removal or decommission it starts, so that a
+// cleanup cut short resumes only as a cleanup (review S9-F1, S9-F2): the attempt of the move that cleared the copy, and the
+// old agent's listen address from agent.json, normalised, taken before a decommission retires agent.json. A resumed
+// cleanup checks the local CLI entry against that address.
+type MovedCopy struct {
+	Attempt string
+	Listen  string
+}
+
+func (m MovedCopy) valid() bool {
+	listen, err := NormalListen(m.Listen)
+	return ValidMoveAttempt(m.Attempt) && err == nil && listen == m.Listen && api.ValidAgentAddr(listen)
+}
+
+// NormalListen is listen, an address from agent.json, as the ADDRESS:PORT a cleanup records and compares an entry with.
+func NormalListen(listen string) (string, error) {
+	ip, port, err := ParseListen(listen)
+	addr, ok := netip.AddrFromSlice(ip)
+	if err != nil || !ok {
+		// ParseListen's text names --listen; this address comes from agent.json.
+		return "", errors.New("could not read the server's listen address")
+	}
+	return netip.AddrPortFrom(addr.Unmap(), uint16(port)).String(), nil
+}
+
+// OrdinaryRemovalPending refuses a cleanup of an environment whose recorded removal kedgr setup --remove started: that
+// removal never needed a move, so cleanup touches nothing of it (review S9-F1).
+func OrdinaryRemovalPending(id scope.ID) error {
+	return fmt.Errorf("an unfinished kedgr setup --remove of %s is recorded on this server: finish it with kedgr setup --remove", id)
+}
+
+// CleanupRemovalPending refuses kedgr setup --remove of an environment whose recorded removal kedgr migrate --cleanup
+// started: only cleanup knows the moved copy it checked (review S9-F1).
+func CleanupRemovalPending(id scope.ID) error {
+	return fmt.Errorf("kedgr migrate --cleanup started removing %s from this server: finish it with kedgr migrate --cleanup", id)
+}
+
+// RecordedCleanup reads the record PendingCleanup found, kind CleanupDecommission or CleanupRemoval, and returns what the
+// cleanup that wrote it recorded; nil for a removal record that kedgr setup --remove wrote. It changes nothing.
+func RecordedCleanup(ctx context.Context, s *Session, kind string) (*MovedCopy, error) {
+	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
+	switch kind {
+	case CleanupDecommission:
+		rec, err := readDecommissionRecord(ctx, s.R, id)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			return nil, errors.New("could not read the cleanup records")
+		}
+		return &MovedCopy{Attempt: rec.Attempt, Listen: rec.Listen}, nil
+	case CleanupRemoval:
+		rec, err := readRemovalRecord(ctx, s.R, id)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			return nil, errors.New("could not read the cleanup records")
+		}
+		return rec.Moved, nil
+	}
+	return nil, nil
+}
+
+// checkMovedCopy refuses to start a cleanup record unless the cleanup describes this copy: the attempt that cleared it and
+// the listen address agent.json gives now, the one cleanup checked the local entry against.
+func (s *Session) checkMovedCopy(attempt, listen string) (*MovedCopy, error) {
+	addr, err := NormalListen(listen)
+	if err != nil {
+		return nil, err
+	}
+	c := s.Cleanup
+	if c == nil || c.Attempt != attempt || c.Listen != addr || !c.valid() {
+		return nil, errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
+	}
+	moved := *c
+	return &moved, nil
 }
 
 // CleanupCopy is what kedgr migrate --cleanup reads of the old server before it changes anything (plan-39 slice 9 step 3).
@@ -109,13 +189,11 @@ var (
 // which listens at listen (agent.json). The entry's URL is normalised: its host must be an IP literal, its port is 80 when
 // absent, and its path is ignored, so a prefixed URL still matches. No local configuration, or no entry, passes.
 func CheckCleanupEntry(opts Options, listen string) error {
-	ip, port, err := ParseListen(listen)
-	serverIP, ok := netip.AddrFromSlice(ip)
-	if err != nil || !ok {
-		// ParseListen's text names --listen; this address comes from agent.json.
-		return errors.New("could not read the server's listen address")
+	normal, err := NormalListen(listen)
+	if err != nil {
+		return err
 	}
-	server := netip.AddrPortFrom(serverIP.Unmap(), uint16(port))
+	server := netip.MustParseAddrPort(normal)
 	path, err := agentclient.ConfigPath(opts.CLIConfig)
 	if err != nil {
 		// No location is known, so there is no local entry to compare, as in the removal's cli_config step.

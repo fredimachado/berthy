@@ -28,6 +28,9 @@ type removal struct {
 	Archive                    string
 	OriginalSHA, CandidateSHA  string
 	Activated                  bool
+	// Moved is set when kedgr migrate --cleanup started the removal (review S9-F1); an ordinary removal's record has no
+	// such key.
+	Moved *MovedCopy `json:",omitempty"`
 }
 
 func removalPathOK(p string) bool {
