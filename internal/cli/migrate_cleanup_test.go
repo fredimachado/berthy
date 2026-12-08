@@ -550,6 +550,27 @@ func TestCleanupRequiresTheKeptVolumesList(t *testing.T) {
 	}
 }
 
+// A kept volume whose name holds the environment's token is refused before cleanup records anything: a retry from the
+// record would have no token to redact it with. Neither the record nor any report holds the token (review S9-F6 r2).
+func TestCleanupRefusesAKeptVolumeNamingTheToken(t *testing.T) {
+	for _, last := range []bool{false, true} {
+		t.Run(fmt.Sprintf("last=%v", last), func(t *testing.T) {
+			h := newCleanupHarness(t, last)
+			h.agent.locked(func() {
+				h.agent.row.Volumes = append(h.agent.row.Volumes, api.HandoffVolumeStatus{Name: "data-secret-token", Movable: true})
+				h.agent.foreign["data-secret-token"] = true
+			})
+			code, r := h.run() // run fails the test if the output holds the token
+			if code != 1 || failure(r) != "purge: "+cleanupKeptNamesToken {
+				t.Fatalf("exit %d, failure %q", code, failure(r))
+			}
+			if m := h.serverSnapshot(); !strings.Contains(m, "mutations []") || strings.Contains(m, "secret-token") {
+				t.Fatalf("the refused run changed the server: %s", m)
+			}
+		})
+	}
+}
+
 // noEntry leaves the local CLI configuration without shop/dev, or without any file, and the token variable unset.
 func (h *cleanupHarness) noEntry(file bool) {
 	h.t.Helper()

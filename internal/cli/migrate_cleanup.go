@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
@@ -19,7 +20,9 @@ import (
 const (
 	cleanupKeptVolume  = "kept: this volume was replaced after the move"
 	cleanupKeptUnknown = "could not read which volumes the purge kept, so nothing was removed: run kedgr migrate --cleanup again"
-	cleanupNeedsToken  = "cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
+	// A kept volume's name is recorded, and a resumed cleanup has no token to redact it with (review S9-F6 r2).
+	cleanupKeptNamesToken = "the old server's agent named a kept volume that contains this environment's token, so cleanup stopped before removing the environment's state: check the server's volumes by hand"
+	cleanupNeedsToken     = "cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
 	// The local CLI configuration is needed only to infer the project; --project or the manifest's project needs none.
 	cleanupNeedsProject = "cleanup needs the local CLI configuration to find this environment's project, and no location for it is known: give --project, or --config or KEDGR_CONFIG"
 )
@@ -238,6 +241,10 @@ func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) (
 		}
 		if !setup.ValidKeptVolume(v.Name) {
 			return nil, errors.New(cleanupKeptUnknown)
+		}
+		// The name is recorded, and a cleanup resumed from the record has no token to redact it with (review S9-F6 r2).
+		if a.t.Token != "" && strings.Contains(v.Name, a.t.Token) {
+			return nil, errors.New(cleanupKeptNamesToken)
 		}
 		kept = append(kept, v.Name)
 	}
