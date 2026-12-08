@@ -21,7 +21,7 @@ type DialFunc func(ctx context.Context) (net.Conn, error)
 // Handler serves one node: token check, then HelloPath, HostPath, ComposePath (4d), or a Docker request matched against
 // the allowlist. composeRoot is nodeproto.ComposeRoot in production and a temp dir in tests.
 func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) http.Handler {
-	_, _, _ = host, compose, composeRoot // not served by this build: a request for them is not a route
+	_, _ = compose, composeRoot // 4d runs Compose; until then a Compose request is not a route
 	// Every request to Docker gets its own connection, so nothing stays open on the socket between requests.
 	transport := &http.Transport{
 		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return docker(ctx) },
@@ -29,7 +29,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		// The proxy forwards bytes as Docker sent them; the transport must not ask for or undo compression.
 		DisableCompression: true,
 	}
-	n := &node{digest: []byte(f.TokenDigest), allow: allow}
+	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: &http.Client{Transport: transport}, host: host}
 	n.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "docker", "docker"
@@ -44,12 +44,22 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 type node struct {
 	digest []byte
 	allow  nodeproto.Allowlist
+	docker *http.Client
+	host   metrics.HostReader
 	proxy  *httputil.ReverseProxy
 }
 
 func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !n.authorized(r) {
 		refuse(w, http.StatusUnauthorized, nodeproto.FaultToken)
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.EscapedPath() == nodeproto.HelloPath && r.URL.RawQuery == "":
+		n.hello(w, r)
+		return
+	case r.Method == http.MethodGet && r.URL.EscapedPath() == nodeproto.HostPath && r.URL.RawQuery == "":
+		writeJSON(w, http.StatusOK, n.host.Read(r.Context()))
 		return
 	}
 	if _, _, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r)); !ok {
@@ -90,6 +100,28 @@ func upgrades(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// hello answers the node's protocol and the Swarm node ID of its daemon. When Docker cannot be read it answers 502 with
+// an empty body.
+func (n *node) hello(w http.ResponseWriter, r *http.Request) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://docker/v1.44/info", nil)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	resp, err := n.docker.Do(req)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	var info struct{ Swarm struct{ NodeID string } }
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, nodeproto.Hello{Protocol: nodeproto.Protocol, NodeID: info.Swarm.NodeID})
 }
 
 func refuse(w http.ResponseWriter, status int, fault nodeproto.Fault) {

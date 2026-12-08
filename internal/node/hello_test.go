@@ -1,0 +1,66 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"testing"
+
+	"kedgr/internal/metrics"
+	"kedgr/internal/nodeproto"
+	"kedgr/internal/strictjson"
+)
+
+func TestNodeHelloNamesItsNode(t *testing.T) {
+	docker := newFakeDocker(t)
+	h := newTestHandler(t, docker.dial, fakeHost{})
+	w := serve(h, "GET", nodeproto.HelloPath, authorized())
+	var hello nodeproto.Hello
+	if err := strictjson.Unmarshal(w.Body.Bytes(), &hello); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("hello: %d %s %v", w.Code, w.Body, err)
+	}
+	if hello != (nodeproto.Hello{Protocol: 1, NodeID: "abcdefghijklmnopqrstuvwxy"}) {
+		t.Fatalf("hello %+v", hello)
+	}
+	if got := docker.requests(); len(got) != 1 || got[0].URI != "/v1.44/info" {
+		t.Fatalf("Docker received %+v", got)
+	}
+
+	for name, c := range map[string]struct {
+		status int
+		info   string
+	}{
+		"Docker failing":     {http.StatusInternalServerError, `{"message":"boom"}`},
+		"an unreadable info": {http.StatusOK, `{"Swarm":`},
+	} {
+		docker.mu.Lock()
+		docker.infoStatus, docker.info = c.status, c.info
+		docker.mu.Unlock()
+		if w := serve(h, "GET", nodeproto.HelloPath, authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
+			t.Errorf("%s: %d %q", name, w.Code, w.Body)
+		}
+	}
+
+	unreachable := newTestHandler(t, func(context.Context) (net.Conn, error) { return nil, errors.New("no socket") }, fakeHost{})
+	if w := serve(unreachable, "GET", nodeproto.HelloPath, authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
+		t.Errorf("Docker unreachable: %d %q", w.Code, w.Body)
+	}
+}
+
+func TestNodeHostAnswersItsSample(t *testing.T) {
+	docker := newFakeDocker(t)
+	total := uint64(4096)
+	h := newTestHandler(t, docker.dial, fakeHost{metrics.Host{MemoryTotal: &total, Load: []float64{0.5}}})
+	w := serve(h, "GET", nodeproto.HostPath, authorized())
+	var host metrics.Host
+	if err := strictjson.Unmarshal(w.Body.Bytes(), &host); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("host: %d %s %v", w.Code, w.Body, err)
+	}
+	if host.MemoryTotal == nil || *host.MemoryTotal != total || len(host.Load) != 1 || host.Load[0] != 0.5 {
+		t.Fatalf("host %+v", host)
+	}
+	if got := docker.requests(); len(got) != 0 {
+		t.Fatalf("Docker received %+v", got)
+	}
+}
