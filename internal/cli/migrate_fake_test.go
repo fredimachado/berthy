@@ -458,6 +458,11 @@ func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) 
 	f.operation(w, "park", "", requestID, !f.failPark)
 }
 
+// finishPark is the last state write of the park holdPark keeps running: the row is parked while the operation still runs
+// and holds the lock, as the agent commits the phase before its worker releases the lock (review S8-F12, second round).
+// The caller holds f's lock.
+func (f *fakeMoveAgent) finishPark() { f.row.Phase = "parked" }
+
 // releasePark ends the park holdPark keeps running: the row is parked, the operation succeeded and the lock is free. The
 // caller holds f's lock.
 func (f *fakeMoveAgent) releasePark() {

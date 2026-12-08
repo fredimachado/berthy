@@ -467,6 +467,9 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 		second    bool // the source is the sealed arrival of an earlier move, A to B, and this run moves it on, B to C
 		hold      bool // the park keeps running, holding the deploy lock, until recovery's first pause releases it
 		elsewhere bool // the source's park records another destination than the one this run asked for
+		// With hold: the park has committed parked when the request is cut, and still holds the lock until recovery's first
+		// pause releases it.
+		parkedHeld bool
 	}
 	var cases []cutCase
 	for side, calls := range [][]string{upTo(probe.src.requests(), "POST handoff/retire"), upTo(probe.dst.requests(), "GET handoff/inventory")} {
@@ -502,7 +505,11 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 	}
 	cases = append(cases,
 		cutCase{name: "park still running when its poll is interrupted", at: pollAfter(probe.src.requests(), len(upTo(probe.src.requests(), "POST handoff/park"))), hold: true},
-		cutCase{name: "park still running on a second move", at: pollAfter(second.src.requests(), srcPark), second: true, hold: true})
+		cutCase{name: "park still running on a second move", at: pollAfter(second.src.requests(), srcPark), second: true, hold: true},
+		// The park has committed parked and still holds the lock: the phase does not say the park ended (review S8-F12,
+		// second round).
+		cutCase{name: "park parked and still holding the lock", at: pollAfter(probe.src.requests(), len(upTo(probe.src.requests(), "POST handoff/park"))), hold: true, parkedHeld: true},
+		cutCase{name: "park parked and still holding the lock on a second move", at: pollAfter(second.src.requests(), srcPark), second: true, hold: true, parkedHeld: true})
 	cases = append(cases, cutCase{name: "park answer lost on a second move", at: srcPark, after: true, second: true},
 		cutCase{name: "park answer lost on a second move parked elsewhere", at: srcPark, after: true, second: true, elsewhere: true})
 	for _, tc := range cases {
@@ -524,6 +531,9 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 			f.interruptAt, f.interruptAfter = tc.at, tc.after
 			f.interrupt = func() { // under f's lock
 				cancel() // Ctrl-C while the request is out
+				if tc.parkedHeld {
+					h.src.finishPark()
+				}
 				switch {
 				case tc.other && f == h.src:
 					h.src.row.Attempt = "00000000000000aa"

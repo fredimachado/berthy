@@ -632,12 +632,13 @@ func (m *migrateRun) restore(ctx context.Context, attempt string) {
 var errParkStillRunning = errors.New("the park still runs")
 
 // settledSource reads the source and, while a park still runs there, waits within ctx for it to end and reads again:
-// the park holds the deploy lock, and the source refuses resume until it is free (review S8-F12). A source stopping with
-// no park running, as after a park that failed, is returned as it is.
+// the park holds the deploy lock, and the source refuses resume until it is free (review S8-F12). The lock decides, not
+// the phase: the park commits parked before its worker releases the lock (second round). A stopping or parked source with
+// no park running, as after a park that failed or ended, is returned as it is.
 func (m *migrateRun) settledSource(ctx context.Context) (api.HandoffStatus, error) {
 	for {
 		c, err := m.source.status(ctx, false)
-		if err != nil || c.Side != "source" || c.Phase != "stopping" {
+		if err != nil || c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked") {
 			return c, err
 		}
 		running, err := m.source.parkRunning(ctx)
