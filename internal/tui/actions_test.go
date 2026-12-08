@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +20,6 @@ import (
 	"kedgr/internal/api"
 
 	"charm.land/bubbles/v2/spinner"
-	"charm.land/bubbles/v2/stopwatch"
-	"charm.land/bubbles/v2/timer"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -202,32 +201,53 @@ func expandCmds(msg tea.Msg) []tea.Cmd {
 	return nil
 }
 
-// settle runs commands and feeds their messages to the model until done says so. The ticks of the animations are dropped, so
-// nothing waits for a clock.
+// settle drains action commands, including waitFor on the fake agent's finite operation stream.
+// Use the stream tests for listen on the open-ended logs and stats feeds.
 func settle(t *testing.T, m *Model, done func() bool, cmds ...tea.Cmd) {
 	t.Helper()
-	results := make(chan tea.Msg, 256)
+	type result struct {
+		name string
+		msg  tea.Msg
+	}
+	results := make(chan result)
+	stop := make(chan struct{})
+	defer close(stop)
+	inFlight := make(map[string]int)
 	launch := func(c tea.Cmd) {
-		if c != nil {
-			go func() { results <- c() }()
+		if c == nil {
+			return
 		}
+		name := runtime.FuncForPC(reflect.ValueOf(c).Pointer()).Name()
+		// Huh hides the delayed cursor blink inside its form commands. The
+		// listener's symbol can include its caller when Go inlines listen.
+		if strings.HasPrefix(name, "charm.land/bubbles/v2/cursor.(*Model).Blink.func") ||
+			strings.HasPrefix(name, "kedgr/internal/tui.") && strings.Contains(name, ".listen.") {
+			return
+		}
+		inFlight[name]++
+		go func() {
+			r := result{name, c()}
+			select {
+			case results <- r:
+			case <-stop:
+			}
+		}()
 	}
 	for _, c := range cmds {
 		launch(c)
 	}
-	deadline := time.After(10 * time.Second)
-	for {
-		wait := time.After(time.Hour)
-		if done() {
-			// What is still on its way is handled before the test goes on.
-			wait = time.After(40 * time.Millisecond)
-		}
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for len(inFlight) != 0 || !done() {
 		select {
-		case <-wait:
-			return
-		case msg := <-results:
+		case r := <-results:
+			inFlight[r.name]--
+			if inFlight[r.name] == 0 {
+				delete(inFlight, r.name)
+			}
+			msg := r.msg
 			switch msg.(type) {
-			case nil, spinner.TickMsg, stopwatch.TickMsg, timer.TickMsg, tickMsg:
+			case nil, spinner.TickMsg:
 				continue
 			}
 			if inner := expandCmds(msg); inner != nil {
@@ -238,8 +258,8 @@ func settle(t *testing.T, m *Model, done func() bool, cmds ...tea.Cmd) {
 			}
 			_, c := m.Update(msg)
 			launch(c)
-		case <-deadline:
-			t.Fatalf("timed out; overlay %+v\n%s", m.overlay, plain(m))
+		case <-deadline.C:
+			t.Fatalf("timed out; commands in flight %v\n%s", inFlight, plain(m))
 		}
 	}
 }
@@ -735,6 +755,41 @@ func TestNetworkErrorRetriesWithTheSameID(t *testing.T) {
 func actionGoldenModel(t *testing.T, w, h int) (*Model, *fakeAgent) {
 	m, agent := actionModel(t, w, h)
 	return m, agent
+}
+
+func TestSettleSkipsOpenStreamReads(t *testing.T) {
+	m := newTestModel(t, 80, 24)
+	synctest.Test(t, func(t *testing.T) {
+		ch := make(chan tea.Msg)
+		defer close(ch)
+		settle(t, m, func() bool { return true }, listen(ch, "logs", 1), listen(ch, "stats", 1))
+	})
+}
+
+func TestRollbackPickerGoldenAfterSlowHistory(t *testing.T) {
+	m, agent := actionGoldenModel(t, 80, 24)
+	synctest.Test(t, func(t *testing.T) {
+		handler := agent.handler(actionTestPrefix)
+		var first sync.Once
+		transport := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+			var gate chan struct{}
+			first.Do(func() {
+				gate = make(chan struct{})
+				// Keep the detail history pending past the old settle grace period, on the fake clock.
+				time.AfterFunc(200*time.Millisecond, func() { close(gate) })
+			})
+			if gate != nil {
+				<-gate
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return w.Result(), nil
+		})
+		m.c = actionTestClient(t.Context(), "", transport, transport)
+		step(t, m, "enter")
+		press(t, m, pickReady(m), "b")
+		golden(t, "action-rollback-pick-80x24", plain(m))
+	})
 }
 
 func TestActionGoldens(t *testing.T) {
