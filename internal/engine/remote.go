@@ -75,14 +75,19 @@ func (e *daemon) hello(ctx context.Context, nodeID string) ServerFault {
 		return ServerUnreachable
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHello+1))
-	var h nodeproto.Hello
-	if err != nil || len(body) > maxHello || strictjson.Unmarshal(body, &h) != nil {
+	// Both fields are required: a hello without one, or with null, is not a hello, so a zero value cannot pass for a
+	// protocol or a node ID the node never sent.
+	var h struct {
+		Protocol *int    `json:"protocol"`
+		NodeID   *string `json:"node_id"`
+	}
+	if err != nil || len(body) > maxHello || strictjson.Unmarshal(body, &h) != nil || h.Protocol == nil || h.NodeID == nil {
 		return ServerUnreachable
 	}
-	if h.Protocol < 1 || h.Protocol != nodeproto.Protocol && h.Protocol != nodeproto.Protocol-1 {
+	if p := *h.Protocol; p < 1 || p != nodeproto.Protocol && p != nodeproto.Protocol-1 {
 		return ServerUnsupported
 	}
-	if h.NodeID != nodeID {
+	if *h.NodeID != nodeID {
 		return ServerMismatch
 	}
 	return 0

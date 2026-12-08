@@ -113,6 +113,11 @@ func TestHostChecksTheHello(t *testing.T) {
 		{"an unknown key", http.StatusOK, `{"protocol":1,"node_id":"n2","extra":1}`, ServerUnreachable},
 		{"a duplicate key", http.StatusOK, `{"protocol":1,"node_id":"n2","node_id":"n2"}`, ServerUnreachable},
 		{"another status", http.StatusInternalServerError, `{}`, ServerUnreachable},
+		{"no fields", http.StatusOK, `{}`, ServerUnreachable},
+		{"no node ID", http.StatusOK, `{"protocol":1}`, ServerUnreachable},
+		{"a null node ID", http.StatusOK, `{"protocol":1,"node_id":null}`, ServerUnreachable},
+		{"no protocol", http.StatusOK, `{"node_id":"n2"}`, ServerUnreachable},
+		{"a null protocol", http.StatusOK, `{"protocol":null,"node_id":"n2"}`, ServerUnreachable},
 		{"a closed port", 0, "", ServerUnreachable},
 		{"the node", http.StatusOK, hello(nodeproto.Protocol, "n2"), 0},
 	} {
