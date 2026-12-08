@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 
 	"kedgr/internal/metrics"
@@ -72,5 +73,41 @@ func TestNodeHostAnswersItsSample(t *testing.T) {
 	}
 	if got := docker.requests(); len(got) != 0 {
 		t.Fatalf("Docker received %+v", got)
+	}
+}
+
+// unsyncHost changes its state on every Read without a lock, as metrics' LinuxHost keeps CPU counters between samples.
+type unsyncHost struct{ reads int }
+
+func (h *unsyncHost) Read(context.Context) metrics.Host {
+	h.reads++
+	return metrics.Host{}
+}
+
+// TestNodeHostReadsOneSampleAtATime serves concurrent HostPath requests. The race detector (go test -race) fails it when
+// the node lets two reads of the same HostReader overlap.
+func TestNodeHostReadsOneSampleAtATime(t *testing.T) {
+	docker := newFakeDocker(t)
+	host := &unsyncHost{}
+	h := newTestHandler(t, docker.dial, host)
+	const requests = 8
+	codes := make(chan int, requests)
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- serve(h, "GET", nodeproto.HostPath, authorized()).Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("host: %d", code)
+		}
+	}
+	if host.reads != requests {
+		t.Fatalf("%d reads, want %d", host.reads, requests)
 	}
 }

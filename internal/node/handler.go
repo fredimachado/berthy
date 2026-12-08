@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/metrics"
@@ -47,6 +48,8 @@ type node struct {
 	allow  nodeproto.Allowlist
 	// docker sends the node's own requests to Docker, one round trip each: it follows no redirect.
 	docker http.RoundTripper
+	// hostMu lets one HostPath request read host at a time: metrics' LinuxHost keeps CPU counters between samples.
+	hostMu sync.Mutex
 	host   metrics.HostReader
 	proxy  *httputil.ReverseProxy
 }
@@ -61,7 +64,7 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.hello(w, r)
 		return
 	case r.Method == http.MethodGet && r.URL.EscapedPath() == nodeproto.HostPath && r.URL.RawQuery == "":
-		writeJSON(w, http.StatusOK, n.host.Read(r.Context()))
+		writeJSON(w, http.StatusOK, n.readHost(r.Context()))
 		return
 	}
 	if _, _, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r)); !ok {
@@ -69,6 +72,13 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.proxy.ServeHTTP(w, r)
+}
+
+// readHost reads one sample of the server, one request at a time.
+func (n *node) readHost(ctx context.Context) metrics.Host {
+	n.hostMu.Lock()
+	defer n.hostMu.Unlock()
+	return n.host.Read(ctx)
 }
 
 // authorized reports whether r carries exactly one Authorization header, "Bearer " and the node token in unpadded
