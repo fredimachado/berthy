@@ -680,10 +680,9 @@ func (s *Store) RetireHandoff(ctx context.Context, actor Actor, attempt string, 
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE handoff SET receipt=? WHERE environment=?`, receipt, s.env); err != nil {
-			return false, err
-		}
-		return true, setPhase(ctx, tx, s.env, HandoffMoved)
+		// One statement stores the receipt and moves to moved: the table refuses a receipt in any other phase.
+		_, err = tx.ExecContext(ctx, `UPDATE handoff SET receipt=?, phase=? WHERE environment=?`, receipt, HandoffMoved, s.env)
+		return true, err
 	})
 	if err != nil {
 		return nil, err
@@ -1024,6 +1023,8 @@ func AdoptCopy(ctx context.Context, path string, id scope.ID, attempt, sha strin
 	if !ok || !h.at(HandoffParked, HandoffSource, attempt) {
 		return ErrConflict
 	}
+	// The uploaded file brings its own schema: one made before the handoff constraints can hold a completion on its parked
+	// row, so the update drops any.
 	if _, err := tx.ExecContext(ctx, `UPDATE handoff SET side=?, snapshot_sha256=?, completion=NULL, completion_attempt='', completion_from='', completion_to='' WHERE environment=?`,
 		HandoffTarget, sha, id.Environment); err != nil {
 		return err

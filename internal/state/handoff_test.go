@@ -297,12 +297,11 @@ func wantConflict(t *testing.T, what string, err error) {
 }
 
 // setHandoff writes the handoff row as given, for tests that start from a phase.
+// setHandoff writes s's handoff row through SetHandoffForTest, which fills in only what h's transition would have written
+// where h leaves it empty: a target's snapshot SHA-256 and a moved or cleared source's receipt.
 func setHandoff(t *testing.T, s *Store, h Handoff) {
 	t.Helper()
-	_, err := s.db.ExecContext(t.Context(), `INSERT OR REPLACE INTO handoff(environment,`+handoffColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		s.env, string(h.Phase), string(h.Side), h.Attempt, h.From, h.To, h.Since.UnixMilli(), h.Receipt, h.Completion, h.SnapshotSHA256,
-		h.CompletionAttempt, h.CompletionFrom, h.CompletionTo)
-	if err != nil {
+	if err := s.SetHandoffForTest(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -526,7 +525,8 @@ func TestBeginParkClearsEarlierCompletion(t *testing.T) {
 	}
 }
 
-// An arrived copy without a completion of its own attempt, from and to cannot park again (amendments A8-13 and A8-14).
+// An arrived copy without a completion of its own attempt, from and to cannot park again (amendments A8-13 and A8-14). The
+// table refuses a completion that is not the row's own, or half of one, so the copy stays unsealed and refused.
 func TestBeginParkRefusesUnsealedArrived(t *testing.T) {
 	ctx := context.Background()
 	m := readyMove(t)
@@ -559,8 +559,10 @@ func TestBeginParkRefusesUnsealedArrived(t *testing.T) {
 		"no plain facts":  sealed("", "", "", seal),
 		"no sealed bytes": sealed(h.Attempt, h.From, h.To, nil),
 	} {
-		setHandoff(t, m.dst, c)
-		wantConflict(t, "park an arrived copy with a completion of "+name, park())
+		if err := m.dst.SetHandoffForTest(ctx, c); !isCheckFailure(err) {
+			t.Fatalf("a completion of %s: error %v, want the table to refuse it", name, err)
+		}
+		wantConflict(t, "park an arrived copy after a refused completion of "+name, park())
 		if got := wantPhase(t, m.dst, HandoffArrived); got.Attempt != h.Attempt {
 			t.Fatalf("a refused park changed the attempt to %s", got.Attempt)
 		}
@@ -571,7 +573,8 @@ func TestBeginParkRefusesUnsealedArrived(t *testing.T) {
 	}
 }
 
-// A seal of another attempt counts as absent wherever a stored completion matters (amendment A8-4).
+// A seal of another attempt is refused by the table, and the target and source it was meant for stay without a completion
+// wherever a stored completion matters (amendment A8-4).
 func TestForeignCompletionCountsAsAbsent(t *testing.T) {
 	ctx := context.Background()
 	m := readyMove(t)
@@ -583,8 +586,8 @@ func TestForeignCompletionCountsAsAbsent(t *testing.T) {
 	}
 	foreign := sealJSON(t, m.dst, handoffCompleteRecord, HandoffSeal{Attempt: "0123456789abcdef", From: m.h.From, To: m.h.To, Side: string(HandoffTarget)})
 	for _, s := range []*Store{m.dst, m.src} {
-		if _, err := s.db.ExecContext(ctx, `UPDATE handoff SET completion=?, completion_attempt='0123456789abcdef', completion_from=handoff_from, completion_to=handoff_to WHERE environment=?`, foreign, s.env); err != nil {
-			t.Fatal(err)
+		if _, err := s.db.ExecContext(ctx, `UPDATE handoff SET completion=?, completion_attempt='0123456789abcdef', completion_from=handoff_from, completion_to=handoff_to WHERE environment=?`, foreign, s.env); !isCheckFailure(err) {
+			t.Fatalf("a seal of another attempt: error %v, want the table to refuse it", err)
 		}
 	}
 	if h := wantPhase(t, m.dst, HandoffArrived); h.Completed() {
@@ -1420,32 +1423,62 @@ func TestAdoptCopyFlipsSideBeforePlacement(t *testing.T) {
 	}
 }
 
-// A target copy never carries a completion over from its source's row (amendment A8-4).
+// A target copy never carries a completion over from its source's row (amendment A8-4): the table refuses a completion on a
+// parked source, with or without its facts, so the copy adopted from it holds none.
 func TestAdoptCopyClearsCompletion(t *testing.T) {
 	ctx := context.Background()
 	src, h, _ := parkedSource(t)
 	stale := sealJSON(t, src, handoffCompleteRecord, HandoffSeal{Attempt: h.Attempt, From: h.From, To: h.To, Side: string(HandoffTarget)})
-	if _, err := src.db.ExecContext(ctx, `UPDATE handoff SET completion=? WHERE environment=?`, stale, src.env); err != nil {
-		t.Fatal(err)
+	if _, err := src.db.ExecContext(ctx, `UPDATE handoff SET completion=? WHERE environment=?`, stale, src.env); !isCheckFailure(err) {
+		t.Fatalf("a completion without its facts on a parked source: error %v, want the table to refuse it", err)
+	}
+	if _, err := src.db.ExecContext(ctx, `UPDATE handoff SET completion=?, completion_attempt=attempt, completion_from=handoff_from, completion_to=handoff_to WHERE environment=?`, stale, src.env); !isCheckFailure(err) {
+		t.Fatalf("a completion on a parked source: error %v, want the table to refuse it", err)
+	}
+	adopted := func(path string) []byte {
+		t.Helper()
+		if err := AdoptCopy(ctx, path, moveScope, h.Attempt, fileSHA(t, path)); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var completion []byte
+		if err := db.QueryRowContext(ctx, `SELECT completion FROM handoff`).Scan(&completion); err != nil {
+			t.Fatal(err)
+		}
+		return completion
 	}
 	path := filepath.Join(t.TempDir(), "upload.db")
 	if _, err := src.Snapshot(ctx, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := AdoptCopy(ctx, path, moveScope, h.Attempt, fileSHA(t, path)); err != nil {
-		t.Fatal(err)
+	if completion := adopted(path); completion != nil {
+		t.Fatalf("the adopted copy kept completion %x", completion)
 	}
+	// A snapshot made under the previous schema has no constraints, so its parked row can hold a completion: adoption
+	// still drops it.
+	dir, _ := frozenState(t, "testdata/schema-v26.sql")
+	path = filepath.Join(dir, "state.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	var completion []byte
-	if err := db.QueryRowContext(ctx, `SELECT completion FROM handoff`).Scan(&completion); err != nil {
+	_, err = db.ExecContext(ctx, `INSERT INTO metadata VALUES('project',?),('environment',?)`, []byte(moveScope.Project), []byte(moveScope.Environment))
+	if err == nil {
+		err = insertHandoffRow(ctx, db, "handoff", sourceStopping.with(handoffRow{"environment": moveScope.Environment, "phase": "parked",
+			"attempt": h.Attempt, "completion": stale}))
+	}
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	if completion != nil {
-		t.Fatalf("the adopted copy kept completion %x", completion)
+	if completion := adopted(path); completion != nil {
+		t.Fatalf("the copy adopted from a schema 26 snapshot kept completion %x", completion)
 	}
 }
 
@@ -1456,8 +1489,9 @@ func TestRotateKeyLeavesHandoffSealsUntouched(t *testing.T) {
 	m := readyMove(t)
 	completion := m.completeTarget(t)
 	source := wantPhase(t, m.src, HandoffMoved)
-	if _, err := m.dst.db.ExecContext(ctx, `UPDATE handoff SET receipt=? WHERE environment=?`, source.Receipt, m.dst.env); err != nil {
-		t.Fatal(err)
+	// A target never holds a receipt: activation checks the source's receipt and does not store it.
+	if _, err := m.dst.db.ExecContext(ctx, `UPDATE handoff SET receipt=? WHERE environment=?`, source.Receipt, m.dst.env); !isCheckFailure(err) {
+		t.Fatalf("a receipt on a target: error %v, want the table to refuse it", err)
 	}
 	for range 2 {
 		if _, err := m.dst.RotateKey(ctx, mover, false); err != nil {
@@ -1465,8 +1499,8 @@ func TestRotateKeyLeavesHandoffSealsUntouched(t *testing.T) {
 		}
 	}
 	h := wantPhase(t, m.dst, HandoffArrived)
-	if !bytes.Equal(h.Receipt, source.Receipt) || !bytes.Equal(h.Completion, completion) {
-		t.Fatalf("after two rotations receipt %x and completion %x, want %x and %x as issued", h.Receipt, h.Completion, source.Receipt, completion)
+	if h.Receipt != nil || !bytes.Equal(h.Completion, completion) {
+		t.Fatalf("after two rotations receipt %x and completion %x, want none and %x as issued", h.Receipt, h.Completion, completion)
 	}
 	if !h.Completed() {
 		t.Fatal("the target's completion no longer counts after a rotation")

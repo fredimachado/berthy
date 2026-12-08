@@ -53,8 +53,33 @@ func (s *Store) FailRotationCommitForTest(err error) {
 	}
 }
 
-// SetHandoffForTest writes the environment's handoff row as h gives it, with no app or volume. It is for tests only.
+// The values SetHandoffForTest fills in where a transition would have written one.
+const (
+	// TestSnapshotSHA256 stands for the snapshot SHA-256 AdoptCopy records on every target copy.
+	TestSnapshotSHA256 = "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed"
+	// TestReceipt stands for the receipt RetireHandoff stores on every moved source.
+	TestReceipt = "test receipt"
+	// TestCompletion stands for the target's completion AcceptCompletion stores on a source before ClearHandoff clears it.
+	TestCompletion = "test completion"
+)
+
+// SetHandoffForTest writes the environment's handoff row as h gives it, with no app or volume. It is for tests only. The
+// table refuses a row no transition writes, so the row gets what its transitions would have written where h leaves it
+// empty, and only there: a target its snapshot SHA-256 (TestSnapshotSHA256, as AdoptCopy records one); a moved or
+// cleared source its receipt (TestReceipt, as RetireHandoff stores one); a cleared source with no completion facts its
+// own completion (TestCompletion with h's attempt, from and to, as AcceptCompletion stores one before ClearHandoff). A
+// test that reads one of these values sets it itself.
 func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
+	if h.Side == HandoffTarget && h.SnapshotSHA256 == "" {
+		h.SnapshotSHA256 = TestSnapshotSHA256
+	}
+	if h.Side == HandoffSource && (h.Phase == HandoffMoved || h.Phase == HandoffCleared) && h.Receipt == nil {
+		h.Receipt = []byte(TestReceipt)
+	}
+	if h.Side == HandoffSource && h.Phase == HandoffCleared && h.Completion == nil &&
+		h.CompletionAttempt == "" && h.CompletionFrom == "" && h.CompletionTo == "" {
+		h.Completion, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo = []byte(TestCompletion), h.Attempt, h.From, h.To
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff(environment,`+handoffColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.env, string(h.Phase), string(h.Side), h.Attempt, h.From, h.To, h.Since.UnixMilli(), h.Receipt, h.Completion,
 		h.SnapshotSHA256, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo)

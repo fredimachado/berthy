@@ -327,7 +327,8 @@ func TestHandoffStartIsAttemptBound(t *testing.T) {
 		wantConflict(t, "a sealed target", err, string(errStartState))
 
 		parked := sealed
-		parked.Phase, parked.Completion, parked.CompletionAttempt = state.HandoffParked, nil, ""
+		parked.Phase, parked.Completion = state.HandoffParked, nil
+		parked.CompletionAttempt, parked.CompletionFrom, parked.CompletionTo = "", "", ""
 		if err := f.ctrl.Store.SetHandoffForTest(context.Background(), parked); err != nil {
 			t.Fatal(err)
 		}

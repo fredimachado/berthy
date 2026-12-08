@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -230,10 +231,11 @@ func TestPurgeResumable(t *testing.T) {
 	}
 }
 
-// A source holds a second attempt while its row still carries a completion that is not this attempt's own: one of an
-// earlier attempt between the same addresses, as after an aborted and retried move, the first move's completion on a
-// server that was its target, or facts of this attempt naming other addresses. Neither attempt purges it and nothing is
-// removed; once the second attempt's own completion is stored, only that attempt purges it (plan-39 A8-4, review S8-F10).
+// A source holds a second attempt with no completion of its own: the state table refuses a completion that is not the
+// row's own (one of an earlier attempt between the same addresses, or facts of this attempt naming other addresses), and
+// a server that was the first move's target drops that move's completion when it parks again. Neither attempt purges it
+// and nothing is removed; once the second attempt's own completion is stored, only that attempt purges it (plan-39 A8-4,
+// review S8-F10).
 func TestPurgeNeedsTheSecondMovesOwnCompletion(t *testing.T) {
 	const first = "00112233445566aa"
 	f := newPurgeFixture(t, false, purgeData)
@@ -245,10 +247,10 @@ func TestPurgeNeedsTheSecondMovesOwnCompletion(t *testing.T) {
 	h.Completion = []byte("sealed")
 	for _, stale := range [][3]string{{first, h.From, h.To}, {first, "10.0.0.0:7443", h.From}, {h.Attempt, "10.0.0.0:7443", h.From}} {
 		h.CompletionAttempt, h.CompletionFrom, h.CompletionTo = stale[0], stale[1], stale[2]
-		if err := f.ctrl.Store.SetHandoffForTest(ctx, h); err != nil {
-			t.Fatal(err)
+		if err := f.ctrl.Store.SetHandoffForTest(ctx, h); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+			t.Fatalf("a completion of %q: error %v, want the table to refuse it", stale, err)
 		}
-		wantConflict(t, "purge by the second attempt with another completion", f.purge(), string(errPurgeState))
+		wantConflict(t, "purge by the second attempt without its completion", f.purge(), string(errPurgeState))
 		wantConflict(t, "purge by the first attempt", f.ctrl.PurgeHandoff(ctx, state.Actor{ID: "admin"}, first), string(errPurgeState))
 	}
 	if got := f.docker.removals(); len(got) != 0 {
