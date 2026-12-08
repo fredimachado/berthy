@@ -97,7 +97,8 @@ type Allowlist struct {
 }
 
 // NewAllowlist refuses a route whose scope is invalid, whose Path is empty or holds more than one {id}, an empty segment,
-// "." or "..", whose scope needs an {id} it lacks (or has one it must not), or two routes that match the same request.
+// "." or "..", whose scope needs an {id} it lacks (or has one it must not), whose Version is not one of the protocol's (only
+// GET /version has none), whose Path starts with a version, or two routes that match the same request.
 func NewAllowlist(routes []Route) (Allowlist, error) {
 	for i, r := range routes {
 		if err := r.check(); err != nil {
@@ -112,12 +113,30 @@ func NewAllowlist(routes []Route) (Allowlist, error) {
 	return Allowlist{routes: routes}, nil
 }
 
+// apiVersions are the Docker API version segments the protocol's routes use.
+var apiVersions = []string{"v1.44", "v1.48"}
+
+// versionSegment is a segment that reads as a Docker API version. A route's Path never starts with one, so a request has
+// one spelling.
+var versionSegment = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
+
 func (r Route) check() error {
 	if r.Scope <= scopeInvalid || r.Scope >= scopeEnd {
 		return errors.New("invalid scope")
 	}
 	if len(r.Path) == 0 {
 		return errors.New("empty path")
+	}
+	if versionSegment.MatchString(r.Path[0]) {
+		return errors.New("path starts with a version")
+	}
+	if r.Version == "" {
+		// Docker serves /version without a version segment, and Version and InspectImageContent call it so.
+		if r.Method != "GET" || !slices.Equal(r.Path, []string{"version"}) {
+			return errors.New("only GET /version has no version")
+		}
+	} else if !slices.Contains(apiVersions, r.Version) {
+		return errors.New("not a version of the protocol")
 	}
 	ids := 0
 	for _, s := range r.Path {

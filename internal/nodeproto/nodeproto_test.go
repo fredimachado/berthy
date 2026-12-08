@@ -48,6 +48,15 @@ func TestAllowlistRefusesInvalidRoutes(t *testing.T) {
 		{"literal and {id} match the same request", []nodeproto.Route{ok, {Method: "GET", Version: "v1.44", Path: []string{"containers", "x", "json"}, Scope: nodeproto.ScopeRead}}},
 		{"routes differing only in query match the same request", []nodeproto.Route{ok, {Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "json"}, Query: []string{"size"}, Scope: nodeproto.ScopeContainer}}},
 		{"routes differing only in upgrade match the same request", []nodeproto.Route{ok, {Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "json"}, Upgrade: true, Scope: nodeproto.ScopeContainer}}},
+		{"a version the protocol does not speak", []nodeproto.Route{{Method: "GET", Version: "v1.40", Path: []string{"info"}, Scope: nodeproto.ScopeRead}}},
+		{"an unversioned route other than GET /version", []nodeproto.Route{{Method: "GET", Path: []string{"info"}, Scope: nodeproto.ScopeRead}}},
+		{"an unversioned POST /version", []nodeproto.Route{{Method: "POST", Path: []string{"version"}, Scope: nodeproto.ScopeRead}}},
+		{"an unversioned /version with more segments", []nodeproto.Route{{Method: "GET", Path: []string{"version", "x"}, Scope: nodeproto.ScopeRead}}},
+		{"a path starting with a version", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"v1.48", "info"}, Scope: nodeproto.ScopeRead}}},
+		{"one request spelled with and without the version field", []nodeproto.Route{
+			{Method: "GET", Version: "v1.44", Path: []string{"info"}, Scope: nodeproto.ScopeRead},
+			{Method: "GET", Path: []string{"v1.44", "info"}, Scope: nodeproto.ScopeRead},
+		}},
 	} {
 		if _, err := nodeproto.NewAllowlist(c.routes); err == nil {
 			t.Errorf("%s: NewAllowlist accepted %+v", c.name, c.routes)
