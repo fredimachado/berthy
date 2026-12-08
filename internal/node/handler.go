@@ -104,8 +104,8 @@ func upgrades(r *http.Request) bool {
 	return false
 }
 
-// hello answers the node's protocol and the Swarm node ID of its daemon. When Docker cannot be read it answers 502 with
-// an empty body.
+// hello answers the node's protocol and the Swarm node ID of its daemon. When Docker cannot be read, or names no Swarm
+// node, it answers 502 with an empty body, so a Hello always names a node.
 func (n *node) hello(w http.ResponseWriter, r *http.Request) {
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://docker/v1.44/info", nil)
 	if err != nil {
@@ -119,7 +119,7 @@ func (n *node) hello(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	var info struct{ Swarm struct{ NodeID string } }
-	if resp.StatusCode != http.StatusOK || !decodeOne(resp.Body, &info) {
+	if resp.StatusCode != http.StatusOK || !decodeOne(resp.Body, &info) || info.Swarm.NodeID == "" {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}

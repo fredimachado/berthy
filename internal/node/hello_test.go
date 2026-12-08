@@ -36,6 +36,8 @@ func TestNodeHelloNamesItsNode(t *testing.T) {
 		"a redirect":         {http.StatusTemporaryRedirect, "", "/v1.44/containers/json"},
 		"trailing junk":      {http.StatusOK, `{"Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}} x`, ""},
 		"a second value":     {http.StatusOK, `{"Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}} {}`, ""},
+		"no Swarm node ID":   {http.StatusOK, `{"Name":"host-1","Swarm":{"NodeID":""}}`, ""},
+		"no Swarm":           {http.StatusOK, `{"Name":"host-1"}`, ""},
 	} {
 		docker.mu.Lock()
 		docker.infoStatus, docker.info, docker.infoLocation = c.status, c.info, c.location
