@@ -135,7 +135,7 @@ pass "setup --key-file initialized B's Swarm"
 cli doctor
 services=$(complete_listing inside "$server_b" docker service ls --format '{{.Name}}') || die "could not list B's services"
 if grep -Fxq -- "$NETWORK-web-main" <<<"$services"; then die "B already has the workload"; fi
-secrets=$(cli secret list)
+secrets=$(complete_listing cli secret list) || die "could not list B's secrets"
 grep -Fxq -- 'name: REBUILD_SECRET' <<<"$secrets" || die "B did not recover the secret"
 restored_release=$(cli history web --json | jq -ceS 'select(length == 1) | .[0]') ||
   die "expected exactly one recovered release on B"
@@ -149,7 +149,7 @@ cmp -s "$private/expected-secret.sha256" "$private/served-secret.sha256" ||
   die "B served a different secret digest"
 pass "B recovered A's release record, deployed its image and served the expected secret digest"
 
-listed=$(cli backup list --json)
+listed=$(complete_listing cli backup list --json) || die "could not list B's backups"
 jq -e --arg key "$backup_key" '[.[] | select(.key == $key)] | length == 1' <<<"$listed" >/dev/null ||
   die "B did not list the workload backup"
 volumes=$(complete_listing inside "$server_b" docker volume ls -q) || die "could not list B's volumes"
