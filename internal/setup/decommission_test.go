@@ -30,6 +30,7 @@ type decomServer struct {
 	t                      *testing.T
 	config, retired        []byte
 	state, key, next, prev string
+	keyID                  string // the ID of the key the key file holds now
 	stateDB                bool
 	handoff                state.HandoffProbe
 	active, enabled        bool
@@ -43,7 +44,7 @@ type decomServer struct {
 }
 
 func newDecomServer(t *testing.T) *decomServer {
-	return &decomServer{t: t, config: bytes.Clone(decomConfig), state: "12 34", key: "12 35", stateDB: true,
+	return &decomServer{t: t, config: bytes.Clone(decomConfig), state: "12 34", key: "12 35", keyID: "c42f09266aabacab", stateDB: true,
 		handoff: clearedSource(movedAttempt), active: true, enabled: true}
 }
 
@@ -130,7 +131,19 @@ func (d *decomServer) answer(first, script string, stdin io.Reader) (Result, err
 		}
 		db := map[bool]string{true: "yes", false: "no"}[d.stateDB]
 		reply := hash(d.config) + "\n" + hash(d.retired) + "\n" + or(d.state, "absent") + "\n" + or(d.key, "absent") + "\n" +
-			or(d.next, "absent") + "\n" + or(d.prev, "absent") + "\n" + db + "\n"
+			or(d.next, "absent") + "\n" + or(d.prev, "absent") + "\n"
+		// The key file's key ID, read by the agent's helper as the agent user, when the key file is there.
+		if strings.Contains(script, "agent handoff-key-id 'alpha' 'dev' '/custom/target/key'") {
+			keyID := "absent"
+			if d.key != "" {
+				keyID = d.keyID
+			} else if !strings.Contains(script, "ident '/custom/target/key'\nif [ \"$v\" != absent ]; then\n") {
+				// The helper cannot read a key that is gone, and set -e ends the script.
+				return Result{Code: 1}, nil
+			}
+			reply += keyID + "\n"
+		}
+		reply += db + "\n"
 		if d.recheckEdit != nil {
 			reply = d.recheckEdit(reply)
 		}
@@ -323,6 +336,30 @@ func TestDecommissionNeedsExactlyOneConfig(t *testing.T) {
 			d.checkMutations("")
 			if !d.active || !d.enabled {
 				t.Fatal("the service was stopped")
+			}
+		})
+	}
+}
+
+// A key written over in place keeps its inode, so its identity alone cannot tell it apart: the re-check also reads the key
+// file's public key ID on the server and refuses one other than the recorded key's (review S7-F3).
+func TestDecommissionRefusesAKeyReplacedInPlace(t *testing.T) {
+	// "absent" stands for an answer that says the key is gone although its identity was read.
+	for _, keyID := range []string{"0123456789abcdef", "absent"} {
+		t.Run(keyID, func(t *testing.T) {
+			d := newDecomServer(t)
+			d.fail = "# stop agent service"
+			if _, step, _ := runDecommission(d, false); step != "service" {
+				t.Fatalf("first run failed at %q", step)
+			}
+			d.keyID = keyID
+			d.mutations = nil
+			if _, step, detail := runDecommission(d, false); step != "service" || detail != decomRefusal {
+				t.Fatalf("re-run = %s %q", step, detail)
+			}
+			d.checkMutations("")
+			if !d.active || d.key != "12 35" {
+				t.Fatal("the service was stopped or the key removed")
 			}
 		})
 	}

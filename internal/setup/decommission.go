@@ -132,6 +132,10 @@ digest() {
 	for _, path := range hostedRemovalPaths(d.StateDir, d.KeyFile) {
 		script += "ident " + q(path) + line
 	}
+	// A key written over in place keeps its inode, so the agent's helper also reads the public ID of the key the file holds
+	// now; the key itself never leaves the server (review S7-F3).
+	script += "ident " + q(d.KeyFile) + "\nif [ \"$v\" != absent ]; then\n" + s.helperBinary() +
+		"v=$(" + agentHelper + "handoff-key-id " + q(d.ID.Project) + " " + q(d.ID.Environment) + " " + q(d.KeyFile) + ")\nfi" + line
 	script += "ident " + q(d.StateDir+"/state.db") + "\nif [ \"$v\" = absent ]; then printf 'no\\n'; else printf 'yes\\n'; fi\n"
 	res, err := s.R.Run(ctx, script, nil)
 	var transport *SSHTransportError
@@ -144,7 +148,8 @@ digest() {
 		}
 		return fmt.Sprintf("%d %d", id.Device, id.Inode)
 	}
-	want := []string{d.ConfigSHA, d.ConfigSHA, identity(&d.StateIdentity), identity(&d.KeyIdentity), identity(d.NextIdentity), identity(d.PrevIdentity)}
+	want := []string{d.ConfigSHA, d.ConfigSHA, identity(&d.StateIdentity), identity(&d.KeyIdentity), identity(d.NextIdentity), identity(d.PrevIdentity),
+		d.KeyID}
 	seen := strings.Split(string(res.Stdout), "\n")
 	if err != nil || res.Code != 0 || len(res.Stderr) != 0 || len(seen) != len(want)+2 || seen[len(want)+1] != "" {
 		return errors.New("could not check the recorded paths before the next step")
@@ -161,6 +166,10 @@ digest() {
 	// The config step's rename leaves the configuration at exactly one of the two paths: both, or neither, is no state
 	// this run left, and no step may go on from it (review S7-F2).
 	if (seen[0] == "absent") == (seen[1] == "absent") {
+		return errDecommissionMismatch(d.ID)
+	}
+	// The key's identity and its key ID come from two looks at one path: a key that exists has its ID read.
+	if (seen[3] == "absent") != (seen[6] == "absent") {
 		return errDecommissionMismatch(d.ID)
 	}
 	if stateDB == "yes" {

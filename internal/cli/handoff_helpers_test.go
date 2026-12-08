@@ -45,6 +45,12 @@ func TestHandoffHelpers(t *testing.T) {
 			{"alpha", "dev", "/var/lib/kedgr/state", attempt, "x"},
 			{"alpha", "dev", "C:/state", attempt, other},
 		},
+		"handoff-key-id": {
+			{"alpha", "dev"},
+			{"alpha", "dev", "key"},
+			{"alpha", "Dev", "/var/lib/kedgr/key"},
+			{"alpha", "dev", "/var/lib/kedgr/key", "extra"},
+		},
 		"handoff-publish": {
 			{"alpha", "dev"},
 			{"alpha", "dev", "state"},
@@ -97,6 +103,32 @@ func TestHandoffHelpers(t *testing.T) {
 		if _, ok := got[key]; ok {
 			t.Fatalf("handoff-state prints %s: %v", key, got)
 		}
+	}
+}
+
+// handoff-key-id prints the public ID of the key in a key file, and nothing of the key; a file that holds no key is a
+// fixed refusal (review S7-F3).
+func TestHandoffKeyIDPrintsOnlyTheID(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	want, err := state.KeyIDOfBytes(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	if code := printHandoffKeyID(path, &out, &diag); code != 0 || out.String() != want+"\n" || diag.Len() != 0 {
+		t.Fatalf("handoff-key-id: exit %d, stdout %q, stderr %q, want %q", code, out.String(), diag.String(), want)
+	}
+	short := filepath.Join(t.TempDir(), "short")
+	if err := os.WriteFile(short, key[:16], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := printHandoffKeyID(short, &out, &diag); code != 1 || out.Len() != 0 || diag.String() != "handoff-key-id: could not read the key\n" {
+		t.Fatalf("a short key: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
 	}
 }
 

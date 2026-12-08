@@ -26,6 +26,7 @@ const (
 	handoffAdoptCommand   = "handoff-adopt"   // PROJECT ENV FILE ATTEMPT SHA256: state.AdoptCopy on an uploaded state
 	handoffSwapCommand    = "handoff-swap"    // PROJECT ENV STATE_DIR ATTEMPT OLD_ATTEMPT: state.SwapCopy with the agent stopped
 	handoffPublishCommand = "handoff-publish" // PROJECT ENV STATE_DIR: state.PublishCopy of state.db.part
+	handoffKeyIDCommand   = "handoff-key-id"  // PROJECT ENV KEY_FILE: the public ID of the key in KEY_FILE, for decommission
 )
 
 // handoffPublishExists is handoff-publish's exit code when the environment already has a state.db; the moved-state script
@@ -62,7 +63,7 @@ func asAgentUser(name string, errout io.Writer) int {
 
 // handoffHelperUsage checks the arguments of the helper name, answering a usage error with exit 2.
 func handoffHelperUsage(name string, args []string) (scope.ID, bool) {
-	want := map[string]int{handoffStateCommand: 3, handoffAdoptCommand: 5, handoffSwapCommand: 5, handoffPublishCommand: 3}[name]
+	want := map[string]int{handoffStateCommand: 3, handoffAdoptCommand: 5, handoffSwapCommand: 5, handoffPublishCommand: 3, handoffKeyIDCommand: 3}[name]
 	if len(args) != want || !serverPath(args[2]) {
 		return scope.ID{}, false
 	}
@@ -81,6 +82,7 @@ var handoffHelperUsageText = map[string]string{
 	handoffAdoptCommand:   "expected a project, an environment, an absolute clean file path, a move attempt and a SHA-256",
 	handoffSwapCommand:    "expected a project, an environment, an absolute clean state path, a move attempt and the earlier attempt",
 	handoffPublishCommand: "expected a project, an environment and an absolute clean state path",
+	handoffKeyIDCommand:   "expected a project, an environment and an absolute clean key path",
 }
 
 func runHandoffHelper(name string, args []string, out, errout io.Writer) (code int) {
@@ -113,6 +115,8 @@ func handoffHelper(ctx context.Context, name string, id scope.ID, args []string,
 			fmt.Fprintln(errout, "handoff-swap: the state was not replaced")
 			return 1
 		}
+	case handoffKeyIDCommand:
+		return printHandoffKeyID(args[2], out, errout)
 	case handoffPublishCommand:
 		dir := args[2]
 		if err := state.PublishCopy(dir, path.Join(dir, "state.db.part")); errors.Is(err, state.ErrStateExists) {
@@ -139,6 +143,20 @@ func printHandoffState(ctx context.Context, stateDir string, id scope.ID, out, e
 	}
 	if _, err := out.Write(line); err != nil {
 		fmt.Fprintln(errout, "handoff-state: cannot write answer")
+		return 1
+	}
+	return 0
+}
+
+// printHandoffKeyID prints the public ID of the key in keyFile, and nothing of the key itself (review S7-F3).
+func printHandoffKeyID(keyFile string, out, errout io.Writer) int {
+	id, err := state.KeyIDOfFile(keyFile)
+	if err != nil {
+		fmt.Fprintln(errout, "handoff-key-id: could not read the key")
+		return 1
+	}
+	if _, err := fmt.Fprintln(out, id); err != nil {
+		fmt.Fprintln(errout, "handoff-key-id: cannot write answer")
 		return 1
 	}
 	return 0
