@@ -11,6 +11,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
+	"kedgr/internal/listenaddr"
 	"kedgr/internal/manifest"
 	"kedgr/internal/metrics"
 	"kedgr/internal/monitor"
@@ -18,12 +19,10 @@ import (
 	"kedgr/internal/state"
 	"kedgr/internal/telemetry"
 	"kedgr/internal/version"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -146,7 +145,7 @@ func (c Config) Validate() error {
 	if err := (scope.ID{Project: c.Project, Environment: c.Environment}).CheckLength(); err != nil {
 		return err
 	}
-	if err := CheckListen(c.Listen); err != nil {
+	if err := listenaddr.Check(c.Listen); err != nil {
 		return err
 	}
 	if len(c.Tokens) == 0 {
@@ -221,33 +220,6 @@ func ValidateAPIURL(name, raw string) error {
 		}
 	}
 	return fmt.Errorf("%s must use https, or http on a loopback host", name)
-}
-
-// CheckListen checks a listen ADDRESS:PORT by the rule the agent and kedgr node share: a specific loopback, private or
-// VPN address, never unspecified or multicast, and a port from 1 to 65535.
-func CheckListen(listen string) error {
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return fmt.Errorf("invalid listen address: %w", err)
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("invalid listen port")
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || !privateAddress(ip) {
-		return fmt.Errorf("listen address must be a loopback, private, or VPN IP")
-	}
-	return nil
-}
-
-// vpnRange is the range of the VPN that the agent may listen on, and that the host checks do not call public.
-var vpnRange = &net.IPNet{IP: net.ParseIP("100.64.0.0"), Mask: net.CIDRMask(10, 32)}
-
-// privateAddress reports whether ip is loopback, private (RFC 1918 or ULA) or on the VPN range. It is the rule for the
-// agent's listen address, and the host checks count anything else that listens as public.
-func privateAddress(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || vpnRange.Contains(ip)
 }
 
 func Handler(c Config, e *engine.Engine) http.Handler {

@@ -9,7 +9,7 @@ import (
 	"path"
 	"regexp"
 
-	"kedgr/internal/agent"
+	"kedgr/internal/listenaddr"
 	"kedgr/internal/strictjson"
 )
 
@@ -18,7 +18,7 @@ const DefaultDockerSocket = "/var/run/docker.sock"
 
 // File is /etc/kedgr/node.json: what kedgr node serves. Decoded strictly (internal/strictjson); mode 0640 root:kedgr.
 type File struct {
-	Listen         string   `json:"listen"`                    // ADDRESS:PORT; the agent's listen rules (agent.CheckListen)
+	Listen         string   `json:"listen"`                    // ADDRESS:PORT; the agent's listen rules (listenaddr.Check)
 	DockerSocket   string   `json:"docker_socket"`             // default DefaultDockerSocket
 	TokenDigest    string   `json:"token_digest"`              // nodeproto.TokenDigest of the node token
 	ComposeCommand []string `json:"compose_command,omitempty"` // 4d; default ["docker","compose"]
@@ -37,7 +37,7 @@ func LoadFile(file string) (File, error) {
 	if err := strictjson.Unmarshal(b, &f); err != nil {
 		return File{}, fmt.Errorf("node file %s: %w", file, err)
 	}
-	if err := agent.CheckListen(f.Listen); err != nil {
+	if err := listenaddr.Check(f.Listen); err != nil {
 		return File{}, fmt.Errorf("node file %s: %w", file, err)
 	}
 	if f.DockerSocket == "" {

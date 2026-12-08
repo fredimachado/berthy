@@ -17,6 +17,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
+	"kedgr/internal/listenaddr"
 	"kedgr/internal/monitor"
 )
 
@@ -130,7 +131,7 @@ func readListeners(fsys fs.FS) ([]listener, error) {
 // publicAddress reports whether a socket on ip can be reached from beyond the private network. Loopback, private, VPN and
 // link-local addresses cannot be; an unspecified address (0.0.0.0 or ::) listens on every address, so it can.
 func publicAddress(ip net.IP) bool {
-	return !privateAddress(ip) && !ip.IsLinkLocalUnicast()
+	return !listenaddr.Private(ip) && !ip.IsLinkLocalUnicast()
 }
 
 // exposedPort is one TCP port open on a public address: a socket that listens there, or a port that a container publishes
