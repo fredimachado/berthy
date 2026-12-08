@@ -113,11 +113,46 @@ func TestTheV27FixtureLoadsAsVersion27(t *testing.T) {
 	}
 }
 
+// clusterStore is a store claimed by the cluster's owner, as the agent's cluster store is.
+func clusterStore(t *testing.T) *Store {
+	t.Helper()
+	s, _, _ := testStoreEnv(t, ClusterEnvironment)
+	if err := s.Claim(t.Context(), ClusterProject); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// PutServer writes only to a store the cluster owns: a store whose environment is also named cluster but whose project
+// is another, or a store nobody has claimed, gets no registration.
+func TestPutServerRequiresTheClusterOwner(t *testing.T) {
+	ctx := t.Context()
+	address := netip.MustParseAddrPort("10.0.0.5:7711")
+	other, _, _ := testStoreEnv(t, ClusterEnvironment)
+	if err := other.Claim(ctx, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	var owner *OwnerError
+	if err := other.PutServer(ctx, checkNodeID, address, []byte("token")); !errors.As(err, &owner) {
+		t.Errorf("PutServer in the store of alpha/cluster: %v, want an OwnerError", err)
+	}
+	unclaimed, _, _ := testStoreEnv(t, ClusterEnvironment)
+	if err := unclaimed.PutServer(ctx, checkNodeID, address, []byte("token")); !errors.Is(err, ErrNoOwner) {
+		t.Errorf("PutServer in an unclaimed store: %v, want ErrNoOwner", err)
+	}
+	for name, s := range map[string]*Store{"alpha/cluster": other, "unclaimed": unclaimed} {
+		var rows int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM servers`).Scan(&rows); err != nil || rows != 0 {
+			t.Errorf("%s: servers rows = %d, %v, want 0", name, rows, err)
+		}
+	}
+}
+
 // PutServer seals the token: the row holds none of its bytes, ServerToken opens it, a second registration replaces the
 // token and its digest, and a key rotation reseals it.
 func TestPutServerSealsTheToken(t *testing.T) {
 	ctx := t.Context()
-	s, _, _ := testStoreEnv(t, ClusterEnvironment)
+	s := clusterStore(t)
 	address := netip.MustParseAddrPort("10.0.0.5:7711")
 	first, second := bytes.Repeat([]byte{0xa1}, 32), bytes.Repeat([]byte{0xb2}, 32)
 	if err := s.PutServer(ctx, checkNodeID, address, first); err != nil {
@@ -157,7 +192,7 @@ func TestPutServerSealsTheToken(t *testing.T) {
 // sql.ErrNoRows for an absent server; only the cluster store registers servers.
 func TestServerRegistrationsAreChecked(t *testing.T) {
 	ctx := t.Context()
-	s, _, _ := testStoreEnv(t, ClusterEnvironment)
+	s := clusterStore(t)
 	token := []byte("token")
 	address := netip.MustParseAddrPort("10.0.0.5:7711")
 	for name, c := range map[string]struct {

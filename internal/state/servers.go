@@ -54,7 +54,8 @@ func ValidServerAddress(a netip.AddrPort) bool {
 var errInvalidServer = errors.New("invalid server registration")
 
 // PutServer registers the server with the Swarm node ID nodeID at address, with its node token, sealed. A server already
-// registered gets the new address and token, which rotates the token. Only the cluster store registers servers.
+// registered gets the new address and token, which rotates the token. Only the cluster store registers servers: the
+// store must be claimed by ClusterProject/ClusterEnvironment, which the same transaction checks before the write.
 func (s *Store) PutServer(ctx context.Context, nodeID string, address netip.AddrPort, token []byte) error {
 	if s.env != ClusterEnvironment {
 		return errors.New("only the cluster state registers servers")
@@ -66,10 +67,20 @@ func (s *Store) PutServer(ctx context.Context, nodeID string, address netip.Addr
 	if err != nil {
 		return err
 	}
-	_, err = s.exec(ctx, `INSERT INTO servers(node_id,address,token_sealed,token_digest,registered) VALUES(?,?,?,?,?)
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := checkOwner(ctx, tx, ClusterProject, ClusterEnvironment); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO servers(node_id,address,token_sealed,token_digest,registered) VALUES(?,?,?,?,?)
 		ON CONFLICT(node_id) DO UPDATE SET address=excluded.address,token_sealed=excluded.token_sealed,token_digest=excluded.token_digest,registered=excluded.registered`,
-		nodeID, address.String(), sealed, nodeproto.TokenDigest(token), time.Now().UnixMilli())
-	return err
+		nodeID, address.String(), sealed, nodeproto.TokenDigest(token), time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Servers lists the registered servers by node ID, without their tokens.
