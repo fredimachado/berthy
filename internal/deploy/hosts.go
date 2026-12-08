@@ -94,6 +94,10 @@ func (c *Controller) agentHostOr() Host {
 	return h
 }
 
+// AgentHost is agentHostOr for the agent's routes, which assert the capability they need on it. They ask here rather than
+// read Engine and Hosts, so the lookup has one owner (TestAgentReadsTheControllersDockerOnlyThroughItsMethods).
+func (c *Controller) AgentHost() Host { return c.agentHostOr() }
+
 // taskHost is the host of the server that runs the Swarm task.
 func (c *Controller) taskHost(ctx context.Context, t engine.ServiceTask) (Host, error) {
 	return hostOfTask(ctx, c.hosts(), t)

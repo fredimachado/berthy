@@ -72,18 +72,10 @@ func (rt *routeRuntime) parkedTarget(call routeCall, attempt string) (state.Hand
 	return h, true
 }
 
-// volumeAdmin is the Docker host of the agent's server for the volume reads of a move, or nil. A controller without Docker
-// has no hosts, as the deploy controller treats it.
+// volumeAdmin is the Docker host of the agent's server for the volume reads of a move, or nil. The deploy controller looks
+// the host up, so a controller without Docker has none here either.
 func (rt *routeRuntime) volumeAdmin() volumeAdmin {
-	hs := rt.d.Hosts
-	if rt.d.Engine == nil || hs == nil {
-		return nil
-	}
-	h, err := hs.Host(hs.AgentServer())
-	if err != nil {
-		return nil
-	}
-	v, _ := h.(volumeAdmin) //nolint:errcheck // A missing capability is the nil the callers refuse.
+	v, _ := rt.d.AgentHost().(volumeAdmin) //nolint:errcheck // A missing host or capability is the nil the callers refuse.
 	return v
 }
 
