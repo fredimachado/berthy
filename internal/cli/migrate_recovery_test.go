@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"kedgr/internal/api"
 )
 
 var attemptRelations = []attemptRelation{attemptThisRun, attemptUnknownSameRoute, attemptUnknownOtherRoute, attemptOther}
@@ -57,6 +59,47 @@ func TestNextRecoveryDecidesEveryObservation(t *testing.T) {
 	}
 	if got := nextRecovery(nil); got != refuseUnconfirmed {
 		t.Errorf("nextRecovery(nil) = %d, want %d", got, refuseUnconfirmed)
+	}
+}
+
+// strangeObservation is an observation no variant of migrate_recovery.go builds.
+type strangeObservation struct{}
+
+func (strangeObservation) recoveryObservation() {}
+
+// A value outside the closed sets never resumes: an unknown attempt relation, an observation variant nextRecovery does not
+// list, and a step actOnRecovery does not list are refused as unconfirmed, and actOnRecovery sends nothing for them
+// (review BC-F4).
+func TestRecoveryNeverResumesAnUnknownValue(t *testing.T) {
+	for _, rel := range []attemptRelation{attemptOther + 1, -1, 99} {
+		for _, o := range []recoveryObservation{stoppedSource{attempt: rel}, stoppedSource{attempt: rel, parkRunning: true}, restoringSource{attempt: rel}} {
+			if got := nextRecovery(o); got != refuseUnconfirmed {
+				t.Errorf("nextRecovery(%#v) = %d, want %d", o, got, refuseUnconfirmed)
+			}
+		}
+	}
+	if got := nextRecovery(strangeObservation{}); got != refuseUnconfirmed {
+		t.Errorf("nextRecovery(strangeObservation) = %d, want %d", got, refuseUnconfirmed)
+	}
+	for _, step := range []recoveryStep{recoveryWait, refuseNotThisRun + 1, -1, 99} {
+		t.Run(fmt.Sprint(step), func(t *testing.T) {
+			h := newMoveHarness(t)
+			start, c := 0, api.HandoffStatus{}
+			h.src.locked(func() {
+				r := &h.src.row
+				r.Phase, r.Side, r.Attempt = "parked", "source", "00000000000000a1"
+				start, c = len(h.src.calls), *r
+			})
+			m := h.newRun(false, false)
+			m.stoppedAt = "park"
+			m.actOnRecovery(t.Context(), step, c)
+			if calls := h.src.requests()[start:]; len(calls) != 0 {
+				t.Fatalf("step %d sent %q", step, calls)
+			}
+			if want := []string{"stopped at: restore; " + migrateRecoveryUnconfirmed}; !slices.Equal(m.lines, want) {
+				t.Fatalf("step %d printed %q, want %q", step, m.lines, want)
+			}
+		})
 	}
 }
 

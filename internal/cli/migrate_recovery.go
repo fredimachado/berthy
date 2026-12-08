@@ -96,8 +96,11 @@ func nextRecovery(o recoveryObservation) recoveryStep {
 	case noMove:
 		return recoveryNothing
 	case stoppedSource:
-		if o.parkRunning {
+		if o.parkRunning && o.attempt.known() {
 			return recoveryWait
+		}
+		if o.parkRunning {
+			return refuseUnconfirmed
 		}
 		return o.attempt.restore(recoveryResume)
 	case restoringSource:
@@ -105,19 +108,31 @@ func nextRecovery(o recoveryObservation) recoveryStep {
 	case otherRow:
 		return refuseRunAgain
 	}
-	// The variants above are every observation; an absent one confirms nothing.
+	// The variants above are every observation; any other confirms nothing, and never resumes (review BC-F4).
 	return refuseUnconfirmed
 }
 
-// restore is step for a move of this relation that recovery may restore, or the refusal for one it may not.
+// known reports whether r is one of the four relations relation returns.
+func (r attemptRelation) known() bool {
+	switch r {
+	case attemptThisRun, attemptUnknownSameRoute, attemptUnknownOtherRoute, attemptOther:
+		return true
+	}
+	return false
+}
+
+// restore is step for a move of this relation that recovery may restore, or the refusal for one it may not. Only the two
+// relations listed first allow step; any relation this switch does not list confirms nothing (review BC-F4).
 func (r attemptRelation) restore(step recoveryStep) recoveryStep {
 	switch r {
+	case attemptThisRun, attemptUnknownSameRoute:
+		return step
 	case attemptOther:
 		return refuseRunAgain
 	case attemptUnknownOtherRoute:
 		return refuseNotThisRun
 	}
-	return step
+	return refuseUnconfirmed
 }
 
 // observeSource reads the source once: its row and, for a stopping or parked source, whether a running park holds its
@@ -175,13 +190,15 @@ func (m *migrateRun) recoverSource(ctx context.Context, attempt string) {
 	}
 }
 
-// actOnRecovery takes step, which is not recoveryWait, with c the source as last observed.
+// actOnRecovery takes step with c the source as last observed. recoveryWait, which recoverSource handles, and any step this
+// switch does not list are refused as unconfirmed and send nothing (review BC-F4).
 func (m *migrateRun) actOnRecovery(ctx context.Context, step recoveryStep, c api.HandoffStatus) {
 	switch step {
 	case refuseParkRunning:
 		m.lines = append(m.lines, "stopped at: restore; "+refuseAbortStopping)
 		return
-	case refuseUnconfirmed:
+	case recoveryNothing, refuseRunAgain, refuseNotThisRun, recoveryResume, recoveryRestoring:
+	default:
 		// No resume was sent, so the source is not restoring on this run's account (review S8-F15).
 		m.lines = append(m.lines, "stopped at: restore; "+migrateRecoveryUnconfirmed)
 		return
