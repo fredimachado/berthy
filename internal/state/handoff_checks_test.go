@@ -127,6 +127,13 @@ var illegalHandoffRows = []handoffCheckCase{
 	{"restarted flag 2", "handoff_apps", app.with(handoffRow{"done": 1, "restarted": 2})},
 	{"negative flag", "handoff_apps", app.with(handoffRow{"pulled": -1})},
 	{"restarted but not done", "handoff_apps", app.with(handoffRow{"restarted": 1})},
+	// A receipt or completion that is there is a non-empty BLOB: NULL alone means absent (review BC-F1).
+	{"moved with an empty receipt", "handoff", sourceMoved.with(handoffRow{"receipt": []byte{}})},
+	{"cleared with an empty receipt", "handoff", sourceDone.with(handoffRow{"receipt": []byte{}})},
+	{"receipt as text", "handoff", sourceMoved.with(handoffRow{"receipt": "r"})},
+	{"cleared with an empty completion", "handoff", sourceDone.with(handoffRow{"completion": []byte{}})},
+	{"arrived with an empty completion", "handoff", target.with(completed).with(handoffRow{"phase": "arrived", "completion": []byte{}})},
+	{"completion as text", "handoff", sourceMoved.with(completed).with(handoffRow{"completion": "c"})},
 }
 
 // isCheckFailure reports whether err is a CHECK constraint refusing a row.

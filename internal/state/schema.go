@@ -51,6 +51,9 @@ const bootstrapSchema = `
 //   - from and to are not empty: BeginPark refuses either empty.
 //   - a receipt is held exactly by a moved or cleared source: RetireHandoff stores it with the move to moved, BeginPark
 //     inserts none, and AdoptCopy takes only a parked source, which holds none.
+//   - a receipt or completion that is held is a non-empty BLOB, and NULL alone means absent: RetireHandoff stores the
+//     receipt the source sealed, and storeCompletion the completion the target sealed, both as bytes; a seal is never
+//     empty.
 //   - the completion and its attempt, from and to are set together and name the row's own attempt, from and to:
 //     storeCompletion writes all four from the row, BeginPark inserts none and AdoptCopy clears all four.
 //   - a completion is held only by a moved or cleared source (AcceptCompletion) or an arrived target (SealCompletion),
@@ -73,6 +76,8 @@ const (
 		` CHECK (length(attempt)=16 AND attempt NOT GLOB '*[^0-9a-f]*'),` +
 		` CHECK (handoff_from<>'' AND handoff_to<>''),` +
 		` CHECK ((receipt IS NOT NULL) = (side='source' AND phase IN ('moved','cleared'))),` +
+		` CHECK (receipt IS NULL OR typeof(receipt)='blob' AND length(receipt)>0),` +
+		` CHECK (completion IS NULL OR typeof(completion)='blob' AND length(completion)>0),` +
 		` CHECK (completion IS NULL AND completion_attempt='' AND completion_from='' AND completion_to='' OR completion IS NOT NULL AND completion_attempt=attempt AND completion_from=handoff_from AND completion_to=handoff_to),` +
 		` CHECK (completion IS NULL OR side='source' AND phase IN ('moved','cleared') OR side='target' AND phase='arrived'),` +
 		` CHECK (phase<>'cleared' OR completion IS NOT NULL),` +
