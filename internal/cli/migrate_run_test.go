@@ -1,0 +1,861 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"kedgr/internal/api"
+	"kedgr/internal/scope"
+	"kedgr/internal/setup"
+	"kedgr/internal/state"
+)
+
+// fakeMoveServer is the selected server's setup session: its probe reports what the fake target agent holds, and its
+// install leaves the source's parked copy there, as the real install steps do.
+type fakeMoveServer struct {
+	t         *testing.T
+	src, dst  *fakeMoveAgent
+	selected  string // the address the probe reports; the target's when empty
+	calls     []string
+	network   string
+	protected bool
+	keyFile   string
+	// installOther makes the install leave a copy of another attempt.
+	installOther bool
+}
+
+func (s *fakeMoveServer) probe(context.Context) (string, setup.TargetCopy, bool) {
+	s.calls = append(s.calls, "probe")
+	if s.selected != "" {
+		return s.selected, setup.TargetCopy{}, true
+	}
+	d := s.dst
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.absent {
+		return d.addr(), setup.TargetCopy{}, true
+	}
+	c := setup.TargetCopy{Hosted: true, OnlyHosted: true, ServiceActive: true, HasState: true}
+	if r := d.row; r.Phase != "" {
+		c.Probe.HasRow = true
+		c.Probe.Handoff = state.Handoff{Phase: state.HandoffPhase(r.Phase), Side: state.HandoffSide(r.Side), Attempt: r.Attempt, From: r.From, To: r.To}
+		for _, v := range r.Volumes {
+			if v.Status == "done" {
+				c.Probe.Done++
+			}
+		}
+	}
+	return d.addr(), c, true
+}
+
+func (s *fakeMoveServer) provision(context.Context) bool {
+	s.calls = append(s.calls, "provision")
+	return true
+}
+
+func (s *fakeMoveServer) install(_ context.Context, moved movedState, token string) bool {
+	s.calls = append(s.calls, "install")
+	s.src.mu.Lock()
+	row, body := s.src.row, s.src.state
+	s.src.mu.Unlock()
+	if moved.attempt != row.Attempt || moved.keyID != row.KeyID || string(moved.body) != string(body) || token != "secret-token" {
+		s.t.Errorf("install of %+v with token %q; the source holds %s", moved, token, row.Attempt)
+		return false
+	}
+	s.dst.adopt(s.src)
+	if s.installOther {
+		s.dst.row.Attempt = otherAttempt
+	}
+	return true
+}
+
+// moveHarness runs kedgr migrate's driver against a fake source and target agent and a fake selected server. The CLI
+// entry names the source until a run switches it to the target.
+type moveHarness struct {
+	t          *testing.T
+	src, dst   *fakeMoveAgent
+	srv        *fakeMoveServer
+	configured *fakeMoveAgent // the agent the CLI entry names
+	steps      []setup.StepResult
+	switched   []string // the addresses the config step wrote
+	servers    int      // the selected server's sessions the runs made
+	ids        func() (string, error)
+	failVolume bool // the volume copy fails
+}
+
+// movingRow is an environment with an image app and a stateful Compose app, one movable volume and one that stays.
+func movingRow() api.HandoffStatus {
+	return api.HandoffStatus{KeyID: "c42f09266aabacab", Network: "custom-x", Protected: true, Caller: api.HandoffCaller{Scope: "admin", Origin: "config"},
+		Apps:    []api.HandoffAppStatus{{Name: "web", Release: 3, Startable: true}, {Name: "db", Release: 5, Compose: true, Stateful: true, Startable: true}},
+		Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true}, {Name: "shared", Reason: "created outside this environment"}}}
+}
+
+func newMoveHarness(t *testing.T) *moveHarness {
+	src := newFakeMoveAgent(t, movingRow())
+	src.running["web"], src.running["db"] = true, true
+	src.state = []byte("state snapshot")
+	src.images = api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "web", Reproducible: true}, {Name: "db", Reproducible: true}}}
+	dst := newFakeMoveAgent(t, api.HandoffStatus{Caller: src.row.Caller})
+	dst.absent = true
+	h := &moveHarness{t: t, src: src, dst: dst, configured: src, ids: counter()}
+	h.srv = &fakeMoveServer{t: t, src: src, dst: dst}
+	return h
+}
+
+// newRun is one run of kedgr migrate with the --host flag, against the agent the CLI entry names now.
+func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
+	h.steps = nil
+	return &migrateRun{
+		id: scope.ID{Project: "shop", Environment: "dev"}, source: h.configured.agent(), srcAddr: h.configured.addr(), selector: "--host",
+		abort: abort, dry: dry,
+		keyCopy: func(keyID string) (string, bool, error) {
+			return "/home/op/.kedgr/keys/shop-dev-" + keyID, keyID == "c42f09266aabacab", nil
+		},
+		server: func(c api.HandoffStatus, keyFile string) (migrateServer, error) {
+			h.servers++
+			h.srv.network, h.srv.protected, h.srv.keyFile = c.Network, c.Protected, keyFile
+			return h.srv, nil
+		},
+		dial: func(addr string) handoffAgent {
+			switch addr {
+			case h.dst.addr():
+				return h.dst.agent()
+			case h.src.addr():
+				return h.src.agent()
+			}
+			// Another server: a request to it fails.
+			a := h.dst.agent()
+			base := *a.t.Base
+			base.Host = addr
+			t := *a.t
+			t.Base = &base
+			return handoffAgent{c: a.c, t: &t}
+		},
+		download: downloadMovedState,
+		copyVol: func(_ context.Context, src, dst handoffAgent, volume, attempt string) error {
+			if src.t.Base.Host != h.src.addr() || dst.t.Base.Host != h.dst.addr() {
+				h.t.Errorf("volume copied from %s to %s", src.t.Base.Host, dst.t.Base.Host)
+			}
+			if h.failVolume {
+				return errAgentUnreachable
+			}
+			return h.dst.copyVolume(volume, attempt)
+		},
+		config: func(_ context.Context, addr string, dry bool) (string, string, string, error) {
+			if dry {
+				return setup.StatusWouldChange, "would name " + addr, "", nil
+			}
+			if !h.src.row.Completed {
+				h.t.Errorf("the configuration was switched before the old server recorded the completion")
+			}
+			h.switched = append(h.switched, addr)
+			h.configured = h.dst
+			return setup.StatusChanged, "names " + addr, "", nil
+		},
+		newID: h.ids, // request IDs are unique across runs, as random ones are
+		show:  func(r setup.StepResult) { h.steps = append(h.steps, r) },
+	}
+}
+
+// stepLine is the run's steps, each "step=status".
+func (h *moveHarness) stepLine() string {
+	var out []string
+	for _, s := range h.steps {
+		out = append(out, s.Step+"="+s.Status)
+	}
+	return strings.Join(out, " ")
+}
+
+// posts are f's requests that change something.
+func posts(f *fakeMoveAgent) []string {
+	var out []string
+	for _, c := range f.requests() {
+		if strings.HasPrefix(c, "POST ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// assertMoved checks the end of a finished move: the source moved and holds the completion, the target arrived and
+// sealed it, every app runs there, and the configuration names the target.
+func (h *moveHarness) assertMoved() {
+	h.t.Helper()
+	if r := h.src.row; r.Phase != "moved" || !r.Completed {
+		h.t.Fatalf("source row = %+v", r)
+	}
+	if r := h.dst.row; r.Phase != "arrived" || !r.Completed || r.Attempt != h.src.row.Attempt {
+		h.t.Fatalf("target row = %+v", r)
+	}
+	if !h.dst.running["web"] || !h.dst.running["db"] {
+		h.t.Fatalf("target workloads = %v", h.dst.running)
+	}
+	if h.configured != h.dst || h.switched[len(h.switched)-1] != h.dst.addr() {
+		h.t.Fatalf("configuration switched to %v", h.switched)
+	}
+}
+
+func TestMigrateMovesAnEnvironment(t *testing.T) {
+	h := newMoveHarness(t)
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+	}
+	want := "source=ok key=ok destination=ok check=ok park=changed state=ok pull=changed volumes=changed inventory=ok " +
+		"retire=changed activate=changed start=changed complete=changed config=changed"
+	if got := h.stepLine(); got != want {
+		t.Fatalf("steps = %s\nwant    %s", got, want)
+	}
+	h.assertMoved()
+	if want := []string{migrateNextSteps, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
+		t.Fatalf("lines = %q, want %q", m.lines, want)
+	}
+	// The selected server's session probes and provisions with the source's network and the key copy (R6-4), and installs
+	// the environment protected as it is on the source.
+	if got := strings.Join(h.srv.calls, ","); got != "probe,provision,install" || h.srv.network != "custom-x" || !h.srv.protected ||
+		h.srv.keyFile != "/home/op/.kedgr/keys/shop-dev-c42f09266aabacab" {
+		t.Fatalf("server calls = %s, network %q, key file %q", got, h.srv.network, h.srv.keyFile)
+	}
+	// Park records only the movable volume (A9-1).
+	if got := h.dst.row.Volumes; len(got) != 1 || got[0].Name != "shop-dev-data" || got[0].Status != "done" {
+		t.Fatalf("target volumes = %+v", got)
+	}
+	// The last done comes before the seal, and the source records the completion before the configuration changes
+	// (N39-7, checked in the harness's config).
+	dst := posts(h.dst)
+	if last, seal := slices.Index(dst, "POST handoff/apps/db/done"), slices.Index(dst, "POST handoff/seal"); last < 0 || seal < last {
+		t.Fatalf("target requests = %q", dst)
+	}
+	if got := posts(h.src); !slices.Equal(got, []string{"POST handoff/park", "POST handoff/retire", "POST handoff/complete"}) {
+		t.Fatalf("source requests = %q", got)
+	}
+}
+
+func TestMigrateRerunAfterSuccessIsNoop(t *testing.T) {
+	h := newMoveHarness(t)
+	if !h.newRun(false, false).run(context.Background()) {
+		t.Fatalf("move failed: %s", h.stepLine())
+	}
+	before := len(h.dst.requests())
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
+	}
+	if got := h.stepLine(); got != "source=ok key=ok destination=ok config=ok" {
+		t.Fatalf("steps = %s", got)
+	}
+	if !slices.Equal(m.lines, []string{alreadyMovedText}) || len(h.switched) != 1 {
+		t.Fatalf("lines = %q, switched %v", m.lines, h.switched)
+	}
+	for _, c := range h.dst.requests()[before:] {
+		if strings.HasPrefix(c, "POST ") {
+			t.Fatalf("the re-run sent %s", c)
+		}
+	}
+}
+
+// A run interrupted at any request, with the request lost before or after the agent ran it, is finished by the next run;
+// a dry run in between changes nothing. Before the fence the interrupted run restores the source first (plan-39 slice 8,
+// TestMigrateRerunFromEveryPhase).
+func TestMigrateRerunFromEveryPhase(t *testing.T) {
+	type cut struct {
+		target bool
+		key    string
+	}
+	cuts := []cut{
+		{false, "POST handoff/park"}, {false, "GET handoff/state"}, {true, "POST handoff/images/pull"},
+		{true, "GET handoff/inventory"}, {false, "POST handoff/retire"}, {true, "POST handoff/activate"},
+		{true, "POST handoff/apps/web/start"}, {true, "POST handoff/apps/web/done"}, {true, "POST handoff/apps/db/done"},
+		{true, "POST handoff/seal"}, {false, "POST handoff/complete"},
+	}
+	for _, c := range cuts {
+		for _, after := range []bool{false, true} {
+			name := c.key + map[bool]string{false: " lost before", true: " lost after"}[after]
+			t.Run(name, func(t *testing.T) {
+				h := newMoveHarness(t)
+				f := h.src
+				if c.target {
+					f = h.dst
+				}
+				f.drop, f.dropAfter = c.key, after
+				first := h.newRun(false, false)
+				ok := first.run(context.Background())
+				if f.drop != "" {
+					t.Fatalf("the run never sent %s: %s", c.key, h.stepLine())
+				}
+				// The run itself gets over a lost read, which the client retries, a lost start, which it resends with its
+				// request ID (A8-11), and a lost activate answer, which it reads back from the target's row.
+				inRun := c.key == "GET handoff/inventory" || c.key == "POST handoff/apps/web/start" || c.key == "POST handoff/activate" && after
+				if ok != inRun {
+					t.Fatalf("run succeeded %v: %s %v", ok, h.stepLine(), first.lines)
+				}
+				if ok {
+					h.assertMoved()
+					return
+				}
+				srcPosts, dstPosts := len(posts(h.src)), len(posts(h.dst))
+				if !h.newRun(false, true).run(context.Background()) {
+					t.Fatalf("dry run failed: %s", h.stepLine())
+				}
+				if len(posts(h.src)) != srcPosts || len(posts(h.dst)) != dstPosts {
+					t.Fatalf("the dry run changed something: %q %q", posts(h.src)[srcPosts:], posts(h.dst)[dstPosts:])
+				}
+				second := h.newRun(false, false)
+				if !second.run(context.Background()) {
+					t.Fatalf("re-run failed: %s %v (first: %v)", h.stepLine(), second.lines, first.lines)
+				}
+				h.assertMoved()
+			})
+		}
+	}
+}
+
+// A park that fails after stopping the dependent web app keeps the stateful Compose dependency db running: the restore
+// confirms db without a start and starts web again, and prints no stateful line (R5-1, R5-3).
+func TestRestoreAfterPartialParkKeepsStatefulDependency(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.failPark, h.src.parkStops = true, []string{"web"}
+	m := h.newRun(false, false)
+	if m.run(context.Background()) {
+		t.Fatal("a failed park succeeded")
+	}
+	if got := strings.Join(appCalls(h.src), ","); got != "start web,done web,done db" {
+		t.Fatalf("restore calls = %s", got)
+	}
+	if h.src.row.Phase != "" || !slices.Equal(m.lines, []string{migrateRestored}) || m.stoppedAt != "park" {
+		t.Fatalf("row %+v, lines %q, stopped at %q", h.src.row, m.lines, m.stoppedAt)
+	}
+	if got := strings.Join(h.srv.calls, ","); got != "probe,provision" {
+		t.Fatalf("server calls = %s", got)
+	}
+}
+
+// A failure before the fence restores the source, which starts both apps again and names the stateful one, and discards
+// the target's copy (plan-39 slice 8, automatic restore range; R5-3).
+func TestMigrateRestoresBeforeTheFence(t *testing.T) {
+	for _, tc := range []struct {
+		name, step, detail string
+		edit               func(h *moveHarness)
+	}{
+		{"a failed pull", "pull", errAgentUnreachable.Error(), func(h *moveHarness) { h.dst.drop = "POST handoff/images/pull" }},
+		{"a failed volume copy", "volumes", "shop-dev-data: " + errAgentUnreachable.Error(), func(h *moveHarness) { h.failVolume = true }},
+		{"a state snapshot under another key", "state", migrateStateKey, func(h *moveHarness) { h.src.stateKey = "0000000000000000" }},
+		{"an install that leaves another copy", "install", migrateTargetWrong, func(h *moveHarness) { h.srv.installOther = true }},
+		{"a park for another move", "park", "the old server did not park the environment for this move", func(h *moveHarness) { h.src.parkTo = addrC }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			tc.edit(h)
+			m := h.newRun(false, false)
+			if m.run(context.Background()) {
+				t.Fatal("the run succeeded")
+			}
+			if failed := h.steps[slices.IndexFunc(h.steps, func(r setup.StepResult) bool { return r.Status == setup.StatusFailed })]; failed.Step != tc.step || failed.Detail != tc.detail {
+				t.Fatalf("steps = %+v", h.steps)
+			}
+			if want := []string{migrateRestored, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
+				t.Fatalf("lines = %q, want %q", m.lines, want)
+			}
+			if h.src.row.Phase != "" || !h.src.running["web"] || !h.src.running["db"] {
+				t.Fatalf("source %+v running %v", h.src.row, h.src.running)
+			}
+			if got := posts(h.src); !slices.Contains(got, "POST handoff/resume") || slices.Contains(got, "POST handoff/retire") {
+				t.Fatalf("source requests = %q", got)
+			}
+			// The copy of this attempt is discarded; one of another attempt is not this run's to remove.
+			if !h.dst.absent && !h.srv.installOther {
+				t.Fatalf("the target keeps the copy: %+v", h.dst.row)
+			}
+		})
+	}
+}
+
+// A seal the target refuses while it is ready runs the start loop once more; a second refusal stops the run at complete.
+func TestRefusedSealRunsTheLoopOnce(t *testing.T) {
+	for _, refusals := range []int{1, 2} {
+		t.Run(fmt.Sprint(refusals), func(t *testing.T) {
+			h := newMoveHarness(t)
+			h.dst.failSeal = refusals
+			m := h.newRun(false, false)
+			ok := m.run(context.Background())
+			if refusals == 1 {
+				if !ok {
+					t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+				}
+				h.assertMoved()
+				return
+			}
+			if ok || !slices.Equal(m.lines, []string{"stopped at: complete; " + migrateRunAgain}) || h.src.row.Phase != "moved" {
+				t.Fatalf("ok %v, lines %q, source %+v", ok, m.lines, h.src.row)
+			}
+		})
+	}
+}
+
+// A park that stopped part way, with no park running, is completed by a re-run; the apps it stopped already are not
+// judged again before it (Table 3).
+func TestRerunCompletesAStoppingPark(t *testing.T) {
+	h := newMoveHarness(t)
+	r := &h.src.row
+	r.Phase, r.Side, r.Attempt, r.From, r.To = "stopping", "source", moveAttempt, h.src.addr(), h.dst.addr()
+	r.Volumes = r.Volumes[:1]
+	for i := range r.Apps {
+		r.Apps[i].Target = r.Apps[i].Release
+	}
+	h.src.running["web"] = false
+	// With web stopped, the live images read refuses db; a re-run must not ask.
+	h.src.images.Apps[1] = api.HandoffAppImages{Name: "db", Reason: "a Compose service image has no registry digest"}
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+	}
+	h.assertMoved()
+	if slices.Contains(h.src.requests(), "GET handoff/images") {
+		t.Fatalf("source requests = %q", h.src.requests())
+	}
+}
+
+// What the configured agent says, and the key copy, are checked before any session on the selected server.
+func TestMigrateSourceRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, step, text string
+		edit             func(h *moveHarness)
+	}{
+		{"an agent token", "source", migrateNeedsAdmin, func(h *moveHarness) { h.src.row.Caller.Agent = true }},
+		{"a deploy token", "source", migrateNeedsAdmin, func(h *moveHarness) { h.src.row.Caller.Scope = "deploy" }},
+		{"an agent without moves", "source", migrateAgentTooOld, func(h *moveHarness) { h.src.absent = true }},
+		{"no key copy", "key", migrateNoKeyCopy, func(h *moveHarness) { h.src.row.KeyID = "0000000000000000" }},
+		{"a park still running", "source", refuseStillStopping, func(h *moveHarness) {
+			r := &h.src.row
+			r.Phase, r.Side, r.Attempt, r.From, r.To = "stopping", "source", moveAttempt, h.src.addr(), h.dst.addr()
+			h.src.parkLock, h.src.ops["op9"] = "op9", api.Operation{ID: "op9", Kind: "park", State: "running"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			tc.edit(h)
+			if h.newRun(false, false).run(context.Background()) {
+				t.Fatal("the run succeeded")
+			}
+			if last := h.steps[len(h.steps)-1]; last.Step != tc.step || last.Detail != tc.text || h.servers != 0 || len(posts(h.src)) != 0 {
+				t.Fatalf("steps = %+v, sessions %d", h.steps, h.servers)
+			}
+		})
+	}
+}
+
+// The selected server's agent address must be one a move can record.
+func TestMigrateRefusesAnUnusableSelectedAddress(t *testing.T) {
+	h := newMoveHarness(t)
+	h.srv.selected = "agent.example:7710"
+	if h.newRun(false, false).run(context.Background()) {
+		t.Fatal("the run succeeded")
+	}
+	if last := h.steps[len(h.steps)-1]; last.Step != "destination" || last.Detail != migrateBadSelected || slices.Contains(h.srv.calls, "provision") {
+		t.Fatalf("steps = %+v, server %v", h.steps, h.srv.calls)
+	}
+}
+
+// A restore that stops before the stateful app's done is finished by --abort, which reconciles the app's start and still
+// names it, from the GET handoff it read before the last done (R6-2).
+func TestRestoreInterruptedIsResumedByAbort(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.failPark = true
+	h.src.drop = "POST handoff/apps/db/done"
+	m := h.newRun(false, false)
+	if m.run(context.Background()) {
+		t.Fatal("a failed park succeeded")
+	}
+	if want := []string{"stopped at: restore; " + migrateRestoreFailed}; !slices.Equal(m.lines, want) {
+		t.Fatalf("lines = %q", m.lines)
+	}
+	n := len(h.src.requests())
+	abort := h.newRun(true, false)
+	if !abort.run(context.Background()) {
+		t.Fatalf("abort failed: %s %v", h.stepLine(), abort.lines)
+	}
+	if want := []string{migrateStatefulLine + "db"}; !slices.Equal(abort.lines, want) {
+		t.Fatalf("abort lines = %q", abort.lines)
+	}
+	rest := h.src.requests()[n:]
+	if last := rest[len(rest)-1]; last != "POST handoff/apps/db/done" || slices.Contains(rest, "POST handoff/apps/db/start") {
+		t.Fatalf("abort requests = %q", rest)
+	}
+	if h.src.row.Phase != "" || h.servers != 2 { // the abort reaches the selected server only to discard a copy
+		t.Fatalf("source row %+v, sessions %d", h.src.row, h.servers)
+	}
+}
+
+// The source's own row settles an abort: after the fence, and on an arrived copy, it refuses with no request but GET
+// handoff and no session on the selected server (I9).
+func TestAbortRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  func(addr string) api.HandoffStatus
+		text string
+	}{
+		{"after retire", func(string) api.HandoffStatus {
+			r := movingRow()
+			r.Phase, r.Side, r.Attempt, r.From, r.To = "moved", "source", moveAttempt, addrA, addrB
+			return r
+		}, "the environment already moved to " + addrB + ": run kedgr migrate again to finish"},
+		{"on an arrived copy", func(addr string) api.HandoffStatus {
+			r := movingRow()
+			r.Phase, r.Side, r.Attempt, r.From, r.To = "arrived", "target", moveAttempt, addrA, addr
+			return r
+		}, "the environment already moved here from " + addrA + ": there is no move to abort"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			h.src.row = tc.row(h.src.addr())
+			m := h.newRun(true, false)
+			if m.run(context.Background()) {
+				t.Fatal("the abort succeeded")
+			}
+			if got := h.steps; len(got) != 1 || got[0].Detail != tc.text || got[0].Status != setup.StatusFailed {
+				t.Fatalf("steps = %+v", got)
+			}
+			if got := h.src.requests(); !slices.Equal(got, []string{"GET handoff"}) || h.servers != 0 {
+				t.Fatalf("requests = %q, sessions %d", got, h.servers)
+			}
+		})
+	}
+}
+
+// After the fence a run finishes only the move the source recorded: a selected server that holds another attempt, or
+// another server, is refused before anything changes (N39-6).
+func TestPostFenceRefusesOtherMove(t *testing.T) {
+	moved := func(h *moveHarness) {
+		h.src.row.Phase, h.src.row.Side, h.src.row.Attempt, h.src.row.From, h.src.row.To = "moved", "source", moveAttempt, h.src.addr(), h.dst.addr()
+		h.src.row.Receipt = "cmVjZWlwdA=="
+	}
+	t.Run("another attempt on the selected server", func(t *testing.T) {
+		h := newMoveHarness(t)
+		moved(h)
+		h.dst.absent = false
+		h.dst.row = api.HandoffStatus{Phase: "arrived", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr()}
+		m := h.newRun(false, false)
+		if m.run(context.Background()) {
+			t.Fatal("the run succeeded")
+		}
+		if last := h.steps[len(h.steps)-1]; last.Step != "destination" || last.Detail != refuseNotThisMove {
+			t.Fatalf("steps = %+v", h.steps)
+		}
+		if len(posts(h.src))+len(posts(h.dst)) != 0 || len(h.switched) != 0 || slices.Contains(h.srv.calls, "provision") {
+			t.Fatalf("requests %q %q, switched %v, server %v", posts(h.src), posts(h.dst), h.switched, h.srv.calls)
+		}
+	})
+	t.Run("another server", func(t *testing.T) {
+		h := newMoveHarness(t)
+		moved(h)
+		h.srv.selected = addrC
+		m := h.newRun(false, false)
+		if m.run(context.Background()) {
+			t.Fatal("the run succeeded")
+		}
+		want := "the environment moved to " + h.dst.addr() + ": select that server to finish the move"
+		if last := h.steps[len(h.steps)-1]; last.Step != "destination" || last.Detail != want {
+			t.Fatalf("steps = %+v", h.steps)
+		}
+		if len(posts(h.src)) != 0 || slices.Contains(h.srv.calls, "provision") {
+			t.Fatalf("requests %q, server %v", posts(h.src), h.srv.calls)
+		}
+	})
+}
+
+// A wrong --host is refused once the read-only probe names the selected server, before anything is provisioned or
+// installed there (R5-5).
+func TestWrongHostRefusedBeforeInstall(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.row.Phase, h.src.row.Side, h.src.row.Attempt, h.src.row.From, h.src.row.To = "parked", "source", moveAttempt, h.src.addr(), addrB
+	m := h.newRun(false, false)
+	if m.run(context.Background()) {
+		t.Fatal("the run succeeded")
+	}
+	want := "the environment is being moved to " + addrB + ": finish that move or run kedgr migrate --abort"
+	if last := h.steps[len(h.steps)-1]; last.Step != "destination" || last.Detail != want {
+		t.Fatalf("steps = %+v", h.steps)
+	}
+	if got := strings.Join(h.srv.calls, ","); got != "probe" || len(posts(h.src)) != 0 {
+		t.Fatalf("server calls %s, requests %q", got, posts(h.src))
+	}
+}
+
+// Before park, an app that cannot start again and a Compose app whose images cannot be reproduced are refused with their
+// fixed reasons, in a dry run too.
+func TestPreParkRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(h *moveHarness)
+		text string
+	}{
+		{"an app that cannot start again", func(h *moveHarness) {
+			h.src.row.Apps[0].Startable, h.src.row.Apps[0].Reason = false, "the recorded release cannot be started again"
+		}, "app web: the recorded release cannot be started again"},
+		{"a Compose app without registry digests", func(h *moveHarness) {
+			h.src.images.Apps[1] = api.HandoffAppImages{Name: "db", Reason: "a Compose service image has no registry digest"}
+		}, "app db: a Compose service image has no registry digest"},
+	} {
+		for _, dry := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "", true: ", dry run"}[dry], func(t *testing.T) {
+				h := newMoveHarness(t)
+				tc.edit(h)
+				if h.newRun(false, dry).run(context.Background()) {
+					t.Fatal("the run succeeded")
+				}
+				if last := h.steps[len(h.steps)-1]; last.Step != "check" || last.Detail != tc.text {
+					t.Fatalf("steps = %+v", h.steps)
+				}
+				if len(posts(h.src)) != 0 {
+					t.Fatalf("requests %q", posts(h.src))
+				}
+			})
+		}
+	}
+}
+
+// Row 0: the configured agent holds an arrival it has not sealed. The run finishes it there alone, says the old server
+// was not told and that --host was not used, and sends nothing anywhere else (A8-16, A8-20, A8-23).
+func TestMigrateFinishesUnsealedArrivalWithSourceGone(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "run", true: "dry run"}[dry], func(t *testing.T) {
+			h := newMoveHarness(t)
+			r := movingRow()
+			r.Phase, r.Side, r.Attempt, r.From, r.To = "arrived", "target", moveAttempt, addrA, h.src.addr()
+			r.Apps[0].Target, r.Apps[1].Target = 3, 5
+			h.src.row = r
+			h.src.running = map[string]bool{}
+			m := h.newRun(false, dry)
+			if !m.run(context.Background()) {
+				t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+			}
+			if h.servers != 0 || len(h.dst.requests()) != 0 || len(h.switched) != 0 {
+				t.Fatalf("sessions %d, target requests %q, switched %v", h.servers, h.dst.requests(), h.switched)
+			}
+			if dry {
+				if len(posts(h.src)) != 0 || h.stepLine() != "source=ok start=would_change seal=would_change" {
+					t.Fatalf("dry run: %s, requests %q", h.stepLine(), posts(h.src))
+				}
+				return
+			}
+			want := []string{migrateRowZeroLine, "--host was not used: " + migrateRowZeroAgain, migrateStatefulLine + "db"}
+			if !slices.Equal(m.lines, want) || !h.src.row.Completed {
+				t.Fatalf("lines = %q, row %+v", m.lines, h.src.row)
+			}
+		})
+	}
+}
+
+// A new move from a sealed arrival says that the server it came from may not have been told (A8-20, A8-22).
+func TestNewMoveFromSealedArrival(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.row.Phase, h.src.row.Side, h.src.row.Attempt, h.src.row.From, h.src.row.To = "arrived", "target", otherAttempt, addrA, h.src.addr()
+	h.src.row.Completed = true
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+	}
+	h.assertMoved()
+	if want := []string{migrateRowZeroLine, migrateNextSteps, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
+		t.Fatalf("lines = %q", m.lines)
+	}
+}
+
+// A seal the target refuses runs the start loop once more: a workload lost after its done is reset and started again
+// (R5-2).
+func TestRerunRestartsLostDoneWorkload(t *testing.T) {
+	h := newMoveHarness(t)
+	h.dst.drop = "POST handoff/seal"
+	if h.newRun(false, false).run(context.Background()) {
+		t.Fatal("an interrupted seal succeeded")
+	}
+	h.dst.running["web"] = false
+	n := len(h.dst.requests())
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
+	}
+	h.assertMoved()
+	var calls []string
+	for _, c := range h.dst.requests()[n:] {
+		if strings.HasPrefix(c, "POST ") {
+			calls = append(calls, c)
+		}
+	}
+	want := []string{"POST handoff/apps/web/reset", "POST handoff/apps/web/start", "POST handoff/apps/web/done", "POST handoff/seal"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("re-run target requests = %q", calls)
+	}
+}
+
+// A stored seal is relayed as it is: a re-run after the target sealed starts, resets and checks nothing there (A8-1).
+func TestMigrateRetryRelaysStoredSeal(t *testing.T) {
+	h := newMoveHarness(t)
+	h.dst.drop, h.dst.dropAfter = "POST handoff/seal", true
+	if h.newRun(false, false).run(context.Background()) {
+		t.Fatal("an interrupted seal succeeded")
+	}
+	h.dst.running["web"] = false // a later deploy changed the workload; the stored seal stands
+	n := len(h.dst.requests())
+	if m := h.newRun(false, false); !m.run(context.Background()) {
+		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
+	}
+	for _, c := range h.dst.requests()[n:] {
+		if strings.HasPrefix(c, "POST ") {
+			t.Fatalf("the re-run sent %s to the target", c)
+		}
+	}
+	if !h.src.row.Completed {
+		t.Fatalf("source row %+v", h.src.row)
+	}
+}
+
+// A dry run reads only: no request that changes anything, and the steps a real run would take.
+func TestMigrateDryRunPostsNothing(t *testing.T) {
+	h := newMoveHarness(t)
+	m := h.newRun(false, true)
+	if !m.run(context.Background()) {
+		t.Fatalf("dry run failed: %s", h.stepLine())
+	}
+	want := "source=ok key=ok destination=ok check=ok park=would_change state=would_change install=would_change pull=would_change " +
+		"volumes=would_change inventory=would_change retire=would_change activate=would_change start=would_change complete=would_change config=would_change"
+	if got := h.stepLine(); got != want {
+		t.Fatalf("steps = %s\nwant    %s", got, want)
+	}
+	if len(posts(h.src)) != 0 || len(h.dst.requests()) != 0 || slices.Contains(h.srv.calls, "install") {
+		t.Fatalf("requests %q %q, server %v", posts(h.src), h.dst.requests(), h.srv.calls)
+	}
+}
+
+// A new move needs the source's address as an IP literal: a CLI entry that names its agent by host name is refused in
+// step 1, before any session on the selected server.
+func TestFromMustBeAnIPLiteral(t *testing.T) {
+	h := newMoveHarness(t)
+	m := h.newRun(false, false)
+	m.srcAddr = ""
+	if m.run(context.Background()) {
+		t.Fatal("the run succeeded")
+	}
+	if got := h.steps; len(got) != 1 || got[0].Detail != migrateNeedsIP || h.servers != 0 {
+		t.Fatalf("steps = %+v, sessions %d", got, h.servers)
+	}
+}
+
+// A retire whose answer is lost leaves the source moved: the run stops without a restore, and the next run activates the
+// target with the receipt the source holds (plan-39 slice 8, step 11).
+func TestLostRetireResponseGoesForward(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.drop, h.src.dropAfter = "POST handoff/retire", true
+	m := h.newRun(false, false)
+	if m.run(context.Background()) {
+		t.Fatal("the run succeeded")
+	}
+	if !slices.Equal(m.lines, []string{"stopped at: retire; " + migrateRunAgain}) || slices.Contains(posts(h.src), "POST handoff/resume") {
+		t.Fatalf("lines %q, source requests %q", m.lines, posts(h.src))
+	}
+	m = h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
+	}
+	if !strings.HasPrefix(h.stepLine(), "source=ok key=ok destination=ok check=ok activate=changed") {
+		t.Fatalf("steps = %s", h.stepLine())
+	}
+	h.assertMoved()
+}
+
+// A retire whose answer is lost, with the source gone after it, stops without a restore: only the source could say
+// whether it was fenced (plan-39 slice 8, step 11).
+func TestLostRetireWithTheSourceGoneStops(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.drop, h.src.dropAfter, h.src.downAfterDrop = "POST handoff/retire", true, true
+	m := h.newRun(false, false)
+	if m.run(context.Background()) {
+		t.Fatal("the run succeeded")
+	}
+	if !slices.Equal(m.lines, []string{"stopped at: retire; " + migrateRunAgain}) || m.stoppedAt != "retire" {
+		t.Fatalf("lines %q, stopped at %q", m.lines, m.stoppedAt)
+	}
+	if posts := posts(h.src); posts[len(posts)-1] != "POST handoff/retire" {
+		t.Fatalf("source requests %q", posts)
+	}
+}
+
+// A copy on the selected server that imported something for another attempt is discarded before the move goes on: before
+// park for a new move, before the state for a parked one (Tables 2 and 3, C39-2).
+func TestMigrateDiscardsAClaimedCopy(t *testing.T) {
+	for _, parked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "new move", true: "parked source"}[parked], func(t *testing.T) {
+			h := newMoveHarness(t)
+			h.dst.absent = false
+			h.dst.row = api.HandoffStatus{Phase: "parked", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr(),
+				Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true, Status: "done"}}}
+			next := "park=changed"
+			if parked {
+				r := &h.src.row
+				r.Phase, r.Side, r.Attempt, r.From, r.To = "parked", "source", moveAttempt, h.src.addr(), h.dst.addr()
+				r.Volumes = r.Volumes[:1]
+				for i := range r.Apps {
+					r.Apps[i].Target = r.Apps[i].Release
+				}
+				h.src.running = map[string]bool{}
+				next = "state=ok"
+			}
+			m := h.newRun(false, false)
+			if !m.run(context.Background()) {
+				t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+			}
+			if !strings.HasPrefix(h.stepLine(), "source=ok key=ok destination=ok check=ok discard=changed "+next) {
+				t.Fatalf("steps = %s", h.stepLine())
+			}
+			h.assertMoved()
+		})
+	}
+}
+
+// --abort discards, best effort, the selected server's parked copy of a move from the configured agent: the copy of the
+// aborted attempt, or any copy from this agent when it holds no move. A copy of another move stays (the abort table).
+func TestAbortDiscardsTheTargetCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		parked        bool   // the source is parked for moveAttempt
+		attempt, from string // the target copy's; from "" is the source's address
+		phase         string // the target copy's
+		discarded     bool
+	}{
+		{"a parked move's copy", true, moveAttempt, "", "parked", true},
+		{"another attempt's copy", true, otherAttempt, "", "parked", false},
+		{"no move, a copy from this agent", false, otherAttempt, "", "parked", true},
+		{"no move, a copy from another server", false, otherAttempt, addrC, "parked", false},
+		{"no move, an arrived copy from this agent", false, otherAttempt, "", "arrived", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			if tc.parked {
+				r := &h.src.row
+				r.Phase, r.Side, r.Attempt, r.From, r.To = "parked", "source", moveAttempt, h.src.addr(), h.dst.addr()
+				r.Volumes = r.Volumes[:1]
+				for i := range r.Apps {
+					r.Apps[i].Target = r.Apps[i].Release
+				}
+				h.src.running = map[string]bool{}
+			}
+			h.dst.absent = false
+			h.dst.row = api.HandoffStatus{Phase: tc.phase, Side: "target", Attempt: tc.attempt, From: cmp.Or(tc.from, h.src.addr()), To: h.dst.addr()}
+			m := h.newRun(true, false)
+			if !m.run(context.Background()) {
+				t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
+			}
+			want := map[bool]string{true: setup.StatusChanged, false: setup.StatusOK}[tc.discarded]
+			if last := h.steps[len(h.steps)-1]; last.Step != "discard" || last.Status != want || h.dst.absent != tc.discarded {
+				t.Fatalf("steps = %s, target absent %v", h.stepLine(), h.dst.absent)
+			}
+			if h.src.row.Phase != "" {
+				t.Fatalf("source row %+v", h.src.row)
+			}
+		})
+	}
+}

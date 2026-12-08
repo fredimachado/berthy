@@ -1,12 +1,17 @@
 package cli
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +37,20 @@ type fakeMoveAgent struct {
 	drop      string
 	dropAfter bool
 	srv       *httptest.Server
+
+	// The move routes.
+	absent     bool              // the agent does not host the environment: every request is refused 404
+	images     api.HandoffImages // GET handoff/images
+	parkStops  []string          // the apps a park stops; nil stops every app
+	failPark   bool              // a park stops parkStops, then fails and leaves the row stopping
+	parkLock   string            // the park operation that holds the deploy lock
+	state      []byte            // GET handoff/state
+	completion []byte            // the target's stored seal
+	failSeal   int               // the next seals refused while the workloads run
+	stateKey   string            // the key ID GET handoff/state names; the row's when empty
+	parkTo     string            // a park records this destination instead of the one asked for
+	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
+	downAfterDrop, down bool
 }
 
 func newFakeMoveAgent(t *testing.T, row api.HandoffStatus) *fakeMoveAgent {
@@ -82,6 +101,9 @@ func (f *fakeMoveAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/projects/shop/environments/dev/")
 	key := r.Method + " " + path
 	f.calls = append(f.calls, key)
+	if f.down {
+		panic(http.ErrAbortHandler)
+	}
 	if r.Header.Get("Authorization") != "Bearer secret-token" {
 		refuse(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -91,25 +113,37 @@ func (f *fakeMoveAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.drop == key && !f.dropAfter {
-		f.drop = ""
+		f.drop, f.down = "", f.downAfterDrop
 		panic(http.ErrAbortHandler)
 	}
 	f.serve(w, r, key, body)
 	if f.drop == key {
-		f.drop = ""
+		f.drop, f.down = "", f.downAfterDrop
 		panic(http.ErrAbortHandler)
 	}
 }
 
 func (f *fakeMoveAgent) serve(w http.ResponseWriter, r *http.Request, key string, body []byte) {
 	var attempt struct {
-		Attempt   string `json:"attempt"`
-		Operation string `json:"operation"`
-		ReleaseID int64  `json:"release_id"`
-		RequestID string `json:"request_id"`
+		Attempt    string `json:"attempt"`
+		Operation  string `json:"operation"`
+		ReleaseID  int64  `json:"release_id"`
+		RequestID  string `json:"request_id"`
+		From       string `json:"from"`
+		To         string `json:"to"`
+		Inventory  []byte `json:"inventory"`
+		Receipt    []byte `json:"receipt"`
+		Completion []byte `json:"completion"`
 	}
 	if len(body) != 0 && json.Unmarshal(body, &attempt) != nil {
 		refuse(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if f.absent {
+		refuse(w, http.StatusNotFound, "no such environment")
+		return
+	}
+	if f.moveRoute(w, key, attempt.Attempt, attempt.RequestID, attempt.From, attempt.To, attempt.Inventory, attempt.Receipt, attempt.Completion) {
 		return
 	}
 	starting := f.row.Phase == "arrived" && f.row.Side == "target" || f.row.Phase == "restoring" && f.row.Side == "source"
@@ -188,7 +222,13 @@ func (f *fakeMoveAgent) appRoute(w http.ResponseWriter, name, action, attempt, o
 		a.Restarted = a.Restarted || operation != ""
 		delete(f.recon, name)
 		if f.row.Side == "source" && f.allDone() {
-			f.row = api.HandoffStatus{KeyID: f.row.KeyID, Network: f.row.Network, Caller: f.row.Caller}
+			// The row is gone; GET handoff lists the apps and volumes a move would take, live.
+			apps := f.row.Apps
+			for i := range apps {
+				apps[i] = api.HandoffAppStatus{Name: apps[i].Name, Release: apps[i].Release, Compose: apps[i].Compose,
+					Stateful: apps[i].Stateful, Startable: true}
+			}
+			f.row = api.HandoffStatus{KeyID: f.row.KeyID, Network: f.row.Network, Caller: f.row.Caller, Apps: apps, Volumes: f.row.Volumes}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case "reset":
@@ -210,4 +250,229 @@ func (f *fakeMoveAgent) allDone() bool {
 		}
 	}
 	return true
+}
+
+func encode(w http.ResponseWriter, v any) {
+	json.NewEncoder(w).Encode(v) //nolint:errcheck // The client reports a broken answer.
+}
+
+// operation records a finished operation of kind and answers with it.
+func (f *fakeMoveAgent) operation(w http.ResponseWriter, kind, app, requestID string, ok bool) string {
+	if id, seen := f.byReq[requestID]; seen {
+		encode(w, api.OperationAccepted{OperationID: id, EventsURL: "x"})
+		return id
+	}
+	id := fmt.Sprintf("op%d", len(f.ops)+1)
+	op := api.Operation{ID: id, Kind: kind, App: app, State: "succeeded"}
+	if !ok {
+		op.State = "failed"
+	}
+	f.ops[id], f.byReq[requestID] = op, id
+	w.WriteHeader(http.StatusAccepted)
+	encode(w, api.OperationAccepted{OperationID: id, EventsURL: "x"})
+	return id
+}
+
+// The seals the fake agents issue: each names its attempt, and only the peer's matching one is accepted.
+func inventorySeal(attempt string) []byte  { return []byte("inventory " + attempt) }
+func receiptSeal(attempt string) []byte    { return []byte("receipt " + attempt) }
+func completionSeal(attempt string) []byte { return []byte("completion " + attempt) }
+
+// moveRoute serves the move's routes other than the app routes, and reports whether key was one of them.
+func (f *fakeMoveAgent) moveRoute(w http.ResponseWriter, key, attempt, requestID, from, to string, inventory, receipt, completion []byte) bool {
+	row := &f.row
+	parkedTarget := row.Phase == "parked" && row.Side == "target"
+	switch key {
+	case "GET lock":
+		lock := api.LockStatus{}
+		if f.parkLock != "" {
+			id := f.parkLock
+			lock.Locked, lock.OperationID = true, &id
+		}
+		encode(w, lock)
+	case "GET handoff/images":
+		encode(w, f.images)
+	case "POST handoff/park":
+		f.park(w, from, to, requestID)
+	case "GET handoff/state":
+		if row.Phase != "parked" || row.Side != "source" {
+			refuse(w, http.StatusConflict, "the environment is not parked")
+			return true
+		}
+		sum := sha256.Sum256(f.state)
+		w.Header().Set(api.HandoffKeyIDHeader, cmp.Or(f.stateKey, row.KeyID))
+		w.Header().Set(api.HandoffSHA256Header, hex.EncodeToString(sum[:]))
+		w.Write(f.state) //nolint:errcheck // The client reports a broken answer.
+	case "POST handoff/images/pull":
+		if !parkedTarget || attempt != row.Attempt {
+			refuse(w, http.StatusConflict, "the move is not waiting for its images here")
+			return true
+		}
+		for i := range row.Apps {
+			row.Apps[i].Pulled = true
+		}
+		f.operation(w, "handoff_pull", "", requestID, true)
+	case "GET handoff/inventory":
+		ready := parkedTarget
+		for _, a := range row.Apps {
+			ready = ready && a.Pulled
+		}
+		for _, v := range row.Volumes {
+			ready = ready && (!v.Movable || v.Status == "done")
+		}
+		if !ready {
+			refuse(w, http.StatusConflict, "the copy is not complete")
+			return true
+		}
+		encode(w, api.HandoffSealed{Seal: inventorySeal(row.Attempt)})
+	case "POST handoff/retire":
+		if row.Phase != "parked" || row.Side != "source" || attempt != row.Attempt || string(inventory) != string(inventorySeal(attempt)) {
+			refuse(w, http.StatusConflict, "the move cannot retire here")
+			return true
+		}
+		row.Phase, row.Receipt = "moved", base64.StdEncoding.EncodeToString(receiptSeal(attempt))
+		encode(w, api.HandoffSealed{Seal: receiptSeal(attempt)})
+	case "POST handoff/activate":
+		if !parkedTarget || attempt != row.Attempt || string(receipt) != string(receiptSeal(attempt)) {
+			refuse(w, http.StatusConflict, "the copy cannot take over")
+			return true
+		}
+		row.Phase = "arrived"
+		for i := range row.Apps {
+			row.Apps[i].Target = row.Apps[i].Release
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "POST handoff/seal":
+		f.seal(w, attempt)
+	case "GET handoff/completion":
+		if f.completion == nil {
+			refuse(w, http.StatusNotFound, "no completion is stored")
+			return true
+		}
+		encode(w, api.HandoffSealed{Seal: f.completion})
+	case "POST handoff/complete":
+		switch {
+		case row.Phase != "moved" || row.Side != "source" || attempt != row.Attempt || string(completion) != string(completionSeal(attempt)):
+			refuse(w, http.StatusConflict, "the completion is not this move's")
+		default:
+			row.Completed = true
+			w.WriteHeader(http.StatusNoContent)
+		}
+	case "POST handoff/resume":
+		if row.Side != "source" || !slices.Contains([]string{"stopping", "parked"}, row.Phase) || attempt != row.Attempt {
+			refuse(w, http.StatusConflict, "the move cannot be given up here")
+			return true
+		}
+		row.Phase, f.parkLock = "restoring", ""
+		w.WriteHeader(http.StatusNoContent)
+	case "POST handoff/discard":
+		if !parkedTarget || attempt != row.Attempt {
+			refuse(w, http.StatusConflict, "there is no copy of this move to discard")
+			return true
+		}
+		f.row, f.absent = api.HandoffStatus{}, true
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		return false
+	}
+	return true
+}
+
+// park is the source's park: it records the apps and movable volumes, and stops the apps.
+func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) {
+	row := &f.row
+	if id, seen := f.byReq[requestID]; seen {
+		encode(w, api.OperationAccepted{OperationID: id, EventsURL: "x"})
+		return
+	}
+	if row.Phase == "stopping" && row.Side == "source" && row.From == from && row.To == to {
+		// A re-run completes the park that stopped part way.
+		for _, a := range row.Apps {
+			f.running[a.Name] = false
+		}
+		row.Phase = "parked"
+		f.operation(w, "park", "", requestID, true)
+		return
+	}
+	if row.Phase != "" && !(row.Phase == "arrived" && row.Completed) {
+		refuse(w, http.StatusConflict, "a move is under way")
+		return
+	}
+	row.Phase, row.Side, row.Attempt, row.From, row.To, row.Completed, row.Receipt = "stopping", "source", fmt.Sprintf("%016x", 0xa0+len(f.ops)), from, cmp.Or(f.parkTo, to), false, ""
+	vols := row.Volumes[:0]
+	for _, v := range row.Volumes {
+		if v.Movable {
+			vols = append(vols, v)
+		}
+	}
+	row.Volumes = vols
+	for i := range row.Apps {
+		a := &row.Apps[i]
+		a.Done, a.Restarted, a.Pulled, a.Target = false, false, false, a.Release
+		if f.parkStops == nil || slices.Contains(f.parkStops, a.Name) {
+			f.running[a.Name] = false
+		}
+	}
+	if !f.failPark {
+		row.Phase = "parked"
+	}
+	f.operation(w, "park", "", requestID, !f.failPark)
+}
+
+// seal is the target's seal of its arrived copy.
+func (f *fakeMoveAgent) seal(w http.ResponseWriter, attempt string) {
+	row := &f.row
+	if row.Phase != "arrived" || row.Side != "target" || attempt != row.Attempt {
+		refuse(w, http.StatusConflict, "the move cannot be sealed here")
+		return
+	}
+	if f.completion == nil {
+		ready := f.failSeal == 0
+		for _, a := range row.Apps {
+			ready = ready && a.Done && f.running[a.Name]
+		}
+		if !ready {
+			f.failSeal = max(f.failSeal-1, 0)
+			refuse(w, http.StatusConflict, "an app of the move does not run")
+			return
+		}
+		f.completion, row.Completed = completionSeal(attempt), true
+	}
+	encode(w, api.HandoffSealed{Seal: f.completion})
+}
+
+// adopt makes f the selected server's parked copy of src's move, as the install leaves it.
+func (f *fakeMoveAgent) adopt(src *fakeMoveAgent) {
+	src.mu.Lock()
+	row := src.row
+	row.Apps = append([]api.HandoffAppStatus(nil), src.row.Apps...)
+	row.Volumes = append([]api.HandoffVolumeStatus(nil), src.row.Volumes...)
+	src.mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row.Side, row.Phase, row.Receipt, row.Completed = "target", "parked", "", false
+	for i := range row.Apps {
+		row.Apps[i].Pulled, row.Apps[i].Done, row.Apps[i].Restarted = false, false, false
+	}
+	for i := range row.Volumes {
+		row.Volumes[i].Status = ""
+	}
+	f.row, f.absent, f.completion = row, false, nil
+	f.running = map[string]bool{}
+}
+
+// copyVolume marks volume imported on f, as a finished import leaves it.
+func (f *fakeMoveAgent) copyVolume(volume, attempt string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.row.Phase != "parked" || f.row.Side != "target" || f.row.Attempt != attempt {
+		return &handoffRefusal{status: http.StatusConflict, text: "the move is not importing here"}
+	}
+	for i := range f.row.Volumes {
+		if f.row.Volumes[i].Name == volume {
+			f.row.Volumes[i].Status = "done"
+			return nil
+		}
+	}
+	return &handoffRefusal{status: http.StatusConflict, text: "the volume is not part of this move"}
 }
