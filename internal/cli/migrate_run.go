@@ -628,23 +628,39 @@ func (m *migrateRun) restore(ctx context.Context, attempt string) {
 	}
 }
 
-// errParkStillRunning is a park that still ran on the source when recovery's context ended.
+// errParkStillRunning is a park recovery saw running on the source and could not confirm ended before its budget did.
 var errParkStillRunning = errors.New("the park still runs")
 
 // settledSource reads the source and, while a park still runs there, waits within ctx for it to end and reads again:
 // the park holds the deploy lock, and the source refuses resume until it is free (review S8-F12). The lock decides, not
 // the phase: the park commits parked before its worker releases the lock (second round). A stopping or parked source with
-// no park running, as after a park that failed or ended, is returned as it is.
+// no park running, as after a park that failed or ended, is returned as it is. Once a park was seen running, a read that
+// fails, as when the budget ends during it, is errParkStillRunning too: recovery could not confirm that the park ended,
+// and sent nothing (review S8-F14).
 func (m *migrateRun) settledSource(ctx context.Context) (api.HandoffStatus, error) {
+	parkSeen := false
+	unsettled := func(c api.HandoffStatus, err error) (api.HandoffStatus, error) {
+		if parkSeen {
+			return c, errParkStillRunning
+		}
+		return c, err
+	}
 	for {
 		c, err := m.source.status(ctx, false)
-		if err != nil || c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked") {
-			return c, err
+		if err != nil {
+			return unsettled(c, err)
+		}
+		if c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked") {
+			return c, nil
 		}
 		running, err := m.source.parkRunning(ctx)
-		if err != nil || !running {
-			return c, err
+		if err != nil {
+			return unsettled(c, err)
 		}
+		if !running {
+			return c, nil
+		}
+		parkSeen = true
 		if err := m.pauseFor(ctx); err != nil {
 			return c, errParkStillRunning
 		}

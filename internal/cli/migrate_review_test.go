@@ -616,6 +616,49 @@ func TestRecoveryLeavesAParkThatKeepsRunning(t *testing.T) {
 	})
 }
 
+// A budget that ends during a read, after the park was seen running, is the same refusal as one that ends in the pause:
+// recovery could not confirm that the park ended, and sent nothing (review S8-F14).
+func TestRecoveryBudgetEndsDuringARead(t *testing.T) {
+	reads := []string{"GET handoff", "GET lock", "GET operations/op9"}
+	for _, read := range reads {
+		for _, phase := range []string{"stopping", "parked"} {
+			t.Run(read+" "+phase, func(t *testing.T) {
+				h := newMoveHarness(t)
+				h.src.locked(func() {
+					r := &h.src.row
+					r.Phase, r.Side, r.Attempt = phase, "source", "00000000000000a1"
+					h.src.ops["op9"] = api.Operation{ID: "op9", Kind: "park", State: "running"}
+					h.src.parkLock = "op9"
+				})
+				ctx, cancel := context.WithCancelCause(context.Background())
+				defer cancel(nil)
+				m := h.newRun(false, false)
+				pauses, at := 0, 0
+				m.pause = func(context.Context) error {
+					pauses++
+					// The next round's read is cut as the budget ends; the park still runs.
+					h.src.locked(func() {
+						at = len(h.src.calls) + 1 + slices.Index(reads, read)
+						h.src.interruptAt, h.src.interrupt = at, func() { cancel(context.DeadlineExceeded) }
+					})
+					return nil
+				}
+				_, err := m.settledSource(ctx)
+				calls := h.src.requests()
+				if len(calls) != at || calls[at-1] != read {
+					t.Fatalf("the cut request is not %s: %q", read, calls)
+				}
+				if !errors.Is(err, errParkStillRunning) || pauses != 1 {
+					t.Fatalf("settledSource = %v after %d pauses, want the running park after one", err, pauses)
+				}
+				if slices.Contains(calls, "POST handoff/resume") {
+					t.Fatalf("recovery sent a resume: %q", calls)
+				}
+			})
+		}
+	}
+}
+
 // Recovery's own pause is one operationPoll, or less when its context ends first.
 func TestRecoveryPauseFollowsTheOperationPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
