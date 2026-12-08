@@ -5,58 +5,10 @@ set -euo pipefail
 . "$RUN/digests.env"
 umask 077
 
-private=$(mktemp -d /dev/shm/kedgr-rebuild.XXXXXXXX)
-export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
+TWO_SERVERS_NAME="rebuild rehearsal"
+. "$(dirname "$0")/../two-servers.sh"
+# two-servers.sh already isolates HOME; run.sh looks for this line in every scenario that runs setup.
 export HOME="$FS_HOME"
-export PATH="$FS_HOME/bin:/usr/bin:/bin"
-fixture="$REPO/test/fakeserver/fakeserver.sh"
-scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
-nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
-export FS_OWNER="$nonce"
-server_a="a${scope}-$nonce"
-server_b="b${scope}-$nonce"
-started=()
-
-close_forward() {
-  local server=$1 socket="$private/$1.ssh"
-  [ ! -S "$socket" ] || ssh -S "$socket" -O exit "$server" >/dev/null 2>&1
-}
-cleanup() {
-  local rc=$? server
-  trap - EXIT
-  for server in "${started[@]}"; do
-    close_forward "$server" || { echo "could not close the forward for $server" >&2; rc=1; }
-    bash "$fixture" rm "$server" || { echo "could not remove $server" >&2; rc=1; }
-  done
-  rm -rf -- "$private"
-  exit "$rc"
-}
-trap cleanup EXIT
-die() { echo "rebuild rehearsal: $*" >&2; exit 1; }
-inside() { bash "$fixture" exec "$@"; }
-start_server() {
-  local server=$1 existing volumes
-  existing=$(d ps -aq --no-trunc --filter "name=^/${server}\$") || return 1
-  [ -z "$existing" ] || die "container $server already exists"
-  volumes=$(d volume ls -q 2>"$private/volume-list.stderr") &&
-    [ ! -s "$private/volume-list.stderr" ] || die "could not list Docker volumes for $server"
-  if grep -Fxq -e "$server-docker" -e "$server-containerd" <<<"$volumes"; then
-    die "a Docker storage volume for $server already exists"
-  fi
-  started+=("$server")
-  bash "$fixture" start "$server"
-  if inside "$server" sh -c 'command -v docker && command -v dockerd' >/dev/null; then
-    inside "$server" systemctl start docker
-  else
-    bash "$fixture" install-docker "$server" > "$LOG/rebuild-install-$server.log" 2>&1 ||
-      die "could not install Docker on $server"
-  fi
-  # Both hosts must see the same registry and bucket addresses from the same manifest.
-  ssh -M -S "$private/$server.ssh" -fNT -o BatchMode=yes -o ExitOnForwardFailure=yes \
-    -R "$REG:$REG" -R "$S3_LISTEN:$S3_LISTEN" "$server"
-}
-mkdir -p "$FS_HOME/bin"
-ln -s "$DOCKER_BIN" "$FS_HOME/bin/docker"
 # setup.sh already called start_s3. Its in-memory bucket must survive the loss of A.
 start_server "$server_a"
 start_server "$server_b"

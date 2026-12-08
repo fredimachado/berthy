@@ -1,0 +1,66 @@
+#!/bin/bash
+# Two fakeservers for one scenario, sourced after lib.sh. Each server runs its own nested dockerd, is reached over SSH,
+# and sees the run's registry and bucket at the same addresses through reverse forwards.
+#
+# The servers' names carry the run's scope and a nonce that is also their FS_OWNER label, so two runs on one daemon never
+# meet, a name that already exists is refused, and the EXIT trap removes only the servers this run started. The caller
+# sets TWO_SERVERS_NAME (used in die's text) before sourcing, then calls start_server for each name it uses.
+
+private=$(mktemp -d /dev/shm/kedgr-two-servers.XXXXXXXX)
+export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
+export HOME="$FS_HOME"
+export PATH="$FS_HOME/bin:/usr/bin:/bin"
+fixture="$REPO/test/fakeserver/fakeserver.sh"
+scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
+nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
+export FS_OWNER="$nonce"
+server_a="a${scope}-$nonce"
+server_b="b${scope}-$nonce"
+started=()
+mkdir -p "$FS_HOME/bin"
+ln -s "$DOCKER_BIN" "$FS_HOME/bin/docker"
+
+close_forward() {
+  local server=$1 socket="$private/$1.ssh"
+  [ ! -S "$socket" ] || ssh -S "$socket" -O exit "$server" >/dev/null 2>&1
+}
+# open_forward NAME: the server reaches the registry and the bucket at their own addresses again.
+open_forward() {
+  local server=$1
+  ssh -M -S "$private/$server.ssh" -fNT -o BatchMode=yes -o ExitOnForwardFailure=yes \
+    -R "$REG:$REG" -R "$S3_LISTEN:$S3_LISTEN" "$server"
+}
+two_servers_cleanup() {
+  local rc=$? server
+  trap - EXIT
+  for server in "${started[@]}"; do
+    close_forward "$server" || { echo "could not close the forward for $server" >&2; rc=1; }
+    bash "$fixture" rm "$server" || { echo "could not remove $server" >&2; rc=1; }
+  done
+  rm -rf -- "$private"
+  exit "$rc"
+}
+trap two_servers_cleanup EXIT
+die() { echo "${TWO_SERVERS_NAME:-two servers}: $*" >&2; exit 1; }
+inside() { bash "$fixture" exec "$@"; }
+# start_server NAME: refuses a container or Docker storage volume of that name, starts the server with Docker running,
+# and opens its forwards.
+start_server() {
+  local server=$1 existing volumes
+  existing=$(d ps -aq --no-trunc --filter "name=^/${server}\$") || return 1
+  [ -z "$existing" ] || die "container $server already exists"
+  volumes=$(d volume ls -q 2>"$private/volume-list.stderr") &&
+    [ ! -s "$private/volume-list.stderr" ] || die "could not list Docker volumes for $server"
+  if grep -Fxq -e "$server-docker" -e "$server-containerd" <<<"$volumes"; then
+    die "a Docker storage volume for $server already exists"
+  fi
+  started+=("$server")
+  bash "$fixture" start "$server"
+  if inside "$server" sh -c 'command -v docker && command -v dockerd' >/dev/null; then
+    inside "$server" systemctl start docker
+  else
+    bash "$fixture" install-docker "$server" > "$LOG/two-servers-install-$server.log" 2>&1 ||
+      die "could not install Docker on $server"
+  fi
+  open_forward "$server"
+}
