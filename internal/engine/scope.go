@@ -23,6 +23,7 @@ type Cluster interface {
 	ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error)
 	InventoryServices(ctx context.Context) ([]InventoryService, error)
 	InspectNetwork(ctx context.Context, name string) (Network, error)
+	Nodes(ctx context.Context) ([]Node, error)
 	// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details.
 	SwarmApps(ctx context.Context) ([]api.App, error)
 	Watch(match func(Event) bool) (<-chan Event, func())
