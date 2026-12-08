@@ -192,3 +192,22 @@ func TestMovedRemovalRecordsTheCleanup(t *testing.T) {
 		}
 	}
 }
+
+// A moved removal refuses a removal record kedgr setup --remove wrote, before any change, even when the copy was since
+// cleared by a move: only setup --remove finishes its own removal (review S9-F1).
+func TestMovedRemovalRefusesAnOrdinaryRecord(t *testing.T) {
+	r, opts := newRemovalRunner(t)
+	r.stageErr = true // the ordinary removal's record is written, the configuration is not staged
+	if _, ok := runRemovalSteps(r, opts, RemovalSteps(true)); ok {
+		t.Fatal("the cut removal finished")
+	}
+	r.stageErr = false
+	r.handoffLine = handoffLineOf(t, state.HandoffCleared, state.HandoffSource)
+	before := slices.Clone(r.mutations)
+	got, ok := runRemovalSteps(r, opts, MovedRemovalSteps())
+	const want = "an unfinished kedgr setup --remove of alpha/dev is recorded on this server: finish it with kedgr setup --remove"
+	if ok || stepOf(t, got, "check").Detail != want {
+		t.Fatalf("moved removal = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
+	}
+	r.checkMutations(strings.Join(before, ","))
+}
