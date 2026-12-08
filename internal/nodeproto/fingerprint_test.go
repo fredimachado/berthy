@@ -23,7 +23,7 @@ import (
 // ships the fingerprint of a protocol, a change to any of them needs Protocol+1 and a new entry here; until then the commit
 // that changes them updates the entry.
 var fingerprints = map[int]string{
-	1: "108d15070cfb62e985dd2a542b2ebb989b6ca5760450ac4c3c9e160788667520",
+	1: "56d8f17dbaf164893116368d2deb001f79404207b633aa684cd651f28fa5a20c",
 }
 
 // fingerprintRoutes holds the Routes of each earlier protocol. The agent accepts a node one protocol behind, so Routes stays
@@ -77,19 +77,21 @@ func TestProtocolFingerprint(t *testing.T) {
 	}
 }
 
-// protocolFingerprint is the SHA-256 of Routes, every Fault constant the package declares, and each wire type's part
-// (wirePart): its type's static description and what encoding/json makes of its zero and full samples. It fails the
-// test when a wire type holds an encoding the samples cannot be trusted to show (an embedded field, a marshaler, an
-// encoding/json type, an interface, a custom IsZero under omitzero), or when a full sample leaves a field zero, so a
-// new field cannot go unseen.
+// fingerprintInput is what the fingerprint hashes, as one JSON document: lists are JSON arrays and strings are quoted,
+// so no entry can spell its neighbour.
+type fingerprintInput struct {
+	Routes []nodeproto.Route `json:"routes"`
+	Faults json.RawMessage   `json:"faults"`
+	Wire   []json.RawMessage `json:"wire"`
+}
+
+// protocolFingerprint is the SHA-256 of the JSON of Routes, every Fault constant the package declares (faultsPart), and
+// each wire type's part (wirePart): its type's description and what encoding/json makes of its zero and full samples.
+// It fails the test when a wire type holds an encoding the samples cannot be trusted to show (specialEncoding), or when
+// a full sample leaves a field zero, so a new field cannot go unseen.
 func protocolFingerprint(t *testing.T) string {
 	t.Helper()
-	routes, err := json.Marshal(nodeproto.Routes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "routes %s\nfaults %s\n", routes, strings.Join(faultValues(t), ","))
+	input := fingerprintInput{Routes: nodeproto.Routes, Faults: json.RawMessage(faultsPart(faultValues(t)))}
 	for _, s := range wireSamples() {
 		typ := reflect.TypeOf(s.zero)
 		if reflect.TypeOf(s.full) != typ {
@@ -101,52 +103,214 @@ func protocolFingerprint(t *testing.T) string {
 		for _, problem := range zeroParts(reflect.ValueOf(s.full), typ.String()) {
 			t.Errorf("the full sample leaves %s zero", problem)
 		}
-		b.WriteString(wirePart(t, s))
+		input.Wire = append(input.Wire, json.RawMessage(wirePartText(t, s)))
 	}
-	sum := sha256.Sum256([]byte(b.String()))
+	b, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
-// wirePart is a wire type's part of the fingerprint: the static description of its type, which holds every json tag
-// option whether or not a sample shows it, and what encoding/json makes of its samples.
-func wirePart(t *testing.T, s wireSample) string {
-	t.Helper()
-	return "type " + typeDescriptor(reflect.TypeOf(s.zero), map[reflect.Type]bool{}) + "\n" + wireText(t, s)
+// wireEntry is a wire type's part of the fingerprint: the description of its type, which holds every field and tag
+// whether or not a sample shows it, and what encoding/json makes of its zero and full samples.
+type wireEntry struct {
+	Type typeDesc        `json:"type"`
+	Zero json.RawMessage `json:"zero"`
+	Full json.RawMessage `json:"full"`
 }
 
-// typeDescriptor describes t through structs, pointers, slices, arrays and map keys and values: each named type by
-// package path, name and kind, each array with its length, and each struct field that encoding/json can see (exported
-// or embedded) by its Go name, its type and its raw json tag. A named struct is described in full once and by name after.
-func typeDescriptor(t reflect.Type, seen map[reflect.Type]bool) string {
-	name := t.Kind().String()
+func wirePart(t *testing.T, s wireSample) wireEntry {
+	t.Helper()
+	zero, full := wireEncodings(t, s)
+	return wireEntry{Type: describeType(reflect.TypeOf(s.zero), map[reflect.Type]bool{}), Zero: zero, Full: full}
+}
+
+// typeDesc describes one Go type as a value, so its JSON is unambiguous: its kind, package path and name when it is
+// named, its array length, its key and element, and every struct field. Ref marks a named type met again inside its own
+// description; only recursion uses a reference.
+type typeDesc struct {
+	Kind    string      `json:"kind"`
+	PkgPath string      `json:"pkg_path"`
+	Name    string      `json:"name"`
+	Ref     bool        `json:"ref"`
+	Len     int         `json:"len"`
+	Key     *typeDesc   `json:"key"`
+	Elem    *typeDesc   `json:"elem"`
+	Fields  []fieldDesc `json:"fields"`
+}
+
+// fieldDesc is one struct field, exported or not: its Go name, its raw struct tag and its type. An unexported field
+// counts because encoding/json's omitzero test sees it.
+type fieldDesc struct {
+	Name     string   `json:"name"`
+	Exported bool     `json:"exported"`
+	Embedded bool     `json:"embedded"`
+	Tag      string   `json:"tag"`
+	Type     typeDesc `json:"type"`
+}
+
+// describeType expands t fully through pointers, slices, arrays, maps and structs. entered holds the named types whose
+// description is in progress, of any kind, so a type that refers to itself (through a struct, a slice or a map)
+// becomes a reference there and the walk ends.
+func describeType(t reflect.Type, entered map[reflect.Type]bool) typeDesc {
+	d := typeDesc{Kind: t.Kind().String(), PkgPath: t.PkgPath(), Name: t.Name()}
 	if t.Name() != "" {
-		name = t.PkgPath() + "." + t.Name() + " " + name
+		if entered[t] {
+			d.Ref = true
+			return d
+		}
+		entered[t] = true
+		defer delete(entered, t)
+	}
+	sub := func(t reflect.Type) *typeDesc {
+		x := describeType(t, entered)
+		return &x
 	}
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice:
-		return name + "(" + typeDescriptor(t.Elem(), seen) + ")"
+		d.Elem = sub(t.Elem())
 	case reflect.Array:
-		return fmt.Sprintf("%s[%d](%s)", name, t.Len(), typeDescriptor(t.Elem(), seen))
+		d.Len, d.Elem = t.Len(), sub(t.Elem())
 	case reflect.Map:
-		return name + "(" + typeDescriptor(t.Key(), seen) + ": " + typeDescriptor(t.Elem(), seen) + ")"
+		d.Key, d.Elem = sub(t.Key()), sub(t.Elem())
 	case reflect.Struct:
-		if seen[t] {
-			return name
-		}
-		seen[t] = true
-		var b strings.Builder
-		b.WriteString(name + "{")
 		for i := range t.NumField() {
 			f := t.Field(i)
-			if !f.IsExported() && !f.Anonymous {
-				continue
-			}
-			tag, ok := f.Tag.Lookup("json")
-			fmt.Fprintf(&b, "%s %s json:%t%q; ", f.Name, typeDescriptor(f.Type, seen), ok, tag)
+			ft := describeType(f.Type, entered)
+			d.Fields = append(d.Fields, fieldDesc{f.Name, f.IsExported(), f.Anonymous, string(f.Tag), ft})
 		}
-		return b.String() + "}"
 	}
-	return name
+	return d
+}
+
+// wirePartText is a wire type's part of the fingerprint as the hash reads it.
+func wirePartText(t *testing.T, s wireSample) string {
+	t.Helper()
+	b, err := json.Marshal(wirePart(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// faultEntry is one Fault constant: its name and value.
+type faultEntry struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// faultsPart is the Fault constants' part of the fingerprint: a JSON array of name and value pairs.
+func faultsPart(entries []faultEntry) string {
+	b, err := json.Marshal(entries)
+	if err != nil {
+		panic(err) // a slice of string pairs always encodes
+	}
+	return string(b)
+}
+
+// TestFaultsPartKeepsEntryBoundaries checks that one Fault whose value spells a second entry does not read as two.
+func TestFaultsPartKeepsEntryBoundaries(t *testing.T) {
+	two := []faultEntry{{"FaultBody", "body"}, {"FaultCompose", "compose"}}
+	one := []faultEntry{{"FaultBody", "body,FaultCompose=compose"}}
+	if faultsPart(two) == faultsPart(one) {
+		t.Errorf("%v and %v have the same part %s", two, one, faultsPart(two))
+	}
+}
+
+// TestWirePartExpandsRepeatedTypes checks that a struct type met a second time is described in full: on test-only
+// copies of Hello, field C moving from A's type to B's leaves both samples the same but changes what C.N can hold.
+func TestWirePartExpandsRepeatedTypes(t *testing.T) {
+	cLikeA := func() wireSample {
+		type hello struct {
+			A struct{ N uint8 }
+			B struct{ N uint16 }
+			C struct{ N uint8 }
+		}
+		full := hello{}
+		full.A.N, full.B.N, full.C.N = 1, 1, 1
+		return wireSample{hello{}, full}
+	}
+	cLikeB := func() wireSample {
+		type hello struct {
+			A struct{ N uint8 }
+			B struct{ N uint16 }
+			C struct{ N uint16 }
+		}
+		full := hello{}
+		full.A.N, full.B.N, full.C.N = 1, 1, 1
+		return wireSample{hello{}, full}
+	}
+	a, b := cLikeA(), cLikeB()
+	if wireText(t, a) != wireText(t, b) {
+		t.Fatal("the samples differ, so they do not show the case")
+	}
+	if wirePartText(t, a) == wirePartText(t, b) {
+		t.Error("C changing from struct{N uint8} to struct{N uint16} leaves the wire part unchanged")
+	}
+}
+
+// recursiveSlice and recursiveMap refer to themselves through a slice and a map, not through a struct.
+type (
+	recursiveSlice []recursiveSlice
+	recursiveMap   map[string]recursiveMap
+)
+
+// TestWirePartFinishesRecursiveTypes checks that the walk ends on types that refer to themselves without a struct.
+func TestWirePartFinishesRecursiveTypes(t *testing.T) {
+	for _, s := range []wireSample{
+		{recursiveSlice(nil), recursiveSlice{recursiveSlice{}}},
+		{recursiveMap(nil), recursiveMap{"a": recursiveMap{}}},
+	} {
+		if wirePartText(t, s) == "" {
+			t.Errorf("%T has an empty wire part", s.zero)
+		}
+		if elem := wirePart(t, s).Type.Elem; elem == nil || !elem.Ref {
+			t.Errorf("%T does not refer to itself in its element: %+v", s.zero, elem)
+		}
+	}
+}
+
+// TestSpecialEncodingRefusesHiddenZeroParts checks that an omitzero field is refused when its zero test sees an
+// unexported field, which no sample shows: a struct, an array of structs, or a struct nested in one.
+func TestSpecialEncodingRefusesHiddenZeroParts(t *testing.T) {
+	type detail struct {
+		Count int
+		seen  bool
+	}
+	type outer struct {
+		Inner detail
+	}
+	type visible struct {
+		Count int
+	}
+	type direct struct {
+		Detail detail `json:"detail,omitzero"`
+	}
+	type array struct {
+		Details [2]detail `json:"details,omitzero"`
+	}
+	type nested struct {
+		Outer outer `json:"outer,omitzero"`
+	}
+	type pointer struct {
+		Detail *detail `json:"detail,omitzero"`
+	}
+	type allVisible struct {
+		Detail visible `json:"detail,omitzero"`
+	}
+	_ = detail{}.seen
+	for _, typ := range []reflect.Type{reflect.TypeFor[direct](), reflect.TypeFor[array](), reflect.TypeFor[nested]()} {
+		if problems := specialEncoding(typ, typ.String(), map[reflect.Type]bool{}); len(problems) == 0 {
+			t.Errorf("%v: an omitzero field whose zero test sees an unexported field is not refused", typ)
+		}
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[pointer](), reflect.TypeFor[allVisible]()} {
+		if problems := specialEncoding(typ, typ.String(), map[reflect.Type]bool{}); len(problems) != 0 {
+			t.Errorf("%v refused: %v", typ, problems)
+		}
+	}
 }
 
 // oddZero reports 0 and 1 as zero, so encoding/json omits an omitzero field that holds 1 as it omits one that holds 0.
@@ -202,7 +366,7 @@ func TestWirePartSeesTagOptions(t *testing.T) {
 		if wireText(t, c.a) != wireText(t, c.b) {
 			t.Fatalf("%s: the samples differ, so they do not show the case", c.name)
 		}
-		if wirePart(t, c.a) == wirePart(t, c.b) {
+		if wirePartText(t, c.a) == wirePartText(t, c.b) {
 			t.Errorf("%s leaves the wire part unchanged", c.name)
 		}
 	}
@@ -234,15 +398,22 @@ func TestSpecialEncodingRefusesCustomIsZero(t *testing.T) {
 // wireText is what encoding/json makes of a sample's zero and full values.
 func wireText(t *testing.T, s wireSample) string {
 	t.Helper()
+	zero, full := wireEncodings(t, s)
+	return string(zero) + "\n" + string(full)
+}
+
+// wireEncodings are encoding/json's output for a sample's zero and full values.
+func wireEncodings(t *testing.T, s wireSample) (zero, full json.RawMessage) {
+	t.Helper()
 	zero, err := json.Marshal(s.zero)
 	if err != nil {
 		t.Fatalf("%T zero: %v", s.zero, err)
 	}
-	full, err := json.Marshal(s.full)
+	full, err = json.Marshal(s.full)
 	if err != nil {
 		t.Fatalf("%T full: %v", s.full, err)
 	}
-	return fmt.Sprintf("%T zero %s\n%T full %s\n", s.zero, zero, s.full, full)
+	return zero, full
 }
 
 var (
@@ -256,6 +427,23 @@ func ownIsZero(t reflect.Type) bool {
 	return t.Implements(zeroReporter) || reflect.PointerTo(t).Implements(zeroReporter)
 }
 
+// zeroSeesUnexported reports whether reflect.Value.IsZero, which omitzero calls for a type without IsZero, looks at an
+// unexported field of t: t is a struct, or an array of them, holding an unexported field at any depth of structs and
+// arrays. It stops at pointers, slices and maps, whose zero is nil.
+func zeroSeesUnexported(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Array:
+		return zeroSeesUnexported(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if f := t.Field(i); !f.IsExported() || zeroSeesUnexported(f.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // omitsZero reports whether f's json tag has the omitzero option.
 func omitsZero(f reflect.StructField) bool {
 	_, options, _ := strings.Cut(f.Tag.Get("json"), ",")
@@ -264,8 +452,9 @@ func omitsZero(f reflect.StructField) bool {
 
 // specialEncoding lists each place in t, reached by path, whose JSON does not follow from its fields and kind alone: an
 // embedded field (encoding/json promotes its fields), a type or pointer to it with MarshalJSON or MarshalText, a type from
-// encoding/json (json.Number encodes a string as a number), an interface, or an omitzero field whose type (or pointer
-// to it) has its own IsZero, which decides which values the samples cannot show. Types in specialEncodings are allowed.
+// encoding/json (json.Number encodes a string as a number), an interface, or an omitzero field whose zero the samples
+// cannot show: its type (or a pointer to it) has its own IsZero, or its zero test sees an unexported field. Types in
+// specialEncodings are allowed.
 func specialEncoding(t reflect.Type, path string, seen map[reflect.Type]bool) []string {
 	if seen[t] || specialEncodings[t] {
 		return nil
@@ -294,6 +483,9 @@ func specialEncoding(t reflect.Type, path string, seen map[reflect.Type]bool) []
 				problems = append(problems, fmt.Sprintf("%s.%s: an embedded field", path, f.Name))
 			case f.IsExported() && omitsZero(f) && ownIsZero(f.Type):
 				problems = append(problems, fmt.Sprintf("%s.%s: omitzero with %v's own IsZero", path, f.Name, f.Type))
+			case f.IsExported() && omitsZero(f) && zeroSeesUnexported(f.Type):
+				problems = append(problems, fmt.Sprintf("%s.%s: omitzero over %v, whose zero sees an unexported field",
+					path, f.Name, f.Type))
 			case f.IsExported():
 				problems = append(problems, specialEncoding(f.Type, path+"."+f.Name, seen)...)
 			}
@@ -342,7 +534,6 @@ func TestWireTextSeesLoadAsAnArray(t *testing.T) {
 	}
 	slice := wireText(t, wireSample{hostLoadSlice{}, hostLoadSlice{Load: []float64{0.25, 0.5, 0.75}}})
 	array := wireText(t, wireSample{hostLoadArray{}, hostLoadArray{Load: [3]float64{0.25, 0.5, 0.75}}})
-	slice, array = strings.ReplaceAll(slice, "hostLoadSlice", "host"), strings.ReplaceAll(array, "hostLoadArray", "host")
 	if slice == array {
 		t.Fatalf("a slice and an array Load have the same wire text:\n%s", slice)
 	}
@@ -350,7 +541,7 @@ func TestWireTextSeesLoadAsAnArray(t *testing.T) {
 
 // faultValues lists every constant of the package whose resolved type is Fault, with its value, so a new Fault changes
 // the fingerprint however it is declared (FaultX Fault = "x", FaultX = Fault("x"), or in an iota-free group).
-func faultValues(t *testing.T) []string {
+func faultValues(t *testing.T) []faultEntry {
 	t.Helper()
 	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes}, ".")
 	if err != nil {
@@ -364,7 +555,7 @@ func faultValues(t *testing.T) []string {
 	if fault == nil {
 		t.Fatal("the package declares no Fault")
 	}
-	var values []string
+	var values []faultEntry
 	for _, name := range scope.Names() {
 		c, ok := scope.Lookup(name).(*types.Const)
 		if !ok || !types.Identical(c.Type(), fault.Type()) {
@@ -373,11 +564,11 @@ func faultValues(t *testing.T) []string {
 		if c.Val().Kind() != constant.String {
 			t.Fatalf("Fault %s is not a string", name)
 		}
-		values = append(values, name+"="+constant.StringVal(c.Val()))
+		values = append(values, faultEntry{name, constant.StringVal(c.Val())})
 	}
 	if len(values) == 0 {
 		t.Fatal("found no Fault constants")
 	}
-	slices.Sort(values)
+	slices.SortFunc(values, func(a, b faultEntry) int { return strings.Compare(a.Name, b.Name) })
 	return values
 }
