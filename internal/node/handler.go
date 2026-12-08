@@ -29,7 +29,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		// The proxy forwards bytes as Docker sent them; the transport must not ask for or undo compression.
 		DisableCompression: true,
 	}
-	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: &http.Client{Transport: transport}, host: host}
+	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: transport, host: host}
 	n.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "docker", "docker"
@@ -44,7 +44,8 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 type node struct {
 	digest []byte
 	allow  nodeproto.Allowlist
-	docker *http.Client
+	// docker sends the node's own requests to Docker, one round trip each: it follows no redirect.
+	docker http.RoundTripper
 	host   metrics.HostReader
 	proxy  *httputil.ReverseProxy
 }
@@ -110,7 +111,7 @@ func (n *node) hello(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
-	resp, err := n.docker.Do(req)
+	resp, err := n.docker.RoundTrip(req)
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		return

@@ -28,17 +28,23 @@ func TestNodeHelloNamesItsNode(t *testing.T) {
 	}
 
 	for name, c := range map[string]struct {
-		status int
-		info   string
+		status         int
+		info, location string
 	}{
-		"Docker failing":     {http.StatusInternalServerError, `{"message":"boom"}`},
-		"an unreadable info": {http.StatusOK, `{"Swarm":`},
+		"Docker failing":     {http.StatusInternalServerError, `{"message":"boom"}`, ""},
+		"an unreadable info": {http.StatusOK, `{"Swarm":`, ""},
+		"a redirect":         {http.StatusTemporaryRedirect, "", "/v1.44/containers/json"},
 	} {
 		docker.mu.Lock()
-		docker.infoStatus, docker.info = c.status, c.info
+		docker.infoStatus, docker.info, docker.infoLocation = c.status, c.info, c.location
 		docker.mu.Unlock()
+		docker.reset()
 		if w := serve(h, "GET", nodeproto.HelloPath, authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
 			t.Errorf("%s: %d %q", name, w.Code, w.Body)
+		}
+		// The node reads /info once and never follows the answer anywhere else.
+		if got := docker.requests(); len(got) != 1 || got[0].URI != "/v1.44/info" {
+			t.Errorf("%s: Docker received %+v", name, got)
 		}
 	}
 
