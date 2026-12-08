@@ -63,9 +63,9 @@ const bootstrapSchema = `
 //     sets it, with the side, to the hex SHA-256 it computed of the uploaded file.
 //   - a volume's status is "", importing, done, purged or foreign: FinishPark inserts "", BeginImport, FinishImport and
 //     ResetImport write importing, done and "", MarkPurged writes purged or foreign.
-//   - a volume has a size and a SHA-256 only once imported: FinishImport writes done with a size of at least 0 and a
-//     non-empty SHA-256; BeginImport and ResetImport write 0 and ""; MarkPurged changes only the status of a source's
-//     volume, which FinishPark inserted with 0 and "".
+//   - a volume has a size and a SHA-256 only once imported: FinishImport writes done with a size of at least 0 and the
+//     64 lowercase hex SHA-256 the importer computed; BeginImport and ResetImport write 0 and ""; MarkPurged changes only
+//     the status of a source's volume, which FinishPark inserted with 0 and "".
 //   - an app's compose, stateful, pulled, done and restarted are 0 or 1: each is written by boolInt or as 0 or 1.
 //   - an app is restarted only once done: HandoffAppDone sets done with restarted; ResetAppDone and ResumeHandoff clear
 //     both.
@@ -90,7 +90,7 @@ const (
 	handoffVolumesTable = `(environment TEXT NOT NULL, name TEXT NOT NULL, labels BLOB NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, name),` +
 		` CHECK (status IN ('','importing','done','purged','foreign')),` +
 		` CHECK (typeof(size)='integer'),` +
-		` CHECK (status='done' AND size>=0 AND sha256<>'' OR status<>'done' AND size=0 AND sha256=''))`
+		` CHECK (status='done' AND size>=0 AND typeof(sha256)='text' AND length(sha256)=64 AND length(CAST(sha256 AS BLOB))=64 AND sha256 NOT GLOB '*[^0-9a-f]*' OR status<>'done' AND size=0 AND sha256=''))`
 	handoffAppsTable = `(environment TEXT NOT NULL, app TEXT NOT NULL, ordinal INTEGER NOT NULL, release_id INTEGER NOT NULL, digest TEXT NOT NULL, compose INTEGER NOT NULL, image TEXT NOT NULL, pins BLOB NOT NULL, stateful INTEGER NOT NULL DEFAULT 0, pulled INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, restarted INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 0, start_mark INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, app),` +
 		` CHECK (compose IN (0,1) AND stateful IN (0,1) AND pulled IN (0,1) AND done IN (0,1) AND restarted IN (0,1)),` +
 		` CHECK (typeof(ordinal)='integer' AND typeof(release_id)='integer' AND typeof(compose)='integer' AND typeof(stateful)='integer' AND typeof(pulled)='integer' AND typeof(done)='integer' AND typeof(restarted)='integer' AND typeof(since)='integer' AND typeof(start_mark)='integer'),` +

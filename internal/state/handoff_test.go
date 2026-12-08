@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1079,7 +1080,14 @@ func TestImportStates(t *testing.T) {
 	if err := dst.BeginImport(ctx, h.Attempt, "dev_data"); err != nil {
 		t.Fatal(err)
 	}
-	if err := dst.FinishImport(ctx, h.Attempt, "dev_data", 8, volumeSum("dev_data")); err != nil {
+	// Only the hex SHA-256 the importer computes finishes an import (review FX-F2).
+	sum := volumeSum("dev_data")
+	for _, bad := range []string{"", "abc", strings.ToUpper(sum), sum + "0", sum[1:], sum + "\x00x", sum[:62] + "\x00f", sum[:63] + "g"} {
+		if err := dst.FinishImport(ctx, h.Attempt, "dev_data", 8, bad); err == nil || err.Error() != "invalid import" {
+			t.Fatalf("finish an import with SHA-256 %q: %v, want invalid import", bad, err)
+		}
+	}
+	if err := dst.FinishImport(ctx, h.Attempt, "dev_data", 8, sum); err != nil {
 		t.Fatal(err)
 	}
 	wantConflict(t, "claim a done import", dst.BeginImport(ctx, h.Attempt, "dev_data"))

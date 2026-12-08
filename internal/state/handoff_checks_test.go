@@ -15,6 +15,7 @@ const (
 	checkFrom     = "10.0.0.1:7443"
 	checkTo       = "10.0.0.2:7443"
 	checkSnapshot = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	checkVolume   = "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7" // the SHA-256 of "data"
 )
 
 // handoffRow is one row of a handoff table, column by column.
@@ -72,8 +73,8 @@ var legalHandoffRows = []handoffCheckCase{
 	{"target arrived with its completion", "handoff", target.with(completed).with(handoffRow{"phase": "arrived"})},
 	{"volume recorded", "handoff_volumes", volume},
 	{"volume importing", "handoff_volumes", volume.with(handoffRow{"status": "importing"})},
-	{"volume imported", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": int64(5), "sha256": "abc"})},
-	{"empty volume imported", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": "abc"})},
+	{"volume imported", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": int64(5), "sha256": checkVolume})},
+	{"empty volume imported", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": checkVolume})},
 	{"volume purged", "handoff_volumes", volume.with(handoffRow{"status": "purged"})},
 	{"volume foreign", "handoff_volumes", volume.with(handoffRow{"status": "foreign"})},
 	{"app recorded", "handoff_apps", app},
@@ -116,9 +117,9 @@ var illegalHandoffRows = []handoffCheckCase{
 	{"target snapshot too short", "handoff", target.with(handoffRow{"snapshot_sha256": checkSnapshot[1:]})},
 	{"unknown volume status", "handoff_volumes", volume.with(handoffRow{"status": "gone"})},
 	{"imported without a SHA-256", "handoff_volumes", volume.with(handoffRow{"status": "done"})},
-	{"imported with a negative size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": int64(-1), "sha256": "abc"})},
+	{"imported with a negative size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": int64(-1), "sha256": checkVolume})},
 	{"size before the import", "handoff_volumes", volume.with(handoffRow{"status": "importing", "size": int64(5)})},
-	{"SHA-256 before the import", "handoff_volumes", volume.with(handoffRow{"status": "importing", "sha256": "abc"})},
+	{"SHA-256 before the import", "handoff_volumes", volume.with(handoffRow{"status": "importing", "sha256": checkVolume})},
 	{"size on a purged volume", "handoff_volumes", volume.with(handoffRow{"status": "purged", "size": int64(5)})},
 	{"compose flag 2", "handoff_apps", app.with(handoffRow{"compose": 2})},
 	{"stateful flag 2", "handoff_apps", app.with(handoffRow{"stateful": 2})},
@@ -137,8 +138,8 @@ var illegalHandoffRows = []handoffCheckCase{
 	// An INTEGER column holds an integer: SQLite stores a fractional or text value as it is (review BC-F2).
 	{"fractional handoff since", "handoff", sourceStopping.with(handoffRow{"since": 1.5})},
 	{"text handoff since", "handoff", sourceStopping.with(handoffRow{"since": "soon"})},
-	{"fractional volume size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": 1.5, "sha256": "abc"})},
-	{"text volume size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": "big", "sha256": "abc"})},
+	{"fractional volume size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": 1.5, "sha256": checkVolume})},
+	{"text volume size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": "big", "sha256": checkVolume})},
 	{"fractional ordinal", "handoff_apps", app.with(handoffRow{"ordinal": 0.5})},
 	{"fractional release", "handoff_apps", app.with(handoffRow{"release_id": 1.5})},
 	{"fractional app since", "handoff_apps", app.with(handoffRow{"since": 1.5})},
@@ -158,6 +159,13 @@ var illegalHandoffRows = []handoffCheckCase{
 	{"phase with a NUL suffix", "handoff", sourceStopping.with(handoffRow{"phase": "stopping\x00x"})},
 	{"side with a NUL suffix", "handoff", sourceStopping.with(handoffRow{"side": "source\x00x"})},
 	{"volume status with a NUL suffix", "handoff_volumes", volume.with(handoffRow{"status": "purged\x00x"})},
+	// An imported volume's SHA-256 is the hex FinishImport writes, held to the snapshot's byte-exact grammar (review FX-F2).
+	{"imported SHA-256 not hex", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": "abc"})},
+	{"imported SHA-256 in capitals", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": strings.ToUpper(checkVolume)})},
+	{"imported SHA-256 too long", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": checkVolume + "0"})},
+	{"imported SHA-256 with a NUL suffix", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": checkVolume + "\x00x"})},
+	{"imported SHA-256 with a NUL inside", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": checkVolume[:62] + "\x00f"})},
+	{"imported SHA-256 as a BLOB", "handoff_volumes", volume.with(handoffRow{"status": "done", "sha256": []byte(checkVolume)})},
 }
 
 // isCheckFailure reports whether err is a CHECK constraint refusing a row.
@@ -194,6 +202,45 @@ func TestHandoffTablesRefuseIllegalRows(t *testing.T) {
 	checkHandoffRows(t, s.db)
 }
 
+// A state at the previous schema whose imported volume has a SHA-256 the constraints refuse, here with a NUL suffix, fails
+// the upgrade rather than losing the row: the state stays at that schema with the row as it was (review FX-F2).
+func TestSchemaUpgradeRefusesAMalformedVolumeSHA256(t *testing.T) {
+	ctx := t.Context()
+	dir, keyFile := frozenState(t, "testdata/schema-v26.sql")
+	path := filepath.Join(dir, "state.db")
+	malformed := checkVolume + "\x00x"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = insertHandoffRow(ctx, db, "handoff_volumes", volume.with(handoffRow{"status": "done", "size": int64(5), "sha256": malformed}))
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(dir, keyFile, "test"); !isCheckFailure(err) {
+		if err == nil {
+			s.Close() //nolint:errcheck // The unexpected open already fails the test.
+		}
+		t.Fatalf("open = %v, want a CHECK constraint failure", err)
+	}
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	var sum []byte
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 26 {
+		t.Fatalf("schema = %d, %v, want 26", version, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT CAST(sha256 AS BLOB) FROM handoff_volumes`).Scan(&sum); err != nil || string(sum) != malformed {
+		t.Fatalf("volume SHA-256 = %q, %v, want %q", sum, err, malformed)
+	}
+}
+
 func TestFreshHandoffTablesRefuseIllegalRows(t *testing.T) {
 	s, _, _ := testStoreWithSchema(t, "test", true)
 	checkHandoffRows(t, s.db)
@@ -211,6 +258,7 @@ func TestSchemaUpgradeKeepsLegalHandoffRows(t *testing.T) {
 		{"", "handoff", sourceDone},
 		{"", "handoff_volumes", volume.with(handoffRow{"status": "purged"})},
 		{"", "handoff_volumes", volume.with(handoffRow{"name": "logs", "status": "foreign", "labels": []byte(`{"a":"b"}`)})},
+		{"", "handoff_volumes", volume.with(handoffRow{"name": "cache", "status": "done", "size": int64(5), "sha256": checkVolume})},
 		{"", "handoff_apps", app.with(handoffRow{"done": 1, "restarted": 1, "pulled": 1})},
 		{"", "handoff_apps", app.with(handoffRow{"app": "api", "ordinal": 1, "compose": 1, "stateful": 1, "pins": []byte(`{"db":"pg@sha256:bb"}`)})},
 		{"", "handoff_file_tokens", handoffRow{"environment": "test", "name": "ci", "digest": "d", "scope": "deploy", "agent": 1}},
@@ -242,8 +290,9 @@ func TestSchemaUpgradeKeepsLegalHandoffRows(t *testing.T) {
 		t.Fatalf("upgraded handoff %+v, %t, %v", h, ok, err)
 	}
 	vols, err := s.HandoffVolumes(ctx)
-	if err != nil || len(vols) != 2 || vols[0].Name != "data" || vols[0].Status != VolumePurged || vols[1].Name != "logs" ||
-		vols[1].Status != VolumeForeign || vols[1].Labels["a"] != "b" || vols[1].Created != "2026-12-08T00:00:00Z" {
+	if err != nil || len(vols) != 3 || vols[0].Name != "cache" || vols[0].Status != VolumeDone || vols[0].Size != 5 ||
+		vols[0].SHA256 != checkVolume || vols[1].Name != "data" || vols[1].Status != VolumePurged || vols[2].Name != "logs" ||
+		vols[2].Status != VolumeForeign || vols[2].Labels["a"] != "b" || vols[2].Created != "2026-12-08T00:00:00Z" {
 		t.Fatalf("upgraded volumes %+v, %v", vols, err)
 	}
 	apps, err := s.HandoffApps(ctx)
