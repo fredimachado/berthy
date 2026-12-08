@@ -1,0 +1,716 @@
+package engine_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/logs"
+	"kedgr/internal/metrics"
+	"kedgr/internal/node"
+	"kedgr/internal/nodeproto"
+)
+
+// The Host contract (plan 3c): one suite that every Host passes against a real Docker daemon, the agent's own daemon and a
+// remote server's reached through its kedgr node. It runs only when KEDGR_DOCKER_SOCKET names the daemon's socket and needs
+// alpine:3.20 on that daemon: it pulls nothing from the internet. KEDGR_TEST_REGISTRY, a registry the daemon can push to
+// and pull from such as 127.0.0.1:5000, adds the steps that need one (ResolveImage, PullImage, RemoveImageRef); without
+// it they are skipped. Each run labels everything it creates with a random project of its own and removes only that.
+
+const contractImage = "alpine:3.20"
+
+// contractSocket is the daemon's socket, or "" when the suite does not run.
+func contractSocket(t *testing.T) string {
+	t.Helper()
+	sock := strings.TrimPrefix(os.Getenv("KEDGR_DOCKER_SOCKET"), "unix://")
+	if sock == "" {
+		t.Skip("KEDGR_DOCKER_SOCKET is not set")
+	}
+	return sock
+}
+
+// TestInProcessHostContract runs the contract on the agent's own daemon.
+func TestInProcessHostContract(t *testing.T) {
+	sock := contractSocket(t)
+	runHostContract(t, func(t *testing.T) engine.Host {
+		hosts := engine.New(sock, "a", nil).Hosts()
+		h, err := hosts.Host(t.Context(), hosts.AgentServer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	})
+}
+
+// TestRemoteHostContract runs the contract on a remote server's Host: node.Handler on a loopback listener, dialling the
+// same daemon, reached with the node token.
+func TestRemoteHostContract(t *testing.T) {
+	sock := contractSocket(t)
+	runHostContract(t, func(t *testing.T) engine.Host { return contractNode(t, sock, nodeproto.Routes) })
+}
+
+// TestRemoteHostOneProtocolBehind runs the remote contract against a node that serves the routes of the protocol before
+// this one, so an agent can reach a node not yet upgraded. There is none before protocol 1.
+func TestRemoteHostOneProtocolBehind(t *testing.T) {
+	if nodeproto.Protocol == 1 {
+		t.Skip("protocol 1 has no protocol before it")
+	}
+	t.Fatalf("protocol %d: run the contract against the routes of protocol %d", nodeproto.Protocol, nodeproto.Protocol-1)
+}
+
+// contractNode serves node.Handler with routes over the daemon at sock and answers the remote Host that reaches it.
+func contractNode(t *testing.T, sock string, routes []nodeproto.Route) engine.Host {
+	t.Helper()
+	allow, err := nodeproto.NewAllowlist(routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := make([]byte, 32)
+	rand.Read(token) //nolint:errcheck // crypto/rand.Read never fails.
+	dialDocker := func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "unix", sock) }
+	f := node.File{Listen: "127.0.0.1:7711", DockerSocket: sock, TokenDigest: nodeproto.TokenDigest(token)}
+	srv := httptest.NewServer(node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{}, t.TempDir()))
+	t.Cleanup(srv.Close)
+	return engine.NewRemoteHostForTest(engine.Remote{NodeID: "contract", Token: token}, func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	})
+}
+
+// TestHostContractCoversEveryMethod checks that the contract's steps name every Host method, and nothing else.
+func TestHostContractCoversEveryMethod(t *testing.T) {
+	covered := map[string]bool{}
+	for _, s := range contractSteps() {
+		for _, m := range s.methods {
+			covered[m] = true
+		}
+	}
+	host := reflect.TypeOf((*engine.Host)(nil)).Elem()
+	want := map[string]bool{}
+	for i := range host.NumMethod() {
+		want[host.Method(i).Name] = true
+	}
+	if !maps.Equal(covered, want) {
+		var missing, extra []string
+		for m := range want {
+			if !covered[m] {
+				missing = append(missing, m)
+			}
+		}
+		for m := range covered {
+			if !want[m] {
+				extra = append(extra, m)
+			}
+		}
+		slices.Sort(missing)
+		slices.Sort(extra)
+		t.Errorf("the contract misses %v and names %v, which Host does not have", missing, extra)
+	}
+}
+
+// contract is one run of the suite: the Host under test, its fixtures and the daemon they live on.
+type contract struct {
+	h        engine.Host
+	docker   rawDocker
+	ctx      context.Context
+	project  string
+	labels   map[string]string // Kedgr's scope labels and Compose's project and service labels
+	started  time.Time
+	volume   string
+	network  string
+	image    string // repo:tag of the imported image
+	imageID  string
+	registry string // KEDGR_TEST_REGISTRY, or ""
+	run      string // a running container, with the volume mounted and a port published
+	execID   string // an exec that ran in run and exited 0
+	once     string // a container that read a line, echoed it and exited 3
+}
+
+// contractStep is one step of the suite: the Host methods it calls and what it checks. Steps run in order and share
+// the fixtures earlier steps made.
+type contractStep struct {
+	methods []string
+	run     func(t *testing.T, c *contract)
+}
+
+// runHostContract runs every step against the Host that host answers.
+func runHostContract(t *testing.T, host func(t *testing.T) engine.Host) {
+	sock := contractSocket(t)
+	suffix := make([]byte, 4)
+	rand.Read(suffix) //nolint:errcheck // crypto/rand.Read never fails.
+	project := "ct" + hex.EncodeToString(suffix)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute) // a failure-only watchdog
+	t.Cleanup(cancel)
+	c := &contract{docker: newRawDocker(sock), ctx: ctx, project: project, started: time.Now().Add(-time.Second),
+		labels: map[string]string{"kedgr.project": project, "kedgr.environment": "lab",
+			"com.docker.compose.project": project, "com.docker.compose.service": "svc"},
+		volume: project + "-data", network: project + "-net", image: project + "-img:v1",
+		registry: os.Getenv("KEDGR_TEST_REGISTRY")}
+	// Cleanup removes only what carries this run's project label, whether or not the steps got to remove it.
+	t.Cleanup(func() { c.docker.removeProject(t, project) })
+	c.h = host(t)
+	for _, s := range contractSteps() {
+		t.Run(strings.Join(s.methods, ","), func(t *testing.T) { s.run(t, c) })
+	}
+}
+
+func contractSteps() []contractStep {
+	return slices.Concat(daemonSteps(), volumeSteps(), imageSteps(), containerSteps(), streamSteps(), endSteps())
+}
+
+func daemonSteps() []contractStep {
+	return []contractStep{
+		{[]string{"Info", "NodeID", "LoggingDriver", "Version", "DiskUsage"}, func(t *testing.T, c *contract) {
+			info, err := c.h.Info(c.ctx)
+			if err != nil || info.Name == "" || info.DockerRootDir == "" || info.LoggingDriver == "" {
+				t.Fatalf("Info = %+v, %v", info, err)
+			}
+			id, err := c.h.NodeID(c.ctx)
+			if info.Swarm.NodeID != "" && (err != nil || id != info.Swarm.NodeID) || info.Swarm.NodeID == "" && err == nil {
+				t.Errorf("NodeID = %q, %v; Info's is %q", id, err, info.Swarm.NodeID)
+			}
+			if driver, err := c.h.LoggingDriver(c.ctx); err != nil || driver != info.LoggingDriver {
+				t.Errorf("LoggingDriver = %q, %v, want %q", driver, err, info.LoggingDriver)
+			}
+			if v, err := c.h.Version(c.ctx); err != nil || v.APIVersion == "" || v.MinAPIVersion == "" {
+				t.Errorf("Version = %+v, %v", v, err)
+			}
+			if _, err := c.h.DiskUsage(c.ctx); err != nil {
+				t.Errorf("DiskUsage: %v", err)
+			}
+		}},
+	}
+}
+
+func volumeSteps() []contractStep {
+	return []contractStep{
+		{[]string{"CreateVolume", "VolumeExists", "VolumeLabels", "InspectVolume", "ProjectVolumes"}, func(t *testing.T, c *contract) {
+			if err := c.h.CreateVolume(c.ctx, c.volume, c.labels); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := c.h.VolumeExists(c.ctx, c.volume); err != nil || !ok {
+				t.Errorf("VolumeExists = %t, %v, want true", ok, err)
+			}
+			if ok, err := c.h.VolumeExists(c.ctx, c.project+"-absent"); err != nil || ok {
+				t.Errorf("VolumeExists of an absent volume = %t, %v", ok, err)
+			}
+			if labels, ok, err := c.h.VolumeLabels(c.ctx, c.volume); err != nil || !ok || !maps.Equal(labels, c.labels) {
+				t.Errorf("VolumeLabels = %v, %t, %v, want %v", labels, ok, err, c.labels)
+			}
+			if info, err := c.h.InspectVolume(c.ctx, c.volume); err != nil || info.Driver != "local" || !maps.Equal(info.Labels, c.labels) || info.CreatedAt == "" {
+				t.Errorf("InspectVolume = %+v, %v", info, err)
+			}
+			if names, err := c.h.ProjectVolumes(c.ctx, c.project); err != nil || !slices.Equal(names, []string{c.volume}) {
+				t.Errorf("ProjectVolumes = %v, %v, want [%s]", names, err, c.volume)
+			}
+		}},
+		{[]string{"ProjectNetworks"}, func(t *testing.T, c *contract) {
+			c.docker.must(t, "POST", "/networks/create", map[string]any{"Name": c.network, "Labels": c.labels}, nil)
+			if names, err := c.h.ProjectNetworks(c.ctx, c.project); err != nil || !slices.Equal(names, []string{c.network}) {
+				t.Errorf("ProjectNetworks = %v, %v, want [%s]", names, err, c.network)
+			}
+		}},
+	}
+}
+
+func imageSteps() []contractStep {
+	return []contractStep{
+		{[]string{"ImportImage", "InspectImage", "InspectImageContent", "InventoryImages"}, func(t *testing.T, c *contract) {
+			repo, tag, _ := strings.Cut(c.image, ":")
+			changes := []string{"LABEL kedgr.project=" + c.project, `CMD ["/x"]`}
+			if err := c.h.ImportImage(c.ctx, repo, tag, changes, contractArchive(t)); err != nil {
+				t.Fatal(err)
+			}
+			img, err := c.h.InspectImage(c.ctx, c.image)
+			if err != nil || !strings.HasPrefix(img.ID, "sha256:") {
+				t.Fatalf("InspectImage = %+v, %v", img, err)
+			}
+			c.imageID = img.ID
+			if content, err := c.h.InspectImageContent(c.ctx, c.image); err != nil || content.ID != img.ID || content.OS != "linux" {
+				t.Errorf("InspectImageContent = %+v, %v, want %s", content, err, img.ID)
+			}
+			images, err := c.h.InventoryImages(c.ctx)
+			if err != nil || !slices.ContainsFunc(images, func(i engine.InventoryImage) bool {
+				return i.ID == img.ID && slices.Contains(i.RepoTags, c.image)
+			}) {
+				t.Errorf("InventoryImages: %v, without %s as %s", err, img.ID, c.image)
+			}
+		}},
+		{[]string{"ResolveImage", "PullImage", "RemoveImageRef"}, func(t *testing.T, c *contract) {
+			if c.registry == "" {
+				t.Skip("KEDGR_TEST_REGISTRY is not set")
+			}
+			repo := c.registry + "/" + strings.Split(c.image, ":")[0]
+			pushed := repo + ":v1"
+			c.docker.push(t, c.image, repo, "v1")
+			digest, err := c.h.ResolveImage(c.ctx, pushed, nil)
+			if err != nil || !strings.HasPrefix(digest, "sha256:") {
+				t.Fatalf("ResolveImage = %q, %v", digest, err)
+			}
+			if err := c.h.PullImage(c.ctx, pushed, nil); err != nil {
+				t.Fatal(err)
+			}
+			byDigest := repo + "@" + digest
+			if img, err := c.h.InspectImage(c.ctx, byDigest); err != nil || img.ID != c.imageID || !slices.Contains(img.RepoDigests, byDigest) {
+				t.Fatalf("InspectImage(%s) = %+v, %v, want %s", byDigest, img, err, c.imageID)
+			}
+			if err := c.h.RemoveImageRef(c.ctx, byDigest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.h.InspectImage(c.ctx, byDigest); !isStatus(err, http.StatusNotFound) {
+				t.Errorf("InspectImage after RemoveImageRef: %v, want 404", err)
+			}
+		}},
+	}
+}
+
+// contractArchive is a root filesystem of one file, /x, for ImportImage.
+func contractArchive(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	if err := w.WriteHeader(&tar.Header{Name: "x", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// spec is a container create body for alpine running cmd, with this run's labels and extra merged into it.
+func (c *contract) spec(t *testing.T, cmd []string, extra map[string]any) json.RawMessage {
+	t.Helper()
+	s := map[string]any{"Image": contractImage, "Cmd": cmd, "Labels": c.labels}
+	maps.Copy(s, extra)
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// stdinSpec is what a container whose input is attached needs.
+func stdinSpec(tty bool) map[string]any {
+	return map[string]any{"Tty": tty, "OpenStdin": true, "StdinOnce": true, "AttachStdin": true, "AttachStdout": true, "AttachStderr": true}
+}
+
+func containerSteps() []contractStep {
+	return []contractStep{
+		{[]string{"CreateContainer", "StartContainer", "InspectContainer", "InspectContainerHealth", "InspectContainerDetail", "DiagnoseContainer", "ContainerEnv"}, func(t *testing.T, c *contract) {
+			spec := c.spec(t, []string{"sleep", "600"}, map[string]any{"Env": []string{"CONTRACT=yes"}, "ExposedPorts": map[string]any{"80/tcp": map[string]any{}},
+				"HostConfig": map[string]any{"Mounts": []any{map[string]any{"Type": "volume", "Source": c.volume, "Target": "/data"}},
+					"PortBindings": map[string]any{"80/tcp": []any{map[string]any{"HostIp": "127.0.0.1", "HostPort": ""}}}}})
+			id, err := c.h.CreateContainer(c.ctx, c.project+"-run", spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.run = id
+			if err := c.h.StartContainer(c.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if s, err := c.h.InspectContainer(c.ctx, id); err != nil || s.ID != id || !s.Running || s.State != "running" || s.Labels["kedgr.project"] != c.project {
+				t.Errorf("InspectContainer = %+v, %v", s, err)
+			}
+			if health, err := c.h.InspectContainerHealth(c.ctx, id); err != nil || health != "none" {
+				t.Errorf("InspectContainerHealth = %q, %v, want none", health, err)
+			}
+			if d, err := c.h.InspectContainerDetail(c.ctx, id); err != nil || d.ID != id || !d.Running || len(d.Ports["80/tcp"]) == 0 {
+				t.Errorf("InspectContainerDetail = %+v, %v", d, err)
+			}
+			if d, err := c.h.DiagnoseContainer(c.ctx, id); err != nil || !d.Running || d.State != "running" || d.Health != "" {
+				t.Errorf("DiagnoseContainer = %+v, %v", d, err)
+			}
+			if env, err := c.h.ContainerEnv(c.ctx, id); err != nil || !slices.Contains(env, "CONTRACT=yes") {
+				t.Errorf("ContainerEnv = %v, %v", env, err)
+			}
+		}},
+		{[]string{"Stats", "Containers", "InventoryContainers", "ComposeContainers", "ComposeContainerImages", "ReplicaInventory", "FillReplicaDetails", "PublishedPorts"}, func(t *testing.T, c *contract) {
+			if s, err := c.h.Stats(c.ctx, c.run); err != nil || s.MemoryLimit == 0 {
+				t.Errorf("Stats = %+v, %v", s, err)
+			}
+			if refs, err := c.h.Containers(c.ctx); err != nil || !slices.ContainsFunc(refs, func(r metrics.ContainerRef) bool { return r.ID == c.run }) {
+				t.Errorf("Containers: %v, without %s", err, c.run)
+			}
+			if cs, err := c.h.InventoryContainers(c.ctx); err != nil || !slices.ContainsFunc(cs, func(x engine.InventoryContainer) bool {
+				return x.ID == c.run && x.State == "running" && x.Labels["kedgr.project"] == c.project
+			}) {
+				t.Errorf("InventoryContainers: %v, without %s", err, c.run)
+			}
+			cs, err := c.h.ComposeContainers(c.ctx, c.project)
+			if err != nil || len(cs) != 1 || cs[0].ID != c.run || cs[0].Service != "svc" || cs[0].State != "running" || !slices.Equal(cs[0].Volumes, []string{c.volume}) {
+				t.Fatalf("ComposeContainers = %+v, %v", cs, err)
+			}
+			if images, err := c.h.ComposeContainerImages(c.ctx, cs); err != nil || len(images) != 1 || images[0].Image != contractImage {
+				t.Errorf("ComposeContainerImages = %+v, %v", images, err)
+			}
+			inv, err := c.h.ReplicaInventory(c.ctx)
+			i := slices.IndexFunc(inv.Compose, func(a api.App) bool { return a.Ref.Name == c.project })
+			if err != nil || i < 0 || len(inv.Compose[i].Roles) != 1 || len(inv.Compose[i].Roles[0].Replicas) != 1 || inv.Compose[i].Roles[0].Replicas[0].ContainerID != c.run {
+				t.Errorf("ReplicaInventory = %+v, %v, want %s's one replica", inv, err, c.project)
+			}
+			replica := &api.Replica{ContainerID: c.run}
+			if err := c.h.FillReplicaDetails(c.ctx, []*api.Replica{replica}); err != nil || replica.Health != "none" || replica.RestartCount == nil || *replica.RestartCount != 0 {
+				t.Errorf("FillReplicaDetails = %+v, %v", replica, err)
+			}
+			d, err := c.h.InspectContainerDetail(c.ctx, c.run)
+			if err != nil || len(d.Ports["80/tcp"]) == 0 {
+				t.Fatalf("InspectContainerDetail = %+v, %v", d, err)
+			}
+			port := d.Ports["80/tcp"][0].HostPort
+			if ports, err := c.h.PublishedPorts(c.ctx); err != nil || !slices.ContainsFunc(ports, func(p engine.PublishedPort) bool {
+				return p.IP == "127.0.0.1" && fmt.Sprint(p.PublicPort) == port
+			}) {
+				t.Errorf("PublishedPorts = %v, %v, without 127.0.0.1:%s", ports, err, port)
+			}
+		}},
+		{[]string{"Exec", "ExecDiscard", "ExecStream", "ExecExitCode", "ExecRunning"}, func(t *testing.T, c *contract) {
+			// The container's own output, which the log steps read, is written by this exec, which has ended when Exec returns.
+			res, err := c.h.Exec(c.ctx, c.run, []string{"sh", "-c", "echo out-line > /proc/1/fd/1; echo err-line > /proc/1/fd/2; echo hi"})
+			if err != nil || res.ExitCode != 0 || !bytes.Contains(res.Output, []byte("hi")) {
+				t.Fatalf("Exec = %+v, %v", res, err)
+			}
+			if code, err := c.h.ExecDiscard(c.ctx, c.run, []string{"sh", "-c", "exit 2"}); err != nil || code != 2 {
+				t.Errorf("ExecDiscard = %d, %v, want 2", code, err)
+			}
+			var out bytes.Buffer
+			code, _, execID, err := c.h.ExecStream(c.ctx, c.run, []string{"cat"}, strings.NewReader("abc"), &out, 1024)
+			if err != nil || code != 0 || out.String() != "abc" || execID == "" {
+				t.Fatalf("ExecStream = %d, %q, %q, %v", code, out.String(), execID, err)
+			}
+			c.execID = execID
+			if code, err := c.h.ExecExitCode(c.ctx, execID); err != nil || code != 0 {
+				t.Errorf("ExecExitCode = %d, %v", code, err)
+			}
+			if running, err := c.h.ExecRunning(c.ctx, execID); err != nil || running {
+				t.Errorf("ExecRunning = %t, %v", running, err)
+			}
+		}},
+		{[]string{"Open", "LogTail", "ContainerLogs"}, func(t *testing.T, c *contract) {
+			rc, tty, err := c.h.Open(c.ctx, c.run, logs.OpenOptions{Tail: 100})
+			if err != nil || tty {
+				t.Fatalf("Open = %t, %v", tty, err)
+			}
+			var stdout, stderr bytes.Buffer
+			err = engine.Demux(rc, &stdout, &stderr)
+			rc.Close() //nolint:errcheck // The read above determines the result.
+			if err != nil || !strings.Contains(stdout.String(), " out-line") || !strings.Contains(stderr.String(), " err-line") {
+				t.Errorf("Open: %q, %q, %v", stdout.String(), stderr.String(), err)
+			}
+			follow, _, err := c.h.Open(c.ctx, c.run, logs.OpenOptions{Tail: 10, Follow: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, err := readUntil(follow, "out-line")
+			follow.Close() //nolint:errcheck // The read above determines the result.
+			if err != nil {
+				t.Errorf("Open with follow: %q, %v", seen, err)
+			}
+			if tail, _, err := c.h.LogTail(c.ctx, c.run, 10, 4096); err != nil || !strings.Contains(tail, " stdout out-line") || !strings.Contains(tail, " stderr err-line") {
+				t.Errorf("LogTail = %q, %v", tail, err)
+			}
+			if out, err := c.h.ContainerLogs(c.ctx, c.run); err != nil || !bytes.Contains(out, []byte("out-line")) {
+				t.Errorf("ContainerLogs = %q, %v", out, err)
+			}
+		}},
+	}
+}
+
+// readUntil reads r until what it read holds want, and answers what it read. A stream that ends first is an error.
+func readUntil(r io.Reader, want string) (string, error) {
+	var seen []byte
+	buf := make([]byte, 4096)
+	for !bytes.Contains(seen, []byte(want)) {
+		n, err := r.Read(buf)
+		seen = append(seen, buf[:n]...)
+		if err != nil && !bytes.Contains(seen, []byte(want)) {
+			return string(seen), err
+		}
+	}
+	return string(seen), nil
+}
+
+func streamSteps() []contractStep {
+	return []contractStep{
+		{[]string{"StartExecSession", "ResizeExec"}, func(t *testing.T, c *contract) {
+			s, execID, err := c.h.StartExecSession(c.ctx, c.run, []string{"sh", "-c", "read l; stty size"}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close() //nolint:errcheck // The read below determines the result.
+			if err := c.h.ResizeExec(c.ctx, execID, 33, 77); err != nil {
+				t.Fatal(err)
+			}
+			// The command reads its size only after this line, which is sent once the resize is done.
+			if _, err := io.WriteString(s, "\n"); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := io.ReadAll(s); !bytes.Contains(out, []byte("33 77")) {
+				t.Errorf("exec session output %q, %v, want 33 77", out, err)
+			}
+		}},
+		{[]string{"AttachSession", "ResizeContainer", "WaitContainer"}, func(t *testing.T, c *contract) {
+			id, err := c.h.CreateContainer(c.ctx, c.project+"-tty", c.spec(t, []string{"sh"}, stdinSpec(true)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := c.h.AttachSession(c.ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close() //nolint:errcheck // The read below determines the result.
+			if err := c.h.StartContainer(c.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.h.ResizeContainer(c.ctx, id, 40, 100); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(s, "stty size; exit 4\n"); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := io.ReadAll(s); !bytes.Contains(out, []byte("40 100")) {
+				t.Errorf("attach session output %q, %v, want 40 100", out, err)
+			}
+			if code, err := c.h.WaitContainer(c.ctx, id); err != nil || code != 4 {
+				t.Errorf("WaitContainer = %d, %v, want 4", code, err)
+			}
+		}},
+		{[]string{"AttachStream", "LastContainerExitCode"}, func(t *testing.T, c *contract) {
+			id, err := c.h.CreateContainer(c.ctx, c.project+"-once", c.spec(t, []string{"sh", "-c", "read l; echo got:$l; echo e >&2; exit 3"}, stdinSpec(false)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.once = id
+			var out bytes.Buffer
+			tail, inErr, err := c.h.AttachStream(c.ctx, id, strings.NewReader("x\n"), &out, 1024, func() error { return c.h.StartContainer(c.ctx, id) })
+			if err != nil || inErr != nil || out.String() != "got:x\n" || tail != "e\n" {
+				t.Fatalf("AttachStream = %q, %q, %v, %v", out.String(), tail, inErr, err)
+			}
+			if code, err := c.h.WaitContainer(c.ctx, id); err != nil || code != 3 {
+				t.Fatalf("WaitContainer = %d, %v, want 3", code, err)
+			}
+			// The die event was sent before the wait ended, so it is in the window that ends now.
+			if code, ok, err := c.h.LastContainerExitCode(c.ctx, id, c.started, time.Now()); err != nil || !ok || code != 3 {
+				t.Errorf("LastContainerExitCode = %d, %t, %v, want 3", code, ok, err)
+			}
+		}},
+		{[]string{"Attach"}, func(t *testing.T, c *contract) {
+			id, err := c.h.CreateContainer(c.ctx, c.project+"-attach", c.spec(t, []string{"sh", "-c", "read l; echo got:$l; echo e >&2"}, stdinSpec(false)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, in, stderr, err := c.h.Attach(c.ctx, id, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Close() //nolint:errcheck // The read below determines the result.
+			if err := c.h.StartContainer(c.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(in, "y\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(out); err != nil || string(got) != "got:y\n" || stderr.String() != "e\n" {
+				t.Errorf("Attach: %q, stderr %q, %v", got, stderr.String(), err)
+			}
+		}},
+		{[]string{"Events"}, func(t *testing.T, c *contract) {
+			s, err := c.h.Events(c.ctx, c.started, engine.EventFilter{Types: []string{"container"}, Actions: []string{"die"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close() //nolint:errcheck // The reads below determine the result.
+			// The once container died earlier in this run, so the replay from the run's start holds its die event.
+			for {
+				ev, err := s.Next()
+				if err != nil {
+					t.Fatalf("Events ended before the die of %s: %v", c.once, err)
+				}
+				if ev.ID == c.once {
+					if ev.Type != "container" || ev.Action != "die" || ev.Attributes["exitCode"] != "3" {
+						t.Errorf("event %+v, want the die of %s with exit code 3", ev, c.once)
+					}
+					return
+				}
+			}
+		}},
+	}
+}
+
+func endSteps() []contractStep {
+	return []contractStep{
+		{[]string{"StopContainer", "RemoveContainer"}, func(t *testing.T, c *contract) {
+			if err := c.h.StopContainer(c.ctx, c.run, 1); err != nil {
+				t.Fatal(err)
+			}
+			if s, err := c.h.InspectContainer(c.ctx, c.run); err != nil || s.Running {
+				t.Errorf("InspectContainer after StopContainer = %+v, %v", s, err)
+			}
+			if err := c.h.RemoveContainer(c.ctx, c.run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.h.InspectContainer(c.ctx, c.run); !isStatus(err, http.StatusNotFound) {
+				t.Errorf("InspectContainer after RemoveContainer: %v, want 404", err)
+			}
+		}},
+		{[]string{"RemoveVolume"}, func(t *testing.T, c *contract) {
+			if err := c.h.RemoveVolume(c.ctx, c.volume); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := c.h.VolumeExists(c.ctx, c.volume); err != nil || ok {
+				t.Errorf("VolumeExists after RemoveVolume = %t, %v", ok, err)
+			}
+		}},
+		{[]string{"RemoveUnusedImage"}, func(t *testing.T, c *contract) {
+			if err := c.h.RemoveUnusedImage(c.ctx, c.image); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.h.InspectImage(c.ctx, c.image); !isStatus(err, http.StatusNotFound) {
+				t.Errorf("InspectImage after RemoveUnusedImage: %v, want 404", err)
+			}
+		}},
+	}
+}
+
+func isStatus(err error, code int) bool {
+	var status *engine.StatusError
+	return errors.As(err, &status) && status.Code == code
+}
+
+// rawDocker sends the suite's own requests to the daemon: the fixtures no Host method makes, and cleanup.
+type rawDocker struct{ c *http.Client }
+
+func newRawDocker(sock string) rawDocker {
+	return rawDocker{c: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}}
+}
+
+// do sends one request and answers its status and body.
+func (d rawDocker) do(method, path string, body any, header http.Header) (int, []byte, error) {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		r = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // a failure-only watchdog
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker/v1.44"+path, r)
+	if err != nil {
+		return 0, nil, err
+	}
+	maps.Copy(req.Header, header)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.c.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // The read determines the result.
+	out, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, out, err
+}
+
+// must sends one request that must succeed, and decodes its answer into out when out is not nil.
+func (d rawDocker) must(t *testing.T, method, path string, body, out any) {
+	t.Helper()
+	code, b, err := d.do(method, path, body, nil)
+	if err != nil || code/100 != 2 {
+		t.Fatalf("%s %s: %d %s %v", method, path, code, b, err)
+	}
+	if out != nil {
+		if err := json.Unmarshal(b, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// push tags image as repo:tag and pushes it to repo's registry, then removes that tag again, so the next pull is the
+// Host's own.
+func (d rawDocker) push(t *testing.T, image, repo, tag string) {
+	t.Helper()
+	d.must(t, "POST", "/images/"+image+"/tag?"+url.Values{"repo": {repo}, "tag": {tag}}.Encode(), nil, nil)
+	auth := http.Header{"X-Registry-Auth": {base64.URLEncoding.EncodeToString([]byte("{}"))}}
+	code, b, err := d.do("POST", "/images/"+repo+"/push?"+url.Values{"tag": {tag}}.Encode(), nil, auth)
+	if err != nil || code != http.StatusOK || bytes.Contains(b, []byte(`"error"`)) {
+		t.Fatalf("push %s:%s: %d %s %v", repo, tag, code, b, err)
+	}
+	d.must(t, "DELETE", "/images/"+repo+":"+tag, nil, nil)
+}
+
+// removeProject removes every container, volume, network and image that carries the label kedgr.project=project.
+func (d rawDocker) removeProject(t *testing.T, project string) {
+	filters, err := json.Marshal(map[string][]string{"label": {"kedgr.project=" + project}})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	q := url.Values{"filters": {string(filters)}}.Encode()
+	remove := func(list, remove string, names func([]byte) ([]string, error)) {
+		code, b, err := d.do("GET", list+q, nil, nil)
+		if err != nil || code != http.StatusOK {
+			t.Errorf("cleanup list %s: %d %s %v", list, code, b, err)
+			return
+		}
+		ids, err := names(b)
+		if err != nil {
+			t.Errorf("cleanup list %s: %v", list, err)
+			return
+		}
+		for _, id := range ids {
+			if code, b, err := d.do("DELETE", fmt.Sprintf(remove, id), nil, nil); err != nil || code/100 != 2 && code != http.StatusNotFound {
+				t.Errorf("cleanup %s: %d %s %v", id, code, b, err)
+			}
+		}
+	}
+	ids := func(b []byte) ([]string, error) {
+		var xs []struct {
+			ID string `json:"Id"`
+		}
+		err := json.Unmarshal(b, &xs)
+		out := make([]string, 0, len(xs))
+		for _, x := range xs {
+			out = append(out, x.ID)
+		}
+		return out, err
+	}
+	remove("/containers/json?all=1&", "/containers/%s?force=1", ids)
+	remove("/volumes?", "/volumes/%s", func(b []byte) ([]string, error) {
+		var x struct{ Volumes []struct{ Name string } }
+		err := json.Unmarshal(b, &x)
+		out := make([]string, 0, len(x.Volumes))
+		for _, v := range x.Volumes {
+			out = append(out, v.Name)
+		}
+		return out, err
+	})
+	remove("/networks?", "/networks/%s", ids)
+	remove("/images/json?", "/images/%s?force=1", ids)
+}
