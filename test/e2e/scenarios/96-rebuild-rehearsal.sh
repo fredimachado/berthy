@@ -114,7 +114,7 @@ pass "A served the seed and completed both backups"
 
 close_forward "$server_a"
 bash "$fixture" rm "$server_a"
-existing=$(d ps -a --format '{{.Names}}') || die "could not list Docker containers after removing A"
+existing=$(complete_listing d ps -a --format '{{.Names}}') || die "could not list Docker containers after removing A"
 if grep -Fxq -- "$server_a" <<<"$existing"; then die "A still exists"; fi
 pass "A is gone before recovery begins"
 
@@ -133,7 +133,7 @@ jq -e 'any(.steps[]; .step == "swarm" and .status == "changed")' "$private/setup
   die "setup --key-file did not initialize B's Swarm"
 pass "setup --key-file initialized B's Swarm"
 cli doctor
-services=$(inside "$server_b" docker service ls --format '{{.Name}}') || die "could not list B's services"
+services=$(complete_listing inside "$server_b" docker service ls --format '{{.Name}}') || die "could not list B's services"
 if grep -Fxq -- "$NETWORK-web-main" <<<"$services"; then die "B already has the workload"; fi
 secrets=$(cli secret list)
 grep -Fxq -- 'name: REBUILD_SECRET' <<<"$secrets" || die "B did not recover the secret"
@@ -152,8 +152,7 @@ pass "B recovered A's release record, deployed its image and served the expected
 listed=$(cli backup list --json)
 jq -e --arg key "$backup_key" '[.[] | select(.key == $key)] | length == 1' <<<"$listed" >/dev/null ||
   die "B did not list the workload backup"
-volumes=$(inside "$server_b" docker volume ls -q 2>"$private/volume-list.stderr") &&
-  [ ! -s "$private/volume-list.stderr" ] || die "could not list B's volumes"
+volumes=$(complete_listing inside "$server_b" docker volume ls -q) || die "could not list B's volumes"
 if grep -Fxq -- "$into" <<<"$volumes"; then die "B's restore volume already exists"; fi
 cli restore "$backup_key" --into "$into"
 restored_from=$(inside "$server_b" docker volume inspect --format '{{index .Labels "kedgr.restored-from"}}' "$into")

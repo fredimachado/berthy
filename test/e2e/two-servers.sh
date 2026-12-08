@@ -48,14 +48,28 @@ ln -s "$DOCKER_BIN" "$FS_HOME/bin/docker"
 
 die() { echo "${TWO_SERVERS_NAME:-two servers}: $*" >&2; exit 1; }
 inside() { bash "$fixture" exec "$@"; }
+# complete_listing CMD...: the output of one listing command. It succeeds only when the command exits 0 and writes nothing
+# to stderr: Docker can exit 0 with a warning and leave entries out, and such a listing cannot establish an absence. Every
+# listing that a scenario on two servers matches names against goes through it.
+complete_listing() {
+  local out errors
+  errors=$(mktemp "$private/listing.XXXXXXXX") || return 1
+  if ! out=$("$@" </dev/null 2>"$errors") || [ -s "$errors" ]; then
+    cat -- "$errors" >&2
+    rm -f -- "$errors"
+    return 1
+  fi
+  rm -f -- "$errors"
+  printf '%s\n' "$out"
+}
 # start_server NAME: refuses a container or Docker storage volume of that name, starts the server with Docker running,
 # and opens its forwards.
 start_server() {
   local server=$1 existing volumes
-  existing=$(d ps -aq --no-trunc --filter "name=^/${server}\$") || return 1
+  existing=$(complete_listing d ps -aq --no-trunc --filter "name=^/${server}\$") ||
+    die "could not list Docker containers for $server"
   [ -z "$existing" ] || die "container $server already exists"
-  volumes=$(d volume ls -q 2>"$private/volume-list.stderr") &&
-    [ ! -s "$private/volume-list.stderr" ] || die "could not list Docker volumes for $server"
+  volumes=$(complete_listing d volume ls -q) || die "could not list Docker volumes for $server"
   if grep -Fxq -e "$server-docker" -e "$server-containerd" <<<"$volumes"; then
     die "a Docker storage volume for $server already exists"
   fi

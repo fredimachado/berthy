@@ -42,7 +42,7 @@ migrate_cleanup() {
   two_servers_cleanup "$rc"
 }
 trap migrate_cleanup EXIT
-images=$(d image ls --filter "reference=$notes_tag" --format '{{.Repository}}:{{.Tag}}') ||
+images=$(complete_listing d image ls --filter "reference=$notes_tag" --format '{{.Repository}}:{{.Tag}}') ||
   die "could not list the local images"
 [ -z "$images" ] || die "the local tag $notes_tag already exists"
 # The tag was absent, so from here any tag of that name is this run's. push_notes runs in a command substitution, where
@@ -162,7 +162,7 @@ service_image() {
 # notes_container SERVER: the one running notes container.
 notes_container() {
   local ids
-  ids=$(inside "$1" docker ps -q --filter "label=com.docker.compose.project=$NETWORK-notes" </dev/null) || return 1
+  ids=$(complete_listing inside "$1" docker ps -q --filter "label=com.docker.compose.project=$NETWORK-notes") || return 1
   [ "$(wc -w <<<"$ids")" -eq 1 ] || return 1
   printf '%s\n' "$ids"
 }
@@ -173,11 +173,11 @@ volume_labels() { inside "$1" docker volume inspect --format '{{json .Labels}}' 
 # doctor CONFIG: the doctor's JSON report; the doctor exits 1 when a check fails, which some steps expect.
 doctor() { on "$1" doctor --json || [ $? -eq 1 ]; }
 handoff_check() { doctor "$1" | jq -c '[.checks[] | select(.name == "handoff")]'; }
-# entries SERVER DIR: the names in DIR on SERVER, one per line. It fails unless DIR exists and its listing succeeds, so an
-# absence is read from a successful listing of a known directory, never from a failed command.
+# entries SERVER DIR: the names in DIR on SERVER, one per line. It fails unless DIR exists and its listing is complete
+# (complete_listing), so an absence is read from a complete listing of a known directory, never from a failed command.
 entries() {
   local names
-  names=$(inside "$1" find "$2" -mindepth 1 -maxdepth 1 -printf '%f\n' </dev/null) || die "could not list $2 on $1"
+  names=$(complete_listing inside "$1" find "$2" -mindepth 1 -maxdepth 1 -printf '%f\n') || die "could not list $2 on $1"
   printf '%s\n' "$names"
 }
 # has_entry SERVER DIR NAME: DIR's listing on SERVER holds exactly NAME. Called as a condition, where set -e is off, it
@@ -187,11 +187,11 @@ has_entry() {
   names=$(entries "$1" "$2") || die "could not list $2 on $1"
   grep -Fxq -- "$3" <<<"$names"
 }
-# listing SERVER WHAT ARGS: the output of one docker listing on SERVER; a failed listing ends the run.
+# listing SERVER WHAT ARGS: the output of one docker listing on SERVER; a listing that fails or warns ends the run.
 listing() {
   local server=$1 what=$2 out
   shift 2
-  out=$(inside "$server" docker "$@" </dev/null) || die "could not list $what on $server"
+  out=$(complete_listing inside "$server" docker "$@") || die "could not list $what on $server"
   printf '%s\n' "$out"
 }
 history_of() { on "$1" history "$2" --json | jq -cS .; }
@@ -282,7 +282,7 @@ grep -Fq "replaced a stopped copy of an earlier attempt" "$private/move.json" ||
 [ "$(messages move | grep -Fx -- "$stateful_line")" = "$stateful_line" ] || die "the move does not name notes for --allow-recreate"
 [ "$(entry_url)" = "http://$ip_b:7710" ] || die "the CLI configuration does not name B"
 cli doctor >/dev/null || die "the CLI cannot use B with its token"
-networks=$(inside "$server_b" docker network ls --format '{{.Name}}' </dev/null)
+networks=$(listing "$server_b" networks network ls --format '{{.Name}}')
 grep -Fxq -- "$network" <<<"$networks" || die "B has no $network"
 [ "$(service_image "$server_b")" = "$web_image" ] || die "B runs web from another reference"
 [ "$(notes_image "$server_b")" = "$img_a" ] || die "B's notes runs another image than A's"
