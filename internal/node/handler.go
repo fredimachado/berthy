@@ -1,0 +1,104 @@
+package node
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strings"
+
+	"kedgr/internal/engine"
+	"kedgr/internal/metrics"
+	"kedgr/internal/nodeproto"
+)
+
+// DialFunc opens a connection to the node's Docker socket.
+type DialFunc func(ctx context.Context) (net.Conn, error)
+
+// Handler serves one node: token check, then HelloPath, HostPath, ComposePath (4d), or a Docker request matched against
+// the allowlist. composeRoot is nodeproto.ComposeRoot in production and a temp dir in tests.
+func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) http.Handler {
+	_, _, _ = host, compose, composeRoot // not served by this build: a request for them is not a route
+	// Every request to Docker gets its own connection, so nothing stays open on the socket between requests.
+	transport := &http.Transport{
+		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return docker(ctx) },
+		DisableKeepAlives: true,
+		// The proxy forwards bytes as Docker sent them; the transport must not ask for or undo compression.
+		DisableCompression: true,
+	}
+	n := &node{digest: []byte(f.TokenDigest), allow: allow}
+	n.proxy = &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "docker", "docker"
+			r.Out.Header.Del("Authorization")
+		},
+		Transport:     transport,
+		FlushInterval: -1,
+	}
+	return n
+}
+
+type node struct {
+	digest []byte
+	allow  nodeproto.Allowlist
+	proxy  *httputil.ReverseProxy
+}
+
+func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !n.authorized(r) {
+		refuse(w, http.StatusUnauthorized, nodeproto.FaultToken)
+		return
+	}
+	if _, _, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r)); !ok {
+		refuse(w, http.StatusForbidden, nodeproto.FaultRoute)
+		return
+	}
+	n.proxy.ServeHTTP(w, r)
+}
+
+// authorized reports whether r carries exactly one Authorization header, "Bearer " and the node token in unpadded
+// base64url, whose digest is the node's.
+func (n *node) authorized(r *http.Request) bool {
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 {
+		return false
+	}
+	encoded, ok := strings.CutPrefix(values[0], "Bearer ")
+	if !ok {
+		return false
+	}
+	token, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(token) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(nodeproto.TokenDigest(token)), n.digest) == 1
+}
+
+// upgrades reports whether r asks to switch protocols, by an Upgrade header or an upgrade token in Connection.
+func upgrades(r *http.Request) bool {
+	if len(r.Header.Values("Upgrade")) > 0 {
+		return true
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func refuse(w http.ResponseWriter, status int, fault nodeproto.Fault) {
+	writeJSON(w, status, nodeproto.ErrorBody{Fault: fault})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	//nolint:errcheck // the status is written; a client that stops reading loses only this answer
+	json.NewEncoder(w).Encode(v)
+}
