@@ -108,9 +108,10 @@ func errDecommissionMismatch(id scope.ID) error {
 }
 
 // recheckDecommission runs before each destructive step. Every recorded path that still exists must hold what the record
-// says: agent.json, or the retired copy, hashes to ConfigSHA; the state directory, key and rotation files have their
-// recorded identities, and a key or rotation file that was absent at check must still be absent; a state.db is the
-// cleared copy of the recorded attempt and key. A path that is gone counts as done (plan-39 N39-8, R5-8, §10 A9-3).
+// says: exactly one of agent.json and the retired copy exists, and it hashes to ConfigSHA; the state directory, key and
+// rotation files have their recorded identities, and a key or rotation file that was absent at check must still be
+// absent; a state.db is the cleared copy of the recorded attempt and key. A state, key or rotation path that is gone
+// counts as done (plan-39 N39-8, R5-8, §10 A9-3).
 func (s *Session) recheckDecommission(ctx context.Context) error {
 	d := *s.decommission
 	q := shellQuote
@@ -156,6 +157,11 @@ digest() {
 		if seen[i] != "absent" && seen[i] != w {
 			return errDecommissionMismatch(d.ID)
 		}
+	}
+	// The config step's rename leaves the configuration at exactly one of the two paths: both, or neither, is no state
+	// this run left, and no step may go on from it (review S7-F2).
+	if (seen[0] == "absent") == (seen[1] == "absent") {
+		return errDecommissionMismatch(d.ID)
 	}
 	if stateDB == "yes" {
 		p, err := s.handoffState(ctx, d.StateDir)

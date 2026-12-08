@@ -301,6 +301,33 @@ func TestDecommissionServiceStepChecksAllIdentities(t *testing.T) {
 	}
 }
 
+// Exactly one of agent.json and its retired path holds the recorded configuration whenever a step may change anything: the
+// config step's rename leaves one or the other, never both or neither. Either layout is refused before systemctl runs
+// (review S7-F2).
+func TestDecommissionNeedsExactlyOneConfig(t *testing.T) {
+	for name, layout := range map[string]func(d *decomServer){
+		"both present": func(d *decomServer) { d.retired = bytes.Clone(decomConfig) },
+		"both absent":  func(d *decomServer) { d.config = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDecomServer(t)
+			d.fail = "# stop agent service"
+			if _, step, _ := runDecommission(d, false); step != "service" {
+				t.Fatalf("first run failed at %q", step)
+			}
+			layout(d)
+			d.mutations = nil
+			if _, step, detail := runDecommission(d, false); step != "service" || detail != decomRefusal {
+				t.Fatalf("re-run = %s %q", step, detail)
+			}
+			d.checkMutations("")
+			if !d.active || !d.enabled {
+				t.Fatal("the service was stopped")
+			}
+		})
+	}
+}
+
 // Each destructive step re-checks the recorded files, so a reinstall between two steps of one run is refused by the next
 // step before it changes anything (N39-8).
 func TestDecommissionEachStepRechecks(t *testing.T) {
