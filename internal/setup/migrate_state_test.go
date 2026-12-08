@@ -37,8 +37,9 @@ type movedFake struct {
 	probeCode  int
 	edit       func(string) string // rewrites handoff-state's line, when set
 	uploadCode int
-	publishes  int // runs of the publish script of an installed copy
-	publishErr int // its exit code
+	publishes  int    // runs of the publish script of an installed copy
+	publishErr int    // its exit code
+	staged     Result // the answer to the staged binary probe
 	scripts    []string
 	uploads    [][]byte
 	onDisk     []bool
@@ -61,6 +62,8 @@ func (f *movedFake) Run(_ context.Context, script string, stdin io.Reader) (Resu
 			line = []byte(f.edit(string(line)))
 		}
 		return Result{Code: f.probeCode, Stdout: line}, err
+	case strings.HasPrefix(script, "# staged binary probe"):
+		return f.staged, nil
 	case strings.HasPrefix(script, "# publish moved state"):
 		f.publishes++
 		return Result{Code: f.publishErr}, nil
@@ -473,7 +476,7 @@ func TestProbeTargetTellsAnOldHelperFromAReadFailure(t *testing.T) {
 		"verified":   {src: src, digest: verifiedDigest(movedSHA())},
 		"unverified": {src: src},
 	} {
-		f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0), probeCode: 127}
+		f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0), probeCode: 127, staged: Result{Stdout: []byte("staged\n")}}
 		s := movedSession(f)
 		s.F, s.binary = &Facts{}, plan
 		want := ErrHelperTooOld
@@ -483,5 +486,38 @@ func TestProbeTargetTellsAnOldHelperFromAReadFailure(t *testing.T) {
 		if _, err := ProbeTarget(context.Background(), s); err != want {
 			t.Errorf("%s plan: %v, want %v", name, err, want)
 		}
+	}
+}
+
+// The staged binary probe is read only by its printed answer, never by its exit code: sudo -n refusing the probe exits 1
+// before the test runs, which must not read as "nothing staged". Any answer but exit 0 with exactly "staged" or "absent"
+// is a state setup cannot read (review S6-F12).
+func TestStagedBinaryProbeAcceptsOnlyAFixedAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer Result
+		want   error
+	}{
+		"staged":                {Result{Stdout: []byte("staged\n")}, ErrHelperNeedsRealRun},
+		"absent":                {Result{Stdout: []byte("absent\n")}, ErrHelperTooOld},
+		"sudo refusal":          {Result{Code: 1}, errHandoffState},
+		"exit 1 with an answer": {Result{Code: 1, Stdout: []byte("absent\n")}, errHandoffState},
+		"no answer":             {Result{}, errHandoffState},
+		"another answer":        {Result{Stdout: []byte("yes\n")}, errHandoffState},
+		"absent and more":       {Result{Stdout: []byte("absent\nstaged\n")}, errHandoffState},
+		"staged and more":       {Result{Stdout: []byte("staged\nabsent\n")}, errHandoffState},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &movedFake{stateDB: true, probe: parkedCopy(movedAttempt, 0, 0), probeCode: 127, staged: tc.answer}
+			s := movedSession(f)
+			s.F, s.binary = &Facts{}, binaryPlan{src: &binarySource{version: "v1.2.3"}}
+			if _, err := ProbeTarget(context.Background(), s); err != tc.want {
+				t.Fatalf("probe target = %v, want %v", err, tc.want)
+			}
+			if probes := slices.DeleteFunc(slices.Clone(f.scripts), func(s string) bool {
+				return !strings.HasPrefix(s, "# staged binary probe")
+			}); len(probes) != 1 || probes[0] != stagedBinaryScript {
+				t.Fatalf("staged binary probes %q", probes)
+			}
+		})
 	}
 }

@@ -71,8 +71,9 @@ var ErrHelperTooOld = errors.New("the server's kedgr is too old to report this e
 // stop at the same old helper, so the answer stays ErrHelperTooOld (review S6-F11).
 var ErrHelperNeedsRealRun = errors.New("the kedgr staged on the server can only be checked by a real run: run again without --dry-run")
 
-// stagedBinaryScript tests, without running or reading it, whether an executable kedgr.new is staged.
-const stagedBinaryScript = "# staged binary probe\n[ -x " + binPath + ".new ]"
+// stagedBinaryScript tests, without running or reading it, whether an executable kedgr.new is staged. It answers by what it
+// prints, never by its exit code: sudo -n refusing the script exits 1 before the test runs (review S6-F12).
+const stagedBinaryScript = "# staged binary probe\nif [ -x " + binPath + ".new ]; then printf 'staged\\n'; else printf 'absent\\n'; fi\n"
 
 // handoffState runs kedgr agent handoff-state on the environment's state and reads its line.
 func (s *Session) handoffState(ctx context.Context, stateDir string) (state.HandoffProbe, error) {
@@ -92,9 +93,11 @@ func (s *Session) handoffState(ctx context.Context, stateDir string) (state.Hand
 		switch {
 		case err != nil:
 			return state.HandoffProbe{}, err
-		case staged.Code == 0:
+		case staged.Code != 0:
+			return state.HandoffProbe{}, errHandoffState
+		case string(staged.Stdout) == "staged\n":
 			return state.HandoffProbe{}, ErrHelperNeedsRealRun
-		case staged.Code == 1:
+		case string(staged.Stdout) == "absent\n":
 			return state.HandoffProbe{}, ErrHelperTooOld
 		}
 		return state.HandoffProbe{}, errHandoffState

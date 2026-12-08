@@ -202,13 +202,13 @@ func (r stagedOnly) Run(ctx context.Context, script string, stdin io.Reader) (Re
 		return Result{Code: 127}, nil
 	case strings.HasPrefix(script, "# staged binary probe"):
 		r.calls = append(r.calls, call{script, nil})
-		if script != "# staged binary probe\n[ -x "+binPath+".new ]" {
+		if script != "# staged binary probe\nif [ -x "+binPath+".new ]; then printf 'staged\\n'; else printf 'absent\\n'; fi\n" {
 			return Result{Code: 9}, nil
 		}
 		if r.staged == "" {
-			return Result{Code: 1}, nil
+			return Result{Stdout: []byte("absent\n")}, nil
 		}
-		return Result{}, nil
+		return Result{Stdout: []byte("staged\n")}, nil
 	}
 	return r.stateHeld.Run(ctx, script, stdin)
 }
