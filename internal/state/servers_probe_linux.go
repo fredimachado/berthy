@@ -79,10 +79,28 @@ func ReadRegisteredServers(ctx context.Context, stateDir string, key []byte) ([]
 	return out, nil
 }
 
-// hasServersTable reports whether the state has the servers table: a state from before schema 28 has none until its
-// agent opens it.
+// serversSchema is the schema step that adds the servers table.
+const serversSchema = 28
+
+// errNoServersTable is a state at serversSchema or later without the servers table.
+var errNoServersTable = errors.New("the cluster state has no servers table")
+
+// hasServersTable reports whether the state has the servers table, reading the schema version in the same transaction. A
+// state from before serversSchema has none until its agent opens it, which means no registrations; a later state must have
+// it.
 func hasServersTable(ctx context.Context, tx *sql.Tx) (bool, error) {
-	var tables int
-	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='servers'`).Scan(&tables)
-	return tables == 1, err
+	var version, tables int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='servers'`).Scan(&tables); err != nil {
+		return false, err
+	}
+	switch {
+	case tables == 1:
+		return true, nil
+	case version < serversSchema:
+		return false, nil
+	}
+	return false, errNoServersTable
 }

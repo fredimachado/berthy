@@ -4,13 +4,61 @@ package state
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"kedgr/internal/nodeproto"
 )
+
+// A cluster state from before schema 28 has no servers table until its agent opens it, and holds no registrations. A
+// state at schema 28 or later without the table is damaged: both readers fail with a fixed text.
+func TestServerReadersNeedTheTableFromSchema28(t *testing.T) {
+	ctx := t.Context()
+	dir, keyFile := frozenState(t, "testdata/schema-v27.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO metadata VALUES('project',?),('environment',?)`, []byte(ClusterProject), []byte(ClusterEnvironment))
+	if closeErr := db.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest, ok, err := ServerDigest(ctx, dir, checkNodeID); err != nil || ok || digest != "" {
+		t.Errorf("ServerDigest of a schema 27 state = %q, %t, %v", digest, ok, err)
+	}
+	if servers, err := ReadRegisteredServers(ctx, dir, key); err != nil || len(servers) != 0 {
+		t.Errorf("ReadRegisteredServers of a schema 27 state = %+v, %v", servers, err)
+	}
+
+	s, dir, keyFile := testStoreEnv(t, ClusterEnvironment)
+	if err := s.Claim(ctx, ClusterProject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE servers`); err != nil {
+		t.Fatal(err)
+	}
+	const want = "the cluster state has no servers table"
+	if digest, ok, err := ServerDigest(ctx, dir, checkNodeID); err == nil || err.Error() != want || ok || digest != "" {
+		t.Errorf("ServerDigest without the table at schema %d = %q, %t, %v", schemaVersion, digest, ok, err)
+	}
+	if key, err = os.ReadFile(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if servers, err := ReadRegisteredServers(ctx, dir, key); err == nil || err.Error() != want || servers != nil {
+		t.Errorf("ReadRegisteredServers without the table at schema %d = %+v, %v", schemaVersion, servers, err)
+	}
+}
 
 // A row whose token does not match its stored digest fails ReadRegisteredServers whole: no partial list, no token.
 func TestReadRegisteredServersRefusesAMismatchedDigest(t *testing.T) {
