@@ -169,19 +169,14 @@ digest() {
 	return nil
 }
 
-func decommissionServiceStep(ctx context.Context, s *Session) (string, string, error) {
-	if err := s.recheckDecommission(ctx); err != nil {
-		return "", "", err
-	}
-	if s.DryRun {
-		return StatusWouldChange, "would stop and disable kedgr.service", nil
-	}
-	script := "# stop agent service\nset -eu\n" + `
+// stopServiceScript stops and disables the agent, and prints clean when it already was. Only an explicit "disabled"
+// counts as disabled: an answer it cannot read, or another state such as enabled-runtime, fails the check (review S7-F1).
+const stopServiceScript = "# stop agent service\nset -eu\n" + `
 inactive() {
   case "$(systemctl show -p ActiveState --value kedgr.service)" in inactive|failed) return 0;; *) return 1;; esac
 }
 disabled() {
-  [ "$(systemctl is-enabled kedgr.service 2>/dev/null || true)" != enabled ]
+  [ "$(systemctl is-enabled kedgr.service 2>/dev/null || true)" = disabled ]
 }
 if inactive && disabled; then printf 'clean\n'; exit 0; fi
 systemctl stop kedgr.service
@@ -190,7 +185,15 @@ inactive
 disabled
 printf 'changed\n'
 `
-	switch out, err := runCleanupScript(ctx, s.R, script); {
+
+func decommissionServiceStep(ctx context.Context, s *Session) (string, string, error) {
+	if err := s.recheckDecommission(ctx); err != nil {
+		return "", "", err
+	}
+	if s.DryRun {
+		return StatusWouldChange, "would stop and disable kedgr.service", nil
+	}
+	switch out, err := runCleanupScript(ctx, s.R, stopServiceScript); {
 	case err != nil:
 		return "", "", err
 	case out == "changed":
