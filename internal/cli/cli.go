@@ -170,9 +170,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			continue
 		}
 		if name == "--" && cmd == "server" {
-			// server runs no command, so an argument after -- is a usage mistake that the check below refuses.
-			positional = append(positional, name)
-			continue
+			// server runs no command, so -- and anything after it is a usage mistake, help included.
+			printRefusal(errout, serverUsage, !jsonOutput)
+			return 2
 		}
 		option, known := readFlags[name]
 		if !known || (!option.shared && !option.appliesTo(cmd)) {

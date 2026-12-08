@@ -93,6 +93,9 @@ func TestServerListUsage(t *testing.T) {
 		{"server", "list", "extra"},
 		{"server", "list", "--", "x"},
 		{"server", "--", "list"},
+		// After -- nothing is a flag, not even help.
+		{"server", "list", "--", "--help"},
+		{"server", "list", "--", "--bogus"},
 	} {
 		var out, errs bytes.Buffer
 		code := Run(append(args, "-e", "dev", "--config", cfg), &out, &errs)
