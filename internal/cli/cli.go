@@ -146,6 +146,10 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if isDeploymentCommand(cmd) {
 		return runDeployment(cmd, args, out, errout, dir, intent)
 	}
+	if cmd == "node" {
+		// Local: it serves this server's Docker to the control agent from node.json.
+		return runNode(args, out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "key-wrap" {
 		return runKeyWrap(args[1:], os.Stdin, out, errout)
 	}

@@ -27,6 +27,10 @@ const (
 	ComposePath = "/kedgr-node/v1/compose" // protocol 2
 )
 
+// ComposeRoot is where a node keeps Compose projects. A project's directory there is the record that the project is
+// Kedgr's on this node (plan section 2.8); 4d writes and removes it.
+const ComposeRoot = "/var/lib/kedgr-node/compose"
+
 // Hello is the node's answer to HelloPath: its protocol and the Swarm node ID of its daemon.
 type Hello struct {
 	Protocol int    `json:"protocol"`

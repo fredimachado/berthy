@@ -23,7 +23,7 @@ var deploymentCommands = []string{"config", "versions", "promote", "deploy", "ap
 var readCommandNames = []string{"ps", "describe", "stats", "logs", "df", "doctor", "checks", "jobs", "server", "agent-info"}
 
 // localCommands are the public built-ins that never call the agent through a manifest alias: they serve, set up or print locally.
-var localCommands = []string{"help", "version", "docs", "skill", "mcp", "ui", "setup", "migrate", "context", "state-restore", "agent"}
+var localCommands = []string{"help", "version", "docs", "skill", "mcp", "ui", "setup", "migrate", "context", "state-restore", "agent", "node"}
 
 // helperCommands are internal entry points. They stay in builtinCommands so aliases cannot take their names, but bare usage omits them.
 var helperCommands = []string{"probe-helper", "volume-archive", "volume-extract"}
@@ -46,6 +46,7 @@ var commandSummaries = map[string]string{
 	"context":       "Manage CLI contexts and inspect the effective target",
 	"state-restore": "Rebuild agent state from a snapshot",
 	"agent":         "Run the agent or create an offline token",
+	"node":          "Serve this server's Docker to the control agent",
 	"config":        "Validate or show the manifest, or print its JSON Schema",
 	"versions":      "List an image app's registry tags",
 	"promote":       "Deploy an applied release from another environment",
