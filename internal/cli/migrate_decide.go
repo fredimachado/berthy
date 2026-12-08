@@ -35,7 +35,7 @@ const (
 	migrateActivate     migrationStep = "activate"
 	migrateStart        migrationStep = "start"
 	migrateComplete     migrationStep = "complete"
-	migrateConfig       migrationStep = "config"
+	migrateConfig       migrationStep = "cli_config"
 
 	migrateAbortDiscard migrationStep = "discard" // --abort with no move: discard a claimed target copy, best effort
 	migrateResume       migrationStep = "resume"  // --abort before the fence: resume, restore, discard the target copy

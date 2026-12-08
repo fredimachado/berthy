@@ -165,7 +165,7 @@ func (m *migrateRun) run(ctx context.Context) bool {
 		if step == migrateRefuse {
 			return m.fail("destination", reason)
 		}
-		m.report("config", setup.StatusOK, "the CLI configuration names the new server")
+		m.report("cli_config", setup.StatusOK, "the CLI configuration names the new server")
 		m.lines = append(m.lines, reason)
 		return true
 	}
@@ -178,13 +178,13 @@ func (m *migrateRun) run(ctx context.Context) bool {
 		reason = m.preParkRefusal(ctx)
 	}
 	if step == migrateRefuse || reason != "" {
-		return m.fail("check", reason)
+		return m.fail("decide", reason)
 	}
 	if newMove && c.Phase != "" {
 		// A new move from a sealed arrival: the CLI cannot know whether the server it came from was told (A8-20, A8-22).
 		m.lines = append(m.lines, migrateRowZeroLine)
 	}
-	m.report("check", setup.StatusOK, "next: "+string(step))
+	m.report("decide", setup.StatusOK, "next: "+string(step))
 	if m.dry {
 		return m.dryRest(step)
 	}
@@ -234,9 +234,9 @@ func sourceDetail(c api.HandoffStatus) string {
 func (m *migrateRun) keyStep() bool {
 	_, ok, err := m.keyCopy(m.c.KeyID)
 	if err != nil || !ok {
-		return m.fail("key", migrateNoKeyCopy)
+		return m.fail("key_copy", migrateNoKeyCopy)
 	}
-	m.report("key", setup.StatusOK, "the key copy is on this machine")
+	m.report("key_copy", setup.StatusOK, "the key copy is on this machine")
 	return true
 }
 
@@ -245,7 +245,7 @@ func (m *migrateRun) keyStep() bool {
 func (m *migrateRun) probe(ctx context.Context, v *migrationView) bool {
 	keyFile, _, err := m.keyCopy(m.c.KeyID)
 	if err != nil {
-		return m.fail("key", migrateNoKeyCopy)
+		return m.fail("key_copy", migrateNoKeyCopy)
 	}
 	if m.srv, err = m.server(m.c, keyFile); err != nil {
 		var usage *migrateUsageError
@@ -525,9 +525,9 @@ func (m *migrateRun) targetSeal(ctx context.Context, attempt string) ([]byte, er
 func (m *migrateRun) switchConfig(ctx context.Context) bool {
 	status, detail, warning, err := m.config(ctx, m.selected, false)
 	if err != nil {
-		return m.fail("config", m.errText(err))
+		return m.fail("cli_config", m.errText(err))
 	}
-	m.report("config", status, detail)
+	m.report("cli_config", status, detail)
 	if warning != "" {
 		m.lines = append(m.lines, warning)
 	}

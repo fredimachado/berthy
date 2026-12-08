@@ -205,8 +205,8 @@ func TestMigrateMovesAnEnvironment(t *testing.T) {
 	if !m.run(context.Background()) {
 		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
 	}
-	want := "source=ok key=ok destination=ok check=ok park=changed state=ok pull=changed volumes=changed inventory=ok " +
-		"retire=changed activate=changed start=changed complete=changed config=changed"
+	want := "source=ok key_copy=ok destination=ok decide=ok park=changed state=ok pull=changed volumes=changed inventory=ok " +
+		"retire=changed activate=changed start=changed complete=changed cli_config=changed"
 	if got := h.stepLine(); got != want {
 		t.Fatalf("steps = %s\nwant    %s", got, want)
 	}
@@ -245,7 +245,7 @@ func TestMigrateRerunAfterSuccessIsNoop(t *testing.T) {
 	if !m.run(context.Background()) {
 		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
 	}
-	if got := h.stepLine(); got != "source=ok key=ok destination=ok config=ok" {
+	if got := h.stepLine(); got != "source=ok key_copy=ok destination=ok cli_config=ok" {
 		t.Fatalf("steps = %s", got)
 	}
 	if !slices.Equal(m.lines, []string{alreadyMovedText}) || len(h.switched) != 1 {
@@ -428,7 +428,7 @@ func TestMigrateSourceRefusals(t *testing.T) {
 		{"an agent token", "source", migrateNeedsAdmin, func(h *moveHarness) { h.src.row.Caller.Agent = true }},
 		{"a deploy token", "source", migrateNeedsAdmin, func(h *moveHarness) { h.src.row.Caller.Scope = "deploy" }},
 		{"an agent without moves", "source", migrateAgentTooOld, func(h *moveHarness) { h.src.absent = true }},
-		{"no key copy", "key", migrateNoKeyCopy, func(h *moveHarness) { h.src.row.KeyID = "0000000000000000" }},
+		{"no key copy", "key_copy", migrateNoKeyCopy, func(h *moveHarness) { h.src.row.KeyID = "0000000000000000" }},
 		{"a park still running", "source", refuseStillStopping, func(h *moveHarness) {
 			r := &h.src.row
 			r.Phase, r.Side, r.Attempt, r.From, r.To = "stopping", "source", moveAttempt, h.src.addr(), h.dst.addr()
@@ -607,7 +607,7 @@ func TestPreParkRefusals(t *testing.T) {
 				if h.newRun(false, dry).run(context.Background()) {
 					t.Fatal("the run succeeded")
 				}
-				if last := h.steps[len(h.steps)-1]; last.Step != "check" || last.Detail != tc.text {
+				if last := h.steps[len(h.steps)-1]; last.Step != "decide" || last.Detail != tc.text {
 					t.Fatalf("steps = %+v", h.steps)
 				}
 				if len(posts(h.src)) != 0 {
@@ -721,8 +721,8 @@ func TestMigrateDryRunPostsNothing(t *testing.T) {
 	if !m.run(context.Background()) {
 		t.Fatalf("dry run failed: %s", h.stepLine())
 	}
-	want := "source=ok key=ok destination=ok check=ok park=would_change state=would_change install=would_change pull=would_change " +
-		"volumes=would_change inventory=would_change retire=would_change activate=would_change start=would_change complete=would_change config=would_change"
+	want := "source=ok key_copy=ok destination=ok decide=ok park=would_change state=would_change install=would_change pull=would_change " +
+		"volumes=would_change inventory=would_change retire=would_change activate=would_change start=would_change complete=would_change cli_config=would_change"
 	if got := h.stepLine(); got != want {
 		t.Fatalf("steps = %s\nwant    %s", got, want)
 	}
@@ -761,7 +761,7 @@ func TestLostRetireResponseGoesForward(t *testing.T) {
 	if !m.run(context.Background()) {
 		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
 	}
-	if !strings.HasPrefix(h.stepLine(), "source=ok key=ok destination=ok check=ok activate=changed") {
+	if !strings.HasPrefix(h.stepLine(), "source=ok key_copy=ok destination=ok decide=ok activate=changed") {
 		t.Fatalf("steps = %s", h.stepLine())
 	}
 	h.assertMoved()
@@ -808,7 +808,7 @@ func TestMigrateDiscardsAClaimedCopy(t *testing.T) {
 			if !m.run(context.Background()) {
 				t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
 			}
-			if !strings.HasPrefix(h.stepLine(), "source=ok key=ok destination=ok check=ok discard=changed "+next) {
+			if !strings.HasPrefix(h.stepLine(), "source=ok key_copy=ok destination=ok decide=ok discard=changed "+next) {
 				t.Fatalf("steps = %s", h.stepLine())
 			}
 			h.assertMoved()
