@@ -236,7 +236,7 @@ func imageSteps() []contractStep {
 	return []contractStep{
 		{[]string{"ImportImage", "InspectImage", "InspectImageContent", "InventoryImages"}, func(t *testing.T, c *contract) {
 			repo, tag, _ := strings.Cut(c.image, ":")
-			changes := []string{"LABEL kedgr.project=" + c.project, `CMD ["/x"]`}
+			changes := []string{"LABEL kedgr.project=" + c.project, "LABEL kedgr.environment=" + c.labels["kedgr.environment"], `CMD ["/x"]`}
 			if err := c.h.ImportImage(c.ctx, repo, tag, changes, contractArchive(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -245,6 +245,14 @@ func imageSteps() []contractStep {
 				t.Fatalf("InspectImage = %+v, %v", img, err)
 			}
 			c.imageID = img.ID
+			// The image carries both of this run's scope labels, as every other fixture does, so cleanup finds it by them.
+			var inspect struct {
+				Config struct{ Labels map[string]string }
+			}
+			c.docker.must(t, "GET", "/images/"+c.image+"/json", nil, &inspect)
+			if got := inspect.Config.Labels; got["kedgr.project"] != c.project || got["kedgr.environment"] != c.labels["kedgr.environment"] {
+				t.Errorf("image labels %v, want kedgr.project=%s and kedgr.environment=%s", got, c.project, c.labels["kedgr.environment"])
+			}
 			if content, err := c.h.InspectImageContent(c.ctx, c.image); err != nil || content.ID != img.ID || content.OS != "linux" {
 				t.Errorf("InspectImageContent = %+v, %v, want %s", content, err, img.ID)
 			}
