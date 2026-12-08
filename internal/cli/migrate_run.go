@@ -596,78 +596,13 @@ func (m *migrateRun) sourceNow(ctx context.Context) (api.HandoffStatus, error) {
 // restore runs the abort sequence after a failure before the fence, from what the source says now, on a context of its
 // own whatever ctx is (review S8-F1). It resumes only this run's move of attempt. With attempt empty, when the park this
 // run asked for did not answer, it resumes the move the source holds only when that move goes from this run's source to
-// its target; another is left as it is (review S8-F1, third round).
+// its target; another is left as it is (review S8-F1, third round). While a park still runs on the source, it waits within
+// the budget for the park to end: the park holds the deploy lock, and the source refuses resume until it is free (review
+// S8-F12).
 func (m *migrateRun) restore(ctx context.Context, attempt string) {
 	ctx, cancel := recoveryContext(ctx)
 	defer cancel()
-	c, err := m.settledSource(ctx)
-	switch {
-	case errors.Is(err, errParkStillRunning):
-		m.lines = append(m.lines, "stopped at: restore; "+refuseAbortStopping)
-		return
-	case err != nil:
-		// No resume was sent, so the source is not restoring on this run's account (review S8-F15).
-		m.lines = append(m.lines, "stopped at: restore; "+migrateRecoveryUnconfirmed)
-		return
-	}
-	m.c = c
-	switch {
-	case c.Phase == "":
-		m.lines = append(m.lines, migrateRestored)
-		return
-	case c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked", "restoring") ||
-		attempt != "" && c.Attempt != attempt:
-		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
-		return
-	case attempt == "" && (c.From != m.srcAddr || c.To != m.selected):
-		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateNotThisRun)
-		return
-	}
-	if m.resumeAndRestore(ctx) {
-		m.lines = append(m.lines, migrateRestored)
-		m.statefulLine()
-	} else {
-		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
-	}
-}
-
-// errParkStillRunning is a park recovery saw running on the source and could not confirm ended before its budget did.
-var errParkStillRunning = errors.New("the park still runs")
-
-// settledSource reads the source and, while a park still runs there, waits within ctx for it to end and reads again:
-// the park holds the deploy lock, and the source refuses resume until it is free (review S8-F12). The lock decides, not
-// the phase: the park commits parked before its worker releases the lock (second round). A stopping or parked source with
-// no park running, as after a park that failed or ended, is returned as it is. Once a park was seen running, a read that
-// fails, as when the budget ends during it, is errParkStillRunning too: recovery could not confirm that the park ended,
-// and sent nothing (review S8-F14).
-func (m *migrateRun) settledSource(ctx context.Context) (api.HandoffStatus, error) {
-	parkSeen := false
-	unsettled := func(c api.HandoffStatus, err error) (api.HandoffStatus, error) {
-		if parkSeen {
-			return c, errParkStillRunning
-		}
-		return c, err
-	}
-	for {
-		c, err := m.source.status(ctx, false)
-		if err != nil {
-			return unsettled(c, err)
-		}
-		if c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked") {
-			return c, nil
-		}
-		running, err := m.source.parkRunning(ctx)
-		if err != nil {
-			return unsettled(c, err)
-		}
-		if !running {
-			return c, nil
-		}
-		parkSeen = true
-		if err := m.pauseFor(ctx); err != nil {
-			return c, errParkStillRunning
-		}
-	}
+	m.recoverSource(ctx, attempt)
 }
 
 // pauseFor waits operationPoll, or what m.pause waits, unless ctx ends first.

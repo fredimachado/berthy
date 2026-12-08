@@ -1,0 +1,80 @@
+package cli
+
+import (
+	"fmt"
+	"testing"
+)
+
+var attemptRelations = []attemptRelation{attemptThisRun, attemptUnknownSameRoute, attemptUnknownOtherRoute, attemptOther}
+
+// everyRecoveryObservation is every observation the variants can build.
+func everyRecoveryObservation() []recoveryObservation {
+	all := []recoveryObservation{readFailed{parkSeen: false}, readFailed{parkSeen: true}, budgetEnded{}, noMove{}, otherRow{}}
+	for _, rel := range attemptRelations {
+		all = append(all, stoppedSource{attempt: rel, parkRunning: false}, stoppedSource{attempt: rel, parkRunning: true},
+			restoringSource{attempt: rel})
+	}
+	return all
+}
+
+// nextRecovery decides every buildable observation, and the table names each one (owner's design B).
+func TestNextRecoveryDecidesEveryObservation(t *testing.T) {
+	want := map[recoveryObservation]recoveryStep{
+		readFailed{parkSeen: false}: refuseUnconfirmed,
+		readFailed{parkSeen: true}:  refuseParkRunning,
+		budgetEnded{}:               refuseParkRunning,
+		noMove{}:                    recoveryNothing,
+		otherRow{}:                  refuseRunAgain,
+
+		stoppedSource{attempt: attemptThisRun, parkRunning: true}:           recoveryWait,
+		stoppedSource{attempt: attemptUnknownSameRoute, parkRunning: true}:  recoveryWait,
+		stoppedSource{attempt: attemptUnknownOtherRoute, parkRunning: true}: recoveryWait,
+		stoppedSource{attempt: attemptOther, parkRunning: true}:             recoveryWait,
+
+		stoppedSource{attempt: attemptThisRun}:           recoveryResume,
+		stoppedSource{attempt: attemptUnknownSameRoute}:  recoveryResume,
+		stoppedSource{attempt: attemptUnknownOtherRoute}: refuseNotThisRun,
+		stoppedSource{attempt: attemptOther}:             refuseRunAgain,
+
+		restoringSource{attempt: attemptThisRun}:           recoveryRestoring,
+		restoringSource{attempt: attemptUnknownSameRoute}:  recoveryRestoring,
+		restoringSource{attempt: attemptUnknownOtherRoute}: refuseNotThisRun,
+		restoringSource{attempt: attemptOther}:             refuseRunAgain,
+	}
+	all := everyRecoveryObservation()
+	if len(want) != len(all) {
+		t.Fatalf("the table names %d observations, the variants build %d", len(want), len(all))
+	}
+	for _, o := range all {
+		step, ok := want[o]
+		if !ok {
+			t.Fatalf("the table does not name %#v", o)
+		}
+		if got := nextRecovery(o); got != step {
+			t.Errorf("nextRecovery(%#v) = %d, want %d", o, got, step)
+		}
+	}
+	if got := nextRecovery(nil); got != refuseUnconfirmed {
+		t.Errorf("nextRecovery(nil) = %d, want %d", got, refuseUnconfirmed)
+	}
+}
+
+// Only the steps after a resume was sent, or after the source reported restoring, may print that the source is restoring.
+func TestOnlyAResumeOrARestoringSourceSaysRestoring(t *testing.T) {
+	for step := recoveryWait + 1; step <= refuseNotThisRun; step++ {
+		t.Run(fmt.Sprint(step), func(t *testing.T) {
+			h := newMoveHarness(t)
+			h.src.locked(func() { h.src.down = true }) // a resume or a restore fails at once
+			m := h.newRun(false, false)
+			m.stoppedAt = "park"
+			m.actOnRecovery(t.Context(), step, m.c)
+			restoring := false
+			for _, line := range m.lines {
+				restoring = restoring || line == "stopped at: restore; "+migrateRestoreFailed
+			}
+			if want := step == recoveryResume || step == recoveryRestoring; restoring != want {
+				t.Fatalf("step %d printed %q", step, m.lines)
+			}
+		})
+	}
+}

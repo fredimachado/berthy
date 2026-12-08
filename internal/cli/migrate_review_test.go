@@ -643,13 +643,17 @@ func TestRecoveryBudgetEndsDuringARead(t *testing.T) {
 					})
 					return nil
 				}
-				_, err := m.settledSource(ctx)
+				start := len(h.src.requests())
+				m.recoverSource(ctx, "00000000000000a1")
 				calls := h.src.requests()
 				if len(calls) != at || calls[at-1] != read {
 					t.Fatalf("the cut request is not %s: %q", read, calls)
 				}
-				if !errors.Is(err, errParkStillRunning) || pauses != 1 {
-					t.Fatalf("settledSource = %v after %d pauses, want the running park after one", err, pauses)
+				if want := append(slices.Clone(reads), reads[:slices.Index(reads, read)+1]...); !slices.Equal(calls[start:], want) {
+					t.Fatalf("requests %q, want %q up to the cut", calls[start:], want)
+				}
+				if want := []string{"stopped at: restore; " + refuseAbortStopping}; !slices.Equal(m.lines, want) || pauses != 1 {
+					t.Fatalf("lines %q after %d pauses, want %q after one", m.lines, pauses, want)
 				}
 				if slices.Contains(calls, "POST handoff/resume") {
 					t.Fatalf("recovery sent a resume: %q", calls)
