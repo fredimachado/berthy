@@ -299,8 +299,9 @@ func TestServeClosesAStalledAttachAtShutdown(t *testing.T) {
 	})
 }
 
-// TestConnTrackerKeepsHalfClose checks that a tracked TCP connection can still close its write side, which the proxy
-// uses to pass one side's EOF of a bridged stream to the other.
+// TestConnTrackerKeepsHalfClose accepts a real TCP connection through connTracker and closes the tracked connection's
+// write side: the peer reads EOF and can still send a byte back over the same connection. The proxy relies on this to
+// pass one side's EOF of a bridged stream to the other.
 func TestConnTrackerKeepsHalfClose(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -308,17 +309,37 @@ func TestConnTrackerKeepsHalfClose(t *testing.T) {
 	}
 	tracker := &connTracker{Listener: ln, open: map[*trackedConn]struct{}{}}
 	defer tracker.Close() //nolint:errcheck // teardown
-	client, err := net.Dial("tcp", ln.Addr().String())
+	peer, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close() //nolint:errcheck // teardown
+	defer peer.Close() //nolint:errcheck // teardown
 	c, err := tracker.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close() //nolint:errcheck // teardown
-	if _, ok := c.(closeWriter); !ok {
+	// A failure-only deadline: each read below ends at its event, EOF or the byte, unless half-close is broken.
+	for _, conn := range []net.Conn{peer, c} {
+		if err := conn.SetDeadline(time.Now().Add(watchdog)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cw, ok := c.(closeWriter)
+	if !ok {
 		t.Fatalf("a tracked %T cannot close its write side", c)
 	}
+	if _, err := c.Write([]byte("to peer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cw.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(peer); err != nil || string(got) != "to peer" {
+		t.Fatalf("the peer read %q, %v; want the bytes, then EOF", got, err)
+	}
+	if _, err := peer.Write([]byte("x")); err != nil {
+		t.Fatalf("the peer cannot write back: %v", err)
+	}
+	readExactly(t, c, "x")
 }
