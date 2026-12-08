@@ -1,0 +1,109 @@
+package state
+
+import (
+	"database/sql"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	checkNodeID = "abcdefghijklmnopqrstuvwxy"
+	checkDigest = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+)
+
+// serverRow is a legal row of servers, which each case below changes in one column.
+var serverRow = handoffRow{"node_id": checkNodeID, "address": "10.0.0.5:7711", "token_sealed": []byte{1},
+	"token_digest": checkDigest, "registered": int64(1)}
+
+// checkServerRows inserts the legal row and refuses every illegal one, each in a transaction it rolls back. Each case breaks
+// one CHECK clause.
+func checkServerRows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	try := func(row handoffRow) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback() //nolint:errcheck // The insert's error is the result; nothing is kept.
+		return insertHandoffRow(ctx, tx, "servers", row)
+	}
+	if err := try(serverRow); err != nil {
+		t.Fatalf("legal row: %v", err)
+	}
+	for name, change := range map[string]handoffRow{
+		"a 24-character node ID":                              {"node_id": checkNodeID[:24]},
+		"an uppercase node ID":                                {"node_id": strings.ToUpper(checkNodeID)},
+		"a node ID of 24 characters and a NUL":                {"node_id": checkNodeID[:24] + "\x00"},
+		"a node ID of 25 characters, a NUL and one more byte": {"node_id": checkNodeID + "\x00x"},
+		"an integer node ID":                                  {"node_id": int64(1234567890123456789)},
+		"an empty address":                                    {"address": ""},
+		"an address with a NUL":                               {"address": "10.0.0.5:7711\x00"},
+		"a 65-byte address":                                   {"address": strings.Repeat("1", 65)},
+		"an empty sealed token":                               {"token_sealed": []byte{}},
+		"a text sealed token":                                 {"token_sealed": "sealed"},
+		"a 63-character digest":                               {"token_digest": checkDigest[:63]},
+		"a digest with g":                                     {"token_digest": checkDigest[:63] + "g"},
+		"a 64-character digest and a NUL":                     {"token_digest": checkDigest[:63] + "\x00"},
+		"registered 0":                                        {"registered": int64(0)},
+		"registered as text":                                  {"registered": "x"},
+		"registered as a real":                                {"registered": 1.5},
+	} {
+		if err := try(serverRow.with(change)); !isCheckFailure(err) {
+			t.Errorf("%s: error %v, want a CHECK constraint failure", name, err)
+		}
+	}
+}
+
+func TestServersTableRefusesInvalidRows(t *testing.T) {
+	s, _, _ := testStore(t)
+	checkServerRows(t, s.db)
+	fresh, _, _ := testStoreWithSchema(t, "test", true)
+	checkServerRows(t, fresh.db)
+}
+
+// serversSQL is the table's SQL as sqlite_master holds it.
+func serversSQL(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var q string
+	if err := db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE type='table' AND name='servers'`).Scan(&q); err != nil {
+		t.Fatalf("servers table: %v", err)
+	}
+	return q
+}
+
+// A store at the previous schema gains the servers table, with the same SQL as a fresh store's.
+func TestServersSchemaStepUpgradesAnExistingStore(t *testing.T) {
+	dir, keyFile := frozenState(t, "testdata/schema-v27.sql")
+	upgraded, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	if v, err := upgraded.SchemaVersion(t.Context()); err != nil || v != schemaVersion {
+		t.Fatalf("schema = %d, %v, want %d", v, err, schemaVersion)
+	}
+	fresh, _, _ := testStoreWithSchema(t, "test", true)
+	if got, want := serversSQL(t, upgraded.db), serversSQL(t, fresh.db); got != want {
+		t.Fatalf("upgraded servers table\n%s\nfresh\n%s", got, want)
+	}
+	checkServerRows(t, upgraded.db)
+}
+
+// The predecessor fixture is the schema before the servers table.
+func TestTheV27FixtureLoadsAsVersion27(t *testing.T) {
+	dir, _ := frozenState(t, "testdata/schema-v27.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version, servers int
+	if err := db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version); err != nil || version != 27 {
+		t.Fatalf("schema = %d, %v, want 27", version, err)
+	}
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE name='servers'`).Scan(&servers); err != nil || servers != 0 {
+		t.Fatalf("servers tables = %d, %v, want 0", servers, err)
+	}
+}
