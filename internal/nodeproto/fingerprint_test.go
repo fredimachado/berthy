@@ -5,15 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
+	"go/constant"
+	"go/types"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 
 	"kedgr/internal/metrics"
 	"kedgr/internal/nodeproto"
@@ -68,47 +67,32 @@ func protocolFingerprint(t *testing.T) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// faultValues reads every constant of type Fault from the package source, so a new Fault changes the fingerprint even
-// though Go cannot list a type's constants.
+// faultValues lists every constant of the package whose resolved type is Fault, with its value, so a new Fault changes
+// the fingerprint however it is declared (FaultX Fault = "x", FaultX = Fault("x"), or in an iota-free group).
 func faultValues(t *testing.T) []string {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes}, ".")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if packages.PrintErrors(pkgs) != 0 || len(pkgs) != 1 {
+		t.Fatal("the package does not load")
+	}
+	scope := pkgs[0].Types.Scope()
+	fault := scope.Lookup("Fault")
+	if fault == nil {
+		t.Fatal("the package declares no Fault")
+	}
 	var values []string
-	fset := token.NewFileSet()
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+	for _, name := range scope.Names() {
+		c, ok := scope.Lookup(name).(*types.Const)
+		if !ok || !types.Identical(c.Type(), fault.Type()) {
 			continue
 		}
-		f, err := parser.ParseFile(fset, e.Name(), nil, 0)
-		if err != nil {
-			t.Fatal(err)
+		if c.Val().Kind() != constant.String {
+			t.Fatalf("Fault %s is not a string", name)
 		}
-		for _, d := range f.Decls {
-			g, ok := d.(*ast.GenDecl)
-			if !ok || g.Tok != token.CONST {
-				continue
-			}
-			for _, s := range g.Specs {
-				v := s.(*ast.ValueSpec)
-				if typ, ok := v.Type.(*ast.Ident); !ok || typ.Name != "Fault" {
-					continue
-				}
-				for i, n := range v.Names {
-					lit, ok := v.Values[i].(*ast.BasicLit)
-					if !ok {
-						t.Fatalf("Fault %s is not a string literal", n.Name)
-					}
-					s, err := strconv.Unquote(lit.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					values = append(values, n.Name+"="+s)
-				}
-			}
-		}
+		values = append(values, name+"="+constant.StringVal(c.Val()))
 	}
 	if len(values) == 0 {
 		t.Fatal("found no Fault constants")
