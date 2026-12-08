@@ -43,6 +43,7 @@ type fakeMoveAgent struct {
 	images     api.HandoffImages // GET handoff/images
 	parkStops  []string          // the apps a park stops; nil stops every app
 	failPark   bool              // a park stops parkStops, then fails and leaves the row stopping
+	holdPark   bool              // a park stops the apps and keeps running, holding the deploy lock, until releasePark
 	parkLock   string            // the park operation that holds the deploy lock
 	state      []byte            // GET handoff/state
 	completion []byte            // the target's stored seal
@@ -393,6 +394,10 @@ func (f *fakeMoveAgent) moveRoute(w http.ResponseWriter, key, attempt, requestID
 			w.WriteHeader(http.StatusNoContent)
 		}
 	case "POST handoff/resume":
+		if op, held := f.ops[f.parkLock]; held && op.State == "running" {
+			refuse(w, http.StatusConflict, "another operation holds the deploy lock")
+			return true
+		}
 		if row.Side != "source" || !slices.Contains([]string{"stopping", "parked"}, row.Phase) || attempt != row.Attempt {
 			refuse(w, http.StatusConflict, "the move cannot be given up here")
 			return true
@@ -440,10 +445,25 @@ func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) 
 			f.running[a.Name] = false
 		}
 	}
+	if f.holdPark {
+		id := f.operation(w, "park", "", requestID, true)
+		op := f.ops[id]
+		op.State = "running"
+		f.ops[id], f.parkLock = op, id
+		return
+	}
 	if !f.failPark {
 		row.Phase = "parked"
 	}
 	f.operation(w, "park", "", requestID, !f.failPark)
+}
+
+// releasePark ends the park holdPark keeps running: the row is parked, the operation succeeded and the lock is free. The
+// caller holds f's lock.
+func (f *fakeMoveAgent) releasePark() {
+	op := f.ops[f.parkLock]
+	op.State = "succeeded"
+	f.ops[f.parkLock], f.parkLock, f.row.Phase = op, "", "parked"
 }
 
 // seal is the target's seal of its arrived copy.

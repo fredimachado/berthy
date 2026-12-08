@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -159,6 +160,12 @@ func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
 		},
 		newID: h.ids, // request IDs are unique across runs, as random ones are
 		show:  func(r setup.StepResult) { h.steps = append(h.steps, r) },
+		// A test that expects recovery to wait for a running park sets its own pause; any other wait would be on the real
+		// clock.
+		pause: func(context.Context) error {
+			h.t.Error("recovery waited for a running park")
+			return errors.New("unexpected wait")
+		},
 	}
 }
 

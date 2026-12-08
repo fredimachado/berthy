@@ -338,6 +338,7 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 		other     bool // meanwhile the source holds another attempt of a move, still parked
 		crossed   bool // the fence was crossed
 		second    bool // the source is the sealed arrival of an earlier move, A to B, and this run moves it on, B to C
+		hold      bool // the park keeps running, holding the deploy lock, until recovery's first pause releases it
 		elsewhere bool // the source's park records another destination than the one this run asked for
 	}
 	var cases []cutCase
@@ -364,6 +365,17 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 		t.Fatalf("the probe of a second move failed: %s", second.stepLine())
 	}
 	srcPark := len(upTo(second.src.requests(), "POST handoff/park"))
+	// A park admitted and still running when the poll of its operation is interrupted: recovery must not resume while the
+	// park holds the deploy lock (review S8-F12).
+	pollAfter := func(calls []string, park int) int {
+		if len(calls) <= park || !strings.HasPrefix(calls[park], "GET operations/") {
+			t.Fatalf("no operation poll after the park in %q", calls)
+		}
+		return park + 1
+	}
+	cases = append(cases,
+		cutCase{name: "park still running when its poll is interrupted", at: pollAfter(probe.src.requests(), len(upTo(probe.src.requests(), "POST handoff/park"))), hold: true},
+		cutCase{name: "park still running on a second move", at: pollAfter(second.src.requests(), srcPark), second: true, hold: true})
 	cases = append(cases, cutCase{name: "park answer lost on a second move", at: srcPark, after: true, second: true},
 		cutCase{name: "park answer lost on a second move parked elsewhere", at: srcPark, after: true, second: true, elsewhere: true})
 	for _, tc := range cases {
@@ -375,6 +387,7 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 			if tc.elsewhere {
 				h.src.parkTo = "10.0.0.7:7443"
 			}
+			h.src.holdPark = tc.hold
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			f := h.src
@@ -392,8 +405,21 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 				}
 			}
 			m := h.newRun(false, false)
+			pauses := 0
+			if tc.hold {
+				// Recovery's first pause is the moment the park ends; until then the fake holds the lock.
+				m.pause = func(context.Context) error {
+					if pauses++; pauses == 1 {
+						h.src.locked(h.src.releasePark)
+					}
+					return nil
+				}
+			}
 			if m.run(ctx) {
 				t.Fatal("an interrupted move succeeded")
+			}
+			if tc.hold && pauses != 1 {
+				t.Errorf("recovery paused %d times for the running park, want once", pauses)
 			}
 			resumed := slices.Contains(posts(h.src), "POST handoff/resume")
 			h.src.locked(func() {
@@ -423,6 +449,51 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 func sealedArrival(h *moveHarness) {
 	r := &h.src.row
 	r.Phase, r.Side, r.Attempt, r.From, r.To, r.Completed = "arrived", "target", "00000000000000ab", "10.0.0.9:7443", h.src.addr(), true
+}
+
+// A park that still runs when recovery's budget ends is left to finish: recovery sends no resume while it holds the deploy
+// lock, and says to abort once it has ended (review S8-F12).
+func TestRecoveryLeavesAParkThatKeepsRunning(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.holdPark = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.src.interruptAt = len(h.src.requests()) + 4 // GET handoff, GET handoff/images, POST handoff/park, GET operations/
+	h.src.interrupt = cancel
+	m := h.newRun(false, false)
+	pauses := 0
+	m.pause = func(context.Context) error {
+		pauses++
+		return context.DeadlineExceeded // the recovery budget ends while the park runs
+	}
+	if m.run(ctx) {
+		t.Fatal("an interrupted move succeeded")
+	}
+	if pauses != 1 || !slices.Contains(m.lines, "stopped at: restore; "+refuseAbortStopping) {
+		t.Fatalf("pauses %d, lines %q", pauses, m.lines)
+	}
+	h.src.locked(func() {
+		if h.src.row.Phase != "stopping" || slices.Contains(h.src.calls, "POST handoff/resume") {
+			t.Fatalf("source %+v, requests %q", h.src.row, h.src.calls)
+		}
+	})
+}
+
+// Recovery's own pause is one operationPoll, or less when its context ends first.
+func TestRecoveryPauseFollowsTheOperationPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &migrateRun{}
+		start := time.Now()
+		if err := m.pauseFor(t.Context()); err != nil || time.Since(start) != operationPoll {
+			t.Fatalf("pause = %v after %v, want nil after %v", err, time.Since(start), operationPoll)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), operationPoll/2)
+		defer cancel()
+		start = time.Now()
+		if err := m.pauseFor(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != operationPoll/2 {
+			t.Fatalf("pause = %v after %v, want the deadline after %v", err, time.Since(start), operationPoll/2)
+		}
+	})
 }
 
 // volumeRetry is a harness whose source has two movable volumes and one bind-backed volume. With imported < 0 the move is

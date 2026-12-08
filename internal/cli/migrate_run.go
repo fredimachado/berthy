@@ -81,7 +81,10 @@ type migrateRun struct {
 	copyVol  func(ctx context.Context, src, dst handoffAgent, volume, attempt string) error
 	config   func(ctx context.Context, newAddr string, dry bool) (status, detail, warning string, err error)
 	newID    func() (string, error)
-	show     func(setup.StepResult)
+	// pause waits, within ctx, before recovery reads the source again while a park still runs there; nil waits
+	// operationPoll.
+	pause func(ctx context.Context) error
+	show  func(setup.StepResult)
 
 	// What the run found, filled as it goes.
 	c api.HandoffStatus
@@ -595,8 +598,12 @@ func (m *migrateRun) sourceNow(ctx context.Context) (api.HandoffStatus, error) {
 func (m *migrateRun) restore(ctx context.Context, attempt string) {
 	ctx, cancel := recoveryContext(ctx)
 	defer cancel()
-	c, err := m.source.status(ctx, false)
-	if err != nil {
+	c, err := m.settledSource(ctx)
+	switch {
+	case errors.Is(err, errParkStillRunning):
+		m.lines = append(m.lines, "stopped at: restore; "+refuseAbortStopping)
+		return
+	case err != nil:
 		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
 		return
 	}
@@ -618,6 +625,41 @@ func (m *migrateRun) restore(ctx context.Context, attempt string) {
 		m.statefulLine()
 	} else {
 		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
+	}
+}
+
+// errParkStillRunning is a park that still ran on the source when recovery's context ended.
+var errParkStillRunning = errors.New("the park still runs")
+
+// settledSource reads the source and, while a park still runs there, waits within ctx for it to end and reads again:
+// the park holds the deploy lock, and the source refuses resume until it is free (review S8-F12). A source stopping with
+// no park running, as after a park that failed, is returned as it is.
+func (m *migrateRun) settledSource(ctx context.Context) (api.HandoffStatus, error) {
+	for {
+		c, err := m.source.status(ctx, false)
+		if err != nil || c.Side != "source" || c.Phase != "stopping" {
+			return c, err
+		}
+		running, err := m.source.parkRunning(ctx)
+		if err != nil || !running {
+			return c, err
+		}
+		if err := m.pauseFor(ctx); err != nil {
+			return c, errParkStillRunning
+		}
+	}
+}
+
+// pauseFor waits operationPoll, or what m.pause waits, unless ctx ends first.
+func (m *migrateRun) pauseFor(ctx context.Context) error {
+	if m.pause != nil {
+		return m.pause(ctx)
+	}
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(operationPoll):
+		return nil
 	}
 }
 
