@@ -75,6 +75,7 @@ func TestCLIOutput(t *testing.T) {
 		"skill-install-refusal.golden":  func(t *testing.T) string { return goldenSkillInstall(t, true) },
 		"compose-version.golden":        func(t *testing.T) string { return goldenVersionRefusal(t, true) },
 		"image-version-required.golden": func(t *testing.T) string { return goldenVersionRefusal(t, false) },
+		"server-list.golden":            goldenServerList,
 		"help.golden": func(t *testing.T) string {
 			t.Setenv("KEDGR_ENV", "dev")
 			t.Setenv("KEDGR_CONFIG", filepath.Join(t.TempDir(), "missing.json"))

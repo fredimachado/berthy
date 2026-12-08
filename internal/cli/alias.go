@@ -20,7 +20,7 @@ import (
 var deploymentCommands = []string{"config", "versions", "promote", "deploy", "apply", "rollback", "restart", "scale", "exec", "run", "prune", "remove", "destroy", "wait", "history", "diagnostics", "follow", "audit", "lock", "recovery", "stateful", "cancel", "secret", "ingress", "alerts", "job", "backup", "restore", "state-backup", "key", "approvals", "approve", "reject", "token", "authorization"}
 
 // readCommandNames are the commands Run serves with a GET.
-var readCommandNames = []string{"ps", "describe", "stats", "logs", "df", "doctor", "checks", "jobs", "agent-info"}
+var readCommandNames = []string{"ps", "describe", "stats", "logs", "df", "doctor", "checks", "jobs", "server", "agent-info"}
 
 // localCommands are the public built-ins that never call the agent through a manifest alias: they serve, set up or print locally.
 var localCommands = []string{"help", "version", "docs", "skill", "mcp", "ui", "setup", "context", "state-restore", "agent"}
@@ -81,6 +81,7 @@ var commandSummaries = map[string]string{
 	"token":         "Create, list, or revoke agent API tokens",
 	"authorization": "Check how the agent would authorize a change",
 	"ps":            "List managed apps and their workloads",
+	"server":        "List the servers of the cluster",
 	"describe":      "Show an app's roles, tasks, deploys, and drift",
 	"stats":         "Show server and container metrics",
 	"logs":          "Read an app's container logs",

@@ -119,7 +119,7 @@ A few decisions shape everything else:
 
 | Scope | You can |
 | --- | --- |
-| `read` | Look: `ps`, `describe`, `logs`, `stats`, `df`, `history`, `doctor`, `audit`, `checks`, `jobs`, `backup list`, `ingress status`, `approvals`. |
+| `read` | Look: `ps`, `describe`, `logs`, `stats`, `df`, `history`, `doctor`, `audit`, `checks`, `jobs`, `server list`, `backup list`, `ingress status`, `approvals`. |
 | `deploy` | Everything in `read`, plus deploy, promote, roll back, restart, scale, run jobs and backups, take the lock, apply ingress, read diagnostics. |
 | `admin` | Everything in `deploy`, plus secrets, `versions`, `exec`, `run`, `prune`, `restore`, `remove`, `destroy`, recreating stateful apps, `stateful clear`, `approve`, `reject` and `token`. A human admin token may list and resolve registry tags. An agent token cannot. |
 
@@ -1846,6 +1846,7 @@ All of these are read-only, and work with a `read` token.
 ```bash
 kedgr ps       -e prod
 kedgr describe api -e prod
+kedgr server list -e prod
 ```
 
 `ps` lists the selected environment’s managed apps, including the ingress connector. `ps --all` includes other visible workloads. The App column shows the Kedgr app key for managed apps and the Docker name for unmanaged workloads. Docker name shows the service or Compose project; an image with multiple roles shows a service count, with each name in `describe`. The table also shows roles, running and desired replicas, health, running images and backup ages. Older agents without ownership metadata show the full inventory. `describe <app>` shows one app in full: roles, tasks, the last deploys, the last job results, and what differs from the applied release, as the `drift` and `scaled` lines (see **Drift** in step 8). `describe` and `logs` accept an app key or a workload's reference name, such as `shop-prod-db` for a Compose project or `legacy-web` for an unmanaged Swarm service. For a managed image app such as `ingress`, use `ingress` even if the Docker name column shows `connector-svc`. If an app key and a reference name are the same, the bare name selects the managed app. Use `image:NAME`, `swarm:NAME` or `compose:NAME` to select a workload by kind and reference name when names collide.
@@ -1859,6 +1860,17 @@ web  image  main   demo-dev-web-main  0/0       -       -              -
 ```
 
 Scripts that parsed the former `ps` key-value output can use `ps --json` for managed apps or `ps --all --json` for the former full scope. Other commands also accept `--json` for machine-readable output.
+
+`server list` lists the servers of the Swarm cluster the agent runs in: each server's name, role, state, availability and address, how many of the selected environment's tasks run on it, and its labels. The agent's own server shows `manager (agent)`. A server is named by its `kedgr.server` label, else by its hostname; the agent's own server uses the agent's hostname. When two servers would get the same name, each is named by the first 12 characters of its node ID instead. `server list --json` prints the same rows as JSON objects with `name`, `role`, `agent`, `address`, `state`, `availability`, `tasks` and `labels`.
+
+For example, this cluster has the agent's server and a drained worker:
+
+<!-- kedgr-output: server-list.golden -->
+```text
+Name      Role             State  Availability  Address        Tasks  Labels
+desktop   manager (agent)  ready  active        172.21.112.66  3      -
+worker-1  worker           down   drain         10.0.0.5       0      kedgr.server=worker-1, zone=b
+```
 
 #### Logs
 
@@ -3542,6 +3554,7 @@ Scope is the least token that may run the command. `read` < `deploy` < `admin`.
 | `jobs` | read | | Every job, its schedule, next occurrence and last run. |
 | `audit` | read | | The last 100 changes: who, what, when, outcome. |
 | `agent-info` | read | | Environment, host, protected flag, agent version. |
+| `server list` | read | `--json` | The servers of the agent's Swarm cluster: name, role, state, availability, address, the environment's running tasks and labels. |
 | `lock status` | read | | Whether the deploy lock is held, by whom and why, and, for a deploy of every app, its progress. |
 | `backup list` | read | `--backup <name>` | Backups in object storage, with their keys. |
 | `ingress status` | read | | Tunnel health, connectors, hostnames and DNS records. |
@@ -3955,7 +3968,7 @@ The agent API is HTTP and JSON. Streams (logs, metrics, operation events) use se
 
 | Scope | Allows |
 | --- | --- |
-| `read` | `ps`, `describe`, `logs`, `stats`, `df`, `history`, `wait`, `doctor`, `audit`, `agent-info`, `checks`, `jobs`, `lock status`, `backup list`, `ingress status`, `approvals` (without plans), following an operation's events. |
+| `read` | `ps`, `describe`, `logs`, `stats`, `df`, `history`, `wait`, `doctor`, `audit`, `agent-info`, `checks`, `jobs`, `server list`, `lock status`, `backup list`, `ingress status`, `approvals` (without plans), following an operation's events. |
 | `deploy` | Everything in `read`, plus `diagnostics`, `job logs`, `deploy`, `rollback`, `restart`, `scale`, `backup run`, `ingress apply`, `lock acquire`, `lock release`, `job run`, `job cancel`, `cancel`, `alerts test`, and the plans in `approvals`. |
 | `admin` | Everything in `deploy`, plus `secret`, `exec`, `run`, `prune`, `restore`, `state-backup`, `key rotate` (not for an agent token), `remove`, `destroy`, `recovery resolve`, `stateful clear`, `approve`, `reject`, `token list`, `token create`, `token revoke` (the last two never for an agent token), and the flags `--allow-recreate`, `--adopt`, `--replace-existing`, `--revert-schema`. Compose settings that reach into the host. |
 

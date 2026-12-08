@@ -52,5 +52,6 @@ usage: kedgr <command> [arguments]
   doctor         Run the agent's own checks
   checks         Show stored environment or server checks
   jobs           List jobs, their schedules, and their last runs
+  server         List the servers of the cluster
   agent-info     Show the environment, host, protection, and agent version
 Use kedgr help <command> for command help and kedgr docs for manifest keys.

@@ -169,6 +169,11 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			help = true
 			continue
 		}
+		if name == "--" && cmd == "server" {
+			// server runs no command, so an argument after -- is a usage mistake that the check below refuses.
+			positional = append(positional, name)
+			continue
+		}
 		option, known := readFlags[name]
 		if !known || (!option.shared && !option.appliesTo(cmd)) {
 			if strings.HasPrefix(name, "-") {
@@ -223,6 +228,10 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if help {
 		printReadHelp(out, cmd)
 		return 0
+	}
+	if cmd == "server" && (len(positional) != 1 || positional[0] != "list") {
+		printRefusal(errout, serverUsage, !jsonOutput)
+		return 2
 	}
 	if cmd == "agent" {
 		if runtime.GOOS != "linux" {
@@ -380,6 +389,8 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 	case "jobs":
 		endpoint = cmd
+	case "server":
+		endpoint = "servers"
 	case "agent-info":
 		endpoint = "agent"
 	default:
@@ -485,6 +496,9 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	}
 	if cmd == "jobs" {
 		return printJobs(out, errout, body, jsonOutput)
+	}
+	if cmd == "server" {
+		return printServers(out, errout, body, jsonOutput)
 	}
 	if cmd == "logs" && !jsonOutput {
 		return printLogLines(out, errout, body)
