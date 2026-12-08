@@ -98,7 +98,7 @@ func TestRuntimeRejectsAServiceOfAnotherProject(t *testing.T) {
 const runtimeTestManifest = `{"apps":{"app":{"kind":"image","roles":{"web":{}}}}}`
 
 type runtimeEngine struct {
-	Engine
+	engineAndHost
 	store          *state.Store
 	op             string
 	spec           json.RawMessage
@@ -172,6 +172,10 @@ func (f *runtimeEngine) ServiceTasks(context.Context, string) ([]engine.ServiceT
 	}
 	return tasks, nil
 }
+func (f *runtimeEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *runtimeEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
@@ -192,7 +196,7 @@ func runtimeSwarmFixtureWithStore(t *testing.T, s *state.Store) (*Controller, *r
 		t.Fatal(err)
 	}
 	f := &runtimeEngine{store: s, version: 9, spec: json.RawMessage(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
-	return &Controller{Store: s, Engine: f, Environment: "test"}, f
+	return &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}, f
 }
 
 func admitSwarmRuntime(t *testing.T, f *runtimeEngine, kind string) state.Operation {
@@ -429,7 +433,7 @@ func TestRestartJournalAndRecoveryLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			f := &runtimeEngine{store: s, op: op.ID, fail: fail, spec: json.RawMessage(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
-			c := Controller{Store: s, Engine: f, Environment: "stage"}
+			c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 			out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
 			want := "succeeded"
 			if fail {
@@ -487,7 +491,7 @@ func TestRestartRefusesAServiceOfAnotherProjectThanTheAppliedRelease(t *testing.
 			}
 			spec := `{"Name":"app-web","Labels":{"kedgr.project":"` + label + `"},"TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`
 			f := &runtimeEngine{store: s, op: op.ID, spec: json.RawMessage(spec)}
-			c := Controller{Store: s, Engine: f, Environment: "stage"}
+			c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 			out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "app"}})
 			if out.State != want || (want == "failed") != (f.updates == 0) {
 				t.Fatalf("%s updates=%d: %s", out.State, f.updates, out.Err)
@@ -521,7 +525,7 @@ func TestScaleToZeroStopsTheRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &runtimeEngine{store: s, op: op.ID, spec: json.RawMessage(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
-	c := Controller{Store: s, Engine: f, Environment: "stage"}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	zero := 0
 	out := c.runOperation(ctx, op, Actor{}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "app", Replicas: &zero}})
 	if out.State != "succeeded" || f.updates != 1 {
@@ -582,7 +586,7 @@ func TestExecStoresRedactedOutputPrivately(t *testing.T) {
 	}
 	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":%q}}}}`, op.ID)
 	f := &runtimeEngine{store: s, op: op.ID, spec: []byte(spec)}
-	c := Controller{Store: s, Engine: f, Environment: "stage"}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	out := c.runExec(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{App: "app", Command: []string{"echo", "one arg"}}})
 	if out.State != "failed" {
 		t.Fatalf("outcome %v", out)
@@ -676,7 +680,7 @@ func TestPruneProtectsContainersAndRetainedReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{{ID: "id-old", RepoDigests: []string{"old"}}, {ID: "id-used", RepoDigests: []string{"used"}}, {ID: "id-current", RepoDigests: []string{"current"}}}, containers: []engine.InventoryContainer{{ImageID: "id-used"}}}
-	c := Controller{Store: s, Engine: f}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f)}
 	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 1 || f.removed[0] != "old" {
 		t.Fatalf("outcome %v removed %v", out, f.removed)
@@ -713,7 +717,7 @@ func BenchmarkPruneAfter5000Deploys(b *testing.B) {
 		{ID: "id-retained", RepoDigests: []string{retained}},
 		{ID: "id-unused", RepoDigests: []string{unused}},
 	}}
-	c := Controller{Store: s, Engine: f}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f)}
 	candidates, err := c.prunePlan(ctx)
 	if err != nil || len(candidates) != 1 || candidates[0].Ref != unused || candidates[0].ID != "id-unused" {
 		b.Fatalf("prune candidates %v, error %v", candidates, err)
@@ -777,7 +781,7 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 	}, containers: []engine.InventoryContainer{
 		{ID: "helper", ImageID: "id-helper", Labels: map[string]string{"kedgr.helper": "probe", "kedgr.environment": "stage"}},
 	}}
-	c := Controller{Store: s, Engine: f, Environment: "stage"}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 1 || f.removed[0] != "old" {
 		t.Fatalf("outcome %v removed %v", out, f.removed)
@@ -858,7 +862,7 @@ func TestPruneRemovesOnlyJournaledStoppedHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &hookPruneEngine{pruneEngine: &pruneEngine{runtimeEngine: &runtimeEngine{}}, container: engine.ContainerSnapshot{ID: "hook", Labels: map[string]string{"kedgr.environment": "stage", "kedgr.operation": previous.ID, "kedgr.oneoff": "pre_hook"}}}
-	c := Controller{Store: s, Engine: f, Environment: "stage"}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	out := c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.deleted) != 1 || f.deleted[0] != "hook" {
 		t.Fatalf("outcome %v deleted %v", out, f.deleted)
@@ -887,7 +891,7 @@ func TestWaitWithoutRoleChecksAllBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := &runtimeEngine{op: "generation", spec: []byte(`{"Name":"one","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"generation"}}},"Mode":{"Replicated":{"Replicas":1}}}`)}
-	c := Controller{Store: s, Engine: fake}
+	c := Controller{Store: s, Engine: fake, Hosts: hostOf(fake)}
 	deadline, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
 	if err = c.Wait(deadline, "app", ""); err == nil || strings.Contains(err.Error(), "role required") {
@@ -913,7 +917,8 @@ func waitFixture(t *testing.T) *state.Store {
 
 // A role stopped by scale --replicas 0 has no replicas and no kedgr.operation label, and is ready at once.
 func TestWaitReturnsAtOnceForStoppedRole(t *testing.T) {
-	c := Controller{Store: waitFixture(t), Engine: &runtimeEngine{spec: []byte(`{"Name":"one","TaskTemplate":{"ContainerSpec":{}},"Mode":{"Replicated":{"Replicas":0}}}`)}}
+	engine1 := &runtimeEngine{spec: []byte(`{"Name":"one","TaskTemplate":{"ContainerSpec":{}},"Mode":{"Replicated":{"Replicas":0}}}`)}
+	c := Controller{Store: waitFixture(t), Engine: engine1, Hosts: hostOf(engine1)}
 	deadline, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	started := time.Now()
@@ -931,7 +936,8 @@ func TestWaitRefusesMissingOrNegativeReplicas(t *testing.T) {
 		"negative replicas": `{"Name":"one","TaskTemplate":{"ContainerSpec":{}},"Mode":{"Replicated":{"Replicas":-1}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := Controller{Store: waitFixture(t), Engine: &runtimeEngine{spec: []byte(spec)}}
+			engine2 := &runtimeEngine{spec: []byte(spec)}
+			c := Controller{Store: waitFixture(t), Engine: engine2, Hosts: hostOf(engine2)}
 			deadline, cancel := context.WithTimeout(context.Background(), testWait)
 			defer cancel()
 			if err := c.Wait(deadline, "app", ""); err == nil || err.Error() != "invalid bound service" {
@@ -977,7 +983,7 @@ func TestPruneProceedsPastAnUnresolvableServiceImage(t *testing.T) {
 		{ID: "unmanaged", Spec: spec("current"), PreviousSpec: spec("gone-image@sha256:aaaa")},
 		{ID: "gone-current", Spec: spec("also-gone"), PreviousSpec: spec("prev")},
 	}}
-	c := Controller{Store: s, Engine: f, Environment: "stage"}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 	out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 1 || f.removed[0] != "old" {
 		t.Fatalf("outcome %+v removed %v: only the unreferenced image may go", out, f.removed)
@@ -999,7 +1005,7 @@ func TestPruneFailureCategoriesAreDistinct(t *testing.T) {
 			s, op := pruneFixture(t)
 			f := &pruneEngine{runtimeEngine: &runtimeEngine{}}
 			tc.set(f)
-			c := Controller{Store: s, Engine: f, Environment: "stage"}
+			c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "stage"}
 			out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 			if out.State != "failed" || out.Err != tc.want || len(f.removed) != 0 {
 				t.Fatalf("outcome %+v removed %v, want %q", out, f.removed, tc.want)
@@ -1030,7 +1036,8 @@ func TestExecPlanNamesTheCommandSoAPersonCanReviewIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := fmt.Sprintf(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":%q}}}}`, first.ID)
-	c := Controller{Store: s, Engine: &runtimeEngine{store: s, op: first.ID, spec: []byte(spec)}, Environment: "stage"}
+	engine3 := &runtimeEngine{store: s, op: first.ID, spec: []byte(spec)}
+	c := Controller{Store: s, Engine: engine3, Hosts: hostOf(engine3), Environment: "stage"}
 	plan, err := c.Plan(ctx, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "exec", App: "app", Command: []string{"rm", "-rf", "/data"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -1058,7 +1065,7 @@ func TestPruneKeepsAnImageAnotherEnvironmentRetains(t *testing.T) {
 	}
 	otherController := Controller{Store: other}
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{{ID: "id-old", RepoDigests: []string{"old", "alias"}}, {ID: "id-prev", RepoDigests: []string{"prev"}}, {ID: "id-current", RepoDigests: []string{"current"}}}}
-	c := Controller{Store: s, Engine: f, Foreign: func(ctx context.Context) (Foreign, error) {
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Foreign: func(ctx context.Context) (Foreign, error) {
 		images, err := otherController.RetainedImages(ctx)
 		return Foreign{Images: images}, err
 	}}
@@ -1071,7 +1078,7 @@ func TestPruneKeepsAnImageAnotherEnvironmentRetains(t *testing.T) {
 func TestPruneFailsWhenTheOthersRetainedImagesCannotBeRead(t *testing.T) {
 	s, op := pruneFixture(t)
 	f := &pruneEngine{runtimeEngine: &runtimeEngine{}, images: []engine.InventoryImage{{ID: "id-old", RepoDigests: []string{"old"}}, {ID: "id-prev", RepoDigests: []string{"prev"}}, {ID: "id-current", RepoDigests: []string{"current"}}}}
-	c := Controller{Store: s, Engine: f, Foreign: func(context.Context) (Foreign, error) { return Foreign{}, errors.New("unavailable") }}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f), Foreign: func(context.Context) (Foreign, error) { return Foreign{}, errors.New("unavailable") }}
 	out := c.runOperation(context.Background(), op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "failed" || out.Err != "release history unavailable" || len(f.removed) != 0 {
 		t.Fatalf("outcome %+v removed %v", out, f.removed)

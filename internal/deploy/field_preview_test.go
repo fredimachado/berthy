@@ -56,7 +56,8 @@ func TestFieldPreviewAdmissionRejectsChangedBase(t *testing.T) {
 				req = composeReq("preview", composeFileOne, composeApp(false))
 				digest = digestOf(composeFileOne)
 			default:
-				c = &Controller{Store: openStore(t), Engine: &positiveEngine{}, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+				engine1 := &positiveEngine{}
+				c = &Controller{Store: openStore(t), Engine: engine1, Hosts: hostOf(engine1), Environment: "test", rolloutHold: zeroTestRolloutHold()}
 			}
 			t.Cleanup(func() { drainFieldPreviewController(t, c) })
 			ctx := t.Context()
@@ -119,7 +120,7 @@ func TestFieldPreviewAdmissionUsesFrozenSelection(t *testing.T) {
 					c, _ = composeControllerWithStore(t, runner, newComposeDocker(), openDurableStore(t))
 					req = composeReq("preview", composeFileTwo, composeApp(false))
 				} else {
-					c = &Controller{Store: openDurableStore(t), Engine: moving, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+					c = &Controller{Store: openDurableStore(t), Engine: moving, Hosts: hostOf(moving), Environment: "test", rolloutHold: zeroTestRolloutHold()}
 				}
 				t.Cleanup(func() { drainFieldPreviewController(t, c) })
 				wantImage := "docker.io/example/web@" + moving.digest

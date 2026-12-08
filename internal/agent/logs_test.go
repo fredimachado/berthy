@@ -364,7 +364,7 @@ func TestManagedLogSecretsIncludeRotatedContainerValues(t *testing.T) {
 	app := api.App{Ref: api.AppRef{Kind: "swarm", Name: "demo-api-web"}}
 	source := fakeManagedLogs{service: engine.ServiceSnapshot{ID: "service1", Spec: []byte(`{}`)}, env: []string{"PASSWORD=old-value"}}
 	ids := []logs.Identity{{ContainerID: "c1"}}
-	secret, err := managedLogSecrets(ctx, d, source, app, ids)
+	secret, err := managedLogSecrets(ctx, d, source, source, app, ids)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,17 +374,17 @@ func TestManagedLogSecretsIncludeRotatedContainerValues(t *testing.T) {
 	}
 	logical := api.App{Ref: api.AppRef{Kind: "image", Name: "api"}}
 	ids[0].Role = "web"
-	logicalSecrets, err := managedLogSecrets(ctx, d, source, logical, ids)
+	logicalSecrets, err := managedLogSecrets(ctx, d, source, source, logical, ids)
 	if err != nil || len(logicalSecrets) < 2 {
 		t.Fatalf("logical app did not redact secrets: %v", err)
 	}
 	source.envErr = errors.New("private failure")
-	if _, err = managedLogSecrets(ctx, d, source, app, ids); err == nil {
+	if _, err = managedLogSecrets(ctx, d, source, source, app, ids); err == nil {
 		t.Fatal("unreadable managed container accepted")
 	}
 	source.envErr = nil
 	source.service.ID = "wrong"
-	if _, err = managedLogSecrets(ctx, d, source, app, ids); err == nil {
+	if _, err = managedLogSecrets(ctx, d, source, source, app, ids); err == nil {
 		t.Fatal("mismatched managed identity accepted")
 	}
 }

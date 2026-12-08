@@ -17,7 +17,8 @@ func TestUptimePlanIsStableAndShowsThreshold(t *testing.T) {
 	app := m.Apps["web"]
 	app.Roles["aux"] = uptimeManifest("12s", "1m").Apps["web"].Roles["web"]
 	s := openStore(t)
-	c := &Controller{Store: s, Engine: &boundFake{}, Environment: "test"}
+	engine1 := &boundFake{}
+	c := &Controller{Store: s, Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
 	ctx := context.Background()
 	actor := Actor{ID: "admin", Admin: true}
 	req := Request{DeployRequest: api.DeployRequest{App: "web", Version: digestOfLetter("b"), DryRun: true, Manifest: m}}
@@ -121,7 +122,8 @@ func TestAdoptionShowsFirstDeployUptimeAndDisabledCheck(t *testing.T) {
 			want := old
 			threshold := "20s"
 			want.Health = &manifest.Health{Uptime: &threshold}
-			c := Controller{Engine: loggingPositive{&positiveEngine{spec: live}, "json-file", nil}, Environment: "test"}
+			engine2 := loggingPositive{&positiveEngine{spec: live}, "json-file", nil}
+			c := Controller{Engine: engine2, Hosts: hostOf(engine2), Environment: "test"}
 			req := adoptionRequest(want)
 			app := req.Manifest.Apps["web"]
 			app.Deploy.DeployTimeout = "1m"

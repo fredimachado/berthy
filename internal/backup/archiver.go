@@ -36,7 +36,7 @@ const (
 	drainTimeout = 5 * time.Second
 )
 
-// ArchiverEngine is the part of the Docker API the archiver uses. *engine.Engine implements it.
+// ArchiverEngine is the part of the Docker API the archiver uses. An engine.Host implements it.
 type ArchiverEngine interface {
 	CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error)
 	Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error)
@@ -49,7 +49,7 @@ type ArchiverEngine interface {
 	RemoveVolume(ctx context.Context, name string) error
 }
 
-var _ ArchiverEngine = (*engine.Engine)(nil)
+var _ ArchiverEngine = engine.Host(nil)
 
 // Archiver reads a volume into a compressed archive and extracts an archive into a new volume. Each run is one throwaway
 // container made from the agent's own helper image, with no network, a read-only root and only the capabilities its work

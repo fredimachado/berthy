@@ -93,6 +93,10 @@ func (f *uptimeRestoreEngine) ServiceTasks(ctx context.Context, id string) ([]en
 	return tasks, err
 }
 
+func (f *uptimeRestoreEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *uptimeRestoreEngine) InspectContainerHealth(_ context.Context, container string) (string, error) {
 	if f.uptime {
 		return "none", nil
@@ -130,7 +134,7 @@ func TestCompensationAllowsAllTouchedCommandHealthRoles(t *testing.T) {
 			"web": {50 * time.Second, 50 * time.Second, 100 * time.Second},
 		},
 	}
-	c := &Controller{Store: s, Engine: f, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	prior, candidate := dockerManifest(nil), dockerManifest(nil)
 	one, three, four := 1, 3, 4
 	for _, tc := range []struct {
@@ -229,7 +233,7 @@ func TestStopFirstRestoresLongUptimePredecessor(t *testing.T) {
 		t.Run(fmt.Sprintf("%d-roles-%d-aux", len(roles), tc.auxReplicas), func(t *testing.T) {
 			s := openDurableStore(t)
 			f := &uptimeRestoreEngine{uptime: true, restoredAt: map[string]time.Time{}}
-			c := &Controller{Store: s, Engine: f, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test", rolloutHold: zeroTestRolloutHold()}
 			prior := uptimeManifest("3m", "5m")
 			candidate := uptimeManifest("1s", "21s")
 			for _, m := range []manifest.Manifest{prior, candidate} {

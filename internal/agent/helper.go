@@ -64,9 +64,13 @@ var (
 	}
 )
 
-// helperEngine is the part of the Docker API the helper uses. *engine.Engine implements it.
-type helperEngine interface {
+// helperCluster is the part of the Swarm API the helper uses: it checks the shared network.
+type helperCluster interface {
 	InspectNetwork(ctx context.Context, name string) (engine.Network, error)
+}
+
+// helperHost is the part of the agent server's Docker host the helper uses: its image and its container.
+type helperHost interface {
 	InspectImage(ctx context.Context, ref string) (engine.Image, error)
 	ImportImage(ctx context.Context, repo, tag string, changes []string, archive []byte) error
 	InventoryImages(ctx context.Context) ([]engine.InventoryImage, error)
@@ -79,7 +83,8 @@ type helperEngine interface {
 }
 
 var (
-	_ helperEngine        = (*engine.Engine)(nil)
+	_ helperCluster       = engine.Cluster(nil)
+	_ helperHost          = engine.Host(nil)
 	_ monitor.ProbeHelper = (*helperManager)(nil)
 	_ deploy.Reacher      = (*helperManager)(nil)
 )
@@ -100,13 +105,15 @@ func (b helperBinary) tag() string { return b.digest[:helperTagLength] }
 // ensure and remove change Docker and run at most once a minute. Probe runs from the checks, whose goroutines call it
 // concurrently with those runs.
 type helperManager struct {
-	owner  scope.ID
-	engine helperEngine // nil without Docker
-	exe    func() (string, error)
-	goos   string
-	now    func() time.Time
-	log    func(string)
-	client *http.Client
+	owner scope.ID
+	// cluster and host are both nil without Docker, and both set with it.
+	cluster helperCluster
+	host    helperHost
+	exe     func() (string, error)
+	goos    string
+	now     func() time.Time
+	log     func(string)
+	client  *http.Client
 	// await waits until a new helper answers on port with its token.
 	await func(ctx context.Context, port, token string) error
 
@@ -139,8 +146,8 @@ func newHelperManager(id scope.ID, e *engine.Engine, log func(string)) *helperMa
 		client: &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}},
 	}
 	m.await = m.awaitHelper
-	if e != nil {
-		m.engine = e
+	if h, err := agentHost(e); err == nil {
+		m.cluster, m.host = e.Cluster(), h
 	}
 	return m
 }
@@ -267,7 +274,7 @@ func (m *helperManager) preflight() (helperBinary, error) {
 	if m.goos != "linux" {
 		return helperBinary{}, errors.New("service probes need a Linux agent")
 	}
-	if m.engine == nil {
+	if m.host == nil {
 		return helperBinary{}, helperUnavailable("Docker unavailable")
 	}
 	bin, err := m.binaryInfo()
@@ -316,7 +323,7 @@ func (m *helperManager) ensureNow(ctx context.Context, network string) error {
 
 // removeNow deletes the helper container, if there is one, and then the older helper images that no container uses.
 func (m *helperManager) removeNow(ctx context.Context) error {
-	if m.engine == nil {
+	if m.host == nil {
 		return nil
 	}
 	current, found, err := m.lookup(ctx)
@@ -352,7 +359,7 @@ func (m *helperManager) removeNow(ctx context.Context) error {
 // networkID returns the ID of the network the helper attaches to. Only an attachable network can take a standalone
 // container.
 func (m *helperManager) networkID(ctx context.Context, name string) (string, error) {
-	n, err := m.engine.InspectNetwork(ctx, name)
+	n, err := m.cluster.InspectNetwork(ctx, name)
 	if err != nil {
 		return "", helperUnavailable("network unavailable")
 	}
@@ -383,7 +390,7 @@ func (m *helperManager) image(ctx context.Context, bin helperBinary) (engine.Ima
 	imageMu.Lock()
 	defer imageMu.Unlock()
 	ref := helperRepo + ":" + bin.tag()
-	img, err := m.engine.InspectImage(ctx, ref)
+	img, err := m.host.InspectImage(ctx, ref)
 	if err == nil {
 		return img, nil
 	}
@@ -398,10 +405,10 @@ func (m *helperManager) image(ctx context.Context, bin helperBinary) (engine.Ima
 	if err != nil {
 		return engine.Image{}, helperUnavailable("image archive failed")
 	}
-	if err = m.engine.ImportImage(ctx, helperRepo, bin.tag(), helperChanges, archive); err != nil {
+	if err = m.host.ImportImage(ctx, helperRepo, bin.tag(), helperChanges, archive); err != nil {
 		return engine.Image{}, helperUnavailable("image import failed")
 	}
-	img, err = m.engine.InspectImage(ctx, ref)
+	img, err = m.host.InspectImage(ctx, ref)
 	if err != nil {
 		return engine.Image{}, helperUnavailable("image unavailable")
 	}
@@ -411,7 +418,7 @@ func (m *helperManager) image(ctx context.Context, bin helperBinary) (engine.Ima
 // lookup returns the helper container of this environment, and false when there is none. A container that holds the
 // helper's name but is not this environment's helper is an error, and is never touched.
 func (m *helperManager) lookup(ctx context.Context) (engine.ContainerDetail, bool, error) {
-	c, err := m.engine.InspectContainerDetail(ctx, m.name())
+	c, err := m.host.InspectContainerDetail(ctx, m.name())
 	if notFound(err) {
 		return engine.ContainerDetail{}, false, nil
 	}
@@ -435,15 +442,15 @@ func (m *helperManager) create(ctx context.Context, bin helperBinary, network, n
 	if err != nil {
 		return helperUnavailable("container spec unavailable")
 	}
-	id, err := m.engine.CreateContainer(ctx, m.name(), spec)
+	id, err := m.host.CreateContainer(ctx, m.name(), spec)
 	if err != nil || id == "" {
 		return helperUnavailable("container create failed")
 	}
-	if err = m.engine.StartContainer(ctx, id); err != nil {
+	if err = m.host.StartContainer(ctx, id); err != nil {
 		m.discard(ctx, id)
 		return helperUnavailable("container start failed")
 	}
-	c, err := m.engine.InspectContainerDetail(ctx, id)
+	c, err := m.host.InspectContainerDetail(ctx, id)
 	if err != nil {
 		m.discard(ctx, id)
 		return helperUnavailable("container inspection failed")
@@ -508,10 +515,10 @@ func (m *helperManager) discard(ctx context.Context, id string) {
 // removeContainer stops and removes a helper container. A container that is already stopped or gone is removed all the
 // same.
 func (m *helperManager) removeContainer(ctx context.Context, id string) error {
-	if err := m.engine.StopContainer(ctx, id, helperStopSeconds); err != nil && !notFound(err) && !statusIs(err, http.StatusNotModified) {
+	if err := m.host.StopContainer(ctx, id, helperStopSeconds); err != nil && !notFound(err) && !statusIs(err, http.StatusNotModified) {
 		return helperUnavailable("container stop failed")
 	}
-	if err := m.engine.RemoveContainer(ctx, id); err != nil && !notFound(err) {
+	if err := m.host.RemoveContainer(ctx, id); err != nil && !notFound(err) {
 		return helperUnavailable("container removal failed")
 	}
 	m.mu.Lock()
@@ -528,14 +535,14 @@ func (m *helperManager) pruneImages(ctx context.Context, keep string) {
 	if keep == "" {
 		return // the current tag is unknown, so no tag is stale
 	}
-	images, err := m.engine.InventoryImages(ctx)
+	images, err := m.host.InventoryImages(ctx)
 	if err != nil {
 		return
 	}
 	for _, img := range images {
 		for _, tag := range img.RepoTags {
 			if helperTagPattern.MatchString(tag) && tag != helperRepo+":"+keep {
-				_ = m.engine.RemoveUnusedImage(ctx, tag) //nolint:errcheck // Old images can remain; the current helper image is already selected.
+				_ = m.host.RemoveUnusedImage(ctx, tag) //nolint:errcheck // Old images can remain; the current helper image is already selected.
 			}
 		}
 	}
@@ -633,7 +640,7 @@ func (m *helperManager) status(ctx context.Context, network string) (bool, strin
 	if err != nil {
 		return false, err.Error()
 	}
-	img, err := m.engine.InspectImage(ctx, helperRepo+":"+bin.tag())
+	img, err := m.host.InspectImage(ctx, helperRepo+":"+bin.tag())
 	switch {
 	case notFound(err):
 		return false, helperUnavailable("image not built yet").Error()

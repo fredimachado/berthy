@@ -264,10 +264,10 @@ func publicPorts(ctx context.Context, e *engine.Engine, listen string) monitor.R
 		missing = append(missing, "host sockets")
 	}
 	var published []engine.PublishedPort
-	if e == nil {
+	if host, hostErr := agentHost(e); hostErr != nil {
 		missing = append(missing, "container ports")
 	} else {
-		published, err = e.PublishedPorts(ctx)
+		published, err = host.PublishedPorts(ctx)
 		if err != nil {
 			missing = append(missing, "container ports")
 		}

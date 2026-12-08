@@ -174,7 +174,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		if spec, e = renamed(spec, name); e != nil {
 			return false
 		}
-		live, e := c.Engine.InspectService(ctx, name)
+		live, e := c.engine().InspectService(ctx, name)
 		if e != nil {
 			gone, ge := c.boundServiceGone(ctx, b, e)
 			if ge != nil || !gone {
@@ -251,7 +251,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					d.outcome.Err = "prior image is not pinned"
 					return false
 				}
-				if healthyImageOnce(ctx, c.Engine, live.ID, previous.TaskTemplate.ContainerSpec.Image, previous.Mode.Replicated.Replicas) != nil {
+				if healthyImageOnce(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, previous.Mode.Replicated.Replicas) != nil {
 					d.outcome.Err = "prior service health cannot be verified"
 					return false
 				}
@@ -265,7 +265,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 			intent = state.Intent{Ordinal: ordinal, Kind: "update", Role: role, Name: name, ServiceID: live.ID, SeenVersion: live.Version, Generation: d.opID, Before: live.Spec, Desired: spec}
 		}
 	} else {
-		_, e = c.Engine.InspectService(ctx, name)
+		_, e = c.engine().InspectService(ctx, name)
 		var status *engine.StatusError
 		if e == nil || !errors.As(e, &status) || status.Code != 404 {
 			d.outcome.Err = "service name is unavailable"
@@ -325,9 +325,9 @@ func (c *Controller) rollDeployRoles(ctx context.Context, d *deployRun) bool {
 		starts := startBudget{limit: attempts, uptime: w.intent.Uptime}
 		var e error
 		if w.intent.Kind == "create" {
-			id, e = createRole(rollCtx, c.Store, c.Engine, d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
+			id, e = createRole(rollCtx, c.Store, c.rollout(), d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
 		} else {
-			e = updateRole(rollCtx, c.Store, c.Engine, d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
+			e = updateRole(rollCtx, c.Store, c.rollout(), d.opID, w.intent, d.prepared.Auth, w.replicas, starts, timing)
 		}
 		stopRoll()
 		if e != nil {

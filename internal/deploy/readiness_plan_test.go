@@ -29,7 +29,8 @@ func TestReadinessPlanNoteIsStable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openStore(t)
 			r := &fakeReacher{}
-			c := &Controller{Store: s, Engine: &boundFake{}, Environment: "test", Reacher: r}
+			engine1 := &boundFake{}
+			c := &Controller{Store: s, Engine: engine1, Hosts: hostOf(engine1), Environment: "test", Reacher: r}
 			ctx := context.Background()
 			actor := Actor{ID: "admin", Admin: true}
 			check := func(t *testing.T, req Request) []byte {

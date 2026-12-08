@@ -48,7 +48,7 @@ func TestConnectorLogsRedactTheTunnelToken(t *testing.T) {
 	d := &deploy.Controller{Store: s}
 	app := api.App{Ref: api.AppRef{Kind: "swarm", Name: "demo-ingress-connector"}}
 	source := fakeManagedLogs{service: engine.ServiceSnapshot{ID: "service1", Spec: []byte(`{}`)}, env: []string{"TUNNEL_TOKEN=old-value"}}
-	secrets, err := managedLogSecrets(ctx, d, source, app, []logs.Identity{{ContainerID: "c1"}})
+	secrets, err := managedLogSecrets(ctx, d, source, source, app, []logs.Identity{{ContainerID: "c1"}})
 	if err != nil {
 		t.Fatalf("connector logs refused: %v", err)
 	}

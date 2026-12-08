@@ -408,11 +408,9 @@ func (rt *routeRuntime) handleDF(call routeCall) {
 	ctx, e := call.readCtx, rt.e
 	disk, diskErr := hostDisk()
 	var d dockerDisk
-	var dockerErr error
-	if e == nil {
-		dockerErr = fmt.Errorf("docker unavailable")
-	} else {
-		dockerErr = e.Get(ctx, "/system/df", &d)
+	h, dockerErr := agentHost(e)
+	if dockerErr == nil {
+		d, dockerErr = h.DiskUsage(ctx)
 	}
 	status := "available"
 	if dockerErr != nil {
@@ -435,14 +433,10 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	var keyID string
 	mounts, _ := hostDisk() //nolint:errcheck // rootDiskCheck reports a missing root mount as unavailable.
 	checks = append(checks, rootDiskCheck(mounts))
-	var dockerVersion struct {
-		APIVersion    string
-		MinAPIVersion string
-	}
-	if e == nil {
-		err = fmt.Errorf("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
-	} else {
-		err = e.Get(ctx, "/version", &dockerVersion)
+	var dockerVersion engine.DaemonVersion
+	var h engine.Host
+	if h, err = agentHost(e); err == nil {
+		dockerVersion, err = h.Version(ctx)
 	}
 	if err != nil {
 		checks = append(checks, api.Check{Name: "docker", Critical: true, Detail: "unavailable"})
@@ -453,14 +447,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		compatible := minOK && maxOK && minVersion <= 0 && maxVersion >= 0
 		checks = append(checks, api.Check{Name: "docker_api", OK: compatible, Critical: true, Detail: dockerVersion.MinAPIVersion + " - " + dockerVersion.APIVersion})
 		if compatible {
-			var info struct {
-				MemoryLimit *bool
-				Swarm       struct {
-					ControlAvailable bool
-					LocalNodeState   string
-				}
-			}
-			if infoErr := e.Get(ctx, "/info", &info); infoErr != nil {
+			if info, infoErr := h.Info(ctx); infoErr != nil {
 				checks = append(checks, api.Check{Name: "swarm_manager", Critical: true, Detail: "unavailable"})
 			} else {
 				checks = append(checks, api.Check{Name: "swarm_manager", OK: info.Swarm.ControlAvailable, Critical: true, Detail: info.Swarm.LocalNodeState})

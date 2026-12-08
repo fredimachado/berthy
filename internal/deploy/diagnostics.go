@@ -173,7 +173,7 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 	if !redactable {
 		redact = func(string) string { return "" }
 	}
-	de, _ := c.Engine.(diagnosticEngine)
+	de, _ := c.agentHostOr().(diagnosticEngine)
 	var out []rolloutDiagnostic
 	ready := make(map[string]bool)
 	for _, w := range work {
@@ -195,7 +195,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 	callCtx, cancel := context.WithTimeout(ctx, diagnosticCallTimeout)
 	defer cancel()
 	if serviceID == "" {
-		live, err := c.Engine.InspectService(callCtx, name)
+		live, err := c.engine().InspectService(callCtx, name)
 		if err != nil {
 			var status *engine.StatusError
 			if errors.As(err, &status) && status.Code == 404 {
@@ -205,7 +205,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		}
 		serviceID = live.ID
 	}
-	tasks, err := c.Engine.ServiceTasks(callCtx, serviceID)
+	tasks, err := c.engine().ServiceTasks(callCtx, serviceID)
 	if err != nil {
 		return unavailable("tasks unavailable"), false
 	}
@@ -217,7 +217,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 			continue
 		}
 		if uptime > 0 {
-			if qualifies, _ := taskReady(ctx, c.Engine, t, uptime, now); qualifies {
+			if qualifies, _ := taskReady(ctx, c.rollout(), t, uptime, now); qualifies {
 				ready[t.Slot] = true
 				continue
 			}
@@ -265,7 +265,7 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 // of output.
 func (c *Controller) captureOneOff(ctx context.Context, containerID, role string) Diagnostic {
 	d := Diagnostic{Kind: "oneoff", Name: role, Container: containerID, Captured: time.Now().UTC()}
-	de, ok := c.Engine.(diagnosticEngine)
+	de, ok := c.agentHostOr().(diagnosticEngine)
 	if !ok || containerID == "" {
 		return d
 	}

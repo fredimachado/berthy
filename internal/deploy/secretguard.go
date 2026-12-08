@@ -81,12 +81,12 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 		if deployed[app] || attempted {
 			return &GuardFinding{App: app}, nil
 		}
-		if c.Engine == nil {
+		if c.engine() == nil {
 			return fail()
 		}
 		var names []string
 		if a.Kind == "compose" {
-			ce, ok := c.Engine.(composeEngine)
+			ce, ok := c.agentHostOr().(composeEngine)
 			if !ok {
 				return fail()
 			}
@@ -97,7 +97,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 			if len(containers) > 0 {
 				return &GuardFinding{App: app}, nil
 			}
-			pe, ok := c.Engine.(projectVolumeEngine)
+			pe, ok := c.agentHostOr().(projectVolumeEngine)
 			if !ok {
 				return fail()
 			}
@@ -125,7 +125,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 					services = append(services, explicit)
 				}
 				for _, service := range services {
-					_, err := c.Engine.InspectService(ctx, service)
+					_, err := c.engine().InspectService(ctx, service)
 					if err == nil {
 						return &GuardFinding{App: app}, nil
 					}
@@ -142,7 +142,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 			}
 		}
 		if len(names) > 0 {
-			if _, ok := c.Engine.(interface {
+			if _, ok := c.agentHostOr().(interface {
 				VolumeExists(context.Context, string) (bool, error)
 			}); !ok {
 				return fail()

@@ -92,7 +92,8 @@ func TestRecoveryKeepsRemovalWhenReceiptCannotBeWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := refuseFinishedReceipt(t, dir, removeServiceKind)
-	c := &Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
+	engine1 := &positiveEngine{}
+	c := &Controller{Store: s, Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
 	err = c.Recover(ctx)
 	if err == nil {
 		t.Error("recovery succeeded without its receipt")

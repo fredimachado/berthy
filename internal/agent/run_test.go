@@ -16,7 +16,9 @@ func TestARunWithItsCommandSentTwiceIsRefusedForEveryToken(t *testing.T) {
 		t.Run(fmt.Sprint(protected), func(t *testing.T) {
 			f := newApprovalFixture(t, protected, nil)
 			seedRunApp(t, f.s)
-			f.ctrl.Engine = gateEngine{}
+			engine1 := gateEngine{}
+			f.ctrl.Engine = engine1
+			f.ctrl.Hosts = hostOf(engine1)
 			t.Cleanup(func() { _ = f.ctrl.Drain(context.Background()) })
 			token := apAdminToken
 			if protected {
@@ -37,7 +39,9 @@ func TestARunWithItsCommandSentTwiceIsRefusedForEveryToken(t *testing.T) {
 func TestAStoredAmbiguousRunIsRefusedAtReplanBeforeItRuns(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
 	seedRunApp(t, f.s)
-	f.ctrl.Engine = gateEngine{}
+	engine2 := gateEngine{}
+	f.ctrl.Engine = engine2
+	f.ctrl.Hosts = hostOf(engine2)
 	t.Cleanup(func() { _ = f.ctrl.Drain(context.Background()) })
 	h := f.hold("POST", "/run", apAgentAdmin, `{"app":"api","command":["rake","db:drop"],"request_id":"r1"}`)
 	prior, err := f.s.Approval(t.Context(), h.ID)

@@ -30,7 +30,9 @@ func TestDeployProjectMismatchWire(t *testing.T) {
 		} {
 			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
 				f := newApprovalFixture(t, false, nil)
-				f.ctrl.Engine = gateEngine{}
+				engine1 := gateEngine{}
+				f.ctrl.Engine = engine1
+				f.ctrl.Hosts = hostOf(engine1)
 				t.Cleanup(func() {
 					if err := f.ctrl.Drain(context.Background()); err != nil {
 						t.Error(err)

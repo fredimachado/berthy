@@ -67,7 +67,7 @@ func cancelController(t *testing.T, f *cancelFake) (*Controller, *state.Store) {
 }
 
 func cancelControllerWithStore(f *cancelFake, s *state.Store) (*Controller, *state.Store) {
-	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}, s
+	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}, s
 }
 
 var cancelAdmin = Actor{ID: "tok-id", Name: "tok", Admin: true}
@@ -226,7 +226,7 @@ func cancelStartingPreDeployCommand(t *testing.T, removeErr error, wantPhase str
 		removeErr:    removeErr,
 	}
 	s := openDurableStore(t)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Store: s, Environment: "test"}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	op := deployCancellable(t, c, "d1", "a", webManifest(testDeployTimeout, func(a *manifest.App) {
 		a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"sleep", "60"}}}
 	}))
@@ -415,6 +415,7 @@ func cancelPreHookAtDockerCall(t *testing.T, f *preHookCancelFake, wantPhase str
 	ctx := context.Background()
 	c, s := cancelControllerWithStore(f.cancelFake, openDurableStore(t))
 	c.Engine = f
+	c.Hosts = hostOf(f)
 	op, release := deployPausedPreHook(t, c, f)
 	steps, err := s.Intents(ctx, op.ID)
 	if err != nil || len(steps) != 1 {
@@ -787,9 +788,11 @@ func TestCancelRacesThePointOfNoReturn(t *testing.T) {
 		}
 		gate := &cancelRaceEngine{cancelFake: f, armed: make(chan struct{}), entered: make(chan struct{}), release: make(chan struct{})}
 		c.Engine = gate
+		c.Hosts = hostOf(gate)
 		c.barrierWrite = nil
 		if i == 1 {
 			c.Engine = f
+			c.Hosts = hostOf(f)
 			c.barrierWrite = func(ctx context.Context, id string, intent state.Intent) error {
 				close(gate.entered)
 				select {
@@ -966,6 +969,7 @@ func TestCancelRunBeforeStartReplyPreservesContainerOutput(t *testing.T) {
 		base.logs = []byte(output)
 		f := &runExitedBeforeStartReply{runFake: base, exited: make(chan string, 1), releaseStart: make(chan struct{})}
 		c.Engine = f
+		c.Hosts = hostOf(f)
 		op, _, err := admit(t, c, ctx, runAdmin, runRequest("r1", "echo", "finished"))
 		if err != nil {
 			t.Fatal(err)

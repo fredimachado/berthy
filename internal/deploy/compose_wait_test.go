@@ -67,7 +67,7 @@ func TestComposeVerdict(t *testing.T) {
 				docker := &composeWaitDocker{composeDocker: newComposeDocker(), inspect: func(id string) (engine.ContainerSnapshot, error) {
 					return engine.ContainerSnapshot{ID: id, State: "exited", ExitCode: tt.inspectCode, RestartCount: &zero}, nil
 				}}
-				c := Controller{Compose: &fakeCompose{ps: []string{ps}}, Engine: docker, rolloutHold: zeroTestRolloutHold()}
+				c := Controller{Compose: &fakeCompose{ps: []string{ps}}, Engine: docker, Hosts: hostOf(docker), rolloutHold: zeroTestRolloutHold()}
 				checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), time.Now(), time.Now().Add(time.Second), time.Second), tt.want)
 			})
 		})
@@ -215,7 +215,8 @@ func TestComposeDeployReadsAgainBeforeCallingAProjectReady(t *testing.T) {
 		const jobRunning = `{"ID":"job-running","ExitCode":0,"Health":"","Service":"job","State":"running"}`
 		const jobFailed = `{"ID":"job-running","ExitCode":3,"Health":"","Service":"job","State":"exited"}`
 		runner := &fakeCompose{ps: []string{jobRunning + "\n" + psWeb, jobFailed + "\n" + psWeb}}
-		c := Controller{Compose: runner, Engine: newComposeDocker()}
+		engine1 := newComposeDocker()
+		c := Controller{Compose: runner, Engine: engine1, Hosts: hostOf(engine1)}
 		checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), time.Now(), time.Now().Add(time.Minute), time.Minute),
 			Refusal("service job exited with code 3"))
 	})
@@ -234,7 +235,8 @@ func TestComposeDeployWaitsForStartingService(t *testing.T) {
 
 func TestComposeDeployTimesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := Controller{Compose: &fakeCompose{ps: []string{psWeb0}}, Engine: newComposeDocker()}
+		engine2 := newComposeDocker()
+		c := Controller{Compose: &fakeCompose{ps: []string{psWeb0}}, Engine: engine2, Hosts: hostOf(engine2)}
 		start := time.Now()
 		checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), start, start.Add(time.Second), time.Second),
 			Refusal("service web not ready after 1s"))
@@ -325,7 +327,7 @@ func TestComposeFinalInspectSeesOrdinaryExit(t *testing.T) {
 					}
 					return engine.ContainerSnapshot{ID: id, State: "running", Running: true, Health: "none", RestartCount: &zero}, nil
 				}}
-				c := Controller{Compose: &fakeCompose{ps: []string{tt.ps}}, Engine: docker}
+				c := Controller{Compose: &fakeCompose{ps: []string{tt.ps}}, Engine: docker, Hosts: hostOf(docker)}
 				checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), start, start.Add(time.Minute), time.Minute),
 					Refusal("service worker exited with code 3"))
 				wantElapsed := time.Duration(0)
@@ -351,6 +353,7 @@ func TestComposeConfirmationChecksQueuedProjectEvents(t *testing.T) {
 		paceWith(t, time.Hour, time.Hour, 0)
 		docker := &evComposeDocker{composeDocker: newComposeDocker(), events: make(chan engine.Event, 2)}
 		c.Engine = docker
+		c.Hosts = hostOf(docker)
 		req := composeReq("confirmation-event", composeFileOne, composeApp(false))
 		project := req.Manifest.ComposeProject(c.Environment, req.App)
 		var firstReady, diedAt time.Time
@@ -434,7 +437,7 @@ func TestComposeRestartingFailsOnFirstPoll(t *testing.T) {
 					return 0, false, errors.New("history unavailable")
 				}}
 				runner := &fakeCompose{ps: []string{tt.ps}}
-				c := Controller{Compose: runner, Engine: docker}
+				c := Controller{Compose: runner, Engine: docker, Hosts: hostOf(docker)}
 				checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), upStarted, upStarted.Add(time.Minute), time.Minute), tt.want)
 				if elapsed, polls := time.Since(start), runner.psRuns(); elapsed != 0 || polls != 1 {
 					t.Errorf("restart verdict after %v and %d polls, want one immediate poll", elapsed, polls)
@@ -482,7 +485,7 @@ func TestComposeRestartSinceUp(t *testing.T) {
 					code, found := map[string]int{workerID: 17, "other-worker-replica": 42}[id]
 					return code, found, nil
 				}}
-				c := Controller{Compose: &fakeCompose{ps: []string{psWorker}}, Engine: docker}
+				c := Controller{Compose: &fakeCompose{ps: []string{psWorker}}, Engine: docker, Hosts: hostOf(docker)}
 				checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), upStarted, upStarted.Add(time.Minute), time.Minute), tt.want)
 				if historyCalled != tt.wantHistory {
 					t.Errorf("history queried: %v, want %v", historyCalled, tt.wantHistory)
@@ -504,7 +507,7 @@ func TestComposeIncompleteRestartObservation(t *testing.T) {
 				}
 				return engine.ContainerSnapshot{ID: id, State: "running", Running: true, Health: "none", RestartCount: &zero}, nil
 			}}
-			c := Controller{Compose: &fakeCompose{ps: []string{psWorker}}, Engine: docker}
+			c := Controller{Compose: &fakeCompose{ps: []string{psWorker}}, Engine: docker, Hosts: hostOf(docker)}
 			checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), start, start.Add(time.Minute), time.Minute), nil)
 			if got, want := time.Since(start), rolloutMonitor+2*time.Second; got != want {
 				t.Errorf("confirmed readiness after %v, want %v after inspect gap", got, want)
@@ -517,7 +520,7 @@ func TestComposeIncompleteRestartObservation(t *testing.T) {
 				return engine.ContainerSnapshot{}, errors.New("inspect unavailable")
 			}}
 			const siblingFailed = `{"ID":"sibling","Service":"z","State":"exited","ExitCode":3}`
-			c := Controller{Compose: &fakeCompose{ps: []string{psWorker + "\n" + siblingFailed}}, Engine: docker}
+			c := Controller{Compose: &fakeCompose{ps: []string{psWorker + "\n" + siblingFailed}}, Engine: docker, Hosts: hostOf(docker)}
 			checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), time.Now(), time.Now().Add(time.Minute), time.Minute),
 				Refusal("service z exited with code 3"))
 		})
@@ -579,7 +582,7 @@ func startComposeWait(t *testing.T, runner *fakeCompose, hold *time.Duration) (*
 	// Outside the confirmation boundary, the live feed is the only way to prompt another poll within the budget.
 	paceWith(t, 500*time.Millisecond, time.Hour, 0)
 	docker := &evComposeDocker{composeDocker: newComposeDocker(), events: make(chan engine.Event, 4)}
-	c := Controller{Engine: docker, Compose: runner, rolloutHold: hold}
+	c := Controller{Engine: docker, Hosts: hostOf(docker), Compose: runner, rolloutHold: hold}
 	dir, upStarted := t.TempDir(), time.Now()
 	deadline := upStarted.Add(time.Minute)
 	done := goWait(t, t.Context(), func(ctx context.Context) error {
@@ -824,7 +827,8 @@ func TestComposeDeadlineCutsOffReadyHold(t *testing.T) {
 	for _, tt := range []struct{ name, ps string }{{"ready project", psWeb}, {"empty project", ""}} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := Controller{Compose: &fakeCompose{ps: []string{tt.ps}}, Engine: newComposeDocker()}
+				engine3 := newComposeDocker()
+				c := Controller{Compose: &fakeCompose{ps: []string{tt.ps}}, Engine: engine3, Hosts: hostOf(engine3)}
 				checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), time.Now(), time.Now().Add(time.Second), time.Second), composeHoldRefusal)
 			})
 		})
@@ -832,7 +836,8 @@ func TestComposeDeadlineCutsOffReadyHold(t *testing.T) {
 	t.Run("up consumed budget", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			runner := &fakeCompose{}
-			c := Controller{Compose: runner, Engine: newComposeDocker()}
+			engine4 := newComposeDocker()
+			c := Controller{Compose: runner, Engine: engine4, Hosts: hostOf(engine4)}
 			checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), time.Now().Add(-time.Second), time.Now(), time.Second), errComposeUp)
 			if runner.psRuns() != 0 {
 				t.Fatal("started a readiness read after the budget was spent")
@@ -854,7 +859,8 @@ func TestComposeDeadlineCutsOffReadyHold(t *testing.T) {
 				}
 				return nil
 			}}
-			c := Controller{Compose: runner, Engine: newComposeDocker()}
+			engine5 := newComposeDocker()
+			c := Controller{Compose: runner, Engine: engine5, Hosts: hostOf(engine5)}
 			checkComposeWaitResult(t, c.waitCompose(t.Context(), "shop-db", t.TempDir(), deadline.Add(-rolloutMonitor-time.Second), deadline, rolloutMonitor+time.Second), composeHoldRefusal)
 			if !readExpired || !readAt.Equal(deadline) {
 				t.Fatalf("confirmation read expired at %v, want %v", readAt, deadline)

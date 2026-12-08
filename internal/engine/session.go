@@ -80,7 +80,7 @@ func (s *Stream) Close() error {
 // non-nil body is JSON. Docker switches the socket to a raw stream, so this uses the socket directly and not the HTTP client.
 //
 // Ending ctx drops the connection, which unblocks the handshake and every later read and write. Every error closes it.
-func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) (net.Conn, *bufio.Reader, func() bool, error) {
+func (e *client) upgrade(ctx context.Context, method, path string, body []byte) (net.Conn, *bufio.Reader, func() bool, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -137,7 +137,7 @@ func (e *Engine) upgrade(ctx context.Context, method, path string, body []byte) 
 }
 
 // stream opens a Stream on an upgraded request.
-func (e *Engine) stream(ctx context.Context, method, path string, body []byte) (*Stream, error) {
+func (e *client) stream(ctx context.Context, method, path string, body []byte) (*Stream, error) {
 	conn, br, stop, err := e.upgrade(ctx, method, path, body)
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func (e *Engine) stream(ctx context.Context, method, path string, body []byte) (
 // StartExecSession creates an exec in the container with its stdin attached, and a terminal when tty is set, starts it on a
 // connection taken over from HTTP, and returns the stream and the exec's id. A start that fails returns the id too: Docker may
 // have taken it.
-func (e *Engine) StartExecSession(ctx context.Context, containerID string, command []string, tty bool) (*Stream, string, error) {
+func (e *daemon) StartExecSession(ctx context.Context, containerID string, command []string, tty bool) (*Stream, string, error) {
 	execID, err := e.createExec(ctx, containerID, command, true, tty)
 	if err != nil {
 		return nil, "", err
@@ -162,7 +162,7 @@ func (e *Engine) StartExecSession(ctx context.Context, containerID string, comma
 
 // AttachSession attaches to a created container's stdin, stdout and stderr before it starts. The container must have been
 // created with OpenStdin and StdinOnce, and Tty when a terminal is wanted.
-func (e *Engine) AttachSession(ctx context.Context, containerID string) (*Stream, error) {
+func (e *daemon) AttachSession(ctx context.Context, containerID string) (*Stream, error) {
 	p, err := pathID(containerID)
 	if err != nil {
 		return nil, err
@@ -172,7 +172,7 @@ func (e *Engine) AttachSession(ctx context.Context, containerID string) (*Stream
 }
 
 // ResizeExec sets the terminal size of an exec that has one.
-func (e *Engine) ResizeExec(ctx context.Context, execID string, rows, cols uint16) error {
+func (e *daemon) ResizeExec(ctx context.Context, execID string, rows, cols uint16) error {
 	p, err := pathID(execID)
 	if err != nil {
 		return err
@@ -181,7 +181,7 @@ func (e *Engine) ResizeExec(ctx context.Context, execID string, rows, cols uint1
 }
 
 // ResizeContainer sets the terminal size of a container that has one.
-func (e *Engine) ResizeContainer(ctx context.Context, containerID string, rows, cols uint16) error {
+func (e *daemon) ResizeContainer(ctx context.Context, containerID string, rows, cols uint16) error {
 	p, err := pathID(containerID)
 	if err != nil {
 		return err

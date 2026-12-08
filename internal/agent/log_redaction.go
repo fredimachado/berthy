@@ -16,12 +16,16 @@ import (
 	"kedgr/internal/manifest"
 )
 
-type managedLogEngine interface {
+// managedLogServices reads the services of the cluster, and managedLogContainers the containers of the agent's server.
+type managedLogServices interface {
 	InspectService(context.Context, string) (engine.ServiceSnapshot, error)
+}
+
+type managedLogContainers interface {
 	ContainerEnv(context.Context, string) ([]string, error)
 }
 
-func managedLogSecrets(ctx context.Context, d *deploy.Controller, e managedLogEngine, app api.App, ids []logs.Identity) ([]string, error) {
+func managedLogSecrets(ctx context.Context, d *deploy.Controller, services managedLogServices, containers managedLogContainers, app api.App, ids []logs.Identity) ([]string, error) {
 	if d == nil || d.Store == nil || (app.Ref.Kind != "swarm" && app.Ref.Kind != "image") {
 		return nil, nil
 	}
@@ -34,7 +38,7 @@ func managedLogSecrets(ctx context.Context, d *deploy.Controller, e managedLogEn
 		roles := map[string]bool{}
 		for _, b := range bindings {
 			if b.App == app.Ref.Name {
-				live, err := e.InspectService(ctx, b.Name)
+				live, err := services.InspectService(ctx, b.Name)
 				if err != nil || live.ID != b.ServiceID {
 					return nil, errors.New("managed identity mismatch")
 				}
@@ -51,7 +55,7 @@ func managedLogSecrets(ctx context.Context, d *deploy.Controller, e managedLogEn
 		}
 		bindingApp = app.Ref.Name
 	} else {
-		live, err := e.InspectService(ctx, app.Ref.Name)
+		live, err := services.InspectService(ctx, app.Ref.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +146,7 @@ func managedLogSecrets(ctx context.Context, d *deploy.Controller, e managedLogEn
 		}
 	}
 	for _, id := range ids {
-		env, err := e.ContainerEnv(ctx, id.ContainerID)
+		env, err := containers.ContainerEnv(ctx, id.ContainerID)
 		if err != nil {
 			return nil, errors.New("container configuration unavailable")
 		}

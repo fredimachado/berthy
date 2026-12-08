@@ -396,7 +396,9 @@ func TestDeployWakesMonitorAfterDockerEventRebuilds(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		created, finish := make(chan struct{}), make(chan struct{})
 		release := sync.OnceFunc(func() { close(finish) })
-		c.Engine = &monitorDeployEngine{created: created, finish: finish}
+		engine1 := &monitorDeployEngine{created: created, finish: finish}
+		c.Engine = engine1
+		c.Hosts = hostOf(engine1)
 		defer func() {
 			cancel()
 			release()

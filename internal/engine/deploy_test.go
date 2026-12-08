@@ -28,14 +28,14 @@ func (deadlineResponseBody) Close() error { return nil }
 func TestServiceJSONReadPreservesDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		run    func(context.Context, *Engine) error
+		run    func(context.Context, *testDocker) error
 		budget time.Duration
 	}{
-		{"inspect client deadline", func(ctx context.Context, e *Engine) error {
+		{"inspect client deadline", func(ctx context.Context, e *testDocker) error {
 			_, err := e.InspectService(ctx, "service1")
 			return err
 		}, 5 * time.Second},
-		{"create context deadline", func(ctx context.Context, e *Engine) error {
+		{"create context deadline", func(ctx context.Context, e *testDocker) error {
 			_, err := e.CreateService(ctx, json.RawMessage(`{"Name":"web"}`), nil)
 			return err
 		}, 8 * time.Second},
@@ -47,7 +47,7 @@ func TestServiceJSONReadPreservesDeadline(t *testing.T) {
 					resp.Body = deadlineResponseBody{ctx: r.Context()}
 					return resp, nil
 				})
-				e.client.Timeout = 5 * time.Second
+				e.http.Timeout = 5 * time.Second
 				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 				defer cancel()
 				started := time.Now()
@@ -71,7 +71,7 @@ func TestServiceUpdateRequestDeadline(t *testing.T) {
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		})
-		e.client.Timeout = 5 * time.Second
+		e.http.Timeout = 5 * time.Second
 		const budget = 8 * time.Second
 		ctx, cancel := context.WithTimeout(t.Context(), budget)
 		defer cancel()
@@ -91,16 +91,16 @@ func TestServiceMutationsUseCallerDeadline(t *testing.T) {
 	const spec = `{"Name":"web"}`
 	for _, tc := range []struct {
 		name string
-		call func(context.Context, *Engine) error
+		call func(context.Context, *testDocker) error
 	}{
-		{"create", func(ctx context.Context, e *Engine) error {
+		{"create", func(ctx context.Context, e *testDocker) error {
 			_, err := e.CreateService(ctx, json.RawMessage(spec), nil)
 			return err
 		}},
-		{"update", func(ctx context.Context, e *Engine) error {
+		{"update", func(ctx context.Context, e *testDocker) error {
 			return e.UpdateService(ctx, "service1", 42, json.RawMessage(spec), nil)
 		}},
-		{"delete", func(ctx context.Context, e *Engine) error {
+		{"delete", func(ctx context.Context, e *testDocker) error {
 			return e.DeleteService(ctx, "service1")
 		}},
 	} {
@@ -116,7 +116,7 @@ func TestServiceMutationsUseCallerDeadline(t *testing.T) {
 							return nil, r.Context().Err()
 						}
 					})
-					e.client.Timeout = 5 * time.Second
+					e.http.Timeout = 5 * time.Second
 					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 					defer cancel()
 					started := time.Now()
@@ -161,7 +161,7 @@ func TestResolveImageUsesCallerDeadline(t *testing.T) {
 					return nil, r.Context().Err()
 				}
 			})
-			e.client.Timeout = 5 * time.Second
+			e.http.Timeout = 5 * time.Second
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			started := time.Now()
@@ -207,7 +207,7 @@ func TestServiceInspectRequestDeadline(t *testing.T) {
 					<-r.Context().Done()
 					return nil, r.Context().Err()
 				})
-				e.client.Timeout = 5 * time.Second
+				e.http.Timeout = 5 * time.Second
 				ctx, cancel := context.WithTimeout(context.Background(), tc.contextTimeout)
 				defer cancel()
 				started := time.Now()
@@ -215,7 +215,7 @@ func TestServiceInspectRequestDeadline(t *testing.T) {
 				if !errors.Is(err, context.DeadlineExceeded) || err.Error() != tc.wantText {
 					t.Fatalf("InspectService error = %v, want deadline error with text %q", err, tc.wantText)
 				}
-				want := min(e.client.Timeout, tc.contextTimeout)
+				want := min(e.http.Timeout, tc.contextTimeout)
 				var requestErr interface{ RequestDeadline() time.Duration }
 				if !errors.As(err, &requestErr) || requestErr.RequestDeadline() != want {
 					t.Fatalf("InspectService error = %v, want recorded deadline %v", err, want)
@@ -346,7 +346,7 @@ func TestNativeRegistryRead(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	e := New(socket)
+	e := testDockerOf(New(socket, "test"))
 	auth := &RegistryAuth{Username: "deploy-test", Password: strings.TrimSpace(string(password)), ServerAddress: "127.0.0.1:15001"}
 	digest, err := e.ResolveImage(ctx, "127.0.0.1:15001/berthy-phase2/alpine:v1", auth)
 	if err != nil || !strings.HasPrefix(digest, "sha256:") {
@@ -393,14 +393,14 @@ func TestServiceTaskIncludesImage(t *testing.T) {
 // TestStopContainerOutlastsThePooledClientTimeout: Docker answers a stop only after the container has stopped, which can take
 // longer than the pooled client's cap. The stop is bounded by its own grace, not by that cap.
 func TestStopContainerOutlastsThePooledClientTimeout(t *testing.T) {
-	e := &Engine{client: &http.Client{Timeout: 100 * time.Millisecond, Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+	e := testEngine(&http.Client{Timeout: 100 * time.Millisecond, Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		select {
 		case <-time.After(400 * time.Millisecond):
 		case <-r.Context().Done():
 			return nil, r.Context().Err()
 		}
 		return response(204, ``), nil
-	})}}
+	})})
 	if err := e.StopContainer(context.Background(), "c1", 5); err != nil {
 		t.Fatalf("a stop that Docker answers late failed: %v", err)
 	}

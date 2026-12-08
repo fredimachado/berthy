@@ -296,7 +296,7 @@ func composeController(t *testing.T, runner *fakeCompose, docker *composeDocker)
 func composeControllerWithStore(t *testing.T, runner *fakeCompose, docker *composeDocker, s *state.Store) (*Controller, *state.Store) {
 	t.Helper()
 	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
-	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: docker, Store: s, Environment: "test", Compose: runner, StateDir: t.TempDir()}, s
+	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: docker, Hosts: hostOf(docker), Store: s, Environment: "test", Compose: runner, StateDir: t.TempDir()}, s
 }
 
 func newComposeDocker(containers ...engine.ComposeContainer) *composeDocker {
@@ -1202,6 +1202,7 @@ func execComposeControllerWithStore(t *testing.T, s *state.Store, containers ...
 	docker := &composeExecEngine{composeDocker: newComposeDocker(containers...)}
 	c, s := composeControllerWithStore(t, &fakeCompose{}, docker.composeDocker, s)
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	ctx := context.Background()
 	b, _ := json.Marshal(composeApp(false))
 	seed, _, err := s.Admit(ctx, state.Admission{RequestID: "seed", ActorID: "ci", Kind: "deploy", App: "db", PublicRequest: json.RawMessage(`{}`)})
@@ -1320,7 +1321,8 @@ func TestExecRefusesAFlagTheAppKindDoesNotTake(t *testing.T) {
 	if _, err := c.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{App: "db", Kind: "exec", Role: "web", Command: []string{"true"}}}); !errors.Is(err, errComposeRole) {
 		t.Fatalf("compose app with a role, plan: %v", err)
 	}
-	image := Controller{rolloutHold: zeroTestRolloutHold(), Store: openStore(t), Engine: &positiveEngine{}, Environment: "test"}
+	engine1 := &positiveEngine{}
+	image := Controller{rolloutHold: zeroTestRolloutHold(), Store: openStore(t), Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
 	if _, _, err := admit(t, &image, ctx, admin, Request{DeployRequest: api.DeployRequest{RequestID: "svc", App: "app", Kind: "exec", Service: "postgres", Command: []string{"true"}}}); !errors.Is(err, errExecServiceImage) {
 		t.Fatalf("image app with a service, admit: %v", err)
 	}
@@ -1462,7 +1464,9 @@ func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 			t.Fatalf("%s: %+v", tc.id, got)
 		}
 	}
-	c.Engine = missingOldComposeNetwork{newComposeDocker()}
+	engine2 := missingOldComposeNetwork{newComposeDocker()}
+	c.Engine = engine2
+	c.Hosts = hostOf(engine2)
 	c.Foreign = func(context.Context) (Foreign, error) {
 		return Foreign{Claims: map[state.Claim]bool{{Kind: state.ClaimNetwork, Name: "old-overlay"}: true}}, nil
 	}
@@ -1501,7 +1505,9 @@ func TestExistingExternalHostVolumeNeedsAdmin(t *testing.T) {
 	config := `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"host-backed","external":true}}}`
 	runner := &fakeCompose{config: config, hashes: hashOne}
 	c, _ := composeController(t, runner, newComposeDocker())
-	c.Engine = existingHostVolumeEngine{newComposeDocker()}
+	engine3 := existingHostVolumeEngine{newComposeDocker()}
+	c.Engine = engine3
+	c.Hosts = hostOf(engine3)
 	ctx := context.Background()
 	want := "volume data uses a host-access driver; deploy it with an admin token"
 	for _, tc := range []struct {
@@ -1551,7 +1557,9 @@ func TestComposeRollbackRefusesMissingExternalNetworkBeforeReplacingFiles(t *tes
 		t.Fatal(err)
 	}
 	runner.config = `{"services":{"database":{"image":"alpine"}},"networks":{"external":{"name":"missing-ext","external":true}}}`
-	c.Engine = missingExternalComposeNetwork{newComposeDocker()}
+	engine4 := missingExternalComposeNetwork{newComposeDocker()}
+	c.Engine = engine4
+	c.Hosts = hostOf(engine4)
 	calls := 0
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) { calls++; return claims, nil }
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "missing-network", App: "db", Kind: "rollback", Manifest: composeApp(false)}}

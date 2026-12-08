@@ -148,7 +148,7 @@ func newDownFakeWithService(t *testing.T, name, id string) *downFake {
 	srv.SetKeepAlivesEnabled(false)
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	d.eng = engine.New(sock)
+	d.eng = engine.New(sock, "test")
 	return d
 }
 

@@ -70,7 +70,7 @@ func hostedFile(t *testing.T, ids ...scope.ID) (Shared, File) {
 	if err := f.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	return Shared{Engine: engine.New(filepath.Join(root, "missing.sock"))}, f
+	return Shared{Engine: engine.New(filepath.Join(root, "missing.sock"), "test")}, f
 }
 
 // adminOf is the admin token hostedFile made for the n-th environment of the file.
@@ -553,6 +553,7 @@ func TestFailedEnvironmentRequiresItsOwnCredential(t *testing.T) {
 	defer h.Close()
 	failed := h.runtimes[a]
 	failed.deployment.Engine = nil
+	failed.deployment.Hosts = nil
 	apiToken, digest, err := NewToken(a)
 	if err != nil {
 		t.Fatal(err)
@@ -639,6 +640,7 @@ func TestHostStartsLaterWorkersAfterRecoveryFailure(t *testing.T) {
 	defer h.Close()
 	failed, later := h.runtimes[a], h.runtimes[b]
 	failed.deployment.Engine = nil
+	failed.deployment.Hosts = nil
 	recorded := make(chan struct{})
 	var once sync.Once
 	later.monitoring.mon.Checks = func(context.Context) []monitor.Check { return []monitor.Check{hostCheck{}} }
@@ -1018,7 +1020,7 @@ func TestLeaseKeepsClaimUntilConcurrentUserFinishes(t *testing.T) {
 }
 
 type deployJobLeaseEngine struct {
-	deploy.Engine
+	deployEngineHost
 	jobStarted chan struct{}
 	finishJob  chan struct{}
 }
@@ -1083,7 +1085,9 @@ func TestVolumeFreeJobRunsWithUnreadableSibling(t *testing.T) {
 	h.runtimes[b].deployment.Store.Close()
 	finish := make(chan struct{})
 	close(finish)
-	c.Engine = &deployJobLeaseEngine{jobStarted: make(chan struct{}), finishJob: finish}
+	engine1 := &deployJobLeaseEngine{jobStarted: make(chan struct{}), finishJob: finish}
+	c.Engine = engine1
+	c.Hosts = hostOf(engine1)
 	out, err := c.RunJob(ctx, m, "smoke", manifest.Job{App: "web", Role: "web", Command: []string{"true"}}, 1)
 	if err != nil || out.Exit == nil || *out.Exit != 0 || out.TimedOut {
 		t.Errorf("volume-free job did not succeed: %+v, %v", out, err)
@@ -1120,6 +1124,7 @@ func TestDeployFailureKeepsVolumeWhileConcurrentJobUsesIt(t *testing.T) {
 	}
 	docker := &deployJobLeaseEngine{jobStarted: make(chan struct{}), finishJob: make(chan struct{})}
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	reserved := make(chan struct{})
 	resume := make(chan struct{})
 	original := c.Reserve
@@ -1231,6 +1236,7 @@ func TestReleaseRechecksAbsenceAfterAnotherOperationEnds(t *testing.T) {
 	c := h.runtimes[id].deployment
 	docker := &changingVolumeEngine{deployJobLeaseEngine: &deployJobLeaseEngine{}}
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	claim := state.Claim{Kind: state.ClaimVolume, Name: "shared"}
 	if err = c.Store.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
@@ -1274,7 +1280,9 @@ func TestDestroySweepKeepsTheNetworkAndActiveLeases(t *testing.T) {
 	}
 	defer h.Close()
 	c := h.runtimes[id].deployment
-	c.Engine = &absentNetworkLeaseEngine{&deployJobLeaseEngine{}}
+	engine2 := &absentNetworkLeaseEngine{&deployJobLeaseEngine{}}
+	c.Engine = engine2
+	c.Hosts = hostOf(engine2)
 	claim := state.Claim{Kind: state.ClaimVolume, Name: "shared"}
 	added, err := h.reserve(id, []state.Claim{claim})
 	if err != nil {
@@ -1323,7 +1331,9 @@ func TestRepeatedRemoveReleasesClaimAfterLeaseEnds(t *testing.T) {
 	}
 	defer h.Close()
 	c := h.runtimes[id].deployment
-	c.Engine = &deployJobLeaseEngine{}
+	engine3 := &deployJobLeaseEngine{}
+	c.Engine = engine3
+	c.Hosts = hostOf(engine3)
 	m := manifest.Manifest{Project: "one", Apps: map[string]manifest.App{"web": {Kind: "image", Roles: map[string]manifest.Role{"web": {Volumes: []string{"shared:/data"}}}}}}
 	op, _, err := c.Store.Admit(ctx, state.Admission{RequestID: "seed", ActorID: "admin", Kind: "deploy", App: "web", PublicRequest: []byte(`{}`)})
 	if err != nil {
@@ -1473,7 +1483,9 @@ func TestReservationDoesNotReadPeerReleaseHistory(t *testing.T) {
 
 func TestPruneAndDestroyReportUnreadableForeignHistory(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = inventoryDocker(t)
+	engine4 := inventoryDocker(t)
+	f.ctrl.Engine = engine4.Cluster()
+	f.ctrl.Hosts = deploy.EngineHosts(engine4.Hosts())
 	f.ctrl.Foreign = func(context.Context) (deploy.Foreign, error) {
 		return deploy.Foreign{}, errors.New("peer history broken")
 	}
@@ -1690,6 +1702,7 @@ func TestGenerateDeclaredAcrossTwoEnvironments(t *testing.T) {
 	defer h.Close()
 	inventory := &hostedSecretInventory{}
 	h.runtimes[requester].deployment.Engine = inventory
+	h.runtimes[requester].deployment.Hosts = hostOf(inventory)
 	if err := h.runtimes[owner].deployment.Store.AddClaims(t.Context(), []state.Claim{{Kind: state.ClaimComposeProject, Name: "shared"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -60,7 +60,7 @@ func (b *BoundedBuffer) Truncated() bool {
 //
 // The attach is a request that Docker answers by switching the socket to the raw stream, so it uses the socket directly
 // and not the HTTP client.
-func (e *Engine) Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *BoundedBuffer, error) {
+func (e *daemon) Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *BoundedBuffer, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return nil, nil, nil, err
@@ -156,7 +156,7 @@ func (i attachedInput) Close() error {
 
 // CreateVolume creates the named volume. It fails with a 409 StatusError when the volume exists: Docker alone would
 // answer success for a local volume that is already there, and a caller that fills a new volume must not fill an old one.
-func (e *Engine) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+func (e *daemon) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
 	exists, err := e.VolumeExists(ctx, name)
 	if err != nil {
 		return err
@@ -175,7 +175,7 @@ func (e *Engine) CreateVolume(ctx context.Context, name string, labels map[strin
 }
 
 // RemoveVolume removes the named volume. Docker refuses a volume that a container uses.
-func (e *Engine) RemoveVolume(ctx context.Context, name string) error {
+func (e *daemon) RemoveVolume(ctx context.Context, name string) error {
 	p, err := pathID(name)
 	if err != nil {
 		return err

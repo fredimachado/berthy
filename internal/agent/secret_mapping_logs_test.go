@@ -48,7 +48,7 @@ func TestManagedLogSecretsRedactAMappedVariable(t *testing.T) {
 	d := &deploy.Controller{Store: s}
 	app := api.App{Ref: api.AppRef{Kind: "swarm", Name: "demo-api-web"}}
 	source := fakeManagedLogs{service: engine.ServiceSnapshot{ID: "service1", Spec: []byte(`{}`)}, env: []string{"DATABASE_URL=old-value"}}
-	secret, err := managedLogSecrets(ctx, d, source, app, []logs.Identity{{ContainerID: "c1"}})
+	secret, err := managedLogSecrets(ctx, d, source, source, app, []logs.Identity{{ContainerID: "c1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

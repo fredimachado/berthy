@@ -85,7 +85,7 @@ func (w *Monitoring) clock() time.Time {
 // HelperImage returns the helper image of the agent's binary, importing it when Docker lacks it. The backup containers run
 // from it, and it shares the import with the overlay helper.
 func (w *Monitoring) HelperImage(ctx context.Context) (string, error) {
-	if w == nil || w.helper == nil || w.helper.engine == nil {
+	if w == nil || w.helper == nil || w.helper.host == nil {
 		return "", errors.New("helper image unavailable")
 	}
 	return w.helper.Image(ctx)
@@ -300,13 +300,14 @@ func (w *Monitoring) manifestChecks(ctx context.Context, m manifest.Manifest) ([
 
 // dockerAnswers reports whether Docker answers now. The heartbeat is sent only while it does.
 func (w *Monitoring) dockerAnswers(ctx context.Context) bool {
-	if w.engine == nil {
+	h, err := agentHost(w.engine)
+	if err != nil {
 		return false
 	}
 	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	var version struct{}
-	return w.engine.Get(dctx, "/version", &version) == nil
+	_, err = h.Version(dctx)
+	return err == nil
 }
 
 // serviceCheck returns the check of a probe against a service name. The name is resolved now; when it cannot be, the check
@@ -375,10 +376,11 @@ func (w *Monitoring) serviceTarget(ctx context.Context, m manifest.Manifest, s m
 // projectServices returns the sorted names of the services of a Compose project that have containers, one-off runs
 // excepted.
 func (w *Monitoring) projectServices(ctx context.Context, project string) ([]string, error) {
-	if w.engine == nil {
-		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
+	h, err := agentHost(w.engine)
+	if err != nil {
+		return nil, err
 	}
-	containers, err := w.engine.InventoryContainers(ctx)
+	containers, err := h.InventoryContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +513,7 @@ func (w *Monitoring) taskFailures(ctx context.Context, now time.Time) (map[strin
 	since := now.Add(-monitor.RestartWindow)
 	out := make(map[string]int, len(bindings))
 	for _, b := range bindings {
-		tasks, err := w.engine.ServiceTasks(tctx, b.ServiceID)
+		tasks, err := w.engine.Cluster().ServiceTasks(tctx, b.ServiceID)
 		if err != nil {
 			return nil, err
 		}

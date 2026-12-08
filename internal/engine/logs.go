@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-func (e *Engine) Open(ctx context.Context, id string, opts logs.OpenOptions) (io.ReadCloser, bool, error) {
+func (e *daemon) Open(ctx context.Context, id string, opts logs.OpenOptions) (io.ReadCloser, bool, error) {
 	var info struct{ Config struct{ Tty bool } }
-	if err := e.Get(ctx, "/containers/"+url.PathEscape(id)+"/json", &info); err != nil {
+	if err := e.get(ctx, "/containers/"+url.PathEscape(id)+"/json", &info); err != nil {
 		return nil, false, err
 	}
 	q := url.Values{"stdout": {"1"}, "stderr": {"1"}, "timestamps": {"1"}, "tail": {strconv.Itoa(opts.Tail)}}
@@ -28,7 +28,7 @@ func (e *Engine) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 	if err != nil {
 		return nil, false, err
 	}
-	client := http.Client{Transport: e.client.Transport}
+	client := http.Client{Transport: e.http.Transport}
 	resp, err := doDocker(&client, req)
 	if err != nil {
 		return nil, false, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
@@ -43,7 +43,7 @@ func (e *Engine) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 // LogTail returns the last lines of a container's stdout and stderr, interleaved in time order, each as
 // "<timestamp> <stdout|stderr> <message>". It keeps the newest lines that fit in maxBytes and reports whether it dropped
 // any. The caller sets the deadline.
-func (e *Engine) LogTail(ctx context.Context, id string, lines, maxBytes int) (string, bool, error) {
+func (e *daemon) LogTail(ctx context.Context, id string, lines, maxBytes int) (string, bool, error) {
 	records, err := logs.Tail(ctx, e, []logs.Identity{{ContainerID: id}}, logs.Options{Tail: lines})
 	if err != nil {
 		return "", false, err

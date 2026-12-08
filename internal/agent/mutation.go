@@ -37,7 +37,8 @@ func OpenDeployment(c Config, e *engine.Engine) (*deploy.Controller, error) {
 	controller := &deploy.Controller{Store: s, Environment: c.Environment, Project: c.Project, Protected: c.Protected, CloudflareURL: c.CloudflareAPIURL, StateDir: c.StateDir}
 	controller.Compose = engine.Compose{Command: c.composeCommand(), Host: dockerHost(c.DockerSocket)}
 	if e != nil {
-		controller.Engine = e
+		controller.Engine = e.Cluster()
+		controller.Hosts = deploy.EngineHosts(e.Hosts())
 	}
 	return controller, nil
 }

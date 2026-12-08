@@ -52,7 +52,7 @@ func networkCheck(ctx context.Context, e *engine.Engine, name string) api.Check 
 		c.Detail = name + ": unavailable"
 		return c
 	}
-	n, err := e.InspectNetwork(ctx, name)
+	n, err := e.Cluster().InspectNetwork(ctx, name)
 	var status *engine.StatusError
 	switch {
 	case errors.As(err, &status) && status.Code == http.StatusNotFound:

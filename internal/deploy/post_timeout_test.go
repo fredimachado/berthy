@@ -44,7 +44,7 @@ func TestPostDeployTimeoutRecordsRecovery(t *testing.T) {
 	oneOff.exits = []int{0, 0, 0}
 	oneOff.versions = []string{"v1", "v2"}
 	f := &postTimeoutEngine{finalCheckEngine: &finalCheckEngine{budgetEngine: base, store: s, oneOff: oneOff}}
-	c := &Controller{Store: s, Engine: f, Environment: "test"}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
 		c.execute(ctx, op, Actor{ID: "a", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "post-timeout", App: "web", Version: digestOfLetter("a"), Manifest: m}})
 	})

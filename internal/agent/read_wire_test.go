@@ -151,7 +151,9 @@ func TestHistoryReadWire(t *testing.T) {
 			wireReadCheck(t, tc.name, f.call("GET", tc.path, tc.token, ""), success.ID, failed.ID)
 		})
 	}
-	f.ctrl.Engine = wireWaitEngine{}
+	engine1 := wireWaitEngine{}
+	f.ctrl.Engine = engine1
+	f.ctrl.Hosts = hostOf(engine1)
 	t.Run("wait-read.golden", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			wireReadCheck(t, "wait-read.golden", f.call("GET", "/wait/api", apReadToken, ""))

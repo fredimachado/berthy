@@ -206,6 +206,10 @@ func (f *budgetEngine) ServiceTasks(ctx context.Context, id string) ([]engine.Se
 	return append(tasks, old), nil
 }
 
+func (f *budgetEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *budgetEngine) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	if id == "c-old" && f.updated && f.healthyAt.IsZero() {
 		live, err := f.boundFake.InspectService(ctx, "old")
@@ -256,7 +260,7 @@ func budgetDeploy(t *testing.T, f *budgetEngine, s *state.Store, req Request) (s
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Controller{Store: s, Engine: f, Environment: "test"}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		done := make(chan struct{})
@@ -699,6 +703,10 @@ type observedCrashEngine struct {
 	seenHealthy bool
 }
 
+func (f *observedCrashEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *observedCrashEngine) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	health, err := f.diagFake.InspectContainerHealth(ctx, id)
 	if id == "c-bad" && err == nil && health == "healthy" {
@@ -732,7 +740,7 @@ func TestDeployUnwindsAHealthyTaskThatThenFails(t *testing.T) {
 				return []engine.ServiceTask{task}
 			}
 			observed := &observedCrashEngine{diagFake: f}
-			c := &Controller{Store: s, Engine: observed, Environment: "test"}
+			c := &Controller{Store: s, Engine: observed, Hosts: hostOf(observed), Environment: "test"}
 			m := webManifest("10s", withStartAttempts(1))
 			var previous state.Release
 			var candidate state.Operation

@@ -212,19 +212,19 @@ func publicOr(err error, fallback Refusal) error {
 }
 
 func (c *Controller) openExecSession(ctx context.Context, s *Session, req session.Request) error {
-	e, ok := c.Engine.(execSessionEngine)
-	if !ok {
-		return errors.New("interactive sessions unavailable")
-	}
-	container, target, err := c.execTarget(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Service: req.Service, Command: req.Command}})
+	target, err := c.execTarget(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Service: req.Service, Command: req.Command}})
 	if err != nil {
 		return publicOr(err, errSessionTarget)
 	}
-	stream, execID, err := e.StartExecSession(s.ctx, container, req.Command, req.TTY)
+	e, ok := target.host.(execSessionEngine)
+	if !ok {
+		return errors.New("interactive sessions unavailable")
+	}
+	stream, execID, err := e.StartExecSession(s.ctx, target.container, req.Command, req.TTY)
 	if err != nil {
 		return errors.New("interactive session unavailable")
 	}
-	s.Target, s.stream = target, stream
+	s.Target, s.stream = target.name, stream
 	s.resize = func(ctx context.Context, size session.Size) error {
 		return e.ResizeExec(ctx, execID, size.Rows, size.Cols)
 	}
@@ -256,7 +256,7 @@ func (s *Session) setSize(ctx context.Context, req session.Request) {
 }
 
 func (c *Controller) openRunSession(ctx context.Context, s *Session, req session.Request) error {
-	e, ok := c.Engine.(runSessionEngine)
+	e, ok := c.agentHostOr().(runSessionEngine)
 	if !ok {
 		return errors.New("interactive sessions unavailable")
 	}
@@ -425,7 +425,7 @@ func (c *Controller) CloseSessions(ctx context.Context) {
 // RemoveOrphanSessions removes the containers of run sessions and of job, backup and restore runs an earlier agent process left behind: a running
 // agent owns neither of an earlier process, whatever state its container is in. Containers of other environments are left alone.
 func (c *Controller) RemoveOrphanSessions(ctx context.Context) error {
-	e, ok := c.Engine.(orphanEngine)
+	e, ok := c.agentHostOr().(orphanEngine)
 	if !ok {
 		return errors.New("session cleanup unavailable")
 	}

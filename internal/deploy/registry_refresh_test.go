@@ -25,7 +25,7 @@ type refreshUpdate struct {
 // refreshEngine is a Docker with some services. A service listed in failures rejects that many updates, and each rejection
 // moves its version on, as another writer would.
 type refreshEngine struct {
-	Engine
+	engineAndHost
 	services map[string]*engine.ServiceSnapshot // by name
 	failures map[string]int
 	updates  []refreshUpdate
@@ -96,7 +96,7 @@ func newRefreshFixtureWithOpener(t *testing.T, open func(string, string, string)
 	}
 	t.Cleanup(func() { s.Close() })
 	f := &refreshFixture{t: t, s: s, engine: &refreshEngine{services: map[string]*engine.ServiceSnapshot{}, failures: map[string]int{}}}
-	f.c = &Controller{Store: s, Engine: f.engine, Environment: "stage"}
+	f.c = &Controller{Store: s, Engine: f.engine, Hosts: hostOf(f.engine), Environment: "stage"}
 	return f
 }
 
@@ -297,6 +297,8 @@ func TestRegistryServicesListsWithoutChangingAnything(t *testing.T) {
 func TestRefreshRegistryAuthWithNoBindingsNeedsNoDocker(t *testing.T) {
 	f := newRefreshFixture(t)
 	f.c.Engine = nil
+	f.c.Hosts = nil
+	f.c.Hosts = nil
 	got, err := f.c.RefreshRegistryAuth(context.Background(), refreshHost)
 	if got != nil || err != nil {
 		t.Fatalf("refresh: %v %v", got, err)
@@ -312,6 +314,8 @@ func TestRefreshRegistryAuthSaysWhenDockerIsUnavailable(t *testing.T) {
 	f.password("REGISTRY_TOKEN", refreshHost, "new")
 	f.app("web", refreshHost+"/acme/web:1", ghcr())
 	f.c.Engine = nil
+	f.c.Hosts = nil
+	f.c.Hosts = nil
 	if _, err := f.c.RefreshRegistryAuth(context.Background(), refreshHost); err == nil || err.Error() != "Docker unavailable" {
 		t.Fatalf("error %v", err)
 	}

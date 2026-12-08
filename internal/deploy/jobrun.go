@@ -22,7 +22,7 @@ type composeJobEngine interface {
 }
 
 // The controller finds this interface by a type assertion, which a changed method of the engine would fail only at run time.
-var _ composeJobEngine = (*engine.Engine)(nil)
+var _ composeJobEngine = engine.Host(nil)
 
 // streamEngine is what a streamed command of an image app needs of Docker: the one-off container calls, and the attach that
 // carries its input and output.
@@ -66,10 +66,10 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 	var se streamEngine
 	var ok bool
 	if streamed {
-		se, ok = c.Engine.(streamEngine)
+		se, ok = c.agentHostOr().(streamEngine)
 		e = se
 	} else {
-		e, ok = c.Engine.(runEngine)
+		e, ok = c.agentHostOr().(runEngine)
 	}
 	if !ok {
 		return jobs.Outcome{}, errors.New("one-off containers unavailable")
@@ -172,7 +172,7 @@ func (c *Controller) jobOutput(ctx context.Context, container string, streamed b
 	if streamed {
 		return c.lastLines(ctx, tail)
 	}
-	de, ok := c.Engine.(diagnosticEngine)
+	de, ok := c.agentHostOr().(diagnosticEngine)
 	if !ok {
 		return ""
 	}
@@ -186,7 +186,7 @@ func (c *Controller) jobOutput(ctx context.Context, container string, streamed b
 // command that runs past its time limit is recorded as timed out and may go on, as may one whose run is cancelled: the outcome's
 // Exec names it. A command that is streamed ends with its stream.
 func (c *Controller) runComposeCommand(ctx context.Context, m manifest.Manifest, job manifest.Job, st jobs.Streams) (jobs.Outcome, error) {
-	e, ok := c.Engine.(composeJobEngine)
+	e, ok := c.agentHostOr().(composeJobEngine)
 	if !ok {
 		return jobs.Outcome{}, errors.New("exec unavailable")
 	}

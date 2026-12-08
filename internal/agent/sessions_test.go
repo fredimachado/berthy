@@ -175,6 +175,7 @@ func newSessionFixtureWithOpener(t *testing.T, protected bool, open func(string,
 	}
 	docker := newSessionDocker()
 	f.ctrl.Engine = docker
+	f.ctrl.Hosts = hostOf(docker)
 	// A session outlives the test unless it is closed: its handler must be done before the store closes.
 	var handlers sync.WaitGroup
 	completed := make(chan struct{}, 64)

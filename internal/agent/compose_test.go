@@ -43,6 +43,7 @@ func TestProtectedComposeDeployAcceptsTaggedImageWithDeployToken(t *testing.T) {
 	f.ctrl.StateDir = f.dir
 	compose := &taggedPostgresCompose{}
 	f.ctrl.Engine, f.ctrl.Compose = compose, compose
+	f.ctrl.Hosts = hostOf(compose)
 	body := `{"app":"db","request_id":"deploy-tagged-postgres","compose_file":"services:\n  postgres:\n    image: postgres:17.2-alpine\n","manifest":{"project":"demo","network":"overlay","apps":{"db":{"kind":"compose","file":"compose.yaml"}}}}`
 	synctest.Test(t, func(t *testing.T) {
 		t.Cleanup(func() { drainApprovalController(t, f.ctrl) })

@@ -59,7 +59,8 @@ func TestRollbackReportsRetiredTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
+	engine1 := &positiveEngine{}
+	c := &Controller{Store: s, Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
 	actor := Actor{ID: "admin", Admin: true}
 	const want = "rollback release is outside retained history; choose a release from kedgr history"
 	req := Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RequestID: "rollback-admission", TargetRelease: current.ID - 2}}
@@ -273,7 +274,8 @@ func TestRetentionPreservesRecoveryAndRollbackSources(t *testing.T) {
 		op := admitRetentionFixture(t, s, fmt.Sprint(i), "restart", "app")
 		finishRetentionFixture(t, s, op, state.Outcome{State: "succeeded"})
 	}
-	c := Controller{Store: s, Engine: &positiveEngine{}, Environment: "test"}
+	engine2 := &positiveEngine{}
+	c := Controller{Store: s, Engine: engine2, Hosts: hostOf(engine2), Environment: "test"}
 	if file, err := c.composeSource(ctx, compose.ID); err != nil || file != "services: {db: {image: alpine}}" {
 		t.Errorf("Compose source = %q, error %v", file, err)
 	}
@@ -319,7 +321,7 @@ func restartMaintenanceFixture(t *testing.T) (*Controller, *recordingObserver, *
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "proj", "environment", "test")
 	e := &positiveEngine{spec: []byte(`{"Name":"app-web","TaskTemplate":{"ContainerSpec":{"Image":"example/app:tag"}},"Mode":{"Replicated":{"Replicas":1}}}`)}
-	c := &Controller{Engine: e, Store: s, Environment: "test", Observer: obs, Log: logger}
+	c := &Controller{Engine: e, Hosts: hostOf(e), Store: s, Environment: "test", Observer: obs, Log: logger}
 	t.Cleanup(func() {
 		if err := c.Drain(context.Background()); err != nil {
 			t.Error(err)

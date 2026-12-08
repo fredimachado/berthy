@@ -29,7 +29,7 @@ func frame(stream byte, payload string) string {
 // way Docker does and hands the hijacked connection to serve.
 type attachServer struct {
 	t       *testing.T
-	engine  *Engine
+	engine  *testDocker
 	mu      sync.Mutex
 	queries []url.Values
 	headers []http.Header
@@ -281,7 +281,7 @@ func TestAttachReportsADockerRefusal(t *testing.T) {
 	if _, _, _, err = e.Attach(attachCtx(t), "bad id/..", false); err == nil {
 		t.Fatal("invalid identifier accepted")
 	}
-	if _, _, _, err = New(filepath.Join(t.TempDir(), "none.sock")).Attach(attachCtx(t), "c1", false); err == nil {
+	if _, _, _, err = testDockerOf(New(filepath.Join(t.TempDir(), "none.sock"), "test")).Attach(attachCtx(t), "c1", false); err == nil {
 		t.Fatal("missing socket accepted")
 	}
 }

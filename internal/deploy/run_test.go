@@ -141,7 +141,7 @@ func runFixtureWithStore(t *testing.T, m manifest.Manifest, s *state.Store) (*Co
 		}
 	}
 	f := newRunFake()
-	return &Controller{Engine: f, Store: s, Environment: "test"}, f, s
+	return &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}, f, s
 }
 
 var runAdmin = Actor{ID: "admin", Admin: true}

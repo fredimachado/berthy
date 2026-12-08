@@ -424,5 +424,12 @@ func inventoryEngine(t *testing.T, handler http.HandlerFunc) *engine.Engine {
 	srv := &http.Server{Handler: handler}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return engine.New(sock)
+	return engine.New(sock, "test")
+}
+
+func TestAppInventoryWithoutDockerIsUnavailable(t *testing.T) {
+	apps, err := appInventory(context.Background(), nil, nil)
+	if err == nil || err.Error() != "Docker unavailable" || apps != nil {
+		t.Fatalf("appInventory without an engine = %v, %v; want no apps and Docker unavailable", apps, err)
+	}
 }

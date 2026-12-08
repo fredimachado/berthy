@@ -50,7 +50,7 @@ func TestPruneAfterManagedIngressIsRemoved(t *testing.T) {
 		{ID: "id-ing-old", RepoDigests: []string{"ing-old"}},
 		{ID: "id-ing-current", RepoDigests: []string{"ing-current"}},
 	}}
-	c := Controller{Store: s, Engine: f}
+	c := Controller{Store: s, Engine: f, Hosts: hostOf(f)}
 	out := c.runOperation(ctx, prune, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "prune"}})
 	if out.State != "succeeded" || len(f.removed) != 2 || f.removed[0] != "ing-current" || f.removed[1] != "ing-old" {
 		t.Fatalf("outcome %+v removed %v", out, f.removed)

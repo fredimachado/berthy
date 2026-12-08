@@ -62,6 +62,9 @@ func logicalInventory(apps []api.App, bindings []state.Binding, ids map[string]s
 	return out
 }
 func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) ([]api.App, error) {
+	if e == nil {
+		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
+	}
 	apps, err := e.Apps(ctx)
 	if err != nil {
 		return nil, err
@@ -102,7 +105,7 @@ func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) (
 	}
 	ids := map[string]string{}
 	for _, b := range bindings {
-		live, err := e.InspectService(ctx, b.Name)
+		live, err := e.Cluster().InspectService(ctx, b.Name)
 		if err != nil {
 			var status *engine.StatusError
 			if errors.As(err, &status) && status.Code == 404 {

@@ -95,6 +95,7 @@ func jobFixtureWithStore(t *testing.T, store *state.Store) (*Controller, *jobFak
 	c, f, _ := runFixtureWithStore(t, m, store)
 	jf := &jobFake{runFake: f}
 	c.Engine = jf
+	c.Hosts = hostOf(jf)
 	return c, jf
 }
 
@@ -449,6 +450,7 @@ func TestOneOffReservesMountsBeforePullingImage(t *testing.T) {
 	c, f := jobFixture(t)
 	docker := &pullBeforeReservationEngine{jobFake: f}
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	called := false
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) {
 		called = true
@@ -467,7 +469,9 @@ func (*panicImageEngine) InspectImage(context.Context, string) (engine.Image, er
 }
 func TestImagePreparationPanicDropsTheLease(t *testing.T) {
 	c, f := jobFixture(t)
-	c.Engine = &panicImageEngine{f}
+	engine1 := &panicImageEngine{f}
+	c.Engine = engine1
+	c.Hosts = hostOf(engine1)
 	finished := 0
 	c.Reserve = func(_ context.Context, claims []state.Claim) ([]state.Claim, error) { return claims, nil }
 	c.FinishReservation = func(_ context.Context, leased, added, eligible []state.Claim) error { finished++; return nil }
@@ -543,7 +547,9 @@ func TestRunJobOfAComposeAppNamesAnExecWhoseStartWasNotAnswered(t *testing.T) {
 		handlers.Wait()
 		_ = os.RemoveAll(dir)
 	}()
-	c.Engine = engine.New(path)
+	engine2 := engine.New(path, "test")
+	c.Engine = engine2.Cluster()
+	c.Hosts = EngineHosts(engine2.Hosts())
 
 	// A run always has its time limit as a deadline; this one is far off, and the cancel ends the run.
 	runCtx, cancel := context.WithCancelCause(context.Background())

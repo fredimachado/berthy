@@ -153,7 +153,7 @@ func TestOperationReasonIsDroppedWhenItIsNotPublic(t *testing.T) {
 	}
 }
 
-type failedComposeNetwork struct{ deploy.Engine }
+type failedComposeNetwork struct{ deployEngineHost }
 
 func (failedComposeNetwork) InspectNetwork(context.Context, string) (engine.Network, error) {
 	return engine.Network{}, errors.New("private Docker diagnostic")
@@ -181,7 +181,8 @@ func TestComposePreflightDiagnosticsAreAvailableOverHTTP(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDiagnosticsFixture(t)
 			ctx := context.Background()
-			c := &deploy.Controller{Store: f.store, Project: "demo", Environment: "lab", StateDir: t.TempDir(), Engine: failedComposeNetwork{}, Compose: unusedComposeRunner{}}
+			engine1 := failedComposeNetwork{}
+			c := &deploy.Controller{Store: f.store, Project: "demo", Environment: "lab", StateDir: t.TempDir(), Engine: engine1, Hosts: hostOf(engine1), Compose: unusedComposeRunner{}}
 			m := manifest.Manifest{Project: "demo", Network: "demo", Apps: map[string]manifest.App{"web": {Kind: "compose", File: "compose.yaml"}}}
 			if tc.registry {
 				m.Registries = map[string]manifest.Registry{"registry.example": {Username: "robot", PasswordSecret: "ABSENT"}}

@@ -143,7 +143,7 @@ func (c *Controller) restoreJob(ctx context.Context, req Request) (manifest.Job,
 	if msg := m.CheckCommandTarget(req.App, req.Role, req.Service); msg != "" {
 		return manifest.Job{}, "", Refusal(msg)
 	}
-	if e, ok := c.Engine.(composeJobEngine); ok && app.Kind == "compose" {
+	if e, ok := c.agentHostOr().(composeJobEngine); ok && app.Kind == "compose" {
 		containers, err := e.ComposeContainers(ctx, m.ComposeProject(c.Environment, req.App))
 		if err != nil {
 			return manifest.Job{}, "", errors.New("containers unavailable")
@@ -364,7 +364,7 @@ func restoresIntoCommand(intents []state.Intent) bool {
 
 // cleanRestore reports whether no partial volume of the operation is left.
 func (c *Controller) cleanRestore(ctx context.Context, intents []state.Intent) bool {
-	de, ok := c.Engine.(restoreCleanupEngine)
+	de, ok := c.agentHostOr().(restoreCleanupEngine)
 	if !ok {
 		return false
 	}

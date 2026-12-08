@@ -52,11 +52,15 @@ func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Sc
 	if e == nil || d == nil || d.Store == nil {
 		return nil
 	}
+	host, err := agentHost(e)
+	if err != nil {
+		return nil
+	}
 	var holder backup.JobHolder
 	if sched != nil {
 		holder = sched
 	}
-	arch := &backup.Archiver{Engine: e, Image: image, Project: c.Project, Env: c.Environment, Log: log}
+	arch := &backup.Archiver{Engine: host, Image: image, Project: c.Project, Env: c.Environment, Log: log}
 	return newBackups(c.Environment, d, arch, holder, log)
 }
 

@@ -179,6 +179,7 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	runner.onDown = func(engine.ComposeRun) { d.imu.Lock(); d.project = nil; d.imu.Unlock() }
 	f.ctrl.Engine, f.ctrl.Compose, f.ctrl.StateDir = d, runner, t.TempDir()
+	f.ctrl.Hosts = hostOf(d)
 	m := withIngress(t, removeApps("api.example.com", "b.example.com"))
 	f.applyIngress("apply", m)
 	tunnelID := f.tunnel().ID
@@ -387,7 +388,9 @@ func (withoutImageMethods) RemoveUnusedImage() {}
 // A destroy needs container inventory and removal only; an engine without image methods still gets its containers cleaned up.
 func TestDestroyCleansContainersOfAnEngineWithoutImageMethods(t *testing.T) {
 	f := newDestroyFixture(t, true)
-	f.ctrl.Engine = withoutImageMethods{f.docker}
+	engine1 := withoutImageMethods{f.docker}
+	f.ctrl.Engine = engine1
+	f.ctrl.Hosts = hostOf(engine1)
 	op := f.destroy("destroy", nil)
 	if op.State != "succeeded" {
 		t.Fatalf("destroy %s: %s", op.State, op.Err)
@@ -648,7 +651,9 @@ func TestDestroyKeepsATunnelThatIsNotClean(t *testing.T) {
 func TestDestroyTunnelWithoutManagedIngressReportsNoManagedTunnel(t *testing.T) {
 	f := newIngressFixture(t)
 	f.ctrl.Project = "demo"
-	f.ctrl.Engine = &destroyDocker{volumeDocker: &volumeDocker{loggedEngine: f.docker, volumes: map[string]string{}}, bound: f.bound}
+	engine2 := &destroyDocker{volumeDocker: &volumeDocker{loggedEngine: f.docker, volumes: map[string]string{}}, bound: f.bound}
+	f.ctrl.Engine = engine2
+	f.ctrl.Hosts = hostOf(engine2)
 	confirm := f.ctrl.id().String()
 	p, err := f.ctrl.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "destroy", Confirm: confirm, Tunnel: true, DryRun: true}})
 	if err != nil || p.Destroy == nil || p.Destroy.Tunnel == nil || p.Destroy.Tunnel.Delete || !reflect.DeepEqual(p.Destroy.Tunnel.Reasons, []string{"no managed tunnel"}) {
@@ -782,6 +787,7 @@ func TestDestroyReadsForeignImagesBeforeRemovingAnything(t *testing.T) {
 			d := &destroyDocker{volumeDocker: &volumeDocker{loggedEngine: base.docker, volumes: map[string]string{}}, bound: base.bound}
 			d.containers = []engine.InventoryContainer{{ID: "helper", Names: []string{"helper"}, ImageID: "image", State: "exited", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": ingressEnv, "kedgr.helper": "probe"}}}
 			base.ctrl.Engine = d
+			base.ctrl.Hosts = hostOf(d)
 			base.calls.reset()
 			reads := 0
 			base.ctrl.Foreign = func(context.Context) (Foreign, error) {

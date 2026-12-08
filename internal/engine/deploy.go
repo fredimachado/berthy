@@ -144,12 +144,12 @@ const (
 	registryDeadline        requestDeadline = "Docker registry request requires a deadline"
 )
 
-func (e *Engine) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, error) {
+func (e *client) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, error) {
 	resp, _, err := e.requestAt(ctx, dockerAPI, method, path, body, auth, limit)
 	return resp, err
 }
 
-func (e *Engine) requestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
+func (e *client) requestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
 	resp, deadline, err := e.sendRequest(ctx, version, method, path, body, auth, limit)
 	if err != nil {
 		return nil, deadline, err
@@ -161,7 +161,7 @@ func (e *Engine) requestAt(ctx context.Context, version, method, path string, bo
 	return resp, deadline, nil
 }
 
-func (e *Engine) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
+func (e *client) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker/"+version+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, fmt.Errorf("invalid Docker request")
@@ -176,13 +176,13 @@ func (e *Engine) sendRequest(ctx context.Context, version, method, path string, 
 	if h != "" {
 		req.Header.Set("X-Registry-Auth", h)
 	}
-	client := e.client
+	client := e.http
 	cutoff, bounded := ctx.Deadline()
 	if limit != clientDeadline {
 		if !bounded {
 			return nil, 0, errors.New(string(limit))
 		}
-		client = &http.Client{Transport: e.client.Transport}
+		client = &http.Client{Transport: e.http.Transport}
 	}
 	deadline := client.Timeout
 	if bounded {
@@ -203,11 +203,11 @@ func (e *Engine) sendRequest(ctx context.Context, version, method, path string, 
 	}
 	return resp, deadline, nil
 }
-func (e *Engine) jsonRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, out any) error {
+func (e *client) jsonRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, out any) error {
 	return e.jsonRequestAt(ctx, dockerAPI, method, path, body, auth, out, clientDeadline)
 }
 
-func (e *Engine) jsonRequestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, out any, limit requestDeadline) error {
+func (e *client) jsonRequestAt(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, out any, limit requestDeadline) error {
 	resp, deadline, err := e.requestAt(ctx, version, method, path, body, auth, limit)
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (e *Engine) jsonRequestAt(ctx context.Context, version, method, path string
 	}
 	return nil
 }
-func (e *Engine) InspectService(ctx context.Context, id string) (ServiceSnapshot, error) {
+func (e *manager) InspectService(ctx context.Context, id string) (ServiceSnapshot, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return ServiceSnapshot{}, err
@@ -249,7 +249,7 @@ func (e *Engine) InspectService(ctx context.Context, id string) (ServiceSnapshot
 func validSpec(s json.RawMessage) bool {
 	return len(s) > 0 && len(s) <= maxDockerResponse && json.Valid(s) && s[0] == '{'
 }
-func (e *Engine) CreateService(ctx context.Context, spec json.RawMessage, auth *RegistryAuth) (string, error) {
+func (e *manager) CreateService(ctx context.Context, spec json.RawMessage, auth *RegistryAuth) (string, error) {
 	if !validSpec(spec) {
 		return "", fmt.Errorf("invalid service spec")
 	}
@@ -257,7 +257,7 @@ func (e *Engine) CreateService(ctx context.Context, spec json.RawMessage, auth *
 	err := e.jsonRequestAt(ctx, dockerAPI, "POST", "/services/create", spec, auth, &x, serviceMutationDeadline)
 	return x.ID, err
 }
-func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *RegistryAuth) error {
+func (e *manager) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *RegistryAuth) error {
 	p, err := pathID(id)
 	if err != nil {
 		return err
@@ -292,14 +292,14 @@ func (e *Engine) UpdateService(ctx context.Context, id string, version uint64, s
 	}
 	return nil
 }
-func (e *Engine) DeleteService(ctx context.Context, id string) error {
+func (e *manager) DeleteService(ctx context.Context, id string) error {
 	p, err := pathID(id)
 	if err != nil {
 		return err
 	}
 	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/services/"+p, nil, nil, nil, serviceMutationDeadline)
 }
-func (e *Engine) InspectNetwork(ctx context.Context, name string) (Network, error) {
+func (e *manager) InspectNetwork(ctx context.Context, name string) (Network, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return Network{}, err
@@ -317,7 +317,7 @@ func refPath(ref string) (string, error) {
 	}
 	return url.PathEscape(ref), nil
 }
-func (e *Engine) ResolveImage(ctx context.Context, ref string, auth *RegistryAuth) (string, error) {
+func (e *daemon) ResolveImage(ctx context.Context, ref string, auth *RegistryAuth) (string, error) {
 	p, err := refPath(ref)
 	if err != nil {
 		return "", err
@@ -331,7 +331,7 @@ func (e *Engine) ResolveImage(ctx context.Context, ref string, auth *RegistryAut
 	}
 	return x.Descriptor.Digest, nil
 }
-func (e *Engine) PullImage(ctx context.Context, ref string, auth *RegistryAuth) error {
+func (e *daemon) PullImage(ctx context.Context, ref string, auth *RegistryAuth) error {
 	if _, err := refPath(ref); err != nil {
 		return err
 	}
@@ -360,7 +360,7 @@ func (e *Engine) PullImage(ctx context.Context, ref string, auth *RegistryAuth) 
 		}
 	}
 }
-func (e *Engine) InspectImage(ctx context.Context, ref string) (Image, error) {
+func (e *daemon) InspectImage(ctx context.Context, ref string) (Image, error) {
 	p, err := refPath(ref)
 	if err != nil {
 		return Image{}, err
@@ -379,7 +379,7 @@ func (e *Engine) InspectImage(ctx context.Context, ref string) (Image, error) {
 	}
 	return image, err
 }
-func (e *Engine) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
+func (e *manager) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
 	if _, err := pathID(serviceID); err != nil {
 		return nil, err
 	}
@@ -446,7 +446,7 @@ func FailedTasksSince(tasks []ServiceTask, since time.Time) int {
 	}
 	return n
 }
-func (e *Engine) InspectContainer(ctx context.Context, id string) (ContainerSnapshot, error) {
+func (e *daemon) InspectContainer(ctx context.Context, id string) (ContainerSnapshot, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return ContainerSnapshot{}, err
@@ -477,7 +477,7 @@ func (e *Engine) InspectContainer(ctx context.Context, id string) (ContainerSnap
 		StartedAt: x.State.StartedAt, FinishedAt: x.State.FinishedAt, ExitCode: x.State.ExitCode, RestartCount: x.RestartCount, Health: health,
 	}, nil
 }
-func (e *Engine) InspectContainerHealth(ctx context.Context, id string) (string, error) {
+func (e *daemon) InspectContainerHealth(ctx context.Context, id string) (string, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return "", err
@@ -520,7 +520,7 @@ const (
 )
 
 // DiagnoseContainer reads a container's state, exit code, out-of-memory flag, error and the last results of its health check.
-func (e *Engine) DiagnoseContainer(ctx context.Context, id string) (ContainerDiagnosis, error) {
+func (e *daemon) DiagnoseContainer(ctx context.Context, id string) (ContainerDiagnosis, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return ContainerDiagnosis{}, err
@@ -561,7 +561,7 @@ func (e *Engine) DiagnoseContainer(ctx context.Context, id string) (ContainerDia
 	}
 	return d, nil
 }
-func (e *Engine) CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error) {
+func (e *daemon) CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error) {
 	if _, err := pathID(name); err != nil {
 		return "", err
 	}
@@ -573,14 +573,14 @@ func (e *Engine) CreateContainer(ctx context.Context, name string, spec json.Raw
 	err := e.jsonRequest(ctx, "POST", "/containers/create?"+q.Encode(), spec, nil, &x)
 	return x.ID, err
 }
-func (e *Engine) StartContainer(ctx context.Context, id string) error {
+func (e *daemon) StartContainer(ctx context.Context, id string) error {
 	p, err := pathID(id)
 	if err != nil {
 		return err
 	}
 	return e.jsonRequest(ctx, "POST", "/containers/"+p+"/start", nil, nil, nil)
 }
-func (e *Engine) StopContainer(ctx context.Context, id string, seconds int) error {
+func (e *daemon) StopContainer(ctx context.Context, id string, seconds int) error {
 	p, err := pathID(id)
 	if err != nil {
 		return err
@@ -604,7 +604,7 @@ func (e *Engine) StopContainer(ctx context.Context, id string, seconds int) erro
 // stopMargin is the time StopContainer allows Docker beyond the grace it was given, to kill the container and answer.
 const stopMargin = 10 * time.Second
 
-func (e *Engine) WaitContainer(ctx context.Context, id string) (int, error) {
+func (e *daemon) WaitContainer(ctx context.Context, id string) (int, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return 0, err
@@ -629,7 +629,7 @@ func (e *Engine) WaitContainer(ctx context.Context, id string) (int, error) {
 
 // RemoveContainer removes a container, stopping it first if it runs: the backup helpers are throwaway and must go even when
 // their work failed half-way.
-func (e *Engine) RemoveContainer(ctx context.Context, id string) error {
+func (e *daemon) RemoveContainer(ctx context.Context, id string) error {
 	p, err := pathID(id)
 	if err != nil {
 		return err
@@ -690,7 +690,7 @@ func demux(r io.Reader, stdout, stderr io.Writer, limit int64) error {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-func (e *Engine) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
+func (e *daemon) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return nil, err
@@ -702,7 +702,7 @@ func (e *Engine) ContainerLogs(ctx context.Context, id string) ([]byte, error) {
 	defer resp.Body.Close()
 	return dockerOutput(resp.Body)
 }
-func (e *Engine) Exec(ctx context.Context, id string, command []string) (ExecResult, error) {
+func (e *daemon) Exec(ctx context.Context, id string, command []string) (ExecResult, error) {
 	var out bytes.Buffer
 	_, code, err := e.exec(ctx, id, command, func(r io.Reader) error {
 		o, err := dockerOutput(r)
@@ -718,7 +718,7 @@ func (e *Engine) Exec(ctx context.Context, id string, command []string) (ExecRes
 // ExecDiscard runs a command in a container like Exec, but reads the command's output and throws it away, so a command
 // that prints a great deal still returns its exit code. Memory use does not depend on the amount of output. ctx must have
 // a deadline.
-func (e *Engine) ExecDiscard(ctx context.Context, id string, command []string) (int, error) {
+func (e *daemon) ExecDiscard(ctx context.Context, id string, command []string) (int, error) {
 	_, code, err := e.exec(ctx, id, command, func(r io.Reader) error { return dockerStream(r, io.Discard, -1) })
 	return code, err
 }
@@ -731,7 +731,7 @@ func (e *Engine) ExecDiscard(ctx context.Context, id string, command []string) (
 // the command stopped taking is an error only when the command exited 0, since a non-zero exit code says more. ctx must have a
 // deadline. execID names the exec once it was created, also with an error: a start that failed may have reached Docker, and
 // Docker cannot stop an exec, so one whose wait ended early, such as at ctx's deadline, may still run.
-func (e *Engine) ExecStream(ctx context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (exit int, tail string, execID string, err error) {
+func (e *daemon) ExecStream(ctx context.Context, id string, command []string, stdin io.Reader, stdout io.Writer, tailMax int) (exit int, tail string, execID string, err error) {
 	buf := NewTailBuffer(tailMax)
 	if stdout == nil {
 		stdout = buf
@@ -765,7 +765,7 @@ func (e *Engine) ExecStream(ctx context.Context, id string, command []string, st
 // container needs OpenStdin and StdinOnce. err is the failure of start, of stdout, or of a stdin that cannot be read; inErr is
 // a stdin that the container stopped taking, which only the exit code (Wait on the container) can judge. ctx must have a
 // deadline.
-func (e *Engine) AttachStream(ctx context.Context, id string, stdin io.Reader, stdout io.Writer, tailMax int, start func() error) (tail string, inErr, err error) {
+func (e *daemon) AttachStream(ctx context.Context, id string, stdin io.Reader, stdout io.Writer, tailMax int, start func() error) (tail string, inErr, err error) {
 	s, err := e.AttachSession(ctx, id)
 	if err != nil {
 		return "", nil, err
@@ -829,7 +829,7 @@ func (s *sourceReader) Read(p []byte) (int, error) {
 }
 
 // execExitCodeWhenSet is ExecExitCode for an exec whose output has just ended: Docker records the exit code a moment later.
-func (e *Engine) execExitCodeWhenSet(ctx context.Context, execID string) (int, error) {
+func (e *daemon) execExitCodeWhenSet(ctx context.Context, execID string) (int, error) {
 	var err error
 	for range 50 {
 		var code int
@@ -878,7 +878,7 @@ func (t *TailBuffer) String() string {
 
 // exec creates an exec in a container, starts it, hands the output stream to consume, and returns the exec's id and exit code.
 // The id is returned once the exec was created, also with an error: a start that failed may have reached Docker.
-func (e *Engine) exec(ctx context.Context, id string, command []string, consume func(io.Reader) error) (string, int, error) {
+func (e *daemon) exec(ctx context.Context, id string, command []string, consume func(io.Reader) error) (string, int, error) {
 	execID, err := e.createExec(ctx, id, command, false, false)
 	if err != nil {
 		return "", 0, err
@@ -898,7 +898,7 @@ func (e *Engine) exec(ctx context.Context, id string, command []string, consume 
 
 // createExec creates an exec in a container and returns its id, ready to be put in a path. It always attaches stdout and
 // stderr; stdin and a terminal are the caller's choice.
-func (e *Engine) createExec(ctx context.Context, containerID string, command []string, stdin, tty bool) (string, error) {
+func (e *client) createExec(ctx context.Context, containerID string, command []string, stdin, tty bool) (string, error) {
 	p, err := pathID(containerID)
 	if err != nil {
 		return "", err
@@ -926,7 +926,7 @@ func (e *Engine) createExec(ctx context.Context, containerID string, command []s
 }
 
 // ExecExitCode is the exit code of a finished exec. An exec that still runs is an error.
-func (e *Engine) ExecExitCode(ctx context.Context, execID string) (int, error) {
+func (e *daemon) ExecExitCode(ctx context.Context, execID string) (int, error) {
 	p, err := pathID(execID)
 	if err != nil {
 		return 0, err
@@ -946,7 +946,7 @@ func (e *Engine) ExecExitCode(ctx context.Context, execID string) (int, error) {
 
 // ExecRunning reports whether an exec still runs. Docker answers 404 for an exec it no longer holds, which removing its
 // container leaves, and that exec has ended. An answer without a running state is an error, never an exec that ended.
-func (e *Engine) ExecRunning(ctx context.Context, execID string) (bool, error) {
+func (e *daemon) ExecRunning(ctx context.Context, execID string) (bool, error) {
 	p, err := pathID(execID)
 	if err != nil {
 		return false, err
@@ -964,22 +964,22 @@ func (e *Engine) ExecRunning(ctx context.Context, execID string) (bool, error) {
 	}
 	return *status.Running, nil
 }
-func (e *Engine) InventoryImages(ctx context.Context) ([]InventoryImage, error) {
+func (e *daemon) InventoryImages(ctx context.Context) ([]InventoryImage, error) {
 	var x []InventoryImage
 	err := e.jsonRequest(ctx, "GET", "/images/json?all=1", nil, nil, &x)
 	return x, err
 }
-func (e *Engine) InventoryContainers(ctx context.Context) ([]InventoryContainer, error) {
+func (e *daemon) InventoryContainers(ctx context.Context) ([]InventoryContainer, error) {
 	var x []InventoryContainer
 	err := e.jsonRequest(ctx, "GET", "/containers/json?all=1", nil, nil, &x)
 	return x, err
 }
-func (e *Engine) InventoryServices(ctx context.Context) ([]InventoryService, error) {
+func (e *manager) InventoryServices(ctx context.Context) ([]InventoryService, error) {
 	var x []InventoryService
 	err := e.jsonRequest(ctx, "GET", "/services", nil, nil, &x)
 	return x, err
 }
-func (e *Engine) RemoveImageRef(ctx context.Context, ref string) error {
+func (e *daemon) RemoveImageRef(ctx context.Context, ref string) error {
 	if !strings.Contains(ref, "@sha256:") {
 		return fmt.Errorf("immutable image reference required")
 	}
@@ -992,7 +992,7 @@ func (e *Engine) RemoveImageRef(ctx context.Context, ref string) error {
 
 // RemoveUnusedImage removes ref, an image ID or a name:tag. It does not force the removal, so Docker refuses an image
 // that a container uses.
-func (e *Engine) RemoveUnusedImage(ctx context.Context, ref string) error {
+func (e *daemon) RemoveUnusedImage(ctx context.Context, ref string) error {
 	p, err := refPath(ref)
 	if err != nil {
 		return err
@@ -1002,7 +1002,7 @@ func (e *Engine) RemoveUnusedImage(ctx context.Context, ref string) error {
 
 // ImportImage creates the image repo:tag from archive, a tar of its root filesystem, with the Dockerfile instructions in
 // changes applied. Docker reports a failed import in its progress stream, which is read to the end.
-func (e *Engine) ImportImage(ctx context.Context, repo, tag string, changes []string, archive []byte) error {
+func (e *daemon) ImportImage(ctx context.Context, repo, tag string, changes []string, archive []byte) error {
 	if _, err := refPath(repo + ":" + tag); err != nil {
 		return err
 	}
@@ -1053,7 +1053,7 @@ type ContainerDetail struct {
 }
 
 // InspectContainerDetail returns the settings of a container that the agent's own containers are checked against.
-func (e *Engine) InspectContainerDetail(ctx context.Context, id string) (ContainerDetail, error) {
+func (e *daemon) InspectContainerDetail(ctx context.Context, id string) (ContainerDetail, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return ContainerDetail{}, err

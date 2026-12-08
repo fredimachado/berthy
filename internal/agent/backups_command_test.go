@@ -13,13 +13,12 @@ import (
 	"time"
 
 	"kedgr/internal/api"
-	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 )
 
 // commandEngine is the Docker side of a Compose service's exec: it plays the dump and the restore commands.
 type commandEngine struct {
-	deploy.Engine
+	deployEngineHost
 	mu     sync.Mutex
 	dump   string // what the command writes to its standard output
 	exit   int
@@ -51,6 +50,7 @@ func commandRig(t *testing.T) (*backupRig, *commandEngine) {
 	g := newBackupRig(t)
 	e := &commandEngine{dump: "PGDMP the dump"}
 	g.ctrl.Engine = e
+	g.ctrl.Hosts = hostOf(e)
 	withDump := strings.Replace(backupManifest(g.url), `"backups":{`, `"backups":{"dump":{"app":"files","service":"db","command":["pg_dump","-Fc"],"destination":"offsite"},`, 1)
 	recordAppRelease(t, g.store, "r-files-2", "files", withDump)
 	return g, e

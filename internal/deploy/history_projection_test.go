@@ -69,7 +69,7 @@ func TestPruneUsesAnEvictedOneOffReceipt(t *testing.T) {
 	e := &archivedHookEngine{pruneEngine: &pruneEngine{runtimeEngine: &runtimeEngine{}}, containers: map[string]engine.ContainerSnapshot{
 		"hook": {ID: "hook", Labels: labels}, "foreign": {ID: "foreign", Labels: labels},
 	}}
-	c := Controller{Store: s, Engine: e, Environment: "test"}
+	c := Controller{Store: s, Engine: e, Hosts: hostOf(e), Environment: "test"}
 	ctx := t.Context()
 	actor := Actor{Admin: true}
 	req := Request{DeployRequest: api.DeployRequest{Kind: "prune"}}
@@ -132,7 +132,8 @@ func TestRemoveUsesEvictedComposeTargets(t *testing.T) {
 	if err := s.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: newComposeDocker(), Environment: "test"}
+	engine1 := newComposeDocker()
+	c := Controller{Store: s, Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
 	for _, tc := range []struct {
 		id      string
 		volumes bool

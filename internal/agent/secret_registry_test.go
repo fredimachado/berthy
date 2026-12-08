@@ -19,7 +19,7 @@ import (
 
 // secretDocker is a Docker with one service, api-web, that runs an image of ghcr.io.
 type secretDocker struct {
-	deploy.Engine
+	deployEngineHost
 	spec    json.RawMessage
 	updates []engine.RegistryAuth
 }
@@ -60,7 +60,7 @@ func newSecretFixture(t *testing.T) *secretFixture {
 	t.Cleanup(func() { s.Close() })
 	f := &secretFixture{t: t, s: s, docker: &secretDocker{spec: json.RawMessage(`{"Name":"api-web","TaskTemplate":{"ContainerSpec":{"Image":"ghcr.io/acme/api:1"}}}`)}}
 	cfg := Config{Project: "demo", Environment: "lab", Tokens: []Token{{Name: "alice", Digest: Digest(apAdminToken), Scope: "admin"}}}
-	f.h = NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Engine: f.docker, Store: s, Environment: "lab"})
+	f.h = NewDeploymentHandler(cfg, nil, nil, &deploy.Controller{Engine: f.docker, Hosts: hostOf(f.docker), Store: s, Environment: "lab"})
 	return f
 }
 

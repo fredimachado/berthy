@@ -18,7 +18,7 @@ import (
 )
 
 type hookEngine struct {
-	Engine
+	engineAndHost
 	calls       []string
 	specs       []json.RawMessage
 	exits       []int
@@ -100,7 +100,7 @@ func hookFixture(t *testing.T) (*Controller, *hookEngine, string, preparedPlan) 
 		t.Fatal(err)
 	}
 	f := &hookEngine{store: s, op: op.ID}
-	c := &Controller{Engine: f, Store: s, Environment: "stage"}
+	c := &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "stage"}
 	p := preparedPlan{Image: "registry/app@sha256:pinned", NetworkID: "overlay", Env: []string{"TOKEN=secret"}, Request: Request{DeployRequest: api.DeployRequest{App: "app", Manifest: manifest.Manifest{Project: "proj", Apps: map[string]manifest.App{"app": {}}}}}}
 	return c, f, op.ID, p
 }
@@ -449,6 +449,7 @@ func TestRecoveryStopsTheContainerOfEveryAttempt(t *testing.T) {
 	}
 	r := &recoveringEngine{hookEngine: f, stopped: map[string]bool{}}
 	c.Engine = r
+	c.Hosts = hostOf(r)
 	if err := c.recoverHooks(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -468,6 +469,7 @@ func TestRecoveryRefusesAContainerOfAnotherProject(t *testing.T) {
 	}
 	r := &recoveringEngine{hookEngine: f, stopped: map[string]bool{}, project: "blog"}
 	c.Engine = r
+	c.Hosts = hostOf(r)
 	err := c.recoverHooks(context.Background(), id)
 	if err == nil || err.Error() != "one-off recovery ownership mismatch" || len(r.stopped) != 0 {
 		t.Fatalf("recovery: %v, stopped %v", err, r.stopped)

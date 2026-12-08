@@ -33,7 +33,7 @@ func TestServiceTasksParseFailureDetails(t *testing.T) {
 	}
 }
 
-func inspectEngine(t *testing.T, path, body string) *Engine {
+func inspectEngine(t *testing.T, path, body string) *testDocker {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path {
@@ -42,7 +42,7 @@ func inspectEngine(t *testing.T, path, body string) *Engine {
 		fmt.Fprint(w, body)
 	}))
 	t.Cleanup(s.Close)
-	return &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	return testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 }
 
 func TestInspectContainerHealthRequiresRunning(t *testing.T) {
@@ -63,7 +63,7 @@ func TestInspectContainerHealthRequiresRunning(t *testing.T) {
 				fmt.Fprint(w, `{"State":`+tc.state+`}`)
 			}))
 			defer s.Close()
-			e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+			e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 			got, err := e.InspectContainerHealth(context.Background(), "c1")
 			if err != nil || got != tc.want {
 				t.Fatalf("health = %q, %v; want %q", got, err, tc.want)
@@ -125,7 +125,7 @@ func TestLogTailInterleavesStreamsAndCapsBytes(t *testing.T) {
 		}
 	}))
 	defer s.Close()
-	e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 	text, truncated, err := e.LogTail(context.Background(), "c1", 200, 64<<10)
 	if err != nil || truncated {
 		t.Fatalf("tail %q %v: %v", text, truncated, err)
@@ -153,7 +153,7 @@ func TestLogTailKeepsNewerEvidenceAfterLongLine(t *testing.T) {
 		fmt.Fprint(w, body)
 	}))
 	defer s.Close()
-	e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 	text, truncated, err := e.LogTail(context.Background(), "c1", 200, 64<<10)
 	if err != nil || !truncated || text != "2026-11-16T10:00:01Z stdout after\n" {
 		t.Fatalf("tail %q truncated %v: %v", text, truncated, err)
@@ -170,7 +170,7 @@ func TestLogTailReportsDockerDaemonError(t *testing.T) {
 		fmt.Fprint(w, body)
 	}))
 	defer s.Close()
-	e := &Engine{client: &http.Client{Transport: rewriteTransport{base: s.URL}}}
+	e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 	text, truncated, err := e.LogTail(context.Background(), "c1", 200, 64<<10)
 	if err != nil || truncated || !strings.Contains(text, " stderr Docker daemon error: log reader failed\n") {
 		t.Fatalf("tail %q truncated %v: %v", text, truncated, err)

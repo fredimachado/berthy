@@ -94,7 +94,8 @@ func restoreController(t *testing.T, r *fakeRestorer) *Controller {
 }
 
 func restoreControllerWithStore(r *fakeRestorer, s *state.Store) *Controller {
-	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &positiveEngine{}, Store: s, Environment: "test", Restorer: r}
+	engine1 := &positiveEngine{}
+	return &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test", Restorer: r}
 }
 
 var restoreAdmin = Actor{ID: "admin", Name: "ops", Admin: true}
@@ -308,6 +309,7 @@ func interruptedRestore(t *testing.T, docker *restoreDocker, label func(opID str
 	// The worker stays blocked, as the worker of a dead agent does, until the test ends.
 	c := restoreControllerWithStore(r, openDurableStore(t))
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +370,7 @@ func TestRestoreRecoveryKeepsVolumeAndClaimsAndOnlyRemovesItsHelper(t *testing.T
 		{ID: "other-env", Labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.helper": "restore"}},
 	}}
 	calls := 0
-	c := Controller{Store: s, Engine: docker, Project: "shop", Environment: "test", Reserve: func(context.Context, []state.Claim) ([]state.Claim, error) { calls++; return nil, nil }, FinishReservation: func(context.Context, []state.Claim, []state.Claim, []state.Claim) error { calls++; return nil }}
+	c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker), Project: "shop", Environment: "test", Reserve: func(context.Context, []state.Claim) ([]state.Claim, error) { calls++; return nil, nil }, FinishReservation: func(context.Context, []state.Claim, []state.Claim, []state.Claim) error { calls++; return nil }}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +397,8 @@ func TestRestoreRecoveryKeepsClaimWhenVolumeIsAbsent(t *testing.T) {
 	if err = s.RecordIntent(ctx, op.ID, state.Intent{Ordinal: 1, Kind: restoreKind, Desired: []byte(`{"into":"new"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	c := Controller{Store: s, Engine: &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}}}
+	engine2 := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}}
+	c := Controller{Store: s, Engine: engine2, Hosts: hostOf(engine2)}
 	if err = c.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -439,6 +442,7 @@ func TestARestoreThatJournaledItsSuccessIsNotUndoneByRecovery(t *testing.T) {
 	docker := &restoreDocker{positiveEngine: &positiveEngine{}, volumes: map[string]map[string]string{}}
 	c := restoreControllerWithStore(r, openDurableStore(t))
 	c.Engine = docker
+	c.Hosts = hostOf(docker)
 	ctx := context.Background()
 	// The worker ran to the end of the restore and died before it recorded the outcome.
 	op, _, err := c.Store.Admit(ctx, state.Admission{RequestID: "r1", ActorID: "admin", ActorName: "ops", Kind: "restore", PublicRequest: []byte(`{"restore_key":"k","restore_into":"restored-1"}`)})

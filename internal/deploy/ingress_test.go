@@ -176,7 +176,7 @@ func newIngressFixtureWithStore(t *testing.T, s *state.Store) *ingressFixture {
 	t.Cleanup(srv.Close)
 	bound := &boundFake{}
 	docker := &loggedEngine{updatableFake: updatableFake{bound}, calls: calls}
-	ctrl := &Controller{Engine: docker, Store: s, Project: ingressID.Project, Environment: ingressEnv, CloudflareURL: srv.URL + "/client/v4", rolloutHold: zeroTestRolloutHold()}
+	ctrl := &Controller{Engine: docker, Hosts: hostOf(docker), Store: s, Project: ingressID.Project, Environment: ingressEnv, CloudflareURL: srv.URL + "/client/v4", rolloutHold: zeroTestRolloutHold()}
 	// The hostnames of the fixture's apps lead nowhere, and a test must not ask the real network for them.
 	ctrl.Outside = &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("no network in tests")
@@ -736,7 +736,7 @@ func (f *ingressFixture) connectorReleases() int {
 // outageEngine fails the connector's service writes while down is set, as Docker would when the connector cannot be
 // started or updated. Everything else reaches the wrapped engine.
 type outageEngine struct {
-	Engine
+	engineAndHost
 	down *atomic.Bool
 }
 
@@ -744,21 +744,23 @@ func (e outageEngine) CreateService(ctx context.Context, spec json.RawMessage, a
 	if e.down.Load() && specName(spec) == "demo-test-ingress-connector" {
 		return "", &engine.StatusError{Code: 500}
 	}
-	return e.Engine.CreateService(ctx, spec, auth)
+	return e.engineAndHost.CreateService(ctx, spec, auth)
 }
 
 func (e outageEngine) UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *engine.RegistryAuth) error {
 	if e.down.Load() && specName(spec) == "demo-test-ingress-connector" {
 		return &engine.StatusError{Code: 500}
 	}
-	return e.Engine.UpdateService(ctx, id, version, spec, auth)
+	return e.engineAndHost.UpdateService(ctx, id, version, spec, auth)
 }
 
 // connectorOutage makes the fixture's connector writes fail while the returned switch is set. Call it before the
 // fixture runs anything.
 func connectorOutage(f *ingressFixture) *atomic.Bool {
 	down := &atomic.Bool{}
-	f.ctrl.Engine = outageEngine{Engine: f.ctrl.Engine, down: down}
+	engine1 := outageEngine{engineAndHost: f.ctrl.Engine.(engineAndHost), down: down}
+	f.ctrl.Engine = engine1
+	f.ctrl.Hosts = hostOf(engine1)
 	return down
 }
 

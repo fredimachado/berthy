@@ -99,7 +99,8 @@ func TestServiceSpecLogDriverIsByteStable(t *testing.T) {
 func TestDeployGivesNewServicesDefaultLogRotation(t *testing.T) {
 	s := openStore(t)
 	pe := &positiveEngine{}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: loggingDockerSpecs{dockerSpecs{pe}, "json-file", nil}, Store: s, Environment: "test"}
+	engine1 := loggingDockerSpecs{dockerSpecs{pe}, "json-file", nil}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "first", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +118,8 @@ func TestDeployGivesNewServicesDefaultLogRotation(t *testing.T) {
 func TestDeployReplacesLogRotationWithTheRolesLogging(t *testing.T) {
 	s := openStore(t)
 	pe := &positiveEngine{}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: loggingDockerSpecs{dockerSpecs{pe}, "json-file", nil}, Store: s, Environment: "test"}
+	engine2 := loggingDockerSpecs{dockerSpecs{pe}, "json-file", nil}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}
 	withLogging := dockerManifest(nil)
 	r := withLogging.Apps["web"].Roles["web"]
 	r.Logging = &manifest.Logging{Driver: "json-file", Options: map[string]string{"max-size": "50m", "max-file": "5"}}
@@ -146,7 +148,8 @@ func TestDeployReplacesLogRotationWithTheRolesLogging(t *testing.T) {
 func TestDeployFailsWithoutTheDaemonLogDriver(t *testing.T) {
 	s := openStore(t)
 	pe := &positiveEngine{}
-	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: loggingDockerSpecs{dockerSpecs{pe}, "", errors.New("daemon down")}, Store: s, Environment: "test"}
+	engine3 := loggingDockerSpecs{dockerSpecs{pe}, "", errors.New("daemon down")}
+	c := Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine3, Hosts: hostOf(engine3), Store: s, Environment: "test"}
 	op, _, err := admit(t, &c, context.Background(), Actor{ID: "admin"}, Request{DeployRequest: api.DeployRequest{RequestID: "no-driver", App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: dockerManifest(nil)}})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +169,8 @@ func TestDeployFailsWithoutTheDaemonLogDriver(t *testing.T) {
 func TestUpdateSetsAndRemovesTheRolesLogDriver(t *testing.T) {
 	s := openStore(t)
 	pe := &positiveEngine{}
-	c := Controller{Engine: loggingDockerSpecs{dockerSpecs{pe}, "", nil}, Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+	engine4 := loggingDockerSpecs{dockerSpecs{pe}, "", nil}
+	c := Controller{Engine: engine4, Hosts: hostOf(engine4), Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	withLogging := dockerManifest(nil)
 	r := withLogging.Apps["web"].Roles["web"]
 	r.Logging = &manifest.Logging{Driver: "json-file", Options: map[string]string{"max-size": "50m", "max-file": "5"}}
@@ -242,7 +246,8 @@ func TestAdoptionPlanNamesTheLogRotationItWillChange(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := Controller{Engine: loggingPositive{&positiveEngine{spec: adoptedService(t, tc.live, tc.daemon)}, "json-file", nil}, Environment: "test"}
+			engine5 := loggingPositive{&positiveEngine{spec: adoptedService(t, tc.live, tc.daemon)}, "json-file", nil}
+			c := Controller{Engine: engine5, Hosts: hostOf(engine5), Environment: "test"}
 			p, _, err := c.planAdoption(context.Background(), adoptionRequest(adopted))
 			if err != nil {
 				t.Fatal(err)
@@ -257,7 +262,8 @@ func TestAdoptionPlanNamesTheLogRotationItWillChange(t *testing.T) {
 func TestAdoptionPlanFailsWithoutTheDaemonLogDriver(t *testing.T) {
 	one := 1
 	role := manifest.Role{Service: "existing", Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}
-	c := Controller{Engine: loggingPositive{&positiveEngine{spec: adoptedService(t, role, "json-file")}, "", errors.New("daemon down")}, Environment: "test"}
+	engine6 := loggingPositive{&positiveEngine{spec: adoptedService(t, role, "json-file")}, "", errors.New("daemon down")}
+	c := Controller{Engine: engine6, Hosts: hostOf(engine6), Environment: "test"}
 	if _, _, err := c.planAdoption(context.Background(), adoptionRequest(role)); err == nil {
 		t.Fatal("adoption planned without the daemon's log driver")
 	}

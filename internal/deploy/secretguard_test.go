@@ -21,7 +21,7 @@ func TestGuardSeesAFixedComposeVolume(t *testing.T) {
 		t.Run(tc.volume, func(t *testing.T) {
 			docker := newComposeDocker()
 			docker.volumes = map[string]bool{tc.volume: true}
-			c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+			c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 			m := composeApp(false)
 			a := m.Apps["db"]
 			a.Env.Secret = []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}
@@ -37,7 +37,7 @@ func TestGuardSeesAFixedComposeVolume(t *testing.T) {
 func TestGuardRefusesWhatItCannotEstablish(t *testing.T) {
 	docker := newComposeDocker()
 	docker.volumes = nil
-	c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+	c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 	m := composeApp(false)
 	a := m.Apps["db"]
 	a.Env.Secret = []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}
@@ -70,7 +70,7 @@ func TestGuardRefusesAForeignComposeProject(t *testing.T) {
 func TestGuardAllowsAReaderWithNoExistingFixedVolume(t *testing.T) {
 	docker := newComposeDocker()
 	docker.volumes = map[string]bool{}
-	c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+	c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 	m := composeApp(false)
 	a := m.Apps["db"]
 	a.Env.Secret = []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}
@@ -93,7 +93,7 @@ func TestGuardSeesContainersServicesAndLabelledVolumes(t *testing.T) {
 		{"image service", &composeDocker{positiveEngine: &positiveEngine{spec: []byte(`{}`)}}, "image", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Controller{Store: openStore(t), Engine: tc.docker, Environment: "test"}
+			c := &Controller{Store: openStore(t), Engine: tc.docker, Hosts: hostOf(tc.docker), Environment: "test"}
 			m := composeApp(false)
 			a := m.Apps["db"]
 			a.Kind = tc.kind
@@ -144,7 +144,7 @@ func TestGuardRefusesFailedInventories(t *testing.T) {
 	for _, fail := range []string{"containers", "projects", "volumes", "service", "foreign"} {
 		t.Run(fail, func(t *testing.T) {
 			docker := &brokenGuardEngine{composeDocker: newComposeDocker(), fail: fail}
-			c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+			c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 			m := composeApp(false)
 			a := m.Apps["db"]
 			a.Env.Secret = []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}
@@ -168,7 +168,7 @@ func TestGuardRefusesFailedInventories(t *testing.T) {
 func TestGuardSeesImageReaderVolumeWithoutDeployment(t *testing.T) {
 	docker := newComposeDocker()
 	docker.volumes = map[string]bool{"shop-test_data": true}
-	c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+	c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 	m := manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"db": {Kind: "image", Env: manifest.Env{Secret: []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}}, Roles: map[string]manifest.Role{"web": {Volumes: []string{"data:/data"}}}}}}
 	finding, err := c.GuardSecret(context.Background(), "PASS", &Submitted{Manifest: m})
 	if err != nil || finding == nil || finding.App != "db" || finding.Volume != "shop-test_data" {
@@ -189,7 +189,7 @@ func TestGuardInspectsImageRoleServiceName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			docker := &boundFake{}
 			docker.add("service-id", json.RawMessage(`{"Name":"`+tc.want+`"}`))
-			c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+			c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 			m := manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"db": {Kind: "image", Env: manifest.Env{Secret: []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}}, Roles: map[string]manifest.Role{"web": {Service: tc.override}}}}}
 			finding, err := c.GuardSecret(context.Background(), "PASS", &Submitted{Manifest: m})
 			if err != nil || finding == nil || finding.App != "db" || finding.Volume != "" || !reflect.DeepEqual(docker.inspected, tc.inspected) {
@@ -211,7 +211,7 @@ func TestGuardChecksBothImageServiceNamesWhenAbsentOrUnavailable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docker := &boundFake{failures: tc.failures}
-			c := &Controller{Store: openStore(t), Engine: docker, Environment: "test"}
+			c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Environment: "test"}
 			m := manifest.Manifest{Project: "shop", Apps: map[string]manifest.App{"db": {Kind: "image", Env: manifest.Env{Secret: []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}}, Roles: map[string]manifest.Role{"web": {Service: "existing-service"}}}}}
 			finding, err := c.GuardSecret(context.Background(), "PASS", &Submitted{Manifest: m})
 			if finding != nil || (err != nil) != tc.wantErr {

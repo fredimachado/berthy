@@ -6,7 +6,7 @@ import (
 )
 
 // ContainerEnv returns private container configuration; callers must not expose it.
-func (e *Engine) ContainerEnv(ctx context.Context, id string) ([]string, error) {
+func (e *daemon) ContainerEnv(ctx context.Context, id string) ([]string, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return nil, err

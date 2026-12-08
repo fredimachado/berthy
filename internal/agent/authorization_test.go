@@ -14,12 +14,11 @@ import (
 	"time"
 
 	"kedgr/internal/api"
-	"kedgr/internal/deploy"
 	"kedgr/internal/manifest"
 )
 
 // untouchedEngine is an engine no test may reach: every call dereferences a nil interface and panics, which fails the test.
-type untouchedEngine struct{ deploy.Engine }
+type untouchedEngine struct{ deployEngineHost }
 
 // callers are the fixture's tokens with what POST authorization reports about each.
 var callers = []struct {
@@ -189,7 +188,9 @@ func TestAuthorizationQueryAgreesWithAdmission(t *testing.T) {
 			for _, protection := range []string{"none", "config", "manifest"} {
 				t.Run(fmt.Sprintf("%s/recreate=%t/%s", c.name, allowRecreate, protection), func(t *testing.T) {
 					f := newApprovalFixture(t, protection == "config", nil)
-					f.ctrl.Engine = gateEngine{}
+					engine1 := gateEngine{}
+					f.ctrl.Engine = engine1
+					f.ctrl.Hosts = hostOf(engine1)
 					f.observeTerminal()
 					t.Cleanup(func() { drainApprovalController(t, f.ctrl) })
 					manifestProtected := protection == "manifest"
@@ -213,7 +214,9 @@ func TestAuthorizationQueryAgreesWithAdmission(t *testing.T) {
 
 func TestAuthorizationQueryChangesNothing(t *testing.T) {
 	f := newApprovalFixture(t, true, nil)
-	f.ctrl.Engine = untouchedEngine{}
+	engine2 := untouchedEngine{}
+	f.ctrl.Engine = engine2
+	f.ctrl.Hosts = hostOf(engine2)
 	beforeApprovals, beforeAudit, beforeFree := sideEffects(t, f)
 	beforeOps, beforeRows, beforeUse := stateRows(t, f)
 	for _, c := range callers {
@@ -275,7 +278,9 @@ func TestAuthorizationQueryRefusesWhatItCannotAnswer(t *testing.T) {
 // leaves nothing behind. A member left out still means false.
 func TestAuthorizationQueryRefusesANullBoolean(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
-	f.ctrl.Engine = untouchedEngine{}
+	engine3 := untouchedEngine{}
+	f.ctrl.Engine = engine3
+	f.ctrl.Hosts = hostOf(engine3)
 	beforeApprovals, beforeAudit, beforeFree := sideEffects(t, f)
 	beforeOps, beforeRows, beforeUse := stateRows(t, f)
 	const invalid = `{"code":"bad_request","message":"invalid request"}` + "\n"

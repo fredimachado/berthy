@@ -87,12 +87,11 @@ type Engine interface {
 	UpdateService(context.Context, string, uint64, json.RawMessage, *engine.RegistryAuth) error
 	DeleteService(context.Context, string) error
 	InspectNetwork(context.Context, string) (engine.Network, error)
-	ResolveImage(context.Context, string, *engine.RegistryAuth) (string, error)
-	PullImage(context.Context, string, *engine.RegistryAuth) error
-	InspectImage(context.Context, string) (engine.Image, error)
 	ServiceTasks(context.Context, string) ([]engine.ServiceTask, error)
-	InspectContainerHealth(context.Context, string) (string, error)
 }
+
+var _ Engine = engine.Cluster(nil)
+
 type Foreign struct {
 	Claims  map[state.Claim]bool
 	Images  map[string]bool
@@ -113,10 +112,13 @@ type Controller struct {
 	FinishReservation func(context.Context, []state.Claim, []state.Claim, []state.Claim) error
 	Foreign           func(context.Context) (Foreign, error)
 	Log               *slog.Logger
-	Engine            Engine
-	Store             *state.Store
-	Environment       string
-	Network           string
+	// Engine is the cluster's Swarm manager API.
+	Engine Engine
+	// Hosts is the Docker host of each server. Nil means host work fails as Docker unavailable.
+	Hosts       Hosts
+	Store       *state.Store
+	Environment string
+	Network     string
 	// Project is the project this hosted environment belongs to. A deploy or an apply of a manifest of another project is
 	// refused. Empty means no check, which only tests build.
 	Project   string
@@ -699,7 +701,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	c.recoverMu.Lock()
 	defer c.recoverMu.Unlock()
 	ctx = context.WithValue(ctx, recoveringKey{}, true)
-	if c.Store == nil || c.Engine == nil {
+	if c.Store == nil || c.engine() == nil {
 		return errors.New("recovery unavailable")
 	}
 	op, err := c.Store.Active(ctx)
@@ -941,7 +943,7 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if json.Unmarshal(i.Receipt, &receipt) != nil || receipt.ID == "" {
 			return errors.New("missing service observation")
 		}
-		live, err := c.Engine.InspectService(ctx, i.Name)
+		live, err := c.engine().InspectService(ctx, i.Name)
 		if err != nil {
 			return finalRolloutFailure("final verification unavailable")
 		}
@@ -962,10 +964,10 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if err != nil {
 			return err
 		}
-		if err = healthyOnce(ctx, c.Engine, live.ID, i.Generation, spec.Mode.Replicated.Replicas, uptime); err != nil {
+		if err = healthyOnce(ctx, c.rollout(), live.ID, i.Generation, spec.Mode.Replicated.Replicas, uptime); err != nil {
 			return finalRolloutFailure("final health verification failed")
 		}
-		if err = waitDrain(ctx, c.Engine, live.ID, i.Generation); err != nil {
+		if err = waitDrain(ctx, c.rollout(), live.ID, i.Generation); err != nil {
 			return finalRolloutFailure("final drain verification failed")
 		}
 		if i.Kind == "update" && updateHasTasks(i.Before) && live.UpdateStatus.State != "completed" {
@@ -1212,7 +1214,7 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 	if count != 1 {
 		return schemaRevert{}, errBadRevertCommand
 	}
-	if c.Engine == nil {
+	if c.engine() == nil {
 		return schemaRevert{}, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name.
 	}
 	p, err := c.prepareExecution(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Manifest: source.Manifest}}, Plan{Image: source.Image})
@@ -1390,7 +1392,7 @@ func (c *Controller) reportClaimCleanup(ctx context.Context, err error) {
 
 // absentClaims reports names Docker confirms are gone; an inspection failure keeps a claim.
 func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []state.Claim {
-	if c.Engine == nil {
+	if c.engine() == nil {
 		return nil
 	}
 	var gone []state.Claim
@@ -1400,20 +1402,20 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 		absent := false
 		switch claim.Kind {
 		case state.ClaimService:
-			_, err := c.Engine.InspectService(ctx, claim.Name)
+			_, err := c.engine().InspectService(ctx, claim.Name)
 			absent = serviceMissing(err)
 		case state.ClaimNetwork:
-			_, err := c.Engine.InspectNetwork(ctx, claim.Name)
+			_, err := c.engine().InspectNetwork(ctx, claim.Name)
 			absent = statusIs(err, 404)
 		case state.ClaimVolume:
-			if e, ok := c.Engine.(interface {
+			if e, ok := c.agentHostOr().(interface {
 				VolumeExists(context.Context, string) (bool, error)
 			}); ok {
 				exists, err := e.VolumeExists(ctx, claim.Name)
 				absent = err == nil && !exists
 			}
 		case state.ClaimComposeProject:
-			if e, ok := c.Engine.(composeEngine); ok {
+			if e, ok := c.agentHostOr().(composeEngine); ok {
 				containers, err := e.ComposeContainers(ctx, claim.Name)
 				if err == nil && len(containers) == 0 {
 					if !projectsRead {

@@ -79,7 +79,8 @@ func TestResolveRecoveryDryRunShowsStepsWithoutEnvironment(t *testing.T) {
 func TestResolveRecoveryReleasesLockForRecover(t *testing.T) {
 	s := openDurableStore(t)
 	op := stuckOperation(t, s)
-	c := Controller{Engine: &positiveEngine{}, Store: s}
+	engine1 := &positiveEngine{}
+	c := Controller{Engine: engine1, Hosts: hostOf(engine1), Store: s}
 	ctx := context.Background()
 	report, err := c.ResolveRecovery(ctx, Actor{ID: "admin", Name: "admin", Remote: "10.0.0.2:4000", Admin: true}, op.ID, "service deleted outside kedgr", false)
 	if err != nil || !report.Resolved {
@@ -104,7 +105,8 @@ func TestResolveRecoveryReleasesLockForRecover(t *testing.T) {
 func TestRecoverAndResolveWaitForEachOther(t *testing.T) {
 	s := openDurableStore(t)
 	op := stuckOperation(t, s)
-	c := &Controller{Engine: &positiveEngine{spec: json.RawMessage(`{"Name":"foreign"}`)}, Store: s}
+	engine2 := &positiveEngine{spec: json.RawMessage(`{"Name":"foreign"}`)}
+	c := &Controller{Engine: engine2, Hosts: hostOf(engine2), Store: s}
 	calls := map[string]func() error{
 		"recover": func() error { return c.Recover(context.Background()) },
 		"resolve": func() error {

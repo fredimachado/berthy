@@ -96,6 +96,10 @@ func (f *finalReasonEngine) ServiceTasks(context.Context, string) ([]engine.Serv
 	return []engine.ServiceTask{{ServiceID: "id", ContainerID: "container", State: "running", DesiredState: "running", Slot: 1, Labels: spec.TaskTemplate.ContainerSpec.Labels}}, nil
 }
 
+func (f *finalReasonEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *finalReasonEngine) InspectContainerHealth(context.Context, string) (string, error) {
 	return "healthy", nil
 }
@@ -111,7 +115,7 @@ func TestOperationExposesFinalVerificationReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openIngressStoreWithOpener(t, state.Open)
 			f := &finalReasonEngine{store: s, foreign: tc.foreign}
-			c := &deploy.Controller{Store: s, Engine: f, Environment: "lab"}
+			c := &deploy.Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "lab"}
 			one := 1
 			m := manifest.Manifest{Project: "demo", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web", Roles: map[string]manifest.Role{"web": {Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}}}}}
 			synctest.Test(t, func(t *testing.T) {

@@ -60,15 +60,20 @@ type subscription struct {
 // environment, or when it belongs to a Compose project, which Kedgr does not label. A service event names no labels, so every
 // service event is kept. The hub only wakes readers early: each reader still decides what is its own.
 func NewEventHub(e *Engine) *EventHub {
+	hs := e.Hosts()
+	agent, err := hs.Host(hs.AgentServer())
 	h := &EventHub{
 		open: func(ctx context.Context, since time.Time) (EventStream, error) {
-			return e.Events(ctx, since, EventFilterWatched)
+			if err != nil {
+				return nil, err
+			}
+			return agent.Events(ctx, since, EventFilterWatched)
 		},
 		keep: func(ev Event) bool {
 			return ev.Type != "container" || ev.Attributes["kedgr.environment"] != "" || ev.Attributes["com.docker.compose.project"] != ""
 		},
 	}
-	e.hub = h
+	e.manager.hub = h
 	return h
 }
 
@@ -197,11 +202,22 @@ func (h *EventHub) Watch(match func(Event) bool) (<-chan Event, func()) {
 // Watch subscribes to Docker's events through the engine's hub. An engine without a hub gives a channel that never fires, so
 // the caller falls back on polling.
 func (e *Engine) Watch(match func(Event) bool) (<-chan Event, func()) {
-	if e == nil || e.hub == nil {
+	if e == nil {
 		return nil, func() {}
 	}
-	return e.hub.Watch(match)
+	return e.manager.Watch(match)
 }
 
 // EventsLive reports whether the engine's event feed is open now.
-func (e *Engine) EventsLive() bool { return e != nil && e.hub.Live() }
+func (e *Engine) EventsLive() bool { return e != nil && e.manager.EventsLive() }
+
+// Watch subscribes to Docker's events through the manager's hub; without one it gives a channel that never fires.
+func (m *manager) Watch(match func(Event) bool) (<-chan Event, func()) {
+	if m == nil || m.hub == nil {
+		return nil, func() {}
+	}
+	return m.hub.Watch(match)
+}
+
+// EventsLive reports whether the manager's event feed is open now.
+func (m *manager) EventsLive() bool { return m != nil && m.hub.Live() }

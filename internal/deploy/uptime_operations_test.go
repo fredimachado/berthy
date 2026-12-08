@@ -80,6 +80,10 @@ func (f *uptimeRuntimeEngine) ServiceTasks(context.Context, string) ([]engine.Se
 	return []engine.ServiceTask{task}, nil
 }
 
+func (f *uptimeRuntimeEngine) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {
+	return f.InspectContainerHealth(ctx, t.ContainerID)
+}
+
 func (f *uptimeRuntimeEngine) InspectContainerHealth(_ context.Context, id string) (string, error) {
 	if f.health != nil {
 		return f.health(), nil
@@ -120,8 +124,8 @@ func TestUptimeRestartAllowsAllReplacementBatches(t *testing.T) {
 			prior := seedUptimeRelease(t, s, m, boundBinding("existing", "id"))
 			spec := uptimeRuntimeSpec(prior.ID, `["NONE"]`, "")
 			spec = json.RawMessage(strings.Replace(string(spec), `"Replicas":1}}}`, `"Replicas":3}},"UpdateConfig":{"Parallelism":`+strconv.Itoa(tc.parallelism)+`}}`, 1))
-			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec}, replicaStarts: tc.ready, uptime: 3 * time.Minute}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: spec}, replicaStarts: tc.ready, uptime: 3 * time.Minute}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
 				start := time.Now()
@@ -170,8 +174,8 @@ func TestCommandHealthOperationsAllowReplacementBatches(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec}, replicaStarts: tc.ready}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: spec}, replicaStarts: tc.ready}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
 				start := time.Now()
@@ -253,8 +257,8 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 				if !tc.valid {
 					check = `["CMD","/.kedgr/kedgr","probe","uptime","` + tc.duration + `"]`
 				}
-				f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, check, mounts)}}
-				c := &Controller{Store: s, Engine: f, Environment: "test"}
+				f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, check, mounts)}}
+				c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 				one := 1
 				var op state.Operation
 				var out state.Outcome
@@ -280,8 +284,8 @@ func TestManagedUptimeMountPolicy(t *testing.T) {
 		role := app.Roles["web"]
 		role.Service = "existing"
 		app.Roles["web"] = role
-		f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, spec: uptimeRuntimeSpec("old", `["CMD","/.kedgr/kedgr","probe","uptime","20s"]`, `,"Mounts":[`+probeBindJSON+`]`)}}
-		c := &Controller{Engine: f, Environment: "test"}
+		f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, spec: uptimeRuntimeSpec("old", `["CMD","/.kedgr/kedgr","probe","uptime","20s"]`, `,"Mounts":[`+probeBindJSON+`]`)}}
+		c := &Controller{Engine: f, Hosts: hostOf(f), Environment: "test"}
 		_, err := c.Plan(context.Background(), Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Adopt: true, App: "web", Manifest: m}})
 		if err == nil || err.Error() != "unsafe or incompatible adoption service" || f.taskReads != 0 || f.updates != 0 || f.execs != 0 {
 			t.Fatalf("adoption returned %v, task reads %d, updates %d, execs %d", err, f.taskReads, f.updates, f.execs)
@@ -294,8 +298,8 @@ func TestUptimeRestartUsesAppliedStartupBudget(t *testing.T) {
 		t.Run(caller.String(), func(t *testing.T) {
 			s := openDurableStore(t)
 			prior := seedUptimeRelease(t, s, uptimeManifest("3m", "5m"), boundBinding("existing", "id"))
-			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, `["NONE"]`, "")}, uptime: 3 * time.Minute}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, `["NONE"]`, "")}, uptime: 3 * time.Minute}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
 				want := 7 * time.Minute
@@ -329,8 +333,8 @@ func TestRestartAfterAdoptionWaitsForRetainedDockerHealth(t *testing.T) {
 		delete(service, "Labels")
 		delete(container, "Labels")
 	})
-	f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec}}
-	c := &Controller{Store: s, Engine: f, Environment: "test"}
+	f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: spec}}
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 	threshold := "20s"
 	role.Health = &manifest.Health{Uptime: &threshold}
 	req := adoptionRequest(role)
@@ -415,8 +419,8 @@ func TestWaitUsesAppliedRoleUptime(t *testing.T) {
 			m.Apps["web"].Roles["aux"] = dockerManifest(nil).Apps["web"].Roles["web"]
 			prior := seedUptimeRelease(t, s, m, state.Binding{App: "web", Role: tc.role, Name: "existing", ServiceID: "id"})
 			spec := uptimeRuntimeSpec(prior.ID, tc.check, "")
-			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec}}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			f := &uptimeRuntimeEngine{runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: spec}}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				task := runningTask("worker", prior.ID)
@@ -494,11 +498,11 @@ func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
 				tasks = onService("id", stale, current)
 			}
 			f := &uptimeRuntimeEngine{
-				runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: spec},
+				runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: spec},
 				tasks:         tasks,
 				health:        func() string { return "healthy" },
 			}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			t.Run("wait", func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -510,7 +514,8 @@ func TestAdoptedWaitAndExecSelectCurrentTasks(t *testing.T) {
 				})
 			})
 			t.Run("exec", func(t *testing.T) {
-				container, _, err := c.execTarget(t.Context(), Request{DeployRequest: api.DeployRequest{App: "web", Command: []string{"true"}}})
+				target, err := c.execTarget(t.Context(), Request{DeployRequest: api.DeployRequest{App: "web", Command: []string{"true"}}})
+				container := target.container
 				if tc.wantExec != "" {
 					if err == nil || err.Error() != tc.wantExec {
 						t.Fatalf("exec returned %q, %v, want %q", container, err, tc.wantExec)
@@ -532,10 +537,10 @@ func TestExecSelectsMatureUptimeTask(t *testing.T) {
 			s := openStore(t)
 			prior := seedUptimeRelease(t, s, uptimeManifest("20s", "1m"), boundBinding("existing", "id"))
 			f := &uptimeRuntimeEngine{
-				runtimeEngine: runtimeEngine{Engine: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, tc.check, "")},
+				runtimeEngine: runtimeEngine{engineAndHost: &boundFake{}, store: s, spec: uptimeRuntimeSpec(prior.ID, tc.check, "")},
 				health:        func() string { return tc.health },
 			}
-			c := &Controller{Store: s, Engine: f, Environment: "test"}
+			c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
 			synctest.Test(t, func(t *testing.T) {
 				now := time.Now()
 				young, mature := runningTask("young", prior.ID), runningTask("mature", prior.ID)

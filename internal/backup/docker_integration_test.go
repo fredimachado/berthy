@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,13 +30,19 @@ const (
 	itestImage = "alpine:3.20"
 )
 
-func itestEngine(t *testing.T) *engine.Engine {
+// itestEngine is the Docker host of the daemon at KEDGR_DOCKER_SOCKET.
+func itestEngine(t *testing.T) engine.Host {
 	t.Helper()
 	socket := os.Getenv("KEDGR_DOCKER_SOCKET")
 	if socket == "" {
 		t.Skip("KEDGR_DOCKER_SOCKET is not set")
 	}
-	return engine.New(socket)
+	hosts := engine.New(socket, "test").Hosts()
+	h, err := hosts.Host(hosts.AgentServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 func itestCtx(t *testing.T) context.Context {
@@ -56,7 +61,7 @@ func randomName(prefix string) string {
 // spyEngine records what the archiver asks Docker to create, and inspects each container that it created, as Docker made
 // it, just before it starts.
 type spyEngine struct {
-	*engine.Engine
+	engine.Host
 	mu       sync.Mutex
 	specs    []json.RawMessage
 	inspects []engine.ContainerDetail
@@ -66,7 +71,7 @@ func (s *spyEngine) CreateContainer(ctx context.Context, name string, spec json.
 	s.mu.Lock()
 	s.specs = append(s.specs, spec)
 	s.mu.Unlock()
-	return s.Engine.CreateContainer(ctx, name, spec)
+	return s.Host.CreateContainer(ctx, name, spec)
 }
 
 func (s *spyEngine) StartContainer(ctx context.Context, id string) error {
@@ -77,12 +82,12 @@ func (s *spyEngine) StartContainer(ctx context.Context, id string) error {
 	s.mu.Lock()
 	s.inspects = append(s.inspects, d)
 	s.mu.Unlock()
-	return s.Engine.StartContainer(ctx, id)
+	return s.Host.StartContainer(ctx, id)
 }
 
 // buildHelperImage builds the agent as a static binary and imports it as a one-file image, as the agent does for its
 // helper, and returns the image reference.
-func buildHelperImage(t *testing.T, ctx context.Context, e *engine.Engine) string {
+func buildHelperImage(t *testing.T, ctx context.Context, e engine.Host) string {
 	t.Helper()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
@@ -126,7 +131,7 @@ type mount struct {
 }
 
 // shell runs script in an alpine container as root, without network, and returns what it printed.
-func shell(t *testing.T, ctx context.Context, e *engine.Engine, mounts []mount, script string) string {
+func shell(t *testing.T, ctx context.Context, e engine.Host, mounts []mount, script string) string {
 	t.Helper()
 	var ms []any
 	for _, m := range mounts {
@@ -190,22 +195,24 @@ find . ! -type l -exec stat -c '%n %Y' {} + | sort
 find . -type l -exec sh -c 'for l; do echo "$l -> $(readlink "$l")"; done' sh {} + | sort
 `
 
-func listing(t *testing.T, ctx context.Context, e *engine.Engine, volume string) string {
+func listing(t *testing.T, ctx context.Context, e engine.Host, volume string) string {
 	t.Helper()
 	return shell(t, ctx, e, []mount{{volume, "/v", true}}, listScript)
 }
 
 // leftovers returns the containers that carry the label key=value.
-func leftovers(t *testing.T, ctx context.Context, e *engine.Engine, label string) []string {
+func leftovers(t *testing.T, ctx context.Context, e engine.Host, label string) []string {
 	t.Helper()
-	var cs []struct{ ID string }
-	filters, _ := json.Marshal(map[string][]string{"label": {label}})
-	if err := e.Get(ctx, "/containers/json?all=1&filters="+url.QueryEscape(string(filters)), &cs); err != nil {
+	key, value, _ := strings.Cut(label, "=")
+	cs, err := e.InventoryContainers(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var ids []string
 	for _, c := range cs {
-		ids = append(ids, c.ID)
+		if v, ok := c.Labels[key]; ok && v == value {
+			ids = append(ids, c.ID)
+		}
 	}
 	return ids
 }
@@ -214,7 +221,7 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	e := itestEngine(t)
 	ctx := itestCtx(t)
 	image := buildHelperImage(t, ctx, e)
-	spy := &spyEngine{Engine: e}
+	spy := &spyEngine{Host: e}
 	a := &Archiver{Engine: spy, Image: func(context.Context) (string, error) { return image, nil }, Env: itestEnv, Log: testMessageLogger(func(s string) { t.Log("helper log:", s) })}
 
 	var made []string
@@ -328,8 +335,8 @@ func TestIntegrationArchiveAndRestoreAVolume(t *testing.T) {
 	if got != want {
 		t.Fatalf("the restored volume differs\n--- source\n%s\n--- restored\n%s", want, got)
 	}
-	var vol struct{ Labels map[string]string }
-	if err = e.Get(ctx, "/volumes/"+dst, &vol); err != nil || vol.Labels["kedgr.itest"] != "restored" {
+	vol, err := e.InspectVolume(ctx, dst)
+	if err != nil || vol.Labels["kedgr.itest"] != "restored" {
 		t.Errorf("restored volume labels %v %v", vol.Labels, err)
 	}
 	if ids := leftovers(t, ctx, e, "kedgr.helper=restore"); len(ids) != 0 {

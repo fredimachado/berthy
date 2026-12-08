@@ -38,7 +38,8 @@ func needsKedgr(err error) bool {
 func TestAgentRefusesAManifestNewerThanItsRelease(t *testing.T) {
 	stampAgent(t, "v0.8.0")
 	s := openStore(t)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine1 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine1, Hosts: hostOf(engine1), Store: s, Environment: "test"}
 	ctx := context.Background()
 	actor := Actor{ID: "admin", Admin: true}
 
@@ -67,7 +68,8 @@ func TestAgentRefusesAManifestNewerThanItsRelease(t *testing.T) {
 func TestAgentSkipsTheVersionCheckInADevelopmentBuild(t *testing.T) {
 	stampAgent(t, "dev")
 	s := openStore(t)
-	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine2 := &boundFake{}
+	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: engine2, Hosts: hostOf(engine2), Store: s, Environment: "test"}
 	ctx := context.Background()
 	actor := Actor{ID: "admin", Admin: true}
 
@@ -109,7 +111,8 @@ func TestRollbackDoesNotCheckTheStoredManifest(t *testing.T) {
 	s := openStore(t)
 	seedStoredRelease(t, s, "older", keepDigest("a"), newerManifest())
 	seedStoredRelease(t, s, "current", keepDigest("b"), dockerManifest(nil))
-	c := &Controller{Engine: &boundFake{}, Store: s, Environment: "test"}
+	engine3 := &boundFake{}
+	c := &Controller{Engine: engine3, Hosts: hostOf(engine3), Store: s, Environment: "test"}
 
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "back", App: "web", Kind: "rollback", DryRun: true}}); err != nil {
 		t.Fatalf("rollback plan: %v", err)

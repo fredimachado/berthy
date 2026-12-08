@@ -38,7 +38,7 @@ var destroyTunnelWait = time.Minute
 const maxTunnelReasons = 10
 
 // destroyEngine is the part of the Docker API a destroy uses for containers. The Engine of a Controller may implement it;
-// without it a destroy has no containers to remove. The images a destroy prunes go through inventoryEngine.
+// without it a destroy has no containers to remove. The images a destroy prunes go through serviceInventory and hostInventory.
 type destroyEngine interface {
 	InventoryContainers(context.Context) ([]engine.InventoryContainer, error)
 	RemoveContainer(context.Context, string) error
@@ -190,7 +190,7 @@ func (c *Controller) destroyFor(ctx context.Context, actor Actor, req Request) (
 		return nil, err
 	}
 	// Helpers, one-offs and images.
-	if de, ok := c.Engine.(destroyEngine); ok {
+	if de, ok := c.agentHostOr().(destroyEngine); ok {
 		containers, err := de.InventoryContainers(ctx)
 		if err != nil {
 			return nil, errors.New("container inventory unavailable")
@@ -208,7 +208,7 @@ func (c *Controller) destroyFor(ctx context.Context, actor Actor, req Request) (
 				d.plan.OneOffs = append(d.plan.OneOffs, containerName(ctr))
 			}
 		}
-		if _, ok := c.Engine.(inventoryEngine); ok {
+		if _, _, ok := c.inventories(); ok {
 			d.foreignImages, err = c.foreignImages(ctx)
 			if err != nil {
 				return nil, err
@@ -432,7 +432,7 @@ func (c *Controller) sweepClaims(ctx context.Context) error {
 // removeContainersAndImages removes the helper and one-off containers and the images
 // Kedgr acquired that nothing uses. It reports what it keeps.
 func (c *Controller) removeContainersAndImages(ctx context.Context, d *destruction, step func(string)) state.Outcome {
-	de, ok := c.Engine.(destroyEngine)
+	de, ok := c.agentHostOr().(destroyEngine)
 	if !ok {
 		return state.Outcome{State: "succeeded"}
 	}
@@ -458,7 +458,7 @@ func (c *Controller) removeContainersAndImages(ctx context.Context, d *destructi
 			step("removed container " + containerName(ctr))
 		}
 	}
-	if _, ok := c.Engine.(inventoryEngine); ok {
+	if _, _, ok := c.inventories(); ok {
 		removed, failure := c.pruneNowWithForeign(ctx, d.foreignImages)
 		for _, ref := range removed {
 			step("removed image " + ref)
