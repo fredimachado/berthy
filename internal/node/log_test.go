@@ -78,6 +78,44 @@ func TestNodeLogsNoSecrets(t *testing.T) {
 	}
 }
 
+// TestNodeLogsOnlyKnownMethods sends requests whose method carries a marker, with and without the token. HTTP allows any
+// token as a method, so the log names only the methods the node knows and "other" for the rest.
+func TestNodeLogsOnlyKnownMethods(t *testing.T) {
+	d := scopedDocker(t)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	for _, c := range []struct {
+		method, token string
+		status        int
+	}{
+		{"S3CR3T", "", http.StatusUnauthorized},
+		{"S3CR3T", bearer(testToken), http.StatusForbidden},
+		{"get", bearer(testToken), http.StatusForbidden},
+	} {
+		r := httptest.NewRequest(c.method, "/v1.44/containers/json", nil)
+		if c.token != "" {
+			r.Header.Set("Authorization", c.token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r.WithContext(logctx.With(r.Context(), logger)))
+		if w.Code != c.status {
+			t.Fatalf("%s: %d %s, want %d", c.method, w.Code, w.Body, c.status)
+		}
+	}
+	var methods []any
+	for line := range strings.Lines(buf.String()) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		methods = append(methods, record["method"])
+	}
+	if want := []any{"other", "other", "other"}; !slices.Equal(methods, want) || strings.Contains(buf.String(), "S3CR3T") {
+		t.Fatalf("logged methods %v, want %v:\n%s", methods, want, buf.String())
+	}
+}
+
 // jsonEqual compares two decoded JSON records by their encoding.
 func jsonEqual(t *testing.T, a, b map[string]any) bool {
 	t.Helper()

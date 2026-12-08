@@ -182,12 +182,22 @@ func decodeOne(r io.Reader, v any) bool {
 // refuse answers a refusal the node makes and logs one line: the fault, the method and, once a route matched, the route's
 // segments. It never logs a path ID, a body, a header or the token.
 func refuse(w http.ResponseWriter, r *http.Request, status int, fault nodeproto.Fault) {
-	attrs := []any{"fault", string(fault), "method", r.Method}
+	attrs := []any{"fault", string(fault), "method", methodName(r.Method)}
 	if route, ok := r.Context().Value(routeKey{}).(string); ok {
 		attrs = append(attrs, "route", route)
 	}
 	logctx.From(r.Context(), nil).Warn("node refused a request", attrs...)
 	writeJSON(w, status, nodeproto.ErrorBody{Fault: fault})
+}
+
+// methodName is method as the node logs it: HTTP allows any token as a method, so only the methods the node knows are
+// logged by name, and any other as "other".
+func methodName(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete:
+		return method
+	}
+	return "other"
 }
 
 // routeKey carries the name of the route a request matched, or of the node's own endpoint, in its context.
@@ -209,13 +219,13 @@ func routeName(route nodeproto.Route) string {
 // logAnswer logs an answer the node gave or forwarded, at debug level: the method, the route and the status.
 func logAnswer(r *http.Request, status int) {
 	route, _ := r.Context().Value(routeKey{}).(string) // set on every request the node answers past the match
-	logctx.From(r.Context(), nil).Debug("node answered a request", "method", r.Method, "route", route, "status", status)
+	logctx.From(r.Context(), nil).Debug("node answered a request", "method", methodName(r.Method), "route", route, "status", status)
 }
 
 // logUnreachable logs that Docker could not be read for a request, in fixed text: the transport's error can name the path.
 func logUnreachable(r *http.Request) {
 	route, _ := r.Context().Value(routeKey{}).(string) // set on every request the node answers past the match
-	logctx.From(r.Context(), nil).Warn("node cannot read Docker", "method", r.Method, "route", route)
+	logctx.From(r.Context(), nil).Warn("node cannot read Docker", "method", methodName(r.Method), "route", route)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
