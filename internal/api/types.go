@@ -88,6 +88,9 @@ type Replica struct {
 	// ExitCode is the exit code of an exited Compose container, read from its status. Nil for a running replica, or when the
 	// status does not say.
 	ExitCode *int `json:"exit_code,omitempty"`
+	// Server names the server that runs the replica. It is empty while Swarm has not placed the task on a node, or when the
+	// task's node has left the cluster.
+	Server string `json:"server,omitempty"`
 	// Local is true when the container was inspected on this node. It is not part of the API.
 	Local bool `json:"-"`
 }

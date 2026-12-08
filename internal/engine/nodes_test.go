@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"kedgr/internal/api"
 	"net/http"
@@ -190,13 +192,76 @@ func TestAppsKeepsAPendingTaskBesideARunningReplica(t *testing.T) {
 	if running.ContainerID != "c1" || running.Health != "healthy" || running.RestartCount == nil || *running.RestartCount != 2 {
 		t.Errorf("running replica %+v; want c1 with its details", running)
 	}
-	if pending.State != "pending" || pending.ContainerID != "" || pending.Health != "unknown" || pending.RestartCount != nil {
-		t.Errorf("pending replica %+v; want it kept, with no container and no details", pending)
+	if running.Server != "agent" {
+		t.Errorf("running replica's server %q; want the agent's, agent", running.Server)
+	}
+	if pending.State != "pending" || pending.ContainerID != "" || pending.Health != "unknown" || pending.RestartCount != nil || pending.Server != "" {
+		t.Errorf("pending replica %+v; want it kept, with no server, no container and no details", pending)
 	}
 	if n := d.asked("/v1.44/containers/c1/json"); n != 1 {
 		t.Errorf("c1 inspected %d times; want once", n)
 	}
 	if n := d.asked("/v1.44/containers//json"); n != 0 {
 		t.Errorf("an empty container ID was inspected %d times", n)
+	}
+}
+
+func TestAppsNamesEachReplicasServer(t *testing.T) {
+	d := &recordedDocker{bodies: map[string]string{
+		"/v1.44/containers/json": `[{"Id":"c1","Labels":{"com.docker.swarm.task.id":"T1"}},` +
+			`{"Id":"k1","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
+		"/v1.44/services": `[{"ID":"web-id","Spec":{"Name":"web","Mode":{"Replicated":{"Replicas":3}}}}]`,
+		"/v1.44/tasks": `[{"ID":"T1","ServiceID":"web-id","NodeID":"n1","DesiredState":"running","Status":{"State":"running","ContainerStatus":{"ContainerID":"c1"}}},` +
+			`{"ID":"T2","ServiceID":"web-id","NodeID":"n2","DesiredState":"running","Status":{"State":"running","ContainerStatus":{"ContainerID":"c2"}}},` +
+			`{"ID":"T3","ServiceID":"web-id","NodeID":"n9","DesiredState":"running","Status":{"State":"running","ContainerStatus":{"ContainerID":"c3"}}}]`,
+		"/v1.44/info": `{"Swarm":{"NodeID":"n1"}}`,
+		// n9 ran T3 and has left the cluster.
+		"/v1.44/nodes": `[{"ID":"n1","Description":{"Hostname":"box"},"Spec":{"Role":"manager"}},` +
+			`{"ID":"n2","Description":{"Hostname":"w2"},"Spec":{"Role":"worker","Labels":{"kedgr.server":"api2"}}}]`,
+		"/v1.44/containers/c1/json": `{"State":{}}`,
+		"/v1.44/containers/k1/json": `{"State":{}}`,
+	}}
+	apps, err := d.engine().Apps(context.Background())
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("apps %+v, %v; want shop and web", apps, err)
+	}
+	servers := map[string]string{}
+	for _, a := range apps {
+		for _, role := range a.Roles {
+			for _, r := range role.Replicas {
+				servers[a.Ref.Kind+":"+cmp.Or(r.TaskID, r.ContainerID)] = r.Server
+			}
+		}
+	}
+	want := map[string]string{"swarm:T1": "agent", "swarm:T2": "api2", "swarm:T3": "", "compose:k1": "agent"}
+	if !reflect.DeepEqual(servers, want) {
+		t.Fatalf("servers by replica %v; want %v", servers, want)
+	}
+	if n := d.asked("/v1.44/nodes"); n != 1 {
+		t.Errorf("nodes listed %d times; want once", n)
+	}
+	for _, c := range []string{"c2", "c3"} {
+		if n := d.asked("/v1.44/containers/" + c + "/json"); n != 0 {
+			t.Errorf("%s, which runs on another server, was inspected on the agent's daemon", c)
+		}
+	}
+}
+
+func TestReplicaJSONHasServer(t *testing.T) {
+	for _, tc := range []struct {
+		server string
+		want   bool
+	}{{"api2", true}, {"", false}} {
+		b, err := json.Marshal(api.Replica{ContainerID: "c", Server: tc.server})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(b, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := fields["server"]; ok != tc.want || (ok && got != tc.server) {
+			t.Errorf("replica with server %q is %s", tc.server, b)
+		}
 	}
 }

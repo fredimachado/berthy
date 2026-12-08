@@ -251,7 +251,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				if err != nil {
 					return nil, err
 				}
-				taskServer[r.TaskID] = server
+				taskServer[r.TaskID], r.Server = server, server
 				if r.ContainerID == "" {
 					r.ContainerID = inventories[server].TaskContainers[r.TaskID]
 				}
@@ -260,9 +260,10 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	}
 	for _, server := range servers {
 		for _, c := range inventories[server].Compose {
-			for _, role := range c.Roles {
-				for _, r := range role.Replicas {
-					containerServer[r.ContainerID] = server
+			for ri := range c.Roles {
+				for pi := range c.Roles[ri].Replicas {
+					r := &c.Roles[ri].Replicas[pi]
+					containerServer[r.ContainerID], r.Server = server, server
 				}
 			}
 			addComposeApp(apps, c)
