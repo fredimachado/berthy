@@ -110,6 +110,12 @@ func dialClient(dial dialFunc) *client {
 	return &client{http: &http.Client{Transport: dialTransport(dial), Timeout: 5 * time.Second}, dial: dial}
 }
 
+// untimed is e's HTTP client without its timeout, for a stream or a request under the caller's deadline. It keeps the
+// transport and the redirect rule.
+func (e *client) untimed() *http.Client {
+	return &http.Client{Transport: e.http.Transport, CheckRedirect: e.http.CheckRedirect}
+}
+
 // dialTransport is the HTTP transport whose connections come from dial.
 func dialTransport(dial dialFunc) *http.Transport {
 	return &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

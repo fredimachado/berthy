@@ -108,7 +108,7 @@ func (e *client) openEvents(ctx context.Context, since, until time.Time, filters
 	client := e.http
 	if until.IsZero() {
 		// A live feed shares the transport without the timeout used for finite requests.
-		client = &http.Client{Transport: e.http.Transport}
+		client = e.untimed()
 	}
 	resp, err := doDocker(client, req)
 	if err != nil {

@@ -107,11 +107,16 @@ func newRemoteHost(r Remote, dial dialFunc) *daemon {
 	}
 	token := slices.Clone(r.Token)
 	return &daemon{client: &client{
-		http:  &http.Client{Transport: authTransport{base: dialTransport(connect), token: token}, Timeout: 5 * time.Second},
+		http: &http.Client{Transport: authTransport{base: dialTransport(connect), token: token}, Timeout: 5 * time.Second,
+			CheckRedirect: noRedirect},
 		dial:  connect,
 		token: token,
 	}}
 }
+
+// noRedirect makes a remote client answer a redirect with the redirect itself: the node token goes to the node, never to
+// a target the node names.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // authTransport sends the node token on every request of a remote client.
 type authTransport struct {

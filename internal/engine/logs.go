@@ -28,8 +28,7 @@ func (e *daemon) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 	if err != nil {
 		return nil, false, err
 	}
-	client := http.Client{Transport: e.http.Transport}
-	resp, err := doDocker(&client, req)
+	resp, err := doDocker(e.untimed(), req)
 	if err != nil {
 		return nil, false, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
 	}

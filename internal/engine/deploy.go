@@ -183,7 +183,7 @@ func (e *client) sendRequest(ctx context.Context, version, method, path string, 
 		if !bounded {
 			return nil, 0, errors.New(string(limit))
 		}
-		client = &http.Client{Transport: e.http.Transport}
+		client = e.untimed()
 	}
 	deadline := client.Timeout
 	if bounded {
