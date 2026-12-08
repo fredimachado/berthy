@@ -66,33 +66,49 @@ func TestMovedRemovalKeepsLocalEntry(t *testing.T) {
 
 // A moved removal that starts on a hosted environment needs the copy cleared by a finished move: a copy that never moved,
 // or one whose move has not finished, is refused before anything changes. A removal resumed from its record is not asked
-// again (plan-39 §10 A9-4, N39-1).
+// again (plan-39 §10 A9-4, N39-1). has-applied-apps answers moving while the move is open (state.HandoffClosed), and the
+// moved removal gives that answer its own text, not setup --remove's (review S7-F5).
 func TestMovedRemovalRequiresClearedCopy(t *testing.T) {
 	const notMoved = "alpha/dev on this server has not moved: use kedgr setup --remove"
 	const notFinished = "the new server has not finished taking over this environment: run kedgr migrate first"
 	for _, tc := range []struct {
-		name  string
-		phase state.HandoffPhase
-		side  state.HandoffSide
-		want  string
+		name   string
+		phase  state.HandoffPhase
+		side   state.HandoffSide
+		moving bool // has-applied-apps answers moving, so the handoff state is not read
+		want   string
 	}{
-		{"never moved", "", "", notMoved},
-		{"parked", state.HandoffParked, state.HandoffSource, notFinished},
-		{"moved", state.HandoffMoved, state.HandoffSource, notFinished},
-		{"restoring", state.HandoffRestoring, state.HandoffSource, notMoved},
-		{"an arrived target", state.HandoffArrived, state.HandoffTarget, notMoved},
-		{"a cleared target", state.HandoffCleared, state.HandoffTarget, notMoved},
+		{"never moved", "", "", false, notMoved},
+		{"stopping", state.HandoffStopping, state.HandoffSource, true, notFinished},
+		{"parked", state.HandoffParked, state.HandoffSource, true, notFinished},
+		{"moved", state.HandoffMoved, state.HandoffSource, true, notFinished},
+		{"restoring", state.HandoffRestoring, state.HandoffSource, false, notMoved},
+		{"an arrived target", state.HandoffArrived, state.HandoffTarget, false, notMoved},
+		{"a cleared target", state.HandoffCleared, state.HandoffTarget, false, notMoved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, opts := newRemovalRunner(t)
 			r.handoffLine = handoffLineOf(t, tc.phase, tc.side)
+			probes := 1
+			if tc.moving {
+				r.appliedAnswer, probes = "moving\n", 0
+			}
 			got, ok := runRemovalSteps(r, opts, MovedRemovalSteps())
-			if ok || stepOf(t, got, "check").Detail != tc.want || r.handoffRuns != 1 {
+			if ok || stepOf(t, got, "check").Detail != tc.want || r.handoffRuns != probes {
 				t.Fatalf("moved removal = %s, check %q after %d probes, want %q", statuses(got), stepOf(t, got, "check").Detail, r.handoffRuns, tc.want)
 			}
 			r.checkMutations("")
 		})
 	}
+	// A copy that never moved and still has apps is not an open move: it gets the not-moved text.
+	t.Run("never moved, with apps", func(t *testing.T) {
+		r, opts := newRemovalRunner(t)
+		r.handoffLine, r.appliedAnswer = handoffLineOf(t, "", ""), "applied\n"
+		if got, ok := runRemovalSteps(r, opts, MovedRemovalSteps()); ok || stepOf(t, got, "check").Detail != notMoved {
+			t.Fatalf("moved removal = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
+		}
+		r.checkMutations("")
+	})
 	t.Run("unreadable state", func(t *testing.T) {
 		r, opts := newRemovalRunner(t)
 		if got, ok := runRemovalSteps(r, opts, MovedRemovalSteps()); ok || stepOf(t, got, "check").Detail != errHandoffState.Error() {
