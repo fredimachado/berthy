@@ -381,6 +381,9 @@ on "$cfg_a" key rotate >/dev/null
 pass "A sealed the move back and rotated its key twice"
 
 inside "$server_b" systemctl start kedgr.service </dev/null
+# The unit is Type=simple: systemctl start returns once the agent process exists, before it listens. The retry's first
+# request goes to B, so wait until B's agent answers /healthz, which it serves only after its startup has settled.
+wait_for "B's agent after its restart" curl_local -f -o /dev/null "http://$ip_b:7710/healthz" || die "B's agent did not answer after its restart"
 migrate back2 --host "ops@$server_a" --listen "$ip_a:7710"
 [ "$code" -eq 0 ] || die "the retry of the move back exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/back2.json")"
 [ "$(entry_url)" = "http://$ip_a:7710" ] || die "the CLI configuration does not name A again"
