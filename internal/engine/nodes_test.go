@@ -32,3 +32,43 @@ func TestNodesDecodeTheManagersList(t *testing.T) {
 		t.Fatalf("nodes %+v\nwant %+v", got, want)
 	}
 }
+
+func TestServerNamesAreUnique(t *testing.T) {
+	label := func(name string) map[string]string { return map[string]string{"kedgr.server": name} }
+	nodes := []Node{
+		{ID: "agent00000000000000000001", Hostname: "box"},
+		// A worker labelled with the agent's name, and two workers with the same hostname.
+		{ID: "likeagent0000000000000002", Hostname: "w2", Labels: label("box")},
+		{ID: "webone0000000000000000003", Hostname: "web"},
+		{ID: "webtwo0000000000000000004", Hostname: "web"},
+		// A label that is no identifier falls back to the hostname; a hostname that is no DNS name, to the ID.
+		{ID: "badlabel00000000000000005", Hostname: "db-1", Labels: label("Not An Identifier")},
+		{ID: "badhost000000000000000006", Hostname: "-bad-"},
+		{ID: "labelled00000000000000007", Hostname: "w7", Labels: label("api2")},
+		// Two unnamed nodes whose 12-character prefixes are equal get their full IDs.
+		{ID: "sameprefix00aaaaaaaaaaaa8", Hostname: "dup"},
+		{ID: "sameprefix00bbbbbbbbbbbb9", Hostname: "dup"},
+	}
+	got := ServerNames("agent00000000000000000001", "box", nodes)
+	want := map[string]string{
+		"agent00000000000000000001": "box",
+		"likeagent0000000000000002": "likeagent000",
+		"webone0000000000000000003": "webone000000",
+		"webtwo0000000000000000004": "webtwo000000",
+		"badlabel00000000000000005": "db-1",
+		"badhost000000000000000006": "badhost00000",
+		"labelled00000000000000007": "api2",
+		"sameprefix00aaaaaaaaaaaa8": "sameprefix00aaaaaaaaaaaa8",
+		"sameprefix00bbbbbbbbbbbb9": "sameprefix00bbbbbbbbbbbb9",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("server names %v\nwant %v", got, want)
+	}
+	seen := map[string]string{}
+	for id, name := range got {
+		if other, ok := seen[name]; ok {
+			t.Errorf("nodes %s and %s are both named %s", id, other, name)
+		}
+		seen[name] = id
+	}
+}
