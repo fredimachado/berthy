@@ -227,7 +227,10 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	report := migrateReport{Project: id.Project, Environment: id.Environment, DryRun: f.dry, Abort: f.abort, Steps: []setup.StepResult{}}
 	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
 	words := !f.verbose && stderrTerminal(out)
+	// Every step's detail is redacted here, before it is stored or rendered: an agent can echo the token in any field
+	// (review S8-F6).
 	show := func(r setup.StepResult) {
+		r.Detail = redactSecretText(r.Detail, src.target.Token)
 		report.Steps = append(report.Steps, r)
 		if !f.asJSON {
 			progress.Finish(out, r, words)

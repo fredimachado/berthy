@@ -267,3 +267,21 @@ func TestFailedOperationKeepsItsPublicError(t *testing.T) {
 		t.Fatalf("operation failure = %q", err)
 	}
 }
+
+// A token an agent echoes in a field of a successful answer, here an image's reason in GET handoff/images, is redacted in
+// the step detail of both the text and the JSON output (review S8-F6).
+func TestStepDetailsAreRedacted(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		src, _, cfg := migrateCommandFixture(t, movingRow())
+		src.running["web"], src.running["db"] = true, true
+		src.images = api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "web", Reproducible: true}, {Name: "db", Reason: "pulled with secret-token"}}}
+		args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir()}
+		if asJSON {
+			args = append(args, "--json")
+		}
+		code, out, errs := runMigrateCmd(args...)
+		if code != 1 || strings.Contains(out+errs, "secret-token") || !strings.Contains(out, "app db: pulled with ") {
+			t.Fatalf("json %v: exit %d\nstdout %s\nstderr %s", asJSON, code, out, errs)
+		}
+	}
+}
