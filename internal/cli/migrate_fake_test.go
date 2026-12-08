@@ -49,6 +49,8 @@ type fakeMoveAgent struct {
 	failSeal   int               // the next seals refused while the workloads run
 	stateKey   string            // the key ID GET handoff/state names; the row's when empty
 	parkTo     string            // a park records this destination instead of the one asked for
+	failPull   bool              // a pull's operation fails, with pullError as its public error
+	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
 }
@@ -314,6 +316,13 @@ func (f *fakeMoveAgent) moveRoute(w http.ResponseWriter, key, attempt, requestID
 	case "POST handoff/images/pull":
 		if !parkedTarget || attempt != row.Attempt {
 			refuse(w, http.StatusConflict, "the move is not waiting for its images here")
+			return true
+		}
+		if f.failPull {
+			id := f.operation(w, "handoff_pull", "", requestID, false)
+			op := f.ops[id]
+			op.Error = f.pullError
+			f.ops[id] = op
 			return true
 		}
 		for i := range row.Apps {

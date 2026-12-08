@@ -188,8 +188,17 @@ func (a handoffAgent) operation(ctx context.Context, id string) (api.Operation, 
 // operationPoll is how long wait leaves between two reads of a running operation.
 var operationPoll = time.Second
 
-// errOperationFailed is an admitted operation that ended other than succeeded.
+// errOperationFailed is an admitted operation that ended other than succeeded and gave no public error.
 var errOperationFailed = errors.New("the operation did not succeed")
+
+// operationFailure is the error of an operation that ended other than succeeded: its public error, which the agent gives
+// only as a fixed text or one PublicMessage accepts, with the token redacted, or errOperationFailed (review S8-F5).
+func (a handoffAgent) operationFailure(op api.Operation) error {
+	if op.Error == "" {
+		return errOperationFailed
+	}
+	return errors.New(safeSecretText(op.Error, a.t.Token))
+}
 
 // wait reads the operation until it ends, and fails unless it succeeded.
 func (a handoffAgent) wait(ctx context.Context, id string) error {
@@ -203,7 +212,7 @@ func (a handoffAgent) wait(ctx context.Context, id string) error {
 			return nil
 		case "running":
 		default:
-			return errOperationFailed
+			return a.operationFailure(op)
 		}
 		select {
 		case <-ctx.Done():

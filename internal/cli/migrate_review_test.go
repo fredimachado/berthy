@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
 	"kedgr/internal/setup"
 )
@@ -242,4 +243,27 @@ func TestStatefulLineAtTheSeal(t *testing.T) {
 			t.Fatalf("stateful lines = %q, want %q", stateful, want)
 		}
 	})
+}
+
+// An operation that fails keeps its public error, with the token redacted; only one that gives none gets the generic text
+// (review S8-F5).
+func TestFailedOperationKeepsItsPublicError(t *testing.T) {
+	for _, tc := range []struct{ public, want string }{
+		{"image pull failed", "image pull failed"},
+		{"", errOperationFailed.Error()},
+	} {
+		h := newMoveHarness(t)
+		h.dst.failPull, h.dst.pullError = true, tc.public
+		if h.newRun(false, false).run(context.Background()) {
+			t.Fatal("a failed pull succeeded")
+		}
+		if r := stepOf(h.steps, "pull"); r.Status != setup.StatusFailed || r.Detail != tc.want {
+			t.Fatalf("pull step = %+v, want %q", r, tc.want)
+		}
+	}
+	a := handoffAgent{t: &agentclient.Target{Token: "secret-token"}}
+	if err := a.operationFailure(api.Operation{State: "failed", Error: "registry secret-token refused"}); strings.Contains(err.Error(), "secret-token") ||
+		!strings.HasPrefix(err.Error(), "registry ") {
+		t.Fatalf("operation failure = %q", err)
+	}
 }
