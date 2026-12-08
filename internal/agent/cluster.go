@@ -14,9 +14,10 @@ import (
 	"kedgr/internal/state"
 )
 
+// The cluster store's owner, as the state package defines it.
 const (
-	ClusterProject     = "(cluster)"
-	ClusterEnvironment = "cluster"
+	ClusterProject     = state.ClusterProject
+	ClusterEnvironment = state.ClusterEnvironment
 )
 
 // Cluster owns the agent's server state and alert configuration.

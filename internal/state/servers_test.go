@@ -1,10 +1,15 @@
 package state
 
 import (
+	"bytes"
 	"database/sql"
+	"errors"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"kedgr/internal/nodeproto"
 )
 
 const (
@@ -105,5 +110,93 @@ func TestTheV27FixtureLoadsAsVersion27(t *testing.T) {
 	}
 	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE name='servers'`).Scan(&servers); err != nil || servers != 0 {
 		t.Fatalf("servers tables = %d, %v, want 0", servers, err)
+	}
+}
+
+// PutServer seals the token: the row holds none of its bytes, ServerToken opens it, a second registration replaces the
+// token and its digest, and a key rotation reseals it.
+func TestPutServerSealsTheToken(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := testStoreEnv(t, ClusterEnvironment)
+	address := netip.MustParseAddrPort("10.0.0.5:7711")
+	first, second := bytes.Repeat([]byte{0xa1}, 32), bytes.Repeat([]byte{0xb2}, 32)
+	if err := s.PutServer(ctx, checkNodeID, address, first); err != nil {
+		t.Fatal(err)
+	}
+	var sealed []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT token_sealed FROM servers WHERE node_id=?`, checkNodeID).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(sealed, first) || bytes.Contains(sealed, first[:8]) {
+		t.Fatalf("token_sealed holds the token: %x", sealed)
+	}
+	if token, err := s.ServerToken(ctx, checkNodeID); err != nil || !bytes.Equal(token, first) {
+		t.Fatalf("ServerToken = %x, %v", token, err)
+	}
+	if err := s.PutServer(ctx, checkNodeID, netip.MustParseAddrPort("10.0.0.6:7712"), second); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := s.ServerToken(ctx, checkNodeID); err != nil || !bytes.Equal(token, second) {
+		t.Fatalf("ServerToken after a second registration = %x, %v", token, err)
+	}
+	// A key rotation reseals the token under the next key.
+	if _, err := s.RotateKey(ctx, Actor{ID: "test"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := s.ServerToken(ctx, checkNodeID); err != nil || !bytes.Equal(token, second) {
+		t.Fatalf("ServerToken after a key rotation = %x, %v", token, err)
+	}
+	servers, err := s.Servers(ctx)
+	if err != nil || len(servers) != 1 || servers[0].NodeID != checkNodeID || servers[0].Address.String() != "10.0.0.6:7712" ||
+		servers[0].Digest != nodeproto.TokenDigest(second) || servers[0].Registered.IsZero() {
+		t.Fatalf("Servers = %+v, %v", servers, err)
+	}
+}
+
+// PutServer refuses what the table or the agent could not use, before writing; ServerToken and DeleteServer answer
+// sql.ErrNoRows for an absent server; only the cluster store registers servers.
+func TestServerRegistrationsAreChecked(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := testStoreEnv(t, ClusterEnvironment)
+	token := []byte("token")
+	address := netip.MustParseAddrPort("10.0.0.5:7711")
+	for name, c := range map[string]struct {
+		nodeID  string
+		address netip.AddrPort
+		token   []byte
+	}{
+		"a short node ID":        {checkNodeID[:24], address, token},
+		"an uppercase node ID":   {strings.ToUpper(checkNodeID), address, token},
+		"no address":             {checkNodeID, netip.AddrPort{}, token},
+		"an unspecified address": {checkNodeID, netip.MustParseAddrPort("0.0.0.0:7711"), token},
+		"a multicast address":    {checkNodeID, netip.MustParseAddrPort("224.0.0.1:7711"), token},
+		"port 0":                 {checkNodeID, netip.MustParseAddrPort("10.0.0.5:0"), token},
+		"an empty token":         {checkNodeID, address, nil},
+	} {
+		if err := s.PutServer(ctx, c.nodeID, c.address, c.token); err == nil {
+			t.Errorf("%s: registered", name)
+		}
+	}
+	if servers, err := s.Servers(ctx); err != nil || len(servers) != 0 {
+		t.Fatalf("Servers after refusals = %+v, %v", servers, err)
+	}
+	if _, err := s.ServerToken(ctx, checkNodeID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ServerToken of an absent server: %v", err)
+	}
+	if err := s.DeleteServer(ctx, checkNodeID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("DeleteServer of an absent server: %v", err)
+	}
+	if err := s.PutServer(ctx, checkNodeID, address, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteServer(ctx, checkNodeID); err != nil {
+		t.Fatal(err)
+	}
+	if servers, err := s.Servers(ctx); err != nil || len(servers) != 0 {
+		t.Fatalf("Servers after DeleteServer = %+v, %v", servers, err)
+	}
+	env, _, _ := testStore(t)
+	if err := env.PutServer(ctx, checkNodeID, address, token); err == nil {
+		t.Fatal("an environment's store registered a server")
 	}
 }
