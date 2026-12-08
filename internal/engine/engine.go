@@ -224,6 +224,7 @@ type task struct {
 	}
 }
 type inspect struct {
+	ID           string `json:"Id"`
 	RestartCount int
 	State        struct {
 		OOMKilled bool
@@ -523,7 +524,8 @@ func activeTask(t task) bool {
 // error wins and cancels the inspects still in flight. Targets are still handed
 // out after a failure or a dead context: details then fails fast in e.Get, so a
 // parent deadline is reported as an error instead of being skipped. A container
-// this daemon does not have (404) leaves its replica without details.
+// this daemon does not have (404) leaves its replica without details. A node's inspect must name the container asked
+// for: one that is null, or of another container, is an error.
 func (e *daemon) FillReplicaDetails(ctx context.Context, targets []*api.Replica) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -558,13 +560,17 @@ func (e *client) details(ctx context.Context, r *api.Replica) error {
 	if r.ContainerID == "" {
 		return nil
 	}
-	var d inspect
+	var d *inspect
 	if err := e.get(ctx, "/containers/"+url.PathEscape(r.ContainerID)+"/json", &d); err != nil {
 		if status, ok := err.(*StatusError); ok && status.Code == 404 {
 			return nil
 		}
 		return err
-	} else {
+	} else if e.token != nil && (d == nil || d.ID != r.ContainerID) {
+		// A node's inspect that is null, or of another container, is a failed read, never details: a zero inspect would
+		// read as a container with no health check and no restarts.
+		return &remoteError{message: errInvalidResponse.Error(), cause: errInvalidResponse}
+	} else if d != nil {
 		r.RestartCount = &d.RestartCount
 		r.OOMKilled = &d.State.OOMKilled
 		if d.State.Health == nil {

@@ -36,17 +36,24 @@ func appsCluster() *recordedDocker {
 }
 
 // api2Node is the node of api2: its hello, its containers (web's T2 and shop's db), and their inspects. A path in fail
-// answers 500.
-func api2Node(fail string) http.Handler {
+// answers 500; c2, when set, is the answer to c2's inspect, and "404" a 404.
+func api2Node(fail, c2 string) http.Handler {
 	bodies := map[string]string{
 		nodeproto.HelloPath: `{"protocol":1,"node_id":"n2"}`,
 		"/v1.44/containers/json": `[{"Id":"c2","Labels":{"com.docker.swarm.task.id":"T2"}},` +
 			`{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
-		"/v1.44/containers/c2/json": `{"RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`,
-		"/v1.44/containers/k2/json": `{"State":{}}`,
+		"/v1.44/containers/c2/json": `{"Id":"c2","RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`,
+		"/v1.44/containers/k2/json": `{"Id":"k2","State":{}}`,
+	}
+	if c2 != "" {
+		bodies["/v1.44/containers/c2/json"] = c2
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := bodies[r.URL.Path]
+		if body == "404" {
+			http.NotFound(w, r)
+			return
+		}
 		if !ok || r.URL.Path == fail {
 			http.Error(w, "{}", http.StatusInternalServerError)
 			return
@@ -78,7 +85,9 @@ func appsReplicas(apps []api.App) map[string]string {
 
 // Apps reads every server with a kedgr node. A registered server that cannot be read, at its hello, its inventory or its
 // inspects, leaves its Swarm replicas without details and its Compose replicas out, with one log line naming it; an
-// unregistered node's replicas keep their server and no details. The agent's own server failing is still Apps' error.
+// unregistered node's replicas keep their server and no details. An inspect that is null, or names another container,
+// is a failed read, never details; a container the node has no record of (404) only leaves its replica without details.
+// The agent's own server failing is still Apps' error.
 func TestAppsSurvivesAnUnreachableServer(t *testing.T) {
 	healthy := map[string]string{"web/T1": "agent healthy 1", "web/T2": "api2 healthy 4", "web/T3": "api3 unknown -",
 		"shop/k1": "agent none 0", "shop/k2": "api2 none 0"}
@@ -88,12 +97,17 @@ func TestAppsSurvivesAnUnreachableServer(t *testing.T) {
 		name   string
 		listen bool   // false: api2's listener never accepts
 		fail   string // the path api2's node answers 500
+		c2     string // api2's answer to c2's inspect, when set
 		want   map[string]string
 	}{
-		{"every server answers", true, "", healthy},
-		{"api2 unreachable", false, "", degraded},
-		{"api2's inventory fails", true, "/v1.44/containers/json", degraded},
-		{"api2's inspect fails", true, "/v1.44/containers/c2/json", degraded},
+		{"every server answers", true, "", "", healthy},
+		{"api2 unreachable", false, "", "", degraded},
+		{"api2's inventory fails", true, "/v1.44/containers/json", "", degraded},
+		{"api2's inspect fails", true, "/v1.44/containers/c2/json", "", degraded},
+		{"api2's inspect is null", true, "", "null", degraded},
+		{"api2's inspect names another container", true, "", `{"Id":"k2","RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`, degraded},
+		{"api2 has no record of c2", true, "", "404", map[string]string{"web/T1": "agent healthy 1", "web/T2": "api2 unknown -",
+			"web/T3": "api3 unknown -", "shop/k1": "agent none 0", "shop/k2": "api2 none 0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -101,7 +115,7 @@ func TestAppsSurvivesAnUnreachableServer(t *testing.T) {
 				e := d.engine()
 				l := newPipeListener()
 				if tc.listen {
-					serveOn(t, l, api2Node(tc.fail))
+					serveOn(t, l, api2Node(tc.fail, tc.c2))
 				}
 				remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
 				t.Cleanup(remote.http.CloseIdleConnections)
@@ -123,7 +137,7 @@ func TestAppsSurvivesAnUnreachableServer(t *testing.T) {
 					}
 					records = append(records, r)
 				}
-				if tc.fail == "" && tc.listen {
+				if tc.listen && tc.fail == "" && (tc.c2 == "" || tc.c2 == "404") {
 					if len(records) != 0 {
 						t.Fatalf("log %v, want nothing", records)
 					}

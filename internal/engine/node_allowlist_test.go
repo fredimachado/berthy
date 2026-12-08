@@ -267,7 +267,8 @@ func allowRows() []allowRow {
 		{method: "Events", name: "since and filters", call: events(since, engine.EventFilter{Types: []string{"container"}, Actions: []string{"die"}})},
 		{method: "ReplicaInventory", call: func(ctx context.Context, h engine.Host) error { _, err := h.ReplicaInventory(ctx); return err }},
 		{method: "FillReplicaDetails", call: func(ctx context.Context, h engine.Host) error {
-			return h.FillReplicaDetails(ctx, []*api.Replica{{ContainerID: allowContainer}})
+			// A replica's container ID is the full ID its inventory listed, and a remote inspect must name it.
+			return h.FillReplicaDetails(ctx, []*api.Replica{{ContainerID: allowFullID}})
 		}},
 		{method: "Containers", call: func(ctx context.Context, h engine.Host) error { _, err := h.Containers(ctx); return err }},
 		{method: "Stats", call: func(ctx context.Context, h engine.Host) error { _, err := h.Stats(ctx, allowContainer); return err }},

@@ -32,7 +32,7 @@ func TestLogsLookUpARemoteServerOnce(t *testing.T) {
 		case "/v1.44/containers/json":
 			io.WriteString(w, `[{"Id":"c1","Labels":{"com.docker.swarm.task.id":"T1"}},{"Id":"c2","Labels":{"com.docker.swarm.task.id":"T2"}}]`) //nolint:errcheck // The agent's decode determines the result.
 		case "/v1.44/containers/c1/json", "/v1.44/containers/c2/json":
-			io.WriteString(w, `{"RestartCount":0,"State":{"Running":true},"Config":{"Tty":false}}`) //nolint:errcheck // The agent's decode determines the result.
+			fmt.Fprintf(w, `{"Id":%q,"RestartCount":0,"State":{"Running":true},"Config":{"Tty":false}}`, strings.Split(path, "/")[3])
 		case "/v1.44/containers/c1/logs", "/v1.44/containers/c2/logs":
 			id := strings.Split(path, "/")[3]
 			w.Write(dockerFrame(1, []byte("2026-01-01T00:00:0"+id[1:]+"Z line from "+id+"\n"))) //nolint:errcheck // The agent's read determines the result.
