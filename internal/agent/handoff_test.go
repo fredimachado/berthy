@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"kedgr/internal/api"
+	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
@@ -560,6 +561,50 @@ func TestHandoffStatusListsVolumesThatStay(t *testing.T) {
 	}
 	if got = handoffStatus(t, f); got.Phase != string(state.HandoffParked) || !reflect.DeepEqual(got.Volumes, want) {
 		t.Fatalf("after the park: phase %s, volumes %+v, want %+v", got.Phase, got.Volumes, want)
+	}
+}
+
+// A release deployed from a checkout with local changes while the environment was unprotected cannot start again once a
+// clean deploy has protected the environment: a handoff start is a rollback to it, which Admit refuses through the
+// local-changes rule. GET handoff says so before any park, with its fixed reason, so migrate refuses before it stops
+// anything, and no move is recorded (council PB-F1).
+func TestHandoffStatusRefusesALocalChangesReleaseOnAProtectedEnvironment(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	mie := moveInventoryEngine{}
+	f.ctrl.Engine, f.ctrl.Hosts = mie, hostOf(mie)
+	ctx := t.Context()
+	record := func(id, app, manifestJSON string, modified, protected bool) {
+		t.Helper()
+		op, _, err := f.s.Admit(ctx, state.Admission{RequestID: id, ActorID: "ci", Kind: "deploy", App: app, Modified: modified, PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := &state.Release{App: app, Modified: modified, Manifest: []byte(manifestJSON)}
+		if err = f.s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Protected: protected, Release: release, Settings: releaseSettings(t, manifestJSON)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("api-modified", "api", monitoredManifest(""), true, false)
+	if got := handoffStatus(t, f); len(got.Apps) != 1 || !got.Apps[0].Startable {
+		t.Fatalf("unprotected: apps %+v, want api startable", got.Apps)
+	}
+	record("worker-protected", "worker", `{"project":"demo","network":"demo","protected":true,"apps":{"worker":{"kind":"image","image":"ghcr.io/acme/worker","roles":{"web":{}}}}}`, false, true)
+	got := handoffStatus(t, f)
+	if len(got.Apps) != 2 {
+		t.Fatalf("protected: apps %+v, want api and worker", got.Apps)
+	}
+	want := []api.HandoffAppStatus{
+		{Name: "api", Release: got.Apps[0].Release, Reason: "the recorded release has local changes and the environment is protected: deploy the app from a clean checkout first"},
+		{Name: "worker", Release: got.Apps[1].Release, Startable: true},
+	}
+	if got.Phase != "" || !reflect.DeepEqual(got.Apps, want) {
+		t.Fatalf("protected: phase %q, apps\n got %+v\nwant %+v", got.Phase, got.Apps, want)
+	}
+	noHandoffRow(t, f.s)
+	// The premise: what a start would admit, a rollback to that release, is refused for its local changes.
+	rollback := deploy.Request{DeployRequest: api.DeployRequest{RequestID: "rollback-api", Kind: "rollback", App: "api", TargetRelease: got.Apps[0].Release}}
+	if _, _, err := f.ctrl.Admit(ctx, deploy.Actor{ID: "admin", Admin: true}, rollback); err == nil || err.Error() != "the manifest has local changes: commit them first" {
+		t.Fatalf("Admit of a rollback to the release with local changes: %v", err)
 	}
 }
 

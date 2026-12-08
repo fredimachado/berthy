@@ -533,14 +533,32 @@ func (c *Controller) ensureHandoffImages(ctx context.Context, req Request) error
 	return nil
 }
 
-// HandoffStartable reports, for each recorded app, whether the release a handoff start runs, its Target, can be started
-// again here.
-func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]bool {
-	out := map[string]bool{}
+// The fixed reasons HandoffStartable gives for an app a handoff start could not start again.
+const (
+	HandoffNotStartable = "the recorded release cannot be started again"
+	HandoffLocalChanges = "the recorded release has local changes and the environment is protected: deploy the app from a clean checkout first"
+)
+
+// HandoffStartable reports, for each recorded app, why the release a handoff start runs, its Target, cannot be started
+// again here, or "" when it can. A start is a rollback to that release, so this asks what Admit asks of one: that the
+// release resolves, and then the local-changes rule (refuseLocalChanges) on the request it resolves to. A move that would
+// retire the source for a start Admit refuses is refused before the park instead (council PB-F1).
+func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]string {
+	out := map[string]string{}
 	for _, a := range apps {
 		// The release a start runs: under deploy.retain: 1 an earlier start may have retired the recorded id (plan-39 R5-2).
-		_, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: c.HandoffTarget(ctx, a)}})
-		out[a.Name] = err == nil
+		planned, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: c.HandoffTarget(ctx, a)}})
+		if err == nil {
+			err = c.refuseLocalChanges(ctx, planned)
+		}
+		switch {
+		case err == nil:
+			out[a.Name] = ""
+		case errors.Is(err, errLocalChanges):
+			out[a.Name] = HandoffLocalChanges
+		default:
+			out[a.Name] = HandoffNotStartable
+		}
 	}
 	return out
 }

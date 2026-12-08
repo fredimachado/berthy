@@ -17,8 +17,6 @@ import (
 	"kedgr/internal/state"
 )
 
-// notStartable is the reason an app's recorded release cannot be started again here.
-const notStartable = "the recorded release cannot be started again"
 
 // fileTokens is the configuration file's tokens, as a park carries them to the server the environment moves to.
 func fileTokens(tokens []Token) []state.FileToken {
@@ -123,13 +121,11 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		}
 		slices.SortFunc(out.Volumes, func(a, b api.HandoffVolumeStatus) int { return strings.Compare(a.Name, b.Name) })
 	}
-	startable := d.HandoffStartable(ctx, apps)
+	// Each reason is a fixed text of deploy.HandoffStartable; "" is an app a handoff start can start again.
+	notStartable := d.HandoffStartable(ctx, apps)
 	for _, a := range apps {
 		s := api.HandoffAppStatus{Name: a.Name, Release: a.Release, Compose: a.Compose, Stateful: a.Stateful, Pulled: a.Pulled,
-			Done: a.Done, Restarted: a.Restarted, Startable: startable[a.Name]}
-		if !s.Startable {
-			s.Reason = notStartable
-		}
+			Done: a.Done, Restarted: a.Restarted, Startable: notStartable[a.Name] == "", Reason: notStartable[a.Name]}
 		if recorded {
 			s.Target = d.HandoffTarget(ctx, a)
 		}

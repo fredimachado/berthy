@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"kedgr/internal/api"
+	"kedgr/internal/deploy"
 	"kedgr/internal/scope"
 	"kedgr/internal/setup"
 	"kedgr/internal/state"
@@ -640,6 +641,9 @@ func TestPreParkRefusals(t *testing.T) {
 		{"an app that cannot start again", func(h *moveHarness) {
 			h.src.row.Apps[0].Startable, h.src.row.Apps[0].Reason = false, "the recorded release cannot be started again"
 		}, "app web: the recorded release cannot be started again"},
+		{"an app whose release has local changes on a protected environment (council PB-F1)", func(h *moveHarness) {
+			h.src.row.Apps[0].Startable, h.src.row.Apps[0].Reason = false, deploy.HandoffLocalChanges
+		}, "app web: " + deploy.HandoffLocalChanges},
 		{"a Compose app without registry digests", func(h *moveHarness) {
 			h.src.images.Apps[1] = api.HandoffAppImages{Name: "db", Reason: "a Compose service image has no registry digest"}
 		}, "app db: a Compose service image has no registry digest"},

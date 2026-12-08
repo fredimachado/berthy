@@ -688,8 +688,8 @@ func TestLostDoneWithRetainOne(t *testing.T) {
 	if target := f.ctrl.HandoffTarget(ctx, got); target != applied.ID {
 		t.Fatalf("target %d, want the applied %d", target, applied.ID)
 	}
-	if !f.ctrl.HandoffStartable(ctx, []state.HandoffApp{got})["db"] {
-		t.Fatal("the app's target release is not startable")
+	if reason := f.ctrl.HandoffStartable(ctx, []state.HandoffApp{got})["db"]; reason != "" {
+		t.Fatalf("the app's target release is not startable: %s", reason)
 	}
 	f.runningOnPins()
 	running, reconcile := f.ctrl.HandoffProgress(ctx, got)
