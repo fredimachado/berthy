@@ -6,20 +6,10 @@
 # meet, a name that already exists is refused, and the EXIT trap removes only the servers this run started. The caller
 # sets TWO_SERVERS_NAME (used in die's text) before sourcing, then calls start_server for each name it uses.
 
-private=$(mktemp -d /dev/shm/kedgr-two-servers.XXXXXXXX)
-export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
-export HOME="$FS_HOME"
-export PATH="$FS_HOME/bin:/usr/bin:/bin"
-fixture="$REPO/test/fakeserver/fakeserver.sh"
-scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
-nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
-export FS_OWNER="$nonce"
-server_a="a${scope}-$nonce"
-server_b="b${scope}-$nonce"
+# The cleanup is armed before anything it removes exists: no server is started and no private directory is made yet.
 started=()
-mkdir -p "$FS_HOME/bin"
-ln -s "$DOCKER_BIN" "$FS_HOME/bin/docker"
-
+private=
+fixture="$REPO/test/fakeserver/fakeserver.sh"
 close_forward() {
   local server=$1 socket="$private/$1.ssh"
   [ ! -S "$socket" ] || ssh -S "$socket" -O exit "$server" >/dev/null 2>&1
@@ -39,10 +29,23 @@ two_servers_cleanup() {
     close_forward "$server" || { echo "could not close the forward for $server" >&2; rc=1; }
     bash "$fixture" rm "$server" || { echo "could not remove $server" >&2; rc=1; }
   done
-  rm -rf -- "$private"
+  [ -z "$private" ] || rm -rf -- "$private"
   exit "$rc"
 }
 trap two_servers_cleanup EXIT
+
+private=$(mktemp -d /dev/shm/kedgr-two-servers.XXXXXXXX)
+export FS_HOME="$private/home" FS_DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$E2E_ROOT/docker-config"
+export HOME="$FS_HOME"
+export PATH="$FS_HOME/bin:/usr/bin:/bin"
+scope=$(printf '%s' "$PROJECT/$ENVN" | sha256sum | cut -c1-8)
+nonce=$(printf '%s' "$private" | sha256sum | cut -c1-16)
+export FS_OWNER="$nonce"
+server_a="a${scope}-$nonce"
+server_b="b${scope}-$nonce"
+mkdir -p "$FS_HOME/bin"
+ln -s "$DOCKER_BIN" "$FS_HOME/bin/docker"
+
 die() { echo "${TWO_SERVERS_NAME:-two servers}: $*" >&2; exit 1; }
 inside() { bash "$fixture" exec "$@"; }
 # start_server NAME: refuses a container or Docker storage volume of that name, starts the server with Docker running,
