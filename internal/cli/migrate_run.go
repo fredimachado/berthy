@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
@@ -539,11 +540,23 @@ func (m *migrateRun) switchConfig(ctx context.Context) bool {
 func (m *migrateRun) afterFailure(ctx context.Context, step migrationStep) bool {
 	switch step {
 	case migratePark, migrateState, migratePull, migrateVolumes:
-		m.restore(ctx)
+		rctx, cancel := recoveryContext(ctx)
+		defer cancel()
+		m.restore(rctx)
 	default:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
 	}
 	return false
+}
+
+// migrateRecoveryBudget bounds the restore after a failure before the fence: the source's apps start again within it, or
+// the run stops and --abort finishes the restore.
+const migrateRecoveryBudget = 10 * time.Minute
+
+// recoveryContext is the restore's context: ctx's values without its cancellation, so an interrupt that stopped the move
+// still lets the source start again, and a deadline of its own (review S8-F1).
+func recoveryContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), migrateRecoveryBudget)
 }
 
 // restore runs the abort sequence after a failure before the fence, from what the source says now.
