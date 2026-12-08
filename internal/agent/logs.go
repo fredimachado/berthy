@@ -80,11 +80,13 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		}
 		return
 	}
+	ctx, cancel = context.WithTimeout(r.Context(), 5*time.Second)
 	readable := func(server string) bool {
-		_, err := hs.Host(server)
+		_, err := hs.Host(ctx, server)
 		return err == nil
 	}
 	ids, status, message := logSources(app, q.Get("role"), q.Get("replica"), readable)
+	cancel()
 	if status != 200 {
 		code := "not_found"
 		if status == 400 {
@@ -330,16 +332,16 @@ func routedSourceOf(hs *engine.Hosts, app api.App) routedSource {
 	return s
 }
 
-func (s routedSource) host(id string) (engine.Host, error) {
+func (s routedSource) host(ctx context.Context, id string) (engine.Host, error) {
 	server, ok := s.server[id]
 	if !ok {
 		return nil, fmt.Errorf("container %s has no server", id)
 	}
-	return s.hosts.Host(server)
+	return s.hosts.Host(ctx, server)
 }
 
 func (s routedSource) Open(ctx context.Context, id string, opts logs.OpenOptions) (io.ReadCloser, bool, error) {
-	h, err := s.host(id)
+	h, err := s.host(ctx, id)
 	if err != nil {
 		return nil, false, err
 	}
@@ -347,7 +349,7 @@ func (s routedSource) Open(ctx context.Context, id string, opts logs.OpenOptions
 }
 
 func (s routedSource) ContainerEnv(ctx context.Context, id string) ([]string, error) {
-	h, err := s.host(id)
+	h, err := s.host(ctx, id)
 	if err != nil {
 		return nil, err
 	}

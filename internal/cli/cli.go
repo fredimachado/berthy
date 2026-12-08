@@ -297,7 +297,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}()
 		defer func() { cancel(); <-eventsDone }()
 		hosts := eng.Hosts()
-		agentDocker, err := hosts.Host(hosts.AgentServer())
+		agentDocker, err := hosts.Host(ctx, hosts.AgentServer())
 		if err != nil {
 			log(err.Error())
 			return 1

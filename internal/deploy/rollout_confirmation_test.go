@@ -80,7 +80,7 @@ func confirmationHealthVerdicts(t *testing.T) (string, string) {
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	defer func() { _ = server.Close(); <-done; _ = os.RemoveAll(dir) }()
 	hosts := engine.New(path, "test", nil).Hosts()
-	docker, err := hosts.Host(hosts.AgentServer())
+	docker, err := hosts.Host(t.Context(), hosts.AgentServer())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,7 +79,7 @@ func (h *serverHost) ExecExitCode(_ context.Context, id string) (int, error) {
 // twoServers is a cluster of the agent's server a and server b. A task on node n2 runs on b; any other node is a.
 type twoServers struct{ a, b *serverHost }
 
-func (s twoServers) Host(name string) (Host, error) {
+func (s twoServers) Host(_ context.Context, name string) (Host, error) {
 	switch name {
 	case "a":
 		return s.a, nil
@@ -88,8 +88,8 @@ func (s twoServers) Host(name string) (Host, error) {
 	}
 	return nil, &engine.UnknownServerError{Server: name}
 }
-func (twoServers) Servers() []string   { return []string{"a", "b"} }
-func (twoServers) AgentServer() string { return "a" }
+func (twoServers) Servers(context.Context) ([]string, error) { return []string{"a", "b"}, nil }
+func (twoServers) AgentServer() string                       { return "a" }
 func (twoServers) ServerOf(_ context.Context, node string) (string, error) {
 	if node == "n2" {
 		return "b", nil

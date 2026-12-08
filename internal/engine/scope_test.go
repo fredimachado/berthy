@@ -29,24 +29,24 @@ func TestHostsLookup(t *testing.T) {
 	if hs.AgentServer() != "a" {
 		t.Fatalf("agent server %q, want a", hs.AgentServer())
 	}
-	if h, err := hs.Host("b"); err != nil || h != Host(b) {
+	if h, err := hs.Host(t.Context(), "b"); err != nil || h != Host(b) {
 		t.Fatalf("Host(b) = %v, %v; want b's host", h, err)
 	}
-	if h, err := hs.Host("a"); err != nil || h != Host(a) {
+	if h, err := hs.Host(t.Context(), "a"); err != nil || h != Host(a) {
 		t.Fatalf("Host(a) = %v, %v; want a's host", h, err)
 	}
-	h, err := hs.Host("x")
+	h, err := hs.Host(t.Context(), "x")
 	var unknown *UnknownServerError
 	if h != nil || !errors.As(err, &unknown) || unknown.Server != "x" || err.Error() != "unknown server x" {
 		t.Fatalf("Host(x) = %v, %v; want *UnknownServerError for x", h, err)
 	}
-	servers := hs.Servers()
-	if !slices.Equal(servers, []string{"a", "b"}) {
-		t.Fatalf("servers %v, want [a b]", servers)
+	servers, err := hs.Servers(t.Context())
+	if err != nil || !slices.Equal(servers, []string{"a", "b"}) {
+		t.Fatalf("servers %v, %v, want [a b]", servers, err)
 	}
 	servers[0] = "z"
-	if again := hs.Servers(); !slices.Equal(again, []string{"a", "b"}) {
-		t.Fatalf("servers after the caller changed its copy: %v", again)
+	if again, err := hs.Servers(t.Context()); err != nil || !slices.Equal(again, []string{"a", "b"}) {
+		t.Fatalf("servers after the caller changed its copy: %v, %v", again, err)
 	}
 }
 
@@ -78,10 +78,10 @@ func TestNewEngineIsTheHostOfItsAgentServer(t *testing.T) {
 	if hs == nil {
 		t.Fatal("New(socket, server).Hosts() is nil")
 	}
-	if got := hs.Servers(); !slices.Equal(got, []string{"box"}) || hs.AgentServer() != "box" {
-		t.Fatalf("servers %v, agent server %q; want [box], box", got, hs.AgentServer())
+	if got := hs.localServers(); !slices.Equal(got, []string{"box"}) || hs.AgentServer() != "box" {
+		t.Fatalf("own servers %v, agent server %q; want [box], box", got, hs.AgentServer())
 	}
-	h, err := hs.Host(hs.AgentServer())
+	h, err := hs.Host(t.Context(), hs.AgentServer())
 	if d, ok := h.(*daemon); err != nil || !ok || d.client != e.Cluster().(*manager).client {
 		t.Fatalf("the agent server's host is %v, %v; want the daemon of the engine's connection", h, err)
 	}
@@ -96,7 +96,7 @@ func TestAppsReadsTheEnginesHosts(t *testing.T) {
 	if hs == nil {
 		t.Fatal("an Engine built without New has no Hosts")
 	}
-	h, err := hs.Host(hs.AgentServer())
+	h, err := hs.Host(t.Context(), hs.AgentServer())
 	if d, ok := h.(*daemon); err != nil || !ok || d.client != e.client {
 		t.Fatalf("the agent server's host is %v, %v; want the daemon of the engine's connection", h, err)
 	}

@@ -1,12 +1,19 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"kedgr/internal/nodeproto"
 )
 
 const remoteNodeID = "n2n2n2n2n2n2n2n2n2n2n2n2n"
@@ -44,5 +51,117 @@ func TestNewBuildsAHostPerRegisteredServer(t *testing.T) {
 	}
 	if remotes := New(sock, "a", nil).Hosts().remotes; len(remotes) != 0 {
 		t.Errorf("remote hosts without registered servers = %v", remotes)
+	}
+}
+
+// nodesDocker is the agent server's fake Docker in a cluster of three nodes: the agent's n1, n2 labelled api2 and n3
+// labelled api3.
+func nodesDocker() *recordedDocker {
+	return &recordedDocker{bodies: map[string]string{
+		"/v1.44/info": `{"Swarm":{"NodeID":"n1"}}`,
+		"/v1.44/nodes": `[{"ID":"n1","Description":{"Hostname":"box"}},{"ID":"n2","Spec":{"Labels":{"kedgr.server":"api2"}}},` +
+			`{"ID":"n3","Spec":{"Labels":{"kedgr.server":"api3"}}}]`,
+	}}
+}
+
+// The agent's own server is its daemon, with no call. Any other name is a node's, through one node list per call: a node
+// without a registration is ServerUnregistered, and a name no node has is still an *UnknownServerError. Servers names every
+// node, registered or not.
+func TestHostOfAnUnregisteredNode(t *testing.T) {
+	ctx := t.Context()
+	d := nodesDocker()
+	e := d.engine()
+	hs := e.Hosts()
+	if h, err := hs.Host(ctx, "agent"); err != nil || h != Host(e.daemon) || d.asked("/v1.44/info")+d.asked("/v1.44/nodes") != 0 {
+		t.Fatalf("Host(agent) = %v, %v after %d info and %d node reads", h, err, d.asked("/v1.44/info"), d.asked("/v1.44/nodes"))
+	}
+	var unregistered *ServerError
+	if h, err := hs.Host(ctx, "api2"); h != nil || !errors.As(err, &unregistered) || *unregistered != (ServerError{Server: "api2", Fault: ServerUnregistered}) {
+		t.Fatalf("Host(api2) = %v, %v, want server api2 unregistered", h, err)
+	}
+	var unknown *UnknownServerError
+	if h, err := hs.Host(ctx, "api9"); h != nil || !errors.As(err, &unknown) || unknown.Server != "api9" {
+		t.Fatalf("Host(api9) = %v, %v, want an unknown server", h, err)
+	}
+	if servers, err := hs.Servers(ctx); err != nil || !slices.Equal(servers, []string{"agent", "api2", "api3"}) {
+		t.Fatalf("Servers = %v, %v, want every node's name", servers, err)
+	}
+	if n := d.asked("/v1.44/nodes"); n != 3 {
+		t.Errorf("nodes listed %d times, want once for each of api2, api9 and Servers", n)
+	}
+}
+
+// Host of a registered server asks its node for a hello, once per call, and hands out the remote host only when the hello
+// names the server's node and a protocol this agent speaks. A node that never accepts the connection is unreachable once
+// the connect timeout has passed.
+func TestHostChecksTheHello(t *testing.T) {
+	hello := func(protocol int, node string) string {
+		return fmt.Sprintf(`{"protocol":%d,"node_id":%q}`, protocol, node)
+	}
+	for _, tc := range []struct {
+		name   string
+		status int // 0: nothing serves the node, so its listener never accepts
+		body   string
+		fault  ServerFault // 0: the remote host
+	}{
+		{"the token is refused", http.StatusUnauthorized, `{"fault":"token"}`, ServerRefused},
+		{"another node", http.StatusOK, hello(nodeproto.Protocol, "n3"), ServerMismatch},
+		{"protocol 0", http.StatusOK, hello(0, "n2"), ServerUnsupported},
+		{"a newer protocol", http.StatusOK, hello(nodeproto.Protocol+1, "n2"), ServerUnsupported},
+		{"an older protocol than the agent supports", http.StatusOK, hello(nodeproto.Protocol-2, "n2"), ServerUnsupported},
+		{"garbage", http.StatusOK, "not a hello", ServerUnreachable},
+		{"an unknown key", http.StatusOK, `{"protocol":1,"node_id":"n2","extra":1}`, ServerUnreachable},
+		{"a duplicate key", http.StatusOK, `{"protocol":1,"node_id":"n2","node_id":"n2"}`, ServerUnreachable},
+		{"another status", http.StatusInternalServerError, `{}`, ServerUnreachable},
+		{"a closed port", 0, "", ServerUnreachable},
+		{"the node", http.StatusOK, hello(nodeproto.Protocol, "n2"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hs := nodesDocker().engine().Hosts()
+				l := newPipeListener()
+				asked := make(chan string, 1)
+				if tc.status != 0 {
+					serveOn(t, l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						select {
+						case asked <- r.Method + " " + r.URL.RequestURI():
+						default:
+						}
+						w.WriteHeader(tc.status)
+						io.WriteString(w, tc.body) //nolint:errcheck // The agent's decode determines the result.
+					}))
+				}
+				remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("node token")}, l.connect)
+				t.Cleanup(remote.http.CloseIdleConnections)
+				hs.remotes = map[string]*daemon{"n2": remote}
+				started := time.Now()
+				h, err := hs.Host(t.Context(), "api2")
+				elapsed := time.Since(started)
+				if tc.fault == 0 {
+					if err != nil || h != Host(remote) {
+						t.Fatalf("Host(api2) = %v, %v, want the remote host", h, err)
+					}
+				} else {
+					var se *ServerError
+					if h != nil || !errors.As(err, &se) || *se != (ServerError{Server: "api2", Fault: tc.fault}) {
+						t.Fatalf("Host(api2) = %v, %v, want fault %d", h, err, tc.fault)
+					}
+				}
+				if tc.status == 0 {
+					if elapsed != 5*time.Second {
+						t.Errorf("an unreachable node took %v, want the 5 s timeout", elapsed)
+					}
+					return
+				}
+				select {
+				case got := <-asked:
+					if got != "GET "+nodeproto.HelloPath {
+						t.Errorf("the node was asked %s, want GET %s", got, nodeproto.HelloPath)
+					}
+				default:
+					t.Error("the node was asked nothing")
+				}
+			})
+		})
 	}
 }

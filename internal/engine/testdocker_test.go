@@ -1,6 +1,9 @@
 package engine
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+)
 
 // testDocker is one Docker client seen through both of its scopes, the cluster's manager and the agent server's daemon, with
 // the Engine that holds them. A test of one Docker request reads it as either.
@@ -24,7 +27,7 @@ func newTestEngine(dial dialFunc) *testDocker {
 // testDockerOf reads the Engine's manager and its agent server's daemon.
 func testDockerOf(e *Engine) *testDocker {
 	hs := e.Hosts()
-	h, err := hs.Host(hs.AgentServer())
+	h, err := hs.Host(context.Background(), hs.AgentServer())
 	if err != nil {
 		panic(err)
 	}

@@ -2,8 +2,13 @@ package engine
 
 import (
 	"context"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
+
+	"kedgr/internal/nodeproto"
+	"kedgr/internal/strictjson"
 )
 
 // Remote is one registered server the agent reaches through kedgr node: its Swarm node ID, the private address its node
@@ -44,6 +49,38 @@ func (e *ServerError) Error() string {
 		return "server " + e.Server + " has no kedgr node; set it up with kedgr setup"
 	}
 	return "server " + e.Server + " is unreachable"
+}
+
+// maxHello bounds the hello the agent reads from a node.
+const maxHello = 4096
+
+// hello asks the node for its hello, and answers the fault when the node refuses the token or the hello does not name
+// nodeID and a protocol this agent speaks: nodeproto.Protocol, or the one before it.
+func (e *daemon) hello(ctx context.Context, nodeID string) ServerFault {
+	resp, _, err := e.sendRequest(ctx, nodeproto.HelloPath[1:], http.MethodGet, "", nil, nil, clientDeadline)
+	if err != nil {
+		return ServerUnreachable
+	}
+	defer resp.Body.Close() //nolint:errcheck // The hello read determines the result.
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return ServerRefused
+	default:
+		return ServerUnreachable
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHello+1))
+	var h nodeproto.Hello
+	if err != nil || len(body) > maxHello || strictjson.Unmarshal(body, &h) != nil {
+		return ServerUnreachable
+	}
+	if h.Protocol < 1 || h.Protocol != nodeproto.Protocol && h.Protocol != nodeproto.Protocol-1 {
+		return ServerUnsupported
+	}
+	if h.NodeID != nodeID {
+		return ServerMismatch
+	}
+	return 0
 }
 
 // newRemoteHost is the Host of the registered server r, reached through its kedgr node. Its connections come from dial,

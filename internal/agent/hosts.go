@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 
 	"kedgr/internal/engine"
@@ -12,5 +13,6 @@ func agentHost(e *engine.Engine) (engine.Host, error) {
 		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	}
 	hs := e.Hosts()
-	return hs.Host(hs.AgentServer())
+	// The agent's own server is its daemon: Host makes no call for it, so no context bounds the lookup.
+	return hs.Host(context.Background(), hs.AgentServer())
 }

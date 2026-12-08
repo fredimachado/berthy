@@ -153,22 +153,80 @@ func HostsOf(agent string, byName map[string]Host) (*Hosts, error) {
 	return &Hosts{agent: agent, byName: copied}, nil
 }
 
-// Host returns the Host of the named server, or an *UnknownServerError.
-func (hs *Hosts) Host(server string) (Host, error) {
+// Host returns the Host of the named server. The agent's own server is its daemon, with no network call. Any other name is
+// a node's, found through ServerNames over one read of the cluster's nodes: a name no node has is an *UnknownServerError,
+// and a node with no registered server a *ServerError (ServerUnregistered). A registered server's node is asked for its
+// hello, once per call and never cached, which must name that node and a protocol this agent speaks; each other answer is
+// a *ServerError with its fault.
+func (hs *Hosts) Host(ctx context.Context, server string) (Host, error) {
 	if h, ok := hs.byName[server]; ok {
 		return h, nil
 	}
-	return nil, &UnknownServerError{Server: server}
+	names, err := hs.names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodeID, ok := "", false
+	for id, name := range names {
+		if name == server {
+			nodeID, ok = id, true
+			break
+		}
+	}
+	if !ok {
+		return nil, &UnknownServerError{Server: server}
+	}
+	remote := hs.remotes[nodeID]
+	if remote == nil {
+		return nil, &ServerError{Server: server, Fault: ServerUnregistered}
+	}
+	if fault := remote.hello(ctx, nodeID); fault != 0 {
+		return nil, &ServerError{Server: server, Fault: fault}
+	}
+	return remote, nil
 }
 
-// Servers returns the server names, sorted. The caller owns the slice.
-func (hs *Hosts) Servers() []string {
+// Servers names every server, sorted: those whose Host the lookup holds itself, and every node of the cluster, registered
+// or not, so a caller sees a node it cannot reach. The caller owns the slice.
+func (hs *Hosts) Servers(ctx context.Context) ([]string, error) {
+	names, err := hs.names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	servers := hs.localServers()
+	for _, name := range names {
+		if _, ok := hs.byName[name]; !ok {
+			servers = append(servers, name)
+		}
+	}
+	sort.Strings(servers)
+	return servers, nil
+}
+
+// localServers names the servers whose Host the lookup holds itself, sorted: in an agent, only the agent's own server.
+func (hs *Hosts) localServers() []string {
 	names := make([]string, 0, len(hs.byName))
 	for name := range hs.byName {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
+}
+
+// names is ServerNames over one read of the cluster's nodes, by node ID; nil without a node list.
+func (hs *Hosts) names(ctx context.Context) (map[string]string, error) {
+	if hs.nodes == nil {
+		return nil, nil
+	}
+	agentNode, err := hs.agentNodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := hs.nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ServerNames(agentNode, hs.agent, nodes), nil
 }
 
 // AgentServer names the server the agent runs on.

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"kedgr/internal/engine"
@@ -14,11 +13,11 @@ func TestAgentHostIsTheNamedAgentServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want, err := e.Hosts().Host("box"); err != nil || h != want {
+	if want, err := e.Hosts().Host(t.Context(), "box"); err != nil || h != want {
 		t.Fatalf("the agent host is %v; want the host of box, %v (%v)", h, want, err)
 	}
-	if got := e.Hosts().Servers(); !slices.Equal(got, []string{"box"}) {
-		t.Fatalf("servers %v; want [box]", got)
+	if got := e.Hosts().AgentServer(); got != "box" {
+		t.Fatalf("agent server %q; want box", got)
 	}
 	h, err = agentHost(nil)
 	if err == nil || err.Error() != "Docker unavailable" || h != nil {

@@ -17,8 +17,8 @@ type Host interface {
 
 // Hosts is the Docker host of each server of the cluster, by server name.
 type Hosts interface {
-	Host(server string) (Host, error)
-	Servers() []string
+	Host(ctx context.Context, server string) (Host, error)
+	Servers(ctx context.Context) ([]string, error)
 	AgentServer() string
 	ServerOf(ctx context.Context, nodeID string) (string, error)
 }
@@ -33,8 +33,8 @@ func EngineHosts(hs *engine.Hosts) Hosts { return engineHosts{hs} }
 
 type engineHosts struct{ *engine.Hosts }
 
-func (hs engineHosts) Host(server string) (Host, error) {
-	h, err := hs.Hosts.Host(server)
+func (hs engineHosts) Host(ctx context.Context, server string) (Host, error) {
+	h, err := hs.Hosts.Host(ctx, server)
 	if err != nil {
 		return nil, err
 	}
@@ -49,13 +49,13 @@ type oneServer struct {
 	host Host
 }
 
-func (o oneServer) Host(server string) (Host, error) {
+func (o oneServer) Host(_ context.Context, server string) (Host, error) {
 	if server != o.name {
 		return nil, &engine.UnknownServerError{Server: server}
 	}
 	return o.host, nil
 }
-func (o oneServer) Servers() []string                                { return []string{o.name} }
+func (o oneServer) Servers(context.Context) ([]string, error)        { return []string{o.name}, nil }
 func (o oneServer) AgentServer() string                              { return o.name }
 func (o oneServer) ServerOf(context.Context, string) (string, error) { return o.name, nil }
 
@@ -82,7 +82,8 @@ func (c *Controller) agentHost() (Host, error) {
 	if c.hosts() == nil {
 		return nil, errHostsUnavailable
 	}
-	return c.hosts().Host(c.hosts().AgentServer())
+	// The agent's own server is its daemon: Host makes no call for it, so no context bounds the lookup.
+	return c.hosts().Host(context.Background(), c.hosts().AgentServer())
 }
 
 // agentHostOr is the agent's host, or nil when there is none, for a capability check that treats both alike.
@@ -111,7 +112,7 @@ func hostOfTask(ctx context.Context, hs Hosts, t engine.ServiceTask) (Host, erro
 	if err != nil {
 		return nil, err
 	}
-	return hs.Host(server)
+	return hs.Host(ctx, server)
 }
 
 // taskHealth is the health of the task's container, as the host that runs it reports it.

@@ -220,10 +220,12 @@ type inspect struct {
 // once.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	hs := e.Hosts()
-	servers := hs.Servers()
+	// Apps reads the servers whose Host the agent holds itself; a registered server joins once Apps keeps working while one
+	// is unreachable.
+	servers := hs.localServers()
 	inventories := make(map[string]HostReplicas, len(servers))
 	for _, server := range servers {
-		h, err := hs.Host(server)
+		h, err := hs.Host(ctx, server)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +295,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 		if len(targets[server]) == 0 {
 			continue
 		}
-		h, err := hs.Host(server)
+		h, err := hs.Host(ctx, server)
 		if err != nil {
 			return nil, err
 		}
