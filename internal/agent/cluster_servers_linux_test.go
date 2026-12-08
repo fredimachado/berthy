@@ -9,8 +9,8 @@ import (
 	"kedgr/internal/state"
 )
 
-// ReadServers gives engine.New each registered server of the cluster store, with its address and token, and reads the
-// store while it stays closed to writers: an existing store with no servers has none.
+// ReadServers gives engine.New each registered server of the cluster store, with its address and token. An unclaimed
+// store and a claimed store with no servers have none.
 func TestReadServersGivesEachRegisteredServer(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -24,6 +24,10 @@ func TestReadServersGivesEachRegisteredServer(t *testing.T) {
 	}
 	if err := state.CopyTestDatabase(c.StateDir); err != nil {
 		t.Fatal(err)
+	}
+	// A store nobody has claimed yet, as a start that stopped before OpenCluster claimed it leaves, has no servers.
+	if remotes, err := ReadServers(ctx, c); err != nil || remotes != nil {
+		t.Fatalf("ReadServers of an unclaimed store = %+v, %v, want none", remotes, err)
 	}
 	s, err := state.OpenForTest(c.StateDir, c.KeyFile, ClusterEnvironment)
 	if err != nil {

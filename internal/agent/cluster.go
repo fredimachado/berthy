@@ -159,7 +159,7 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 
 // ReadServers reads the servers registered in the cluster store, for engine.New: each one's Swarm node ID, address and
 // node token. It reads the store without opening it as its owner, before OpenCluster does. A cluster store that does not
-// exist yet, on the agent's first start, has none.
+// exist yet, on the agent's first start, or that nobody has claimed, has none.
 func ReadServers(ctx context.Context, c ClusterConfig) ([]engine.Remote, error) {
 	if _, err := os.Stat(filepath.Join(c.StateDir, "state.db")); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -172,6 +172,10 @@ func ReadServers(ctx context.Context, c ClusterConfig) ([]engine.Remote, error) 
 	}
 	defer clear(key)
 	servers, err := state.ReadRegisteredServers(ctx, c.StateDir, key)
+	if errors.Is(err, state.ErrNoOwner) {
+		// Only the cluster's owner registers servers, so a store nobody claimed yet has none; OpenCluster claims it next.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
