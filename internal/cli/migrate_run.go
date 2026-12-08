@@ -797,7 +797,7 @@ func (m *migrateRun) dryRest(step migrationStep, live *api.HandoffStatus) bool {
 			continue
 		}
 		detail := "would run"
-		if s == migrateVolumes {
+		if s == migrateVolumes && m.volumeReport != nil {
 			detail = "no volume to copy"
 			if len(m.volumeReport.Copy) > 0 {
 				detail = "would copy " + strings.Join(m.volumeReport.Copy, ", ")
@@ -808,12 +808,17 @@ func (m *migrateRun) dryRest(step migrationStep, live *api.HandoffStatus) bool {
 	return true
 }
 
-// dryVolumeReport is the dry run's volume section, whatever step the run would take first (A9-1, review S8-F3). The volumes
-// that stay come from the source's inventory, with the reason it gives. The volumes already copied are those the selected
-// server's copy of this attempt reports done; a copy the run would discard first holds none. The rest of the movable ones
-// the run would copy.
+// dryVolumeReport is the dry run's volume section, from the move's phase (A9-1, review S8-F3). The volumes that stay come
+// from the source's inventory, with the reason it gives. Before the retire fence the volumes already copied are those the
+// selected server's copy of this attempt reports done; a copy the run would discard first holds none, and the rest of the
+// movable ones the run would copy. Once the source has moved, the fence proves every movable volume copied: a sealed
+// target lists its live volumes without import statuses. With only the CLI configuration left there is no section.
 func (m *migrateRun) dryVolumeReport(step migrationStep, live *api.HandoffStatus) *migrateVolumeReport {
+	if step == migrateConfig {
+		return nil
+	}
 	r := &migrateVolumeReport{Copy: []string{}, Copied: []string{}, Stay: []migrateVolumeStay{}}
+	moved := m.c.Side == "source" && m.c.Phase == "moved"
 	done := map[string]bool{}
 	discards := step == migrateDiscardPark || step == migrateDiscardState
 	if live != nil && !discards && live.Side == "target" && m.c.Attempt != "" && live.Attempt == m.c.Attempt {
@@ -825,7 +830,7 @@ func (m *migrateRun) dryVolumeReport(step migrationStep, live *api.HandoffStatus
 		switch {
 		case !v.Movable:
 			r.Stay = append(r.Stay, migrateVolumeStay{Name: v.Name, Reason: v.Reason})
-		case done[v.Name]:
+		case moved || done[v.Name]:
 			r.Copied = append(r.Copied, v.Name)
 		default:
 			r.Copy = append(r.Copy, v.Name)

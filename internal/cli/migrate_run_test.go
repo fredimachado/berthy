@@ -86,6 +86,7 @@ type moveHarness struct {
 	servers    int      // the selected server's sessions the runs made
 	ids        func() (string, error)
 	failVolume bool // the volume copy fails
+	failConfig bool // the config step fails
 }
 
 // movingRow is an environment with an image app and a stateful Compose app, one movable volume and one that stays.
@@ -150,6 +151,9 @@ func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
 		config: func(_ context.Context, addr string, dry bool) (string, string, string, error) {
 			if dry {
 				return setup.StatusWouldChange, "would name " + addr, "", nil
+			}
+			if h.failConfig {
+				return "", "", "", errors.New("the configuration could not be written")
 			}
 			if !h.src.row.Completed {
 				h.t.Errorf("the configuration was switched before the old server recorded the completion")

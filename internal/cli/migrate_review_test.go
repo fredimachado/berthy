@@ -155,6 +155,57 @@ func TestMigrateDestinationSelection(t *testing.T) {
 }
 
 // The volume section reaches both outputs: lines after the summary in text, and a "volumes" object in JSON, and the
+// After the retire fence every movable volume has been copied, whatever the target's statuses say: a sealed target's GET
+// handoff lists its live volumes without import statuses. With the completion still to relay, the preview reports them
+// copied; once only the CLI configuration is left, it has no volume section (review S8-F3, third round).
+func TestMigrateDryRunVolumesAfterTheFence(t *testing.T) {
+	stay := []migrateVolumeStay{{Name: "binds", Reason: "bind-backed"}}
+	for _, tc := range []struct {
+		name     string
+		cut      func(h *moveHarness) // how the first run stops after the fence
+		step     string               // the dry run's first step
+		noReport bool
+	}{
+		{"the completion still to relay", func(h *moveHarness) { h.src.drop = "POST handoff/complete" }, "complete", false},
+		{"only the configuration left", func(h *moveHarness) { h.failConfig = true }, "cli_config", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := volumeRetry(t, -1)
+			tc.cut(h)
+			if h.newRun(false, false).run(context.Background()) {
+				t.Fatal("the cut move succeeded")
+			}
+			h.failConfig = false
+			// What a sealed target answers: its live volumes, each without an import status.
+			h.dst.locked(func() {
+				if h.dst.row.Phase != "arrived" {
+					t.Fatalf("target %+v", h.dst.row)
+				}
+				for i := range h.dst.row.Volumes {
+					h.dst.row.Volumes[i].Status, h.dst.row.Volumes[i].Size, h.dst.row.Volumes[i].SHA256 = "", 0, ""
+				}
+			})
+			m := h.newRun(false, true)
+			if !m.run(context.Background()) {
+				t.Fatalf("dry run failed: %s %v", h.stepLine(), m.lines)
+			}
+			if first := h.steps[slices.IndexFunc(h.steps, func(r setup.StepResult) bool { return r.Status == setup.StatusWouldChange })]; first.Step != tc.step {
+				t.Fatalf("steps %s, want the first change at %s", h.stepLine(), tc.step)
+			}
+			if tc.noReport {
+				if m.volumeReport != nil {
+					t.Errorf("volume report %+v, want none", m.volumeReport)
+				}
+				return
+			}
+			want := migrateVolumeReport{Copy: []string{}, Copied: []string{"shop-dev-data", "shop-dev-logs"}, Stay: stay}
+			if m.volumeReport == nil || !reflect.DeepEqual(*m.volumeReport, want) {
+				t.Errorf("volume report %+v, want %+v", m.volumeReport, want)
+			}
+		})
+	}
+}
+
 // volumes that stay are no longer messages (review S8-F3).
 func TestMigrateDryRunVolumeSectionOutput(t *testing.T) {
 	row := movingRow()
