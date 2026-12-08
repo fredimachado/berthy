@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -49,8 +50,14 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 				return errUpgradeMismatch
 			}
 			logAnswer(resp.Request, resp.StatusCode)
+			if resp.StatusCode != http.StatusSwitchingProtocols {
+				// A 101's body is the bridged stream, which the proxy needs as it is.
+				resp.Body = &cutBody{ReadCloser: resp.Body, r: resp.Request}
+			}
 			return nil
 		},
+		// The proxy logs a failed copy with its error's text, which can hold what Docker sent; cutBody logs a fixed line.
+		ErrorLog: log.New(io.Discard, "", 0),
 		// The default handler logs the transport's error text; the node logs a fixed line instead.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
 			logUnreachable(r)
@@ -251,6 +258,24 @@ func routeName(route nodeproto.Route) string {
 func logAnswer(r *http.Request, status int) {
 	route, _ := r.Context().Value(routeKey{}).(string) // set on every request the node answers past the match
 	logctx.From(r.Context(), nil).Debug("node answered a request", "method", methodName(r.Method), "route", route, "status", status)
+}
+
+// cutBody is a Docker answer's body that logs, once and in fixed text, a read that fails after the headers.
+type cutBody struct {
+	io.ReadCloser
+	r    *http.Request
+	once sync.Once
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+		b.once.Do(func() {
+			route, _ := b.r.Context().Value(routeKey{}).(string) // set on every request the node forwards
+			logctx.From(b.r.Context(), nil).Warn("node lost Docker's answer midway", "method", methodName(b.r.Method), "route", route)
+		})
+	}
+	return n, err
 }
 
 // logUnreachable logs that Docker could not be read for a request, in fixed text: the transport's error can name the path.
