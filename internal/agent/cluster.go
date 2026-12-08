@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
 
 	"kedgr/internal/api"
+	"kedgr/internal/engine"
 	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
 	"kedgr/internal/monitor"
@@ -153,6 +155,31 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 		}
 	}
 	return out
+}
+
+// ReadServers reads the servers registered in the cluster store, for engine.New: each one's Swarm node ID, address and
+// node token. It reads the store without opening it as its owner, before OpenCluster does. A cluster store that does not
+// exist yet, on the agent's first start, has none.
+func ReadServers(ctx context.Context, c ClusterConfig) ([]engine.Remote, error) {
+	if _, err := os.Stat(filepath.Join(c.StateDir, "state.db")); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	key, err := state.ReadSettledKey(c.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	servers, err := state.ReadRegisteredServers(ctx, c.StateDir, key)
+	if err != nil {
+		return nil, err
+	}
+	remotes := make([]engine.Remote, len(servers))
+	for i, s := range servers {
+		remotes[i] = engine.Remote{NodeID: s.NodeID, Address: s.Address, Token: s.Token}
+	}
+	return remotes, nil
 }
 
 // WriteClusterSecret is the setup credential writer. The service must be stopped to release the store.
