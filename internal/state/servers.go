@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"time"
 
+	"kedgr/internal/listenaddr"
 	"kedgr/internal/nodeproto"
 )
 
@@ -136,8 +137,9 @@ func scanServer(scan func(...any) error, sealed bool) (ServerRegistration, []byt
 	if err := scan(dest...); err != nil {
 		return ServerRegistration{}, nil, err
 	}
+	// The address passes the rule registration applies, which SQLite cannot check: the agent dials it.
 	a, err := netip.ParseAddrPort(address)
-	if err != nil {
+	if err != nil || listenaddr.Check(address) != nil || !ValidServerAddress(a) {
 		return ServerRegistration{}, nil, fmt.Errorf("server %s: invalid address", r.NodeID)
 	}
 	r.Address, r.Registered = a, time.UnixMilli(registered)

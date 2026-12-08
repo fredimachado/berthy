@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -144,6 +146,49 @@ func TestPutServerRequiresTheClusterOwner(t *testing.T) {
 		var rows int
 		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM servers`).Scan(&rows); err != nil || rows != 0 {
 			t.Errorf("%s: servers rows = %d, %v, want 0", name, rows, err)
+		}
+	}
+}
+
+// insertServer writes a servers row past PutServer's checks, with token sealed as PutServer seals it and digest as given.
+func insertServer(t *testing.T, s *Store, nodeID, address string, token []byte, digest string) {
+	t.Helper()
+	sealed, err := s.sealFor("", serverTokenRecord(nodeID), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), `INSERT INTO servers(node_id,address,token_sealed,token_digest,registered) VALUES(?,?,?,?,1)`,
+		nodeID, address, sealed, digest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stored address that registration would refuse fails the whole read: Servers and ReadRegisteredServers return no
+// partial list and no token.
+func TestServerReadsRefuseAnAddressRegistrationRefuses(t *testing.T) {
+	ctx := t.Context()
+	for _, address := range []string{"0.0.0.0:7711", "203.0.113.5:7711", "10.0.0.5:0", "224.0.0.1:7711", "[::]:7711"} {
+		s, dir, keyFile := testStoreEnv(t, ClusterEnvironment)
+		if err := s.Claim(ctx, ClusterProject); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutServer(ctx, checkNodeID, netip.MustParseAddrPort("10.0.0.5:7711"), []byte("first token")); err != nil {
+			t.Fatal(err)
+		}
+		token := []byte("second token")
+		insertServer(t, s, "zyxwvutsrqponmlkjihgfedcb", address, token, nodeproto.TokenDigest(token))
+		if servers, err := s.Servers(ctx); err == nil || servers != nil {
+			t.Errorf("%s: Servers = %+v, %v, want an error and nothing", address, servers, err)
+		}
+		if runtime.GOOS != "linux" {
+			continue
+		}
+		key, err := os.ReadFile(keyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if servers, err := ReadRegisteredServers(ctx, dir, key); err == nil || servers != nil {
+			t.Errorf("%s: ReadRegisteredServers = %+v, %v, want an error and nothing", address, servers, err)
 		}
 	}
 }
