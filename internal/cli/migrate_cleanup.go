@@ -236,6 +236,13 @@ func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) (
 	}
 	kept := []string{}
 	for _, v := range st.Volumes {
+		// A cleared source lists each volume the move recorded with its outcome, and each volume it left with its reason
+		// and none. Any other entry leaves unknown whether that volume was kept (review FX-F1).
+		recorded := v.Movable && v.Reason == "" && (v.Status == state.VolumePurged || v.Status == state.VolumeForeign)
+		left := !v.Movable && v.Reason != "" && v.Status == ""
+		if !recorded && !left {
+			return nil, errors.New(cleanupKeptUnknown)
+		}
 		if v.Status != state.VolumeForeign {
 			continue
 		}

@@ -588,6 +588,55 @@ func TestCleanupRefusesAnInvalidKeptVolumeName(t *testing.T) {
 	}
 }
 
+// A cleared source gives every volume the move recorded a terminal outcome, purged or foreign, and lists a volume the move
+// left with its reason and no outcome. An entry in neither form, such as a movable volume with no outcome, leaves the kept
+// list unknown, so cleanup refuses before it records anything; a volume the move left still passes (review FX-F1).
+func TestCleanupRefusesAVolumeWithoutAnOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		vol  api.HandoffVolumeStatus
+	}{
+		{"movable without status", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true}},
+		{"movable importing", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true, Status: "importing"}},
+		{"movable done", api.HandoffVolumeStatus{Name: "shop-dev-data", Movable: true, Status: "done"}},
+		{"left with an outcome", api.HandoffVolumeStatus{Name: "shared", Reason: "created outside this environment", Status: "foreign"}},
+		{"left without a reason", api.HandoffVolumeStatus{Name: "shared"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCleanupHarness(t, false)
+			purged := h.agent.onPurge
+			h.agent.onPurge = func() {
+				purged()
+				for i, v := range h.agent.row.Volumes {
+					if v.Name == tc.vol.Name {
+						h.agent.row.Volumes[i] = tc.vol
+					}
+				}
+			}
+			code, r := h.run()
+			if code != 1 || failure(r) != "purge: "+cleanupKeptUnknown {
+				t.Fatalf("exit %d, failure %q", code, failure(r))
+			}
+			if m := h.serverSnapshot(); !strings.Contains(m, "mutations []") || !strings.Contains(m, "db true") {
+				t.Fatalf("the server changed without the kept volumes: %s", m)
+			}
+		})
+	}
+	t.Run("left with its reason", func(t *testing.T) {
+		h := newCleanupHarness(t, false)
+		h.agent.locked(func() {
+			if v := h.agent.row.Volumes[1]; v.Name != "shared" || v.Movable || v.Reason == "" || v.Status != "" {
+				t.Fatalf("the harness lists no volume the move left: %+v", h.agent.row.Volumes)
+			}
+		})
+		code, r := h.run()
+		if code != 0 {
+			t.Fatalf("exit %d, %s", code, failure(r))
+		}
+		h.converged(false)
+	})
+}
+
 // noEntry leaves the local CLI configuration without shop/dev, or without any file, and the token variable unset.
 func (h *cleanupHarness) noEntry(file bool) {
 	h.t.Helper()
