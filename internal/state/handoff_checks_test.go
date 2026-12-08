@@ -134,6 +134,16 @@ var illegalHandoffRows = []handoffCheckCase{
 	{"cleared with an empty completion", "handoff", sourceDone.with(handoffRow{"completion": []byte{}})},
 	{"arrived with an empty completion", "handoff", target.with(completed).with(handoffRow{"phase": "arrived", "completion": []byte{}})},
 	{"completion as text", "handoff", sourceMoved.with(completed).with(handoffRow{"completion": "c"})},
+	// An INTEGER column holds an integer: SQLite stores a fractional or text value as it is (review BC-F2).
+	{"fractional handoff since", "handoff", sourceStopping.with(handoffRow{"since": 1.5})},
+	{"text handoff since", "handoff", sourceStopping.with(handoffRow{"since": "soon"})},
+	{"fractional volume size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": 1.5, "sha256": "abc"})},
+	{"text volume size", "handoff_volumes", volume.with(handoffRow{"status": "done", "size": "big", "sha256": "abc"})},
+	{"fractional ordinal", "handoff_apps", app.with(handoffRow{"ordinal": 0.5})},
+	{"fractional release", "handoff_apps", app.with(handoffRow{"release_id": 1.5})},
+	{"fractional app since", "handoff_apps", app.with(handoffRow{"since": 1.5})},
+	{"fractional start mark", "handoff_apps", app.with(handoffRow{"start_mark": 0.5})},
+	{"text flag", "handoff_apps", app.with(handoffRow{"pulled": "yes"})},
 }
 
 // isCheckFailure reports whether err is a CHECK constraint refusing a row.

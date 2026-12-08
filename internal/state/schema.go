@@ -68,6 +68,9 @@ const bootstrapSchema = `
 //   - an app's compose, stateful, pulled, done and restarted are 0 or 1: each is written by boolInt or as 0 or 1.
 //   - an app is restarted only once done: HandoffAppDone sets done with restarted; ResetAppDone and ResumeHandoff clear
 //     both.
+//   - every INTEGER column of these three tables holds an integer, which the readers scan into Go integers: SQLite keeps a
+//     fractional or text value in an INTEGER column as it is. Every writer binds a Go integer, a boolInt or a time's
+//     UnixMilli, or selects the operations' largest rowid (operationMark).
 //
 // handoff_file_tokens and handoff_exports carry no constraint beyond their keys.
 const (
@@ -75,6 +78,7 @@ const (
 		` CHECK (side='source' AND phase IN ('stopping','parked','moved','cleared','restoring') OR side='target' AND phase IN ('parked','arrived')),` +
 		` CHECK (length(attempt)=16 AND attempt NOT GLOB '*[^0-9a-f]*'),` +
 		` CHECK (handoff_from<>'' AND handoff_to<>''),` +
+		` CHECK (typeof(since)='integer'),` +
 		` CHECK ((receipt IS NOT NULL) = (side='source' AND phase IN ('moved','cleared'))),` +
 		` CHECK (receipt IS NULL OR typeof(receipt)='blob' AND length(receipt)>0),` +
 		` CHECK (completion IS NULL OR typeof(completion)='blob' AND length(completion)>0),` +
@@ -84,9 +88,11 @@ const (
 		` CHECK (side='source' AND snapshot_sha256='' OR side='target' AND length(snapshot_sha256)=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'))`
 	handoffVolumesTable = `(environment TEXT NOT NULL, name TEXT NOT NULL, labels BLOB NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, name),` +
 		` CHECK (status IN ('','importing','done','purged','foreign')),` +
+		` CHECK (typeof(size)='integer'),` +
 		` CHECK (status='done' AND size>=0 AND sha256<>'' OR status<>'done' AND size=0 AND sha256=''))`
 	handoffAppsTable = `(environment TEXT NOT NULL, app TEXT NOT NULL, ordinal INTEGER NOT NULL, release_id INTEGER NOT NULL, digest TEXT NOT NULL, compose INTEGER NOT NULL, image TEXT NOT NULL, pins BLOB NOT NULL, stateful INTEGER NOT NULL DEFAULT 0, pulled INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, restarted INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 0, start_mark INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, app),` +
 		` CHECK (compose IN (0,1) AND stateful IN (0,1) AND pulled IN (0,1) AND done IN (0,1) AND restarted IN (0,1)),` +
+		` CHECK (typeof(ordinal)='integer' AND typeof(release_id)='integer' AND typeof(compose)='integer' AND typeof(stateful)='integer' AND typeof(pulled)='integer' AND typeof(done)='integer' AND typeof(restarted)='integer' AND typeof(since)='integer' AND typeof(start_mark)='integer'),` +
 		` CHECK (restarted<=done))`
 )
 
