@@ -154,7 +154,6 @@ func declaredRoutes() []envRoute {
 		{pattern: "ingress/status", method: "GET", scope: "read", handle: (*routeRuntime).handleIngressStatus},
 		{pattern: "checks", method: "GET", scope: "read", handle: (*routeRuntime).handleChecks},
 		{pattern: "cluster/checks", method: "GET", scope: "read", handle: (*routeRuntime).handleClusterChecks},
-		{pattern: "servers", method: "GET", scope: "read", handle: (*routeRuntime).handleServers},
 		{pattern: "jobs", method: "GET", scope: "read", handle: (*routeRuntime).handleJobs},
 		{pattern: "jobs/{name}/runs", method: "GET", scope: "read", handle: (*routeRuntime).handleJobRuns},
 		{pattern: "jobs/{name}/run", method: "POST", scope: "deploy", kind: "job run", summary: summarizeTarget, describeTarget: true, handle: (*routeRuntime).handleJobRun},
@@ -186,6 +185,8 @@ func declaredRoutes() []envRoute {
 		{pattern: "apps/{app}", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleApp},
 		{pattern: "apps/{app}/logs", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleAppLogs},
 		{pattern: "df", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleDF},
+		// A Docker read: the read lane bounds it with readTimeout through call.readCtx.
+		{pattern: "servers", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleServers},
 		{pattern: "doctor", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleDoctor},
 		{pattern: "stats", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleStats},
 	}

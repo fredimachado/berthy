@@ -13,8 +13,19 @@ import (
 	"kedgr/internal/scope"
 )
 
+// boundedRead refuses a read without the request's bounded context, as the real engine cannot send a request without one.
+func boundedRead(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("read without a context")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("read without a deadline")
+	}
+	return nil
+}
+
 // serverCluster is a Swarm cluster of nodes and services, each service with its tasks. Every read fails with err when it is
-// set.
+// set, and when it does not get a bounded context.
 type serverCluster struct {
 	engine.Cluster
 	nodes    []engine.Node
@@ -23,11 +34,22 @@ type serverCluster struct {
 	err      error
 }
 
-func (c *serverCluster) Nodes(context.Context) ([]engine.Node, error) { return c.nodes, c.err }
-func (c *serverCluster) InventoryServices(context.Context) ([]engine.InventoryService, error) {
+func (c *serverCluster) Nodes(ctx context.Context) ([]engine.Node, error) {
+	if err := boundedRead(ctx); err != nil {
+		return nil, err
+	}
+	return c.nodes, c.err
+}
+func (c *serverCluster) InventoryServices(ctx context.Context) ([]engine.InventoryService, error) {
+	if err := boundedRead(ctx); err != nil {
+		return nil, err
+	}
 	return c.services, c.err
 }
-func (c *serverCluster) ServiceTasks(_ context.Context, id string) ([]engine.ServiceTask, error) {
+func (c *serverCluster) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+	if err := boundedRead(ctx); err != nil {
+		return nil, err
+	}
 	return c.tasks[id], c.err
 }
 
@@ -37,7 +59,7 @@ type nodeDaemon struct {
 	node string
 }
 
-func (d nodeDaemon) NodeID(context.Context) (string, error) { return d.node, nil }
+func (d nodeDaemon) NodeID(ctx context.Context) (string, error) { return d.node, boundedRead(ctx) }
 
 // ownedService is a service labelled as the environment id's, or as no environment's when id is empty.
 func ownedService(id scope.ID, serviceID string) engine.InventoryService {
