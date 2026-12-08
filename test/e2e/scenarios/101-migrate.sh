@@ -215,13 +215,16 @@ assert_restored() {
 # 4. Failures before the fence restore A: a pull B cannot make, then a volume B already holds.
 inside "$server_b" docker volume create --label "kedgr.e2e.owner=$nonce" "$data_volume" >/dev/null </dev/null
 inside "$server_b" sh -c 'printf blocker > "$(docker volume inspect --format "{{.Mountpoint}}" "$1")/blocker.bin"' sh "$data_volume" </dev/null
+# Neither server reaches the registry until A is shown restored, so A restores from its local images without a pull.
+close_forward "$server_a"
 close_forward "$server_b"
 migrate pull --host "ops@$server_b" --listen "$ip_b:7710"
 [ "$code" -eq 1 ] && [ "$(stopped_at pull)" = pull ] || die "the move without the registry: exit $code, stopped at $(stopped_at pull)"
 step_detail pull pull | grep -Fq "image pull failed" || die "the pull failure is not named: $(step_detail pull pull)"
 assert_restored pull
-pass "a pull B cannot make leaves A restored"
+pass "a pull B cannot make leaves A restored without the registry"
 
+open_forward "$server_a"
 open_forward "$server_b"
 migrate volumes --host "ops@$server_b" --listen "$ip_b:7710"
 [ "$code" -eq 1 ] && [ "$(stopped_at volumes)" = volumes ] || die "the move onto the blocker: exit $code, stopped at $(stopped_at volumes)"
