@@ -7,12 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"runtime"
-	"time"
 
 	"kedgr/internal/engine"
-	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
 	"kedgr/internal/node"
 	"kedgr/internal/nodeproto"
@@ -80,29 +77,15 @@ func runNode(args []string, out, errout io.Writer) (code int) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, "unix", socket)
 	}
-	server := http.Server{
-		Handler: node.Handler(f, allow, docker, metrics.NewHostReader(), engine.Compose{Command: f.ComposeCommand}, nodeproto.ComposeRoot),
-		// Every request carries the node's logger. Its context ends at shutdown, which also ends a bridged stream.
-		BaseContext:       func(net.Listener) context.Context { return logctx.With(ctx, logger) },
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       90 * time.Second,
-		// No read or write timeout: log follows and Compose runs are long.
-	}
-	shutdown := make(chan struct{})
-	go func() {
-		defer close(shutdown)
-		<-ctx.Done()
-		shutdownCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer done()
-		_ = server.Shutdown(shutdownCtx) //nolint:errcheck // Serve determines the node's exit; the deadline bounds handler cleanup.
-	}()
+	handler := node.Handler(f, allow, docker, metrics.NewHostReader(), engine.Compose{Command: f.ComposeCommand}, nodeproto.ComposeRoot)
 	logger.Info(fmt.Sprintf("kedgr node %s listening on %s", version.String(), f.Listen))
-	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	switch err := node.Serve(ctx, ln, handler, logger); {
+	case errors.Is(err, node.ErrUncleanShutdown):
+		logger.Error("node stopped with requests still running")
+		return 1
+	case err != nil:
 		logger.Error(err.Error())
-		cancel()
-		<-shutdown
 		return 1
 	}
-	<-shutdown
 	return 0
 }
