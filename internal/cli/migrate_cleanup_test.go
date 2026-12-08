@@ -102,8 +102,11 @@ func (h *cleanupHarness) entry(url string) {
 // run is one kedgr migrate --cleanup with --json, and its exit code and report.
 func (h *cleanupHarness) run(extra ...string) (int, migrateReport) {
 	h.t.Helper()
-	args := append([]string{"--cleanup", "--host", "ops@old", "-e", "dev", "--project", "shop", "--manifest-dir", h.dir,
-		"--config", h.config, "--json"}, extra...)
+	args := []string{"--cleanup", "--host", "ops@old", "-e", "dev", "--project", "shop", "--manifest-dir", h.dir, "--json"}
+	if h.config != "" {
+		args = append(args, "--config", h.config)
+	}
+	args = append(args, extra...)
 	var out, errout bytes.Buffer
 	code := runMigrateWithContext(context.Background(), args, &out, &errout)
 	var report migrateReport
@@ -581,6 +584,75 @@ func TestCleanupNeedsATokenOnlyToAskTheAgent(t *testing.T) {
 		code, r := h.run()
 		if code != 1 || !strings.HasPrefix(failure(r), "check: cleanup needs this environment's token") {
 			t.Fatalf("exit %d, failure %q", code, failure(r))
+		}
+		if len(h.agent.requests()) != 0 || len(h.srv.Mutations) != 0 {
+			t.Fatalf("agent requests %q, mutations %q", h.agent.requests(), h.srv.Mutations)
+		}
+	})
+}
+
+// noConfigLocation leaves the run without any location for a local CLI configuration: no --config, and KEDGR_CONFIG and
+// every variable os.UserConfigDir reads are empty. The token variable is unset.
+func (h *cleanupHarness) noConfigLocation() {
+	h.t.Helper()
+	for _, name := range []string{agentclient.ConfigEnv, "HOME", "XDG_CONFIG_HOME", "AppData", "CLEANUP_TOKEN"} {
+		h.t.Setenv(name, "")
+	}
+	if _, err := agentclient.ConfigPath(""); err == nil {
+		h.t.Fatal("a configuration location is still known")
+	}
+	h.config = ""
+}
+
+// Cleanup with --project and -e needs no location for the local CLI configuration until it must infer the project or ask
+// the old agent: an already clean server and a recorded decommission whose agent is stopped finish over SSH alone, a purge
+// is refused with the token text, and a run without --project is refused with fixed text that says why (review S9-F3 r2).
+func TestCleanupNeedsNoConfigLocation(t *testing.T) {
+	id := scope.ID{Project: "shop", Environment: "dev"}
+	t.Run("clean server", func(t *testing.T) {
+		h := newCleanupHarness(t, false)
+		h.srv.Locked(func(s *setuptest.Server) { s.Config, s.StateDB = nil, false })
+		h.noConfigLocation()
+		code, r := h.run()
+		if code != 0 || !slices.Contains(r.Messages, cleanupNothing(id)) {
+			t.Fatalf("exit %d, messages %q, %s", code, r.Messages, failure(r))
+		}
+		if len(h.agent.requests()) != 0 {
+			t.Fatalf("agent requests %q", h.agent.requests())
+		}
+	})
+	t.Run("recorded decommission, agent stopped", func(t *testing.T) {
+		h := newCleanupHarness(t, true)
+		h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = 2 }) // the agent service is stopped
+		if code, _ := h.run(); code != 1 {
+			t.Fatalf("the cut cleanup exited %d", code)
+		}
+		h.agent.locked(func() { h.agent.down = true })
+		h.noConfigLocation()
+		if code, r := h.run(); code != 0 {
+			t.Fatalf("the resumed decommission failed: %s", failure(r))
+		}
+		h.converged(true)
+	})
+	t.Run("purge", func(t *testing.T) {
+		h := newCleanupHarness(t, false)
+		h.noConfigLocation()
+		code, r := h.run()
+		if code != 1 || failure(r) != "check: "+cleanupNeedsToken {
+			t.Fatalf("exit %d, failure %q", code, failure(r))
+		}
+		if len(h.agent.requests()) != 0 || len(h.srv.Mutations) != 0 {
+			t.Fatalf("agent requests %q, mutations %q", h.agent.requests(), h.srv.Mutations)
+		}
+	})
+	t.Run("no --project", func(t *testing.T) {
+		h := newCleanupHarness(t, false)
+		h.noConfigLocation()
+		var out, errout bytes.Buffer
+		code := runMigrateWithContext(context.Background(), []string{"--cleanup", "--host", "ops@old", "-e", "dev", "--manifest-dir", h.dir},
+			&out, &errout)
+		if code != 1 || !strings.Contains(errout.String(), cleanupNeedsProject) {
+			t.Fatalf("exit %d, out %q, errout %q", code, out.String(), errout.String())
 		}
 		if len(h.agent.requests()) != 0 || len(h.srv.Mutations) != 0 {
 			t.Fatalf("agent requests %q, mutations %q", h.agent.requests(), h.srv.Mutations)

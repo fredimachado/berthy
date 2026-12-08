@@ -19,6 +19,8 @@ const (
 	cleanupKeptVolume  = "kept: this volume was replaced after the move"
 	cleanupKeptUnknown = "could not read which volumes the purge kept, so nothing was removed: run kedgr migrate --cleanup again"
 	cleanupNeedsToken  = "cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
+	// The local CLI configuration is needed only to infer the project; --project or the manifest's project needs none.
+	cleanupNeedsProject = "cleanup needs the local CLI configuration to find this environment's project, and no location for it is known: give --project, or --config or KEDGR_CONFIG"
 )
 
 func cleanupNothing(id scope.ID) string {
@@ -272,10 +274,12 @@ func (a handoffAgent) purge(ctx context.Context, attempt string) error {
 }
 
 // runCleanup is kedgr migrate --cleanup. The environment is resolved without credentials, and the local entry's token only
-// when the run asks the old server's agent (review S9-F3): the move carried the tokens, so it is valid there too.
-func runCleanup(ctx context.Context, cmd migrateCommand, path string, sel agentclient.Selector, out, errout io.Writer) int {
+// when the run asks the old server's agent (review S9-F3): the move carried the tokens, so it is valid there too. The
+// configuration's location is resolved only then, or to infer the project: a server cleanup can finish over SSH alone
+// needs none, and a missing location counts as no entry (review S9-F3 r2).
+func runCleanup(ctx context.Context, cmd migrateCommand, sel agentclient.Selector, out, errout io.Writer) int {
 	f := cmd.f
-	id, err := cleanupIdentity(cmd, path, sel)
+	id, err := cleanupIdentity(cmd, sel)
 	if err != nil {
 		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
 		return 1
@@ -296,6 +300,10 @@ func runCleanup(ctx context.Context, cmd migrateCommand, path string, sel agentc
 	sel.Project = id.Project
 	resolve := func() (string, error) {
 		if token == "" {
+			path, err := agentclient.ConfigPath(f.config)
+			if err != nil {
+				return "", errors.New(cleanupNeedsToken)
+			}
 			src, err := migrateSource(ctx, path, sel)
 			if err != nil || src.target.Token == "" {
 				return "", errors.New(cleanupNeedsToken)
@@ -321,12 +329,16 @@ func runCleanup(ctx context.Context, cmd migrateCommand, path string, sel agentc
 
 // cleanupIdentity is the environment cleanup works on: -e with --project or the manifest's project, which need no local
 // entry, or else the one project whose local entry has that environment.
-func cleanupIdentity(cmd migrateCommand, path string, sel agentclient.Selector) (scope.ID, error) {
+func cleanupIdentity(cmd migrateCommand, sel agentclient.Selector) (scope.ID, error) {
 	project := cmd.f.project
 	if project == "" && cmd.manifest != nil {
 		project = cmd.manifest.Project
 	}
 	if project == "" {
+		path, err := agentclient.ConfigPath(cmd.f.config)
+		if err != nil {
+			return scope.ID{}, errors.New(cleanupNeedsProject)
+		}
 		details, err := agentclient.InspectTarget(agentclient.ChoiceValue{Value: path}, sel, "")
 		if err != nil {
 			return scope.ID{}, err

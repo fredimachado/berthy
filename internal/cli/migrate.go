@@ -267,17 +267,18 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 			return 2
 		}
 	}
-	path, err := agentclient.ConfigPath(f.config)
-	if err != nil {
-		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
-		return 1
-	}
 	sel := agentclient.Selector{Project: f.project, Environment: f.env}
 	if cmd.manifestProject {
 		sel.ManifestDir = f.dir
 	}
 	if f.cleanup {
-		return runCleanup(ctx, cmd, path, sel, out, errout)
+		// Cleanup resolves the configuration's location only when it needs the configuration (review S9-F3 r2).
+		return runCleanup(ctx, cmd, sel, out, errout)
+	}
+	path, err := agentclient.ConfigPath(f.config)
+	if err != nil {
+		printRefusal(errout, terminalSafe(err.Error()), !f.asJSON)
+		return 1
 	}
 	src, err := migrateSource(ctx, path, sel)
 	if err != nil {
