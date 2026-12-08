@@ -156,6 +156,20 @@ volume_labels() { inside "$1" docker volume inspect --format '{{json .Labels}}' 
 # doctor CONFIG: the doctor's JSON report; the doctor exits 1 when a check fails, which some steps expect.
 doctor() { on "$1" doctor --json || [ $? -eq 1 ]; }
 handoff_check() { doctor "$1" | jq -c '[.checks[] | select(.name == "handoff")]'; }
+# entries SERVER DIR: the names in DIR on SERVER, one per line. It fails unless DIR exists and its listing succeeds, so an
+# absence is read from a successful listing of a known directory, never from a failed command.
+entries() {
+  local names
+  names=$(inside "$1" find "$2" -mindepth 1 -maxdepth 1 -printf '%f\n' </dev/null) || die "could not list $2 on $1"
+  printf '%s\n' "$names"
+}
+# has_entry SERVER DIR NAME: DIR's listing on SERVER holds exactly NAME. Called as a condition, where set -e is off, it
+# ends the run itself when the listing fails.
+has_entry() {
+  local names
+  names=$(entries "$1" "$2") || die "could not list $2 on $1"
+  grep -Fxq -- "$3" <<<"$names"
+}
 # listing SERVER WHAT ARGS: the output of one docker listing on SERVER; a failed listing ends the run.
 listing() {
   local server=$1 what=$2 out
@@ -198,9 +212,8 @@ migrate dry --host "ops@$server_b" --listen "$ip_b:7710" --dry-run
 [ "$code" -eq 0 ] || die "the dry run exited $code: $(cat "$LOG/migrate-dry.stderr")"
 jq -e 'any(.steps[]; .step == "park")' "$private/dry.json" >/dev/null || die "the dry run did not plan the park"
 [ "$(handoff_check "$cfg")" = "[]" ] || die "the dry run left a handoff row on A"
-if inside "$server_b" test -e "$env_dir" </dev/null; then
-  die "the dry run left state on B"
-fi
+# B is fresh: no Kedgr directory may appear under /var/lib.
+if has_entry "$server_b" /var/lib kedgr; then die "the dry run left state on B"; fi
 copy=$(jq -cr '.volumes.copy' "$private/dry.json")
 data_volume=$(jq -er '.[] | select(endswith("data"))' <<<"$copy")
 store_volume=$(jq -er '.[] | select(endswith("store"))' <<<"$copy")
@@ -305,15 +318,18 @@ pass "setup --remove sends the moved copy to kedgr migrate --cleanup"
 # 8. --cleanup removes A's copy and retires its agent; a second cleanup finds nothing.
 migrate cleanup-a --cleanup --host "ops@$server_a"
 [ "$code" -eq 0 ] || die "the cleanup of A exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-a.json")"
-volumes=$(inside "$server_a" docker volume ls -q </dev/null)
+volumes=$(listing "$server_a" volumes volume ls -q)
 if grep -Fxq -e "$data_volume" -e "$store_volume" <<<"$volumes"; then die "A kept a moved volume"; fi
 # Like setup --remove --purge (scenario 57), cleanup removes the state and the key and leaves their directory.
-if inside "$server_a" test -e "$env_dir/state" </dev/null; then die "A kept the state"; fi
-if inside "$server_a" test -e "$env_dir/key" </dev/null; then die "A kept the key"; fi
+names=$(entries "$server_a" "$env_dir")
+if grep -Fxq state <<<"$names"; then die "A kept the state"; fi
+if grep -Fxq key <<<"$names"; then die "A kept the key"; fi
 [ "$(inside "$server_a" systemctl is-active kedgr.service </dev/null || true)" = inactive ] || die "A's agent still runs"
 [ "$(inside "$server_a" systemctl is-enabled kedgr.service </dev/null || true)" = disabled ] || die "A's agent is still enabled"
-inside "$server_a" sh -c 'ls /etc/kedgr/agent.json.retired-*' </dev/null >/dev/null || die "A's agent.json was not kept aside"
-if inside "$server_a" sh -c 'ls /etc/kedgr/decommission-*' </dev/null >/dev/null 2>&1; then die "A kept the decommission record"; fi
+names=$(entries "$server_a" /etc/kedgr)
+if grep -Fxq agent.json <<<"$names"; then die "A kept agent.json in place"; fi
+[ "$(grep -c '^agent\.json\.retired-' <<<"$names")" -eq 1 ] || die "A's agent.json was not kept aside once: $names"
+if grep -Fxq "decommission-$PROJECT.$ENVN.json" <<<"$names"; then die "A kept the decommission record"; fi
 migrate cleanup-a2 --cleanup --host "ops@$server_a"
 [ "$code" -eq 0 ] && messages cleanup-a2 | grep -Fq "nothing to clean up" || die "the second cleanup of A: exit $code"
 pass "--cleanup removed A's copy and retired its agent"
@@ -358,10 +374,11 @@ pass "B accepted A's seal after two key rotations, and A serves the seeds and im
 # 10. --cleanup on B purges the second move's copy.
 migrate cleanup-b --cleanup --host "ops@$server_b"
 [ "$code" -eq 0 ] || die "the cleanup of B exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-b.json")"
-volumes=$(inside "$server_b" docker volume ls -q </dev/null)
+volumes=$(listing "$server_b" volumes volume ls -q)
 if grep -Fxq -e "$data_volume" -e "$store_volume" <<<"$volumes"; then die "B kept a moved volume"; fi
-if inside "$server_b" test -e "$env_dir/state" </dev/null; then die "B kept the state"; fi
-if inside "$server_b" test -e "$env_dir/key" </dev/null; then die "B kept the key"; fi
+names=$(entries "$server_b" "$env_dir")
+if grep -Fxq state <<<"$names"; then die "B kept the state"; fi
+if grep -Fxq key <<<"$names"; then die "B kept the key"; fi
 labels=$(volume_labels "$server_a" "$store_volume")
 [ "$(jq -r '."kedgr.handoff-attempt"' <<<"$labels")" = "$attempt2" ] || die "A's store is not labelled with the second attempt"
 pass "--cleanup on B removed the second move's copy"
