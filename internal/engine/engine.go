@@ -247,11 +247,12 @@ func Through(r *Resolver) AppsOption { return AppsOption{resolver: r} }
 // node without a registered server keeps its server and has no details. The nodes are listed at most once, and only when a
 // server is registered or a task runs elsewhere.
 //
-// Every local read comes first: the containers of each server whose Host the lookup holds itself, the cluster's services,
-// the node list, and those servers' container details. Only then does Apps reach the registered servers, with whatever is
-// left of ctx, so a server that stalls can use up the caller's budget and still fail alone. A registered server that fails,
-// at its hello, its inventory or its details, leaves its Swarm replicas without details and its Compose replicas out of
-// the answer, and gets one log line. The agent's own server failing is Apps' error.
+// Every local read comes first, on ctx: the containers of each server whose Host the lookup holds itself, the cluster's
+// services, the node list, and those servers' container details. The registered servers are then read at once, each on
+// its own, under remoteContext, a child of ctx that ends before it: a server that stalls uses up only that share, never
+// another server's read, and never the time the caller's own reads after Apps need. A registered server that fails, at
+// its hello, its inventory or its details, leaves its Swarm replicas without details and its Compose replicas out of the
+// answer, and gets one log line. The agent's own server failing is Apps' error.
 //
 // Apps looks its servers up through a Resolver of its own, or through the caller's with Through.
 func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error) {
@@ -274,22 +275,17 @@ func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error
 	}
 	hosts := map[string]Host{}
 	inventories := map[string]HostReplicas{}
-	// read lists the containers of one server through its Host.
-	read := func(server string) error {
+	local := hs.localServers()
+	for _, server := range local {
 		h, err := nodes.Host(ctx, server)
 		if err == nil {
 			hosts[server] = h
 			inventories[server], err = h.ReplicaInventory(ctx)
 		}
 		if err != nil {
-			return fail(server, err)
-		}
-		return nil
-	}
-	local := hs.localServers()
-	for _, server := range local {
-		if err := read(server); err != nil {
-			return nil, err
+			if err = fail(server, err); err != nil {
+				return nil, err
+			}
 		}
 	}
 	swarm, taskNodes, err := e.cluster.SwarmApps(ctx)
@@ -300,9 +296,9 @@ func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error
 	if err != nil {
 		return nil, err
 	}
-	// Each Swarm replica on a known node gets its server now, from the one node list. The slice does not grow after this,
-	// so the pointers stay valid.
-	var placed []*api.Replica
+	// Each Swarm replica on a known node gets its server now, from the one node list, and goes to that server's list. The
+	// slice does not grow after this, so the pointers stay valid, and each server's reads touch only its own replicas.
+	placed := map[string][]*api.Replica{}
 	for i := range swarm {
 		a := &swarm[i]
 		for ri := range a.Roles {
@@ -321,65 +317,29 @@ func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error
 					return nil, err
 				}
 				r.Server = server
-				placed = append(placed, r)
+				placed[server] = append(placed[server], r)
 			}
 		}
-	}
-	// fill fills the details of the replicas one server runs: its Swarm replicas and its Compose replicas. The details are
-	// filled into copies and kept only when every inspect succeeds, so a failed server's replicas read as if it had none.
-	fill := func(server string) error {
-		if failed[server] || hosts[server] == nil {
-			return nil
-		}
-		var targets []*api.Replica
-		for _, r := range placed {
-			if r.Server != server {
-				continue
-			}
-			if r.ContainerID == "" {
-				r.ContainerID = inventories[server].TaskContainers[r.TaskID]
-			}
-			targets = append(targets, r)
-		}
-		compose := inventories[server].Compose
-		for ci := range compose {
-			for ri := range compose[ci].Roles {
-				for pi := range compose[ci].Roles[ri].Replicas {
-					r := &compose[ci].Roles[ri].Replicas[pi]
-					r.Server = server
-					targets = append(targets, r)
-				}
-			}
-		}
-		if len(targets) == 0 {
-			return nil
-		}
-		filled := make([]api.Replica, len(targets))
-		copies := make([]*api.Replica, len(filled))
-		for i, r := range targets {
-			filled[i], copies[i] = *r, &filled[i]
-		}
-		if err := hosts[server].FillReplicaDetails(ctx, copies); err != nil {
-			return fail(server, err)
-		}
-		for i, r := range targets {
-			*r = filled[i]
-		}
-		return nil
 	}
 	for _, server := range local {
-		if err := fill(server); err != nil {
-			return nil, err
-		}
-	}
-	for _, server := range servers {
-		if slices.Contains(local, server) {
+		if failed[server] {
 			continue
 		}
-		// A registered server's failure is never Apps' error.
-		if read(server) == nil {
-			fill(server) //nolint:errcheck // fail records a registered server's failure and answers nil.
+		inv := inventories[server]
+		if err := fillServer(ctx, hosts[server], server, placed[server], &inv); err != nil {
+			if err = fail(server, err); err != nil {
+				return nil, err
+			}
 		}
+	}
+	remote := slices.DeleteFunc(slices.Clone(servers), func(s string) bool { return slices.Contains(local, s) })
+	read := readRemoteServers(ctx, nodes, remote, placed)
+	for i, server := range remote {
+		if read[i].err != nil {
+			fail(server, read[i].err) //nolint:errcheck // fail records a registered server's failure and answers nil.
+			continue
+		}
+		inventories[server] = read[i].inv
 	}
 	apps := map[string]*api.App{}
 	for i := range swarm {
@@ -400,6 +360,86 @@ func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Kind+out[i].Ref.Name < out[j].Ref.Kind+out[j].Ref.Name })
 	return out, nil
+}
+
+// remoteAppsTimeout bounds Apps' reads on the registered servers for a caller whose context has no deadline.
+const remoteAppsTimeout = 5 * time.Second
+
+// remoteContext is the context of Apps' reads on the registered servers: a child of ctx that ends at half of what is left
+// of ctx's deadline, or after remoteAppsTimeout without one. The caller keeps the other half for its reads after Apps.
+func remoteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithTimeout(ctx, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, remoteAppsTimeout)
+}
+
+// remoteRead is one registered server's inventory with its details filled, or why it could not be read.
+type remoteRead struct {
+	inv HostReplicas
+	err error
+}
+
+// readRemoteServers reads every registered server in servers at once, one goroutine each, under one remoteContext, and
+// joins them all before it returns: each answer is at the server's index. A goroutine writes only its own answer and the
+// Swarm replicas placed on its own server.
+func readRemoteServers(ctx context.Context, nodes *Resolver, servers []string, placed map[string][]*api.Replica) []remoteRead {
+	rctx, cancel := remoteContext(ctx)
+	defer cancel()
+	out := make([]remoteRead, len(servers))
+	var wg sync.WaitGroup
+	for i, server := range servers {
+		swarm := placed[server]
+		wg.Go(func() {
+			h, err := nodes.Host(rctx, server)
+			if err == nil {
+				out[i].inv, err = h.ReplicaInventory(rctx)
+			}
+			if err == nil {
+				err = fillServer(rctx, h, server, swarm, &out[i].inv)
+			}
+			out[i].err = err
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// fillServer fills the details of the replicas server runs: swarm, its Swarm replicas, and the Compose replicas of its
+// inventory inv. The details are filled into copies and kept only when every inspect succeeds, so a failed server's
+// replicas read as if it had none.
+func fillServer(ctx context.Context, h Host, server string, swarm []*api.Replica, inv *HostReplicas) error {
+	var targets []*api.Replica
+	for _, r := range swarm {
+		if r.ContainerID == "" {
+			r.ContainerID = inv.TaskContainers[r.TaskID]
+		}
+		targets = append(targets, r)
+	}
+	for ci := range inv.Compose {
+		for ri := range inv.Compose[ci].Roles {
+			for pi := range inv.Compose[ci].Roles[ri].Replicas {
+				r := &inv.Compose[ci].Roles[ri].Replicas[pi]
+				r.Server = server
+				targets = append(targets, r)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	filled := make([]api.Replica, len(targets))
+	copies := make([]*api.Replica, len(filled))
+	for i, r := range targets {
+		filled[i], copies[i] = *r, &filled[i]
+	}
+	if err := h.FillReplicaDetails(ctx, copies); err != nil {
+		return err
+	}
+	for i, r := range targets {
+		*r = filled[i]
+	}
+	return nil
 }
 
 // addComposeApp adds one host's Compose app to apps, joining the roles of a project another host also runs.

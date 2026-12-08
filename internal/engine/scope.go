@@ -239,41 +239,43 @@ func (hs *Hosts) ServerOf(ctx context.Context, nodeID string) (string, error) {
 
 // Resolver finds servers for one request. It lists the cluster's nodes at most once, and only when it needs a node other
 // than the agent's, and looks each server's Host up at most once, keeping the Host or the failure: every reader in the
-// request shares one answer, and a registered server answers one hello per request. It is safe for concurrent use; a
-// lookup holds it, so concurrent lookups wait for each other.
+// request shares one answer, and a registered server answers one hello per request. It is safe for concurrent use. A
+// lookup of one server never waits on another server's: only a second lookup of the same server waits for the first.
 type Resolver struct {
 	hs     *Hosts
-	mu     sync.Mutex
+	mu     sync.Mutex // guards names, listed and found
 	names  map[string]string
 	listed bool
-	found  map[string]resolved
+	found  map[string]*resolved
 }
 
 // resolved is one server's lookup, a failure included: a server a request could not reach stays unreached for the rest
-// of it.
+// of it. once runs the lookup.
 type resolved struct {
-	h   Host
-	err error
+	once sync.Once
+	h    Host
+	err  error
 }
 
 // Resolver starts the server lookups of one request. A caller makes one per request and drops it with the request.
 func (hs *Hosts) Resolver() *Resolver {
-	return &Resolver{hs: hs, found: map[string]resolved{}}
+	return &Resolver{hs: hs, found: map[string]*resolved{}}
 }
 
 // Host is Hosts.Host for this request: the first lookup of a server decides its answer for the rest of the request.
 func (r *Resolver) Host(ctx context.Context, server string) (Host, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if found, ok := r.found[server]; ok {
-		return found.h, found.err
+	f := r.found[server]
+	if f == nil {
+		f = &resolved{}
+		r.found[server] = f
 	}
-	h, err := r.host(ctx, server)
-	r.found[server] = resolved{h: h, err: err}
-	return h, err
+	r.mu.Unlock()
+	f.once.Do(func() { f.h, f.err = r.host(ctx, server) })
+	return f.h, f.err
 }
 
-// host looks the server up. The caller holds r.mu, or is the only user of r.
+// host looks the server up.
 func (r *Resolver) host(ctx context.Context, server string) (Host, error) {
 	if h, ok := r.hs.byName[server]; ok {
 		return h, nil
@@ -285,9 +287,11 @@ func (r *Resolver) host(ctx context.Context, server string) (Host, error) {
 	return r.hs.nodeHost(ctx, server, names)
 }
 
-// all is ServerNames over the one node list, by node ID; nil without a node list. The caller holds r.mu, or is the
-// only user of r.
+// all is ServerNames over the one node list, by node ID; nil without a node list. The list is a manager read, so it is
+// read under r.mu.
 func (r *Resolver) all(ctx context.Context) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.listed {
 		return r.names, nil
 	}
@@ -310,8 +314,6 @@ func (r *Resolver) serverOf(ctx context.Context, nodeID string) (string, error) 
 	if nodeID == agentNode {
 		return r.hs.agent, nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	names, err := r.all(ctx)
 	if err != nil {
 		return "", err
@@ -329,8 +331,6 @@ func (r *Resolver) appServers(ctx context.Context) ([]string, error) {
 	if len(r.hs.remotes) == 0 {
 		return servers, nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	names, err := r.all(ctx)
 	if err != nil {
 		return nil, err

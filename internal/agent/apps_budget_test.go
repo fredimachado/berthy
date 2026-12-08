@@ -13,8 +13,8 @@ import (
 	"kedgr/internal/state"
 )
 
-// budgetCluster's SwarmApps answers only once the caller's context has ended, as Apps does after a registered server
-// stalled for the caller's whole budget: the server degrades, and Apps still answers.
+// budgetCluster's SwarmApps answers only once the caller's context has ended, as if Apps had used up the caller's whole
+// budget: Apps still answers.
 type budgetCluster struct{ engine.Cluster }
 
 func (budgetCluster) SwarmApps(ctx context.Context) ([]api.App, map[string]string, error) {

@@ -65,8 +65,9 @@ func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller, o
 	if e == nil {
 		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	}
-	// Every state and cluster read comes before Apps: a registered server that stalls can use up the caller's budget
-	// inside Apps, which then degrades that server, and a read after it would fail on the expired context.
+	// Every state and cluster read comes before Apps. A registered server that stalls uses up only its share of the
+	// caller's budget inside Apps, which then degrades that server; the reads after Apps, such as an app's jobs and
+	// drift, get the rest.
 	onlyOwned := false
 	var foreign map[state.Claim]bool
 	if d != nil && d.Foreign != nil {
