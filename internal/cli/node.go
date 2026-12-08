@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"runtime"
+	"strings"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/metrics"
@@ -45,8 +46,9 @@ func runNode(args []string, out, errout io.Writer) (code int) {
 		return 2
 	}
 	if help {
-		code, _ := localFlags{localStringFlag("--config", &config)}.help(args, out, errout, "node")
-		return code
+		// The synopsis is the usage line's: --config is required, not one of optional [flags].
+		printCommandHelp(out, "node", strings.TrimPrefix(nodeUsage, "usage: kedgr "), []string{"--config"}, func(string) bool { return true })
+		return 0
 	}
 	if runtime.GOOS != "linux" {
 		fmt.Fprintln(errout, "node requires Linux")

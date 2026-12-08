@@ -51,7 +51,8 @@ func TestNodeCommandUsage(t *testing.T) {
 	}
 }
 
-// TestNodeCommandHelp checks that a well-formed kedgr node line with a help flag prints the command's help.
+// TestNodeCommandHelp checks that a well-formed kedgr node line with a help flag, and kedgr help node, print the command's
+// help, whose synopsis shows --config PATH as required.
 func TestNodeCommandHelp(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	for _, args := range [][]string{
@@ -59,9 +60,11 @@ func TestNodeCommandHelp(t *testing.T) {
 		{"node", "-h"},
 		{"node", "--config", missing, "--help"},
 		{"node", "-h", "--config", missing},
+		{"help", "node"},
 	} {
 		code, out, errs := runCLI(args...)
-		if code != 0 || !strings.Contains(out, "--config") || errs != "" {
+		first, _, _ := strings.Cut(out, "\n")
+		if code != 0 || first != "usage: kedgr node --config PATH" || !strings.Contains(out, "--config") || errs != "" {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out, errs)
 		}
 	}
