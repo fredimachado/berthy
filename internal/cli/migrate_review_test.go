@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
+	"kedgr/internal/session"
 	"kedgr/internal/setup"
 )
 
@@ -306,6 +309,20 @@ func TestRowZeroDryRunNamesTheUnusedSelector(t *testing.T) {
 		}
 		if !slices.Equal(m.lines, want) || len(posts(h.src)) != 0 {
 			t.Fatalf("selector %q: lines = %q, requests %q", selector, m.lines, posts(h.src))
+		}
+	}
+}
+
+// The import's exit frame counts as success only with an explicit numeric code 0: a missing or null code is not one
+// (AGENTS.md, review S8-F9).
+func TestImportExitNeedsAnExplicitZero(t *testing.T) {
+	for payload, ok := range map[string]bool{`{"code":0}`: true, `{}`: false, `{"code":null}`: false, `{"code":3}`: false, `{"code":"0"}`: false} {
+		var frames bytes.Buffer
+		if err := session.WriteFrame(&frames, session.Exit, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err := importResult(bufio.NewReader(&frames), "secret-token"); (err == nil) != ok {
+			t.Errorf("exit frame %s: %v", payload, err)
 		}
 	}
 }

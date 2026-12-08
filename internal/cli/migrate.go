@@ -548,8 +548,8 @@ func importResult(in *bufio.Reader, token string) error {
 		}
 		switch kind {
 		case session.Exit:
-			var status session.ExitStatus
-			if json.Unmarshal(payload, &status) != nil || status.Code != 0 {
+			// Only an explicit numeric 0 is success; a missing or null code is not (AGENTS.md, review S8-F9).
+			if code, ok := session.DecodeExitStatus(payload); !ok || code != 0 {
 				return errors.New("the new server did not keep the volume")
 			}
 			return nil
