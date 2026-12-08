@@ -1,0 +1,351 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"kedgr/internal/scope"
+	"kedgr/internal/strictjson"
+)
+
+// decommission is the record of a server's agent being retired with the last environment it hosted, a copy a finished
+// move left behind (plan-39 slice 7, C39-15, N39-8, §10 A9-3). Root writes it once, at check, before anything changes.
+type decommission struct {
+	ID                         scope.ID
+	ConfigSHA                  string // configDigest(agent.json) when the record was written
+	StateDir, KeyFile          string
+	StateIdentity, KeyIdentity fileIdentity
+	NextIdentity, PrevIdentity *fileIdentity // nil: absent at check
+	KeyID                      string        // the state's key id, from the probe
+	Attempt                    string        // the cleared handoff's attempt
+	RetiredPath                string        // where the config step moves agent.json
+	Created                    time.Time
+}
+
+func decommissionRecordPath(id scope.ID) string {
+	return agentConfigDir + "/decommission-" + id.Slug() + ".json"
+}
+
+// purge is the removal the state step runs: the purge of the recorded state and keys, with the agent already stopped.
+func (d decommission) purge() removal {
+	return removal{ID: d.ID, StateDir: d.StateDir, KeyFile: d.KeyFile, StateIdentity: d.StateIdentity, KeyIdentity: d.KeyIdentity,
+		NextIdentity: d.NextIdentity, PrevIdentity: d.PrevIdentity, CandidateSHA: d.ConfigSHA, Activated: true}
+}
+
+// DecommissionSteps retire the agent of a server whose last environment moved away: they record what they will remove,
+// stop and disable the agent, move agent.json aside, remove the state and keys, and delete the record. A re-run resumes
+// from the record, and every destructive step first checks that the recorded files are still the ones it recorded.
+func DecommissionSteps() []Step {
+	return []Step{
+		{"connect", connectStep},
+		{"check", checkDecommission},
+		{"service", decommissionServiceStep},
+		{"config", retireConfigStep},
+		{"state", decommissionStateStep},
+		{"finish", finishDecommission},
+	}
+}
+
+func checkDecommission(ctx context.Context, s *Session) (string, string, error) {
+	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
+	if !scope.ValidProject(id.Project) || !scope.ValidEnvironment(id.Environment) || id.CheckLength() != nil {
+		return "", "", errors.New("cleanup requires a valid project and environment")
+	}
+	if rec, err := readDecommissionRecord(ctx, s.R, id); err != nil {
+		return "", "", err
+	} else if rec != nil {
+		s.decommission = rec
+		purge := rec.purge()
+		s.removal = &purge
+		return StatusOK, "resuming the decommission recorded in " + decommissionRecordPath(id), nil
+	}
+	cfg, err := loadRemovalConfig(ctx, s)
+	if err != nil {
+		return "", "", err
+	}
+	h := s.hosted()
+	if h == nil {
+		return "", "", fmt.Errorf("%s is not hosted on this server", id)
+	}
+	if len(cfg.Environments) != 1 {
+		return "", "", errors.New("this server hosts other environments, so its agent stays: remove only this copy")
+	}
+	if _, err := settledRemovalGuard(ctx, s.R); err != nil {
+		return "", "", err
+	}
+	p, err := s.clearedCopy(ctx, id, h.StateDir)
+	if err != nil {
+		return "", "", err
+	}
+	now := s.Opts.now()
+	rec := decommission{ID: id, ConfigSHA: configDigest(s.existingRaw), StateDir: h.StateDir, KeyFile: h.KeyFile,
+		KeyID: p.KeyID, Attempt: p.Handoff.Attempt, RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
+	seen, err := inspectRemovalPaths(ctx, s.R, rec.purge(), *cfg)
+	if err != nil {
+		return "", "", err
+	}
+	rec.StateIdentity, rec.KeyIdentity, rec.NextIdentity, rec.PrevIdentity = seen.StateIdentity, seen.KeyIdentity, seen.NextIdentity, seen.PrevIdentity
+	if !s.DryRun {
+		if err := writeDecommissionRecord(ctx, s.R, rec); err != nil {
+			return "", "", err
+		}
+	}
+	s.decommission = &rec
+	purge := rec.purge()
+	s.removal = &purge
+	return StatusOK, id.String() + " has moved and is the last environment on this server", nil
+}
+
+// errDecommissionMismatch is the refusal of a re-check that finds other files at the recorded paths.
+func errDecommissionMismatch(id scope.ID) error {
+	return fmt.Errorf("the files at the recorded paths now belong to another installation: keep %s and remove what is left by hand", decommissionRecordPath(id))
+}
+
+// recheckDecommission runs before each destructive step. Every recorded path that still exists must hold what the record
+// says: agent.json, or the retired copy, hashes to ConfigSHA; the state directory, key and rotation files have their
+// recorded identities, and a key or rotation file that was absent at check must still be absent; a state.db is the
+// cleared copy of the recorded attempt and key. A path that is gone counts as done (plan-39 N39-8, R5-8, §10 A9-3).
+func (s *Session) recheckDecommission(ctx context.Context) error {
+	d := *s.decommission
+	q := shellQuote
+	script := "# recheck decommission\nset -eu\n" + removalStat + `
+ident() {
+  stat_entry "$1"
+  if [ "$entry" = absent ]; then v=absent; else set -- $entry; v="$1 $2"; fi
+}
+digest() {
+  stat_entry "$1"
+  if [ "$entry" = absent ]; then v=absent; else v=$(sha256sum -- "$1"); v=${v%% *}; fi
+}
+`
+	// One line per path, in this order: agent.json, the retired copy, the state directory, the key and rotation files,
+	// then whether a state.db is there.
+	const line = "\nprintf '%s\\n' \"$v\"\n"
+	script += "digest " + q(configPath) + line + "digest " + q(d.RetiredPath) + line
+	for _, path := range hostedRemovalPaths(d.StateDir, d.KeyFile) {
+		script += "ident " + q(path) + line
+	}
+	script += "ident " + q(d.StateDir+"/state.db") + "\nif [ \"$v\" = absent ]; then printf 'no\\n'; else printf 'yes\\n'; fi\n"
+	res, err := s.R.Run(ctx, script, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return err
+	}
+	identity := func(id *fileIdentity) string {
+		if id == nil {
+			return "absent"
+		}
+		return fmt.Sprintf("%d %d", id.Device, id.Inode)
+	}
+	want := []string{d.ConfigSHA, d.ConfigSHA, identity(&d.StateIdentity), identity(&d.KeyIdentity), identity(d.NextIdentity), identity(d.PrevIdentity)}
+	seen := strings.Split(string(res.Stdout), "\n")
+	if err != nil || res.Code != 0 || len(res.Stderr) != 0 || len(seen) != len(want)+2 || seen[len(want)+1] != "" {
+		return errors.New("could not check the recorded paths before the next step")
+	}
+	stateDB := seen[len(want)]
+	if stateDB != "yes" && stateDB != "no" {
+		return errors.New("could not check the recorded paths before the next step")
+	}
+	for i, w := range want {
+		if seen[i] != "absent" && seen[i] != w {
+			return errDecommissionMismatch(d.ID)
+		}
+	}
+	if stateDB == "yes" {
+		p, err := s.handoffState(ctx, d.StateDir)
+		if err != nil {
+			return err
+		}
+		if !clearedSourceCopy(p) || p.Handoff.Attempt != d.Attempt || p.KeyID != d.KeyID {
+			return errDecommissionMismatch(d.ID)
+		}
+	}
+	return nil
+}
+
+func decommissionServiceStep(ctx context.Context, s *Session) (string, string, error) {
+	if err := s.recheckDecommission(ctx); err != nil {
+		return "", "", err
+	}
+	if s.DryRun {
+		return StatusWouldChange, "would stop and disable kedgr.service", nil
+	}
+	script := "# stop agent service\nset -eu\n" + `
+inactive() {
+  case "$(systemctl show -p ActiveState --value kedgr.service)" in inactive|failed) return 0;; *) return 1;; esac
+}
+disabled() {
+  [ "$(systemctl is-enabled kedgr.service 2>/dev/null || true)" != enabled ]
+}
+if inactive && disabled; then printf 'clean\n'; exit 0; fi
+systemctl stop kedgr.service
+systemctl disable kedgr.service >/dev/null 2>&1
+inactive
+disabled
+printf 'changed\n'
+`
+	switch out, err := runCleanupScript(ctx, s.R, script); {
+	case err != nil:
+		return "", "", err
+	case out == "changed":
+		return StatusChanged, "stopped and disabled kedgr.service", nil
+	case out == "clean":
+		return StatusOK, "kedgr.service is already stopped and disabled", nil
+	}
+	return "", "", errors.New("could not stop and disable kedgr.service")
+}
+
+func retireConfigStep(ctx context.Context, s *Session) (string, string, error) {
+	if err := s.recheckDecommission(ctx); err != nil {
+		return "", "", err
+	}
+	d := s.decommission
+	if s.DryRun {
+		return StatusWouldChange, "would move " + configPath + " to " + d.RetiredPath, nil
+	}
+	script := "# retire agent config\nset -eu\ncfg=" + shellQuote(configPath) + "\ndest=" + shellQuote(d.RetiredPath) + "\n" + `
+if [ ! -e "$cfg" ] && [ -e "$dest" ]; then printf 'clean\n'; exit 0; fi
+mv -nT -- "$cfg" "$dest"
+[ ! -e "$cfg" ] || exit 1
+[ -e "$dest" ] || exit 1
+sync -- ` + agentConfigDir + `
+printf 'changed\n'
+`
+	switch out, err := runCleanupScript(ctx, s.R, script); {
+	case err != nil:
+		return "", "", err
+	case out == "changed":
+		return StatusChanged, "moved " + configPath + " to " + d.RetiredPath, nil
+	case out == "clean":
+		return StatusOK, configPath + " is already at " + d.RetiredPath, nil
+	}
+	return "", "", errors.New("could not move " + configPath + " aside")
+}
+
+// decommissionStateStep removes the state directory and the key and rotation files the way a removal purges them: each
+// path on its own, an absent one counting as done (R5-6).
+func decommissionStateStep(ctx context.Context, s *Session) (string, string, error) {
+	if err := s.recheckDecommission(ctx); err != nil {
+		return "", "", err
+	}
+	return removeStateStep(ctx, s)
+}
+
+func finishDecommission(ctx context.Context, s *Session) (string, string, error) {
+	d := s.decommission
+	if s.DryRun {
+		return StatusWouldChange, "would delete the decommission record", nil
+	}
+	script := "# clear decommission record\nset -eu\n" + removalStat +
+		"file=" + shellQuote(decommissionRecordPath(d.ID)) + "\n" + `
+stat_entry "$file"
+case "$entry" in
+  absent) ;;
+  *" 0 600 1 regular file") rm -- "$file";;
+  *) exit 1;;
+esac
+sync -- ` + agentConfigDir + "\n"
+	if out, err := runCleanupScript(ctx, s.R, script); err != nil {
+		return "", "", fmt.Errorf("the server is decommissioned, but deleting %s is unconfirmed: %w", decommissionRecordPath(d.ID), err)
+	} else if out != "" {
+		return "", "", fmt.Errorf("the server is decommissioned, but %s could not be deleted", decommissionRecordPath(d.ID))
+	}
+	return StatusChanged, "deleted the decommission record: kedgr no longer runs on this server", nil
+}
+
+// runCleanupScript runs a cleanup script and returns its one line of output. A transport failure is returned as it is;
+// any other failure is an error with no server text.
+func runCleanupScript(ctx context.Context, r Runner, script string) (string, error) {
+	res, err := r.Run(ctx, script, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return "", err
+	}
+	if err != nil || res.Code != 0 || len(res.Stderr) != 0 {
+		return "", errors.New("the server could not run the cleanup step")
+	}
+	return strings.TrimSuffix(string(res.Stdout), "\n"), nil
+}
+
+func readDecommissionRecord(ctx context.Context, r Runner, id scope.ID) (*decommission, error) {
+	raw, err := readRemovalFile(ctx, r, "decommission record", decommissionRecordPath(id), "0")
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	rec, err := decodeDecommissionRecord(raw)
+	if err != nil || rec.ID != id {
+		return nil, errors.New("invalid decommission record")
+	}
+	return &rec, nil
+}
+
+var keyIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+func decodeDecommissionRecord(raw []byte) (decommission, error) {
+	invalid := errors.New("invalid decommission record")
+	var rec decommission
+	if err := strictjson.Unmarshal(raw, &rec); err != nil {
+		return rec, invalid
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 12 {
+		return rec, invalid
+	}
+	for name, value := range fields {
+		if bytes.Equal(value, []byte("null")) && name != "NextIdentity" && name != "PrevIdentity" {
+			return rec, invalid
+		}
+	}
+	for _, name := range []string{"StateIdentity", "KeyIdentity", "NextIdentity", "PrevIdentity"} {
+		if bytes.Equal(fields[name], []byte("null")) {
+			continue
+		}
+		var identity struct{ Device, Inode *uint64 }
+		if err := json.Unmarshal(fields[name], &identity); err != nil || identity.Device == nil || identity.Inode == nil || *identity.Inode == 0 {
+			return rec, invalid
+		}
+	}
+	stamp, ok := strings.CutPrefix(rec.RetiredPath, configPath+".retired-")
+	if _, err := time.Parse(removalTime, stamp); !ok || err != nil {
+		return rec, invalid
+	}
+	id := rec.ID
+	if !scope.ValidProject(id.Project) || !scope.ValidEnvironment(id.Environment) || id.CheckLength() != nil ||
+		!removalPathOK(rec.StateDir) || !removalPathOK(rec.KeyFile) || !validHexID(rec.ConfigSHA) ||
+		!keyIDPattern.MatchString(rec.KeyID) || !ValidMoveAttempt(rec.Attempt) || rec.Created.IsZero() {
+		return rec, invalid
+	}
+	return rec, nil
+}
+
+// writeDecommissionRecord writes the record once: a record already there is never replaced (mv -n), and the write is
+// synced before the check step reports.
+func writeDecommissionRecord(ctx context.Context, r Runner, rec decommission) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return errors.New("could not encode the decommission record")
+	}
+	file := decommissionRecordPath(rec.ID)
+	script := "# write decommission record\nset -eu\numask 077\n" +
+		"tmp=$(mktemp " + shellQuote(file+".XXXXXX") + ")\n" +
+		"trap 'rm -f -- \"$tmp\"' EXIT\ncat > \"$tmp\"\n" +
+		fmt.Sprintf("[ \"$(wc -c < \"$tmp\")\" -eq %d ]\n", len(raw)) +
+		"sync -- \"$tmp\"\nmv -nT -- \"$tmp\" " + shellQuote(file) + "\n" +
+		"[ ! -e \"$tmp\" ] || exit 1\n" +
+		"sync -- " + shellQuote(agentConfigDir) + "\n"
+	res, err := r.Run(ctx, script, bytes.NewReader(raw))
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return err
+	}
+	if err != nil || res.Code != 0 {
+		return errors.New("could not write the decommission record")
+	}
+	return nil
+}

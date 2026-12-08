@@ -30,18 +30,30 @@ func MovedRemovalSteps() []Step {
 
 // requireClearedCopy refuses a moved removal of a copy that a finished move has not cleared (plan-39 §10 A9-4, N39-1).
 func (s *Session) requireClearedCopy(ctx context.Context, id scope.ID, stateDir string) error {
+	_, err := s.clearedCopy(ctx, id, stateDir)
+	return err
+}
+
+// clearedCopy reads the environment's state and returns its probe when a finished move cleared it, and the refusal
+// otherwise.
+func (s *Session) clearedCopy(ctx context.Context, id scope.ID, stateDir string) (state.HandoffProbe, error) {
 	p, err := s.handoffState(ctx, stateDir)
 	if err != nil {
-		return err
+		return p, err
 	}
 	switch {
-	case p.HasRow && p.Handoff.Side == state.HandoffSource && p.Handoff.Phase == state.HandoffCleared:
-		return nil
+	case clearedSourceCopy(p):
+		return p, nil
 	case p.HasRow && p.Handoff.Side == state.HandoffSource &&
 		(p.Handoff.Phase == state.HandoffStopping || p.Handoff.Phase == state.HandoffParked || p.Handoff.Phase == state.HandoffMoved):
-		return errors.New("the new server has not finished taking over this environment: run kedgr migrate first")
+		return p, errors.New("the new server has not finished taking over this environment: run kedgr migrate first")
 	}
-	return fmt.Errorf("%s on this server has not moved: use kedgr setup --remove", id)
+	return p, fmt.Errorf("%s on this server has not moved: use kedgr setup --remove", id)
+}
+
+// clearedSourceCopy reports the probe of a source copy whose move finished and was cleared.
+func clearedSourceCopy(p state.HandoffProbe) bool {
+	return p.HasRow && p.Handoff.Side == state.HandoffSource && p.Handoff.Phase == state.HandoffCleared
 }
 
 // finishMovedRemoval clears the removal record and keeps the local CLI entry.

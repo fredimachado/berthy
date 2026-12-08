@@ -171,7 +171,8 @@ type Session struct {
 	hostedCount      int           // environments in the desired configuration
 	staged           Staged        // what this run staged for the service step
 	removal          *removal
-	removalCandidate []byte // nil when the removal's candidate is already live
+	decommission     *decommission // DecommissionSteps: the record the destructive steps re-check
+	removalCandidate []byte        // nil when the removal's candidate is already live
 	removalNetwork   *removalNetwork
 	unitChanged      bool
 	serverVer        *string // the version the agent binary on the server reports; "" when it says none
