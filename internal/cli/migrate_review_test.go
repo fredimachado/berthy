@@ -331,12 +331,14 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 		return calls[:i+1]
 	}
 	type cutCase struct {
-		name    string
-		target  bool // the target's request, not the source's
-		at      int  // the request's position, from 1
-		after   bool // the route ran before the answer was lost
-		other   bool // meanwhile the source holds another attempt of a move, still parked
-		crossed bool // the fence was crossed
+		name      string
+		target    bool // the target's request, not the source's
+		at        int  // the request's position, from 1
+		after     bool // the route ran before the answer was lost
+		other     bool // meanwhile the source holds another attempt of a move, still parked
+		crossed   bool // the fence was crossed
+		second    bool // the source is the sealed arrival of an earlier move, A to B, and this run moves it on, B to C
+		elsewhere bool // the source's park records another destination than the one this run asked for
 	}
 	var cases []cutCase
 	for side, calls := range [][]string{upTo(probe.src.requests(), "POST handoff/retire"), upTo(probe.dst.requests(), "GET handoff/inventory")} {
@@ -354,9 +356,25 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 	cases = append(cases, cutCase{name: "retire, another attempt parked", at: srcRetire, other: true},
 		cutCase{name: "inventory, another attempt parked", target: true, at: dstInventory, other: true},
 		cutCase{name: "pull, another attempt parked", target: true, at: dstPull, other: true})
+	// A lost park answer on the second of two moves: the source still reports the earlier move's attempt until the park
+	// replaces it, and that attempt is never this run's (review S8-F1, third round).
+	second := newMoveHarness(t)
+	sealedArrival(second)
+	if !second.newRun(false, false).run(context.Background()) {
+		t.Fatalf("the probe of a second move failed: %s", second.stepLine())
+	}
+	srcPark := len(upTo(second.src.requests(), "POST handoff/park"))
+	cases = append(cases, cutCase{name: "park answer lost on a second move", at: srcPark, after: true, second: true},
+		cutCase{name: "park answer lost on a second move parked elsewhere", at: srcPark, after: true, second: true, elsewhere: true})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMoveHarness(t)
+			if tc.second {
+				sealedArrival(h)
+			}
+			if tc.elsewhere {
+				h.src.parkTo = "10.0.0.7:7443"
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			f := h.src
@@ -388,12 +406,23 @@ func TestInterruptBeforeTheFenceRestoresTheSource(t *testing.T) {
 					if h.src.row.Phase != "parked" || resumed || slices.Contains(m.lines, migrateRestored) {
 						t.Errorf("another attempt: source %+v, resumed %v, lines %q", h.src.row, resumed, m.lines)
 					}
+				case tc.elsewhere:
+					if h.src.row.Phase != "parked" || resumed || !slices.Contains(m.lines, "stopped at: park; "+migrateNotThisRun) {
+						t.Errorf("a park for another destination: source %+v, resumed %v, lines %q", h.src.row, resumed, m.lines)
+					}
 				case h.src.row.Phase != "" || !h.src.running["web"] || !h.src.running["db"]:
 					t.Errorf("before the fence: source %+v running %v, lines %q", h.src.row, h.src.running, m.lines)
 				}
 			})
 		})
 	}
+}
+
+// sealedArrival makes h's source the sealed arrival of an earlier move to it, from another server, so the run under test is
+// that environment's second move.
+func sealedArrival(h *moveHarness) {
+	r := &h.src.row
+	r.Phase, r.Side, r.Attempt, r.From, r.To, r.Completed = "arrived", "target", "00000000000000ab", "10.0.0.9:7443", h.src.addr(), true
 }
 
 // volumeRetry is a harness whose source has two movable volumes and one bind-backed volume. With imported < 0 the move is

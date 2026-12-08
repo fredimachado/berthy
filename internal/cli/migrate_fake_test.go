@@ -49,6 +49,7 @@ type fakeMoveAgent struct {
 	failSeal   int               // the next seals refused while the workloads run
 	stateKey   string            // the key ID GET handoff/state names; the row's when empty
 	parkTo     string            // a park records this destination instead of the one asked for
+	parkFrom   string            // a park records this origin instead of the one asked for
 	failPull   bool              // a pull's operation fails, with pullError as its public error
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
@@ -431,7 +432,7 @@ func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) 
 		refuse(w, http.StatusConflict, "a move is under way")
 		return
 	}
-	row.Phase, row.Side, row.Attempt, row.From, row.To, row.Completed, row.Receipt = "stopping", "source", fmt.Sprintf("%016x", 0xa0+len(f.ops)), from, cmp.Or(f.parkTo, to), false, ""
+	row.Phase, row.Side, row.Attempt, row.From, row.To, row.Completed, row.Receipt = "stopping", "source", fmt.Sprintf("%016x", 0xa0+len(f.ops)), cmp.Or(f.parkFrom, from), cmp.Or(f.parkTo, to), false, ""
 	for i := range row.Apps {
 		a := &row.Apps[i]
 		a.Done, a.Restarted, a.Pulled, a.Target = false, false, false, a.Release

@@ -37,6 +37,7 @@ const (
 	migrateRestoreFailed = "the source is restoring: run kedgr migrate --abort to finish"
 	migrateRunAgain      = "run kedgr migrate again to finish"
 	migrateTokenLeft     = "the token saved for the old server's address could not be removed from the credential store"
+	migrateNotThisRun    = "the old server holds a move this run did not start; nothing was restored: run kedgr migrate --abort to restore it"
 )
 
 // migrateRowZeroPreview is row 0's dry run with a selector: what it previews is the earlier move, on the configured server
@@ -83,7 +84,11 @@ type migrateRun struct {
 	show     func(setup.StepResult)
 
 	// What the run found, filled as it goes.
-	c         api.HandoffStatus
+	c api.HandoffStatus
+	// attempt is this run's move: the attempt the park answered with, or the configured source's when the run continues the
+	// move it holds. It is "" while unknown, as when the park's answer was lost. A sealed arrival's attempt is an earlier
+	// move's and never this run's (review S8-F1, third round).
+	attempt   string
 	srv       migrateServer
 	selected  string
 	target    handoffAgent
@@ -289,7 +294,10 @@ func (m *migrateRun) probe(ctx context.Context, v *migrationView) bool {
 
 // forward runs a move from step onward to its end (plan-39 slice 8, steps 4 to 16).
 func (m *migrateRun) forward(ctx context.Context, step migrationStep, v migrationView) bool {
-	attempt := m.c.Attempt
+	if m.c.Side == "source" {
+		m.attempt = m.c.Attempt
+	}
+	attempt := m.attempt
 	order := []migrationStep{migratePark, migrateState, migratePull, migrateVolumes, migrateInventory, migrateActivate, migrateStart,
 		migrateComplete, migrateConfig}
 	switch step {
@@ -306,7 +314,7 @@ func (m *migrateRun) forward(ctx context.Context, step migrationStep, v migratio
 		switch s {
 		case migratePark:
 			ok = m.park(ctx)
-			attempt = m.c.Attempt
+			attempt = m.attempt
 		case migrateState:
 			ok = m.installCopy(ctx, attempt)
 		case migratePull:
@@ -352,7 +360,7 @@ func (m *migrateRun) park(ctx context.Context) bool {
 	if err != nil || c.Phase != "parked" || c.Side != "source" || c.To != m.selected || c.From != m.srcAddr {
 		return m.fail("park", "the old server did not park the environment for this move")
 	}
-	m.c = c
+	m.c, m.attempt = c, c.Attempt
 	m.report("park", setup.StatusChanged, "stopped the environment on the old server")
 	return true
 }
@@ -581,8 +589,9 @@ func (m *migrateRun) sourceNow(ctx context.Context) (api.HandoffStatus, error) {
 }
 
 // restore runs the abort sequence after a failure before the fence, from what the source says now, on a context of its
-// own whatever ctx is (review S8-F1). It resumes only this run's move of attempt; with attempt empty, when the park this run
-// asked for did not answer as asked, the move the source holds is the one this run started.
+// own whatever ctx is (review S8-F1). It resumes only this run's move of attempt. With attempt empty, when the park this
+// run asked for did not answer, it resumes the move the source holds only when that move goes from this run's source to
+// its target; another is left as it is (review S8-F1, third round).
 func (m *migrateRun) restore(ctx context.Context, attempt string) {
 	ctx, cancel := recoveryContext(ctx)
 	defer cancel()
@@ -599,6 +608,9 @@ func (m *migrateRun) restore(ctx context.Context, attempt string) {
 	case c.Side != "source" || !hasPhase(c.Phase, "stopping", "parked", "restoring") ||
 		attempt != "" && c.Attempt != attempt:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
+		return
+	case attempt == "" && (c.From != m.srcAddr || c.To != m.selected):
+		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateNotThisRun)
 		return
 	}
 	if m.resumeAndRestore(ctx) {

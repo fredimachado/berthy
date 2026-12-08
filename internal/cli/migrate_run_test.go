@@ -348,7 +348,6 @@ func TestMigrateRestoresBeforeTheFence(t *testing.T) {
 		{"a failed volume copy", "volumes", "shop-dev-data: " + errAgentUnreachable.Error(), func(h *moveHarness) { h.failVolume = true }},
 		{"a state snapshot under another key", "state", migrateStateKey, func(h *moveHarness) { h.src.stateKey = "0000000000000000" }},
 		{"an install that leaves another copy", "install", migrateTargetWrong, func(h *moveHarness) { h.srv.installOther = true }},
-		{"a park for another move", "park", "the old server did not park the environment for this move", func(h *moveHarness) { h.src.parkTo = addrC }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMoveHarness(t)
@@ -372,6 +371,37 @@ func TestMigrateRestoresBeforeTheFence(t *testing.T) {
 			// The copy of this attempt is discarded; one of another attempt is not this run's to remove.
 			if !h.dst.absent && !h.srv.installOther {
 				t.Fatalf("the target keeps the copy: %+v", h.dst.row)
+			}
+		})
+	}
+}
+
+// A park the source records from another origin or for another destination is not this run's move: the run cannot tell
+// which attempt it holds, so it resumes nothing and says so (review S8-F1, third round).
+func TestMigrateLeavesAParkForAnotherMove(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(f *fakeMoveAgent)
+	}{
+		{"another destination", func(f *fakeMoveAgent) { f.parkTo = addrC }},
+		{"another origin", func(f *fakeMoveAgent) { f.parkFrom = "10.0.0.8:7443" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			tc.edit(h.src)
+			m := h.newRun(false, false)
+			if m.run(context.Background()) {
+				t.Fatal("the run succeeded")
+			}
+			if failed := h.steps[slices.IndexFunc(h.steps, func(r setup.StepResult) bool { return r.Status == setup.StatusFailed })]; failed.Step != "park" ||
+				failed.Detail != "the old server did not park the environment for this move" {
+				t.Fatalf("steps = %+v", h.steps)
+			}
+			if want := []string{"stopped at: park; " + migrateNotThisRun}; !slices.Equal(m.lines, want) {
+				t.Fatalf("lines = %q, want %q", m.lines, want)
+			}
+			if h.src.row.Phase != "parked" || slices.Contains(posts(h.src), "POST handoff/resume") {
+				t.Fatalf("source %+v, requests %q", h.src.row, posts(h.src))
 			}
 		})
 	}
