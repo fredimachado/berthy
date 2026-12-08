@@ -101,6 +101,10 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 			if !cleanup {
 				return "", "", CleanupRemovalPending(id)
 			}
+			// The recorded address is the cleanup's identity: agent.json must still give it (review S9-F2 r2).
+			if err := checkRecordedListen(o.moved, cfg.Listen); err != nil {
+				return "", "", err
+			}
 			origin = o
 		}
 	}

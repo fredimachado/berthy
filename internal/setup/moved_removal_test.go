@@ -223,6 +223,29 @@ func TestMovedRemovalRecordsTheCleanup(t *testing.T) {
 	}
 }
 
+// A moved removal resumed from its record refuses, before any change, a server whose agent.json now gives another listen
+// address than the one the cleanup recorded: that address is the cleanup's identity (review S9-F2 r2).
+func TestMovedRemovalResumeRefusesAChangedListen(t *testing.T) {
+	r, opts := newRemovalRunner(t)
+	r.handoffLine = handoffLineOf(t, state.HandoffCleared, state.HandoffSource)
+	steps := MovedRemovalSteps(testMoved)
+	cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == "check" })
+	if got, ok := runRemovalSteps(r, opts, steps[:cut+1]); !ok {
+		t.Fatalf("check: %s", statuses(got))
+	}
+	edited := bytes.Replace(r.live, []byte(`"listen":"127.0.0.1:7710"`), []byte(`"listen":"127.0.0.1:7711"`), 1)
+	if bytes.Equal(edited, r.live) {
+		t.Fatalf("the listen address is not in %s", r.live)
+	}
+	r.live = edited
+	before := slices.Clone(r.mutations)
+	got, ok := runRemovalSteps(r, opts, steps)
+	if ok || stepOf(t, got, "check").Detail != ErrListenChanged.Error() {
+		t.Fatalf("resumed removal = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
+	}
+	r.checkMutations(strings.Join(before, ","))
+}
+
 // A moved removal refuses a removal record kedgr setup --remove wrote, before any change, even when the copy was since
 // cleared by a move: only setup --remove finishes its own removal (review S9-F1).
 func TestMovedRemovalRefusesAnOrdinaryRecord(t *testing.T) {

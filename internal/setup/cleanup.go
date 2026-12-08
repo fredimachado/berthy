@@ -99,6 +99,10 @@ func NormalListen(listen string) (string, error) {
 	return netip.AddrPortFrom(addr.Unmap(), uint16(port)).String(), nil
 }
 
+// ErrListenChanged refuses a resumed cleanup whose server's agent.json gives another listen address than the one the
+// cleanup recorded. That address is the cleanup's identity: the local entry was checked against it (review S9-F2 r2).
+var ErrListenChanged = errors.New("the agent on this server no longer listens at the address this cleanup recorded, so cleanup stopped before changing anything: keep the cleanup record and finish the cleanup by hand")
+
 // OrdinaryRemovalPending refuses a cleanup of an environment whose recorded removal kedgr setup --remove started: that
 // removal never needed a move, so cleanup touches nothing of it (review S9-F1).
 func OrdinaryRemovalPending(id scope.ID) error {
@@ -192,21 +196,11 @@ const cleanupConfigScript = "# inspect cleanup configuration\nset -eu\n" + remov
 // when agent.json is there, then ProbeTarget, which then reads agent.json's environments instead of running setup's full
 // probe (plan-39 slice 9 step 3).
 func ProbeCleanup(ctx context.Context, s *Session) (CleanupCopy, error) {
-	res, err := s.R.Run(ctx, cleanupConfigScript, nil)
-	var transport *SSHTransportError
-	if errors.As(err, &transport) {
+	present, err := loadCleanupConfig(ctx, s)
+	if err != nil {
 		return CleanupCopy{}, err
 	}
-	answered := err == nil && res.Code == 0 && len(res.Stderr) == 0
-	present := answered && string(res.Stdout) == "present\n"
-	if !present && (!answered || string(res.Stdout) != "absent\n") {
-		return CleanupCopy{}, errors.New("could not read whether the server has an agent configuration")
-	}
-	if present {
-		if _, err := loadRemovalConfig(ctx, s); err != nil {
-			return CleanupCopy{}, err
-		}
-	} else {
+	if !present {
 		s.F = &Facts{}
 	}
 	t, err := ProbeTarget(ctx, s)
@@ -218,6 +212,56 @@ func ProbeCleanup(ctx context.Context, s *Session) (CleanupCopy, error) {
 		c.Listen = s.existing.Listen
 	}
 	return c, nil
+}
+
+// loadCleanupConfig loads agent.json through loadRemovalConfig when the server has one, and reports whether it has.
+func loadCleanupConfig(ctx context.Context, s *Session) (bool, error) {
+	res, err := s.R.Run(ctx, cleanupConfigScript, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return false, err
+	}
+	answered := err == nil && res.Code == 0 && len(res.Stderr) == 0
+	present := answered && string(res.Stdout) == "present\n"
+	if !present && (!answered || string(res.Stdout) != "absent\n") {
+		return false, errors.New("could not read whether the server has an agent configuration")
+	}
+	if present {
+		if _, err := loadRemovalConfig(ctx, s); err != nil {
+			return false, err
+		}
+	}
+	return present, nil
+}
+
+// checkRecordedListen refuses listen, the address agent.json gives now, unless it is the one the cleanup recorded.
+func checkRecordedListen(moved MovedCopy, listen string) error {
+	addr, err := NormalListen(listen)
+	if err != nil {
+		return err
+	}
+	if addr != moved.Listen {
+		return ErrListenChanged
+	}
+	return nil
+}
+
+// CheckResumedCleanup runs before a cleanup resumes from its record, and changes nothing. The recorded address is the
+// cleanup's identity. While agent.json exists, the local entry is checked against its address and the recorded one, and
+// its address must still be the recorded one. Once a decommission has retired agent.json, the recorded address stands
+// alone (review S9-F2 r2).
+func CheckResumedCleanup(ctx context.Context, s *Session, moved MovedCopy) error {
+	present, err := loadCleanupConfig(ctx, s)
+	if err != nil {
+		return err
+	}
+	if err := CheckCleanupEntry(s.Opts, moved.Listen); err != nil || !present {
+		return err
+	}
+	if err := CheckCleanupEntry(s.Opts, s.existing.Listen); err != nil {
+		return err
+	}
+	return checkRecordedListen(moved, s.existing.Listen)
 }
 
 // The refusals of CheckCleanupEntry (plan-39 N39-7, R5-7, n3). Fixed guidance, no generated command.

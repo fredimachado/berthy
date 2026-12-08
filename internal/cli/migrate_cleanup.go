@@ -163,10 +163,11 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 }
 
 // resume finishes the removal or decommission a cleanup recorded. The local entry is checked again on every resume,
-// against the address the record holds: agent.json may be retired by now (review S9-F2).
+// against the address the record holds and, while agent.json exists, against its address, which must still be the
+// recorded one (review S9-F2).
 func (c *cleanupRun) resume(ctx context.Context, moved setup.MovedCopy, steps []setup.Step) bool {
-	entry := setup.Step{Name: "entry", Run: func(_ context.Context, s *setup.Session) (string, string, error) {
-		if err := setup.CheckCleanupEntry(s.Opts, moved.Listen); err != nil {
+	entry := setup.Step{Name: "entry", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
+		if err := setup.CheckResumedCleanup(ctx, s, moved); err != nil {
 			return "", "", err
 		}
 		return setup.StatusOK, "the local CLI configuration does not point at this server", nil

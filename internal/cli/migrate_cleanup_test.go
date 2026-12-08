@@ -417,6 +417,45 @@ func TestCleanupResumeRechecksTheEntry(t *testing.T) {
 	}
 }
 
+// The address a cleanup records is its identity. A cleanup resumed after the old agent's listen address changed in
+// agent.json, which still exists, is refused before any change: the local entry is checked against both addresses, and
+// an entry that names neither still meets a refusal of the changed address (review S9-F2 r2).
+func TestCleanupResumeRefusesAChangedListen(t *testing.T) {
+	const moved = "127.0.0.1:7799"
+	for _, last := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, entry, want string
+		}{
+			{"entry follows the new port", "http://" + moved, "entry: " + setup.ErrEntryNamesThisServer.Error()},
+			{"entry names the new server", "http://10.0.0.9:7710", "entry: " + setup.ErrListenChanged.Error()},
+		} {
+			t.Run(fmt.Sprintf("last=%v %s", last, tc.name), func(t *testing.T) {
+				h := newCleanupHarness(t, last)
+				h.srv.Locked(func(s *setuptest.Server) { s.LoseAt = 1 })
+				if code, r := h.run(); code != 1 {
+					t.Fatalf("the cut cleanup exited %d: %+v", code, r)
+				}
+				h.srv.Locked(func(s *setuptest.Server) {
+					edited := bytes.Replace(s.Config, []byte(`"listen":"`+h.agent.addr()+`"`), []byte(`"listen":"`+moved+`"`), 1)
+					if bytes.Equal(edited, s.Config) {
+						t.Fatalf("the listen address is not in %s", s.Config)
+					}
+					s.Config = edited
+				})
+				h.entry(tc.entry)
+				before := h.serverSnapshot()
+				code, r := h.run()
+				if code != 1 || failure(r) != tc.want {
+					t.Fatalf("exit %d, failure %q, want %q", code, failure(r), tc.want)
+				}
+				if after := h.serverSnapshot(); after != before {
+					t.Fatalf("the refused retry changed the server:\n%s\n%s", before, after)
+				}
+			})
+		}
+	}
+}
+
 // The volumes the purge kept are named even when the purge's answer is lost or the state that holds them is gone by the
 // retry: cleanup reads them from the cleared move before it removes anything, keeps them in its record, and refuses
 // rather than finish without them (review S9-F4).
