@@ -113,6 +113,12 @@ func errDecommissionMismatch(id scope.ID) error {
 // absent; a state.db is the cleared copy of the recorded attempt and key. A state, key or rotation path that is gone
 // counts as done (plan-39 N39-8, R5-8, §10 A9-3).
 func (s *Session) recheckDecommission(ctx context.Context) error {
+	return s.recheckDecommissionAt(ctx, configPath)
+}
+
+// recheckDecommissionAt is recheckDecommission with the live agent configuration at cfg, which a test sets to a path of its
+// own (review S7-F9).
+func (s *Session) recheckDecommissionAt(ctx context.Context, cfg string) error {
 	d := *s.decommission
 	q := shellQuote
 	identity := func(id *fileIdentity) string {
@@ -134,7 +140,7 @@ digest() {
 	// One line per path, in this order: agent.json, the retired copy, the state directory, the key and rotation files,
 	// then whether a state.db is there.
 	const line = "\nprintf '%s\\n' \"$v\"\n"
-	script += "digest " + q(configPath) + line + "digest " + q(d.RetiredPath) + line
+	script += "digest " + q(cfg) + line + "digest " + q(d.RetiredPath) + line
 	for _, path := range hostedRemovalPaths(d.StateDir, d.KeyFile) {
 		script += "ident " + q(path) + line
 	}

@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -45,21 +47,29 @@ func identityOf(t *testing.T, path string) fileIdentity {
 	return fileIdentity{Device: uint64(st.Dev), Inode: st.Ino} //nolint:unconvert // Dev is uint32 on some Linux architectures.
 }
 
+// endOfCall ends each call in the fake setpriv's log.
+const endOfCall = "-- end of call --"
+
 // The generated re-check, run under sh: the key's ID is read through setpriv as the agent user (review S7-F7), and only
 // when the key path still has the recorded identity and is a regular file. A key that is gone, or a FIFO or anything else
 // in its place, is never opened, so a FIFO with no writer cannot hang cleanup (review S7-F6).
 func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 	const keyID = "c42f09266aabacab"
+	// The live agent configuration is a path of the test's own, left absent: the record says it was retired (review S7-F9).
+	var cfg string
+	recheck := func(s *Session) error { return s.recheckDecommissionAt(context.Background(), cfg) }
 	setup := func(t *testing.T, answer string) (*Session, string, string) {
 		t.Helper()
 		dir := t.TempDir()
+		cfg = filepath.Join(dir, "agent.json")
 		bin := filepath.Join(dir, "bin")
 		if err := os.Mkdir(bin, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// The fake setpriv records its arguments and answers in place of the helper it would run.
+		// The fake setpriv records each argument on a line of its own, then a line that ends the call, so the log keeps
+		// the argument boundaries and the number of calls (review S7-F8). It answers in place of the helper it would run.
 		calls := filepath.Join(dir, "setpriv-calls")
-		fake := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nprintf '%s\\n' '" + answer + "'\n"
+		fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" '" + endOfCall + "' >> '" + calls + "'\nprintf '%s\\n' '" + answer + "'\n"
 		if err := os.WriteFile(filepath.Join(bin, "setpriv"), []byte(fake), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -75,34 +85,44 @@ func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 			KeyFile: key, KeyIdentity: identityOf(t, key), KeyID: keyID, Attempt: movedAttempt, RetiredPath: retired}
 		return &Session{R: shRunner{bin: bin}, Opts: decomOpts(), decommission: d}, key, calls
 	}
-	helperCalls := func(t *testing.T, calls string) string {
+	// helperCalls are the argument vectors setpriv received, one per call.
+	helperCalls := func(t *testing.T, calls string) [][]string {
 		t.Helper()
 		b, err := os.ReadFile(calls)
 		if errors.Is(err, os.ErrNotExist) {
-			return ""
+			return nil
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(b)
-	}
-	if _, err := os.Stat(configPath); !errors.Is(err, os.ErrNotExist) {
-		t.Skip("this machine has an agent configuration")
+		var out [][]string
+		var call []string
+		for _, arg := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+			if arg == endOfCall {
+				out, call = append(out, call), nil
+				continue
+			}
+			call = append(call, arg)
+		}
+		if call != nil {
+			t.Fatalf("the setpriv log ends inside a call: %q", b)
+		}
+		return out
 	}
 
 	t.Run("present key", func(t *testing.T) {
 		s, key, calls := setup(t, keyID)
-		if err := s.recheckDecommission(context.Background()); err != nil {
+		if err := recheck(s); err != nil {
 			t.Fatalf("recheck: %v", err)
 		}
-		want := "--reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent handoff-key-id alpha dev " + key + "\n"
-		if got := helperCalls(t, calls); got != want {
+		want := [][]string{{"--reuid=kedgr", "--regid=kedgr", "--clear-groups", binPath, "agent", "handoff-key-id", "alpha", "dev", key}}
+		if got := helperCalls(t, calls); !slices.EqualFunc(got, want, slices.Equal) {
 			t.Fatalf("setpriv calls = %q, want %q", got, want)
 		}
 	})
 	t.Run("another key in place", func(t *testing.T) {
 		s, _, _ := setup(t, "0123456789abcdef")
-		if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+		if err := recheck(s); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
 			t.Fatalf("recheck: %v", err)
 		}
 	})
@@ -111,10 +131,10 @@ func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 		if err := os.Remove(key); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.recheckDecommission(context.Background()); err != nil {
+		if err := recheck(s); err != nil {
 			t.Fatalf("recheck: %v", err)
 		}
-		if got := helperCalls(t, calls); got != "" {
+		if got := helperCalls(t, calls); got != nil {
 			t.Fatalf("setpriv ran for a key that is gone: %q", got)
 		}
 	})
@@ -126,10 +146,10 @@ func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 		if err := os.WriteFile(key, bytes.Repeat([]byte{8}, 32), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+		if err := recheck(s); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
 			t.Fatalf("recheck: %v", err)
 		}
-		if got := helperCalls(t, calls); got != "" {
+		if got := helperCalls(t, calls); got != nil {
 			t.Fatalf("setpriv ran for a file with another identity: %q", got)
 		}
 	})
@@ -142,10 +162,10 @@ func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.decommission.KeyIdentity = identityOf(t, key)
-		if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+		if err := recheck(s); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
 			t.Fatalf("recheck: %v", err)
 		}
-		if got := helperCalls(t, calls); got != "" {
+		if got := helperCalls(t, calls); got != nil {
 			t.Fatalf("setpriv ran for a symlink: %q", got)
 		}
 	})
@@ -164,10 +184,10 @@ func TestDecommissionRecheckScriptReadsTheKeyIDSafely(t *testing.T) {
 			} else if s.decommission.KeyIdentity == identityOf(t, key) {
 				t.Fatal("the FIFO has the old key's identity")
 			}
-			if err := s.recheckDecommission(context.Background()); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
+			if err := recheck(s); err == nil || err.Error() != errDecommissionMismatch(s.decommission.ID).Error() {
 				t.Fatalf("recheck: %v", err)
 			}
-			if got := helperCalls(t, calls); got != "" {
+			if got := helperCalls(t, calls); got != nil {
 				t.Fatalf("setpriv ran for a FIFO: %q", got)
 			}
 		})
