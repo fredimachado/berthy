@@ -246,10 +246,15 @@ func replicaNamed(want, taskID, containerID string, prefixes bool) bool {
 // known server.
 const unreadableReplica = "replica is on a server this agent cannot read"
 
+// missingReplica is the answer for a replica filter whose replica is on a readable server that has no container for it: the
+// container is not created yet, or its host answered 404 to the inspection.
+const missingReplica = "replica container not found on its server"
+
 // logSources returns the containers the agent can read for the role and replica filters: each replica's container on its
 // server, when readable says the agent has a host for that server. No server has the empty name, so readable("") is false.
 // A replica with no server, on a server that is not readable, or not inspected on its server, still counts as found but
-// is not a log source. A replica filter that names more than one replica of the app (on any server) is refused: it could
+// is not a log source; a replica filter that names only such a replica is refused, since an empty read would claim there
+// was nothing to read. A replica filter that names more than one replica of the app (on any server) is refused: it could
 // be any of them. A whole id names its replica even when it is also a prefix of another's, so prefixes count only when no
 // replica has that whole id.
 func logSources(app api.App, wantRole, wantReplica string, readable func(server string) bool) (ids []logs.Identity, status int, message string) {
@@ -264,7 +269,7 @@ func logSources(app api.App, wantRole, wantReplica string, readable func(server 
 	}
 	roleFound := wantRole == ""
 	matched := 0
-	unreadable := false
+	unreadable, missing := false, false
 	for _, role := range app.Roles {
 		if wantRole != "" && wantRole != role.Name {
 			continue
@@ -284,10 +289,8 @@ func logSources(app api.App, wantRole, wantReplica string, readable func(server 
 				unreadable = unreadable || wantReplica != ""
 				continue
 			}
-			if rep.ContainerID == "" {
-				continue
-			}
-			if rep.RestartCount == nil {
+			if rep.ContainerID == "" || rep.RestartCount == nil {
+				missing = missing || wantReplica != ""
 				continue
 			}
 			ids = append(ids, logs.Identity{Role: role.Name, Replica: identity, ContainerID: rep.ContainerID})
@@ -301,6 +304,9 @@ func logSources(app api.App, wantRole, wantReplica string, readable func(server 
 	}
 	if unreadable && len(ids) == 0 {
 		return nil, 404, unreadableReplica
+	}
+	if missing && len(ids) == 0 {
+		return nil, 404, missingReplica
 	}
 	return ids, 200, ""
 }

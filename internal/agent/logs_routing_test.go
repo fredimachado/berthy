@@ -117,6 +117,27 @@ func managedAPIStore(t *testing.T) *state.Store {
 	return s
 }
 
+// TestLogsRefuseANamedReplicaItsServerCannotFind names the one replica of the app, whose server b answers 404 when its host
+// inspects the container. The read is refused, in tail and in follow mode, without opening a log stream.
+func TestLogsRefuseANamedReplicaItsServerCannotFind(t *testing.T) {
+	for _, query := range []string{"?replica=T1", "?replica=T1&follow=1"} {
+		a, b := &logHost{node: "nA"}, &logHost{node: "nB"}
+		hs, err := engine.HostsOf("a", map[string]engine.Host{"a": a, "b": b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		serveLogs(w, httptest.NewRequest("GET", "/logs"+query, nil), engine.Assemble(logCluster{}, hs), "api", &deploy.Controller{Store: managedAPIStore(t)}, newLimits())
+		var refusal api.Error
+		if w.Code != 404 || json.Unmarshal(w.Body.Bytes(), &refusal) != nil || refusal.Message != "replica container not found on its server" {
+			t.Errorf("%s: %d %s; want 404 replica container not found on its server", query, w.Code, w.Body.String())
+		}
+		if got := a.callList() + ";" + b.callList(); strings.Contains(got, "open") {
+			t.Errorf("%s: a log stream was opened: %s", query, got)
+		}
+	}
+}
+
 func TestLogsReadAndRedactOnTheReplicasServer(t *testing.T) {
 	a, b := &logHost{node: "nA"}, &logHost{node: "nB", runsCB: true}
 	hs, err := engine.HostsOf("a", map[string]engine.Host{"a": a, "b": b})

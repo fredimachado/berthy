@@ -181,6 +181,8 @@ func TestLogSourcesReadEachReplicaOnItsServer(t *testing.T) {
 		{TaskID: "task-gone", ContainerID: "c-gone", Server: "a"},
 		// Waiting for a node: no server and no container.
 		{TaskID: "task-pending", State: "pending"},
+		// Placed on server a, whose daemon has not created its container yet.
+		{TaskID: "task-starting", Server: "a", State: "starting"},
 		// On a node that left the cluster: a container, but no server.
 		{TaskID: "task-lost", ContainerID: "c-lost"},
 	}}}}
@@ -195,7 +197,9 @@ func TestLogSourcesReadEachReplicaOnItsServer(t *testing.T) {
 	}{
 		{"task-b", 404, "replica is on a server this agent cannot read"},
 		{"task-lost", 404, "replica is on a server this agent cannot read"},
-		{"task-gone", 200, ""},
+		// Its host answered 404 to the inspection, so there is nothing to read: an empty read would claim there was.
+		{"task-gone", 404, "replica container not found on its server"},
+		{"task-starting", 404, "replica container not found on its server"},
 		// Swarm has not placed it, so no server can read it yet.
 		{"task-pending", 404, "replica is on a server this agent cannot read"},
 	} {
