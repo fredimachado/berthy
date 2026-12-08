@@ -8,16 +8,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/dialtest"
 	"kedgr/internal/logs"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -276,65 +280,85 @@ func TestListenBatches(t *testing.T) {
 	}
 }
 
-// expand runs a command and the commands of a batch, and returns what they produced. Commands that wait are given a limit.
-func expand(cmd tea.Cmd) []tea.Msg {
+// expand waits for each command in a batch to produce its result. The caller must arrange for any stream reads to complete.
+func expand(t *testing.T, cmd tea.Cmd, watchdog <-chan time.Time) []tea.Msg {
+	t.Helper()
 	if cmd == nil {
 		return nil
 	}
 	done := make(chan tea.Msg, 1)
 	go func() { done <- cmd() }()
+	var msg tea.Msg
 	select {
-	case msg := <-done:
-		if b, ok := msg.(tea.BatchMsg); ok {
-			var out []tea.Msg
-			for _, c := range b {
-				out = append(out, expand(c)...)
-			}
-			return out
-		}
-		return []tea.Msg{msg}
-	case <-time.After(3 * time.Second):
-		return nil
+	case msg = <-done:
+	case <-watchdog:
+		t.Fatalf("timed out waiting for %s", runtime.FuncForPC(reflect.ValueOf(cmd).Pointer()).Name())
 	}
+	if b, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range b {
+			out = append(out, expand(t, c, watchdog)...)
+		}
+		return out
+	}
+	return []tea.Msg{msg}
 }
 
 func TestModelFollowsLogsThroughTheStream(t *testing.T) {
-	c, _ := agentServer(t, map[string]http.HandlerFunc{
-		"/v1/projects/demo/environments/prod/apps/image:api/logs": func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "event: log\ndata: {\"role\":\"web\",\"replica\":\"1\",\"timestamp\":\"2026-11-16T12:00:00Z\",\"stream\":\"stdout\",\"message\":\"from the stream\"}\n\n")
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-		},
-	})
-	m := NewModel(c, "prod", func() time.Time { return testNow })
-	m.noAnim = true
-	send(m, tea.WindowSizeMsg{Width: 120, Height: 40}, appsMsg{apps: fixtureApps()})
-	m.Update(keypress("2"))
-	_, cmd := m.Update(keypress("enter"))
-	if m.logs.app != "image:api" {
-		t.Fatalf("app %q", m.logs.app)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	pending := []tea.Cmd{cmd}
-	for !strings.Contains(plain(m), "from the stream") {
-		if time.Now().After(deadline) || len(pending) == 0 {
-			t.Fatalf("the line never arrived: %s", plain(m))
+	synctest.Test(t, func(t *testing.T) {
+		const frame = "event: log\ndata: {\"role\":\"web\",\"replica\":\"1\",\"timestamp\":\"2026-11-16T12:00:00Z\",\"stream\":\"stdout\",\"message\":\"from the stream\"}\n\n"
+		gate := make(chan struct{})
+		// Withhold the first log past the old three-second limit on the fake clock.
+		release := time.AfterFunc(4*time.Second, func() { close(gate) })
+		defer release.Stop()
+		transport := actionTestTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != actionTestPrefix+"apps/image:api/logs" {
+				t.Errorf("unexpected logs request %q", r.URL.Path)
+				return actionTestResponse(http.StatusNotFound, "")
+			}
+			select {
+			case <-gate:
+				body := &openOperationStream{frames: strings.NewReader(frame), ctx: r.Context()}
+				return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+		m := NewModel(actionTestClient(t.Context(), "", transport, transport), "prod", func() time.Time { return testNow })
+		defer m.shutdown()
+		m.noAnim = true
+		send(m, tea.WindowSizeMsg{Width: 120, Height: 40}, appsMsg{apps: fixtureApps()})
+		m.Update(keypress("2"))
+		_, cmd := m.Update(keypress("enter"))
+		if m.logs.app != "image:api" {
+			t.Fatalf("app %q", m.logs.app)
 		}
-		var next []tea.Cmd
-		for _, c := range pending {
-			for _, msg := range expand(c) {
-				if _, nc := m.Update(msg); nc != nil {
-					next = append(next, nc)
+		watchdog := time.NewTimer(time.Minute)
+		defer watchdog.Stop()
+		// Drive the reads that can deliver the gated frame. Once it is visible,
+		// leave the next listen command alone because the fake sends no more lines.
+		pending := []tea.Cmd{cmd}
+		for !strings.Contains(plain(m), "from the stream") {
+			if len(pending) == 0 {
+				t.Fatalf("the line never arrived: %s", plain(m))
+			}
+			var next []tea.Cmd
+			for _, c := range pending {
+				for _, msg := range expand(t, c, watchdog.C) {
+					if _, tick := msg.(spinner.TickMsg); tick {
+						continue
+					}
+					if _, nc := m.Update(msg); nc != nil {
+						next = append(next, nc)
+					}
 				}
 			}
+			pending = next
 		}
-		pending = next
-	}
-	if !m.logs.live {
-		t.Fatal("the stream is not marked live")
-	}
-	m.shutdown()
+		if !m.logs.live {
+			t.Fatal("the stream is not marked live")
+		}
+	})
 }
 
 // twoProjectUIConfig writes a CLI configuration that points prod of cardiotennis and sliceup at two agents, and returns the

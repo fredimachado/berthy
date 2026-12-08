@@ -185,6 +185,7 @@ type actionOverlay struct {
 	cancelSent bool
 	// asking is set while the confirmation of a cancel is on screen.
 	asking bool
+	noAnim bool
 
 	timer   timer.Model
 	spin    spinner.Model
@@ -200,7 +201,7 @@ type actionOverlay struct {
 func newActionOverlay(m *Model, kind actionKind, app api.App, row approvalRow) (*actionOverlay, tea.Cmd) {
 	o := &actionOverlay{
 		id: int(actionSeq.Add(1)), c: m.c, now: m.now, st: m.st, env: m.env, protected: m.secure, kind: kind,
-		appKind: app.Ref.Kind, appr: row,
+		appKind: app.Ref.Kind, appr: row, noAnim: m.noAnim,
 		spin: spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(m.st.accent)),
 	}
 	o.plan = viewport.New()
@@ -717,7 +718,11 @@ func (o *actionOverlay) approvalPlanned(rows []approvalRow) tea.Cmd {
 	o.planEffect = approvalEffect(*row, o.kind == actReject)
 	o.timer = timer.New(max(row.Expires.Sub(o.now()), 0), timer.WithInterval(time.Second))
 	o.stage = stageConfirm
-	return tea.Batch(o.confirmForm(), o.timer.Init())
+	form := o.confirmForm()
+	if o.noAnim {
+		return form
+	}
+	return tea.Batch(form, o.timer.Init())
 }
 
 func bytesTrim(b []byte) string {
@@ -857,7 +862,11 @@ func (o *actionOverlay) sent(m sentMsg) tea.Cmd {
 		defer close(ch)
 		o.c.followOperation(ctx, id, op, channelSender(ctx, ch))
 	}()
-	return tea.Batch(o.spin.Tick, o.watch.Start(), waitFor(ch))
+	var watch tea.Cmd
+	if !o.noAnim {
+		watch = o.watch.Start()
+	}
+	return tea.Batch(o.spin.Tick, watch, waitFor(ch))
 }
 
 // operationDone handles the end of the operation the action started.
