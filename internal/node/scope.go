@@ -187,10 +187,12 @@ func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 // labels and no cluster volume spec, and a name it gives is absent or Kedgr's volume: Docker answers a create of an
 // existing name with that volume, unchanged. Only the checked fields are decoded; the request it answers carries the same bytes.
 //
-// The node decodes the body as Docker does. Docker decodes these bodies with encoding/json too, into
-// container.CreateRequest (an embedded *Config holding Labels, and a *HostConfig) and volume.CreateOptions. So a repeated
-// object merges into the same map or struct, a repeated list or value is replaced by the last one, and keys match field
-// names without regard to case, in both. The checked fields hold what Docker applies.
+// The node decodes the body as Docker does, with one difference on the strict side. Docker decodes these bodies with
+// encoding/json too, into container.CreateRequest (an embedded *Config holding Labels, and a *HostConfig) and
+// volume.CreateOptions. So a repeated object merges into the same map or struct, a repeated list or value is replaced by
+// the last one, and keys match field names without regard to case, in both. The difference: Docker's HostConfig is a
+// pointer, so a later "HostConfig": null drops the binds, volumes-from and mounts an earlier object set, while the node's
+// struct keeps them and checks them. The node can refuse a create Docker would run without them, never the reverse.
 func (n *node) checkCreate(r *http.Request, s nodeproto.Scope) (*http.Request, error) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxCreateBody+1))
 	if err != nil || len(body) > maxCreateBody {
