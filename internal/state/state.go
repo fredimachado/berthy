@@ -29,6 +29,7 @@ var (
 type Store struct {
 	db      *sql.DB
 	env     string
+	dir     string // the state directory, which holds state.db
 	owner   *os.File
 	keyFile string
 	// keys is the keyring. mu guards it and db: a rotation holds the write lock while it reseals the values and swaps the ring, so no
@@ -225,7 +226,7 @@ func open(stateDir, keyFile, environment, synchronous string, guardFresh bool) (
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, env: environment, owner: owner, keyFile: keyFile}
+	s := &Store{db: db, env: environment, dir: stateDir, owner: owner, keyFile: keyFile}
 	fail := func(err error) (*Store, error) {
 		s.Close() //nolint:errcheck // The initialization error determines the result; close releases the store.
 		return nil, err

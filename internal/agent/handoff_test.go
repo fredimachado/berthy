@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1006,12 +1008,25 @@ func TestFenceRoutes(t *testing.T) {
 	}
 
 	setRow(target)
+	// What an install that replaced a parked copy of an earlier attempt keeps beside state.db (handoff-swap), and the part
+	// a cut copy leaves: only an activation removes them (council PB-F4).
+	discarded := []string{"state.db.discarded-00112233445566aa", "state.db.discarded-00112233445566bb.part"}
+	for _, name := range discarded {
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte("an earlier attempt's state"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	inventory := sealedBody(f.call("GET", "/handoff/inventory", apAdminToken, ""))
 	if w := f.call("POST", "/handoff/retire", apAdminToken, fenceBody("inventory", inventory)); w.Code != http.StatusConflict {
 		t.Fatalf("retire on a target = %d %s", w.Code, w.Body)
 	}
 	if w := f.call("POST", "/handoff/activate", apAdminToken, fenceBody("receipt", inventory)); w.Code != http.StatusConflict {
 		t.Fatalf("activate with the target's own inventory = %d %s", w.Code, w.Body)
+	}
+	for _, name := range discarded {
+		if _, err := os.Lstat(filepath.Join(f.dir, name)); err != nil {
+			t.Fatalf("a refused activation removed %s: %v", name, err)
+		}
 	}
 
 	setRow(source)
@@ -1029,6 +1044,17 @@ func TestFenceRoutes(t *testing.T) {
 	}
 	if h, _, err := f.s.Handoff(t.Context()); err != nil || h.Phase != state.HandoffArrived {
 		t.Fatalf("target %+v %v, want it arrived", h, err)
+	}
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if !slices.Contains(left, "state.db") || !slices.Contains(left, "key") || slices.ContainsFunc(left, func(n string) bool { return strings.HasPrefix(n, "state.db.discarded-") }) {
+		t.Fatalf("state directory after the activation: %q, want state.db and key kept and no discarded copy", left)
 	}
 }
 

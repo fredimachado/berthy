@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -748,6 +749,35 @@ func (s *Store) ActivateHandoff(ctx context.Context, actor Actor, attempt string
 		}
 		return true, restartClock(ctx, tx, s.env, HandoffArrived)
 	})
+}
+
+// discardedCopyPrefix names what a move's install keeps beside state.db when it replaces a parked copy of an earlier attempt
+// (SwapCopy): state.db.discarded-<earlier attempt>, and the .part a cut copy leaves.
+const discardedCopyPrefix = "state.db.discarded-"
+
+// RemoveDiscardedCopies removes, from the state directory, the copies of earlier attempts that a move's install kept aside,
+// then syncs the directory when it removed one. The caller runs it once this copy has taken over (ActivateHandoff): no
+// recovery reads them, since a retried install finds this attempt's copy in place and never swaps again (council PB-F4).
+// One already gone counts as removed.
+func (s *Store) RemoveDiscardedCopies() error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), discardedCopyPrefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		removed = true
+	}
+	if !removed {
+		return nil
+	}
+	return syncDir(s.dir)
 }
 
 // checkSeal opens sealed under record and requires it to be side's seal of h's attempt, from and to.
