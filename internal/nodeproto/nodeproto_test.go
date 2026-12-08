@@ -1,0 +1,182 @@
+package nodeproto_test
+
+import (
+	"strings"
+	"testing"
+
+	"kedgr/internal/nodeproto"
+)
+
+func TestKedgrsLabels(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{"project and environment", map[string]string{"kedgr.project": "p", "kedgr.environment": "e"}, true},
+		{"project alone", map[string]string{"kedgr.project": "p"}, false},
+		{"environment alone", map[string]string{"kedgr.environment": "e"}, false},
+		{"invalid environment", map[string]string{"kedgr.project": "p", "kedgr.environment": "E_1"}, false},
+		{"invalid project", map[string]string{"kedgr.project": "-p", "kedgr.environment": "e"}, false},
+		{"Compose project label alone", map[string]string{"com.docker.compose.project": "p"}, false},
+		{"Compose project label and Kedgr project", map[string]string{"com.docker.compose.project": "p", "kedgr.project": "p"}, false},
+		{"no labels", nil, false},
+	} {
+		if got := nodeproto.Kedgrs(c.labels); got != c.want {
+			t.Errorf("%s: Kedgrs(%v) = %v, want %v", c.name, c.labels, got, c.want)
+		}
+	}
+}
+
+func TestAllowlistRefusesInvalidRoutes(t *testing.T) {
+	ok := nodeproto.Route{Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "json"}, Scope: nodeproto.ScopeContainer}
+	for _, c := range []struct {
+		name   string
+		routes []nodeproto.Route
+	}{
+		{"zero scope", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"info"}}}},
+		{"scope past the last", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"info"}, Scope: nodeproto.ScopeImageImport + 1}}},
+		{"container scope without {id}", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"containers", "json"}, Scope: nodeproto.ScopeContainer}}},
+		{"read scope with {id}", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "json"}, Scope: nodeproto.ScopeRead}}},
+		{"create scope with {id}", []nodeproto.Route{{Method: "POST", Version: "v1.44", Path: []string{"containers", "{id}", "create"}, Scope: nodeproto.ScopeCreateContainer}}},
+		{"empty segment", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"containers", "", "json"}, Scope: nodeproto.ScopeRead}}},
+		{"no segments", []nodeproto.Route{{Method: "GET", Version: "v1.44", Scope: nodeproto.ScopeRead}}},
+		{"dot segment", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{".", "info"}, Scope: nodeproto.ScopeRead}}},
+		{"dot-dot segment", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"..", "info"}, Scope: nodeproto.ScopeRead}}},
+		{"two {id}", []nodeproto.Route{{Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "{id}"}, Scope: nodeproto.ScopeContainer}}},
+		{"same route twice", []nodeproto.Route{ok, ok}},
+		{"literal and {id} match the same request", []nodeproto.Route{ok, {Method: "GET", Version: "v1.44", Path: []string{"containers", "x", "json"}, Scope: nodeproto.ScopeRead}}},
+		{"routes differing only in query match the same request", []nodeproto.Route{ok, {Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "json"}, Query: []string{"size"}, Scope: nodeproto.ScopeContainer}}},
+		{"routes differing only in upgrade match the same request", []nodeproto.Route{ok, {Method: "GET", Version: "v1.44", Path: []string{"containers", "{id}", "json"}, Upgrade: true, Scope: nodeproto.ScopeContainer}}},
+	} {
+		if _, err := nodeproto.NewAllowlist(c.routes); err == nil {
+			t.Errorf("%s: NewAllowlist accepted %+v", c.name, c.routes)
+		}
+	}
+	if _, err := nodeproto.NewAllowlist(nodeproto.Routes); err != nil {
+		t.Fatalf("NewAllowlist(Routes): %v", err)
+	}
+}
+
+func TestAllowlistMatchesUpgrade(t *testing.T) {
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		method  string
+		path    string
+		query   string
+		upgrade bool
+		want    bool
+	}{
+		// exec start is one route with Upgrade true: Exec streams without an upgrade, StartExecSession upgrades.
+		{"exec start without upgrade", "POST", "/v1.44/exec/abc/start", "", false, true},
+		{"exec start with upgrade", "POST", "/v1.44/exec/abc/start", "", true, true},
+		{"attach with upgrade", "POST", "/v1.44/containers/web.1.abc/attach", "stream=1&stdout=1&stderr=1", true, true},
+		{"inspect without upgrade", "GET", "/v1.44/containers/web.1.abc/json", "", false, true},
+		{"inspect with upgrade", "GET", "/v1.44/containers/web.1.abc/json", "", true, false},
+		{"logs with upgrade", "GET", "/v1.44/containers/web.1.abc/logs", "stdout=1&stderr=1", true, false},
+	} {
+		_, _, got := allow.Match(c.method, c.path, c.query, c.upgrade)
+		if got != c.want {
+			t.Errorf("%s: Match(%s %s?%s, upgrade %v) = %v, want %v", c.name, c.method, c.path, c.query, c.upgrade, got, c.want)
+		}
+	}
+}
+
+func TestAllowlistMatchesEscapedSegments(t *testing.T) {
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, c := range []struct {
+		method, path, query string
+		wantID              string
+		want                bool
+	}{
+		{"GET", "/v1.44/containers/json", "all=1&filters=%7B%7D", "", true},
+		{"GET", "/version", "", "", true},
+		{"GET", "/v1.44/containers/web.1.abc/json", "", "web.1.abc", true},
+		{"GET", "/v1.44/images/registry%2Fteam%2Fapp@" + digest + "/json", "", "registry/team/app@" + digest, true},
+		{"GET", "/v1.48/images/app:1/json", "manifests=1", "app:1", true},
+		{"POST", "/v1.44/images/create", "fromImage=app%3A1", "", true},
+		{"POST", "/v1.44/images/create", "fromSrc=-&repo=app&tag=1&changes=CMD+x&changes=ENV+a%3Db", "", true},
+		{"GET", "/v1.44/swarm", "", "", false},
+		{"POST", "/v1.44/nodes/x/update", "", "", false},
+		{"GET", "/v1.44/secrets", "", "", false},
+		{"GET", "/v1.44/containers/x/archive", "", "", false},
+		{"GET", "/v1.44/containers/json", "size=1", "", false},
+		{"GET", "/v1.44/containers/json", "all=1&all=1", "", false},
+		{"GET", "/v1.44/containers/json", "=1", "", false},
+		{"GET", "/v1.44//containers/json", "", "", false},
+		{"GET", "/v1.44/containers/json/", "", "", false},
+		{"GET", "", "", "", false},
+		{"GET", "v1.44/containers/json", "", "", false},
+		{"GET", "/v1.44/../containers/json", "", "", false},
+		{"GET", "/v1.44/%2e%2e/containers/json", "", "", false},
+		{"GET", "/v1.44/containers%2Fjson", "", "", false},
+		{"GET", "/v1.44/containers/a%2F..%2Fb/json", "", "", false},
+		{"GET", "/v1.44/images/a%2F..%2F..%2Fcontainers%2Fx/json", "", "", false},
+		{"GET", "/v1.44/images/%zz/json", "", "", false},
+		{"GET", "/v1.40/containers/json", "", "", false},
+		{"GET", "/v1.44/version", "", "", false},
+		{"POST", "/v1.44/images/create", "fromSrc=http://x", "", false},
+		{"POST", "/v1.44/images/create", "fromImage=app&fromSrc=-", "", false},
+		{"POST", "/v1.44/images/create", "repo=app&tag=1", "", false},
+		{"POST", "/v1.44/images/create", "fromSrc=-&repo=app&tag=1&tag=2", "", false},
+		{"POST", "/v1.44/containers/create", "name=a&name=b", "", false},
+		{"PUT", "/v1.44/containers/json", "", "", false},
+	} {
+		_, id, got := allow.Match(c.method, c.path, c.query, false)
+		if got != c.want || id != c.wantID {
+			t.Errorf("Match(%s %s?%s) = %q, %v, want %q, %v", c.method, c.path, c.query, id, got, c.wantID, c.want)
+		}
+	}
+}
+
+func TestValidIDGrammars(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("0123456789abcdef", 4)
+	for _, c := range []struct {
+		scope nodeproto.Scope
+		id    string
+		want  bool
+	}{
+		{nodeproto.ScopeContainer, "web.1.abc", true},
+		{nodeproto.ScopeContainer, "../x", false},
+		{nodeproto.ScopeContainer, "a/b", false},
+		{nodeproto.ScopeContainer, "", false},
+		{nodeproto.ScopeExec, strings.Repeat("f", 64), true},
+		{nodeproto.ScopeVolume, "p-e_data", true},
+		{nodeproto.ScopeVolume, "a/b", false},
+		{nodeproto.ScopeNetwork, "p-e", true},
+		{nodeproto.ScopeNetwork, "..", false},
+		{nodeproto.ScopeImage, "registry:5000/team/app@" + digest, true},
+		{nodeproto.ScopeImage, "app:1.2", true},
+		{nodeproto.ScopeImage, "a/../containers/x", false},
+		{nodeproto.ScopeImage, "a//b", false},
+		{nodeproto.ScopeImage, "./a", false},
+		{nodeproto.ScopeImage, "a/.", false},
+		{nodeproto.ScopeImage, "..", false},
+		{nodeproto.ScopeImage, "", false},
+		{nodeproto.ScopeImage, "a/", false},
+		{nodeproto.ScopeImage, "a b", false},
+		{nodeproto.ScopeRead, "x", false},
+		{nodeproto.ScopeCreateContainer, "x", false},
+		{nodeproto.Scope(0), "x", false},
+	} {
+		if got := nodeproto.ValidID(c.scope, c.id); got != c.want {
+			t.Errorf("ValidID(%d, %q) = %v, want %v", c.scope, c.id, got, c.want)
+		}
+	}
+}
+
+func TestTokenDigest(t *testing.T) {
+	// The SHA-256 of "abc" (FIPS 180-2 test vector), in lowercase hex.
+	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if got := nodeproto.TokenDigest([]byte("abc")); got != want {
+		t.Fatalf("TokenDigest = %q, want %q", got, want)
+	}
+}
