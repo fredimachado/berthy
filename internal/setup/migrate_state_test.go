@@ -239,7 +239,7 @@ func TestStaleCopySwapScriptOrder(t *testing.T) {
 		// The fake publish does what handoff-publish does: refuse with 4 beside a state.db, otherwise rename the copy.
 		fake("setpriv", "shift 3\necho \"$3\" >> \"$LOG\"\n[ \"$3\" = \"$FAIL_AT\" ] && exit 1\n"+
 			"if [ \"$3\" = handoff-publish ]; then [ ! -e \"$6/state.db\" ] || exit 4; mv \"$6/state.db.part\" \"$6/state.db\"; fi\nexit 0\n")
-		script := strings.ReplaceAll(movedStateScript(scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), earlier), "/usr/local/bin/kedgr", "kedgr")
+		script := strings.ReplaceAll(movedStateScript((&Session{}).helperBinary(), scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), earlier), "/usr/local/bin/kedgr", "kedgr")
 		cmd := exec.Command("sh", "-c", script)
 		cmd.Stdin = bytes.NewReader(in)
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LOG="+log, "FAIL_AT="+failAt)
@@ -348,7 +348,7 @@ func TestRetryRecreatesTheStagedCopyWithItsSidecars(t *testing.T) {
 			// The fake adopt refuses a staged copy with a sidecar beside it, as state.AdoptCopy does.
 			fake("setpriv", "shift 3\n[ \"$3\" = handoff-adopt ] || exit 0\n"+
 				"for s in -wal -shm -journal; do [ ! -e \"$6$s\" ] || { echo \"sidecar $6$s\" >&2; exit 1; }; done\n")
-			script := strings.ReplaceAll(movedStateScript(scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), c.earlier), "/usr/local/bin/kedgr", "kedgr")
+			script := strings.ReplaceAll(movedStateScript((&Session{}).helperBinary(), scope.ID{Project: "shop", Environment: "p5"}, stateDir, movedAttempt, movedSHA(), c.earlier), "/usr/local/bin/kedgr", "kedgr")
 			cmd := exec.Command("sh", "-c", script)
 			cmd.Stdin = bytes.NewReader(movedBytes)
 			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -359,6 +359,56 @@ func TestRetryRecreatesTheStagedCopyWithItsSidecars(t *testing.T) {
 				if b, err := os.ReadFile(filepath.Join(stateDir, name)); err != nil || string(b) != "left "+name {
 					t.Errorf("the live %s became %q (%v)", name, b, err)
 				}
+			}
+		})
+	}
+}
+
+// The helpers of a run that plans a new binary run the staged kedgr.new while it is executable and has the planned
+// SHA-256, and the live binary otherwise; a run with nothing to install always runs the live binary (review S6-F1).
+func TestHelperBinaryIsTheVerifiedStagedOne(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the script needs sh")
+	}
+	staged := []byte("the staged kedgr")
+	sum := sha256.Sum256(staged)
+	sha := hex.EncodeToString(sum[:])
+	planned := binaryPlan{src: &binarySource{local: "kedgr", sha: sha}, sha: sha}
+	installed := planned
+	installed.installed = true
+	for _, c := range []struct {
+		name string
+		plan binaryPlan
+		live bool
+		next []byte
+		mode os.FileMode
+		want string
+	}{
+		{"no live binary, staged copy verified", planned, false, staged, 0o755, "kedgr.new"},
+		{"live binary, staged copy verified", planned, true, staged, 0o755, "kedgr.new"},
+		{"staged copy with another SHA-256", planned, false, []byte("another kedgr"), 0o755, "kedgr"},
+		{"staged copy not executable", planned, true, staged, 0o644, "kedgr"},
+		{"no staged copy", planned, true, nil, 0, "kedgr"},
+		{"binary already installed", installed, true, staged, 0o755, "kedgr"},
+		{"no binary plan", binaryPlan{}, true, staged, 0o755, "kedgr"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "kedgr")
+			if c.live {
+				if err := os.WriteFile(bin, []byte("the live kedgr"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.next != nil {
+				if err := os.WriteFile(bin+".new", c.next, c.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.ReplaceAll((&Session{binary: c.plan}).helperBinary(), binPath, bin) + "echo \"$h\"\n"
+			out, err := exec.Command("sh", "-c", script).Output()
+			if want := filepath.Join(dir, c.want) + "\n"; err != nil || string(out) != want {
+				t.Fatalf("helpers run %q (%v), want %q", out, err, want)
 			}
 		})
 	}

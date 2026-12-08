@@ -166,6 +166,7 @@ type binaryPlan struct {
 	src       *binarySource
 	installed bool
 	script    string
+	sha       string // the SHA-256 the staged kedgr.new must have: the upload's, or the signed release's
 }
 
 func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (binaryPlan, error) {
@@ -173,7 +174,7 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 	if err != nil {
 		return binaryPlan{}, err
 	}
-	plan := binaryPlan{src: src}
+	plan := binaryPlan{src: src, sha: src.sha}
 	if f.BinSHA != "" {
 		same := false
 		if src.local != "" {
@@ -215,7 +216,7 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 	if err != nil {
 		return plan, err
 	}
-	plan.script = downloadScript(src.url, asset, fetch, digest)
+	plan.script, plan.sha = downloadScript(src.url, asset, fetch, digest), digest
 	return plan, nil
 }
 

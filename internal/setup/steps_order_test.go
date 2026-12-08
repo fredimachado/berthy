@@ -1,13 +1,18 @@
 package setup
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"kedgr/internal/agent"
 	"kedgr/internal/setuptest"
+	"kedgr/internal/state"
 )
 
 func stepNames(steps []Step) []string {
@@ -77,5 +82,100 @@ func TestPrepareThenInstallFreshTargetCustomNetwork(t *testing.T) {
 	}
 	if cfg := file.Configs()[0]; cfg.Network != "shopnet" {
 		t.Fatalf("configuration network %q, want shopnet", cfg.Network)
+	}
+}
+
+// stateHeld is a fresh server whose environment directory already holds a state.db, as after an install run that put
+// the moved state in place and failed before activation.
+type stateHeld struct{ *agentFake }
+
+func (r stateHeld) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
+	if strings.HasPrefix(script, "# hosted path probe") && strings.Contains(script, "/environments/shop/p5/") {
+		return Result{Stdout: []byte("state_dir_stat=kedgr:kedgr 700\nkey_stat=32 kedgr:kedgr 600\nstate_db=yes\n")}, nil
+	}
+	return r.agentFake.Run(ctx, script, stdin)
+}
+
+// A move to a fresh server runs its state helpers before activation puts the new binary in place, when the only kedgr on
+// the server is the staged kedgr.new. Every helper of the install run, and of a re-run before activation, runs that
+// kedgr.new once its SHA-256 is the one the run verified (review S6-F1).
+func TestMoveToAFreshServerRunsTheStagedHelper(t *testing.T) {
+	ctx := context.Background()
+	exe := elfFile(t, emX86)
+	sha, err := fileSHA(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := bytes.Repeat([]byte{7}, 32)
+	keyFile := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyFile, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyID, err := state.KeyIDOfBytes(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := EncodeHandoffState(parkedCopy(movedAttempt, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &agentFake{probe: setuptest.NewProbeFacts("p5net").Lines(), handoff: line}
+	mod := func(o *Options) {
+		o.CLIConfig, o.KeyFile, o.StateKeyID = filepath.Join(t.TempDir(), "cli.json"), keyFile, keyID
+		o.StateAttempt, o.StateSHA256 = movedAttempt, movedSHA()
+	}
+	// helpers checks the helper runs since call from and returns how many there were.
+	pick := shellQuote(sha) + " ]; then h=" + binPath + ".new; fi\n"
+	helpers := func(from int) int {
+		t.Helper()
+		n := 0
+		for _, c := range f.calls[from:] {
+			if !strings.Contains(c.script, " agent handoff-") {
+				continue
+			}
+			n++
+			if !strings.Contains(c.script, pick) || !strings.Contains(c.script, "\"$h\" agent handoff-") {
+				t.Errorf("a helper does not run the verified kedgr.new: %q", c.script)
+			}
+		}
+		return n
+	}
+	var got []StepResult
+	report := func(r StepResult) { got = append(got, r) }
+
+	s := agentSession(t, f, exe, false, mod)
+	if !Run(ctx, s, PrepareSteps(), report) {
+		t.Fatalf("prepare failed: %s", statuses(got))
+	}
+	// Run forgets the moved state when a run ends, so the move hands it to the install run.
+	s.Opts.State = bytes.Clone(movedBytes)
+	if !Run(ctx, s, slices.Concat([]Step{LoadKeyStep()}, InstallSteps()), report) {
+		t.Fatalf("install failed: %s", statuses(got))
+	}
+	// handoff-adopt and handoff-publish in the upload, handoff-state for the tokens.
+	if n := helpers(0); n != 2 {
+		t.Fatalf("%d helper scripts in the install run, want the upload and the token read", n)
+	}
+
+	// The re-run reads what the server holds before its binary step stages kedgr.new again.
+	from := len(f.calls)
+	s = agentSession(t, stateHeld{f}, exe, false, mod)
+	got = nil
+	if !Run(ctx, s, ProbeSteps(), report) {
+		t.Fatalf("probe failed: %s", statuses(got))
+	}
+	if c, err := ProbeTarget(ctx, s); err != nil || !c.HasState || c.Probe.Handoff.Attempt != movedAttempt {
+		t.Fatalf("probe target = %+v, %v", c, err)
+	}
+	if !Run(ctx, s, ProvisionSteps(), report) {
+		t.Fatalf("provision failed: %s", statuses(got))
+	}
+	s.Opts.State = bytes.Clone(movedBytes)
+	if changed, detail, err := s.installMovedState(ctx); err != nil || changed {
+		t.Fatalf("re-run install = %t %q %v", changed, detail, err)
+	}
+	// handoff-state from the target probe and from the install, then handoff-publish.
+	if n := helpers(from); n != 3 {
+		t.Fatalf("%d helper scripts in the re-run, want 3", n)
 	}
 }

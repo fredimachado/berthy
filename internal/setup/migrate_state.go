@@ -44,8 +44,22 @@ func ProbeTarget(ctx context.Context, s *Session) (TargetCopy, error) {
 	return t, nil
 }
 
-// agentHelper runs a helper of the installed binary as the agent user.
-const agentHelper = "setpriv --reuid=kedgr --regid=kedgr --clear-groups /usr/local/bin/kedgr agent "
+// agentHelper runs a helper of the binary helperBinary chose, as the agent user.
+const agentHelper = "setpriv --reuid=kedgr --regid=kedgr --clear-groups \"$h\" agent "
+
+// helperBinary is the shell that sets h to the kedgr the helpers run (review S6-F1). A run that plans a new binary stages
+// it as kedgr.new, and activation promotes it only after the install, so a fresh server has no live kedgr while the
+// helpers run, and a server being upgraded has an older one. The helpers then run kedgr.new while it is executable and
+// has the SHA-256 the plan verified, on a re-run before activation too; otherwise they run the live binary.
+func (s *Session) helperBinary() string {
+	pick := "h=" + binPath + "\n"
+	if p := s.binary; !p.installed && p.sha != "" {
+		next := binPath + ".new"
+		pick += "if [ -x " + next + " ] && [ \"$(sha256sum " + next + " | cut -d ' ' -f 1)\" = " + shellQuote(p.sha) + " ]; then h=" +
+			next + "; fi\n"
+	}
+	return pick
+}
 
 // ErrHelperTooOld is the answer of a server whose kedgr has no handoff-state helper: an older binary refuses the unknown
 // subcommand with exit 2, and exec answers 127 when there is no binary (plan-39 slice 8, review S6-F7).
@@ -53,7 +67,7 @@ var ErrHelperTooOld = errors.New("the server's kedgr is too old to report this e
 
 // handoffState runs kedgr agent handoff-state on the environment's state and reads its line.
 func (s *Session) handoffState(ctx context.Context, stateDir string) (state.HandoffProbe, error) {
-	script := "# read handoff state\nexec " + agentHelper + "handoff-state " + shellQuote(s.Opts.Project) + " " + shellQuote(s.Opts.Env) +
+	script := "# read handoff state\n" + s.helperBinary() + "exec " + agentHelper + "handoff-state " + shellQuote(s.Opts.Project) + " " + shellQuote(s.Opts.Env) +
 		" " + shellQuote(stateDir)
 	res, err := s.R.Run(ctx, script, nil)
 	if err != nil {
@@ -139,7 +153,7 @@ func (s *Session) uploadState(ctx context.Context, stateDir, earlier string) err
 		s.Log.Would("upload the moved state to " + stateDir)
 		return nil
 	}
-	script := movedStateScript(scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}, stateDir, s.Opts.StateAttempt, s.Opts.StateSHA256, earlier)
+	script := movedStateScript(s.helperBinary(), scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}, stateDir, s.Opts.StateAttempt, s.Opts.StateSHA256, earlier)
 	res, err := s.R.Run(ctx, script, StageOnDisk(bytes.NewReader(s.Opts.State)))
 	if err != nil {
 		return fmt.Errorf("installing the moved state: %w", err)
@@ -161,7 +175,7 @@ func (s *Session) publishInstalledState(ctx context.Context, stateDir string) er
 	if s.DryRun {
 		return nil
 	}
-	script := "# publish moved state\nexec " + agentHelper + "handoff-publish " + shellQuote(s.Opts.Project) + " " +
+	script := "# publish moved state\n" + s.helperBinary() + "exec " + agentHelper + "handoff-publish " + shellQuote(s.Opts.Project) + " " +
 		shellQuote(s.Opts.Env) + " " + shellQuote(stateDir)
 	res, err := s.R.Run(ctx, script, nil)
 	if err != nil {
@@ -179,8 +193,9 @@ const (
 	movedStateExists = 4 // a state.db appeared before the rename: handoff-publish exits with it
 )
 
-// movedStateScript is the root script uploadState runs. Its standard input is the state.
-func movedStateScript(id scope.ID, stateDir, attempt, sha, earlier string) string {
+// movedStateScript is the root script uploadState runs. Its standard input is the state. pick is helperBinary's choice of
+// the binary its helpers run.
+func movedStateScript(pick string, id scope.ID, stateDir, attempt, sha, earlier string) string {
 	q, helper := shellQuote, agentHelper
 	file := q(stateDir + "/state.db.part")
 	if earlier != "" {
@@ -188,7 +203,7 @@ func movedStateScript(id scope.ID, stateDir, attempt, sha, earlier string) strin
 	}
 	// An adopt interrupted with the copy open leaves SQLite's sidecars beside it; the copy and its sidecars go as a unit
 	// (review S6-F2). The live state.db is never named here.
-	script := "set -e\numask 077\n" +
+	script := "set -e\numask 077\n" + pick +
 		"f=" + file + "\n" +
 		"rm -f \"$f\" \"$f-wal\" \"$f-shm\" \"$f-journal\"\n" +
 		"cat > \"$f\"\n" +

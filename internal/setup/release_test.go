@@ -138,6 +138,10 @@ func TestReleaseDownloadUsesTheDigestTheCLIVerified(t *testing.T) {
 	if !strings.Contains(c.script, "'"+sha256Hex(releaseBinary)+"'") || strings.Contains(c.script, "checksums.txt") {
 		t.Errorf("the download does not check the verified digest alone:\n%s", c.script)
 	}
+	// Helpers run before activation check the staged download against the same digest (review S6-F1).
+	if pick := s.helperBinary(); !strings.Contains(pick, "= '"+sha256Hex(releaseBinary)+"' ]; then h="+binPath+".new") {
+		t.Errorf("the helpers do not pick the verified download:\n%s", pick)
+	}
 }
 
 func TestReleaseDownloadAcceptsABinaryModeEntry(t *testing.T) {

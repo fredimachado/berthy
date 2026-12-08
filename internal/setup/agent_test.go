@@ -54,6 +54,7 @@ type agentFake struct {
 	doctorBody       string
 	doctorStderr     string
 	rel              *fakeRelease // the release site; nil until a test or a release script needs it
+	handoff          []byte       // what kedgr agent handoff-state prints
 
 	calls    []call
 	restarts int
@@ -69,6 +70,8 @@ func (f *agentFake) Run(ctx context.Context, script string, stdin io.Reader) (Re
 	f.calls = append(f.calls, call{script, in})
 	hash := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 	switch {
+	case strings.HasPrefix(script, "# read handoff state"):
+		return Result{Stdout: f.handoff}, nil
 	case releaseScript.MatchString(script):
 		return f.release().answer(script), nil
 	case strings.Contains(script, "# setup listen port"):
