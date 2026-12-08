@@ -20,8 +20,8 @@ import (
 	"kedgr/internal/nodeproto"
 )
 
-// A log read of two replicas on one registered server looks that server up once: one hello serves the replica selection
-// and both opens, and the read has both sources. Apps, which reads the inventory first, asks for one hello of its own.
+// A log read of two replicas on one registered server looks that server up once for the whole request: one hello serves
+// the inventory, the replica selection and both opens, and the read has both sources.
 func TestLogsLookUpARemoteServerOnce(t *testing.T) {
 	var hellos atomic.Int32
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +93,7 @@ func TestLogsLookUpARemoteServerOnce(t *testing.T) {
 	if !slices.Equal(messages, []string{"line from c1", "line from c2"}) {
 		t.Errorf("messages %q, want one line from each replica", messages)
 	}
-	if n := hellos.Load(); n != 2 {
-		t.Errorf("%d hellos, want 2: one for Apps and one for the log read", n)
+	if n := hellos.Load(); n != 1 {
+		t.Errorf("%d hellos, want 1 for the whole request", n)
 	}
 }

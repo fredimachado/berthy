@@ -61,7 +61,7 @@ func logicalInventory(apps []api.App, bindings []state.Binding, ids map[string]s
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Kind+":"+out[i].Ref.Name < out[j].Ref.Kind+":"+out[j].Ref.Name })
 	return out
 }
-func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) ([]api.App, error) {
+func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller, opts ...engine.AppsOption) ([]api.App, error) {
 	if e == nil {
 		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	}
@@ -81,7 +81,7 @@ func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) (
 		}
 	}
 	if d == nil || d.Store == nil {
-		apps, err := e.Apps(ctx)
+		apps, err := e.Apps(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +119,7 @@ func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) (
 			return nil, err
 		}
 	}
-	apps, err := e.Apps(ctx)
+	apps, err := e.Apps(ctx, opts...)
 	if err != nil {
 		return nil, err
 	}

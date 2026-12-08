@@ -231,6 +231,15 @@ type inspect struct {
 	}
 }
 
+// AppsOption changes how Apps reads.
+type AppsOption struct {
+	resolver *Resolver
+}
+
+// Through has Apps look its servers up through r, so the rest of the caller's request reuses those lookups: a server
+// Apps reached, or failed to reach, answers the same way afterwards.
+func Through(r *Resolver) AppsOption { return AppsOption{resolver: r} }
+
 // Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
 // that runs it reports them. It reads the agent's own server and every server registered with a kedgr node. A task with no
 // node yet, or on a node the cluster no longer lists, keeps its replica without a server and without details; a task on a
@@ -242,9 +251,16 @@ type inspect struct {
 // left of ctx, so a server that stalls can use up the caller's budget and still fail alone. A registered server that fails,
 // at its hello, its inventory or its details, leaves its Swarm replicas without details and its Compose replicas out of
 // the answer, and gets one log line. The agent's own server failing is Apps' error.
-func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
+//
+// Apps looks its servers up through a Resolver of its own, or through the caller's with Through.
+func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error) {
 	hs := e.Hosts()
-	nodes := &nodeNamer{hs: hs, ctx: ctx}
+	nodes := hs.Resolver()
+	for _, o := range opts {
+		if o.resolver != nil {
+			nodes = o.resolver
+		}
+	}
 	failed := map[string]bool{}
 	// fail decides a server's failure: the agent's own is the error, any other server is left out and logged.
 	fail := func(server string, err error) error {
@@ -259,7 +275,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	inventories := map[string]HostReplicas{}
 	// read lists the containers of one server through its Host.
 	read := func(server string) error {
-		h, err := nodes.host(server)
+		h, err := nodes.Host(ctx, server)
 		if err == nil {
 			hosts[server] = h
 			inventories[server], err = h.ReplicaInventory(ctx)
@@ -279,7 +295,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	servers, err := nodes.appServers()
+	servers, err := nodes.appServers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +311,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				if node == "" {
 					continue
 				}
-				server, err := nodes.serverOf(node)
+				server, err := nodes.serverOf(ctx, node)
 				var unknown *UnknownNodeError
 				if errors.As(err, &unknown) {
 					continue

@@ -299,9 +299,12 @@ func (*Hosts) Host(string) (Host, error) { return nil, nil }
 	}
 }
 
+// The engine hands a Host out only for a server name: through Hosts.Host, a lookup of its own, or through a Resolver,
+// which shares the lookup with the rest of one request.
 func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
-	if found := hostHandOuts(enginePackage(t).Types.Scope()); !slices.Equal(found, []string{"(*Hosts).Host"}) {
-		t.Errorf("internal/engine hands out a Host through %v; want only (*Hosts).Host", found)
+	want := []string{"(*Hosts).Host", "(*Resolver).Host"}
+	if found := hostHandOuts(enginePackage(t).Types.Scope()); !slices.Equal(found, want) {
+		t.Errorf("internal/engine hands out a Host through %v; want only %v", found, want)
 	}
 }
 

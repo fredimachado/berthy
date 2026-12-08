@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -64,9 +63,11 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		writeError(w, 503, "docker_unavailable", "docker unavailable")
 		return
 	}
-	hosts := newServerHosts(e.Hosts())
+	// One Resolver serves the whole request: the inventory, the replica selection, the environment reads and the opens
+	// share each server's lookup, so a registered server answers one hello.
+	hosts := e.Hosts().Resolver()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	apps, err := appInventory(ctx, e, deployment)
+	apps, err := appInventory(ctx, e, deployment, engine.Through(hosts))
 	cancel()
 	if err != nil {
 		writeAPIError(w, dockerReadError(err))
@@ -83,7 +84,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	}
 	ctx, cancel = context.WithTimeout(r.Context(), 5*time.Second)
 	readable := func(server string) bool {
-		_, err := hosts.host(ctx, server)
+		_, err := hosts.Host(ctx, server)
 		return err == nil
 	}
 	ids, status, message := logSources(app, q.Get("role"), q.Get("replica"), readable)
@@ -314,43 +315,14 @@ func logSources(app api.App, wantRole, wantReplica string, readable func(server 
 	return ids, 200, ""
 }
 
-// serverHosts looks each server's Host up at most once for one log request, so the replica selection, the environment
-// reads and the opens share it, and a registered server answers one hello. The follow readers use it concurrently.
-type serverHosts struct {
-	hosts *engine.Hosts
-	mu    sync.Mutex
-	found map[string]serverHost
-}
-
-// serverHost is one lookup's answer, a failure included: a server the selection could not use stays unused.
-type serverHost struct {
-	h   engine.Host
-	err error
-}
-
-func newServerHosts(hs *engine.Hosts) *serverHosts {
-	return &serverHosts{hosts: hs, found: map[string]serverHost{}}
-}
-
-func (s *serverHosts) host(ctx context.Context, server string) (engine.Host, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if found, ok := s.found[server]; ok {
-		return found.h, found.err
-	}
-	h, err := s.hosts.Host(ctx, server)
-	s.found[server] = serverHost{h: h, err: err}
-	return h, err
-}
-
 // routedSource reads each container's logs and environment through the host of the server that runs it.
 type routedSource struct {
-	hosts  *serverHosts
+	hosts  *engine.Resolver
 	server map[string]string // container ID to the name of its server
 }
 
 // routedSourceOf maps the containers of the app's replicas to their servers.
-func routedSourceOf(hosts *serverHosts, app api.App) routedSource {
+func routedSourceOf(hosts *engine.Resolver, app api.App) routedSource {
 	s := routedSource{hosts: hosts, server: map[string]string{}}
 	for _, role := range app.Roles {
 		for _, rep := range role.Replicas {
@@ -367,7 +339,7 @@ func (s routedSource) host(ctx context.Context, id string) (engine.Host, error) 
 	if !ok {
 		return nil, fmt.Errorf("container %s has no server", id)
 	}
-	return s.hosts.host(ctx, server)
+	return s.hosts.Host(ctx, server)
 }
 
 func (s routedSource) Open(ctx context.Context, id string, opts logs.OpenOptions) (io.ReadCloser, bool, error) {
