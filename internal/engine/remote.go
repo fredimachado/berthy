@@ -113,8 +113,12 @@ func newRemoteHost(r Remote, dial dialFunc) *daemon {
 		return dial(ctx)
 	}
 	token := slices.Clone(r.Token)
+	base := dialTransport(connect)
+	// A connection kept for another request is read while idle, and net/http logs what a peer sends then through the
+	// standard logger. A remote client keeps none, so nothing a node sends reaches that log.
+	base.DisableKeepAlives = true
 	return &daemon{client: &client{
-		http: &http.Client{Transport: authTransport{base: dialTransport(connect), token: token}, Timeout: 5 * time.Second,
+		http: &http.Client{Transport: authTransport{base: base, token: token}, Timeout: 5 * time.Second,
 			CheckRedirect: noRedirect},
 		dial:  connect,
 		token: token,
@@ -167,7 +171,8 @@ func remoteCause(ctx context.Context, err, fallback error) error {
 // a target the node names.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// authTransport sends the node token on every request of a remote client.
+// authTransport sends the node token on every request of a remote client, and gives each response a remoteBody, so every
+// read of what a node sends fails with fixed text.
 type authTransport struct {
 	base  *http.Transport
 	token []byte
@@ -176,7 +181,32 @@ type authTransport struct {
 func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", bearer(t.token))
-	return t.base.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = remoteBody{ReadCloser: resp.Body, ctx: r.Context()}
+	return resp, nil
+}
+
+// remoteBody is a remote response body. net/http quotes a malformed body, such as a bad chunked trailer, in its read
+// error, so a read error other than the body's end becomes fixed text: io.EOF stays the end, a cut body stays
+// io.ErrUnexpectedEOF, and anything else is errInvalidResponse in text, unwrapping to the request's canceled context or
+// deadline when that is the cause.
+type remoteBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b remoteBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	switch {
+	case err == nil || err == io.EOF:
+		return n, err
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, &remoteError{message: errInvalidResponse.Error(), cause: remoteCause(b.ctx, err, errInvalidResponse)}
 }
 
 // CloseIdleConnections closes the base transport's idle connections, for http.Client.CloseIdleConnections.
