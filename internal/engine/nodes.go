@@ -59,7 +59,8 @@ func wantedName(n Node) string {
 
 // ServerNames gives every node a unique server name: the agent node always gets agentName. Any other node whose wanted name
 // is empty, equals agentName, or equals another node's wanted name, the agent node's included, is named by the first 12
-// characters of its ID (the full ID if even that collides).
+// characters of its ID (the full ID if even that collides). A node whose full ID collides too gets no name, so it routes
+// nowhere: ServerOf answers *UnknownNodeError for it.
 func ServerNames(agentNodeID, agentName string, nodes []Node) map[string]string {
 	// Every node's wanted name counts, the agent node's too: a name two nodes want belongs to neither, even when one of them
 	// is the agent's node, which is named agentName whatever it wants.
@@ -84,12 +85,21 @@ func ServerNames(agentNodeID, agentName string, nodes []Node) map[string]string 
 	for _, n := range unnamed {
 		prefixes[idPrefix(n.ID)]++
 	}
+	// Each fallback is checked against every reserved and assigned name, and against the other fallbacks, so the order of
+	// the list never decides a name.
+	fallback, uses := map[string]string{}, map[string]int{}
 	for _, n := range unnamed {
 		name := idPrefix(n.ID)
 		if taken[name] || prefixes[name] > 1 {
 			name = n.ID
 		}
-		names[n.ID] = name
+		fallback[n.ID] = name
+		uses[name]++
+	}
+	for id, name := range fallback {
+		if !taken[name] && uses[name] == 1 {
+			names[id] = name
+		}
 	}
 	return names
 }

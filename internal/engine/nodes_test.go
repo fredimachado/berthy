@@ -278,3 +278,27 @@ func TestServerNamesCountTheAgentsWantedName(t *testing.T) {
 		t.Fatalf("server names %v; want %v", got, want)
 	}
 }
+
+func TestServerOfNeverRoutesANodeWhoseNamesAreAllTaken(t *testing.T) {
+	// The agent's server is named after worker w's full node ID. w is labelled with the agent's name, and worker x is
+	// labelled with w's 12-character prefix, so w's wanted name, its prefix and its full ID are all taken.
+	const w = "w00000000000000000000000w"
+	hs, err := HostsOf(w, map[string]Host{w: onNode{id: "n1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &listedNodes{nodes: []Node{
+		{ID: "n1", Hostname: "box"},
+		{ID: w, Hostname: "w", Labels: map[string]string{"kedgr.server": w}},
+		{ID: "x00000000000000000000000x", Hostname: "x", Labels: map[string]string{"kedgr.server": w[:12]}},
+	}}
+	hs = Assemble(c, hs).Hosts()
+	got, err := hs.ServerOf(context.Background(), w)
+	var unknown *UnknownNodeError
+	if got != "" || !errors.As(err, &unknown) || unknown.NodeID != w {
+		t.Fatalf("ServerOf(w) = %q, %v; want *UnknownNodeError, never a taken name such as the agent's", got, err)
+	}
+	if got, err := hs.ServerOf(context.Background(), "x00000000000000000000000x"); err != nil || got != w[:12] {
+		t.Fatalf("ServerOf(x) = %q, %v; want its label %s", got, err, w[:12])
+	}
+}
