@@ -137,6 +137,45 @@ func TestAllowlistMatchesEscapedSegments(t *testing.T) {
 	}
 }
 
+// TestAllowlistMatchesImageCreateForms checks the two forms of POST /images/create: PullImage sends only a non-empty
+// fromImage; ImportImage sends fromSrc "-", repo, tag, and one changes key per instruction.
+func TestAllowlistMatchesImageCreateForms(t *testing.T) {
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		query string
+		want  bool
+	}{
+		{"fromImage=registry%3A5000%2Fteam%2Fapp%40sha256%3Aabc", true},
+		{"fromSrc=-&repo=app&tag=1", true},
+		{"fromSrc=-&repo=app&tag=1&changes=CMD+x", true},
+		{"fromSrc=-&repo=app&tag=1&changes=CMD+x&changes=ENV+a%3Db&changes=WORKDIR+%2F", true},
+		{"fromImage=app&tag=other&changes=A&changes=B", false},
+		{"fromImage=app&tag=1", false},
+		{"fromImage=app&repo=x", false},
+		{"fromImage=", false},
+		{"fromImage=app&fromImage=other", false},
+		{"fromImage=app&fromSrc=-", false},
+		{"fromSrc=-&repo=app&tag=1&fromImage=app", false},
+		{"fromSrc=-&repo=app", false},
+		{"fromSrc=-&tag=1", false},
+		{"fromSrc=-&repo=&tag=1", false},
+		{"fromSrc=-&repo=app&tag=", false},
+		{"fromSrc=-&repo=app&tag=1&tag=2", false},
+		{"fromSrc=-&repo=app&repo=b&tag=1", false},
+		{"fromSrc=-&fromSrc=-&repo=app&tag=1", false},
+		{"fromSrc=http%3A%2F%2Fx&repo=app&tag=1", false},
+		{"repo=app&tag=1", false},
+		{"", false},
+	} {
+		if _, _, got := allow.Match("POST", "/v1.44/images/create", c.query, false); got != c.want {
+			t.Errorf("Match(POST /v1.44/images/create?%s) = %v, want %v", c.query, got, c.want)
+		}
+	}
+}
+
 func TestValidIDGrammars(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("0123456789abcdef", 4)
 	for _, c := range []struct {

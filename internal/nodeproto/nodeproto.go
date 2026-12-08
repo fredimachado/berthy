@@ -156,8 +156,8 @@ func (r Route) overlaps(o Route) bool {
 //
 // The path splits on "/". An empty segment, or a segment that is "." or ".." escaped or not, refuses. The first segment is
 // the route's Version, except for /version. Every literal segment equals the route's byte for byte, so an escape in it
-// refuses. Each query key is one of the route's, appears once and is not empty. An import has exactly one of fromImage and
-// fromSrc, and fromSrc is "-". A route whose Upgrade is false refuses an upgrade.
+// refuses. Each query key is one of the route's, appears once and is not empty; POST /images/create takes only the pull
+// or the import form (imageCreateQuery). A route whose Upgrade is false refuses an upgrade.
 func (a Allowlist) Match(method, escapedPath, rawQuery string, upgrade bool) (Route, string, bool) {
 	rest, ok := strings.CutPrefix(escapedPath, "/")
 	if !ok {
@@ -218,21 +218,36 @@ func (r Route) allowsQuery(rawQuery string) bool {
 	if err != nil {
 		return false
 	}
-	for k, v := range q {
-		// ImportImage sends one changes key per Dockerfile instruction; every other key appears once.
-		repeatable := r.Scope == ScopeImageImport && k == "changes"
-		if k == "" || !slices.Contains(r.Query, k) || (len(v) != 1 && !repeatable) {
-			return false
-		}
-	}
 	if r.Scope == ScopeImageImport {
-		_, image := q["fromImage"]
-		src, fromSrc := q["fromSrc"]
-		if image == fromSrc || fromSrc && src[0] != "-" {
+		return imageCreateQuery(q)
+	}
+	for k, v := range q {
+		if k == "" || !slices.Contains(r.Query, k) || len(v) != 1 {
 			return false
 		}
 	}
 	return true
+}
+
+// imageCreateQuery reports whether q is one of the two forms of POST /images/create: PullImage's, a non-empty fromImage
+// and nothing else, or ImportImage's, fromSrc "-" with a non-empty repo and tag, each once, and one changes key per
+// Dockerfile instruction.
+func imageCreateQuery(q url.Values) bool {
+	if q.Has("fromImage") {
+		return len(q) == 1 && len(q["fromImage"]) == 1 && q.Get("fromImage") != ""
+	}
+	for k, v := range q {
+		switch k {
+		case "fromSrc", "repo", "tag":
+			if len(v) != 1 || v[0] == "" {
+				return false
+			}
+		case "changes":
+		default:
+			return false
+		}
+	}
+	return q.Get("fromSrc") == "-" && q.Has("repo") && q.Has("tag")
 }
 
 // imageComponent is one "/"-separated component of an image reference.
