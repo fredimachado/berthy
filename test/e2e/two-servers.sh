@@ -30,8 +30,10 @@ open_forward() {
   ssh -M -S "$private/$server.ssh" -fNT -o BatchMode=yes -o ExitOnForwardFailure=yes \
     -R "$REG:$REG" -R "$S3_LISTEN:$S3_LISTEN" "$server"
 }
+# two_servers_cleanup [STATUS]: the EXIT trap. A caller's own trap passes its exit status: under set -e, a trap that
+# restores $? with a failing command would end the shell before the servers are removed.
 two_servers_cleanup() {
-  local rc=$? server
+  local rc=${1:-$?} server
   trap - EXIT
   for server in "${started[@]}"; do
     close_forward "$server" || { echo "could not close the forward for $server" >&2; rc=1; }
