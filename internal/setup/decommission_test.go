@@ -132,14 +132,12 @@ func (d *decomServer) answer(first, script string, stdin io.Reader) (Result, err
 		db := map[bool]string{true: "yes", false: "no"}[d.stateDB]
 		reply := hash(d.config) + "\n" + hash(d.retired) + "\n" + or(d.state, "absent") + "\n" + or(d.key, "absent") + "\n" +
 			or(d.next, "absent") + "\n" + or(d.prev, "absent") + "\n"
-		// The key file's key ID, read by the agent's helper as the agent user, when the key file is there.
+		// The key file's key ID, read by the agent's helper when the key file is there. When it is read, and how, the
+		// script itself is tested under sh (TestDecommissionRecheckScriptReadsTheKeyIDSafely).
 		if strings.Contains(script, "agent handoff-key-id 'alpha' 'dev' '/custom/target/key'") {
 			keyID := "absent"
 			if d.key != "" {
 				keyID = d.keyID
-			} else if !strings.Contains(script, "ident '/custom/target/key'\nif [ \"$v\" != absent ]; then\n") {
-				// The helper cannot read a key that is gone, and set -e ends the script.
-				return Result{Code: 1}, nil
 			}
 			reply += keyID + "\n"
 		}
