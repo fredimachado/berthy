@@ -144,8 +144,8 @@ func TestMovedStateCases(t *testing.T) {
 		{"an earlier copy with imports", true, parkedCopy(earlierAttempt, 1, 0), false, "", errStateClaimed.Error(), false, false},
 		{"an earlier copy with a done volume", true, parkedCopy(earlierAttempt, 0, 1), false, "", errStateClaimed.Error(), false, false},
 		{"state of its own", true, state.HandoffProbe{KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
-		{"a source copy", true, state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: movedAttempt}, Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
-		{"an arrived copy", true, state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: earlierAttempt}, Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
+		{"a source copy", true, state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: movedAttempt}, KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
+		{"an arrived copy", true, state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: earlierAttempt}, KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}, false, "", errStateExists.Error(), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &movedFake{stateDB: tc.stateDB, probe: tc.probe}

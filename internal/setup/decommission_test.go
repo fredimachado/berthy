@@ -484,6 +484,24 @@ func TestDecommissionRefusedBeforeCleared(t *testing.T) {
 	}
 }
 
+// A cleared source whose key ID breaks the key-ID grammar is an answer setup cannot read: the check refuses it before the
+// record is written or the service is touched (review S7-F4).
+func TestDecommissionRefusesAMalformedKeyID(t *testing.T) {
+	for _, keyID := range []string{"", "C42F09266AABACAB", "c42f0926"} {
+		t.Run(keyID, func(t *testing.T) {
+			d := newDecomServer(t)
+			d.handoff.KeyID = keyID
+			if _, step, detail := runDecommission(d, false); step != "check" || detail != errHandoffState.Error() {
+				t.Fatalf("decommission = %s %q", step, detail)
+			}
+			d.checkMutations("")
+			if d.record != nil || !d.active || !d.enabled {
+				t.Fatal("the record was written or the service touched")
+			}
+		})
+	}
+}
+
 // A <key>.prev left by an earlier rotation is recorded at check and removed with the rest; one replaced after the check
 // is refused (A9-3).
 func TestDecommissionKeyPrevFromRotation(t *testing.T) {

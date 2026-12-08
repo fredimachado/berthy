@@ -49,6 +49,10 @@ func TestHandoffStateLineRoundTrip(t *testing.T) {
 		strings.Replace(string(line), `"scope":"deploy",`, ``, 1),
 		strings.Replace(string(line), `"purged":3`, `"done":2,"purged":3`, 1),
 		strings.Replace(string(line), `"name":"alice"`, `"name":"alice","name":"bob"`, 1),
+		// A row's key ID follows the key-ID grammar (review S7-F4).
+		strings.Replace(string(line), `"key_id":"c42f09266aabacab"`, `"key_id":""`, 1),
+		strings.Replace(string(line), `"key_id":"c42f09266aabacab"`, `"key_id":"C42F09266AABACAB"`, 1),
+		strings.Replace(string(line), `"key_id":"c42f09266aabacab"`, `"key_id":"c42f0926"`, 1),
 	} {
 		if _, err := decodeHandoffState([]byte(bad)); err != errHandoffState {
 			t.Errorf("decoded %q: %v, want the fixed refusal", bad, err)

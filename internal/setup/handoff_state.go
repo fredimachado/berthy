@@ -60,7 +60,8 @@ func ValidMoveAttempt(s string) bool { return moveAttempt.MatchString(s) }
 var errHandoffState = errors.New("the server's state for this environment could not be read")
 
 // decodeHandoffState reads the line EncodeHandoffState printed: one object whose members are named exactly, each present
-// once and none null, with counts that are not negative and a row's attempt that is one (review S6-F3).
+// once and none null, with counts that are not negative, and on a row an attempt and a key ID that follow their grammars
+// (review S6-F3, S7-F4).
 func decodeHandoffState(b []byte) (state.HandoffProbe, error) {
 	var line handoffStateLine
 	if strictjson.Unmarshal(b, &line) != nil || line.HasRow == nil || line.Phase == nil || line.Side == nil || line.Attempt == nil ||
@@ -68,7 +69,8 @@ func decodeHandoffState(b []byte) (state.HandoffProbe, error) {
 		line.KeyID == nil {
 		return state.HandoffProbe{}, errHandoffState
 	}
-	if *line.Importing < 0 || *line.Done < 0 || *line.Purged < 0 || *line.Foreign < 0 || *line.HasRow && !ValidMoveAttempt(*line.Attempt) {
+	if *line.Importing < 0 || *line.Done < 0 || *line.Purged < 0 || *line.Foreign < 0 ||
+		*line.HasRow && (!ValidMoveAttempt(*line.Attempt) || !keyIDPattern.MatchString(*line.KeyID)) {
 		return state.HandoffProbe{}, errHandoffState
 	}
 	p := state.HandoffProbe{HasRow: *line.HasRow, Importing: *line.Importing, Done: *line.Done, Purged: *line.Purged, Foreign: *line.Foreign,
