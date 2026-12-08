@@ -190,8 +190,10 @@ func TestNodeRefusesForeignCreates(t *testing.T) {
 	accepted := []byte(`{ "Image" : "app", "Env":["A=1"], ` + labels + `,` + "\n" +
 		`"HostConfig":{"Mounts":[{"Type":"volume","Source":"data","Target":"/data","ReadOnly":true}],"RestartPolicy":{"Name":"no"}}}`)
 	expect(t, h, d, "POST", create, accepted, http.StatusOK, "", "GET /v1.44/volumes/data", "POST "+create)
-	if got := d.requests(); len(got) != 2 || !bytes.Equal(got[1].Body, accepted) {
-		t.Errorf("container create: Docker received %q", got[len(got)-1].Body)
+	if got := d.requests(); len(got) != 2 {
+		t.Errorf("container create: Docker received %+v", got)
+	} else if !bytes.Equal(got[1].Body, accepted) {
+		t.Errorf("container create: Docker received the body %q", got[1].Body)
 	}
 	volume := []byte(`{"Name":"data2",` + labels + `,"Driver":"local"}`)
 	expect(t, h, d, "POST", "/v1.44/volumes/create", volume, http.StatusOK, "", "POST /v1.44/volumes/create")
