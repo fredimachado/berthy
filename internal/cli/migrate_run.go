@@ -686,19 +686,19 @@ func (m *migrateRun) finishHere(ctx context.Context) bool {
 
 // dryRest reports, without a request that changes anything, the steps a real run would take from step.
 func (m *migrateRun) dryRest(step migrationStep) bool {
-	order := []string{"discard", "park", "state", "install", "pull", "volumes", "inventory", "retire", "activate", "start", "complete", "config"}
-	first := map[migrationStep]string{migrateDiscardPark: "discard", migrateDiscardState: "discard", migratePark: "park", migrateState: "state",
-		migratePull: "pull", migrateVolumes: "volumes", migrateInventory: "inventory", migrateActivate: "activate", migrateStart: "start",
-		migrateComplete: "complete", migrateConfig: "config"}[step]
-	rest := order[slices.Index(order, first):]
-	for _, s := range rest {
-		if s == "park" && step == migrateDiscardState {
+	// The steps of a move as the output names them: the migrationStep values, and the two steps that only follow another.
+	const install, retire migrationStep = "install", "retire"
+	order := []migrationStep{migrateAbortDiscard, migratePark, migrateState, install, migratePull, migrateVolumes, migrateInventory, retire,
+		migrateActivate, migrateStart, migrateComplete, migrateConfig}
+	first := step
+	if step == migrateDiscardPark || step == migrateDiscardState {
+		first = migrateAbortDiscard
+	}
+	for _, s := range order[slices.Index(order, first):] {
+		if s == migratePark && step == migrateDiscardState {
 			continue
 		}
-		if s == "discard" && step != migrateDiscardPark && step != migrateDiscardState {
-			continue
-		}
-		m.report(s, setup.StatusWouldChange, "would run")
+		m.report(string(s), setup.StatusWouldChange, "would run")
 	}
 	return true
 }
