@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -313,31 +314,62 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	report.StoppedAt = m.stoppedAt
 	report.Volumes = m.volumeReport
 	for _, line := range m.lines {
-		report.Messages = append(report.Messages, safeSecretText(line, src.target.Token))
+		report.Messages = append(report.Messages, terminalSafe(line))
 	}
-	if f.asJSON {
-		enc := json.NewEncoder(out)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(report); err != nil {
-			fmt.Fprintln(errout, "could not write the report")
-			return 1
-		}
-	} else {
-		fmt.Fprintln(out, migrateSummary(report, cmd.selector, styleFor(out, true)))
-		if report.Volumes != nil {
-			for _, line := range report.Volumes.text() {
-				fmt.Fprintln(out, terminalSafe(line))
-			}
-		}
-		for _, line := range report.Messages {
-			fmt.Fprintln(out, line)
-		}
+	// The one boundary before either renderer: every string of the public report, nested ones included, is redacted here
+	// (review S8-F13). Step details were redacted already as each step was shown.
+	redactStrings(reflect.ValueOf(&report), src.target.Token)
+	if err := writeMigrateReport(out, report, f.asJSON, cmd.selector); err != nil {
+		fmt.Fprintln(errout, "could not write the report")
+		return 1
 	}
 	if !report.OK {
 		return 1
 	}
 	return 0
+}
+
+// writeMigrateReport renders the redacted report: as JSON, or as the summary line, the volume section and the messages.
+func writeMigrateReport(out io.Writer, report migrateReport, asJSON bool, selector string) error {
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+	}
+	fmt.Fprintln(out, migrateSummary(report, selector, styleFor(out, true)))
+	if report.Volumes != nil {
+		for _, line := range report.Volumes.text() {
+			fmt.Fprintln(out, terminalSafe(line))
+		}
+	}
+	for _, line := range report.Messages {
+		fmt.Fprintln(out, line)
+	}
+	return nil
+}
+
+// redactStrings replaces each of values in every string v reaches through pointers, structs, slices and arrays. A string
+// it cannot set, such as an unexported field's, is left as it is; TestMigrateReportRedactsEveryString finds one.
+func redactStrings(v reflect.Value, values ...string) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			redactStrings(v.Elem(), values...)
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			redactStrings(v.Field(i), values...)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			redactStrings(v.Index(i), values...)
+		}
+	case reflect.String:
+		if v.CanSet() {
+			v.SetString(redactSecretText(v.String(), values...))
+		}
+	}
 }
 
 // migrateSummary is the last line of the text output, before the run's messages.

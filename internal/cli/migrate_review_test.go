@@ -240,6 +240,82 @@ func TestMigrateDryRunVolumeSectionOutput(t *testing.T) {
 	}
 }
 
+// The volume section is redacted with the rest of the report: a source that echoes the token in a volume's name or in the
+// reason it stays shows neither, in text or JSON (review S8-F13).
+func TestMigrateVolumeSectionIsRedacted(t *testing.T) {
+	row := movingRow()
+	row.Volumes = []api.HandoffVolumeStatus{{Name: "data-secret-token", Movable: true}, {Name: "binds", Reason: "bind-backed by secret-token"}}
+	for _, asJSON := range []bool{false, true} {
+		src, _, cfg := migrateCommandFixture(t, row)
+		src.running["web"], src.running["db"] = true, true
+		src.images = api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "web", Reproducible: true}, {Name: "db", Reproducible: true}}}
+		args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir(), "--dry-run"}
+		if asJSON {
+			args = append(args, "--json")
+		}
+		code, out, errs := runMigrateCmd(args...)
+		if code != 0 || strings.Contains(out+errs, "secret-token") {
+			t.Fatalf("json %v: exit %d\nstdout %s\nstderr %s", asJSON, code, out, errs)
+		}
+		if !asJSON {
+			if !strings.Contains(out, "volumes to copy: data-") || !strings.Contains(out, "volume binds stays on the old server: bind-backed by ") {
+				t.Fatalf("text output lacks the volume section:\n%s", out)
+			}
+			continue
+		}
+		var report migrateReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil || report.Volumes == nil || len(report.Volumes.Copy) != 1 || len(report.Volumes.Stay) != 1 {
+			t.Fatalf("report %+v, volumes %+v, %v", report, report.Volumes, err)
+		}
+	}
+}
+
+// Every string the public report holds passes the redactor, however deeply it is nested: the test sets each one, through
+// every pointer and slice, to text that echoes the token, and finds the token in neither rendering (review S8-F13). A new
+// string field the redactor cannot reach fails here.
+func TestMigrateReportRedactsEveryString(t *testing.T) {
+	const token = "secret-token"
+	var report migrateReport
+	filled := fillStrings(reflect.ValueOf(&report).Elem(), "echo "+token+" back")
+	if filled < 10 {
+		t.Fatalf("filled %d strings; the walk misses the report's fields", filled)
+	}
+	redactStrings(reflect.ValueOf(&report), token)
+	for _, asJSON := range []bool{false, true} {
+		var out strings.Builder
+		if err := writeMigrateReport(&out, report, asJSON, "--host"); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), token) || !strings.Contains(out.String(), "echo ") {
+			t.Fatalf("json %v: %s", asJSON, out.String())
+		}
+	}
+}
+
+// fillStrings sets every string v reaches to s, making each nil pointer and a one-element slice on the way, and counts them.
+func fillStrings(v reflect.Value, s string) int {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		return fillStrings(v.Elem(), s)
+	case reflect.Struct:
+		n := 0
+		for i := range v.NumField() {
+			n += fillStrings(v.Field(i), s)
+		}
+		return n
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		return fillStrings(v.Index(0), s)
+	case reflect.String:
+		v.SetString(s)
+		return 1
+	}
+	return 0
+}
+
 func stepOf(steps []setup.StepResult, name string) setup.StepResult {
 	for _, s := range steps {
 		if s.Step == name {
