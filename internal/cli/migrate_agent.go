@@ -17,6 +17,9 @@ import (
 type handoffAgent struct {
 	c *http.Client
 	t *agentclient.Target
+	// readOperation reads an operation; nil is agentclient.ReadOperationWithRetry. A test whose agent stays away for good
+	// reads once, which stands for the retries giving up, so it does not wait out their budget on the real clock.
+	readOperation func(context.Context, *http.Client, *agentclient.Target, string) (api.Operation, agentclient.Result, error)
 }
 
 // handoffRefusal is an agent's answer other than success: its status and the agent's printable message, with the token
@@ -174,9 +177,18 @@ func (a handoffAgent) parkRunning(ctx context.Context) (bool, error) {
 	return op.Kind == "park" && op.State == "running", nil
 }
 
+// operation reads an operation, retrying a transport failure within the read's own budget: one dropped connection must not
+// look like a failed operation to wait, which would restore the source before the fence or stop the run after it (council
+// PB-F3). A run whose context ends gets its cause, not an unreachable agent.
 func (a handoffAgent) operation(ctx context.Context, id string) (api.Operation, error) {
-	op, r, err := agentclient.ReadOperation(ctx, a.c, a.t, id)
+	read := a.readOperation
+	if read == nil {
+		read = agentclient.ReadOperationWithRetry
+	}
+	op, r, err := read(ctx, a.c, a.t, id)
 	switch {
+	case err != nil && ctx.Err() != nil:
+		return api.Operation{}, context.Cause(ctx)
 	case err != nil:
 		return api.Operation{}, errAgentUnreachable
 	case r.Status != http.StatusOK:

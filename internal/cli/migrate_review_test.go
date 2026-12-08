@@ -683,6 +683,9 @@ func TestRestoreReadFailureSendsNothing(t *testing.T) {
 					h.src.interruptAt, h.src.interrupt = at, func() { h.src.down = true }
 				})
 				m := h.newRun(false, false)
+				// The agent stays away, so the operation read's retries would only wait out their budget on the real
+				// clock; one attempt stands for them giving up. TestHandoffWaitRetriesATransientRead covers the retry.
+				m.source.readOperation = agentclient.ReadOperation
 				m.stoppedAt = "park"
 				m.restore(context.Background(), "00000000000000a1")
 				calls := h.src.requests()

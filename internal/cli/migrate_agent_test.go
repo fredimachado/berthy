@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
@@ -227,4 +228,57 @@ func TestHandoffAgentParkRunning(t *testing.T) {
 			}
 		})
 	}
+}
+
+// handoffTransport answers each request with the next of its replies in turn, in memory, so a test runs in a synctest
+// bubble.
+type handoffTransport struct {
+	replies []func(*http.Request) (*http.Response, error)
+	reads   int
+}
+
+func (h *handoffTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	reply := h.replies[min(h.reads, len(h.replies)-1)]
+	h.reads++
+	return reply(r)
+}
+
+func operationReply(state string) func(*http.Request) (*http.Response, error) {
+	return func(r *http.Request) (*http.Response, error) {
+		body := `{"id":"op1","kind":"handoff start","state":"` + state + `"}`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}
+}
+
+func droppedConnection(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection reset by peer")
+}
+
+// One dropped connection while wait reads a handoff operation is retried with the operation read's own backoff, so the run
+// sees the operation end instead of an unreachable agent (council PB-F3). A cancelled run still ends the read at once with
+// its cause, not as an unreachable agent.
+func TestHandoffWaitRetriesATransientRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base, _ := url.Parse("http://agent.invalid")
+		target := &agentclient.Target{Project: "shop", Env: "dev", Base: base, Prefix: "/v1/projects/shop/environments/dev/", Token: "secret-token"}
+		tr := &handoffTransport{replies: []func(*http.Request) (*http.Response, error){operationReply("running"), droppedConnection, operationReply("succeeded")}}
+		a := handoffAgent{c: &http.Client{Transport: tr}, t: target}
+		if err := a.wait(t.Context(), "op1"); err != nil {
+			t.Fatalf("wait after one dropped read: %v", err)
+		}
+		if tr.reads != 3 {
+			t.Fatalf("reads %d, want 3: running, the dropped one, succeeded", tr.reads)
+		}
+
+		ctx, cancel := context.WithCancelCause(t.Context())
+		stop := errors.New("the run was cancelled")
+		cancelling := &handoffTransport{replies: []func(*http.Request) (*http.Response, error){func(*http.Request) (*http.Response, error) {
+			cancel(stop)
+			return nil, errors.New("connection reset by peer")
+		}}}
+		a.c = &http.Client{Transport: cancelling}
+		if err := a.wait(ctx, "op1"); !errors.Is(err, stop) || cancelling.reads != 1 {
+			t.Fatalf("cancelled wait: %v after %d reads, want the cause after one", err, cancelling.reads)
+		}
+	})
 }
