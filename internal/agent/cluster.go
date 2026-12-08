@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -167,6 +169,39 @@ func WriteClusterSecret(ctx context.Context, c ClusterConfig, name string, value
 		return err
 	}
 	return s.PutSecret(ctx, state.Actor{ID: "setup", Name: "setup"}, state.SecretInfo{Name: name}, value)
+}
+
+// RegisterServer is the server-register writer: it registers the server with its node token in the cluster store. The
+// service must be stopped to release the store.
+func RegisterServer(ctx context.Context, c ClusterConfig, nodeID string, address netip.AddrPort, token []byte) error {
+	return withClusterStore(ctx, c, func(s *state.Store) error { return s.PutServer(ctx, nodeID, address, token) })
+}
+
+// UnregisterServer is the server-unregister writer: it removes the server's registration, and succeeds when there is
+// none. The service must be stopped to release the store.
+func UnregisterServer(ctx context.Context, c ClusterConfig, nodeID string) error {
+	return withClusterStore(ctx, c, func(s *state.Store) error {
+		if err := s.DeleteServer(ctx, nodeID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+}
+
+// withClusterStore runs write on the cluster store of a stopped agent, once the store is the cluster's.
+func withClusterStore(ctx context.Context, c ClusterConfig, write func(*state.Store) error) error {
+	if _, err := os.Stat(filepath.Join(c.StateDir, "state.db")); err != nil {
+		return err
+	}
+	s, err := state.Open(c.StateDir, c.KeyFile, ClusterEnvironment)
+	if err != nil {
+		return err
+	}
+	defer s.Close() //nolint:errcheck // The write or owner check determines the result; close releases the owner lock.
+	if err := s.CheckOwner(ctx, ClusterProject); err != nil {
+		return err
+	}
+	return write(s)
 }
 
 func (c *Cluster) dockerDataRoot(ctx context.Context) string {
