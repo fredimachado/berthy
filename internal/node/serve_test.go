@@ -144,30 +144,40 @@ func TestServeEndsAnAttachAtShutdown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	served := make(chan error, 1)
+	var serveErr error               // written before serveDone closes
+	serveDone := make(chan struct{}) // closed once Serve has returned, so cleanup can still see it after the body did
 	go func() {
-		served <- Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(serveDone)
+		serveErr = Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Upgrade") != "" {
 				defer close(returned)
 			}
 			h.ServeHTTP(w, r)
 		}), slog.New(slog.DiscardHandler))
 	}()
-	client, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	var client net.Conn
 	t.Cleanup(func() {
 		// Release whatever a failure left open, then join Serve and Docker's handler.
 		cancel()
-		client.Close() //nolint:errcheck // teardown: the shutdown's result is already asserted
+		if client != nil {
+			client.Close() //nolint:errcheck // teardown: the shutdown's result is already asserted
+		}
 		mu.Lock()
 		if dockerConn != nil {
 			dockerConn.Close() //nolint:errcheck // as above
 		}
 		mu.Unlock()
+		select {
+		case <-serveDone:
+		case <-time.After(watchdog):
+			t.Error("Serve did not return after teardown released its connections")
+		}
 		attaches.Wait()
 	})
+	client, err = net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := client.SetDeadline(time.Now().Add(watchdog)); err != nil {
 		t.Fatal(err)
 	}
@@ -188,9 +198,9 @@ func TestServeEndsAnAttachAtShutdown(t *testing.T) {
 		t.Fatal("Docker's side of the attach stayed open after shutdown")
 	}
 	select {
-	case err := <-served:
-		if err != nil {
-			t.Fatalf("Serve: %v", err)
+	case <-serveDone:
+		if serveErr != nil {
+			t.Fatalf("Serve: %v", serveErr)
 		}
 	case <-time.After(watchdog):
 		t.Fatal("Serve did not return after shutdown")
