@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,7 +68,7 @@ func expect(t *testing.T, h http.Handler, d *fakeDocker, method, target string, 
 	} else if f != "" && fault(t, w) != f {
 		t.Errorf("%s %s: fault %s, want %s", method, target, w.Body, f)
 	}
-	if got := uris(d.requests()); !reflect.DeepEqual(got, docker) && !(len(got) == 0 && len(docker) == 0) {
+	if got := uris(d.requests()); !slices.Equal(got, docker) {
 		t.Errorf("%s %s: Docker received %q, want %q", method, target, got, docker)
 	}
 	return w
@@ -178,7 +178,7 @@ func TestNodeRefusesForeignCreates(t *testing.T) {
 		if w.Code != http.StatusForbidden || fault(t, w) != nodeproto.FaultScope {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
-		if got := uris(d.requests()); !reflect.DeepEqual(got, c.docker) && !(len(got) == 0 && len(c.docker) == 0) {
+		if got := uris(d.requests()); !slices.Equal(got, c.docker) {
 			t.Errorf("%s: Docker received %q, want %q", name, got, c.docker)
 		}
 	}
