@@ -206,3 +206,40 @@ func stepOf(steps []setup.StepResult, name string) setup.StepResult {
 	}
 	return setup.StepResult{}
 }
+
+// The stateful Compose line comes from the unsealed target's recorded status, and is replaced, never appended: a retry
+// that goes straight to the seal keeps it, and a seal refused once and made on the next pass lists db once (review S8-F4).
+func TestStatefulLineAtTheSeal(t *testing.T) {
+	want := migrateStatefulLine + "db"
+	t.Run("an interruption just before the seal", func(t *testing.T) {
+		h := newMoveHarness(t)
+		h.dst.drop = "POST handoff/seal"
+		if h.newRun(false, false).run(context.Background()) {
+			t.Fatal("an interrupted seal succeeded")
+		}
+		m := h.newRun(false, false)
+		if !m.run(context.Background()) {
+			t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
+		}
+		if !slices.Contains(m.lines, want) {
+			t.Fatalf("lines = %q, want %q", m.lines, want)
+		}
+	})
+	t.Run("a single refused seal", func(t *testing.T) {
+		h := newMoveHarness(t)
+		h.dst.failSeal = 1
+		m := h.newRun(false, false)
+		if !m.run(context.Background()) {
+			t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+		}
+		var stateful []string
+		for _, line := range m.lines {
+			if strings.HasPrefix(line, migrateStatefulLine) {
+				stateful = append(stateful, line)
+			}
+		}
+		if !slices.Equal(stateful, []string{want}) {
+			t.Fatalf("stateful lines = %q, want %q", stateful, want)
+		}
+	})
+}

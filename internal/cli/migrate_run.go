@@ -498,7 +498,8 @@ func (m *migrateRun) complete(ctx context.Context, attempt string) bool {
 }
 
 // targetSeal is the target's seal of attempt: the stored one, or a new one once every app is done and running. A target
-// that is not ready, or refuses the seal, gets one more pass of the start loop first.
+// that is not ready, or refuses the seal, gets one more pass of the start loop first. Before sealing, the stateful list is
+// the one the target recorded.
 func (m *migrateRun) targetSeal(ctx context.Context, attempt string) ([]byte, error) {
 	for pass := 0; ; pass++ {
 		live, err := m.target.status(ctx, true)
@@ -508,6 +509,9 @@ func (m *migrateRun) targetSeal(ctx context.Context, attempt string) ([]byte, er
 		if live.Completed {
 			return m.target.completion(ctx)
 		}
+		// The unsealed target records which stateful apps its starts restarted; that list replaces any earlier one, so a
+		// retry that comes straight here keeps it and a second pass does not repeat it (review S8-F4).
+		m.stateful = restartedStateful(live, "", "")
 		ready := true
 		for _, a := range live.Apps {
 			ready = ready && a.Done && a.Running
@@ -520,11 +524,10 @@ func (m *migrateRun) targetSeal(ctx context.Context, attempt string) ([]byte, er
 		} else if pass > 0 {
 			return nil, errors.New("an app on the new server is not running")
 		}
-		stateful, err := startApps(ctx, m.target, attempt, m.newID)
-		if err != nil {
+		// The next pass reads the list the target recorded for these starts.
+		if _, err := startApps(ctx, m.target, attempt, m.newID); err != nil {
 			return nil, err
 		}
-		m.stateful = append(m.stateful, stateful...)
 	}
 }
 
