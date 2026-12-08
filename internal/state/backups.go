@@ -34,7 +34,8 @@ const (
 
 var (
 	backupTriggers = map[string]bool{"schedule": true, "manual": true, "hook": true}
-	backupSHA256   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// hexSHA256 is a SHA-256 as 64 lowercase hex digits, byte for byte: a backup's checksum and an imported volume's.
+	hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // StartBackup records a backup run that has begun. A run starts as running; any other status is refused. Each object key
@@ -84,7 +85,7 @@ func (s *Store) FinishBackup(ctx context.Context, id int64, status string, size 
 	if size < 0 {
 		return errors.New("invalid backup size")
 	}
-	if (status == "succeeded" || sha256 != "") && !backupSHA256.MatchString(sha256) {
+	if (status == "succeeded" || sha256 != "") && !hexSHA256.MatchString(sha256) {
 		return errors.New("invalid backup checksum")
 	}
 	if len(detail) > maxBackupDetail {

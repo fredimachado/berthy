@@ -893,23 +893,10 @@ func (s *Store) BeginImport(ctx context.Context, attempt, name string) error {
 
 // FinishImport records a claimed volume as imported, with the size and SHA-256 of the stream it received.
 func (s *Store) FinishImport(ctx context.Context, attempt, name string, size int64, sum string) error {
-	if size < 0 || !lowerHexSHA256(sum) {
+	if size < 0 || !hexSHA256.MatchString(sum) {
 		return errors.New("invalid import")
 	}
 	return s.importStep(ctx, attempt, name, []string{VolumeImporting}, VolumeDone, size, sum)
-}
-
-// lowerHexSHA256 reports whether s is a SHA-256 as 64 lowercase hex digits, byte for byte (review FX-F2).
-func lowerHexSHA256(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // ResetImport forgets a claimed or imported volume. The caller proved the volume absent.
