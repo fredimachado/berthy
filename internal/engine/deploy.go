@@ -142,6 +142,7 @@ const (
 	streamDeadline          requestDeadline = "Docker stream requires a deadline"
 	serviceMutationDeadline requestDeadline = "Docker service mutation requires a deadline"
 	registryDeadline        requestDeadline = "Docker registry request requires a deadline"
+	volumeMutationDeadline  requestDeadline = "Docker volume removal requires a deadline"
 )
 
 func (e *client) request(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, error) {

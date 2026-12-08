@@ -16,7 +16,9 @@ import (
 // sealedColumn is one column that holds sealed values, and how to find the record each value was sealed under. query returns
 // one row per value: the row ID, the environment the value belongs to, two strings that name the row, and the sealed value.
 // record builds the record from the two names. A rotation reseals every column listed here, so a column that holds sealed
-// values and is missing from sealedColumns is a bug; TestEverySealedColumnIsRotated reads the schema to catch it.
+// values and is missing from sealedColumns is a bug; TestEverySealedColumnIsRotated reads the schema to catch it. The
+// handoff row's receipt and completion are the one exception: they are seals issued for a peer server, which opens them
+// under the key they were made with, so a rotation leaves them as issued (amendment A8-14).
 type sealedColumn struct {
 	table, column string
 	query         string
@@ -140,7 +142,12 @@ func (s *Store) RotateKey(ctx context.Context, actor Actor, dryRun bool) (Rotate
 		return rep, err
 	}
 	defer tx.Rollback()
-	if err = s.checkNoLock(ctx, tx); err != nil {
+	// A dry run changes nothing, so a handoff does not refuse it (amendment A8-7); the rotation itself meets the gate.
+	check := s.checkNoLock
+	if dryRun {
+		check = s.checkLockFree
+	}
+	if err = check(ctx, tx); err != nil {
 		return rep, err
 	}
 	var running int

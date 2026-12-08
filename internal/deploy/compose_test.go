@@ -42,11 +42,13 @@ type fakeCompose struct {
 	configIn func(dir string) string
 	// refHashes and refErr answer `config --hash` run with an extra Compose file, the reference override, whose content
 	// and mode refFile and refMode record. With neither set, that run fails.
-	refHashes  string
-	refErr     error
-	refFile    string
-	refMode    os.FileMode
-	refPath    string
+	refHashes string
+	refErr    error
+	refFile   string
+	refMode   os.FileMode
+	refPath   string
+	// pinsFile is the content of the last pins override a run passed (a handoff start's pins.yaml).
+	pinsFile   string
 	upErr      error
 	upStderr   string
 	onUp       func(context.Context)
@@ -96,13 +98,20 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runs = append(f.runs, r)
+	for _, file := range r.Files {
+		if filepath.Base(file) == "pins.yaml" {
+			b, _ := os.ReadFile(file)
+			f.pinsFile = string(b)
+		}
+	}
 	switch r.Args[0] {
 	case "config":
-		if len(r.Files) > 0 {
-			f.refPath = r.Files[0]
-			b, _ := os.ReadFile(r.Files[0])
+		if n := len(r.Files); n > 0 && filepath.Base(r.Files[n-1]) == "refs.yaml" {
+			ref := r.Files[n-1]
+			f.refPath = ref
+			b, _ := os.ReadFile(ref)
 			f.refFile = string(b)
-			if info, err := os.Stat(r.Files[0]); err == nil {
+			if info, err := os.Stat(ref); err == nil {
 				f.refMode = info.Mode().Perm()
 			}
 			if f.refHashes == "" && f.refErr == nil {
@@ -1336,7 +1345,7 @@ func TestAComposeAppOfTwoEnvironmentsRunsUnderTwoProjects(t *testing.T) {
 		runner := &fakeCompose{config: configOne, hashes: hashOne}
 		c, _ := composeController(t, runner, newComposeDocker())
 		c.Environment = env
-		checked, err := c.composePlanIn(context.Background(), t.TempDir(), Actor{Admin: true}, composeReq("compose", composeFileOne, composeApp(false)), false)
+		checked, err := c.composePlanIn(context.Background(), t.TempDir(), Actor{Admin: true}, composeReq("compose", composeFileOne, composeApp(false)), false, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

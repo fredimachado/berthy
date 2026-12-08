@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"kedgr/internal/engine"
+	"kedgr/internal/state"
 )
 
 // composeOwned is the labels Compose v5.5.1 writes on a volume it creates for project shop-test-db (create.go
@@ -342,5 +343,19 @@ func TestComposeVolumeInterpolatedValuesCompareEqual(t *testing.T) {
 	runner.mu.Unlock()
 	if blockers := plan("price"); len(blockers) != 1 || blockers[0] != composeVolumeBlocker("data") {
 		t.Fatalf("changed literal $$ label: blockers %q", blockers)
+	}
+}
+
+// A volume a move imported carries the move's own label next to the labels copied from the source. Compose never wrote it,
+// so it is not a change of the file's labels: a later deploy of the same file goes ahead.
+func TestComposeDivergenceIgnoresHandoffLabel(t *testing.T) {
+	weekly := map[string]string{"backup.retention": "weekly"}
+	imported := composeOwned(weekly)
+	imported[state.HandoffVolumeLabel] = "00112233445566ff"
+	if composeVolumeDiverged("shop-test-db", composeConfigVolume{Labels: weekly}, engine.VolumeInfo{Driver: "local", Labels: imported}, composeVolumeSource{}) {
+		t.Fatal("an imported volume diverges from its unchanged file because of the move's label")
+	}
+	if !composeVolumeDiverged("shop-test-db", composeConfigVolume{Labels: map[string]string{"backup.retention": "daily"}}, engine.VolumeInfo{Driver: "local", Labels: imported}, composeVolumeSource{}) {
+		t.Fatal("a changed label of an imported volume is no longer seen")
 	}
 }

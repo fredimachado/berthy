@@ -294,6 +294,10 @@ func createToken(w http.ResponseWriter, r *http.Request, c Config, store *state.
 		return
 	}
 	err = store.CreateToken(r.Context(), sa, state.Token{Name: req.Name, Digest: digest, Scope: req.Scope, Agent: req.Agent, Created: now.UTC().Truncate(time.Millisecond), Expires: expires})
+	if refusal, ok := handoffRefusal(err); ok {
+		writeAPIError(w, refusal)
+		return
+	}
 	if errors.Is(err, state.ErrConflict) {
 		writeError(w, 409, "token_exists", "a token named "+req.Name+" exists already")
 		return
@@ -372,7 +376,10 @@ func revokeToken(w http.ResponseWriter, r *http.Request, name string, store *sta
 		return
 	}
 	err = store.RevokeToken(r.Context(), sa, name, guard)
+	refusal, moving := handoffRefusal(err)
 	switch {
+	case moving:
+		writeAPIError(w, refusal)
 	case errors.Is(err, errLastAdmin):
 		refuseLastAdmin(w, name)
 	case errors.Is(err, sql.ErrNoRows):

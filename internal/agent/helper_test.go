@@ -1161,3 +1161,32 @@ func TestPublishedPort(t *testing.T) {
 		})
 	}
 }
+
+// A park right after a monitor pass, with the helper leased by a deploy's check, still removes the helper (invariant I8):
+// removeForHandoff bypasses both the monitor's minute and the lease.
+func TestParkRemovesHelperRightAfterMonitorRun(t *testing.T) {
+	f := newHfDocker()
+	clk := &hfClock{t: time.Unix(1_700_000_000, 0)}
+	m := newHfHelper(f, writeAgentBinary(t, "one"), clk)
+	ctx := context.Background()
+	if err := m.ensure(ctx, "lab-net"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.lease(ctx, "lab-net"); err != nil {
+		t.Fatal(err)
+	}
+	clk.t = clk.t.Add(10 * time.Second)
+	// The monitor's own removal waits for its minute and for the lease.
+	if err := m.remove(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.names["kedgr-helper-.lab"]; !ok {
+		t.Fatal("the monitor removed a leased helper inside its minute")
+	}
+	if err := m.removeForHandoff(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.names["kedgr-helper-.lab"]; ok {
+		t.Fatal("the helper survived the park")
+	}
+}

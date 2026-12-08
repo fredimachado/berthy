@@ -82,6 +82,14 @@ func (w *Monitoring) clock() time.Time {
 	return time.Now()
 }
 
+// dropHelper removes the overlay probe helper for a park. An environment without a helper has nothing to remove.
+func (w *Monitoring) dropHelper(ctx context.Context) error {
+	if w == nil || w.helper == nil || w.helper.host == nil {
+		return nil
+	}
+	return w.helper.removeForHandoff(ctx)
+}
+
 // HelperImage returns the helper image of the agent's binary, importing it when Docker lacks it. The backup containers run
 // from it, and it shares the import with the overlay helper.
 func (w *Monitoring) HelperImage(ctx context.Context) (string, error) {

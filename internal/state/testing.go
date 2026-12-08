@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -49,6 +50,40 @@ func (s *Store) FailRotationCommitForTest(err error) {
 		}
 		return err
 	}
+}
+
+// SetHandoffForTest writes the environment's handoff row as h gives it, with no app or volume. It is for tests only.
+func (s *Store) SetHandoffForTest(ctx context.Context, h Handoff) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff(environment,`+handoffColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		s.env, string(h.Phase), string(h.Side), h.Attempt, h.From, h.To, h.Since.UnixMilli(), h.Receipt, h.Completion,
+		h.SnapshotSHA256, h.CompletionAttempt, h.CompletionFrom, h.CompletionTo)
+	return err
+}
+
+// SetHandoffAppForTest records one app of the environment's move, as a test needs it, for example on an arrived target.
+func (s *Store) SetHandoffAppForTest(ctx context.Context, a HandoffApp) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO handoff_apps(environment,app,ordinal,release_id,digest,compose,image,pins,done) VALUES(?,?,?,?,?,?,?,'{}',?)`,
+		s.env, a.Name, a.Ordinal, a.Release, a.Digest, boolInt(a.Compose), a.Image, boolInt(a.Done))
+	return err
+}
+
+// HandoffExportsForTest lists the copies the environment's move recorded as streamed out, by kind and name. It is for tests
+// only.
+func (s *Store) HandoffExportsForTest(ctx context.Context) ([]HandoffExport, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT kind,name,sha256,size FROM handoff_exports WHERE environment=? ORDER BY kind,name,sha256`, s.env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HandoffExport{}
+	for rows.Next() {
+		var e HandoffExport
+		if err := rows.Scan(&e.Kind, &e.Name, &e.SHA256, &e.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 var testDatabase = sync.OnceValues(buildTestDatabase)

@@ -135,7 +135,9 @@ func (c Compose) Version(ctx context.Context, home string) (string, error) {
 // ComposeContainer is one container of a Compose project, as its labels describe it.
 type ComposeContainer struct {
 	ID, Service, ConfigHash string
-	OneOff                  bool
+	// ImageID is the ID of the image the container runs, as the container list reports it.
+	ImageID string
+	OneOff  bool
 	// Name is the container's canonical name (canonicalName). Compose resolves a service reference to the container of
 	// that service whose canonical name sorts first.
 	Name string
@@ -149,6 +151,9 @@ type ComposeContainer struct {
 	// Volumes are the names of the named volumes mounted in the container, and Networks the IDs of the networks it is
 	// attached to, each sorted.
 	Volumes, Networks []string
+	// Image is the image reference the container was created with, its inspect's Config.Image. Only
+	// ComposeContainerImages fills it, for a move; ComposeContainers leaves it empty.
+	Image string
 }
 
 // ComposeContainers lists every container of a Compose project, stopped ones included.
@@ -163,6 +168,7 @@ func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]Compo
 	q := url.Values{"all": {"1"}, "filters": {string(f)}}
 	var raw []struct {
 		Id              string
+		ImageID         string
 		Names           []string
 		State           string
 		Labels          map[string]string
@@ -197,6 +203,7 @@ func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]Compo
 			State:            c.State,
 			Number:           number,
 			ID:               c.Id,
+			ImageID:          c.ImageID,
 			Name:             canonicalName(c.Names, c.Id),
 			Service:          c.Labels["com.docker.compose.service"],
 			ConfigHash:       c.Labels["com.docker.compose.config-hash"],
@@ -206,6 +213,32 @@ func (e *daemon) ComposeContainers(ctx context.Context, project string) ([]Compo
 			Volumes:          volumes,
 			Networks:         networks,
 		})
+	}
+	return out, nil
+}
+
+// ComposeContainerImages inspects each container and returns those still present with Image set to the reference each
+// was created with, Config.Image. The container list's Image can be an image ID or a shortened name, so only the inspect
+// says which reference a container runs. A container that is gone by its inspect is left out: it has no container. The
+// containers given are not changed.
+func (e *daemon) ComposeContainerImages(ctx context.Context, containers []ComposeContainer) ([]ComposeContainer, error) {
+	out := make([]ComposeContainer, 0, len(containers))
+	for _, c := range containers {
+		p, err := pathID(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		var x struct{ Config struct{ Image string } }
+		err = e.jsonRequest(ctx, "GET", "/containers/"+p+"/json", nil, nil, &x)
+		var status *StatusError
+		if errors.As(err, &status) && status.Code == 404 {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c.Image = x.Config.Image
+		out = append(out, c)
 	}
 	return out, nil
 }
@@ -264,9 +297,11 @@ type VolumeInfo struct {
 	Driver  string
 	Options map[string]string
 	Labels  map[string]string
+	// CreatedAt is Docker's creation time of the volume, as Docker writes it. A move records it to know the volume again.
+	CreatedAt string
 }
 
-// InspectVolume returns the driver, options and labels of a named volume. Docker answers 404 for a volume it does not
+// InspectVolume returns the driver, options, labels and creation time of a named volume. Docker answers 404 for a volume it does not
 // hold.
 func (e *daemon) InspectVolume(ctx context.Context, name string) (VolumeInfo, error) {
 	p, err := pathID(name)

@@ -251,7 +251,7 @@ func (c *Controller) composeDrift(ctx context.Context, release state.Release, m 
 	if auth != "" {
 		defer c.cleanupCompose(ctx, auth)
 	}
-	checked, err := c.composePlanIn(ctx, dir, Actor{Admin: true}, req, false)
+	checked, err := c.composePlanIn(ctx, dir, Actor{Admin: true}, req, false, nil, nil)
 	if err != nil {
 		return nil, err
 	}

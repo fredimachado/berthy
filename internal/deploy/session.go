@@ -170,6 +170,12 @@ func (c *Controller) OpenSession(ctx context.Context, actor Actor, req session.R
 	if err := req.Check(); err != nil {
 		return nil, Refusal(err.Error())
 	}
+	// An interactive exec or run is refused while a handoff holds the environment, as the exec and run operations are.
+	if c.Store != nil {
+		if err := c.Store.AdmissionGate(ctx, req.Kind); err != nil {
+			return nil, err
+		}
+	}
 	s := &Session{Kind: req.Kind, App: req.App, TTY: req.TTY, c: c}
 	if err := c.sessions.reserve(); err != nil {
 		return nil, err
@@ -403,10 +409,20 @@ func (c *Controller) TrackSession() (done func()) { return c.sessions.hold() }
 
 // CloseSessions closes every open session for the agent's shutdown and admits no more. It force-removes run session containers
 // without waiting for the stop grace, within the deadline set by ctx.
-func (c *Controller) CloseSessions(ctx context.Context) {
-	c.sessions.mu.Lock()
-	c.sessions.stopped = true
-	c.sessions.mu.Unlock()
+func (c *Controller) CloseSessions(ctx context.Context) { c.closeOpenSessions(ctx, true) }
+
+// ParkSessions closes every open session as CloseSessions does, for a park. Sessions are still admitted afterwards, so one
+// opens again once the environment resumes.
+func (c *Controller) ParkSessions(ctx context.Context) { c.closeOpenSessions(ctx, false) }
+
+// closeOpenSessions closes every open session and waits for the handlers that track them. stopAdmission refuses every later
+// session.
+func (c *Controller) closeOpenSessions(ctx context.Context, stopAdmission bool) {
+	if stopAdmission {
+		c.sessions.mu.Lock()
+		c.sessions.stopped = true
+		c.sessions.mu.Unlock()
+	}
 	var wg sync.WaitGroup
 	for _, s := range c.sessions.all() {
 		s.shutdown.Store(true)

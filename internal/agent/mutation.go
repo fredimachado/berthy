@@ -64,15 +64,19 @@ func NewDeploymentHandlerWithJobs(c Config, e *engine.Engine, col *metrics.Colle
 // NewDeploymentHandlerWithBackups is NewDeploymentHandlerWithJobs for an agent that backs up volumes. backups may be nil, in
 // which case the backup routes answer that backups are unavailable.
 func NewDeploymentHandlerWithBackups(c Config, e *engine.Engine, col *metrics.Collector, d *deploy.Controller, tel *telemetry.Exporter, sched *jobs.Scheduler, backups *Backups) http.Handler {
-	return newDeploymentHandler(c, e, col, d, tel, sched, backups, newLimits(), nil)
+	return newDeploymentHandler(c, e, col, d, tel, sched, backups, newLimits(), nil, nil)
 }
 
-// newDeploymentHandler is NewDeploymentHandlerWithBackups with the stream limits of the hosted environment the handler serves.
-func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d *deploy.Controller, tel *telemetry.Exporter, sched *jobs.Scheduler, backups *Backups, lim *limits, keep func() func(map[string]string) bool) http.Handler {
+// newDeploymentHandler is NewDeploymentHandlerWithBackups with the stream limits of the hosted environment the handler serves,
+// and the transfers its runtime closes and joins at shutdown. A nil transfers is a set of the handler's own.
+func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d *deploy.Controller, tel *telemetry.Exporter, sched *jobs.Scheduler, backups *Backups, lim *limits, keep func() func(map[string]string) bool, transfers *transferSet) http.Handler {
 	tokens := newTokenSource(c, storeOf(d))
 	gate := &approvalGate{c: c, d: d, tokens: tokens}
+	if transfers == nil {
+		transfers = newTransferSet()
+	}
 	rt := &routeRuntime{c: c, e: e, collector: col, d: d, tel: tel, sched: sched, backups: backups,
-		lim: lim, keep: keep, tokens: tokens, gate: gate}
+		lim: lim, keep: keep, tokens: tokens, gate: gate, transfers: transfers}
 	gate.serve = rt.serveOrdinary
 	// The handler sees the path after the environment, as mount gives it.
 	return serveAPI(c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +98,12 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 		// environment too.
 		if rest[0] == "tokens" && r.Method != "GET" && actor.Agent {
 			writeError(w, 403, "forbidden", "an agent token cannot manage tokens")
+			return
+		}
+		// Moving the environment, or reading what a move would carry, is a person's: an agent token is refused before the
+		// scope and the hold, never held for approval.
+		if rest[0] == "handoff" && actor.Agent {
+			writeError(w, 403, "forbidden", "an agent token cannot move the environment")
 			return
 		}
 		if !scopeAllows(scope, required) {
@@ -118,6 +128,13 @@ func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d 
 		if d == nil || d.Store == nil {
 			writeError(w, 503, "state_unavailable", "state unavailable")
 			return
+		}
+		// A closed move answers every change but the move's own routes.
+		if r.Method != "GET" && row.lane != queryRoute && rest[0] != "handoff" {
+			if refusal := closedRefusal(r.Context(), d.Store); refusal != nil {
+				writeAPIError(w, refusal)
+				return
+			}
 		}
 		call := routeCall{w: w, r: r, actor: actor, scope: scope, rest: rest, row: row, run: run}
 		if row.lane == approvalRoute || row.lane == sessionRoute || row.lane == queryRoute {
@@ -496,6 +513,12 @@ func (rt *routeRuntime) planOrAdmit(call routeCall, body api.DeployRequest) {
 		operationError(w, err)
 		return
 	}
+	rt.writeAccepted(call, op)
+}
+
+// writeAccepted answers an admitted operation with its events URL.
+func (rt *routeRuntime) writeAccepted(call routeCall, op state.Operation) {
+	w := call.w
 	path := apiPrefix(rt.c) + "operations/" + op.ID + "/events"
 	// A resent admission names its lease too, as Admit answers it with the operation it admitted first.
 	accepted := api.OperationAccepted{OperationID: op.ID, EventsURL: path, Lease: call.run.LeaseOf(op.ID)}
@@ -922,6 +945,45 @@ func operationError(w http.ResponseWriter, err error) {
 	}
 	writeAPIError(w, err)
 }
+
+// closedRefusal is the answer to a change while a move holds the environment closed, or nil while it does not. The texts are
+// fixed; they name no address. A row it cannot read refuses nothing here: the route keeps its own refusal order, and the
+// write that follows checks the gate again in its transaction.
+func closedRefusal(ctx context.Context, s *state.Store) *api.Error {
+	h, ok, err := s.Handoff(ctx)
+	switch {
+	case err != nil || !ok || !h.Closed():
+		return nil
+	case h.Phase == state.HandoffStopping || h.Phase == state.HandoffParked:
+		return api.NewError(http.StatusConflict, api.CodeEnvironmentMoving, "the environment is stopped for a move to another server: run kedgr migrate again, or kedgr migrate --abort", state.ErrMoving)
+	}
+	return api.NewError(http.StatusConflict, api.CodeEnvironmentMoving, "the environment moved to another server", state.ErrMoving)
+}
+
+// handoffRefusal is the answer to a refusal of the handoff gate: 409 environment_moving with the gate's fixed text.
+func handoffRefusal(err error) (*api.Error, bool) {
+	for _, gate := range []error{state.ErrMoving, state.ErrArriving, state.ErrRestoring} {
+		if errors.Is(err, gate) {
+			return api.NewError(http.StatusConflict, api.CodeEnvironmentMoving, gate.Error(), err), true
+		}
+	}
+	return nil, false
+}
+
+// refusedByHandoff answers and reports true when the handoff gate refuses a write, or cannot be read. A route calls it before
+// the checks that need a manifest or Docker; the store refuses the write again when it records it.
+func refusedByHandoff(w http.ResponseWriter, err error) bool {
+	if err == nil {
+		return false
+	}
+	if refusal, ok := handoffRefusal(err); ok {
+		writeAPIError(w, refusal)
+		return true
+	}
+	writeError(w, 503, "state_unavailable", "state unavailable")
+	return true
+}
+
 func publicOperation(o state.Operation) api.Operation {
 	return api.Operation{ID: o.ID, State: o.State, Kind: o.Kind, App: o.App, Commit: o.Commit, Started: o.Started, Error: safeOperationError(o), Reason: safeReason(o.Reason), SchemaBefore: o.SchemaBefore, SchemaAfter: o.SchemaAfter}
 }

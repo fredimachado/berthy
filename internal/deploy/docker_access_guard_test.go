@@ -39,10 +39,16 @@ func directDockerReads(t *testing.T, pkg *types.Package, files []*ast.File, info
 		}
 		accessors[m] = true
 	}
+	return fieldReads(files, info, fields, accessors)
+}
+
+// fieldReads returns each selector in the files that reads one of fields, outside the functions in skip. An assignment to
+// the field is not a read.
+func fieldReads(files []*ast.File, info *types.Info, fields map[*types.Var]bool, skip map[types.Object]bool) []*ast.SelectorExpr {
 	var found []*ast.SelectorExpr
 	for _, f := range files {
 		for _, decl := range f.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && accessors[info.Defs[fn.Name]] {
+			if fn, ok := decl.(*ast.FuncDecl); ok && skip[info.Defs[fn.Name]] {
 				continue
 			}
 			written := map[ast.Expr]bool{}
@@ -116,5 +122,40 @@ func TestControllerReadsDockerOnlyThroughItsAccessors(t *testing.T) {
 	for _, sel := range directDockerReads(t, pkg.Types, pkg.Syntax, pkg.TypesInfo) {
 		position := pkg.Fset.Position(sel.Pos())
 		t.Errorf("%s:%d: reads Controller.%s directly; read it through c.engine() or c.hosts()", position.Filename, position.Line, sel.Sel.Name)
+	}
+}
+
+// The agent reads the controller's Docker only through its exported methods, such as AgentHost: the agent's host lookup
+// then has one owner, the controller's accessors above, which this guard's sibling keeps honest (rebase review R-F1).
+func TestAgentReadsTheControllersDockerOnlyThroughItsMethods(t *testing.T) {
+	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports}
+	loaded, err := packages.Load(cfg, "kedgr/internal/agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packages.PrintErrors(loaded) != 0 || len(loaded) != 1 {
+		t.Fatal("loading internal/agent failed")
+	}
+	pkg := loaded[0]
+	dep := pkg.Imports["kedgr/internal/deploy"]
+	if dep == nil {
+		t.Fatal("internal/agent does not import internal/deploy")
+	}
+	ctrl, ok := dep.Types.Scope().Lookup("Controller").Type().Underlying().(*types.Struct)
+	if !ok {
+		t.Fatal("Controller is not a struct")
+	}
+	fields := map[*types.Var]bool{}
+	for i := 0; i < ctrl.NumFields(); i++ {
+		if f := ctrl.Field(i); f.Name() == "Engine" || f.Name() == "Hosts" {
+			fields[f] = true
+		}
+	}
+	if len(fields) != 2 {
+		t.Fatalf("Controller has %d of the fields Engine and Hosts", len(fields))
+	}
+	for _, sel := range fieldReads(pkg.Syntax, pkg.TypesInfo, fields, nil) {
+		position := pkg.Fset.Position(sel.Pos())
+		t.Errorf("%s:%d: reads deploy.Controller.%s directly; ask the controller, as with AgentHost", position.Filename, position.Line, sel.Sel.Name)
 	}
 }

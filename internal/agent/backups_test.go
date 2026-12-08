@@ -300,7 +300,7 @@ func newBackupRigWithOpener(t *testing.T, open func(string, string, string) (*st
 	g.backups.Start(schedulerCtx)
 	stopSchedulers()
 	g.backups.Wait()
-	g.backups.Start(g.ctx)
+	g.backups.bindRuns(g.ctx)
 	t.Cleanup(func() { g.cancel(); g.docker.unblock(); g.backups.Wait() })
 	ctx := context.Background()
 	for name, value := range map[string]string{"S3_ACCESS_KEY": "AKIATESTACCESS", "S3_SECRET_KEY": "test-secret-key-0123456789"} {
@@ -612,7 +612,11 @@ func TestStartFailsRunsAPreviousProcessLeftRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backups.Start(ctx)
+	// Only what Start does before it returns is checked: its schedulers stop at once.
+	started, stop := context.WithCancel(context.Background())
+	g.backups.Start(started)
+	stop()
+	g.backups.Wait()
 	runs, _ := g.store.BackupRuns(ctx, "uploads", 10)
 	if len(runs) != 1 || runs[0].ID != id || runs[0].Status != "failed" || runs[0].Detail != "agent restarted during the backup" {
 		t.Fatalf("abandoned run: %+v", runs)
@@ -768,7 +772,11 @@ func TestStartRemovesTheHelperContainersAKilledAgentLeft(t *testing.T) {
 		{ID: "other-env", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "prod", "kedgr.helper": "archive"}},
 		{ID: "probe", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "probe"}},
 	}
-	g.backups.Start(context.Background())
+	// Only what Start does before it returns is checked: its schedulers stop at once.
+	started, stop := context.WithCancel(context.Background())
+	g.backups.Start(started)
+	stop()
+	g.backups.Wait()
 	if len(g.docker.removedC) != 2 || g.docker.removedC[0] != "left-archive" || g.docker.removedC[1] != "left-restore" {
 		t.Fatalf("removed containers: %v", g.docker.removedC)
 	}

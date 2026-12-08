@@ -46,7 +46,8 @@ var (
 
 // StartJobRun records a run that has begun, or with Status skipped, one that was skipped and is finished already. An
 // empty Status means running. A second run of the same scheduled occurrence returns ErrConflict, so each occurrence
-// runs at most once even when two processes race for it. Manual and backup runs have no occurrence and never conflict.
+// runs at most once even when two processes race for it. Manual and backup runs have no occurrence and never conflict. A
+// handoff that holds the environment refuses it with the gate's error.
 func (s *Store) StartJobRun(ctx context.Context, r JobRun) (int64, error) {
 	if r.Status == "" {
 		r.Status = "running"
@@ -72,6 +73,9 @@ func (s *Store) StartJobRun(ctx context.Context, r JobRun) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO job_runs(environment,job,app,trigger,scheduled,started,finished,status,exit_code,detail,container) VALUES(?,?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT DO NOTHING`,
 		s.env, r.Job, r.App, r.Trigger, toMilli(r.Scheduled), toMilli(r.Started), toMilli(r.Finished), r.Status, r.Detail, r.Container)
 	if err != nil {

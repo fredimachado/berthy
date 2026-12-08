@@ -53,7 +53,8 @@ func scanStateBackupRun(row interface{ Scan(...any) error }) (StateBackupRun, er
 }
 
 // StartStateBackup records a run that has begun. A scheduled run's occurrence is recorded once per environment, so a second
-// record of the same occurrence, from this process or another, returns ErrConflict. A manual run has no occurrence.
+// record of the same occurrence, from this process or another, returns ErrConflict. A manual run has no occurrence. A
+// handoff that holds the environment refuses it with the gate's error.
 func (s *Store) StartStateBackup(ctx context.Context, r StateBackupRun) (int64, error) {
 	if r.Key == "" || r.Started.IsZero() || (r.Trigger != "schedule" && r.Trigger != "manual") || (r.Trigger == "schedule") == r.Scheduled.IsZero() {
 		return 0, errors.New("invalid state backup run")
@@ -63,6 +64,9 @@ func (s *Store) StartStateBackup(ctx context.Context, r StateBackupRun) (int64, 
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO state_backups(environment,trigger,scheduled,started,finished,status,object_key,size,sha256,detail) VALUES(?,?,?,?,0,'running',?,0,'','') ON CONFLICT DO NOTHING`,
 		s.env, r.Trigger, toMilli(r.Scheduled), toMilli(r.Started), r.Key)
 	if err != nil {

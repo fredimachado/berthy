@@ -831,7 +831,10 @@ func TestEverySealedColumnIsRotated(t *testing.T) {
 	plain := map[string]bool{
 		"operations.request_hash": true, "operations.public_request": true, "audit.retired_request_hash": true,
 		"events.data": true, "releases.manifest": true, "environment_settings.manifest": true, "environment_settings.apps": true, "approvals.plan": true,
+		"handoff_volumes.labels": true, "handoff_apps.pins": true,
 	}
+	// Sealed values issued for a peer server: a rotation never reseals or rewrites them (amendment A8-14).
+	peer := map[string]bool{"handoff.receipt": true, "handoff.completion": true}
 	rotated := map[string]bool{}
 	for _, c := range sealedColumns {
 		rotated[c.table+"."+c.column] = true
@@ -852,6 +855,10 @@ func TestEverySealedColumnIsRotated(t *testing.T) {
 		looksSealed := column == "sealed" || column == "receipt" || strings.HasSuffix(column, "_sealed")
 		switch {
 		case rotated[name]:
+			if peer[name] {
+				t.Errorf("%s holds a seal issued for a peer server and RotateKey must leave it as issued", name)
+			}
+		case peer[name]:
 		case looksSealed:
 			t.Errorf("%s holds a sealed value and RotateKey does not reseal it: add it to sealedColumns", name)
 		case typ == "BLOB" && !plain[name]:

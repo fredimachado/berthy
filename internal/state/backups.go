@@ -39,7 +39,8 @@ var (
 
 // StartBackup records a backup run that has begun. A run starts as running; any other status is refused. Each object key
 // is recorded once per environment, whatever the run's status, and so is each scheduled occurrence of a backup, so a key or an
-// occurrence that is already recorded returns ErrConflict. A scheduled run has an occurrence and no other run does.
+// occurrence that is already recorded returns ErrConflict. A scheduled run has an occurrence and no other run does. A handoff
+// that holds the environment refuses it with the gate's error.
 func (s *Store) StartBackup(ctx context.Context, b BackupRun) (int64, error) {
 	if b.Status != "" && b.Status != "running" {
 		return 0, errors.New("invalid backup run")
@@ -52,6 +53,9 @@ func (s *Store) StartBackup(ctx context.Context, b BackupRun) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO backups(environment,backup,app,volume,destination,object_key,trigger,started,finished,status,size,sha256,detail,scheduled) VALUES(?,?,?,?,?,?,?,?,0,'running',0,'','',?) ON CONFLICT DO NOTHING`,
 		s.env, b.Backup, b.App, b.Volume, b.Destination, b.ObjectKey, b.Trigger, toMilli(b.Started), toMilli(b.Scheduled))
 	if err != nil {

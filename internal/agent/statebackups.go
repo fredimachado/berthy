@@ -88,7 +88,10 @@ func (b *Backups) auditState(ctx context.Context, actor state.Actor, outcome str
 // stateBackupError answers a request that the state backup refused.
 func stateBackupError(w http.ResponseWriter, err error) {
 	var refusal statebackup.Refusal
+	moving, isMoving := handoffRefusal(err)
 	switch {
+	case isMoving:
+		writeAPIError(w, moving)
 	case errors.Is(err, statebackup.ErrNotConfigured):
 		writeError(w, 404, "not_found", string(statebackup.ErrNotConfigured))
 	case errors.Is(err, statebackup.ErrRunning):
@@ -137,6 +140,9 @@ func (rt *routeRuntime) handleStateBackupRuns(call routeCall) {
 
 func (rt *routeRuntime) handleStateBackupRun(call routeCall) {
 	w, ctx := call.w, call.r.Context()
+	if refusedByHandoff(w, rt.d.Store.Gate(ctx)) {
+		return
+	}
 	if !rt.requireStateBackups(w) {
 		return
 	}

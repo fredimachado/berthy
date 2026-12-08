@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"kedgr/internal/engine"
@@ -46,6 +47,17 @@ func serviceEvents(id string) func(engine.Event) bool {
 func projectEvents(project string) func(engine.Event) bool {
 	return func(ev engine.Event) bool {
 		return ev.Resync() || ev.Attributes["com.docker.compose.project"] == project
+	}
+}
+
+// waitEvents matches the events a Compose wait on the services in only cares about: projectEvents when only is nil,
+// otherwise the resync and an event of a container of one of those services.
+func waitEvents(project string, only []string) func(engine.Event) bool {
+	if only == nil {
+		return projectEvents(project)
+	}
+	return func(ev engine.Event) bool {
+		return ev.Resync() || ev.Attributes["com.docker.compose.project"] == project && slices.Contains(only, ev.Attributes["com.docker.compose.service"])
 	}
 }
 

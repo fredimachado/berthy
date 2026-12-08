@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"kedgr/internal/deploy"
@@ -38,6 +39,8 @@ type Runtime struct {
 	scheduler  *jobs.Scheduler
 	backups    *Backups
 	exporter   *telemetry.Exporter
+	// transfers are the move's transfers in flight, which shutdown closes and joins before the store closes.
+	transfers *transferSet
 	// hosted is every hosted environment of this agent, set at Open. visible uses it to hide containers whose labels name
 	// another one.
 	hosted []scope.ID
@@ -46,9 +49,20 @@ type Runtime struct {
 	peerClaims func(context.Context) (map[state.Claim]bool, error)
 
 	// Set by Start. Close waits for each worker that was started.
-	cancel                                                       context.CancelFunc
-	reportsDone, recoveryDone, monitorDone, jobsDone, exportDone chan struct{}
-	opsEnded                                                     bool
+	cancel                                context.CancelFunc
+	reportsDone, recoveryDone, exportDone chan struct{}
+	opsEnded                              bool
+	service                               serviceWorkers
+	// workCtx is the life of the workers, set by Start. applyPhase starts the service workers under it.
+	workCtx context.Context
+}
+
+// serviceWorkers are the monitor, the scheduler and the backups. They have their own cancel, so they can stop and start
+// again while the rest of the environment runs.
+type serviceWorkers struct {
+	mu                    sync.Mutex
+	cancel                context.CancelFunc
+	monitorDone, jobsDone chan struct{}
 }
 
 // OpenRuntime opens the environment's state and builds its controller, its workers and its handler. It starts nothing: no
@@ -64,7 +78,7 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	logger := environmentLogger(sh.Log, c)
 	log := infoSink(logger)
 	d.Log = logger
-	r := &Runtime{Config: c, log: logger, deployment: d}
+	r := &Runtime{Config: c, log: logger, deployment: d, transfers: newTransferSet()}
 	r.monitoring = NewMonitoring(c, sh.Engine, d, log)
 	r.reports = NewReports(c, d.Store, logger)
 	r.reports.wakeAppChecks = func() { r.monitoring.wakeChecks("drift:", "down:", "restarts:") }
@@ -72,10 +86,14 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	d.Observer = r.reports
 	// The checks at the end of a deploy reach each role's port from the overlay helper the monitor keeps.
 	d.Reacher = r.monitoring
+	// A move stops the service workers and removes the helper before it stops the apps, and starts the workers again when
+	// it is given up or finished.
+	d.HandoffChanged = r.applyPhase
+	d.DropProbeHelper = r.monitoring.dropHelper
 	r.scheduler = NewJobs(c, sh.Engine, d, logger)
 	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, logger)
 	r.exporter = NewTelemetry(c, sh.Collector, d, log)
-	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep)
+	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep, r.transfers)
 	r.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		handler.ServeHTTP(w, req.WithContext(logctx.With(req.Context(), logger)))
 	})
@@ -227,17 +245,10 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 		defer close(r.recoveryDone)
 		retryRecovery(ctx, 10*time.Second, r.deployment.Store.Active, r.deployment.Recover)
 	}()
-	r.monitorDone = make(chan struct{})
-	go func() {
-		defer close(r.monitorDone)
-		r.monitoring.Run(ctx)
-	}()
-	r.jobsDone = make(chan struct{})
-	go func() {
-		defer close(r.jobsDone)
-		r.scheduler.Run(ctx)
-	}()
-	r.backups.Start(ctx)
+	r.workCtx = ctx
+	// Once per process, whatever the phase: a killed agent leaves its backup helpers and runs behind.
+	r.backups.cleanup(ctx)
+	r.applyPhase(ctx)
 	if r.exporter != nil {
 		r.exportDone = make(chan struct{})
 		go func() {
@@ -247,9 +258,70 @@ func (r *Runtime) startWorkers(ctx context.Context) {
 	}
 }
 
+// applyPhase runs the service workers while no move holds the environment closed, and stops and joins them while one
+// does. A row it cannot read leaves them as they are. It does nothing before Start. It works under the workers' own
+// context, not the caller's: a route calls it after its transition commits, when the client may already be gone.
+func (r *Runtime) applyPhase(context.Context) {
+	if r.workCtx == nil {
+		return
+	}
+	ctx := r.workCtx
+	h, ok, err := r.deployment.Store.Handoff(ctx)
+	if err != nil {
+		logctx.From(ctx, r.log).InfoContext(ctx, "handoff state unavailable: the monitor, scheduler and backups are left as they are")
+		return
+	}
+	if ok && h.Closed() {
+		r.stopServiceWorkers()
+		return
+	}
+	r.startServiceWorkers(r.workCtx)
+}
+
+// startServiceWorkers starts the monitor, the scheduler and the backups under a context of their own, derived from ctx. It
+// does nothing while they run, or once ctx has ended, so a late start cannot outlive Close.
+func (r *Runtime) startServiceWorkers(ctx context.Context) {
+	w := &r.service
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancel != nil || ctx.Err() != nil {
+		return
+	}
+	ctx, w.cancel = context.WithCancel(ctx)
+	w.monitorDone = make(chan struct{})
+	go func() {
+		defer close(w.monitorDone)
+		r.monitoring.Run(ctx)
+	}()
+	w.jobsDone = make(chan struct{})
+	go func() {
+		defer close(w.jobsDone)
+		r.scheduler.Run(ctx)
+	}()
+	r.backups.startSchedules(ctx)
+}
+
+// stopServiceWorkers cancels the monitor, the scheduler and the backups, and waits for them to end and record their runs.
+// It does nothing when they do not run.
+func (r *Runtime) stopServiceWorkers() {
+	w := &r.service
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancel == nil {
+		return
+	}
+	w.cancel()
+	r.backups.Wait()
+	awaitWorker(w.jobsDone)
+	awaitWorker(w.monitorDone)
+	w.cancel, w.jobsDone, w.monitorDone = nil, nil, nil
+}
+
 // CloseSessions closes the open interactive sessions: http.Server.Shutdown does not track a connection a handler took over.
+// It closes the move's transfers too, for the same reason.
 func (r *Runtime) CloseSessions(ctx context.Context) {
 	r.deployment.CloseSessions(logctx.With(ctx, r.log))
+	r.transfers.closeAll()
 }
 
 // Close stops what Start started and then closes the state, last started first. It may follow a failed Start, and an
@@ -261,6 +333,9 @@ func (r *Runtime) Close() {
 }
 
 func (r *Runtime) stop() {
+	if r.transfers != nil {
+		r.transfers.closeAll()
+	}
 	if r.reports != nil {
 		r.reports.stopRetries()
 	}
@@ -270,12 +345,14 @@ func (r *Runtime) stop() {
 }
 
 func (r *Runtime) wait() {
+	// A transfer writes the store as it ends: stop closed it, and it is joined before anything else.
+	if r.transfers != nil {
+		r.transfers.wait()
+	}
 	// The workers stop before the store closes. The last export is flushed after the monitor's stop, and the runs of the
 	// scheduler and the backups end and are recorded.
 	awaitWorker(r.exportDone)
-	r.backups.Wait()
-	awaitWorker(r.jobsDone)
-	awaitWorker(r.monitorDone)
+	r.stopServiceWorkers()
 	awaitWorker(r.recoveryDone)
 	// Requests have stopped. Give running operations time to record their outcomes and queue their alerts.
 	if r.deployment != nil {

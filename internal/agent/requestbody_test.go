@@ -91,6 +91,8 @@ func TestEveryBodyAClientSendsIsAccepted(t *testing.T) {
 			}
 		})
 	}
+	// The volume import's upgrade body, as agentclient.OpenHandoffImport sends it.
+	t.Run("handoff import", testImportBodyAccepted)
 	t.Run("image lookup", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Docker-Content-Digest", apDigest)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kedgr/internal/api"
@@ -167,6 +168,33 @@ func newDestroyFixture(t *testing.T, adoptRecord bool) *destroyFixture {
 	return newDestroyFixtureWithStore(t, adoptRecord, openStore(t))
 }
 
+// runInFakeTime admits req and waits for it in fake time, so an app's explicit deploy timeout, such as composeApp's 30 s,
+// never races the real clock of a loaded runner (review S4-F13). It is for an operation that makes no HTTP call: a
+// connection opened inside the bubble would outlive it. The Compose deploy of the fixture's db is one.
+func (f *ingressFixture) runInFakeTime(req Request) state.Operation {
+	f.t.Helper()
+	var op state.Operation
+	synctest.Test(f.t, func(t *testing.T) {
+		admitted, _, err := admit(t, f.ctrl, t.Context(), Actor{ID: "admin", Admin: true}, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A failure-only watchdog, in fake time and far past any deploy timeout.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		if err := f.ctrl.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if op, err = f.store.Operation(ctx, admitted.ID); err != nil || op.State == "running" {
+			t.Fatalf("operation %+v %v, want it ended", op, err)
+		}
+	})
+	if f.t.Failed() {
+		f.t.FailNow()
+	}
+	return op
+}
+
 func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) *destroyFixture {
 	t.Helper()
 	removeVolumeWait = 50 * time.Millisecond
@@ -191,7 +219,7 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 	}
 	db := composeApp(true)
 	db.Project = m.Project // one environment runs one project
-	if op := f.run(composeReq("deploy-db", composeFileOne, db)); op.State != "succeeded" {
+	if op := f.runInFakeTime(composeReq("deploy-db", composeFileOne, db)); op.State != "succeeded" {
 		t.Fatalf("deploy db %s: %s", op.State, op.Err)
 	}
 	ctx := context.Background()

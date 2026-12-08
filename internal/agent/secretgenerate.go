@@ -132,6 +132,10 @@ func serveSecretsGenerateDeclared(w http.ResponseWriter, r *http.Request, d *dep
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	// A handoff refuses the generation even when nothing is left to generate; a dry run still answers.
+	if !req.DryRun && refusedByHandoff(w, d.Store.Gate(r.Context())) {
+		return
+	}
 	plan, err := d.DeclaredSecrets(r.Context(), deploy.Submitted{Manifest: req.Manifest, ComposeFiles: req.ComposeFiles})
 	if err != nil {
 		operationError(w, err)

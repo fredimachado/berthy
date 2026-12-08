@@ -222,11 +222,28 @@ func (c *Controller) boundServiceGone(ctx context.Context, b state.Binding, name
 
 // ensureImage inspects a pinned image and pulls it once when the engine does not hold it.
 func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Image, string, error) {
+	return c.ensureReference(ctx, p.Image, p.Auth)
+}
+
+// ensureHandoffReference is ensureReference for a move's pull and start, which must know the image is held: an inspect
+// counts only with an image ID, and Docker's {} decodes to none (review S4-F8). An ordinary deploy keeps ensureReference's
+// answer, which carries on with the reference it prepared (S4-F9).
+func (c *Controller) ensureHandoffReference(ctx context.Context, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
+	img, failure, err := c.ensureReference(ctx, ref, auth)
+	if err == nil && img.ID == "" {
+		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
+	}
+	return img, failure, err
+}
+
+// ensureReference inspects the image ref names on the agent's host and pulls it once, within two minutes, when the host
+// does not hold it. A pulled image is recorded as acquired. The string is the fixed text of a failure.
+func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
 	h, err := c.agentHost()
 	if err != nil {
 		return engine.Image{}, errHostsUnavailable.Error(), err
 	}
-	img, err := h.InspectImage(ctx, p.Image)
+	img, err := h.InspectImage(ctx, ref)
 	if err == nil {
 		return img, "", nil
 	}
@@ -236,17 +253,17 @@ func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Im
 	}
 	waitCtx, stop := interruptible(ctx)
 	pullCtx, cancel := context.WithTimeout(waitCtx, 2*time.Minute)
-	err = h.PullImage(pullCtx, p.Image, p.Auth)
+	err = h.PullImage(pullCtx, ref, auth)
 	cancel()
 	stop()
 	if err != nil {
 		return img, "image pull failed", err
 	}
-	img, err = h.InspectImage(ctx, p.Image)
+	img, err = h.InspectImage(ctx, ref)
 	if err != nil || img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
-	if err = c.Store.RecordImageAcquired(ctx, p.Image, img.ID); err != nil {
+	if err = c.Store.RecordImageAcquired(ctx, ref, img.ID); err != nil {
 		return img, "image provenance recording failed", err
 	}
 	return img, "", nil

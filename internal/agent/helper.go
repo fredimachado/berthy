@@ -173,6 +173,22 @@ func (m *helperManager) remove(ctx context.Context) error {
 	})
 }
 
+// removeForHandoff removes the helper for a park, whatever its lease and the monitor's minute: a parked environment runs no
+// container. It takes runMu, as lease does, and bounds the removal by helperTimeout. The lease ends with it.
+func (m *helperManager) removeForHandoff(ctx context.Context) error {
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+	rctx, cancel := context.WithTimeout(ctx, helperTimeout)
+	defer cancel()
+	if err := m.removeNow(rctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.leaseUntil = time.Time{}
+	m.mu.Unlock()
+	return nil
+}
+
 // leased reports whether a deploy's check has the helper until a time that has not come yet.
 func (m *helperManager) leased() bool {
 	m.mu.Lock()

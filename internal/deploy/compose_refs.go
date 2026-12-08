@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -116,12 +117,12 @@ func composeRefsOverride(cfg composeConfigFile, containers []engine.ComposeConta
 // one `compose config --hash` run over the staged files and the override. It returns nil when no service needs it, and
 // when the run fails or its output is not exactly one valid hash for each of those services. A service with references
 // that has no hash here is unresolved, and the plan recreates its existing containers rather than keep them on a guess.
-func (c *Controller) composeRefHashes(ctx context.Context, project, dir string, cfg composeConfigFile, containers []engine.ComposeContainer) map[string]string {
+func (c *Controller) composeRefHashes(ctx context.Context, project, dir string, files []string, cfg composeConfigFile, containers []engine.ComposeContainer) map[string]string {
 	override, names := composeRefsOverride(cfg, containers)
 	if len(names) == 0 {
 		return nil
 	}
-	hashes, ok := c.readRefHashes(ctx, project, dir, override, names)
+	hashes, ok := c.readRefHashes(ctx, project, dir, files, override, names)
 	if !ok {
 		logctx.From(ctx, c.Log).WarnContext(ctx, "compose reference hashes unavailable; existing services with references plan recreate")
 		return nil
@@ -130,8 +131,8 @@ func (c *Controller) composeRefHashes(ctx context.Context, project, dir string, 
 }
 
 // readRefHashes writes override into a private temporary directory, which it removes after the run, and reads the
-// hashes of names with it.
-func (c *Controller) readRefHashes(ctx context.Context, project, dir string, override []byte, names []string) (map[string]string, bool) {
+// hashes of names with it, after files.
+func (c *Controller) readRefHashes(ctx context.Context, project, dir string, files []string, override []byte, names []string) (map[string]string, bool) {
 	tmp, err := c.newComposeDir(".refs-")
 	if err != nil {
 		return nil, false
@@ -141,7 +142,7 @@ func (c *Controller) readRefHashes(ctx context.Context, project, dir string, ove
 	if os.WriteFile(file, override, 0600) != nil {
 		return nil, false
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: []string{file}, Args: []string{"config", "--hash", strings.Join(names, ",")}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: append(slices.Clone(files), file), Args: []string{"config", "--hash", strings.Join(names, ",")}})
 	if err != nil {
 		return nil, false
 	}

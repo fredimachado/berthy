@@ -405,3 +405,43 @@ func TestStopContainerOutlastsThePooledClientTimeout(t *testing.T) {
 		t.Fatalf("a stop that Docker answers late failed: %v", err)
 	}
 }
+
+// Removing a volume waits on Docker deleting its data, which can take longer than the pooled client's 5 s cap: the removal
+// is bounded by its own limit instead, and a removal Docker never answers fails at that limit (review S3-F3).
+func TestRemoveVolumeOutlastsTheClientTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply time.Duration // when Docker answers; 0 never
+		want  time.Duration
+		ok    bool
+	}{
+		{"slow removal", 8 * time.Second, 8 * time.Second, true},
+		{"no answer", 0, volumeRemoveLimit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+					if r.Method != "DELETE" || r.URL.Path != "/v1.44/volumes/shop-db_data" {
+						return response(500, `{}`), nil
+					}
+					var reply <-chan time.Time
+					if tc.reply > 0 {
+						reply = time.After(tc.reply)
+					}
+					select {
+					case <-reply:
+						return response(http.StatusNoContent, ""), nil
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+				})
+				e.http.Timeout = 5 * time.Second
+				started := time.Now()
+				err := e.RemoveVolume(t.Context(), "shop-db_data")
+				if elapsed := time.Since(started); elapsed != tc.want || (err == nil) != tc.ok {
+					t.Fatalf("RemoveVolume = %v after %v, want ok %v after %v", err, elapsed, tc.ok, tc.want)
+				}
+			})
+		})
+	}
+}

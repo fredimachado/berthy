@@ -12,7 +12,7 @@ func (s *Store) trimOperations(ctx context.Context, tx *sql.Tx, env, app string,
 	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE retiring_operations (
 		id TEXT PRIMARY KEY, archived INTEGER NOT NULL, tag TEXT NOT NULL DEFAULT '',
 		keep_compose INTEGER, keep_schema INTEGER, keep_diagnostics INTEGER, keep_approval INTEGER, keep_latest INTEGER,
-		final_event INTEGER
+		keep_handoff INTEGER, final_event INTEGER
 	) WITHOUT ROWID`); err != nil {
 		return err
 	}
@@ -79,11 +79,12 @@ func (s *Store) retireOperations(ctx context.Context, tx *sql.Tx, env string) er
 		keep_diagnostics=EXISTS(SELECT 1 FROM diagnostics WHERE operation_id=r.id),
 		keep_approval=r.id IN (SELECT substr(result,length('operation ')+1) FROM approvals
 			WHERE environment=?1 AND status NOT IN ('pending','expired') AND result GLOB 'operation *'),
-		keep_latest=r.id IN (SELECT id FROM latest_operations WHERE rank=1)`, env); err != nil {
+		keep_latest=r.id IN (SELECT id FROM latest_operations WHERE rank=1),
+		keep_handoff=r.id IN (`+openHandoffStarts+`)`, env); err != nil {
 		return err
 	}
 	for _, statement := range []string{
-		`UPDATE retiring_operations AS r SET final_event=(SELECT MAX(id) FROM events WHERE operation_id=r.id AND kind IN ` + terminalStates + `) WHERE keep_latest`,
+		`UPDATE retiring_operations AS r SET final_event=(SELECT MAX(id) FROM events WHERE operation_id=r.id AND kind IN ` + terminalStates + `) WHERE keep_latest OR keep_handoff`,
 		`DELETE FROM intents AS i WHERE i.operation_id IN (SELECT id FROM retiring_operations) AND NOT EXISTS (
 			SELECT 1 FROM retiring_operations r WHERE r.id=i.operation_id AND (
 				(r.keep_compose AND i.kind='compose_source') OR (r.keep_schema AND i.kind='schema_source') OR
@@ -91,7 +92,7 @@ func (s *Store) retireOperations(ctx context.Context, tx *sql.Tx, env string) er
 		`DELETE FROM events AS e WHERE e.operation_id IN (SELECT id FROM retiring_operations)
 			AND e.id IS NOT (SELECT final_event FROM retiring_operations WHERE id=e.operation_id)`,
 		`DELETE FROM operations WHERE id IN (SELECT id FROM retiring_operations
-			WHERE NOT (keep_compose OR keep_schema OR keep_diagnostics OR keep_approval OR keep_latest))`,
+			WHERE NOT (keep_compose OR keep_schema OR keep_diagnostics OR keep_approval OR keep_latest OR keep_handoff))`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
@@ -99,6 +100,14 @@ func (s *Store) retireOperations(ctx context.Context, tx *sql.Tx, env string) er
 	}
 	return nil
 }
+
+// openHandoffStarts selects, for each handoff app whose restart window is open (it is not done), its most recently admitted
+// start. LatestOperation reads it by admission order, so time-ordered retention must not drop it in favour of a start copied
+// from a source whose clock ran ahead (review F7). It yields no NULL, which would make every IN test unknown. ?1 is the
+// environment.
+const openHandoffStarts = `SELECT o.id FROM operations o JOIN handoff_apps ha ON ha.environment=o.environment AND ha.app=o.app
+	WHERE o.environment=?1 AND o.kind='handoff_start' AND NOT ha.done AND o.rowid=(SELECT MAX(rowid) FROM operations
+	WHERE environment=o.environment AND app=o.app AND kind='handoff_start')`
 
 func retiringTags(ctx context.Context, tx *sql.Tx) ([]byte, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.public_request,

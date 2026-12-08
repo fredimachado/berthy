@@ -67,7 +67,8 @@ func (s *Store) Tokens(ctx context.Context) ([]Token, error) {
 }
 
 // CreateToken stores a token and audits token_create:<name> in the same transaction. It returns ErrConflict when a token has
-// the name or the digest already. The operation lock does not matter: a token can be made or revoked during a deploy.
+// the name or the digest already. The operation lock does not matter: a token can be made or revoked during a deploy. An
+// unfinished move refuses it, as it refuses every ordinary write.
 func (s *Store) CreateToken(ctx context.Context, actor Actor, t Token) error {
 	if actor.ID == "" {
 		return errors.New("actor required")
@@ -77,6 +78,9 @@ func (s *Store) CreateToken(ctx context.Context, actor Actor, t Token) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return err
+	}
 	var taken int
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM tokens WHERE environment=? AND (name=? OR digest=?)`, s.env, t.Name, t.Digest).Scan(&taken); err != nil {
 		return err
@@ -103,7 +107,8 @@ func (s *Store) CreateToken(ctx context.Context, actor Actor, t Token) error {
 
 // RevokeToken removes the token called name and audits token_revoke:<name> in the same transaction. It returns sql.ErrNoRows
 // when no token has the name. guard, when it is not nil, is called inside the transaction with the tokens that would remain;
-// the revoke stops with the error it returns, so a rule about what must remain cannot be raced by another revoke.
+// the revoke stops with the error it returns, so a rule about what must remain cannot be raced by another revoke. An
+// unfinished move refuses it before it looks for the token.
 func (s *Store) RevokeToken(ctx context.Context, actor Actor, name string, guard func(remaining []Token) error) error {
 	if actor.ID == "" {
 		return errors.New("actor required")
@@ -113,6 +118,9 @@ func (s *Store) RevokeToken(ctx context.Context, actor Actor, name string, guard
 		return err
 	}
 	defer tx.Rollback()
+	if err = handoffGate(ctx, tx, s.env); err != nil {
+		return err
+	}
 	all, err := s.tokens(ctx, tx)
 	if err != nil {
 		return err

@@ -24,6 +24,12 @@ func (c *Controller) ApplySettings(ctx context.Context, actor Actor, req ApplyRe
 	if actor.ID == "" {
 		return ApplyResult{}, errors.New("actor required")
 	}
+	// A handoff refuses the write at once; the store refuses it again when it applies.
+	if !req.DryRun {
+		if err := c.Store.Gate(ctx); err != nil {
+			return ApplyResult{}, err
+		}
+	}
 	if err := checkRequestManifest(req.Manifest); err != nil {
 		return ApplyResult{}, err
 	}

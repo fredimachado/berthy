@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -401,6 +402,14 @@ type composeInputs struct {
 	// Unresolved are the services Compose hashes with their references resolved (resolvedHash) whose resolved hash could
 	// not be read. Their plain hash proves nothing, so an existing container of one is recreated.
 	Unresolved map[string]bool
+	// Only, when it is not nil, limits the plan's actions to these services: a handoff start's up names them with
+	// --no-deps and removes no orphan, so nothing else changes.
+	Only map[string]bool
+}
+
+// acts reports whether the plan covers service name.
+func (in composeInputs) acts(name string) bool {
+	return in.Only == nil || in.Only[name]
 }
 
 // guarded reports whether the app's containers must not be recreated, removed or scaled down: a stateful app without an
@@ -501,10 +510,15 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		}
 	}
 	for _, name := range sortedKeys(in.Config.Services) {
-		plan.Services = append(plan.Services, ComposeService{Name: name, Action: actions[name]})
+		if in.acts(name) {
+			plan.Services = append(plan.Services, ComposeService{Name: name, Action: actions[name]})
+		}
 	}
 	// --remove-orphans removes the containers of services the file no longer defines.
 	for _, name := range sortedKeys(orphans) {
+		if in.Only != nil {
+			break
+		}
 		plan.Services = append(plan.Services, ComposeService{Name: name, Action: "remove"})
 	}
 	for _, key := range sortedKeys(in.Config.Volumes) {
@@ -542,7 +556,7 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		}
 		// Compose removes the excess containers of a scaled-down service whatever the recreate policy.
 		for _, name := range sortedKeys(in.Config.Services) {
-			if have, want := len(byService[name]), in.Config.Services[name].scale(); have > want {
+			if have, want := len(byService[name]), in.Config.Services[name].scale(); have > want && in.acts(name) {
 				blockers = append(blockers, statefulScaleBlocker(in.App, name, have, want))
 			}
 		}
@@ -670,8 +684,10 @@ func firstDifference(p ComposePlan) string {
 	return ""
 }
 
-// composePlanIn plans req inside dir, which holds the staged files. It makes no changes.
-func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, reserve ...func([]state.Claim) error) (checked composeChecked, resultErr error) {
+// composePlanIn plans req inside dir, which holds the staged files. It makes no changes. files are extra Compose files
+// every run reads after the project's own, such as a handoff start's pins override. services, when it is not nil, limits
+// the plan's actions to those services.
+func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor, req Request, adopt bool, files, services []string, reserve ...func([]state.Claim) error) (checked composeChecked, resultErr error) {
 	check := "compose overlay network"
 	defer func() {
 		if resultErr != nil {
@@ -692,7 +708,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	}
 	check = "compose configuration"
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
 	if err != nil {
 		return composeChecked{}, errComposeConfig
 	}
@@ -718,7 +734,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose configuration hashes"
-	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--hash", "*"}})
+	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: []string{"config", "--hash", "*"}})
 	if err != nil {
 		return composeChecked{}, errComposeConfig
 	}
@@ -741,7 +757,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		return composeChecked{}, errComposePlan
 	}
 	// From here on, a service with references has the hash Compose writes for it, or is unresolved.
-	refHashes := c.composeRefHashes(ctx, project, dir, cfg, containers)
+	refHashes := c.composeRefHashes(ctx, project, dir, files, cfg, containers)
 	unresolved := map[string]bool{}
 	for name, svc := range cfg.Services {
 		if hash, ok := refHashes[name]; ok {
@@ -841,6 +857,12 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		Sources:       composeVolumeSources(req.ComposeFile, sortedKeys(cfg.Volumes)),
 		Expected:      expected,
 	}
+	if services != nil {
+		in.Only = map[string]bool{}
+		for _, name := range services {
+			in.Only[name] = true
+		}
+	}
 	return composeChecked{Plan: buildComposePlan(in), Guarded: in.guarded() && !in.Adopt, Config: cfg, Hashes: hashes, Containers: containers}, nil
 }
 
@@ -867,7 +889,7 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 	if auth != "" {
 		defer c.cleanupCompose(ctx, auth)
 	}
-	checked, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt)
+	checked, err := c.composePlanIn(ctx, dir, actor, req, req.Adopt, nil, nil)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -995,7 +1017,30 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 			return err
 		}
 	}
-	checked, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, reserve)
+	// A handoff start passes the override that pins the images of the services it creates (plan-39 R5-1).
+	var files []string
+	handoff := req.handoffServices != nil
+	if handoff {
+		// A handoff start keeps what runs and starts what is missing: it never recreates by --allow-recreate (R5-1).
+		req.AllowRecreate = false
+		pins, err := c.handoffOverride(ctx, project, req)
+		if err != nil {
+			return failPreflight(err)
+		}
+		if len(pins) > 0 {
+			tmp, err := c.newComposeDir(".pins-")
+			if err != nil {
+				return failPreflight(err)
+			}
+			defer c.cleanupCompose(ctx, tmp)
+			file := filepath.Join(tmp, "pins.yaml")
+			if os.WriteFile(file, pinsOverride(pins), 0600) != nil {
+				return failPreflight(errComposeFiles)
+			}
+			files = []string{file}
+		}
+	}
+	checked, err := c.composePlanIn(ctx, stage, actor, req, req.Adopt, files, req.handoffServices, reserve)
 	if err != nil {
 		return failPreflight(err)
 	}
@@ -1009,6 +1054,13 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if req.Adopt {
 		if first := firstDifference(plan); first != "" {
 			return failPreflight(Refusal("adoption would change " + first + "; align the manifest first"))
+		}
+	}
+	if handoff {
+		// Each pinned image is present before anything changes: on the target the pull put it there, on the source it never
+		// left, so this needs no registry (plan-39 a F1).
+		if err := c.ensureHandoffImages(ctx, req); err != nil {
+			return failPreflight(err)
 		}
 	}
 	source, err := json.Marshal(struct {
@@ -1042,6 +1094,10 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if req.Adopt {
 		return state.Outcome{State: "succeeded", Protected: req.Manifest.Protected, Release: release, Settings: settings}
 	}
+	if handoff && len(req.handoffServices) == 0 {
+		// The app had no container at park, so its start starts nothing: a bare up would start every service (A6-2).
+		return state.Outcome{State: "succeeded", Protected: req.Manifest.Protected, Release: release, Settings: settings}
+	}
 	// The run is journaled before up starts, so recovery knows a run may have changed the project.
 	if err = c.Store.RecordIntent(ctx, op.ID, state.Intent{Ordinal: composeRunOrdinal, Kind: "compose", Name: project, Desired: source}); err != nil {
 		return failedWith(errComposeJournal)
@@ -1061,7 +1117,16 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		// A change that needed either shows in composeGuardHolds.
 		args = []string{"up", "-d", "--no-recreate", "--remove-orphans=false"}
 	}
-	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Args: args, DockerConfig: auth})
+	if handoff {
+		// Only the services that had a container at park, each alone, from the images it pinned: --no-deps leaves every
+		// other service as it is, --pull never overrides each pull_policy, and =false removes nothing park left (R6-1).
+		// --no-recreate keeps every container that survived, stateful or not: Compose would recreate one whose local tag
+		// names another image now, on that image and off its pin (review S4-F3).
+		args = []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate"}
+		// -- ends the options, so no service name is read as one (review S4-F4).
+		args = append(append(args, "--"), req.handoffServices...)
+	}
+	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: args, DockerConfig: auth})
 	if err != nil {
 		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
 		err = errComposeUp
@@ -1069,15 +1134,25 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		// Read the expectations again: up may have pulled a newer image for the same reference.
 		after, e1 := c.agentHostOr().(composeEngine).ComposeContainers(upCtx, project)
 		want, e2 := c.composeExpectations(upCtx, checked.Config)
+		before := checked.Containers
+		if handoff {
+			// A handoff start's up touches only the services it names, so only theirs are judged (R6-1).
+			before, after = namedContainers(before, req.handoffServices), namedContainers(after, req.handoffServices)
+		}
 		switch {
 		case e1 != nil || e2 != nil:
 			err = errComposeFailed
-		case !composeGuardHolds(checked.Containers, after, checked.Hashes, want):
+		case !composeGuardHolds(before, after, checked.Hashes, want):
 			err = errComposeGuard
 		}
 	}
 	if err == nil {
-		err = c.waitCompose(upCtx, project, dir, upStarted, deadline, budget)
+		var only []string
+		if handoff {
+			// ps lists the whole project; a handoff start answers only for the services it names (review S4-F5).
+			only = req.handoffServices
+		}
+		err = c.waitComposeServices(upCtx, project, dir, only, upStarted, deadline, budget)
 	}
 	if err != nil {
 		if err := c.Store.MarkStep(ctx, op.ID, composeRunOrdinal, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
@@ -1304,7 +1379,13 @@ func composeVerdict(services map[string][]composeObservation) (ready bool, pendi
 // waitCompose requires a fresh ready poll started after the hold, within the deploy deadline. Docker events can wake a poll
 // during the hold. A pending observation or failed ps breaks the hold, and malformed output ends the wait immediately.
 func (c *Controller) waitCompose(ctx context.Context, project, dir string, upStarted, deadline time.Time, budget time.Duration) error {
-	pace := newPacer(c.engine(), projectEvents(project))
+	return c.waitComposeServices(ctx, project, dir, nil, upStarted, deadline, budget)
+}
+
+// waitComposeServices is waitCompose for the services in only, or every service when only is nil: a container of any other
+// service is set aside before it is inspected or judged, and its events wake no poll (review S4-F10).
+func (c *Controller) waitComposeServices(ctx context.Context, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
+	pace := newPacer(c.engine(), waitEvents(project, only))
 	defer pace.close()
 	wctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -1327,6 +1408,13 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 			services, perr := parseComposePS(out)
 			if perr != nil {
 				return errComposeUp
+			}
+			if only != nil {
+				for name := range services {
+					if !slices.Contains(only, name) {
+						delete(services, name)
+					}
+				}
 			}
 			ready, pending, failure := composeVerdict(c.observeCompose(wctx, services, upStarted))
 			if failure != "" {

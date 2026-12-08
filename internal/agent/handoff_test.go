@@ -1,0 +1,691 @@
+package agent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
+)
+
+const parkBody = `{"from":"10.0.0.1:7443","to":"10.0.0.2:7443","request_id":"park-1"}`
+
+func noHandoffRow(t *testing.T, s *state.Store) {
+	t.Helper()
+	if h, ok, err := s.Handoff(t.Context()); err != nil || ok {
+		t.Fatalf("handoff row %+v %v %v, want none", h, ok, err)
+	}
+}
+
+func TestHandoffRoutesRefuseAgentTokens(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	for _, tc := range []struct{ method, path, token, body string }{
+		{"GET", "/handoff", apAgentRead, ""},
+		{"GET", "/handoff", apAgentAdmin, ""},
+		{"POST", "/handoff/park", apAgentAdmin, parkBody},
+		{"POST", "/handoff/resume", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"GET", "/handoff/state", apAgentAdmin, ""},
+		{"GET", "/handoff/volumes/demo-lab_data/archive", apAgentAdmin, ""},
+		{"POST", "/handoff/volumes/demo-lab_data/import", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+		{"POST", "/handoff/discard", apAgentAdmin, `{"attempt":"00112233445566ff"}`},
+	} {
+		w := f.call(tc.method, tc.path, tc.token, tc.body)
+		var got struct{ Code, Message string }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusForbidden || got.Message != "an agent token cannot move the environment" {
+			t.Errorf("%s %s = %d %s, want 403 with the fixed refusal", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+	noHandoffRow(t, f.s)
+	f.noOperation()
+}
+
+func TestParkRejectsMalformedAddress(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	for _, addr := range []string{"10.0.0.2", "server:7443", "10.0.0.2:0", "010.0.0.2:7443", "[fe80::1%eth0]:7443", " 10.0.0.2:7443", "10.0.0.2:7443\n"} {
+		for _, body := range []api.HandoffPark{{From: "10.0.0.1:7443", To: addr, RequestID: "p"}, {From: addr, To: "10.0.0.2:7443", RequestID: "p"}} {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := f.call("POST", "/handoff/park", apAdminToken, string(raw))
+			var got struct{ Code, Message string }
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != "invalid move address" {
+				t.Errorf("park %s = %d %s, want 409 invalid move address", raw, w.Code, w.Body)
+			}
+		}
+	}
+	noHandoffRow(t, f.s)
+	f.noOperation()
+}
+
+func TestHandoffQueryRecordsNoTokenUse(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	before, err := f.s.TokenUse(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.call("GET", "/handoff", apAdminToken, "")
+	var got api.HandoffStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("GET handoff = %d %s", w.Code, w.Body)
+	}
+	want := api.HandoffStatus{KeyID: f.s.KeyID(), Caller: api.HandoffCaller{Scope: "admin", Origin: "config"}, Apps: []api.HandoffAppStatus{}, Volumes: []api.HandoffVolumeStatus{}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("status\n got %+v\nwant %+v", got, want)
+	}
+	w = f.call("GET", "/handoff/images", apAdminToken, "")
+	var images api.HandoffImages
+	if err := json.Unmarshal(w.Body.Bytes(), &images); err != nil || w.Code != http.StatusOK || images.Apps == nil || len(images.Apps) != 0 {
+		t.Fatalf("GET handoff/images = %d %s", w.Code, w.Body)
+	}
+	after, err := f.s.TokenUse(t.Context())
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("token use before %v, after %v (%v)", before, after, err)
+	}
+}
+
+// parkAndWait parks through the route and waits for the park operation to end.
+func (f *approvalFixture) parkAndWait() state.Operation {
+	f.t.Helper()
+	w := f.call("POST", "/handoff/park", apAdminToken, parkBody)
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
+		f.t.Fatalf("park = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	op, err := f.s.Operation(context.Background(), accepted.OperationID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return op
+}
+
+func TestResumeFromFailedPark(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	recordAppRelease(t, f.s, "r1", "api", monitoredManifest(""))
+	// The fixture's Docker cannot list containers, so the park stops nothing and fails.
+	if op := f.parkAndWait(); op.Kind != "park" || op.State != "failed" || op.Err != "containers of the environment are still running" {
+		t.Fatalf("park %+v, want it to fail", op)
+	}
+	h, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok || h.Phase != state.HandoffStopping || h.To != "10.0.0.2:7443" {
+		t.Fatalf("handoff %+v %v %v, want stopping", h, ok, err)
+	}
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+h.Attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+	if h, ok, err = f.s.Handoff(t.Context()); err != nil || !ok || h.Phase != state.HandoffRestoring {
+		t.Fatalf("handoff %+v %v %v, want restoring", h, ok, err)
+	}
+	wantMoving(t, "deploy", f.call("POST", "/deploys", apAdminToken, `{"request_id":"after-resume","app":"api"}`),
+		"this environment is being restored after a move; finish it with kedgr migrate --abort")
+	if _, created, err := f.s.Admit(t.Context(), state.Admission{RequestID: "start-api", ActorID: "admin", Kind: "handoff_start", App: "api", PublicRequest: json.RawMessage(`{}`)}); err != nil || !created {
+		t.Fatalf("handoff start after resume: created %v, %v", created, err)
+	}
+}
+
+// POST handoff/images/pull admits the move's pull on its parked target and answers at once with the operation; any other
+// row is refused with fixed text, and only an admin token may ask.
+func TestHandoffPullRoute(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	const attempt = "00112233445566ff"
+	row := state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: attempt, From: "10.0.0.1:7443", To: "10.0.0.2:7443"}
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"attempt":"` + attempt + `","request_id":"pull-1"}`
+	if w := f.call("POST", "/handoff/images/pull", apAdminToken, body); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the move is not waiting for its images here") {
+		t.Fatalf("pull on a source = %d %s", w.Code, w.Body)
+	}
+	row.Side = state.HandoffTarget
+	if err := f.s.SetHandoffForTest(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("POST", "/handoff/images/pull", apDeployToken, body); w.Code != http.StatusForbidden {
+		t.Fatalf("pull with a deploy token = %d %s", w.Code, w.Body)
+	}
+	if w := f.call("POST", "/handoff/images/pull", apAdminToken, `{"attempt":"`+attempt+`","request_id":"pull-1","extra":1}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("pull with an unknown key = %d %s", w.Code, w.Body)
+	}
+	w := f.call("POST", "/handoff/images/pull", apAdminToken, body)
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted {
+		t.Fatalf("pull = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if op, err := f.s.Operation(ctx, accepted.OperationID); err != nil || op.Kind != "handoff_pull" || op.State != "succeeded" {
+		t.Fatalf("pull operation %+v %v, want a succeeded handoff_pull", op, err)
+	}
+}
+
+// A park closes the open sessions without stopping their admission: once the move is given up and the app is back, an
+// interactive session opens again.
+// pinnedWebDocker is the session Docker whose web container runs an image with a registry digest, so a park can pin it.
+type pinnedWebDocker struct{ *sessionDocker }
+
+func (pinnedWebDocker) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return []engine.ComposeContainer{{ID: "c1", Service: "web", State: "running", Number: 1, ImageID: "id-web"}}, nil
+}
+
+// ComposeContainerImages answers that every listed container is still there.
+func (pinnedWebDocker) ComposeContainerImages(_ context.Context, cs []engine.ComposeContainer) ([]engine.ComposeContainer, error) {
+	return cs, nil
+}
+
+func (pinnedWebDocker) InspectImage(_ context.Context, ref string) (engine.Image, error) {
+	return engine.Image{ID: ref, RepoDigests: []string{"ghcr.io/acme/web@sha256:" + strings.Repeat("1", 64)}}, nil
+}
+
+// configOnlyCompose answers `compose config` with a web service and fails every other command.
+type configOnlyCompose struct{}
+
+func (configOnlyCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	if r.Args[0] == "config" {
+		return []byte(`{"services":{"web":{"image":"ghcr.io/acme/web:1"}}}`), nil, nil
+	}
+	return nil, nil, errors.New("compose exited with status 1")
+}
+
+func TestExecAfterParkAndResume(t *testing.T) {
+	f := newSessionFixture(t, false)
+	// The park pins the app, but Compose cannot stop it, so the park fails.
+	f.ctrl.Engine, f.ctrl.Compose = pinnedWebDocker{f.docker}, configOnlyCompose{}
+	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
+	if op := f.parkAndWait(); op.State != "failed" {
+		t.Fatalf("park %+v, want it to fail", op)
+	}
+	if _, _, resp := f.open(apAdminToken, nil, sessionBody); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("session while stopped = %d, want the move's refusal", resp.StatusCode)
+	}
+	h, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("handoff %+v %v %v", h, ok, err)
+	}
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+h.Attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+	if err := f.s.HandoffAppDone(t.Context(), state.Actor{ID: "admin"}, h.Attempt, "web", true); err != nil {
+		t.Fatal(err)
+	}
+	noHandoffRow(t, f.s)
+	if _, _, resp := f.open(apAdminToken, nil, sessionBody); resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("session after the move was given up = %d, want it open", resp.StatusCode)
+	}
+}
+
+func TestDoctorShowsHandoff(t *testing.T) {
+	since := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	completed := state.Handoff{Completion: []byte("sealed"), CompletionAttempt: "00112233445566ff", CompletionFrom: "10.0.0.1:7443", CompletionTo: "10.0.0.2:7443"}
+	for _, tc := range []struct {
+		name string
+		row  state.Handoff
+		apps []state.HandoffApp
+		want string
+	}{
+		{"stopping", state.Handoff{Phase: state.HandoffStopping, Side: state.HandoffSource}, nil,
+			"stopped for a move to 10.0.0.2:7443 since 2026-12-08T09:30:00Z: run kedgr migrate again, or kedgr migrate --abort"},
+		{"parked source", state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource}, nil,
+			"stopped for a move to 10.0.0.2:7443 since 2026-12-08T09:30:00Z: run kedgr migrate again, or kedgr migrate --abort"},
+		{"moved", state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource}, nil,
+			"moved to 10.0.0.2:7443: run kedgr migrate again to finish the move on the new server"},
+		{"moved with its completion", state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource, Completion: completed.Completion,
+			CompletionAttempt: completed.CompletionAttempt, CompletionFrom: completed.CompletionFrom, CompletionTo: completed.CompletionTo}, nil,
+			"moved to 10.0.0.2:7443, which has taken over: remove this copy with kedgr migrate --cleanup"},
+		{"cleared", state.Handoff{Phase: state.HandoffCleared, Side: state.HandoffSource}, nil,
+			"moved to 10.0.0.2:7443; its volumes here were removed: run kedgr migrate --cleanup to finish removing it"},
+		{"restoring", state.Handoff{Phase: state.HandoffRestoring, Side: state.HandoffSource}, nil,
+			"restoring after a stopped move: run kedgr migrate --abort to finish starting the apps"},
+		{"parked target", state.Handoff{Phase: state.HandoffParked, Side: state.HandoffTarget}, nil,
+			"a copy arriving from 10.0.0.1:7443: run kedgr migrate again to finish the move"},
+		{"arrived with an app to start", state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget},
+			[]state.HandoffApp{{Name: "api", Done: true}, {Name: "web", Ordinal: 1}},
+			"arrived from 10.0.0.1:7443; starting the apps: run kedgr migrate again to finish"},
+		{"arrived with every app started", state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget},
+			[]state.HandoffApp{{Name: "api", Done: true}}, ""},
+		{"no move", state.Handoff{}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalFixture(t, false, nil)
+			if tc.row.Phase != "" {
+				tc.row.Attempt, tc.row.From, tc.row.To, tc.row.Since = "00112233445566ff", "10.0.0.1:7443", "10.0.0.2:7443", since
+				if err := f.s.SetHandoffForTest(t.Context(), tc.row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, a := range tc.apps {
+				if err := f.s.SetHandoffAppForTest(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := f.call("GET", "/doctor", apReadToken, "")
+			var report api.DoctorReport
+			if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != http.StatusOK {
+				t.Fatalf("doctor = %d %s", w.Code, w.Body)
+			}
+			var rows []api.Check
+			for _, c := range report.Checks {
+				if c.Name == "handoff" {
+					rows = append(rows, c)
+				}
+			}
+			switch {
+			case tc.want == "" && len(rows) != 0:
+				t.Fatalf("handoff rows %+v, want none", rows)
+			case tc.want != "" && (len(rows) != 1 || rows[0].Detail != tc.want || rows[0].OK || rows[0].Critical):
+				t.Fatalf("handoff rows %+v, want one, not OK and not critical, reading %q", rows, tc.want)
+			}
+		})
+	}
+}
+
+// TestWorkersRestartAfterResume parks and resumes a running environment in one process: the park stops the scheduler of
+// the volume backups and the one of the state backups, and the resume starts both again. The resume's client goes away
+// right after the transition commits; the workers start all the same, with no other request.
+func TestWorkersRestartAfterResume(t *testing.T) {
+	sh, c := runtimeConfig(t)
+	c.Tokens = append(c.Tokens, Token{Name: "alice", Digest: Digest(apAdminToken), Scope: "admin"})
+	r, err := OpenRuntime(sh, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordAppRelease(t, r.deployment.Store, "r1", "api", monitoredManifest(""))
+	// Each scheduler reads the manifest on every tick while it runs. The volume scheduler reads it again a second later when
+	// nothing is deployed; the state scheduler reads it once a minute, so its clock moves a minute on every tick.
+	looked := make(chan string, 64)
+	look := func(name string) func(context.Context) (manifest.Manifest, error) {
+		return func(context.Context) (manifest.Manifest, error) {
+			select {
+			case looked <- name:
+			default:
+			}
+			return manifest.Manifest{}, sql.ErrNoRows
+		}
+	}
+	r.backups.Scheduler.Manifest = look("volumes")
+	r.backups.StateScheduler.Manifest = look("state")
+	var minutes atomic.Int64
+	r.backups.StateScheduler.Now = func() time.Time {
+		return time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC).Add(time.Duration(minutes.Add(1)) * time.Minute)
+	}
+	if err := r.Start(context.Background()); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closedRuntime(t, r) })
+	waitLooks := func(when string) {
+		t.Helper()
+		seen := map[string]bool{}
+		watchdog := time.After(30 * time.Second)
+		for !seen["volumes"] || !seen["state"] {
+			select {
+			case name := <-looked:
+				seen[name] = true
+			case <-watchdog:
+				t.Fatalf("%s: schedulers seen %v, want both running", when, seen)
+			}
+		}
+	}
+	running := func() bool {
+		r.service.mu.Lock()
+		defer r.service.mu.Unlock()
+		return r.service.cancel != nil
+	}
+	waitLooks("at start")
+	changed := r.deployment.HandoffChanged
+	call := func(method, path, body string) *http.Response {
+		t.Helper()
+		ctx, gone := context.WithCancel(context.Background())
+		defer gone()
+		r.deployment.HandoffChanged = changed
+		if path == "/handoff/resume" {
+			r.deployment.HandoffChanged = func(ctx context.Context) {
+				gone() // the client disconnects once the transition has committed
+				changed(ctx)
+			}
+		}
+		req := httptest.NewRequestWithContext(ctx, method, "/v1/projects/demo/environments/lab"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+apAdminToken)
+		w := httptest.NewRecorder()
+		r.Handler.ServeHTTP(w, req)
+		return w.Result()
+	}
+	if res := call("POST", "/handoff/park", parkBody); res.StatusCode != http.StatusAccepted {
+		t.Fatalf("park = %d", res.StatusCode)
+	}
+	if running() {
+		t.Fatal("the service workers still run after the park was admitted")
+	}
+	drained, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := r.deployment.Drain(drained); err != nil {
+		t.Fatal(err)
+	}
+	for len(looked) > 0 {
+		<-looked // what the schedulers read before they stopped
+	}
+	h, ok, err := r.deployment.Store.Handoff(t.Context())
+	if err != nil || !ok {
+		t.Fatalf("handoff %+v %v %v", h, ok, err)
+	}
+	if res := call("POST", "/handoff/resume", `{"attempt":"`+h.Attempt+`"}`); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("resume = %d", res.StatusCode)
+	}
+	if !running() {
+		t.Fatal("the service workers do not run after the resume")
+	}
+	waitLooks("after the resume")
+}
+
+// Applied releases whose dependencies form a cycle cannot move: the status answers with the fixed refusal, not as if the
+// apps could not be read.
+func TestHandoffStatusRefusesADependencyCycle(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	// Each release was checked with the other app present; the store keeps only the applied app's own entry.
+	for app, dep := range map[string]string{"a": "b", "b": "a"} {
+		op, _, err := f.s.Admit(t.Context(), state.Admission{RequestID: "cycle-" + app, ActorID: "ci", Kind: "deploy", App: app, PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := `{"project":"demo","apps":{"` + app + `":{"kind":"image","image":"ghcr.io/acme/` + app + `","depends_on":["` + dep + `"],"roles":{"web":{}}}}}`
+		if err = f.s.Finish(t.Context(), op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: app, Manifest: []byte(m)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := f.call("GET", "/handoff", apAdminToken, "")
+	var got struct{ Code, Message string }
+	want := "apps a, b cannot be ordered because of a dependency cycle; deploy them so their dependencies form no cycle, then run kedgr migrate again"
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != want {
+		t.Fatalf("GET handoff = %d %s, want 409 %q", w.Code, w.Body, want)
+	}
+}
+
+// moveInventoryEngine is planEngine with the Docker reads of a move's inventory: it holds the named volumes and runs no container.
+type moveInventoryEngine struct {
+	planEngine
+	volumes map[string]bool
+	// info is what Docker answers for a volume it holds, when it is not a plain local volume without labels.
+	info map[string]engine.VolumeInfo
+}
+
+func (e moveInventoryEngine) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	if !e.volumes[name] {
+		return engine.VolumeInfo{}, &engine.StatusError{Code: 404}
+	}
+	if v, ok := e.info[name]; ok {
+		return v, nil
+	}
+	return engine.VolumeInfo{Driver: "local", CreatedAt: "2026-01-02T03:04:05Z"}, nil
+}
+
+func (e moveInventoryEngine) VolumeExists(_ context.Context, name string) (bool, error) {
+	return e.volumes[name], nil
+}
+
+func (moveInventoryEngine) ProjectVolumes(context.Context, string) ([]string, error) { return nil, nil }
+
+func (moveInventoryEngine) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return nil, nil
+}
+
+func (moveInventoryEngine) InventoryContainers(context.Context) ([]engine.InventoryContainer, error) {
+	return nil, nil
+}
+
+func handoffStatus(t *testing.T, f *approvalFixture) api.HandoffStatus {
+	t.Helper()
+	w := f.call("GET", "/handoff", apAdminToken, "")
+	var got api.HandoffStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("GET handoff = %d %s", w.Code, w.Body)
+	}
+	return got
+}
+
+func volumeManifest(volumes ...string) string {
+	raw, _ := json.Marshal(volumes) //nolint:errcheck // A string slice always encodes.
+	return `{"project":"demo","network":"demo","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","roles":{"web":{"volumes":` + string(raw) + `}}}}}`
+}
+
+// Whenever a new move can begin, the status shows what it would take, read live: the applied releases and the volumes
+// Docker holds for them. A sealed arrival keeps its completion facts, but not the earlier move's apps and volumes.
+func TestHandoffStatusReadsTheInventoryOfANewMove(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	mie := moveInventoryEngine{volumes: map[string]bool{"demo-lab_data": true, "demo-lab_cache": true}}
+	f.ctrl.Engine, f.ctrl.Hosts = mie, hostOf(mie)
+	recordAppRelease(t, f.s, "r1", "api", volumeManifest("data:/data"))
+	got := handoffStatus(t, f)
+	if len(got.Apps) != 1 || got.Apps[0].Name != "api" || !reflect.DeepEqual(got.Volumes, []api.HandoffVolumeStatus{{Name: "demo-lab_data", Movable: true}}) {
+		t.Fatalf("first move: apps %+v volumes %+v, want api with demo-lab_data", got.Apps, got.Volumes)
+	}
+
+	// The environment arrived here in an earlier move, which the target sealed, and changed since.
+	const attempt = "00112233445566aa"
+	sealed := state.Handoff{Phase: state.HandoffArrived, Side: state.HandoffTarget, Attempt: attempt, From: "10.0.0.9:7443", To: "10.0.0.1:7443",
+		Since: time.Now(), Completion: []byte("sealed"), CompletionAttempt: attempt, CompletionFrom: "10.0.0.9:7443", CompletionTo: "10.0.0.1:7443"}
+	if err := f.s.SetHandoffForTest(t.Context(), sealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetHandoffAppForTest(t.Context(), state.HandoffApp{Name: "legacy", Release: 999, Done: true}); err != nil {
+		t.Fatal(err)
+	}
+	recordAppRelease(t, f.s, "r2", "api", volumeManifest("data:/data", "cache:/cache"))
+	current, err := f.s.Applied(t.Context(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = handoffStatus(t, f)
+	if got.Phase != string(state.HandoffArrived) || got.Side != string(state.HandoffTarget) || got.Attempt != attempt || !got.Completed {
+		t.Fatalf("second move: row %+v, want the sealed arrival's facts", got)
+	}
+	if len(got.Apps) != 1 || got.Apps[0].Name != "api" || got.Apps[0].Release != current.ID {
+		t.Fatalf("second move: apps %+v, want api at release %d", got.Apps, current.ID)
+	}
+	want := []api.HandoffVolumeStatus{{Name: "demo-lab_cache", Movable: true}, {Name: "demo-lab_data", Movable: true}}
+	if !reflect.DeepEqual(got.Volumes, want) {
+		t.Fatalf("second move: volumes %+v, want %+v", got.Volumes, want)
+	}
+}
+
+// GET handoff lists every claimed volume Docker holds: those a park would record as movable, and those a move leaves where
+// they are with their fixed reason (amendments A9-1, A9-2). The rule reads each volume, not the Compose files or the claims.
+func TestHandoffStatusListsVolumesThatStay(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	mine := map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab"}
+	f.ctrl.Engine = moveInventoryEngine{
+		volumes: map[string]bool{"demo-lab_data": true, "demo-lab_cache": true, "restored": true, "restored-bind": true, "team-shared": true},
+		info: map[string]engine.VolumeInfo{
+			// The image app's derived name, made by a Compose project: not the app's.
+			"demo-lab_cache": {Driver: "local", Labels: map[string]string{"com.docker.compose.project": "demo-lab"}},
+			"restored":       {Driver: "local", Labels: mine},
+			"restored-bind":  {Driver: "local", Labels: mine, Options: map[string]string{"type": "none", "o": "bind", "device": "/srv/data"}},
+		},
+	}
+	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
+	recordAppRelease(t, f.s, "r1", "api", volumeManifest("data:/data", "cache:/cache"))
+	var claims []state.Claim
+	for _, name := range []string{"restored", "restored-bind", "team-shared"} {
+		claims = append(claims, state.Claim{Kind: state.ClaimVolume, Name: name})
+	}
+	if err := f.s.AddClaims(t.Context(), claims); err != nil {
+		t.Fatal(err)
+	}
+	got := handoffStatus(t, f)
+	want := []api.HandoffVolumeStatus{
+		{Name: "demo-lab_cache", Reason: "created outside this environment"},
+		{Name: "demo-lab_data", Movable: true},
+		{Name: "restored", Movable: true},
+		{Name: "restored-bind", Reason: "bind-backed"},
+		{Name: "team-shared", Reason: "created outside this environment"},
+	}
+	if !reflect.DeepEqual(got.Volumes, want) {
+		t.Fatalf("volumes\n got %+v\nwant %+v", got.Volumes, want)
+	}
+	// After the park the volumes that stay are still on this server, so they are still listed with their reasons, beside
+	// the recorded ones (review S2-F23).
+	if op := f.parkAndWait(); op.State != "succeeded" {
+		t.Fatalf("park %+v, want it to succeed", op)
+	}
+	if got = handoffStatus(t, f); got.Phase != string(state.HandoffParked) || !reflect.DeepEqual(got.Volumes, want) {
+		t.Fatalf("after the park: phase %s, volumes %+v, want %+v", got.Phase, got.Volumes, want)
+	}
+}
+
+// parkWith parks through the route under requestID and counts the phase changes the park reports to the runtime.
+func (f *approvalFixture) parkWith(requestID string, changes *atomic.Int32) *httptest.ResponseRecorder {
+	f.t.Helper()
+	f.ctrl.HandoffChanged = func(context.Context) { changes.Add(1) }
+	return f.call("POST", "/handoff/park", apAdminToken, `{"from":"10.0.0.1:7443","to":"10.0.0.2:7443","request_id":"`+requestID+`"}`)
+}
+
+// A request id that belongs to another operation is refused before the environment closes: no move is recorded and the
+// workers are not stopped.
+func TestParkRefusesAnotherRequestsID(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	recordAppRelease(t, f.s, "r1", "api", monitoredManifest(""))
+	var changes atomic.Int32
+	w := f.parkWith("r1-api", &changes)
+	var got struct{ Code, Message string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != "the request id belongs to another request" {
+		t.Fatalf("park = %d %s, want 409 for the deploy's request id", w.Code, w.Body)
+	}
+	noHandoffRow(t, f.s)
+	if n := changes.Load(); n != 0 {
+		t.Fatalf("the park reported %d phase changes, want none", n)
+	}
+}
+
+// A park's request id is bound to its move. Resent during that move it answers the operation it admitted; resent after the
+// move was given up, it is refused before a new move is recorded.
+func TestParkRequestIDBelongsToItsMove(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	// The fixture's Docker cannot list containers, so the park fails and the move stays stopping.
+	first := f.parkAndWait()
+	var changes atomic.Int32
+	w := f.parkWith("park-1", &changes)
+	var accepted api.OperationAccepted
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || w.Code != http.StatusAccepted || accepted.OperationID != first.ID {
+		t.Fatalf("resent park = %d %s, want the first park %s", w.Code, w.Body, first.ID)
+	}
+	h, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok || h.Phase != state.HandoffStopping {
+		t.Fatalf("handoff %+v %v %v, want stopping", h, ok, err)
+	}
+	// The environment has no app, so resuming ends the move.
+	if w := f.call("POST", "/handoff/resume", apAdminToken, `{"attempt":"`+h.Attempt+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", w.Code, w.Body)
+	}
+	noHandoffRow(t, f.s)
+	changes.Store(0)
+	w = f.parkWith("park-1", &changes)
+	var got struct{ Code, Message string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusConflict || got.Message != "the request id belongs to another request" {
+		t.Fatalf("park after the abort = %d %s, want 409 for the earlier move's request id", w.Code, w.Body)
+	}
+	noHandoffRow(t, f.s)
+	if n := changes.Load(); n != 0 {
+		t.Fatalf("the refused park reported %d phase changes, want none", n)
+	}
+	// Resent while a later move of the same addresses is stopping, it is not that move's park either.
+	if w = f.parkWith("park-2", &changes); w.Code != http.StatusAccepted {
+		t.Fatalf("second park = %d %s", w.Code, w.Body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := f.ctrl.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w = f.parkWith("park-1", &changes); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the request id belongs to another request") {
+		t.Fatalf("park-1 during the second move = %d %s, want 409", w.Code, w.Body)
+	}
+}
+
+// A retry of a stopping move under a fresh request id names both of the move's addresses. One with another source is refused
+// before anything is admitted, so no operation binds that source to the move (review F21).
+func TestParkRetryWithAnotherSourceAdmitsNothing(t *testing.T) {
+	f := newApprovalFixture(t, false, nil)
+	// The fixture's Docker cannot list containers, so the park fails and the move stays stopping.
+	f.parkAndWait()
+	before, ok, err := f.s.Handoff(t.Context())
+	if err != nil || !ok || before.Phase != state.HandoffStopping {
+		t.Fatalf("handoff %+v %v %v, want stopping", before, ok, err)
+	}
+	w := f.call("POST", "/handoff/park", apAdminToken, `{"from":"10.0.0.3:7443","to":"10.0.0.2:7443","request_id":"park-2"}`)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("park from another source = %d %s, want 409", w.Code, w.Body)
+	}
+	if op, err := f.s.OperationForRequest(t.Context(), "park-2"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("operation for the refused park = %+v, %v, want none", op, err)
+	}
+	if after, ok, err := f.s.Handoff(t.Context()); err != nil || !ok || !reflect.DeepEqual(after, before) {
+		t.Fatalf("handoff after the refusal = %+v %v %v, want %+v", after, ok, err, before)
+	}
+}
+
+// A runtime that boots with its environment parked still cleans up after the process before it: it removes the backup
+// helper container that process left and records its interrupted backup as failed. The service workers stay stopped.
+func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
+	sh, c := runtimeConfig(t)
+	r, err := OpenRuntime(sh, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	s := r.deployment.Store
+	// The backup started before the move: a parked environment admits none.
+	if _, err := s.StartBackup(ctx, state.BackupRun{Backup: "nightly", App: "api", Volume: "data", Destination: "s3", ObjectKey: "nightly/1",
+		Trigger: "manual", Started: time.Now()}); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	if err := s.SetHandoffForTest(ctx, state.Handoff{Phase: state.HandoffParked, Side: state.HandoffSource, Attempt: "00112233445566ff",
+		From: "10.0.0.1:7443", To: "10.0.0.2:7443", Since: time.Now()}); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	docker := newFakeArchiveEngine()
+	docker.inventory = []engine.InventoryContainer{
+		{ID: "left-archive", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "archive"}},
+	}
+	r.backups.Runner.Archiver.Engine = docker
+	if err := r.Start(context.Background()); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closedRuntime(t, r) })
+	docker.mu.Lock()
+	removed := slices.Clone(docker.removedC)
+	docker.mu.Unlock()
+	if !slices.Equal(removed, []string{"left-archive"}) {
+		t.Fatalf("removed containers %v, want the leftover archive helper", removed)
+	}
+	runs, err := s.BackupRuns(ctx, "nightly", 10)
+	if err != nil || len(runs) != 1 || runs[0].Status != "failed" || runs[0].Detail != state.AbandonedBackupDetail {
+		t.Fatalf("backup runs %+v %v, want the interrupted run failed", runs, err)
+	}
+	r.service.mu.Lock()
+	running := r.service.cancel != nil
+	r.service.mu.Unlock()
+	if running {
+		t.Fatal("the service workers run while the environment is parked")
+	}
+}

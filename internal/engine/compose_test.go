@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -254,11 +255,14 @@ func TestComposeContainersQueryTheProjectLabel(t *testing.T) {
 		if r.URL.Path != "/v1.44/containers/json" || r.URL.Query().Get("all") != "1" || !strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.project=shop-db") {
 			t.Errorf("request %s %s", r.URL.Path, r.URL.RawQuery)
 		}
-		return response(200, `[{"Id":"abc123","Labels":{"com.docker.compose.service":"db","com.docker.compose.config-hash":"hash-1","com.docker.compose.oneoff":"False"}},{"Id":"def456","Labels":{"com.docker.compose.service":"db","com.docker.compose.oneoff":"True"}}]`), nil
+		return response(200, `[{"Id":"abc123","ImageID":"sha256:0123","Labels":{"com.docker.compose.service":"db","com.docker.compose.config-hash":"hash-1","com.docker.compose.oneoff":"False"}},{"Id":"def456","Labels":{"com.docker.compose.service":"db","com.docker.compose.oneoff":"True"}}]`), nil
 	})
 	got, err := e.ComposeContainers(context.Background(), "shop-db")
 	if err != nil || len(got) != 2 {
 		t.Fatalf("containers %+v: %v", got, err)
+	}
+	if got[0].ImageID != "sha256:0123" || got[1].ImageID != "" {
+		t.Fatalf("image ids %q %q", got[0].ImageID, got[1].ImageID)
 	}
 	if got[0].ID != "abc123" || got[0].Service != "db" || got[0].ConfigHash != "hash-1" || got[0].OneOff {
 		t.Fatalf("first container %+v", got[0])
@@ -296,7 +300,7 @@ func TestInspectVolumeReadsDriverOptionsAndLabels(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/v1.44/volumes/shop-db_data":
-			return response(200, `{"Name":"shop-db_data","Driver":"local","Options":{"type":"tmpfs"},"Labels":{"backup.retention":"weekly","com.docker.compose.project":"shop-db"}}`), nil
+			return response(200, `{"Name":"shop-db_data","Driver":"local","CreatedAt":"2026-12-01T10:00:00Z","Options":{"type":"tmpfs"},"Labels":{"backup.retention":"weekly","com.docker.compose.project":"shop-db"}}`), nil
 		case "/v1.44/volumes/shop-db_new":
 			return response(404, `{"message":"no such volume"}`), nil
 		}
@@ -304,7 +308,8 @@ func TestInspectVolumeReadsDriverOptionsAndLabels(t *testing.T) {
 	})
 	got, err := e.InspectVolume(context.Background(), "shop-db_data")
 	if err != nil || got.Driver != "local" || got.Options["type"] != "tmpfs" || len(got.Options) != 1 ||
-		got.Labels["backup.retention"] != "weekly" || got.Labels["com.docker.compose.project"] != "shop-db" || len(got.Labels) != 2 {
+		got.Labels["backup.retention"] != "weekly" || got.Labels["com.docker.compose.project"] != "shop-db" || len(got.Labels) != 2 ||
+		got.CreatedAt != "2026-12-01T10:00:00Z" {
 		t.Fatalf("volume %+v: %v", got, err)
 	}
 	var status *StatusError
@@ -515,5 +520,38 @@ func TestInspectImageContentAsksForManifestsFromAPI148(t *testing.T) {
 	var status *StatusError
 	if _, err := missing.InspectImageContent(context.Background(), "gone:1"); !errors.As(err, &status) || status.Code != 404 {
 		t.Fatalf("missing image: %v, want the 404", err)
+	}
+}
+
+// The image a Compose container was created with is read from each container's inspect, Config.Image, never from the
+// container list, whose Image can be an image ID or a shortened name (amendments A6-3, A7-n). A container that is gone by
+// the time it is inspected counts as having no container.
+func TestComposeContainerImagesReadConfigImage(t *testing.T) {
+	const pin = "registry.example/shop/notes@sha256:" + "20f8000000000000000000000000000000000000000000000000000000a411"
+	var paths []string
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/v1.44/containers/abc123/json":
+			return response(200, `{"Id":"abc123","Image":"sha256:0123","Config":{"Image":"`+pin+`"}}`), nil
+		case "/v1.44/containers/def456/json":
+			return response(404, `{"message":"No such container"}`), nil
+		}
+		return response(500, `{}`), nil
+	})
+	in := []ComposeContainer{{ID: "abc123", Service: "notes"}, {ID: "def456", Service: "keep"}}
+	got, err := e.ComposeContainerImages(context.Background(), in)
+	if err != nil || len(got) != 1 || got[0].ID != "abc123" || got[0].Service != "notes" || got[0].Image != pin {
+		t.Fatalf("containers %+v: %v, want only abc123 with its pin", got, err)
+	}
+	if in[0].Image != "" {
+		t.Fatal("the caller's list was changed")
+	}
+	if want := []string{"/v1.44/containers/abc123/json", "/v1.44/containers/def456/json"}; !slices.Equal(paths, want) {
+		t.Fatalf("requests %v, want one inspect per container", paths)
+	}
+	failing := fakeEngine(func(*http.Request) (*http.Response, error) { return response(500, `{}`), nil })
+	if _, err = failing.ComposeContainerImages(context.Background(), in); err == nil {
+		t.Fatal("a failed inspect counted as a container that is gone")
 	}
 }

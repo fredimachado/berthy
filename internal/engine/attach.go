@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 )
 
 // stderrKept is how much of a container's stderr Attach keeps.
@@ -175,10 +176,16 @@ func (e *daemon) CreateVolume(ctx context.Context, name string, labels map[strin
 }
 
 // RemoveVolume removes the named volume. Docker refuses a volume that a container uses.
+// volumeRemoveLimit bounds a volume removal. Docker answers once the volume's data is deleted, which for a large volume
+// takes longer than the pooled client's cap.
+const volumeRemoveLimit = 2 * time.Minute
+
 func (e *daemon) RemoveVolume(ctx context.Context, name string) error {
 	p, err := pathID(name)
 	if err != nil {
 		return err
 	}
-	return e.jsonRequest(ctx, "DELETE", "/volumes/"+p, nil, nil, nil)
+	ctx, cancel := context.WithTimeout(ctx, volumeRemoveLimit)
+	defer cancel()
+	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/volumes/"+p, nil, nil, nil, volumeMutationDeadline)
 }

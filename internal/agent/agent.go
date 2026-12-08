@@ -488,6 +488,9 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	if deployment != nil && deployment.Store != nil {
 		keyID = deployment.Store.KeyID()
 		checks = append(checks, lockCheck(ctx, deployment.Store, time.Now()))
+		if check, ok := handoffDoctorCheck(ctx, deployment.Store); ok {
+			checks = append(checks, check)
+		}
 		if check, ok := stateKeyCheck(deployment.Store); ok {
 			checks = append(checks, check)
 		}
@@ -537,7 +540,11 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 func writeAPIError(w http.ResponseWriter, err error) {
 	var public *api.Error
 	if !errors.As(err, &public) {
-		public = api.OperationFailure("operation unavailable or invalid", err)
+		if refusal, ok := handoffRefusal(err); ok {
+			public = refusal
+		} else {
+			public = api.OperationFailure("operation unavailable or invalid", err)
+		}
 	}
 	w.WriteHeader(public.Status)
 	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.

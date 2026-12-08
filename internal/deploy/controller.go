@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -41,6 +42,55 @@ type Request struct {
 	// it, and it is not in the request hash.
 	recordTag string
 	rollback  bool
+
+	// move binds a park admission to its move: the attempt and the addresses are in the request hash, so a park's request
+	// id resent for another move is another request. It is unexported, so it is not public and not persisted.
+	move string
+
+	// handoffServices and handoffPins make a rollback a handoff start (plan-39 slice 4, R5-1, R6-1, A6-6). The run starts
+	// only handoffServices, the app's services that had a container at park, sorted, with up --no-deps --pull never; an
+	// override sets the image of each such service that has no container now, or one an earlier override made, to its pin
+	// in handoffPins. handoffServices is non-nil for a handoff start, even when no service had a container. Only the
+	// handoff start sets them, after its own checks; they are unexported, so they are not public, not in the request hash
+	// and not persisted.
+	handoffServices []string
+	handoffPins     map[string]string
+}
+
+// forHandoff returns req as a handoff start of an app whose park recorded pins: one per service that had a container.
+func (req Request) forHandoff(pins map[string]string) Request {
+	req.handoffServices = sortedKeys(pins)
+	if req.handoffServices == nil {
+		req.handoffServices = []string{}
+	}
+	req.handoffPins = maps.Clone(pins)
+	return req
+}
+
+// ForMove returns req as the park of the move attempt from from to to. Only Controller.Park sets it.
+func (req Request) ForMove(attempt, from, to string) Request {
+	req.move = attempt + "\x00" + from + "\x00" + to
+	return req
+}
+
+// requestSum is the hash that makes a resent request the same request: everything but its id and dry run, with the
+// connector app of an ingress admission and the move of a park.
+func requestSum(req Request) ([32]byte, error) {
+	// An ingress admission records the connector app before hashing the request.
+	hashReq := req
+	if hashReq.Kind == "ingress" {
+		hashReq.App = manifest.ConnectorAppName
+	}
+	hashReq.RequestID = ""
+	hashReq.DryRun = false
+	encoded, err := json.Marshal(hashReq)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if req.move != "" {
+		encoded = append(append(encoded, 0), req.move...)
+	}
+	return sha256.Sum256(encoded), nil
 }
 
 // InRun returns req as an admission of the deploy run r. Only the agent route that read the run from its client sets it.
@@ -146,6 +196,11 @@ type Controller struct {
 	// Reacher opens a connection to a role's port on the shared network, for the check at the end of a deploy. Nil: the
 	// deploy does not check the network.
 	Reacher Reacher
+	// HandoffChanged is told when a move changes the handoff phase, so the agent starts or stops its service workers to
+	// match. Nil: nobody is told.
+	HandoffChanged func(context.Context)
+	// DropProbeHelper removes the overlay probe helper for a park, whatever its lease. Nil: there is none to remove.
+	DropProbeHelper func(context.Context) error
 	// Outside makes the requests of the outside check, which asks each hostname a role publishes. Nil: a client with the
 	// default timeout. Tests set it.
 	Outside *http.Client
@@ -501,24 +556,24 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 	if req.AllowRecreate && !actor.Admin {
 		return state.Operation{}, false, errAllowRecreateAdmin
 	}
-	// An ingress admission records the connector app before hashing the request.
-	hashReq := req
-	if hashReq.Kind == "ingress" {
-		hashReq.App = manifest.ConnectorAppName
+	if (req.Kind == "park" || req.Kind == handoffPullKind) && !actor.Admin {
+		return state.Operation{}, false, errors.New("administrator required")
 	}
-	hashReq.RequestID = ""
-	hashReq.DryRun = false
-	encoded, err := json.Marshal(hashReq)
+	sum, err := requestSum(req)
 	if err != nil {
 		return state.Operation{}, false, err
 	}
-	sum := sha256.Sum256(encoded)
 	if c.Store != nil {
 		op, err := c.Store.AdmissionForRequest(ctx, req.RequestID, actor.ID, sum)
 		if err == nil {
 			return op, false, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
+			return state.Operation{}, false, err
+		}
+		// A handoff refuses what it does not admit before any check that needs a manifest or Docker; Store.Admit refuses
+		// it again in its own transaction.
+		if err := c.Store.AdmissionGate(ctx, req.Kind); err != nil {
 			return state.Operation{}, false, err
 		}
 	}
@@ -721,6 +776,14 @@ func (c *Controller) Recover(ctx context.Context) error {
 	}
 	if op.Kind == restoreKind && op.State == "running" {
 		return c.recoverRestore(ctx, op, intents)
+	}
+	if op.Kind == "park" && op.State == "running" {
+		// A park changes nothing it cannot do again: the move's next run parks again from the recorded list.
+		return c.finishRecovery(ctx, op, state.Outcome{State: "failed", Err: string(errParkInterrupted)})
+	}
+	if op.Kind == handoffPullKind && op.State == "running" {
+		// A pull changes nothing but the images Docker holds: the move's next run pulls again what is not marked pulled.
+		return c.finishRecovery(ctx, op, state.Outcome{State: "failed", Err: string(errPullInterrupted)})
 	}
 	before, after := recordedSchema(op, intents)
 	reason := ""
