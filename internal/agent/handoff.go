@@ -18,7 +18,6 @@ import (
 	"kedgr/internal/state"
 )
 
-
 // fileTokens is the configuration file's tokens, as a park carries them to the server the environment moves to.
 func fileTokens(tokens []Token) []state.FileToken {
 	out := make([]state.FileToken, 0, len(tokens))
