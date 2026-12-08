@@ -271,6 +271,13 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 1
 		}
 		logger := f.NewLogger(errout)
+		// The registered servers are read before the agent listens: an agent that cannot read them does not serve without
+		// them.
+		remotes, err := agent.ReadServers(context.Background(), f.Cluster)
+		if err != nil {
+			logger.Error("cannot read registered servers")
+			return 1
+		}
 		ln, err := net.Listen("tcp", f.Listen)
 		if err != nil {
 			logger.Error(listenFailure(f.Listen, err))
@@ -287,7 +294,11 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			log("cannot read server hostname")
 			return 1
 		}
-		eng := engine.New(f.DockerSocket, serverName, nil)
+		eng := engine.New(f.DockerSocket, serverName, remotes)
+		// Each remote host holds its own copy of its token.
+		for _, r := range remotes {
+			clear(r.Token)
+		}
 		// The one reader of Docker's event feed. It wakes the monitor and the rollouts early; their own reads still decide.
 		events := engine.NewEventHub(eng)
 		eventsDone := make(chan struct{})
