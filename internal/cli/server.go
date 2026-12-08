@@ -15,13 +15,22 @@ import (
 const serverUsage = "usage: server list -e ENV [--json]"
 
 // printServers prints the servers of the agent's cluster as a table, or as indented JSON when asJSON is set. The agent's own
-// server shows its role as "manager (agent)".
+// server shows its role as "manager (agent)". An answer that is not a list of objects, each with a name, prints nothing in
+// either format.
 func printServers(out, errout io.Writer, body []byte, asJSON bool) int {
-	var servers []api.Server
+	var records []json.RawMessage
 	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '[' || json.Unmarshal(body, &servers) != nil {
+	if len(trimmed) == 0 || trimmed[0] != '[' || json.Unmarshal(body, &records) != nil {
 		fmt.Fprintln(errout, "invalid agent response")
 		return 1
+	}
+	servers := make([]api.Server, len(records))
+	for i, record := range records {
+		record = bytes.TrimSpace(record)
+		if len(record) == 0 || record[0] != '{' || json.Unmarshal(record, &servers[i]) != nil || servers[i].Name == "" {
+			fmt.Fprintln(errout, "invalid agent response")
+			return 1
+		}
 	}
 	if asJSON {
 		var pretty bytes.Buffer

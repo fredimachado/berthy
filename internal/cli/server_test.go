@@ -71,14 +71,18 @@ func TestServerListMarksTerminalControlInCells(t *testing.T) {
 	}
 }
 
+// TestServerListRefusesAnInvalidAnswer checks both formats: an answer that is not a list of named servers prints nothing.
 func TestServerListRefusesAnInvalidAnswer(t *testing.T) {
-	for _, body := range []string{`{}`, `[1]`, `not json`} {
+	for _, body := range []string{`{}`, `[1]`, `not json`, `[null]`, `[{}]`, `[{"name":""}]`, `[{"name":"a"},null]`} {
 		agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
-		code, _, errs := runCLI("server", "list", "-e", "dev", "--config", ingressCLIConfig(t, agent.URL))
-		agent.Close()
-		if code != 1 || !strings.Contains(errs, "invalid agent response") {
-			t.Errorf("%s: exit %d, stderr %q", body, code, errs)
+		cfg := ingressCLIConfig(t, agent.URL)
+		for _, format := range [][]string{nil, {"--json"}} {
+			code, out, errs := runCLI(append([]string{"server", "list", "-e", "dev", "--config", cfg}, format...)...)
+			if code != 1 || out != "" || !strings.Contains(errs, "invalid agent response") {
+				t.Errorf("%s %v: exit %d, stdout %q, stderr %q", body, format, code, out, errs)
+			}
 		}
+		agent.Close()
 	}
 }
 
