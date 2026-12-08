@@ -81,6 +81,14 @@ func (f *fakeMoveAgent) requests() []string {
 	return append([]string(nil), f.calls...)
 }
 
+// locked runs fn under the fake's lock. A handler that drops its answer writes nothing the client reads after its last
+// change, so only the lock orders that change before a test's access to the fake.
+func (f *fakeMoveAgent) locked(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
 func (f *fakeMoveAgent) app(name string) *api.HandoffAppStatus {
 	for i := range f.row.Apps {
 		if f.row.Apps[i].Name == name {
@@ -394,7 +402,7 @@ func (f *fakeMoveAgent) park(w http.ResponseWriter, from, to, requestID string) 
 		f.operation(w, "park", "", requestID, true)
 		return
 	}
-	if row.Phase != "" && !(row.Phase == "arrived" && row.Completed) {
+	if row.Phase != "" && (row.Phase != "arrived" || !row.Completed) {
 		refuse(w, http.StatusConflict, "a move is under way")
 		return
 	}

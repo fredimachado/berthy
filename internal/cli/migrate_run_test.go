@@ -284,7 +284,9 @@ func TestMigrateRerunFromEveryPhase(t *testing.T) {
 				f.drop, f.dropAfter = c.key, after
 				first := h.newRun(false, false)
 				ok := first.run(context.Background())
-				if f.drop != "" {
+				var unsent bool
+				f.locked(func() { unsent = f.drop != "" })
+				if unsent {
 					t.Fatalf("the run never sent %s: %s", c.key, h.stepLine())
 				}
 				// The run itself gets over a lost read, which the client retries, a lost start, which it resends with its
@@ -699,7 +701,7 @@ func TestMigrateRetryRelaysStoredSeal(t *testing.T) {
 	if h.newRun(false, false).run(context.Background()) {
 		t.Fatal("an interrupted seal succeeded")
 	}
-	h.dst.running["web"] = false // a later deploy changed the workload; the stored seal stands
+	h.dst.locked(func() { h.dst.running["web"] = false }) // a later deploy changed the workload; the stored seal stands
 	n := len(h.dst.requests())
 	if m := h.newRun(false, false); !m.run(context.Background()) {
 		t.Fatalf("re-run failed: %s %v", h.stepLine(), m.lines)
