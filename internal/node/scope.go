@@ -184,8 +184,8 @@ func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 
 // checkCreate reads a create body of at most maxCreateBody bytes and checks it. A container create carries Kedgr's scope
 // labels, no binds and no volumes-from, and mounts only Kedgr's existing volumes. A volume create carries Kedgr's scope
-// labels, and a name it gives is absent or Kedgr's volume: Docker answers a create of an existing name with that volume,
-// unchanged. Only the checked fields are decoded; the request it answers carries the same bytes.
+// labels and no cluster volume spec, and a name it gives is absent or Kedgr's volume: Docker answers a create of an
+// existing name with that volume, unchanged. Only the checked fields are decoded; the request it answers carries the same bytes.
 //
 // The node decodes the body as Docker does. Docker decodes these bodies with encoding/json too, into
 // container.CreateRequest (an embedded *Config holding Labels, and a *HostConfig) and volume.CreateOptions. So a repeated
@@ -200,11 +200,14 @@ func (n *node) checkCreate(r *http.Request, s nodeproto.Scope) (*http.Request, e
 		var v struct {
 			Name   string
 			Labels map[string]string
+			// Docker makes a Swarm cluster volume when its *ClusterVolumeSpec decodes non-nil: any object, the empty one
+			// included. A pointer here decodes the same way, so the node refuses exactly those creates.
+			ClusterVolumeSpec *struct{}
 		}
 		if !decodeOne(bytes.NewReader(body), &v) {
 			return nil, errBody
 		}
-		if !nodeproto.Kedgrs(v.Labels) || (v.Name != "" && !dockername.Valid(v.Name)) {
+		if !nodeproto.Kedgrs(v.Labels) || v.ClusterVolumeSpec != nil || (v.Name != "" && !dockername.Valid(v.Name)) {
 			return nil, errNotKedgrs
 		}
 		if v.Name != "" {

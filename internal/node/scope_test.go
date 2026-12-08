@@ -185,6 +185,30 @@ func TestNodeRefusesClusterAndMisnamedVolumes(t *testing.T) {
 	}
 }
 
+// TestNodeRefusesAClusterVolumeCreate checks that a volume create never makes a Swarm cluster volume. Docker makes one when
+// the decoded ClusterVolumeSpec pointer is set: any object, the empty one included, in any key case; a later null clears it.
+func TestNodeRefusesAClusterVolumeCreate(t *testing.T) {
+	d := scopedDocker(t)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	labels := `"Labels":{"kedgr.project":"shop","kedgr.environment":"prod"}`
+	const create = "/v1.44/volumes/create"
+	for _, body := range []string{
+		`{` + labels + `,"ClusterVolumeSpec":{"Group":"g","AccessMode":{"Scope":"single"}}}`,
+		`{"Name":"fresh",` + labels + `,"ClusterVolumeSpec":{}}`,
+		`{` + labels + `,"clustervolumespec":{}}`,
+		`{` + labels + `,"ClusterVolumeSpec":null,"ClusterVolumeSpec":{}}`,
+	} {
+		expect(t, h, d, "POST", create, []byte(body), http.StatusForbidden, nodeproto.FaultScope)
+	}
+	// null leaves the pointer unset, in Docker as in the node.
+	for _, body := range []string{
+		`{` + labels + `,"ClusterVolumeSpec":null}`,
+		`{` + labels + `,"ClusterVolumeSpec":{},"ClusterVolumeSpec":null}`,
+	} {
+		expect(t, h, d, "POST", create, []byte(body), http.StatusCreated, "", "POST "+create)
+	}
+}
+
 func TestNodeForwardsTheCheckedID(t *testing.T) {
 	d := scopedDocker(t)
 	h := newTestHandler(t, d.dial, fakeHost{})
