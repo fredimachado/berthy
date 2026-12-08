@@ -175,7 +175,8 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 2
 		}
 		option, known := readFlags[name]
-		if !known || (!option.shared && !option.appliesTo(cmd)) {
+		// The older read commands tolerate the shared flags they ignore; server accepts only its own.
+		if !known || (!option.appliesTo(cmd) && (!option.shared || cmd == "server")) {
 			if strings.HasPrefix(name, "-") {
 				fmt.Fprintf(errout, "unknown flag %s\n", name)
 				return 2

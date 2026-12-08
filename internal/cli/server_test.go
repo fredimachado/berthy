@@ -111,6 +111,23 @@ func TestServerListUsage(t *testing.T) {
 	}
 }
 
+// TestServerListRefusesOtherCommandsFlags checks that a read flag server list does not apply, such as logs' --role or
+// --follow, exits 2 before any request instead of being dropped.
+func TestServerListRefusesOtherCommandsFlags(t *testing.T) {
+	agent, requests := serversAgent(t, clusterServers)
+	cfg := ingressCLIConfig(t, agent.URL)
+	for _, flags := range [][]string{{"--role", "web"}, {"--follow"}, {"-f"}, {"--tail", "5"}, {"--grep", "x"}, {"--replica", "abc123"}, {"--since", "5m"}, {"--watch"}, {"--all"}, {"--cluster"}} {
+		var out, errs bytes.Buffer
+		code := Run(append(append([]string{"server", "list"}, flags...), "-e", "dev", "--config", cfg), &out, &errs)
+		if code != 2 || !strings.Contains(errs.String(), "unknown flag "+flags[0]) || out.Len() != 0 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", flags, code, out.String(), errs.String())
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("refused flags sent %d requests", n)
+	}
+}
+
 func TestServerListHelp(t *testing.T) {
 	for _, args := range [][]string{{"help", "server"}, {"help", "server", "list"}, {"server", "list", "--help"}} {
 		code, out, errs := runCLI(args...)
