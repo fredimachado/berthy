@@ -32,7 +32,7 @@ func TestNodeLogsNoSecrets(t *testing.T) {
 		{"GET", "/v1.44/containers/s3cr3t-db/json", "", bearer(testToken), http.StatusForbidden},
 		{"GET", "/v1.44/secrets/s3cr3t", "", bearer(testToken), http.StatusForbidden},
 		{"GET", "/v1.44/containers/json?filters=s3cr3t", "", bearer([]byte("s3cr3t")), http.StatusUnauthorized},
-		{"POST", "/v1.44/volumes/create", `{"Name":"data2",` + labels + `,"DriverOpts":{"password":"s3cr3t"}}`, bearer(testToken), http.StatusOK},
+		{"POST", "/v1.44/volumes/create", `{"Name":"data2",` + labels + `,"DriverOpts":{"password":"s3cr3t"}}`, bearer(testToken), http.StatusCreated},
 	} {
 		r := httptest.NewRequest(c.method, c.target, strings.NewReader(c.body))
 		r.Header.Set("Authorization", c.token)
@@ -71,7 +71,7 @@ func TestNodeLogsNoSecrets(t *testing.T) {
 		refused("scope", "GET", "v1.44/containers/{id}/json"),
 		refused("route", "GET", ""),
 		refused("token", "GET", ""),
-		{"level": "DEBUG", "msg": "node answered a request", "method": "POST", "route": "v1.44/volumes/create", "status": float64(http.StatusOK)},
+		{"level": "DEBUG", "msg": "node answered a request", "method": "POST", "route": "v1.44/volumes/create", "status": float64(http.StatusCreated)},
 	}
 	if !slices.EqualFunc(got, want, func(a, b map[string]any) bool { return jsonEqual(t, a, b) }) {
 		t.Fatalf("log records\n%v\nwant\n%v", got, want)

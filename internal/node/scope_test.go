@@ -151,6 +151,22 @@ func TestNodeRefusesASymlinkedComposeDirectory(t *testing.T) {
 	expect(t, h, d, "GET", "/v1.44/volumes/compose_data", nil, http.StatusForbidden, nodeproto.FaultScope, "GET /v1.44/volumes/compose_data")
 }
 
+// TestNodeRefusesACreateOfAForeignVolume checks a named volume create against the volume of that name: Docker answers a
+// create of an existing name with that volume, unchanged, so a create would hand back a volume that is not Kedgr's.
+func TestNodeRefusesACreateOfAForeignVolume(t *testing.T) {
+	d := scopedDocker(t)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	labels := `"Labels":{"kedgr.project":"shop","kedgr.environment":"prod"}`
+	const create = "/v1.44/volumes/create"
+	expect(t, h, d, "POST", create, []byte(`{"Name":"plain",`+labels+`}`), http.StatusForbidden, nodeproto.FaultScope, "GET /v1.44/volumes/plain")
+	expect(t, h, d, "POST", create, []byte(`{"Name":"compose_data",`+labels+`}`), http.StatusForbidden, nodeproto.FaultScope, "GET /v1.44/volumes/compose_data")
+	expect(t, h, d, "POST", create, []byte(`{"Name":"bad name",`+labels+`}`), http.StatusForbidden, nodeproto.FaultScope)
+	// Kedgr's own volume, an absent name and an anonymous volume reach Docker's create.
+	expect(t, h, d, "POST", create, []byte(`{"Name":"data",`+labels+`}`), http.StatusCreated, "", "GET /v1.44/volumes/data", "POST "+create)
+	expect(t, h, d, "POST", create, []byte(`{"Name":"fresh",`+labels+`}`), http.StatusCreated, "", "GET /v1.44/volumes/fresh", "POST "+create)
+	expect(t, h, d, "POST", create, []byte(`{`+labels+`}`), http.StatusCreated, "", "POST "+create)
+}
+
 func TestNodeForwardsTheCheckedID(t *testing.T) {
 	d := scopedDocker(t)
 	h := newTestHandler(t, d.dial, fakeHost{})
@@ -211,8 +227,8 @@ func TestNodeRefusesForeignCreates(t *testing.T) {
 		t.Errorf("container create: Docker received the body %q", got[1].Body)
 	}
 	volume := []byte(`{"Name":"data2",` + labels + `,"Driver":"local"}`)
-	expect(t, h, d, "POST", "/v1.44/volumes/create", volume, http.StatusOK, "", "POST /v1.44/volumes/create")
-	if got := d.requests(); len(got) != 1 || !bytes.Equal(got[0].Body, volume) {
+	expect(t, h, d, "POST", "/v1.44/volumes/create", volume, http.StatusCreated, "", "GET /v1.44/volumes/data2", "POST /v1.44/volumes/create")
+	if got := d.requests(); len(got) != 2 || !bytes.Equal(got[1].Body, volume) {
 		t.Errorf("volume create: Docker received %+v", got)
 	}
 
@@ -225,6 +241,6 @@ func TestNodeRefusesForeignCreates(t *testing.T) {
 
 	// The body may be 1 MiB, padded here with whitespace after the object; one byte more answers 400 body.
 	full := append(append([]byte(nil), volume...), bytes.Repeat([]byte(" "), 1<<20-len(volume))...)
-	expect(t, h, d, "POST", "/v1.44/volumes/create", full, http.StatusOK, "", "POST /v1.44/volumes/create")
+	expect(t, h, d, "POST", "/v1.44/volumes/create", full, http.StatusCreated, "", "GET /v1.44/volumes/data2", "POST /v1.44/volumes/create")
 	expect(t, h, d, "POST", "/v1.44/volumes/create", append(full, ' '), http.StatusBadRequest, nodeproto.FaultBody)
 }

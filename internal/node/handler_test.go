@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -85,6 +86,33 @@ func (d *fakeDocker) addVolume(name string, labels map[string]string) {
 	d.objects["volumes/"+name] = fakeObject{id: name, labels: labels}
 }
 
+// createVolume answers a volume create as Docker does: 201 with the volume, and for a name that exists, the existing
+// volume unchanged.
+func (d *fakeDocker) createVolume(w http.ResponseWriter, body []byte) {
+	var req struct {
+		Name   string
+		Labels map[string]string
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	d.mu.Lock()
+	if req.Name == "" {
+		req.Name = fmt.Sprintf("anonymous%d", len(d.objects))
+	}
+	o, ok := d.objects["volumes/"+req.Name]
+	if !ok {
+		o = fakeObject{id: req.Name, labels: req.Labels}
+		d.objects["volumes/"+req.Name] = o
+	}
+	d.mu.Unlock()
+	b, _ := json.Marshal(map[string]any{"Name": o.id, "Driver": "local", "Labels": o.labels}) // a string map always marshals
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_, _ = w.Write(b) // the test reads what the node made of it
+}
+
 // addBroken makes the inspect of container name answer 500.
 func (d *fakeDocker) addBroken(name string) {
 	d.mu.Lock()
@@ -155,6 +183,10 @@ func newFakeDocker(t *testing.T) *fakeDocker {
 			return
 		}
 		if d.inspect(w, r) {
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1.44/volumes/create" {
+			d.createVolume(w, body)
 			return
 		}
 		_, _ = io.WriteString(w, "{}") // the test reads what the node made of it
