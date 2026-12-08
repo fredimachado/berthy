@@ -176,7 +176,11 @@ func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 	return errNotKedgrs
 }
 
-// checkCreate reads a create body of at most maxCreateBody bytes and checks it. A container create carries Kedgr's scope
+// checkCreate reads a create body of at most maxCreateBody bytes and checks it. The node decodes the body as Docker does:
+// Docker decodes these bodies with encoding/json too, into container.CreateRequest (an embedded *Config holding Labels, and
+// a *HostConfig) and volume.CreateOptions. So a repeated object merges into the same map or struct, a repeated list or
+// value is replaced by the last one, and keys match field names without regard to case, in both. The checked fields hold
+// what Docker applies. A container create carries Kedgr's scope
 // labels, no binds and no volumes-from, and mounts only Kedgr's existing volumes. A volume create carries Kedgr's scope
 // labels. Only the checked fields are decoded; the request it answers carries the same bytes.
 func (n *node) checkCreate(r *http.Request, s nodeproto.Scope) (*http.Request, error) {

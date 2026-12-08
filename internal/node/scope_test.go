@@ -171,9 +171,11 @@ func TestNodeRefusesForeignCreates(t *testing.T) {
 		body   string
 		docker []string
 	}{
-		"no labels":                              {`{"Image":"app"}`, nil},
-		"empty labels":                           {`{"Image":"app","Labels":{}}`, nil},
-		"only a project":                         {`{"Image":"app","Labels":{"kedgr.project":"shop"}}`, nil},
+		"no labels":                       {`{"Image":"app"}`, nil},
+		"empty labels":                    {`{"Image":"app","Labels":{}}`, nil},
+		"only a project":                  {`{"Image":"app","Labels":{"kedgr.project":"shop"}}`, nil},
+		"binds in a lowercase HostConfig": {`{"Image":"app",` + labels + `,"hostconfig":{"binds":["/:/host"]}}`, nil},
+		"a second Labels object with a bad project": {`{"Image":"app",` + labels + `,"Labels":{"kedgr.project":"Bad Name"}}`, nil},
 		"binds":                                  {`{"Image":"app",` + labels + `,"HostConfig":{"Binds":["/:/host"]}}`, nil},
 		"a repeated HostConfig":                  {`{"Image":"app",` + labels + `,"HostConfig":{"Binds":[]},"HostConfig":{"Binds":["/:/host"]}}`, nil},
 		"a bind mount":                           {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"bind","Source":"/","Target":"/host"}]}}`, nil},
@@ -213,6 +215,13 @@ func TestNodeRefusesForeignCreates(t *testing.T) {
 	if got := d.requests(); len(got) != 1 || !bytes.Equal(got[0].Body, volume) {
 		t.Errorf("volume create: Docker received %+v", got)
 	}
+
+	// Docker decodes these bodies with encoding/json too: two Labels objects merge into one map, and a key matches its field
+	// in any case. The node checks the merged map, as Docker applies it.
+	merged := []byte(`{"Image":"app","Labels":{"kedgr.project":"shop"},"Labels":{"kedgr.environment":"prod"}}`)
+	expect(t, h, d, "POST", create, merged, http.StatusOK, "", "POST "+create)
+	lower := []byte(`{"Image":"app","labels":{"kedgr.project":"shop","kedgr.environment":"prod"}}`)
+	expect(t, h, d, "POST", create, lower, http.StatusOK, "", "POST "+create)
 
 	// The body may be 1 MiB, padded here with whitespace after the object; one byte more answers 400 body.
 	full := append(append([]byte(nil), volume...), bytes.Repeat([]byte(" "), 1<<20-len(volume))...)
