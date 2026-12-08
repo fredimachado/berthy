@@ -152,24 +152,109 @@ type contractStep struct {
 	run     func(t *testing.T, c *contract)
 }
 
-// runHostContract runs every step against the Host that host answers.
-func runHostContract(t *testing.T, host func(t *testing.T) engine.Host) {
-	sock := contractSocket(t)
+// contractEnvironment is the kedgr.environment label of everything the suite creates.
+const contractEnvironment = "lab"
+
+// newContract is a run of the suite on the daemon at sock, with a random project of its own. Its cleanup removes only
+// what carries both of the run's labels, whether or not the steps got to remove it.
+func newContract(t *testing.T, sock string) *contract {
 	suffix := make([]byte, 4)
 	rand.Read(suffix) //nolint:errcheck // crypto/rand.Read never fails.
 	project := "ct" + hex.EncodeToString(suffix)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute) // a failure-only watchdog
 	t.Cleanup(cancel)
 	c := &contract{docker: newRawDocker(sock), ctx: ctx, project: project, started: time.Now().Add(-time.Second),
-		labels: map[string]string{"kedgr.project": project, "kedgr.environment": "lab",
+		labels: map[string]string{"kedgr.project": project, "kedgr.environment": contractEnvironment,
 			"com.docker.compose.project": project, "com.docker.compose.service": "svc"},
 		volume: project + "-data", network: project + "-net", image: project + "-img:v1",
 		registry: os.Getenv("KEDGR_TEST_REGISTRY")}
-	// Cleanup removes only what carries this run's project label, whether or not the steps got to remove it.
-	t.Cleanup(func() { c.docker.removeProject(t, project) })
+	t.Cleanup(func() { c.docker.removeProject(t, project, contractEnvironment) })
+	return c
+}
+
+// runHostContract runs every step against the Host that host answers.
+func runHostContract(t *testing.T, host func(t *testing.T) engine.Host) {
+	c := newContract(t, contractSocket(t))
 	c.h = host(t)
-	for _, s := range contractSteps() {
-		t.Run(strings.Join(s.methods, ","), func(t *testing.T) { s.run(t, c) })
+	runContractSteps(contractSteps(), func(s contractStep) bool {
+		return t.Run(strings.Join(s.methods, ","), func(t *testing.T) { s.run(t, c) })
+	})
+}
+
+// runContractSteps runs the steps in order through run, which answers whether the step passed.
+func runContractSteps(steps []contractStep, run func(contractStep) bool) {
+	for _, s := range steps {
+		if !run(s) {
+			return
+		}
+	}
+}
+
+// owns reports whether the object a Docker inspect at path describes carries both of this run's labels, and the labels
+// it carries: a container's and an image's are in its Config, a volume's at the top.
+func (c *contract) owns(path string) (bool, map[string]string, error) {
+	code, b, err := c.docker.do("GET", path, nil, nil)
+	if err != nil || code != http.StatusOK {
+		return false, nil, fmt.Errorf("inspect %s: %d %s %v", path, code, b, err)
+	}
+	var x struct {
+		Labels map[string]string
+		Config struct{ Labels map[string]string }
+	}
+	if err := json.Unmarshal(b, &x); err != nil {
+		return false, nil, err
+	}
+	labels := x.Labels
+	if labels == nil {
+		labels = x.Config.Labels
+	}
+	return labels["kedgr.project"] == c.project && labels["kedgr.environment"] == contractEnvironment, labels, nil
+}
+
+// own stops the step unless the object at path is this run's: a destructive step acts only on what this run made.
+func (c *contract) own(t *testing.T, path string) {
+	t.Helper()
+	if ok, labels, err := c.owns(path); err != nil || !ok {
+		t.Fatalf("not removing %s: it carries %v, not this run's labels (%v)", path, labels, err)
+	}
+}
+
+// A destructive step acts only on an object that carries both of this run's labels: a volume of another project and
+// one of another environment are refused, the run's own is not.
+func TestContractOwnsOnlyItsRunsObjects(t *testing.T) {
+	c := newContract(t, contractSocket(t))
+	foreign := map[string]map[string]string{
+		c.project + "-mine":      {"kedgr.project": c.project, "kedgr.environment": contractEnvironment},
+		c.project + "-otherproj": {"kedgr.project": c.project + "o", "kedgr.environment": contractEnvironment},
+		c.project + "-otherenv":  {"kedgr.project": c.project, "kedgr.environment": "other"},
+	}
+	t.Cleanup(func() {
+		c.docker.removeProject(t, c.project+"o", contractEnvironment)
+		c.docker.removeProject(t, c.project, "other")
+	})
+	for name, labels := range foreign {
+		c.docker.must(t, "POST", "/volumes/create", map[string]any{"Name": name, "Labels": labels}, nil)
+	}
+	for name := range foreign {
+		ok, _, err := c.owns("/volumes/" + name)
+		if want := name == c.project+"-mine"; err != nil || ok != want {
+			t.Errorf("owns %s = %t, %v, want %t", name, ok, err, want)
+		}
+	}
+}
+
+// The steps after a failed step do not run: each relies on the fixtures the steps before it made, and a step whose
+// fixture is missing or not what it expects would only fail for that reason, or act on the wrong object. A skipped step,
+// such as a registry step without a registry, passes.
+func TestContractStopsAfterAFailedStep(t *testing.T) {
+	steps := []contractStep{{methods: []string{"A"}}, {methods: []string{"B"}}, {methods: []string{"C"}}}
+	var ran []string
+	runContractSteps(steps, func(s contractStep) bool {
+		ran = append(ran, s.methods[0])
+		return s.methods[0] != "B"
+	})
+	if !slices.Equal(ran, []string{"A", "B"}) {
+		t.Errorf("ran %v, want A and the failed B only", ran)
 	}
 }
 
@@ -236,7 +321,7 @@ func imageSteps() []contractStep {
 	return []contractStep{
 		{[]string{"ImportImage", "InspectImage", "InspectImageContent", "InventoryImages"}, func(t *testing.T, c *contract) {
 			repo, tag, _ := strings.Cut(c.image, ":")
-			changes := []string{"LABEL kedgr.project=" + c.project, "LABEL kedgr.environment=" + c.labels["kedgr.environment"], `CMD ["/x"]`}
+			changes := []string{"LABEL kedgr.project=" + c.project, "LABEL kedgr.environment=" + contractEnvironment, `CMD ["/x"]`}
 			if err := c.h.ImportImage(c.ctx, repo, tag, changes, contractArchive(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -270,6 +355,9 @@ func imageSteps() []contractStep {
 			repo := c.registry + "/" + strings.Split(c.image, ":")[0]
 			pushed := repo + ":v1"
 			c.docker.push(t, c.image, repo, "v1")
+			// The pushed tag is removed again, so the next pull is the Host's own.
+			c.own(t, "/images/"+pushed+"/json")
+			c.docker.must(t, "DELETE", "/images/"+pushed, nil, nil)
 			digest, err := c.h.ResolveImage(c.ctx, pushed, nil)
 			if err != nil || !strings.HasPrefix(digest, "sha256:") {
 				t.Fatalf("ResolveImage = %q, %v", digest, err)
@@ -281,6 +369,7 @@ func imageSteps() []contractStep {
 			if img, err := c.h.InspectImage(c.ctx, byDigest); err != nil || img.ID != c.imageID || !slices.Contains(img.RepoDigests, byDigest) {
 				t.Fatalf("InspectImage(%s) = %+v, %v, want %s", byDigest, img, err, c.imageID)
 			}
+			c.own(t, "/images/"+byDigest+"/json")
 			if err := c.h.RemoveImageRef(c.ctx, byDigest); err != nil {
 				t.Fatal(err)
 			}
@@ -573,6 +662,7 @@ func streamSteps() []contractStep {
 func endSteps() []contractStep {
 	return []contractStep{
 		{[]string{"StopContainer", "RemoveContainer"}, func(t *testing.T, c *contract) {
+			c.own(t, "/containers/"+c.run+"/json")
 			if err := c.h.StopContainer(c.ctx, c.run, 1); err != nil {
 				t.Fatal(err)
 			}
@@ -587,6 +677,7 @@ func endSteps() []contractStep {
 			}
 		}},
 		{[]string{"RemoveVolume"}, func(t *testing.T, c *contract) {
+			c.own(t, "/volumes/"+c.volume)
 			if err := c.h.RemoveVolume(c.ctx, c.volume); err != nil {
 				t.Fatal(err)
 			}
@@ -595,6 +686,7 @@ func endSteps() []contractStep {
 			}
 		}},
 		{[]string{"RemoveUnusedImage"}, func(t *testing.T, c *contract) {
+			c.own(t, "/images/"+c.image+"/json")
 			if err := c.h.RemoveUnusedImage(c.ctx, c.image); err != nil {
 				t.Fatal(err)
 			}
@@ -660,8 +752,7 @@ func (d rawDocker) must(t *testing.T, method, path string, body, out any) {
 	}
 }
 
-// push tags image as repo:tag and pushes it to repo's registry, then removes that tag again, so the next pull is the
-// Host's own.
+// push tags image as repo:tag and pushes it to repo's registry.
 func (d rawDocker) push(t *testing.T, image, repo, tag string) {
 	t.Helper()
 	d.must(t, "POST", "/images/"+image+"/tag?"+url.Values{"repo": {repo}, "tag": {tag}}.Encode(), nil, nil)
@@ -670,12 +761,12 @@ func (d rawDocker) push(t *testing.T, image, repo, tag string) {
 	if err != nil || code != http.StatusOK || bytes.Contains(b, []byte(`"error"`)) {
 		t.Fatalf("push %s:%s: %d %s %v", repo, tag, code, b, err)
 	}
-	d.must(t, "DELETE", "/images/"+repo+":"+tag, nil, nil)
 }
 
-// removeProject removes every container, volume, network and image that carries the label kedgr.project=project.
-func (d rawDocker) removeProject(t *testing.T, project string) {
-	filters, err := json.Marshal(map[string][]string{"label": {"kedgr.project=" + project}})
+// removeProject removes every container, volume, network and image that carries both labels kedgr.project=project and
+// kedgr.environment=environment.
+func (d rawDocker) removeProject(t *testing.T, project, environment string) {
+	filters, err := json.Marshal(map[string][]string{"label": {"kedgr.project=" + project, "kedgr.environment=" + environment}})
 	if err != nil {
 		t.Error(err)
 		return
