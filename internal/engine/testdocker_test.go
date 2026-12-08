@@ -13,12 +13,12 @@ type testDocker struct {
 
 // testEngine is the testDocker of an HTTP client.
 func testEngine(h *http.Client) *testDocker {
-	return testDockerOf(engineOf(&client{http: h}))
+	return testDockerOf(engineOf(&client{http: h}, ""))
 }
 
 // newTestEngine is the testDocker of a dialer, as New builds one.
 func newTestEngine(dial dialFunc) *testDocker {
-	return testDockerOf(newEngine(dial))
+	return testDockerOf(engineOf(dialClient(dial), ""))
 }
 
 // testDockerOf reads the Engine's manager and its agent server's daemon.
@@ -28,5 +28,6 @@ func testDockerOf(e *Engine) *testDocker {
 	if err != nil {
 		panic(err)
 	}
-	return &testDocker{client: e.docker, manager: e.manager, daemon: h.(*daemon), Engine: e}
+	m := e.cluster.(*manager)
+	return &testDocker{client: m.client, manager: m, daemon: h.(*daemon), Engine: e}
 }

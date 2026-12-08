@@ -73,7 +73,9 @@ func NewEventHub(e *Engine) *EventHub {
 			return ev.Type != "container" || ev.Attributes["kedgr.environment"] != "" || ev.Attributes["com.docker.compose.project"] != ""
 		},
 	}
-	e.manager.hub = h
+	if m, ok := e.cluster.(*manager); ok {
+		m.hub = h
+	}
 	return h
 }
 
@@ -202,14 +204,14 @@ func (h *EventHub) Watch(match func(Event) bool) (<-chan Event, func()) {
 // Watch subscribes to Docker's events through the engine's hub. An engine without a hub gives a channel that never fires, so
 // the caller falls back on polling.
 func (e *Engine) Watch(match func(Event) bool) (<-chan Event, func()) {
-	if e == nil {
+	if e == nil || e.cluster == nil {
 		return nil, func() {}
 	}
-	return e.manager.Watch(match)
+	return e.cluster.Watch(match)
 }
 
 // EventsLive reports whether the engine's event feed is open now.
-func (e *Engine) EventsLive() bool { return e != nil && e.manager.EventsLive() }
+func (e *Engine) EventsLive() bool { return e != nil && e.cluster != nil && e.cluster.EventsLive() }
 
 // Watch subscribes to Docker's events through the manager's hub; without one it gives a channel that never fires.
 func (m *manager) Watch(match func(Event) bool) (<-chan Event, func()) {

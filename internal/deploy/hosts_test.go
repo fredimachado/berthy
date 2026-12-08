@@ -142,6 +142,59 @@ func TestRolloutReadsTaskHealthOnTheTasksServer(t *testing.T) {
 	}
 }
 
+// workerLabelledA is a cluster of the agent's node n1, named a, and a worker n2 labelled with the agent's server name.
+type workerLabelledA struct{ engine.Cluster }
+
+func (workerLabelledA) Nodes(context.Context) ([]engine.Node, error) {
+	return []engine.Node{{ID: "n1", Hostname: "a"}, {ID: "n2", Hostname: "w2", Labels: map[string]string{"kedgr.server": "a"}}}, nil
+}
+
+// agentDaemon is the agent's daemon on node n1: it answers health as h does.
+type agentDaemon struct {
+	engine.Host
+	h *serverHost
+}
+
+func (agentDaemon) NodeID(context.Context) (string, error) { return "n1", nil }
+func (d agentDaemon) InspectContainerHealth(ctx context.Context, id string) (string, error) {
+	return d.h.InspectContainerHealth(ctx, id)
+}
+
+// tasksOn is a cluster whose tasks of the bound service all run on node.
+type tasksOn struct {
+	*runtimeEngine
+	node string
+}
+
+func (c tasksOn) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+	tasks, err := c.runtimeEngine.ServiceTasks(ctx, id)
+	for i := range tasks {
+		tasks[i].NodeID = c.node
+	}
+	return tasks, err
+}
+
+func TestRolloutDoesNotReadAWorkerNamedLikeTheAgent(t *testing.T) {
+	agent := &serverHost{name: "a", health: "healthy"}
+	hs, err := engine.HostsOf("a", map[string]engine.Host{"a": agentDaemon{h: agent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := EngineHosts(engine.Assemble(workerLabelledA{}, hs).Hosts())
+	ctx := context.Background()
+	// The agent's own node is read on the agent's host, so the fixture's health answer counts there.
+	if err := healthyOnce(ctx, rolloutView{Engine: tasksOn{&runtimeEngine{op: "gen1"}, "n1"}, hosts: hosts}, "id", "gen1", 1, 0); err != nil {
+		t.Fatalf("a task on the agent's node n1 that the agent reports healthy: %v", err)
+	}
+	asked := agent.callList()
+	if err := healthyOnce(ctx, rolloutView{Engine: tasksOn{&runtimeEngine{op: "gen1"}, "n2"}, hosts: hosts}, "id", "gen1", 1, 0); err == nil {
+		t.Fatal("a task on worker n2, labelled with the agent's name, counted as healthy")
+	}
+	if got := agent.callList(); got != asked {
+		t.Fatalf("the agent's host was asked about the worker's task: %q", strings.TrimPrefix(got, asked))
+	}
+}
+
 func TestExecRunsOnTheSelectedTasksServer(t *testing.T) {
 	c, hosts := twoServerExec(t)
 	ctx := context.Background()

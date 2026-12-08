@@ -25,7 +25,9 @@ func TestInventoryRolloutAndInspectFailure(t *testing.T) {
 		case "/v1.44/services":
 			return response(200, `[{"ID":"s","Spec":{"Name":"web","Mode":{"Replicated":{"Replicas":1}}}},{"ID":"z","Spec":{"Name":"zero","Mode":{"Replicated":{"Replicas":0}}}}]`), nil
 		case "/v1.44/tasks":
-			return response(200, `[{"ID":"old","ServiceID":"s","DesiredState":"shutdown","Spec":{"ContainerSpec":{"Image":"old"}},"Status":{"State":"running"}},{"ID":"new","ServiceID":"s","DesiredState":"ready","Spec":{"ContainerSpec":{"Image":"new"}},"Status":{"State":"ready"}},{"ID":"history","ServiceID":"s","DesiredState":"shutdown","Status":{"State":"complete"}}]`), nil
+			return response(200, `[{"ID":"old","ServiceID":"s","NodeID":"n1","DesiredState":"shutdown","Spec":{"ContainerSpec":{"Image":"old"}},"Status":{"State":"running"}},{"ID":"new","ServiceID":"s","NodeID":"n1","DesiredState":"ready","Spec":{"ContainerSpec":{"Image":"new"}},"Status":{"State":"ready"}},{"ID":"history","ServiceID":"s","DesiredState":"shutdown","Status":{"State":"complete"}}]`), nil
+		case "/v1.44/info":
+			return response(200, `{"Swarm":{"NodeID":"n1"}}`), nil
 		case "/v1.44/containers/local-old/json":
 			if fail {
 				return nil, context.DeadlineExceeded

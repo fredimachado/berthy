@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"kedgr/internal/api"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -70,5 +73,130 @@ func TestServerNamesAreUnique(t *testing.T) {
 			t.Errorf("nodes %s and %s are both named %s", id, other, name)
 		}
 		seen[name] = id
+	}
+}
+
+// listedNodes is a cluster whose node list is nodes. It counts the lists it is asked for.
+type listedNodes struct {
+	Cluster
+	nodes []Node
+	lists int
+}
+
+func (c *listedNodes) Nodes(context.Context) ([]Node, error) {
+	c.lists++
+	return c.nodes, nil
+}
+
+// onNode is a host whose daemon runs on the Swarm node id.
+type onNode struct {
+	Host
+	id string
+}
+
+func (h onNode) NodeID(context.Context) (string, error) { return h.id, nil }
+
+// agentOnN1 is the lookup of an engine whose agent server box runs on node n1, in a cluster that lists nodes.
+func agentOnN1(t *testing.T, nodes ...Node) (*Hosts, *listedNodes) {
+	t.Helper()
+	hs, err := HostsOf("box", map[string]Host{"box": onNode{id: "n1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &listedNodes{nodes: append([]Node{{ID: "n1", Hostname: "box"}}, nodes...)}
+	return Assemble(c, hs).Hosts(), c
+}
+
+func TestServerOfLocalNode(t *testing.T) {
+	hs, c := agentOnN1(t, Node{ID: "n2", Hostname: "w2"})
+	if got, err := hs.ServerOf(context.Background(), "n1"); err != nil || got != "box" {
+		t.Fatalf("ServerOf(n1) = %q, %v; want box", got, err)
+	}
+	if c.lists != 0 {
+		t.Fatalf("the agent's own node listed the nodes %d times; want none", c.lists)
+	}
+}
+
+func TestServerOfKnownRemoteNode(t *testing.T) {
+	hs, c := agentOnN1(t, Node{ID: "n2", Hostname: "w2", Labels: map[string]string{"kedgr.server": "api2"}})
+	if got, err := hs.ServerOf(context.Background(), "n2"); err != nil || got != "api2" {
+		t.Fatalf("ServerOf(n2) = %q, %v; want api2", got, err)
+	}
+	if c.lists != 1 {
+		t.Fatalf("nodes listed %d times; want once", c.lists)
+	}
+}
+
+func TestServerOfUnknownNode(t *testing.T) {
+	hs, _ := agentOnN1(t, Node{ID: "n2", Hostname: "w2"})
+	for _, id := range []string{"n9", ""} {
+		got, err := hs.ServerOf(context.Background(), id)
+		var unknown *UnknownNodeError
+		if got != "" || !errors.As(err, &unknown) || unknown.NodeID != id {
+			t.Errorf("ServerOf(%q) = %q, %v; want *UnknownNodeError for it, never the agent's server", id, got, err)
+		}
+	}
+}
+
+// recordedDocker is a fake Docker that answers from bodies by path, 404 otherwise, and records every path it is asked for.
+type recordedDocker struct {
+	mu     sync.Mutex
+	bodies map[string]string
+	paths  []string
+}
+
+func (d *recordedDocker) engine() *testDocker {
+	return fakeEngine(func(r *http.Request) (*http.Response, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.paths = append(d.paths, r.URL.Path)
+		if body, ok := d.bodies[r.URL.Path]; ok {
+			return response(200, body), nil
+		}
+		return response(404, `{}`), nil
+	})
+}
+
+func (d *recordedDocker) asked(path string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, p := range d.paths {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAppsKeepsAPendingTaskBesideARunningReplica(t *testing.T) {
+	d := &recordedDocker{bodies: map[string]string{
+		"/v1.44/containers/json": `[{"Id":"c1","Labels":{"com.docker.swarm.task.id":"T1"}}]`,
+		"/v1.44/services":        `[{"ID":"web-id","Spec":{"Name":"web","Mode":{"Replicated":{"Replicas":2}}}}]`,
+		"/v1.44/tasks": `[{"ID":"T1","ServiceID":"web-id","NodeID":"n1","DesiredState":"running","Status":{"State":"running","ContainerStatus":{"ContainerID":"c1"}}},` +
+			`{"ID":"T2","ServiceID":"web-id","DesiredState":"running","Status":{"State":"pending"}}]`,
+		"/v1.44/info":               `{"Swarm":{"NodeID":"n1"}}`,
+		"/v1.44/containers/c1/json": `{"RestartCount":2,"State":{"Health":{"Status":"healthy"}}}`,
+	}}
+	apps, err := d.engine().Apps(context.Background())
+	if err != nil || len(apps) != 1 || len(apps[0].Roles) != 1 || len(apps[0].Roles[0].Replicas) != 2 {
+		t.Fatalf("apps %+v, %v; want web with its running and its pending replica", apps, err)
+	}
+	byTask := map[string]api.Replica{}
+	for _, r := range apps[0].Roles[0].Replicas {
+		byTask[r.TaskID] = r
+	}
+	running, pending := byTask["T1"], byTask["T2"]
+	if running.ContainerID != "c1" || running.Health != "healthy" || running.RestartCount == nil || *running.RestartCount != 2 {
+		t.Errorf("running replica %+v; want c1 with its details", running)
+	}
+	if pending.State != "pending" || pending.ContainerID != "" || pending.Health != "unknown" || pending.RestartCount != nil {
+		t.Errorf("pending replica %+v; want it kept, with no container and no details", pending)
+	}
+	if n := d.asked("/v1.44/containers/c1/json"); n != 1 {
+		t.Errorf("c1 inspected %d times; want once", n)
+	}
+	if n := d.asked("/v1.44/containers//json"); n != 0 {
+		t.Errorf("an empty container ID was inspected %d times", n)
 	}
 }
