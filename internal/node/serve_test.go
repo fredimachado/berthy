@@ -3,6 +3,7 @@ package node
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,13 +30,23 @@ func newPipeListener() *pipeListener {
 // dial answers the client end of a new connection, once the server has accepted it.
 func (l *pipeListener) dial(t *testing.T) net.Conn {
 	t.Helper()
+	client, err := l.connect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// connect is dial for a goroutine other than the test's: it answers an error instead of failing the test.
+func (l *pipeListener) connect(ctx context.Context) (net.Conn, error) {
 	client, server := net.Pipe()
 	select {
 	case l.conns <- server:
-		return client
+		return client, nil
 	case <-l.done:
-		t.Fatal("the listener closed before the dial")
-		return nil
+		return nil, errors.New("the listener closed before the dial")
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -209,5 +220,105 @@ func TestServeEndsAnAttachAtShutdown(t *testing.T) {
 	case <-returned:
 	default:
 		t.Fatal("Serve returned before the attach's handler")
+	}
+}
+
+// TestServeClosesAStalledAttachAtShutdown holds an attach whose client reads nothing and writes nothing, so the node's
+// bridge is blocked writing to the client and reading from it, both on the hijacked connection, which http.Server no
+// longer tracks. Ending the request's context closes only Docker's side. Serve still closes the client's connection
+// after ShutdownGrace of virtual time, joins the attach's handler, and reports the shutdown as unclean.
+func TestServeClosesAStalledAttachAtShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Docker, inside the bubble: an inspect of web.1.abc, and an attach that switches to tcp and writes until its
+		// connection closes.
+		dockerLn := newPipeListener()
+		docker := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Upgrade") == "" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": idWeb, "Name": "/web.1.abc", "Config": map[string]any{"Labels": kedgrLabels}}) // the node reads it
+				return
+			}
+			conn, brw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close() //nolint:errcheck // the node closed it; the test asserts the node's side
+			_, _ = brw.WriteString("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			for brw.Flush() == nil {
+				_, _ = brw.WriteString("from docker") // Flush reports the write that fails once the node closes
+			}
+		})}
+		dockerServed := make(chan struct{})
+		go func() {
+			defer close(dockerServed)
+			_ = docker.Serve(dockerLn) // ends at the Close below
+		}()
+		defer func() {
+			docker.Close() //nolint:errcheck // teardown: the fake Docker's connections are the node's to close
+			<-dockerServed
+		}()
+		h := newTestHandler(t, dockerLn.connect, fakeHost{})
+
+		returned := make(chan struct{})
+		ln := newPipeListener()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		served := make(chan error, 1)
+		go func() {
+			served <- Serve(ctx, ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(returned)
+				h.ServeHTTP(w, r)
+			}), slog.New(slog.DiscardHandler))
+		}()
+		client := ln.dial(t)
+		defer client.Close() //nolint:errcheck // teardown: the shutdown's result is already asserted
+		if _, err := fmt.Fprintf(client, "POST /v1.44/containers/web.1.abc/attach?stream=1&stdout=1 HTTP/1.1\r\nHost: node\r\nAuthorization: %s\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n", bearer(testToken)); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(client), nil)
+		if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("attach: %v %v", resp, err)
+		}
+		// From here the client reads and writes nothing: the node's write of Docker's bytes to it blocks.
+		synctest.Wait()
+
+		start := time.Now()
+		cancel()
+		err = <-served
+		if !errors.Is(err, ErrUncleanShutdown) {
+			t.Fatalf("Serve: %v, want ErrUncleanShutdown", err)
+		}
+		if elapsed := time.Since(start); elapsed != ShutdownGrace {
+			t.Fatalf("Serve returned after %v, want %v", elapsed, ShutdownGrace)
+		}
+		select {
+		case <-returned:
+		default:
+			t.Fatal("Serve returned before the attach's handler")
+		}
+	})
+}
+
+// TestConnTrackerKeepsHalfClose checks that a tracked TCP connection can still close its write side, which the proxy
+// uses to pass one side's EOF of a bridged stream to the other.
+func TestConnTrackerKeepsHalfClose(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := &connTracker{Listener: ln, open: map[*trackedConn]struct{}{}}
+	defer tracker.Close() //nolint:errcheck // teardown
+	client, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close() //nolint:errcheck // teardown
+	c, err := tracker.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close() //nolint:errcheck // teardown
+	if _, ok := c.(closeWriter); !ok {
+		t.Fatalf("a tracked %T cannot close its write side", c)
 	}
 }
