@@ -374,4 +374,30 @@ func TestPublishCopy(t *testing.T) {
 			t.Fatalf("publish without a copy = %v, synced %v", err, synced)
 		}
 	})
+	// A swap whose final directory sync failed restarted the agent on its way out, so the store is open when the
+	// retry acknowledges the installed copy: that only syncs the directory and needs no lock (review S6-F9).
+	t.Run("acknowledges an installed copy while its store is open", func(t *testing.T) {
+		s, _, _ := parkedSource(t)
+		dir := filepath.Dir(s.keyFile)
+		synced = nil
+		if err := PublishCopy(dir, filepath.Join(dir, "state.db.part")); err != nil || !slices.Equal(synced, []string{dir}) {
+			t.Fatalf("acknowledge with the store open = %v, synced %v, want the directory once", err, synced)
+		}
+	})
+	// A new copy is still published only under the owner lock.
+	t.Run("refuses a new copy while a store is open", func(t *testing.T) {
+		s, _, _ := parkedSource(t)
+		dir := filepath.Dir(s.keyFile)
+		part := filepath.Join(dir, "state.db.part")
+		if err := os.WriteFile(part, []byte("a new copy"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		synced = nil
+		if err := PublishCopy(dir, part); err == nil || errors.Is(err, ErrStateExists) || len(synced) != 0 {
+			t.Fatalf("publish with the store open = %v, synced %v, want the lock refusal", err, synced)
+		}
+		if read(t, part) != "a new copy" {
+			t.Fatal("the copy was moved")
+		}
+	})
 }

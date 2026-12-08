@@ -156,12 +156,25 @@ func SwapCopy(ctx context.Context, dir, next, discarded string) error {
 // publishSyncDir syncs the directory after PublishCopy's rename. Tests make it fail.
 var publishSyncDir = syncDir
 
-// PublishCopy puts the adopted copy part in place as dir's state.db, which must not exist yet, and reports success only
-// once the directory is synced. It holds the state's owner lock, so an agent cannot create state.db meanwhile. A
-// state.db or a sidecar already in place is refused with ErrStateExists. A re-run after the rename, when part is gone and
-// state.db is in place, syncs the directory again (review S6-F4).
+// PublishCopy does one of two jobs, by whether part exists (review S6-F4, S6-F9):
+//
+//   - publish a new copy: under the state's owner lock, so an agent cannot create state.db meanwhile, it refuses a
+//     state.db or a sidecar already in place with ErrStateExists, renames part to state.db, and reports success only once
+//     the directory is synced;
+//   - acknowledge an installed copy, when part is gone and state.db is in place: it only syncs the directory, which makes
+//     an earlier rename durable. It takes no lock: a directory sync is harmless while the store is open, and the agent a
+//     failed swap restarted holds the lock by then.
 func PublishCopy(dir, part string) error {
 	if err := checkDir(dir); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "state.db")
+	if _, err := os.Lstat(part); errors.Is(err, os.ErrNotExist) {
+		if _, perr := os.Lstat(path); perr != nil {
+			return err
+		}
+		return publishSyncDir(dir)
+	} else if err != nil {
 		return err
 	}
 	owner, err := lockOwner(filepath.Join(dir, "owner.lock"))
@@ -169,13 +182,6 @@ func PublishCopy(dir, part string) error {
 		return err
 	}
 	defer owner.Close()
-	path := filepath.Join(dir, "state.db")
-	if _, err := os.Lstat(part); errors.Is(err, os.ErrNotExist) {
-		if _, perr := os.Lstat(path); perr == nil {
-			return publishSyncDir(dir)
-		}
-		return err
-	}
 	if err := checkPrivateFile(part, false); err != nil {
 		return err
 	}
