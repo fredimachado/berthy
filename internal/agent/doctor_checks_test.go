@@ -82,7 +82,7 @@ func doctorDockerWithInfo(t *testing.T, networks map[string]string, containers, 
 	})}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return engine.New(sock, "test"), func() []string {
+	return engine.New(sock, "test", nil), func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), asked...)
@@ -341,7 +341,7 @@ func TestDoctorRejectsMissingDockerMinimumVersion(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); _ = srv.Serve(listener) }()
 			t.Cleanup(func() { _ = srv.Close(); <-done })
-			checks := doctorChecks(t, Handler(monitoringConfig(""), engine.New(sock, "test")))
+			checks := doctorChecks(t, Handler(monitoringConfig(""), engine.New(sock, "test", nil)))
 			c, ok := findCheck(checks, "docker_api")
 			if !ok || c.OK != tc.ok || !c.Critical {
 				t.Fatalf("docker_api: %+v", c)

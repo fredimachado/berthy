@@ -242,7 +242,7 @@ func TestAppsLeavesUninspectableReplicaWithoutDetails(t *testing.T) {
 }
 
 func TestNewTransportKeepsIdleConnections(t *testing.T) {
-	e := testDockerOf(New("/nonexistent.sock", "test"))
+	e := testDockerOf(New("/nonexistent.sock", "test", nil))
 	tr, ok := e.http.Transport.(*http.Transport)
 	if !ok || tr.MaxIdleConnsPerHost != inspectWorkers {
 		t.Fatalf("transport %#v, want *http.Transport with MaxIdleConnsPerHost %d", e.http.Transport, inspectWorkers)

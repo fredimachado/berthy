@@ -73,7 +73,7 @@ func TestScopesAreDisjoint(t *testing.T) {
 }
 
 func TestNewEngineIsTheHostOfItsAgentServer(t *testing.T) {
-	e := New(filepath.Join(t.TempDir(), "none.sock"), "box")
+	e := New(filepath.Join(t.TempDir(), "none.sock"), "box", nil)
 	hs := e.Hosts()
 	if hs == nil {
 		t.Fatal("New(socket, server).Hosts() is nil")

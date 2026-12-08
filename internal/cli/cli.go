@@ -287,7 +287,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			log("cannot read server hostname")
 			return 1
 		}
-		eng := engine.New(f.DockerSocket, serverName)
+		eng := engine.New(f.DockerSocket, serverName, nil)
 		// The one reader of Docker's event feed. It wakes the monitor and the rollouts early; their own reads still decide.
 		events := engine.NewEventHub(eng)
 		eventsDone := make(chan struct{})

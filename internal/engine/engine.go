@@ -60,14 +60,20 @@ const agentServerName = "agent"
 // connection. The metrics collector's four concurrent stats calls fit within it too.
 const inspectWorkers = 8
 
-// New builds the Engine of the Docker socket of the agent's server, which is named server.
-func New(socket, server string) *Engine {
+// New builds the Engine of the agent server's Docker socket, the server being named server, and of the servers registered
+// when the agent started.
+func New(socket, server string, remotes []Remote) *Engine {
 	if socket == "" {
 		socket = "/var/run/docker.sock"
 	}
-	return engineOf(dialClient(func(ctx context.Context) (net.Conn, error) {
+	e := engineOf(dialClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}), server)
+	e.hosts.remotes = make(map[string]*daemon, len(remotes))
+	for _, r := range remotes {
+		e.hosts.remotes[r.NodeID] = newRemoteHost(r, nil)
+	}
+	return e
 }
 
 // Assemble is the Engine of the cluster c and the hosts hs. It gives hs the cluster's node list, which names the server of

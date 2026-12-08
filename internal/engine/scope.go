@@ -118,6 +118,8 @@ type HostReplicas struct {
 type Hosts struct {
 	agent  string
 	byName map[string]Host
+	// remotes is the Host of each registered server, by Swarm node ID, reached through its kedgr node.
+	remotes map[string]*daemon
 	// nodes lists the cluster's nodes, which ServerOf names. Assemble sets it; without it only the agent's node has a server.
 	nodes func(context.Context) ([]Node, error)
 	// agentNode caches the Swarm node ID of the agent's server, as its host reports it, once it has been read.

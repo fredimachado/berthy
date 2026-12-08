@@ -9,7 +9,7 @@ import (
 )
 
 func TestAgentHostIsTheNamedAgentServer(t *testing.T) {
-	e := engine.New(filepath.Join(t.TempDir(), "none.sock"), "box")
+	e := engine.New(filepath.Join(t.TempDir(), "none.sock"), "box", nil)
 	h, err := agentHost(e)
 	if err != nil {
 		t.Fatal(err)
