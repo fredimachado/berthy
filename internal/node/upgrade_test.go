@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"kedgr/internal/nodeproto"
 )
 
 // watchdog bounds a wait that only a regression makes long. Success is the event itself.
@@ -122,6 +124,92 @@ func TestNodeBridgesAnUpgradedStream(t *testing.T) {
 	got := d.requests()
 	if len(got) != 2 || got[1].URI != "/v1.44/containers/"+idWeb+"/attach?stream=1&stdin=1&stdout=1" {
 		t.Fatalf("Docker received %+v", got)
+	}
+}
+
+// TestNodeRefusesAnUpgradeToAnotherProtocol refuses, before any request reaches Docker, an attach that asks to switch to
+// anything but tcp, the one protocol Docker's attach answers. tcp in any case is forwarded.
+func TestNodeRefusesAnUpgradeToAnotherProtocol(t *testing.T) {
+	d := scopedDocker(t)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	const attach = "/v1.44/containers/web.1.abc/attach?stream=1&stdin=1&stdout=1"
+	for name, upgrade := range map[string][]string{
+		"h2c":                 {"h2c"},
+		"websocket":           {"websocket"},
+		"tcp among others":    {"tcp, h2c"},
+		"two Upgrade headers": {"tcp", "tcp"},
+		"an empty Upgrade":    {""},
+		"no Upgrade header":   nil,
+	} {
+		d.reset()
+		header := authorized()
+		header.Set("Connection", "Upgrade")
+		header["Upgrade"] = upgrade
+		w := serve(h, http.MethodPost, attach, header)
+		if w.Code != http.StatusForbidden || fault(t, w) != nodeproto.FaultRoute || len(d.requests()) != 0 {
+			t.Errorf("%s: %d %s, Docker received %+v", name, w.Code, w.Body, d.requests())
+		}
+	}
+	d.reset()
+	header := authorized()
+	header.Set("Connection", "Upgrade")
+	header.Set("Upgrade", "TCP")
+	if w := serve(h, http.MethodPost, attach, header); w.Code != http.StatusOK || len(d.requests()) != 2 {
+		t.Fatalf("TCP: %d %s, Docker received %+v", w.Code, w.Body, d.requests())
+	}
+}
+
+// TestNodeClosesAMismatchedUpgrade has Docker switch to h2c when the node asked for tcp. The node answers 502 and closes
+// its connection to Docker rather than leave it open.
+func TestNodeClosesAMismatchedUpgrade(t *testing.T) {
+	d := scopedDocker(t)
+	closed := make(chan struct{}, 1) // Docker's read ended: the node closed the connection
+	var (
+		mu         sync.Mutex
+		dockerConn net.Conn
+		attaches   sync.WaitGroup
+	)
+	d.setAttach(func(w http.ResponseWriter, r *http.Request) {
+		attaches.Add(1)
+		defer attaches.Done()
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		dockerConn = conn
+		mu.Unlock()
+		defer conn.Close() //nolint:errcheck // the test reads the close event, not the close's result
+		_, _ = brw.WriteString("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")
+		if brw.Flush() != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, brw) // ends when the node closes the connection
+		select {
+		case closed <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(func() {
+		// Release the connection a regression leaves open, then join Docker's handler.
+		mu.Lock()
+		if dockerConn != nil {
+			dockerConn.Close() //nolint:errcheck // teardown: the close event is already asserted
+		}
+		mu.Unlock()
+		attaches.Wait()
+	})
+	h := newTestHandler(t, d.dial, fakeHost{})
+	header := authorized()
+	header.Set("Connection", "Upgrade")
+	header.Set("Upgrade", "tcp")
+	if w := serve(h, http.MethodPost, "/v1.44/containers/web.1.abc/attach?stream=1&stdin=1&stdout=1", header); w.Code != http.StatusBadGateway {
+		t.Fatalf("a mismatched upgrade: %d %s", w.Code, w.Body)
+	}
+	select {
+	case <-closed:
+	case <-time.After(watchdog):
+		t.Fatal("the node left Docker's connection open")
 	}
 }
 

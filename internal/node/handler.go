@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -42,6 +43,11 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		Transport:     transport,
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
+			// The proxy closes Docker's connection when this hook fails, but not when it refuses a switch itself: a 101 to
+			// anything but the tcp the node asked for ends here.
+			if resp.StatusCode == http.StatusSwitchingProtocols && (!isTCP(upgradeType(resp.Request.Header)) || !isTCP(upgradeType(resp.Header))) {
+				return errUpgradeMismatch
+			}
 			logAnswer(resp.Request, resp.StatusCode)
 			return nil
 		},
@@ -81,13 +87,14 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		logAnswer(withRoute(r, nodeproto.HostPath[1:]), http.StatusOK)
 		return
 	}
-	route, id, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r))
+	upgrade, tcp := upgrades(r)
+	route, id, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrade)
 	if !ok {
 		refuse(w, r, http.StatusForbidden, nodeproto.FaultRoute)
 		return
 	}
 	r = withRoute(r, routeName(route))
-	if formBody(r) {
+	if formBody(r) || (upgrade && !tcp) {
 		refuse(w, r, http.StatusForbidden, nodeproto.FaultRoute)
 		return
 	}
@@ -137,12 +144,19 @@ func formBody(r *http.Request) bool {
 	return false
 }
 
-// upgrades reports whether r asks to switch protocols, by an Upgrade header or an upgrade token in Connection.
-func upgrades(r *http.Request) bool {
-	if len(r.Header.Values("Upgrade")) > 0 {
-		return true
-	}
-	for _, v := range r.Header.Values("Connection") {
+// errUpgradeMismatch is Docker switching to a protocol the node did not ask for.
+var errUpgradeMismatch = errors.New("node: Docker switched to another protocol")
+
+// upgrades reports whether r asks to switch protocols, by an Upgrade header or an upgrade token in Connection, and
+// whether it asks for exactly tcp: one Upgrade value, tcp in any case. Docker's attach switches only to tcp.
+func upgrades(r *http.Request) (upgrade, tcp bool) {
+	values := r.Header.Values("Upgrade")
+	return len(values) > 0 || connectionUpgrade(r.Header), len(values) == 1 && isTCP(values[0])
+}
+
+// connectionUpgrade reports whether h's Connection holds the upgrade token.
+func connectionUpgrade(h http.Header) bool {
+	for _, v := range h.Values("Connection") {
 		for _, token := range strings.Split(v, ",") {
 			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
 				return true
@@ -151,6 +165,19 @@ func upgrades(r *http.Request) bool {
 	}
 	return false
 }
+
+// upgradeType is the protocol h switches to as the proxy reads it: Upgrade's first value when Connection holds the
+// upgrade token, and "" otherwise.
+func upgradeType(h http.Header) string {
+	if !connectionUpgrade(h) {
+		return ""
+	}
+	return h.Get("Upgrade")
+}
+
+// isTCP reports whether v is "tcp" in any case. HTTP compares protocol names without regard to case; three bytes rule out
+// a Unicode fold.
+func isTCP(v string) bool { return len(v) == 3 && strings.EqualFold(v, "tcp") }
 
 // hello answers the node's protocol and the Swarm node ID of its daemon. When Docker cannot be read, or names no Swarm
 // node, it answers 502 with an empty body, so a Hello always names a node.
