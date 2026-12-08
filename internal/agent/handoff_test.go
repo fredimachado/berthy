@@ -569,7 +569,8 @@ func TestHandoffStatusListsVolumesThatStay(t *testing.T) {
 // A release deployed from a checkout with local changes while the environment was unprotected cannot start again once a
 // clean deploy has protected the environment: a handoff start is a rollback to it, which Admit refuses through the
 // local-changes rule. GET handoff says so before any park, with its fixed reason, so migrate refuses before it stops
-// anything, and no move is recorded (council PB-F1).
+// anything, and no move is recorded (council PB-F1). The ingress connector is recorded too, but kedgr deploy does not release
+// it, so its reason names only the cause.
 func TestHandoffStatusRefusesALocalChangesReleaseOnAProtectedEnvironment(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
 	mie := moveInventoryEngine{}
@@ -582,7 +583,11 @@ func TestHandoffStatusRefusesALocalChangesReleaseOnAProtectedEnvironment(t *test
 			t.Fatal(err)
 		}
 		release := &state.Release{App: app, Modified: modified, Manifest: []byte(manifestJSON)}
-		if err = f.s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Protected: protected, Release: release, Settings: releaseSettings(t, manifestJSON)}); err != nil {
+		var settings *state.Settings
+		if app != manifest.ConnectorAppName {
+			settings = releaseSettings(t, manifestJSON)
+		}
+		if err = f.s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Protected: protected, Release: release, Settings: settings}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -590,14 +595,16 @@ func TestHandoffStatusRefusesALocalChangesReleaseOnAProtectedEnvironment(t *test
 	if got := handoffStatus(t, f); len(got.Apps) != 1 || !got.Apps[0].Startable {
 		t.Fatalf("unprotected: apps %+v, want api startable", got.Apps)
 	}
+	record("ingress-modified", manifest.ConnectorAppName, `{"project":"demo","network":"demo","apps":{"ingress":{"kind":"image","image":"docker.io/cloudflare/cloudflared","roles":{"connector":{"replicas":1}},"env":{"secret":["TUNNEL_TOKEN"]}}}}`, true, false)
 	record("worker-protected", "worker", `{"project":"demo","network":"demo","protected":true,"apps":{"worker":{"kind":"image","image":"ghcr.io/acme/worker","roles":{"web":{}}}}}`, false, true)
 	got := handoffStatus(t, f)
-	if len(got.Apps) != 2 {
-		t.Fatalf("protected: apps %+v, want api and worker", got.Apps)
+	if len(got.Apps) != 3 {
+		t.Fatalf("protected: apps %+v, want api, worker and the connector", got.Apps)
 	}
 	want := []api.HandoffAppStatus{
 		{Name: "api", Release: got.Apps[0].Release, Reason: "the recorded release has local changes and the environment is protected: deploy the app from a clean checkout first"},
 		{Name: "worker", Release: got.Apps[1].Release, Startable: true},
+		{Name: manifest.ConnectorAppName, Release: got.Apps[2].Release, Reason: "the recorded ingress connector release has local changes and the environment is protected"},
 	}
 	if got.Phase != "" || !reflect.DeepEqual(got.Apps, want) {
 		t.Fatalf("protected: phase %q, apps\n got %+v\nwant %+v", got.Phase, got.Apps, want)
