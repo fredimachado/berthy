@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -117,6 +118,46 @@ func TestRemoteBodyReadErrorsHaveFixedText(t *testing.T) {
 		}
 		if err := read(t.Context(), "c1", func() {}); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("a cut body: %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+}
+
+// An event a node sends that does not decode fails with fixed text: an out-of-range timeNano, which encoding/json quotes
+// as the number it read, never reaches the caller. A feed cut inside an event still reads as io.ErrUnexpectedEOF, a
+// canceled read as context.Canceled, and the end of the feed as io.EOF.
+func TestRemoteEventDecodeErrorsHaveFixedText(t *testing.T) {
+	const literal = "98765432109876543210"
+	next := func(t *testing.T, ctx context.Context, body string, after func()) (Event, error) {
+		t.Helper()
+		h := rawAnswers(t, map[string]string{"/v1.44/events": body})
+		st, err := h.Events(ctx, time.Time{}, EventFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close() //nolint:errcheck // Next determines the result.
+		after()
+		return st.Next()
+	}
+	synctest.Test(t, func(t *testing.T) {
+		_, err := next(t, t.Context(), `{"Type":"container","timeNano":`+literal+`}`, func() {})
+		if err == nil || err.Error() != "invalid Docker response" || !errors.Is(err, errInvalidResponse) {
+			t.Errorf("an out-of-range timeNano: %v, want invalid Docker response", err)
+		}
+		if err != nil && strings.Contains(fmt.Sprintf("%+v %#v", err, err), literal) {
+			t.Errorf("the error quotes what the node sent: %#v", err)
+		}
+		_, err = next(t, t.Context(), jsonAnswer(`{"Type":"container","Action":"start"`), func() {})
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("a cut event: %v, want io.ErrUnexpectedEOF", err)
+		}
+		_, err = next(t, t.Context(), jsonAnswer(``), func() {})
+		if err != io.EOF {
+			t.Errorf("the end of the feed: %v, want io.EOF", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		_, err = next(t, ctx, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", cancel)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("a canceled read: %v, want context.Canceled", err)
 		}
 	})
 }

@@ -148,9 +148,15 @@ func (e *client) transportError(ctx context.Context, err error) error {
 	return &remoteError{message: ErrTransport.Error(), cause: remoteCause(ctx, err, ErrTransport)}
 }
 
-// parseError is the error of a response body that could not be read or decoded, kept as it is on the agent's own client.
+// parseError is the one boundary for a response body that could not be read or decoded: every decode error of what
+// Docker sends that reaches a caller goes through it, and a decode that answers with fixed text of its own, such as
+// PullImage's, drops the error. The agent's own client keeps the error as it is. A remote client keeps the end of a body,
+// io.EOF, a cut body, io.ErrUnexpectedEOF, and a remoteBody's read error, none of which holds what the node sent; any
+// other error, such as encoding/json quoting a number it could not decode, becomes errInvalidResponse in text,
+// unwrapping to the request's canceled context or deadline when that is the cause.
 func (e *client) parseError(ctx context.Context, err error) error {
-	if e.token == nil {
+	var fixed *remoteError
+	if e.token == nil || err == io.EOF || err == io.ErrUnexpectedEOF || errors.As(err, &fixed) {
 		return err
 	}
 	return &remoteError{message: errInvalidResponse.Error(), cause: remoteCause(ctx, err, errInvalidResponse)}
