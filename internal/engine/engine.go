@@ -34,6 +34,9 @@ type client struct {
 	http *http.Client
 	// dial opens every connection to Docker: the HTTP client's and an exec or attach session's.
 	dial dialFunc
+	// token is the node token of a registered server's client, which upgrade sends on its raw connection; the HTTP client's
+	// authTransport sends it on every other request. The agent's own client has none.
+	token []byte
 }
 
 // manager is the Swarm manager API of the agent's cluster, which the agent's daemon serves.
@@ -103,10 +106,14 @@ func (e *Engine) Hosts() *Hosts {
 
 // dialClient is the client whose connections come from dial. Tests in this package pass a TCP loopback dialer.
 func dialClient(dial dialFunc) *client {
-	tr := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &client{http: &http.Client{Transport: dialTransport(dial), Timeout: 5 * time.Second}, dial: dial}
+}
+
+// dialTransport is the HTTP transport whose connections come from dial.
+func dialTransport(dial dialFunc) *http.Transport {
+	return &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dial(ctx)
 	}}
-	return &client{http: &http.Client{Transport: tr, Timeout: 5 * time.Second}, dial: dial}
 }
 
 // engineOf is the Engine whose manager and the daemon of its one server, named server or else "agent", both use c.

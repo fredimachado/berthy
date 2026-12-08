@@ -94,6 +94,10 @@ func (e *client) upgrade(ctx context.Context, method, path string, body []byte) 
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
+	// This request bypasses the HTTP client, so it carries a remote client's node token itself.
+	if e.token != nil {
+		req.Header.Set("Authorization", bearer(e.token))
+	}
 	logger := logctx.From(ctx, nil)
 	status := 0
 	if logger.Enabled(ctx, slog.LevelDebug) {

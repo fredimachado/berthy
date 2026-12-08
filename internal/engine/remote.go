@@ -2,10 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
+	"time"
 
 	"kedgr/internal/nodeproto"
 	"kedgr/internal/strictjson"
@@ -83,8 +86,13 @@ func (e *daemon) hello(ctx context.Context, nodeID string) ServerFault {
 	return 0
 }
 
-// newRemoteHost is the Host of the registered server r, reached through its kedgr node. Its connections come from dial,
-// or over TCP to r.Address when dial is nil.
+// remoteConnectTimeout bounds each connect to a registered server's node, so a dead node fails at once and never holds the
+// deploy lock without bound.
+const remoteConnectTimeout = 5 * time.Second
+
+// newRemoteHost is the Host of the registered server r, reached through its kedgr node with its node token on every
+// request. Its connections come from dial, or over TCP to r.Address when dial is nil, each within remoteConnectTimeout.
+// The HTTP client keeps the agent's own client's timeout, and every request its deadline rule.
 func newRemoteHost(r Remote, dial dialFunc) *daemon {
 	if dial == nil {
 		address := r.Address.String()
@@ -92,5 +100,33 @@ func newRemoteHost(r Remote, dial dialFunc) *daemon {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", address)
 		}
 	}
-	return &daemon{client: dialClient(dial)}
+	connect := func(ctx context.Context) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, remoteConnectTimeout)
+		defer cancel()
+		return dial(ctx)
+	}
+	token := slices.Clone(r.Token)
+	return &daemon{client: &client{
+		http:  &http.Client{Transport: authTransport{base: dialTransport(connect), token: token}, Timeout: 5 * time.Second},
+		dial:  connect,
+		token: token,
+	}}
 }
+
+// authTransport sends the node token on every request of a remote client.
+type authTransport struct {
+	base  *http.Transport
+	token []byte
+}
+
+func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", bearer(t.token))
+	return t.base.RoundTrip(r)
+}
+
+// CloseIdleConnections closes the base transport's idle connections, for http.Client.CloseIdleConnections.
+func (t authTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
+
+// bearer is the Authorization value of a node token: "Bearer " and the token in unpadded base64url, as kedgr node reads it.
+func bearer(token []byte) string { return "Bearer " + base64.RawURLEncoding.EncodeToString(token) }
