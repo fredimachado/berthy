@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -67,7 +68,7 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, n.readHost(r.Context()))
 		return
 	}
-	if _, _, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r)); !ok {
+	if _, _, ok := n.allow.Match(r.Method, r.URL.EscapedPath(), r.URL.RawQuery, upgrades(r)); !ok || formBody(r) {
 		refuse(w, http.StatusForbidden, nodeproto.FaultRoute)
 		return
 	}
@@ -97,6 +98,19 @@ func (n *node) authorized(r *http.Request) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(nodeproto.TokenDigest(token)), n.digest) == 1
+}
+
+// formBody reports whether Docker could read r's body as a form, or r's Content-Type does not parse. Docker's handlers
+// call Go's Request.ParseForm, which puts a form body's values before the query's, so a form body could replace the
+// parameters Match checked. ParseForm reads the media type even when a parameter is malformed, so any parse error counts.
+func formBody(r *http.Request) bool {
+	for _, v := range r.Header.Values("Content-Type") {
+		media, _, err := mime.ParseMediaType(v)
+		if err != nil || media == "application/x-www-form-urlencoded" || strings.HasPrefix(media, "multipart/") {
+			return true
+		}
+	}
+	return false
 }
 
 // upgrades reports whether r asks to switch protocols, by an Upgrade header or an upgrade token in Connection.

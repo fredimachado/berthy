@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -26,6 +27,7 @@ func bearer(token []byte) string { return "Bearer " + base64.RawURLEncoding.Enco
 type recorded struct {
 	Method, URI string
 	Header      http.Header
+	Body        []byte
 }
 
 // fakeDocker is a Docker daemon on a loopback listener that records every request. It answers /v1.44/info with info,
@@ -44,8 +46,9 @@ func newFakeDocker(t *testing.T) *fakeDocker {
 	d := &fakeDocker{infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}
 `}
 	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body) // a cut body shows in the recorded bytes, which the tests compare
 		d.mu.Lock()
-		d.got = append(d.got, recorded{r.Method, r.RequestURI, r.Header.Clone()})
+		d.got = append(d.got, recorded{r.Method, r.RequestURI, r.Header.Clone(), body})
 		status, info, location := d.infoStatus, d.info, d.infoLocation
 		d.mu.Unlock()
 		if r.URL.Path == "/v1.44/info" {
@@ -94,9 +97,14 @@ func newTestHandler(t *testing.T, dial DialFunc, host metrics.HostReader) http.H
 	return Handler(f, allow, dial, host, engine.Compose{}, t.TempDir())
 }
 
-// serve runs one request through h and answers the recorded response.
+// serve runs one request without a body through h and answers the recorded response.
 func serve(h http.Handler, method, target string, header http.Header) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, target, nil)
+	return serveBody(h, method, target, header, nil)
+}
+
+// serveBody runs one request with body through h and answers the recorded response.
+func serveBody(h http.Handler, method, target string, header http.Header, body []byte) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, bytes.NewReader(body))
 	for k, vs := range header {
 		for _, v := range vs {
 			r.Header.Add(k, v)
