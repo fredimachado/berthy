@@ -144,6 +144,20 @@ var illegalHandoffRows = []handoffCheckCase{
 	{"fractional app since", "handoff_apps", app.with(handoffRow{"since": 1.5})},
 	{"fractional start mark", "handoff_apps", app.with(handoffRow{"start_mark": 0.5})},
 	{"text flag", "handoff_apps", app.with(handoffRow{"pulled": "yes"})},
+	// Text compared or measured as text stops at a NUL in the pinned SQLite, so each is compared byte for byte (review BC-F3).
+	{"attempt with a NUL suffix", "handoff", sourceStopping.with(handoffRow{"attempt": checkAttempt + "\x00x"})},
+	{"attempt with a NUL inside", "handoff", sourceStopping.with(handoffRow{"attempt": checkAttempt[:14] + "\x00f"})},
+	{"attempt as a BLOB", "handoff", sourceStopping.with(handoffRow{"attempt": []byte(checkAttempt)})},
+	{"completion attempt with a NUL suffix", "handoff", sourceMoved.with(completed).with(handoffRow{"completion_attempt": checkAttempt + "\x00x"})},
+	{"completion from with a NUL suffix", "handoff", sourceMoved.with(completed).with(handoffRow{"completion_from": checkFrom + "\x00x"})},
+	{"completion to with a NUL suffix", "handoff", sourceMoved.with(completed).with(handoffRow{"completion_to": checkTo + "\x00x"})},
+	{"snapshot with a NUL suffix", "handoff", target.with(handoffRow{"snapshot_sha256": checkSnapshot + "\x00x"})},
+	{"snapshot with a NUL inside", "handoff", target.with(handoffRow{"snapshot_sha256": checkSnapshot[:62] + "\x00f"})},
+	{"snapshot as a BLOB", "handoff", target.with(handoffRow{"snapshot_sha256": []byte(checkSnapshot)})},
+	{"source snapshot of a NUL", "handoff", sourceStopping.with(handoffRow{"snapshot_sha256": "\x00"})},
+	{"phase with a NUL suffix", "handoff", sourceStopping.with(handoffRow{"phase": "stopping\x00x"})},
+	{"side with a NUL suffix", "handoff", sourceStopping.with(handoffRow{"side": "source\x00x"})},
+	{"volume status with a NUL suffix", "handoff_volumes", volume.with(handoffRow{"status": "purged\x00x"})},
 }
 
 // isCheckFailure reports whether err is a CHECK constraint refusing a row.

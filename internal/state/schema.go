@@ -47,7 +47,8 @@ const bootstrapSchema = `
 //   - side and phase: a source is stopping, parked, moved, cleared or restoring; a target is parked or arrived. BeginPark
 //     inserts a stopping source; FinishPark, ResumeHandoff, RetireHandoff and ClearHandoff move a source on; AdoptCopy
 //     turns a parked source into a parked target; ActivateHandoff moves it to arrived.
-//   - attempt is 16 lowercase hex: only BeginPark writes it, from newAttempt.
+//   - attempt is 16 lowercase hex: only BeginPark writes it, from newAttempt. The pinned SQLite's length() and GLOB stop
+//     at a NUL, so a hex column is also checked as text of exactly that many bytes; = and IN compare every byte.
 //   - from and to are not empty: BeginPark refuses either empty.
 //   - a receipt is held exactly by a moved or cleared source: RetireHandoff stores it with the move to moved, BeginPark
 //     inserts none, and AdoptCopy takes only a parked source, which holds none.
@@ -76,7 +77,7 @@ const bootstrapSchema = `
 const (
 	handoffTable = `(environment TEXT PRIMARY KEY, phase TEXT NOT NULL, side TEXT NOT NULL, attempt TEXT NOT NULL, handoff_from TEXT NOT NULL, handoff_to TEXT NOT NULL, since INTEGER NOT NULL, receipt BLOB, completion BLOB, snapshot_sha256 TEXT NOT NULL DEFAULT '', completion_attempt TEXT NOT NULL DEFAULT '', completion_from TEXT NOT NULL DEFAULT '', completion_to TEXT NOT NULL DEFAULT '',` +
 		` CHECK (side='source' AND phase IN ('stopping','parked','moved','cleared','restoring') OR side='target' AND phase IN ('parked','arrived')),` +
-		` CHECK (length(attempt)=16 AND attempt NOT GLOB '*[^0-9a-f]*'),` +
+		` CHECK (typeof(attempt)='text' AND length(attempt)=16 AND length(CAST(attempt AS BLOB))=16 AND attempt NOT GLOB '*[^0-9a-f]*'),` +
 		` CHECK (handoff_from<>'' AND handoff_to<>''),` +
 		` CHECK (typeof(since)='integer'),` +
 		` CHECK ((receipt IS NOT NULL) = (side='source' AND phase IN ('moved','cleared'))),` +
@@ -85,7 +86,7 @@ const (
 		` CHECK (completion IS NULL AND completion_attempt='' AND completion_from='' AND completion_to='' OR completion IS NOT NULL AND completion_attempt=attempt AND completion_from=handoff_from AND completion_to=handoff_to),` +
 		` CHECK (completion IS NULL OR side='source' AND phase IN ('moved','cleared') OR side='target' AND phase='arrived'),` +
 		` CHECK (phase<>'cleared' OR completion IS NOT NULL),` +
-		` CHECK (side='source' AND snapshot_sha256='' OR side='target' AND length(snapshot_sha256)=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'))`
+		` CHECK (side='source' AND snapshot_sha256='' OR side='target' AND typeof(snapshot_sha256)='text' AND length(snapshot_sha256)=64 AND length(CAST(snapshot_sha256 AS BLOB))=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'))`
 	handoffVolumesTable = `(environment TEXT NOT NULL, name TEXT NOT NULL, labels BLOB NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, name),` +
 		` CHECK (status IN ('','importing','done','purged','foreign')),` +
 		` CHECK (typeof(size)='integer'),` +
