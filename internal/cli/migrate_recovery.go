@@ -211,12 +211,19 @@ func (m *migrateRun) actOnRecovery(ctx context.Context, step recoveryStep, c api
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
 	case refuseNotThisRun:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateNotThisRun)
-	case recoveryResume, recoveryRestoring:
-		if m.resumeAndRestore(ctx) {
-			m.lines = append(m.lines, migrateRestored)
-			m.statefulLine()
-		} else {
-			m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
-		}
+	case recoveryResume:
+		m.restored(m.resumeAndRestore(ctx))
+	case recoveryRestoring:
+		m.restored(m.restoreSource(ctx))
+	}
+}
+
+// restored says how the restore recoveryResume or recoveryRestoring ran ended.
+func (m *migrateRun) restored(ok bool) {
+	if ok {
+		m.lines = append(m.lines, migrateRestored)
+		m.statefulLine()
+	} else {
+		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
 	}
 }

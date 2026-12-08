@@ -619,16 +619,25 @@ func (m *migrateRun) pauseFor(ctx context.Context) error {
 }
 
 // resumeAndRestore gives up a stopping or parked move on the source and starts its apps again, then discards what the
-// target imported, best effort. A restoring source goes on with the restore.
+// target imported, best effort.
 func (m *migrateRun) resumeAndRestore(ctx context.Context) bool {
-	attempt := m.c.Attempt
-	if m.c.Phase != "restoring" {
-		if err := m.source.resume(ctx, attempt); err != nil {
-			m.report("resume", setup.StatusFailed, m.errText(err))
-			return false
-		}
-		m.report("resume", setup.StatusChanged, "gave up the move on the old server")
+	return m.resumeSource(ctx) && m.restoreSource(ctx)
+}
+
+// resumeSource gives up the stopping or parked move in m.c on the source.
+func (m *migrateRun) resumeSource(ctx context.Context) bool {
+	if err := m.source.resume(ctx, m.c.Attempt); err != nil {
+		m.report("resume", setup.StatusFailed, m.errText(err))
+		return false
 	}
+	m.report("resume", setup.StatusChanged, "gave up the move on the old server")
+	return true
+}
+
+// restoreSource is the work after the source restores the move in m.c: it starts the apps again, then discards what the
+// target imported. The caller's step decided whether a resume came first (review BC-F5).
+func (m *migrateRun) restoreSource(ctx context.Context) bool {
+	attempt := m.c.Attempt
 	stateful, err := startApps(ctx, m.source, attempt, m.newID)
 	if err != nil {
 		m.report("restore", setup.StatusFailed, m.errText(err))
@@ -666,7 +675,13 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 		return true
 	case migrateResume, migrateRestore:
 		attempt := m.c.Attempt
-		if !m.resumeAndRestore(ctx) {
+		var restored bool
+		if step == migrateResume {
+			restored = m.resumeAndRestore(ctx)
+		} else {
+			restored = m.restoreSource(ctx)
+		}
+		if !restored {
 			m.stoppedAt = "restore"
 			m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
 			return false

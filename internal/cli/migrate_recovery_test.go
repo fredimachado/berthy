@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"kedgr/internal/api"
@@ -98,6 +99,52 @@ func TestRecoveryNeverResumesAnUnknownValue(t *testing.T) {
 			}
 			if want := []string{"stopped at: restore; " + migrateRecoveryUnconfirmed}; !slices.Equal(m.lines, want) {
 				t.Fatalf("step %d printed %q, want %q", step, m.lines, want)
+			}
+		})
+	}
+}
+
+// The step decides the request: recoveryResume sends resume and then restores, recoveryRestoring goes straight to the
+// restore, whatever phase the observation passed along says (review BC-F5).
+func TestRecoveryStepDecidesTheResume(t *testing.T) {
+	const attempt = "00000000000000a1"
+	for _, tc := range []struct {
+		step      recoveryStep
+		row, seen string // the source's phase, and the phase passed to actOnRecovery
+	}{
+		{recoveryResume, "parked", "parked"},
+		{recoveryResume, "parked", "restoring"},
+		{recoveryRestoring, "restoring", "restoring"},
+		{recoveryRestoring, "restoring", "parked"},
+	} {
+		t.Run(fmt.Sprintf("%d seen %s", tc.step, tc.seen), func(t *testing.T) {
+			h := newMoveHarness(t)
+			start, c := 0, api.HandoffStatus{}
+			h.src.locked(func() {
+				r := &h.src.row
+				r.Phase, r.Side, r.Attempt = tc.row, "source", attempt
+				start, c = len(h.src.calls), *r
+			})
+			c.Phase = tc.seen
+			m := h.newRun(false, false)
+			m.stoppedAt = "park"
+			m.actOnRecovery(t.Context(), tc.step, c)
+			if !slices.Equal(m.lines, []string{migrateRestored}) {
+				t.Fatalf("lines %q", m.lines)
+			}
+			calls := h.src.requests()[start:]
+			resumes := 0
+			for _, call := range calls {
+				if call == "POST handoff/resume" {
+					resumes++
+				}
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.step == recoveryResume]; resumes != want || want == 1 && calls[0] != "POST handoff/resume" {
+				t.Fatalf("requests %q: %d resumes, want %d first", calls, resumes, want)
+			}
+			// The shared restore reads the source, then starts or marks each app.
+			if len(calls) < resumes+2 || calls[resumes] != "GET handoff" || !strings.HasPrefix(calls[resumes+1], "POST handoff/apps/") {
+				t.Fatalf("requests %q: the restore did not follow", calls)
 			}
 		})
 	}
