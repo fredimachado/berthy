@@ -319,8 +319,12 @@ func TestNodeAnswers502WhenDockerIsUnreachable(t *testing.T) {
 	if w := serve(h, "GET", "/v1.44/containers/json", authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
 		t.Fatalf("Docker unreachable: %d %q", w.Code, w.Body)
 	}
-	// The scope check cannot read Docker either: that is not a refusal.
+	// The scope check and a create's volume check cannot read Docker either: that is not a refusal.
 	if w := serve(h, "POST", "/v1.44/containers/web/stop", authorized()); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
 		t.Errorf("scope check: %d %q", w.Code, w.Body)
+	}
+	create := `{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod"},"HostConfig":{"Mounts":[{"Type":"volume","Source":"data"}]}}`
+	if w := serveBody(h, "POST", "/v1.44/containers/create", authorized(), []byte(create)); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
+		t.Errorf("create volume check: %d %q", w.Code, w.Body)
 	}
 }

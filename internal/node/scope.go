@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -16,6 +17,9 @@ import (
 	"kedgr/internal/nodeproto"
 )
 
+// maxCreateBody is the largest create body the node reads: it must read a create body whole to check it.
+const maxCreateBody = 1 << 20
+
 // composeProjectLabel is the label Compose puts on every object of a project.
 const composeProjectLabel = "com.docker.compose.project"
 
@@ -23,6 +27,7 @@ const composeProjectLabel = "com.docker.compose.project"
 var (
 	errUnreachable = errors.New("docker cannot be read")
 	errNotKedgrs   = errors.New("the object is not Kedgr's")
+	errBody        = errors.New("the body is invalid or too large")
 )
 
 // notFound is Docker's 404 for an inspected object.
@@ -34,7 +39,7 @@ type notFound struct {
 func (*notFound) Error() string { return "docker has no such object" }
 
 // answerUnscoped answers a scoped request the node does not forward: Docker's 404 as Docker sent it, 502 with an empty
-// body when Docker cannot be read, and 403 scope for anything else.
+// body when Docker cannot be read, 400 body for a create body it cannot read, and 403 scope for anything else.
 func answerUnscoped(w http.ResponseWriter, err error) {
 	var missing *notFound
 	switch {
@@ -46,6 +51,8 @@ func answerUnscoped(w http.ResponseWriter, err error) {
 		w.Write(missing.body) //nolint:errcheck // the status is written; a client that stops reading loses only this answer
 	case errors.Is(err, errUnreachable):
 		w.WriteHeader(http.StatusBadGateway)
+	case errors.Is(err, errBody):
+		refuse(w, http.StatusBadRequest, nodeproto.FaultBody)
 	default:
 		refuse(w, http.StatusForbidden, nodeproto.FaultScope)
 	}
@@ -53,7 +60,7 @@ func answerUnscoped(w http.ResponseWriter, err error) {
 
 // scoped checks a matched request against its route's scope and answers the request to forward. A request naming a
 // container, an exec or a volume is forwarded with that {id} replaced by the full ID Docker's inspect answered, so it acts
-// on the object the node checked.
+// on the object the node checked. A create body is read whole, checked, and forwarded as the same bytes.
 func (n *node) scoped(r *http.Request, route nodeproto.Route, id string) (*http.Request, error) {
 	switch route.Scope {
 	case nodeproto.ScopeContainer, nodeproto.ScopeExec, nodeproto.ScopeVolume:
@@ -62,6 +69,8 @@ func (n *node) scoped(r *http.Request, route nodeproto.Route, id string) (*http.
 			return nil, err
 		}
 		return withID(r, route, full), nil
+	case nodeproto.ScopeCreateContainer, nodeproto.ScopeCreateVolume:
+		return n.checkCreate(r, route.Scope)
 	}
 	return r, nil
 }
@@ -161,6 +170,62 @@ func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 		return &notFound{contentType: resp.Header.Get("Content-Type"), body: body}
 	}
 	return errNotKedgrs
+}
+
+// checkCreate reads a create body of at most maxCreateBody bytes and checks it. A container create carries Kedgr's scope
+// labels, no binds and no volumes-from, and mounts only Kedgr's existing volumes. A volume create carries Kedgr's scope
+// labels. Only the checked fields are decoded; the request it answers carries the same bytes.
+func (n *node) checkCreate(r *http.Request, s nodeproto.Scope) (*http.Request, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxCreateBody+1))
+	if err != nil || len(body) > maxCreateBody {
+		return nil, errBody
+	}
+	if s == nodeproto.ScopeCreateVolume {
+		var v struct{ Labels map[string]string }
+		if !decodeOne(bytes.NewReader(body), &v) {
+			return nil, errBody
+		}
+		if !nodeproto.Kedgrs(v.Labels) {
+			return nil, errNotKedgrs
+		}
+		return withBody(r, body), nil
+	}
+	var c struct {
+		Labels     map[string]string
+		HostConfig struct {
+			Binds       []string
+			VolumesFrom []string
+			Mounts      []struct{ Type, Source string }
+		}
+	}
+	if !decodeOne(bytes.NewReader(body), &c) {
+		return nil, errBody
+	}
+	if !nodeproto.Kedgrs(c.Labels) || len(c.HostConfig.Binds) > 0 || len(c.HostConfig.VolumesFrom) > 0 {
+		return nil, errNotKedgrs
+	}
+	for _, m := range c.HostConfig.Mounts {
+		if m.Type != "volume" || !dockername.Valid(m.Source) {
+			return nil, errNotKedgrs
+		}
+		if _, err := n.ownedVolume(r.Context(), m.Source); err != nil {
+			if errors.Is(err, errUnreachable) {
+				return nil, err
+			}
+			// An absent volume is not Kedgr's: Docker would create it without labels.
+			return nil, errNotKedgrs
+		}
+	}
+	return withBody(r, body), nil
+}
+
+// withBody is r carrying body, which the node has read whole.
+func withBody(r *http.Request, body []byte) *http.Request {
+	out := r.WithContext(r.Context())
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	out.ContentLength = int64(len(body))
+	out.TransferEncoding = nil
+	return out
 }
 
 // idSegment is nodeproto's path segment for the object a route names.

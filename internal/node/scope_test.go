@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -146,4 +147,60 @@ func TestNodeForwardsTheCheckedID(t *testing.T) {
 		"GET /v1.44/containers/"+idWeb[:12]+"/json", "GET /v1.44/containers/"+idWeb+"/logs?stdout=1&tail=10")
 	expect(t, h, d, "POST", "/v1.44/exec/"+idExecWeb[:12]+"/resize?h=40&w=120", nil, http.StatusOK, "",
 		"GET /v1.44/exec/"+idExecWeb[:12]+"/json", "GET /v1.44/containers/"+idWeb+"/json", "POST /v1.44/exec/"+idExecWeb+"/resize?h=40&w=120")
+}
+
+func TestNodeRefusesForeignCreates(t *testing.T) {
+	d := scopedDocker(t)
+	h := newTestHandler(t, d.dial, fakeHost{})
+	const create = "/v1.44/containers/create?name=web.1.abc"
+	labels := `"Labels":{"kedgr.project":"shop","kedgr.environment":"prod"}`
+	for name, c := range map[string]struct {
+		body   string
+		docker []string
+	}{
+		"no labels":                              {`{"Image":"app"}`, nil},
+		"empty labels":                           {`{"Image":"app","Labels":{}}`, nil},
+		"only a project":                         {`{"Image":"app","Labels":{"kedgr.project":"shop"}}`, nil},
+		"binds":                                  {`{"Image":"app",` + labels + `,"HostConfig":{"Binds":["/:/host"]}}`, nil},
+		"a repeated HostConfig":                  {`{"Image":"app",` + labels + `,"HostConfig":{"Binds":[]},"HostConfig":{"Binds":["/:/host"]}}`, nil},
+		"a bind mount":                           {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"bind","Source":"/","Target":"/host"}]}}`, nil},
+		"a bind mount named like a Kedgr volume": {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"bind","Source":"data","Target":"/data"}]}}`, nil},
+		"a tmpfs mount":                          {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"tmpfs","Target":"/tmp"}]}}`, nil},
+		"volumes from":                           {`{"Image":"app",` + labels + `,"HostConfig":{"VolumesFrom":["foreign"]}}`, nil},
+		"an anonymous volume":                    {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"volume","Target":"/data"}]}}`, nil},
+		"an unlabelled volume":                   {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"volume","Source":"plain","Target":"/data"}]}}`, []string{"GET /v1.44/volumes/plain"}},
+		"an absent volume":                       {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"volume","Source":"absent","Target":"/data"}]}}`, []string{"GET /v1.44/volumes/absent"}},
+		"a second, foreign volume": {`{"Image":"app",` + labels + `,"HostConfig":{"Mounts":[{"Type":"volume","Source":"data","Target":"/data"},{"Type":"volume","Source":"plain","Target":"/old"}]}}`,
+			[]string{"GET /v1.44/volumes/data", "GET /v1.44/volumes/plain"}},
+	} {
+		d.reset()
+		w := serveBody(h, "POST", create, authorized(), []byte(c.body))
+		if w.Code != http.StatusForbidden || fault(t, w) != nodeproto.FaultScope {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if got := uris(d.requests()); !reflect.DeepEqual(got, c.docker) && !(len(got) == 0 && len(c.docker) == 0) {
+			t.Errorf("%s: Docker received %q, want %q", name, got, c.docker)
+		}
+	}
+	expect(t, h, d, "POST", "/v1.44/volumes/create", []byte(`{"Name":"data2"}`), http.StatusForbidden, nodeproto.FaultScope)
+	expect(t, h, d, "POST", "/v1.44/volumes/create", []byte(`{"Name":"data2","Labels":{}}`), http.StatusForbidden, nodeproto.FaultScope)
+	expect(t, h, d, "POST", create, []byte(`{"Labels":`), http.StatusBadRequest, nodeproto.FaultBody)
+
+	// Kedgr's labels and a Kedgr volume: Docker receives the same bytes, fields the node does not check included.
+	accepted := []byte(`{ "Image" : "app", "Env":["A=1"], ` + labels + `,` + "\n" +
+		`"HostConfig":{"Mounts":[{"Type":"volume","Source":"data","Target":"/data","ReadOnly":true}],"RestartPolicy":{"Name":"no"}}}`)
+	expect(t, h, d, "POST", create, accepted, http.StatusOK, "", "GET /v1.44/volumes/data", "POST "+create)
+	if got := d.requests(); len(got) != 2 || !bytes.Equal(got[1].Body, accepted) {
+		t.Errorf("container create: Docker received %q", got[len(got)-1].Body)
+	}
+	volume := []byte(`{"Name":"data2",` + labels + `,"Driver":"local"}`)
+	expect(t, h, d, "POST", "/v1.44/volumes/create", volume, http.StatusOK, "", "POST /v1.44/volumes/create")
+	if got := d.requests(); len(got) != 1 || !bytes.Equal(got[0].Body, volume) {
+		t.Errorf("volume create: Docker received %+v", got)
+	}
+
+	// The body may be 1 MiB, padded here with whitespace after the object; one byte more answers 400 body.
+	full := append(append([]byte(nil), volume...), bytes.Repeat([]byte(" "), 1<<20-len(volume))...)
+	expect(t, h, d, "POST", "/v1.44/volumes/create", full, http.StatusOK, "", "POST /v1.44/volumes/create")
+	expect(t, h, d, "POST", "/v1.44/volumes/create", append(full, ' '), http.StatusBadRequest, nodeproto.FaultBody)
 }
