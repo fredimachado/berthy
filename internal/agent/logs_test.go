@@ -164,41 +164,53 @@ func TestParseSince(t *testing.T) {
 		}
 	}
 }
-func TestLogSourcesSkipsNonLocalReplicas(t *testing.T) {
-	restarts := func(n int) *int { return &n }
+
+// readableA reads the logs of server a only: its host is the one this agent has.
+func readableA(server string) bool { return server == "a" }
+
+// inspected is the restart count of a replica whose host inspected its container.
+func inspected() *int { n := 0; return &n }
+
+func TestLogSourcesReadEachReplicaOnItsServer(t *testing.T) {
 	app := api.App{Roles: []api.Role{{Name: "web", Replicas: []api.Replica{
-		{TaskID: "task-local", ContainerID: "c-local", RestartCount: restarts(0), Local: true},
-		{TaskID: "task-remote", ContainerID: "c-remote"},
-		{ContainerID: "c-compose", RestartCount: restarts(0), Local: true},
-		{ContainerID: "c-compose-remote"},
-		// RestartCount alone does not make a replica local: only Local decides.
-		{TaskID: "task-stale", ContainerID: "c-stale", RestartCount: restarts(3)},
+		{TaskID: "task-a", ContainerID: "c-a", RestartCount: inspected(), Server: "a"},
+		// On a server this agent has no host for: its daemon never inspected it.
+		{TaskID: "task-b", ContainerID: "c-b", Server: "b"},
+		{ContainerID: "c-compose", RestartCount: inspected(), Server: "a"},
+		// On server a, but its host did not find the container: it is gone.
+		{TaskID: "task-gone", ContainerID: "c-gone", Server: "a"},
+		// Waiting for a node: no server and no container.
+		{TaskID: "task-pending", State: "pending"},
+		// On a node that left the cluster: a container, but no server.
+		{TaskID: "task-lost", ContainerID: "c-lost"},
 	}}}}
-	ids, status, message := logSources(app, "", "")
-	if status != 200 || len(ids) != 2 || ids[0].ContainerID != "c-local" || ids[1].ContainerID != "c-compose" {
-		t.Fatalf("all replicas: %d %q %+v", status, message, ids)
+	ids, status, message := logSources(app, "", "", readableA)
+	if status != 200 || len(ids) != 2 || ids[0].ContainerID != "c-a" || ids[1].ContainerID != "c-compose" {
+		t.Fatalf("all replicas: %d %q %+v; want c-a and c-compose", status, message, ids)
 	}
-	ids, status, message = logSources(app, "", "task-stale")
-	if status != 404 || message != "replica not on this node" || len(ids) != 0 {
-		t.Fatalf("stale replica with restart count: %d %q %+v", status, message, ids)
+	for _, tc := range []struct {
+		replica string
+		status  int
+		message string
+	}{
+		{"task-b", 404, "replica is on a server this agent cannot read"},
+		{"task-lost", 404, "replica is on a server this agent cannot read"},
+		{"task-gone", 200, ""},
+		{"task-pending", 200, ""},
+	} {
+		ids, status, message := logSources(app, "", tc.replica, readableA)
+		if status != tc.status || message != tc.message || len(ids) != 0 {
+			t.Errorf("%s: %d %q %+v; want %d %q and no source", tc.replica, status, message, ids, tc.status, tc.message)
+		}
 	}
-	ids, status, message = logSources(app, "", "task-remote")
-	if status != 404 || message != "replica not on this node" || len(ids) != 0 {
-		t.Fatalf("remote replica: %d %q %+v", status, message, ids)
+	if ids, status, message = logSources(app, "web", "task-a", readableA); status != 200 || len(ids) != 1 || ids[0].Replica != "task-a" {
+		t.Fatalf("replica on a readable server: %d %q %+v", status, message, ids)
 	}
-	ids, status, message = logSources(app, "web", "task-local")
-	if status != 200 || len(ids) != 1 || ids[0].Replica != "task-local" {
-		t.Fatalf("local replica: %d %q %+v", status, message, ids)
+	unreadableOnly := api.App{Roles: []api.Role{{Name: "web", Replicas: []api.Replica{{TaskID: "task-x", ContainerID: "c-x", Server: "b"}}}}}
+	if ids, status, message = logSources(unreadableOnly, "", "", readableA); status != 200 || len(ids) != 0 || message != "" {
+		t.Fatalf("role with only unreadable replicas: %d %q %+v", status, message, ids)
 	}
-	ids, status, message = logSources(app, "", "c-compose-remote")
-	if status != 404 || message != "replica not on this node" || len(ids) != 0 {
-		t.Fatalf("remote compose replica: %d %q %+v", status, message, ids)
-	}
-	remoteOnly := api.App{Roles: []api.Role{{Name: "web", Replicas: []api.Replica{{TaskID: "task-x", ContainerID: "c-x"}}}}}
-	if ids, status, message = logSources(remoteOnly, "", ""); status != 200 || len(ids) != 0 || message != "" {
-		t.Fatalf("role-only all remote: %d %q %+v", status, message, ids)
-	}
-	if _, status, message = logSources(app, "missing", ""); status != 404 || message != "role or replica not found" {
+	if _, status, message = logSources(app, "missing", "", readableA); status != 404 || message != "role or replica not found" {
 		t.Fatalf("missing role: %d %q", status, message)
 	}
 }
@@ -207,9 +219,9 @@ func TestLogSourcesSkipsNonLocalReplicas(t *testing.T) {
 // a prefix of 6 or more characters. A shorter one matches only exactly.
 func TestLogSourcesMatchesReplicaByPrefix(t *testing.T) {
 	pad := func(id string) string { return id + strings.Repeat("0", 64-len(id)) }
-	web1 := api.Replica{TaskID: "task-web-1", ContainerID: pad("f77449eeec32"), Local: true}
-	web2 := api.Replica{TaskID: "task-web-2", ContainerID: pad("a1b2c3d4e5f6"), Local: true}
-	worker := api.Replica{TaskID: "task-worker-1", ContainerID: pad("9f8e7d6c5b4a"), Local: true}
+	web1 := api.Replica{TaskID: "task-web-1", ContainerID: pad("f77449eeec32"), Server: "a", RestartCount: inspected()}
+	web2 := api.Replica{TaskID: "task-web-2", ContainerID: pad("a1b2c3d4e5f6"), Server: "a", RestartCount: inspected()}
+	worker := api.Replica{TaskID: "task-worker-1", ContainerID: pad("9f8e7d6c5b4a"), Server: "a", RestartCount: inspected()}
 	app := api.App{Roles: []api.Role{
 		{Name: "web", Replicas: []api.Replica{web1, web2}},
 		{Name: "worker", Replicas: []api.Replica{worker}},
@@ -228,7 +240,7 @@ func TestLogSourcesMatchesReplicaByPrefix(t *testing.T) {
 		{"role filter and prefix", "web", "a1b2c3", []string{web2.ContainerID}, 200},
 		{"prefix of a worker", "", "9f8e7d6c5b4a", []string{worker.ContainerID}, 200},
 	} {
-		ids, status, message := logSources(app, tc.role, tc.replica)
+		ids, status, message := logSources(app, tc.role, tc.replica, readableA)
 		if status != tc.status {
 			t.Fatalf("%s: status %d %q, want %d", tc.name, status, message, tc.status)
 		}
@@ -247,27 +259,27 @@ func TestLogSourcesMatchesReplicaByPrefix(t *testing.T) {
 // another node counts, since the prefix would name it too. The role filter comes first, so it can tell them apart.
 func TestLogSourcesRefusesAmbiguousPrefix(t *testing.T) {
 	pad := func(id string) string { return id + strings.Repeat("0", 64-len(id)) }
-	web := api.Replica{TaskID: "task-web", ContainerID: pad("f77449eeec32"), Local: true}
-	worker := api.Replica{TaskID: "task-worker", ContainerID: pad("f77449ffff00"), Local: true}
+	web := api.Replica{TaskID: "task-web", ContainerID: pad("f77449eeec32"), Server: "a", RestartCount: inspected()}
+	worker := api.Replica{TaskID: "task-worker", ContainerID: pad("f77449ffff00"), Server: "a", RestartCount: inspected()}
 	app := api.App{Roles: []api.Role{
 		{Name: "web", Replicas: []api.Replica{web}},
 		{Name: "worker", Replicas: []api.Replica{worker}},
 	}}
-	ids, status, message := logSources(app, "", "f77449")
+	ids, status, message := logSources(app, "", "f77449", readableA)
 	if status != 400 || message != `replica "f77449" matches several replicas; give more characters` || len(ids) != 0 {
 		t.Fatalf("ambiguous prefix: %d %q %+v", status, message, ids)
 	}
-	if ids, status, message = logSources(app, "web", "f77449"); status != 200 || len(ids) != 1 || ids[0].ContainerID != web.ContainerID {
+	if ids, status, message = logSources(app, "web", "f77449", readableA); status != 200 || len(ids) != 1 || ids[0].ContainerID != web.ContainerID {
 		t.Fatalf("role filter did not tell them apart: %d %q %+v", status, message, ids)
 	}
-	if ids, status, message = logSources(app, "", "f77449eeec"); status != 200 || len(ids) != 1 || ids[0].ContainerID != web.ContainerID {
+	if ids, status, message = logSources(app, "", "f77449eeec", readableA); status != 200 || len(ids) != 1 || ids[0].ContainerID != web.ContainerID {
 		t.Fatalf("longer prefix: %d %q %+v", status, message, ids)
 	}
 	remote := api.App{Roles: []api.Role{
 		{Name: "web", Replicas: []api.Replica{web}},
 		{Name: "worker", Replicas: []api.Replica{{TaskID: "task-remote", ContainerID: pad("f77449aaaa00")}}},
 	}}
-	if _, status, message = logSources(remote, "", "f77449"); status != 400 {
+	if _, status, message = logSources(remote, "", "f77449", readableA); status != 400 {
 		t.Fatalf("replica on another node not counted: %d %q", status, message)
 	}
 }
@@ -275,14 +287,14 @@ func TestLogSourcesRefusesAmbiguousPrefix(t *testing.T) {
 // TestLogSourcesWholeIDBeatsPrefix: a whole id names its replica even when it is also a prefix of another replica's id. A
 // prefix counts as a prefix only when no whole id matches, so the prefix of both stays ambiguous.
 func TestLogSourcesWholeIDBeatsPrefix(t *testing.T) {
-	a := api.Replica{TaskID: "task-a", ContainerID: "f77449eeec32abcd", Local: true}
-	b := api.Replica{TaskID: "task-b", ContainerID: "f77449eeec32abcd0123", Local: true}
+	a := api.Replica{TaskID: "task-a", ContainerID: "f77449eeec32abcd", Server: "a", RestartCount: inspected()}
+	b := api.Replica{TaskID: "task-b", ContainerID: "f77449eeec32abcd0123", Server: "a", RestartCount: inspected()}
 	app := api.App{Roles: []api.Role{{Name: "web", Replicas: []api.Replica{a, b}}}}
-	ids, status, message := logSources(app, "", a.ContainerID)
+	ids, status, message := logSources(app, "", a.ContainerID, readableA)
 	if status != 200 || len(ids) != 1 || ids[0].ContainerID != a.ContainerID {
 		t.Fatalf("whole id of a: %d %q %+v", status, message, ids)
 	}
-	if ids, status, message = logSources(app, "", "f77449eeec32"); status != 400 || len(ids) != 0 {
+	if ids, status, message = logSources(app, "", "f77449eeec32", readableA); status != 400 || len(ids) != 0 {
 		t.Fatalf("prefix of both: %d %q %+v", status, message, ids)
 	}
 }

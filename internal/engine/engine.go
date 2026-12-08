@@ -468,7 +468,6 @@ func (e *client) details(ctx context.Context, r *api.Replica) error {
 		}
 		return err
 	} else {
-		r.Local = true
 		r.RestartCount = &d.RestartCount
 		r.OOMKilled = &d.State.OOMKilled
 		if d.State.Health == nil {

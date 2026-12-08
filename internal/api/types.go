@@ -91,8 +91,6 @@ type Replica struct {
 	// Server names the server that runs the replica. It is empty while Swarm has not placed the task on a node, or when the
 	// task's node has left the cluster.
 	Server string `json:"server,omitempty"`
-	// Local is true when the container was inspected on this node. It is not part of the API.
-	Local bool `json:"-"`
 }
 
 // FinishedOneShot reports whether r is a Compose container that exited with code 0: a one-shot that finished. Neither a

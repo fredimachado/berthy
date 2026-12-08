@@ -16,7 +16,7 @@ import (
 	"kedgr/internal/manifest"
 )
 
-// managedLogServices reads the services of the cluster, and managedLogContainers the containers of the agent's server.
+// managedLogServices reads the services of the cluster, and managedLogContainers each container on the server that runs it.
 type managedLogServices interface {
 	InspectService(context.Context, string) (engine.ServiceSnapshot, error)
 }

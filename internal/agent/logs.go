@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
@@ -58,11 +59,11 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 			return
 		}
 	}
-	host, err := agentHost(e)
-	if err != nil {
+	if e == nil {
 		writeError(w, 503, "docker_unavailable", "docker unavailable")
 		return
 	}
+	hs := e.Hosts()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	apps, err := appInventory(ctx, e, deployment)
 	cancel()
@@ -79,7 +80,11 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		}
 		return
 	}
-	ids, status, message := logSources(app, q.Get("role"), q.Get("replica"))
+	readable := func(server string) bool {
+		_, err := hs.Host(server)
+		return err == nil
+	}
+	ids, status, message := logSources(app, q.Get("role"), q.Get("replica"), readable)
 	if status != 200 {
 		code := "not_found"
 		if status == 400 {
@@ -93,7 +98,8 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		return
 	}
 	ctx, cancel = context.WithTimeout(r.Context(), 5*time.Second)
-	secrets, err := managedLogSecrets(ctx, deployment, e.Cluster(), host, app, ids)
+	src := routedSourceOf(hs, app)
+	secrets, err := managedLogSecrets(ctx, deployment, e.Cluster(), src, app, ids)
 	cancel()
 	if err != nil {
 		writeError(w, 503, "logs_unavailable", "logs unavailable")
@@ -103,7 +109,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	if q.Get("follow") != "1" {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		rows, err := logs.Tail(ctx, host, ids, opts)
+		rows, err := logs.Tail(ctx, src, ids, opts)
 		if err != nil {
 			writeAPIError(w, logReadError(err))
 			return
@@ -136,7 +142,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 	}
 	events := make(chan event)
 	go func() {
-		err := logs.Follow(ctx, host, ids, opts, func(record logs.Record) error {
+		err := logs.Follow(ctx, src, ids, opts, func(record logs.Record) error {
 			filtered := redactRecords([]logs.Record{record}, secrets, re)
 			if len(filtered) == 0 {
 				return nil
@@ -236,13 +242,17 @@ func replicaNamed(want, taskID, containerID string, prefixes bool) bool {
 	return strings.HasPrefix(taskID, want) || strings.HasPrefix(containerID, want)
 }
 
-// logSources returns the containers this node can read for the role and
-// replica filters. A replica not inspected on this node (Local false) still
-// counts as found but is not a log source. A replica filter that names more
-// than one replica of the app (on any node) is refused: it could be any of them.
-// A whole id names its replica even when it is also a prefix of another's, so
-// prefixes count only when no replica has that whole id.
-func logSources(app api.App, wantRole, wantReplica string) (ids []logs.Identity, status int, message string) {
+// unreadableReplica is the answer for a replica filter whose replica runs on no server the agent has a host for, or on no
+// known server.
+const unreadableReplica = "replica is on a server this agent cannot read"
+
+// logSources returns the containers the agent can read for the role and replica filters: each replica's container on its
+// server, when readable says the agent has a host for that server. No server has the empty name, so readable("") is false.
+// A replica with no server, on a server that is not readable, or not inspected on its server, still counts as found but
+// is not a log source. A replica filter that names more than one replica of the app (on any server) is refused: it could
+// be any of them. A whole id names its replica even when it is also a prefix of another's, so prefixes count only when no
+// replica has that whole id.
+func logSources(app api.App, wantRole, wantReplica string, readable func(server string) bool) (ids []logs.Identity, status int, message string) {
 	wholeID := false
 	for _, role := range app.Roles {
 		if wantRole != "" && wantRole != role.Name {
@@ -254,7 +264,7 @@ func logSources(app api.App, wantRole, wantReplica string) (ids []logs.Identity,
 	}
 	roleFound := wantRole == ""
 	matched := 0
-	replicaRemote := false
+	unreadable := false
 	for _, role := range app.Roles {
 		if wantRole != "" && wantRole != role.Name {
 			continue
@@ -272,10 +282,11 @@ func logSources(app api.App, wantRole, wantReplica string) (ids []logs.Identity,
 			if rep.ContainerID == "" {
 				continue
 			}
-			if !rep.Local {
-				if wantReplica != "" {
-					replicaRemote = true
-				}
+			if !readable(rep.Server) {
+				unreadable = unreadable || wantReplica != ""
+				continue
+			}
+			if rep.RestartCount == nil {
 				continue
 			}
 			ids = append(ids, logs.Identity{Role: role.Name, Replica: identity, ContainerID: rep.ContainerID})
@@ -287,10 +298,53 @@ func logSources(app api.App, wantRole, wantReplica string) (ids []logs.Identity,
 	if wantReplica != "" && matched > 1 {
 		return nil, 400, fmt.Sprintf("replica %q matches several replicas; give more characters", wantReplica)
 	}
-	if replicaRemote && len(ids) == 0 {
-		return nil, 404, "replica not on this node"
+	if unreadable && len(ids) == 0 {
+		return nil, 404, unreadableReplica
 	}
 	return ids, 200, ""
+}
+
+// routedSource reads each container's logs and environment through the host of the server that runs it.
+type routedSource struct {
+	hosts  *engine.Hosts
+	server map[string]string // container ID to the name of its server
+}
+
+// routedSourceOf maps the containers of the app's replicas to their servers.
+func routedSourceOf(hs *engine.Hosts, app api.App) routedSource {
+	s := routedSource{hosts: hs, server: map[string]string{}}
+	for _, role := range app.Roles {
+		for _, rep := range role.Replicas {
+			if rep.ContainerID != "" {
+				s.server[rep.ContainerID] = rep.Server
+			}
+		}
+	}
+	return s
+}
+
+func (s routedSource) host(id string) (engine.Host, error) {
+	server, ok := s.server[id]
+	if !ok {
+		return nil, fmt.Errorf("container %s has no server", id)
+	}
+	return s.hosts.Host(server)
+}
+
+func (s routedSource) Open(ctx context.Context, id string, opts logs.OpenOptions) (io.ReadCloser, bool, error) {
+	h, err := s.host(id)
+	if err != nil {
+		return nil, false, err
+	}
+	return h.Open(ctx, id, opts)
+}
+
+func (s routedSource) ContainerEnv(ctx context.Context, id string) ([]string, error) {
+	h, err := s.host(id)
+	if err != nil {
+		return nil, err
+	}
+	return h.ContainerEnv(ctx, id)
 }
 
 func logReadError(err error) *api.Error {
