@@ -250,11 +250,17 @@ func (r Route) allowsQuery(rawQuery string) bool {
 	if err != nil {
 		return false
 	}
+	for k := range q {
+		if k == "" || !slices.Contains(r.Query, k) {
+			return false
+		}
+	}
+	// Every key is the route's; POST /images/create then takes only its pull or import form.
 	if r.Scope == ScopeImageImport {
 		return imageCreateQuery(q)
 	}
-	for k, v := range q {
-		if k == "" || !slices.Contains(r.Query, k) || len(v) != 1 {
+	for _, v := range q {
+		if len(v) != 1 {
 			return false
 		}
 	}

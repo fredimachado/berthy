@@ -234,6 +234,30 @@ func TestAllowlistMatchesImageCreateForms(t *testing.T) {
 	}
 }
 
+// TestImageCreateKeepsTheRouteQuery checks that an image-create route's own query keys still bound what it accepts: a
+// route declared with only fromImage serves pulls and refuses imports.
+func TestImageCreateKeepsTheRouteQuery(t *testing.T) {
+	for _, c := range []struct {
+		keys  []string
+		query string
+		want  bool
+	}{
+		{[]string{"fromImage"}, "fromImage=app", true},
+		{[]string{"fromImage"}, "fromSrc=-&repo=app&tag=1", false},
+		{[]string{"fromSrc", "repo", "tag"}, "fromSrc=-&repo=app&tag=1", true},
+		{[]string{"fromSrc", "repo", "tag"}, "fromSrc=-&repo=app&tag=1&changes=CMD+x", false},
+		{[]string{"fromSrc", "repo", "tag"}, "fromImage=app", false},
+	} {
+		allow, err := nodeproto.NewAllowlist([]nodeproto.Route{{Method: "POST", Version: "v1.44", Path: []string{"images", "create"}, Query: c.keys, Scope: nodeproto.ScopeImageImport}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, got := allow.Match("POST", "/v1.44/images/create", c.query, false); got != c.want {
+			t.Errorf("route keys %v: Match(?%s) = %v, want %v", c.keys, c.query, got, c.want)
+		}
+	}
+}
+
 func TestValidIDGrammars(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("0123456789abcdef", 4)
 	for _, c := range []struct {
