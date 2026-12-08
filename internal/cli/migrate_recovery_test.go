@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -74,6 +75,49 @@ func TestOnlyAResumeOrARestoringSourceSaysRestoring(t *testing.T) {
 			}
 			if want := step == recoveryResume || step == recoveryRestoring; restoring != want {
 				t.Fatalf("step %d printed %q", step, m.lines)
+			}
+		})
+	}
+}
+
+// restore acts on what the source holds: no move is already restored, a restoring source of this attempt goes on restoring
+// without a resume, and a parked target is not the source's move to restore (owner's design B; the mutants that read
+// these rows as other rows survived the interrupt tables).
+func TestRestoreActsOnWhatTheSourceHolds(t *testing.T) {
+	const attempt = "00000000000000a1"
+	for _, tc := range []struct {
+		name        string
+		phase, side string
+		lines       []string
+		requests    []string
+	}{
+		{"no move", "", "", []string{migrateRestored}, []string{"GET handoff"}},
+		{"a restoring source", "restoring", "source", []string{migrateRestored}, nil},
+		{"a parked target", "parked", "target", []string{"stopped at: park; " + migrateRunAgain}, []string{"GET handoff"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			start := 0
+			h.src.locked(func() {
+				r := &h.src.row
+				r.Phase, r.Side, r.Attempt = tc.phase, tc.side, attempt
+				if tc.phase == "" {
+					r.Attempt = ""
+				}
+				start = len(h.src.calls)
+			})
+			m := h.newRun(false, false)
+			m.stoppedAt = "park"
+			m.restore(t.Context(), attempt)
+			if !slices.Equal(m.lines, tc.lines) {
+				t.Fatalf("lines %q, want %q", m.lines, tc.lines)
+			}
+			calls := h.src.requests()[start:]
+			if slices.Contains(calls, "POST handoff/resume") || slices.Contains(calls, "GET lock") {
+				t.Fatalf("requests %q: recovery read the lock or sent a resume", calls)
+			}
+			if tc.requests != nil && !slices.Equal(calls, tc.requests) {
+				t.Fatalf("requests %q, want %q", calls, tc.requests)
 			}
 		})
 	}
