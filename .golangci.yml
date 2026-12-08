@@ -27,6 +27,18 @@ linters:
           deny:
             - pkg: github.com/zalando/go-keyring$
               desc: Use internal/credstore for OS credential access.
+        # The engine and kedgr node both import nodeproto, so it stays a leaf. TestImportsStayLeaves also checks what
+        # the allowed packages import.
+        node-protocol:
+          list-mode: strict
+          files:
+            - '**/internal/nodeproto/*.go'
+            - '!$test'
+          allow:
+            - $gostd
+            - kedgr/internal/dockername$
+            - kedgr/internal/metrics$
+            - kedgr/internal/scope$
     forbidigo:
       analyze-types: true
       exclude-godoc-examples: false
