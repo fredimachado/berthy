@@ -287,6 +287,9 @@ func (s *Session) change(ctx context.Context, what, script string) (Result, erro
 	return res, nil
 }
 
+// ConnectStep is the step that logs in once and finds whether scripts need sudo.
+func ConnectStep() Step { return Step{"connect", connectStep} }
+
 func connectStep(ctx context.Context, s *Session) (string, string, error) {
 	login, err := Connect(ctx, s.R)
 	if err != nil {

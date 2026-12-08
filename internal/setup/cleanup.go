@@ -56,6 +56,48 @@ done
 	return "", errors.New("could not read the cleanup records")
 }
 
+// CleanupCopy is what kedgr migrate --cleanup reads of the old server before it changes anything (plan-39 slice 9 step 3).
+type CleanupCopy struct {
+	TargetCopy
+	Listen string // the agent's listen address from agent.json; "" when the server has no agent.json
+}
+
+// cleanupConfigScript says whether agent.json is there. loadRemovalConfig then checks the file and its staging paths.
+const cleanupConfigScript = "# inspect cleanup configuration\nset -eu\n" + removalStat + "stat_entry " + configPath + "\n" +
+	"if [ \"$entry\" = absent ]; then printf 'absent\\n'; else printf 'present\\n'; fi\n"
+
+// ProbeCleanup reads, without changing anything, what the server holds of the session's environment: loadRemovalConfig
+// when agent.json is there, then ProbeTarget, which then reads agent.json's environments instead of running setup's full
+// probe (plan-39 slice 9 step 3).
+func ProbeCleanup(ctx context.Context, s *Session) (CleanupCopy, error) {
+	res, err := s.R.Run(ctx, cleanupConfigScript, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return CleanupCopy{}, err
+	}
+	answered := err == nil && res.Code == 0 && len(res.Stderr) == 0
+	present := answered && string(res.Stdout) == "present\n"
+	if !present && (!answered || string(res.Stdout) != "absent\n") {
+		return CleanupCopy{}, errors.New("could not read whether the server has an agent configuration")
+	}
+	if present {
+		if _, err := loadRemovalConfig(ctx, s); err != nil {
+			return CleanupCopy{}, err
+		}
+	} else {
+		s.F = &Facts{}
+	}
+	t, err := ProbeTarget(ctx, s)
+	if err != nil {
+		return CleanupCopy{}, err
+	}
+	c := CleanupCopy{TargetCopy: t}
+	if s.existing != nil {
+		c.Listen = s.existing.Listen
+	}
+	return c, nil
+}
+
 // The refusals of CheckCleanupEntry (plan-39 N39-7, R5-7, n3). Fixed guidance, no generated command.
 var (
 	ErrEntryNamesThisServer = errors.New("the local CLI configuration still points at this server: finish the move with kedgr migrate first")
