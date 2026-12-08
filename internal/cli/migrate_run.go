@@ -39,6 +39,10 @@ const (
 	migrateTokenLeft     = "the token saved for the old server's address could not be removed from the credential store"
 )
 
+// migrateRowZeroPreview is row 0's dry run with a selector: what it previews is the earlier move, on the configured server
+// (A8-23, review S8-F8).
+const migrateRowZeroPreview = "the preview finishes the earlier move on the configured server; the new move needs its own run once that move is finished"
+
 // migrateServer is the selected server's setup session, which a run keeps from its first probe to the install, so the
 // probe's facts are judged against the source's network (plan-39 R6-4, C39-7). Each method reports its own steps and
 // returns false when one failed.
@@ -686,6 +690,9 @@ func (m *migrateRun) finishHere(ctx context.Context) bool {
 	if m.dry {
 		m.report("start", setup.StatusWouldChange, "would start the apps on this server")
 		m.report("seal", setup.StatusWouldChange, "would seal the move on this server")
+		if m.selector != "" {
+			m.lines = append(m.lines, m.selector+" was not used: "+migrateRowZeroPreview)
+		}
 		return true
 	}
 	stateful, err := startApps(ctx, m.source, m.c.Attempt, m.newID)

@@ -285,3 +285,27 @@ func TestStepDetailsAreRedacted(t *testing.T) {
 		}
 	}
 }
+
+// A dry run of row 0 with a selector says, in fixed text, that the selector was not used and that the preview finishes the
+// earlier move on the configured server; without a selector it says nothing of one (A8-23, review S8-F8).
+func TestRowZeroDryRunNamesTheUnusedSelector(t *testing.T) {
+	for _, selector := range []string{"--host", ""} {
+		h := newMoveHarness(t)
+		r := movingRow()
+		r.Phase, r.Side, r.Attempt, r.From, r.To = "arrived", "target", moveAttempt, addrA, h.src.addr()
+		r.Apps[0].Target, r.Apps[1].Target = 3, 5
+		h.src.row = r
+		m := h.newRun(false, true)
+		m.selector = selector
+		if !m.run(context.Background()) {
+			t.Fatalf("dry run failed: %s %v", h.stepLine(), m.lines)
+		}
+		var want []string
+		if selector != "" {
+			want = []string{"--host was not used: " + migrateRowZeroPreview}
+		}
+		if !slices.Equal(m.lines, want) || len(posts(h.src)) != 0 {
+			t.Fatalf("selector %q: lines = %q, requests %q", selector, m.lines, posts(h.src))
+		}
+	}
+}
