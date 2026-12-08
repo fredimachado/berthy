@@ -10,10 +10,11 @@ import (
 	"kedgr/internal/state"
 )
 
-// The refusals of a purge on the source, each answered with 409, and its failure.
+// The refusals of a purge on the source, each answered with 409, and its failure. A purge runs only from kedgr migrate
+// --cleanup, so its failure names that command (council PB-F2).
 const (
 	errPurgeState  Refusal = "the move holds no completion here"
-	errPurgeVolume Refusal = "a volume of the moved copy could not be removed: run kedgr migrate again"
+	errPurgeVolume Refusal = "a volume of the moved copy could not be removed: run kedgr migrate --cleanup again"
 )
 
 // PurgeHandoff removes, on a moved source whose target's completion is stored, the volumes the move copied, then marks

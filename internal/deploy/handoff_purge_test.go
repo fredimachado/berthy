@@ -202,8 +202,10 @@ func TestPurgeKeepsVolumeWithoutPositiveIdentity(t *testing.T) {
 func TestPurgeResumable(t *testing.T) {
 	f := newPurgeFixture(t, true, purgeData, purgeCache)
 	f.docker.failOnce[purgeCache.Name] = true
-	if err := f.purge(); err == nil {
-		t.Fatal("purge with a removal Docker refused succeeded")
+	// The purge runs only from kedgr migrate --cleanup, so its refusal names that command (council PB-F2).
+	var refusal Refusal
+	if err := f.purge(); !errors.As(err, &refusal) || string(refusal) != "a volume of the moved copy could not be removed: run kedgr migrate --cleanup again" {
+		t.Fatalf("purge with a removal Docker refused: %v", err)
 	}
 	if got := f.statuses(); got[purgeData.Name] != state.VolumePurged || got[purgeCache.Name] != "" {
 		t.Fatalf("statuses after the interruption %v", got)
