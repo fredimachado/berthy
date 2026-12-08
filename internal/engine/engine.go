@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"kedgr/internal/api"
 	"kedgr/internal/metrics"
@@ -22,17 +23,10 @@ import (
 type dialFunc func(ctx context.Context) (net.Conn, error)
 
 // Engine is the agent's view of Docker: the cluster's manager, and the host of each server, which it hands out only by the
-// server's name through Hosts. It is no Host itself.
+// server's name through Hosts. It is no Host itself. Assemble builds it.
 type Engine struct {
-	manager *manager
-	// docker is the connection to the agent server's daemon, the one host Hosts names.
-	docker *client
-	// hosts is the lookup of each server's host. Only Hosts builds it, once, so every reader of the lookup shares it,
-	// including an Engine built without New.
-	hostsOnce sync.Once
-	hosts     *Hosts
-	// server names the agent's server. New sets it.
-	server string
+	cluster Cluster
+	hosts   *Hosts
 }
 
 // client is one connection to a Docker daemon's API. The manager and the daemon of the agent's server share it.
@@ -71,19 +65,26 @@ func New(socket, server string) *Engine {
 	if socket == "" {
 		socket = "/var/run/docker.sock"
 	}
-	e := newEngine(func(ctx context.Context) (net.Conn, error) {
+	return engineOf(dialClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	})
-	e.server = server
-	return e
+	}), server)
+}
+
+// Assemble is the Engine of the cluster c and the hosts hs. It gives hs the cluster's node list, which names the server of
+// each node, so it is called once, before hs is used.
+func Assemble(c Cluster, hs *Hosts) *Engine {
+	if c != nil && hs != nil {
+		hs.nodes = c.Nodes
+	}
+	return &Engine{cluster: c, hosts: hs}
 }
 
 // Cluster is the engine's Swarm manager API. A nil Engine has none.
 func (e *Engine) Cluster() Cluster {
-	if e == nil || e.manager == nil {
+	if e == nil {
 		return nil
 	}
-	return e.manager
+	return e.cluster
 }
 
 // Hosts is the engine's lookup of each server's Docker host.
@@ -91,24 +92,21 @@ func (e *Engine) Hosts() *Hosts {
 	if e == nil {
 		return nil
 	}
-	e.hostsOnce.Do(func() {
-		server := cmp.Or(e.server, agentServerName)
-		e.hosts = &Hosts{agent: server, byName: map[string]Host{server: &daemon{client: e.docker}}}
-	})
 	return e.hosts
 }
 
-// newEngine builds an Engine whose connections come from dial. Tests in this package pass a TCP loopback dialer.
-func newEngine(dial dialFunc) *Engine {
+// dialClient is the client whose connections come from dial. Tests in this package pass a TCP loopback dialer.
+func dialClient(dial dialFunc) *client {
 	tr := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dial(ctx)
 	}}
-	return engineOf(&client{http: &http.Client{Transport: tr, Timeout: 5 * time.Second}, dial: dial})
+	return &client{http: &http.Client{Transport: tr, Timeout: 5 * time.Second}, dial: dial}
 }
 
-// engineOf is the Engine whose manager and agent server's daemon both use c.
-func engineOf(c *client) *Engine {
-	return &Engine{manager: &manager{client: c}, docker: c}
+// engineOf is the Engine whose manager and the daemon of its one server, named server or else "agent", both use c.
+func engineOf(c *client, server string) *Engine {
+	server = cmp.Or(server, agentServerName)
+	return Assemble(&manager{client: c}, &Hosts{agent: server, byName: map[string]Host{server: &daemon{client: c}}})
 }
 func (e *client) get(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker"+func() string {
@@ -211,7 +209,9 @@ type inspect struct {
 }
 
 // Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
-// that runs it reports them. Every host's containers are listed before the cluster's services.
+// that runs it reports them. Every host's containers are listed before the cluster's services. A task with no node yet, or on
+// a node the cluster no longer lists, keeps its replica without a server and without details. The nodes are listed at most
+// once.
 func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	hs := e.Hosts()
 	servers := hs.Servers()
@@ -225,24 +225,33 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 			return nil, err
 		}
 	}
-	swarm, taskNodes, err := e.manager.swarmApps(ctx)
+	swarm, taskNodes, err := e.cluster.SwarmApps(ctx)
 	if err != nil {
 		return nil, err
 	}
 	apps := map[string]*api.App{}
 	// The server of each replica: a Swarm replica by its task ID, a Compose replica by its container ID.
 	taskServer, containerServer := map[string]string{}, map[string]string{}
+	serverOf := hs.serverNamer(ctx)
 	for i := range swarm {
 		a := &swarm[i]
 		apps["swarm:"+a.Ref.Name] = a
 		for ri := range a.Roles {
 			for pi := range a.Roles[ri].Replicas {
 				r := &a.Roles[ri].Replicas[pi]
-				server, err := hs.ServerOf(ctx, taskNodes[r.TaskID])
+				node := taskNodes[r.TaskID]
+				if node == "" {
+					continue
+				}
+				server, err := serverOf(node)
+				var unknown *UnknownNodeError
+				if errors.As(err, &unknown) {
+					continue
+				}
 				if err != nil {
 					return nil, err
 				}
-				taskServer[r.TaskID] = server
+				taskServer[r.TaskID], r.Server = server, server
 				if r.ContainerID == "" {
 					r.ContainerID = inventories[server].TaskContainers[r.TaskID]
 				}
@@ -251,9 +260,10 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	}
 	for _, server := range servers {
 		for _, c := range inventories[server].Compose {
-			for _, role := range c.Roles {
-				for _, r := range role.Replicas {
-					containerServer[r.ContainerID] = server
+			for ri := range c.Roles {
+				for pi := range c.Roles[ri].Replicas {
+					r := &c.Roles[ri].Replicas[pi]
+					containerServer[r.ContainerID], r.Server = server, server
 				}
 			}
 			addComposeApp(apps, c)
@@ -313,15 +323,9 @@ func addComposeApp(apps map[string]*api.App, c api.App) {
 	}
 }
 
-// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details.
-func (e *manager) SwarmApps(ctx context.Context) ([]api.App, error) {
-	apps, _, err := e.swarmApps(ctx)
-	return apps, err
-}
-
-// swarmApps lists each service with its active tasks, and the node ID of each listed task. A task that Swarm has not placed
-// yet has an empty node ID.
-func (e *manager) swarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
+// SwarmApps lists each service with its active tasks, as replicas without container details, and the node ID of each listed
+// task. A task that Swarm has not placed yet has an empty node ID.
+func (e *manager) SwarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
 	var ss []service
 	if err := e.get(ctx, "/services", &ss); err != nil {
 		var info struct {
@@ -464,7 +468,6 @@ func (e *client) details(ctx context.Context, r *api.Replica) error {
 		}
 		return err
 	} else {
-		r.Local = true
 		r.RestartCount = &d.RestartCount
 		r.OOMKilled = &d.State.OOMKilled
 		if d.State.Health == nil {

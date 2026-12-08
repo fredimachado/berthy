@@ -185,6 +185,8 @@ func declaredRoutes() []envRoute {
 		{pattern: "apps/{app}", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleApp},
 		{pattern: "apps/{app}/logs", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleAppLogs},
 		{pattern: "df", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleDF},
+		// A Docker read: the read lane bounds it with readTimeout through call.readCtx.
+		{pattern: "servers", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleServers},
 		{pattern: "doctor", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleDoctor},
 		{pattern: "stats", method: "GET", scope: "read", lane: legacyReadRoute, handle: (*routeRuntime).handleStats},
 	}

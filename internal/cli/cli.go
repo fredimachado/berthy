@@ -169,8 +169,14 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			help = true
 			continue
 		}
+		if name == "--" && cmd == "server" {
+			// server runs no command, so -- and anything after it is a usage mistake, help included.
+			printRefusal(errout, serverUsage, !jsonOutput)
+			return 2
+		}
 		option, known := readFlags[name]
-		if !known || (!option.shared && !option.appliesTo(cmd)) {
+		// The older read commands tolerate the shared flags they ignore; server accepts only its own.
+		if !known || (!option.appliesTo(cmd) && (!option.shared || cmd == "server")) {
 			if strings.HasPrefix(name, "-") {
 				fmt.Fprintf(errout, "unknown flag %s\n", name)
 				return 2
@@ -190,6 +196,11 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			}
 			i++
 			value = args[i]
+			if value == "--" && cmd == "server" {
+				// -- ends the arguments wherever it stands, so it is never a flag's value.
+				printRefusal(errout, serverUsage, !jsonOutput)
+				return 2
+			}
 		}
 		switch name {
 		case "--config":
@@ -223,6 +234,10 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if help {
 		printReadHelp(out, cmd)
 		return 0
+	}
+	if cmd == "server" && (len(positional) != 1 || positional[0] != "list") {
+		printRefusal(errout, serverUsage, !jsonOutput)
+		return 2
 	}
 	if cmd == "agent" {
 		if runtime.GOOS != "linux" {
@@ -380,6 +395,8 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 	case "jobs":
 		endpoint = cmd
+	case "server":
+		endpoint = "servers"
 	case "agent-info":
 		endpoint = "agent"
 	default:
@@ -485,6 +502,9 @@ func runReadRequest(ctx context.Context, client *http.Client, u *url.URL, token,
 	}
 	if cmd == "jobs" {
 		return printJobs(out, errout, body, jsonOutput)
+	}
+	if cmd == "server" {
+		return printServers(out, errout, body, jsonOutput)
 	}
 	if cmd == "logs" && !jsonOutput {
 		return printLogLines(out, errout, body)

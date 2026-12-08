@@ -10,6 +10,7 @@ import (
 	"kedgr/internal/logs"
 	"kedgr/internal/metrics"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -23,8 +24,10 @@ type Cluster interface {
 	ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error)
 	InventoryServices(ctx context.Context) ([]InventoryService, error)
 	InspectNetwork(ctx context.Context, name string) (Network, error)
-	// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details.
-	SwarmApps(ctx context.Context) ([]api.App, error)
+	Nodes(ctx context.Context) ([]Node, error)
+	// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details, and
+	// the node ID of each listed task, empty while Swarm has not placed it.
+	SwarmApps(ctx context.Context) (apps []api.App, taskNodes map[string]string, err error)
 	Watch(match func(Event) bool) (<-chan Event, func())
 	EventsLive() bool
 }
@@ -109,11 +112,23 @@ type HostReplicas struct {
 	TaskContainers map[string]string
 }
 
-// Hosts is the Docker host of each server of the agent's cluster, by server name. It never changes after it is built.
+// Hosts is the Docker host of each server of the agent's cluster, by server name, and the name of the server of each Swarm
+// node. Its servers never change after it is built.
 type Hosts struct {
 	agent  string
 	byName map[string]Host
+	// nodes lists the cluster's nodes, which ServerOf names. Assemble sets it; without it only the agent's node has a server.
+	nodes func(context.Context) ([]Node, error)
+	// agentNode caches the Swarm node ID of the agent's server, as its host reports it, once it has been read.
+	mu        sync.Mutex
+	agentNode string
 }
+
+// UnknownNodeError is the answer for a Swarm node ID that the cluster does not list, or for no node ID at all. A caller treats
+// it like an unreachable host: the task on that node has no server.
+type UnknownNodeError struct{ NodeID string }
+
+func (e *UnknownNodeError) Error() string { return "unknown node " + e.NodeID }
 
 // UnknownServerError is the answer for a server name that has no Host.
 type UnknownServerError struct{ Server string }
@@ -156,8 +171,57 @@ func (hs *Hosts) Servers() []string {
 // AgentServer names the server the agent runs on.
 func (hs *Hosts) AgentServer() string { return hs.agent }
 
-// ServerOf names the server of the Swarm node with this ID. In slice 1 every node ID names AgentServer, which is today's
-// behaviour: every task is read on the agent's daemon, and a task on another node answers 404 there. Slice 2 replaces this.
-func (hs *Hosts) ServerOf(_ context.Context, _ string) (string, error) {
-	return hs.agent, nil
+// ServerOf names the server of the Swarm node with this ID: AgentServer for the agent's own node, without listing the nodes,
+// and the name ServerNames gives any other listed node. An ID the cluster does not list, or no ID, is an *UnknownNodeError,
+// never the agent's server.
+func (hs *Hosts) ServerOf(ctx context.Context, nodeID string) (string, error) {
+	return hs.serverNamer(ctx)(nodeID)
+}
+
+// serverNamer is ServerOf for one caller that names many nodes: it lists the nodes at most once, and only for a node that
+// is not the agent's.
+func (hs *Hosts) serverNamer(ctx context.Context) func(nodeID string) (string, error) {
+	var names map[string]string
+	return func(nodeID string) (string, error) {
+		if nodeID == "" {
+			return "", &UnknownNodeError{}
+		}
+		agentNode, err := hs.agentNodeID(ctx)
+		if err != nil {
+			return "", err
+		}
+		if nodeID == agentNode {
+			return hs.agent, nil
+		}
+		if names == nil && hs.nodes != nil {
+			nodes, err := hs.nodes(ctx)
+			if err != nil {
+				return "", err
+			}
+			names = ServerNames(agentNode, hs.agent, nodes)
+		}
+		if name, ok := names[nodeID]; ok {
+			return name, nil
+		}
+		return "", &UnknownNodeError{NodeID: nodeID}
+	}
+}
+
+// agentNodeID is the Swarm node ID of the agent's server. It is read from the agent's host the first time it is needed and
+// kept; a failed read is not kept.
+func (hs *Hosts) agentNodeID(ctx context.Context) (string, error) {
+	hs.mu.Lock()
+	id := hs.agentNode
+	hs.mu.Unlock()
+	if id != "" {
+		return id, nil
+	}
+	id, err := hs.byName[hs.agent].NodeID(ctx)
+	if err != nil {
+		return "", err
+	}
+	hs.mu.Lock()
+	hs.agentNode = id
+	hs.mu.Unlock()
+	return id, nil
 }

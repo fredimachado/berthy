@@ -1,0 +1,86 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+
+	"kedgr/internal/api"
+	"kedgr/internal/engine"
+	"kedgr/internal/scope"
+)
+
+// handleServers lists the servers of the agent's Swarm cluster, each under the name ServerNames gives its node, with the
+// running tasks of this environment on it. A Docker failure is 503 through dockerReadError.
+func (rt *routeRuntime) handleServers(call routeCall) {
+	rows, err := clusterServers(call.readCtx, rt.e, rt.c.ID())
+	writeReadResult(call.w, rows, err)
+}
+
+// clusterServers reads the cluster's nodes, the agent's own node and this environment's services and tasks, and gives one
+// row per node, sorted by name.
+func clusterServers(ctx context.Context, e *engine.Engine, id scope.ID) ([]api.Server, error) {
+	host, err := agentHost(e)
+	if err != nil {
+		return nil, err
+	}
+	cluster, hs := e.Cluster(), e.Hosts()
+	nodes, err := cluster.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agentNode, err := host.NodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := runningTasksByNode(ctx, cluster, id)
+	if err != nil {
+		return nil, err
+	}
+	names := engine.ServerNames(agentNode, hs.AgentServer(), nodes)
+	rows := make([]api.Server, 0, len(nodes))
+	for _, n := range nodes {
+		name, ok := names[n.ID]
+		if !ok {
+			// A node that has no name routes nowhere, and is not listed.
+			continue
+		}
+		labels := n.Labels
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		rows = append(rows, api.Server{Name: name, Role: n.Role, Agent: n.ID == agentNode, Address: n.Addr, State: n.State,
+			Availability: n.Availability, Tasks: tasks[n.ID], Labels: labels})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	return rows, nil
+}
+
+// runningTasksByNode counts the running tasks of the services the environment id owns, by node ID.
+func runningTasksByNode(ctx context.Context, cluster engine.Cluster, id scope.ID) (map[string]int, error) {
+	services, err := cluster.InventoryServices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for _, s := range services {
+		var spec struct{ Labels map[string]string }
+		if json.Unmarshal(s.Spec, &spec) != nil {
+			return nil, errors.New("service spec unreadable")
+		}
+		if !id.Owns(spec.Labels) {
+			continue
+		}
+		tasks, err := cluster.ServiceTasks(ctx, s.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range tasks {
+			if t.State == "running" && t.NodeID != "" {
+				counts[t.NodeID]++
+			}
+		}
+	}
+	return counts, nil
+}

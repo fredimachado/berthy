@@ -26,6 +26,8 @@ func hasHelpSubcommand(cmd, sub string) bool {
 	switch cmd {
 	case "skill":
 		return sub == "print" || sub == "install"
+	case "server":
+		return sub == "list"
 	case "context":
 		_, ok := contextCommands[sub]
 		return ok
@@ -95,8 +97,11 @@ func (f readFlag) appliesTo(cmd string) bool {
 
 func printReadHelp(out io.Writer, cmd string) {
 	usage := cmd + " [flags]"
-	if cmd == "describe" || cmd == "logs" {
+	switch cmd {
+	case "describe", "logs":
 		usage = cmd + " APP [flags]"
+	case "server":
+		usage = "server list [flags]"
 	}
 	var flags []string
 	for _, name := range slices.Sorted(maps.Keys(readFlags)) {

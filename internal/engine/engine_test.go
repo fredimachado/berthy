@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -154,8 +155,8 @@ func TestAppsFillsDetailsForManyContainers(t *testing.T) {
 		if rep.OOMKilled == nil || *rep.OOMKilled != (i%2 == 1) {
 			t.Fatalf("%s oom killed %v", rep.ContainerID, rep.OOMKilled)
 		}
-		if !rep.Local {
-			t.Fatalf("%s not marked local", rep.ContainerID)
+		if rep.Server != "agent" {
+			t.Fatalf("%s server %q, want the agent's server that inspected it", rep.ContainerID, rep.Server)
 		}
 		if rep.Health != "none" {
 			t.Fatalf("%s health %q, want none", rep.ContainerID, rep.Health)
@@ -205,7 +206,7 @@ func TestAppsStopsAfterContextEndsDuringInspect(t *testing.T) {
 	}
 }
 
-func TestAppsMarksUninspectableReplicaNotLocal(t *testing.T) {
+func TestAppsLeavesUninspectableReplicaWithoutDetails(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/v1.44/containers/json":
@@ -232,10 +233,10 @@ func TestAppsMarksUninspectableReplicaNotLocal(t *testing.T) {
 	if len(byID) != 2 || !ok0 || !ok1 {
 		t.Fatalf("replicas %+v", byID)
 	}
-	if !c0.Local || c0.RestartCount == nil || *c0.RestartCount != 1 {
+	if c0.RestartCount == nil || *c0.RestartCount != 1 || c0.Health != "none" {
 		t.Fatalf("c0 %+v", c0)
 	}
-	if c1.Local || c1.RestartCount != nil {
+	if c1.RestartCount != nil || c1.OOMKilled != nil || c1.Health != "unknown" {
 		t.Fatalf("c1 %+v", c1)
 	}
 }
@@ -248,8 +249,11 @@ func TestNewTransportKeepsIdleConnections(t *testing.T) {
 	}
 }
 
-func TestReplicaJSONOmitsLocal(t *testing.T) {
-	b, err := json.Marshal(api.Replica{ContainerID: "c", Local: true})
+func TestReplicaJSONHasNoLocal(t *testing.T) {
+	if _, ok := reflect.TypeOf(api.Replica{}).FieldByName("Local"); ok {
+		t.Fatal("api.Replica still has Local; a replica's server says where it runs")
+	}
+	b, err := json.Marshal(api.Replica{ContainerID: "c", Server: "a", RestartCount: new(int)})
 	if err != nil {
 		t.Fatal(err)
 	}
