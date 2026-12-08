@@ -21,21 +21,36 @@ import (
 
 const nodeUsage = "usage: kedgr node --config PATH"
 
+// nodeArgs checks the whole kedgr node line: help flags, and at most one --config PATH, which is required without help.
+// -- ends the arguments wherever it stands, so it is never the path and never allowed; a repeated --config would drop one
+// of the paths the operator typed. A help flag never excuses the rest of the line.
+func nodeArgs(args []string) (config string, help, ok bool) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case isHelpFlag(args[i]):
+			help = true
+		case args[i] == "--config" && config == "" && i+1 < len(args) && args[i+1] != "" && args[i+1] != "--":
+			i++
+			config = args[i]
+		default:
+			return "", false, false
+		}
+	}
+	return config, help, help || config != ""
+}
+
 // runNode is kedgr node --config PATH: it serves this server's Docker to the control agent, filtered by the node
 // protocol's allowlist, on the address node.json names. It checks its arguments before it reads any file.
 func runNode(args []string, out, errout io.Writer) (code int) {
-	var config string
-	flags := localFlags{localStringFlag("--config", &config)}
-	if code, ok := flags.help(args, out, errout, "node"); ok {
-		return code
-	}
-	// Exactly --config PATH: -- ends the arguments wherever it stands, so it is never the path, and a repeated flag would
-	// drop one of the paths the operator typed.
-	if len(args) != 2 || args[0] != "--config" || args[1] == "" || args[1] == "--" {
+	config, help, ok := nodeArgs(args)
+	if !ok {
 		fmt.Fprintln(errout, nodeUsage)
 		return 2
 	}
-	config = args[1]
+	if help {
+		code, _ := localFlags{localStringFlag("--config", &config)}.help(args, out, errout, "node")
+		return code
+	}
 	if runtime.GOOS != "linux" {
 		fmt.Fprintln(errout, "node requires Linux")
 		return 1

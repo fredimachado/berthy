@@ -25,6 +25,13 @@ func TestNodeCommandUsage(t *testing.T) {
 		{"node", "--config", missing, "--config", missing},
 		{"node", "x", "--config", missing},
 		{"node", "--listen", "10.0.0.5:7711", "--config", missing},
+		// A help flag does not excuse the rest of the line.
+		{"node", "--help", "--", "extra"},
+		{"node", "extra", "--help"},
+		{"node", "-h", "x"},
+		{"node", "--help", "--config"},
+		{"node", "--config", missing, "--help", "x"},
+		{"node", "--help", "--config", missing, "--config", missing},
 	} {
 		code, out, errs := runCLI(args...)
 		if code != 2 || out != "" || errs != "usage: kedgr node --config PATH\n" {
@@ -41,6 +48,22 @@ func TestNodeCommandUsage(t *testing.T) {
 	}
 	if code != 1 || out != "" || !strings.Contains(errs, "missing.json") {
 		t.Errorf("a missing file: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+// TestNodeCommandHelp checks that a well-formed kedgr node line with a help flag prints the command's help.
+func TestNodeCommandHelp(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	for _, args := range [][]string{
+		{"node", "--help"},
+		{"node", "-h"},
+		{"node", "--config", missing, "--help"},
+		{"node", "-h", "--config", missing},
+	} {
+		code, out, errs := runCLI(args...)
+		if code != 0 || !strings.Contains(out, "--config") || errs != "" {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, out, errs)
+		}
 	}
 }
 
