@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -112,6 +114,48 @@ func newRemoteHost(r Remote, dial dialFunc) *daemon {
 		dial:  connect,
 		token: token,
 	}}
+}
+
+// errInvalidResponse is a remote response body that could not be read or decoded.
+var errInvalidResponse = errors.New("invalid Docker response")
+
+// remoteError is a remote request's failure in fixed text: net/http quotes a malformed response, and what a node sends
+// never reaches an error or a log. It unwraps to the cause a caller classifies: the context's error, a deadline, or
+// ErrTransport or errInvalidResponse.
+type remoteError struct {
+	message string
+	cause   error
+}
+
+func (e *remoteError) Error() string { return e.message }
+func (e *remoteError) Unwrap() error { return e.cause }
+
+// transportError is the error of a request that got no response. The agent's own client keeps the cause in its text for
+// diagnostics; a remote client, the one with a node token, has fixed text.
+func (e *client) transportError(ctx context.Context, err error) error {
+	if e.token == nil {
+		return fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
+	}
+	return &remoteError{message: ErrTransport.Error(), cause: remoteCause(ctx, err, ErrTransport)}
+}
+
+// parseError is the error of a response body that could not be read or decoded, kept as it is on the agent's own client.
+func (e *client) parseError(ctx context.Context, err error) error {
+	if e.token == nil {
+		return err
+	}
+	return &remoteError{message: errInvalidResponse.Error(), cause: remoteCause(ctx, err, errInvalidResponse)}
+}
+
+// remoteCause is what a remote failure unwraps to: the context's own error, a deadline the client ran into, or fallback.
+func remoteCause(ctx context.Context, err, fallback error) error {
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return fallback
 }
 
 // noRedirect makes a remote client answer a redirect with the redirect itself: the node token goes to the node, never to

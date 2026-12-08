@@ -140,13 +140,16 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 	}
 	resp, err := doDocker(e.http, req)
 	if err != nil {
-		return fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
+		return e.transportError(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return &StatusError{Code: resp.StatusCode}
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return e.parseError(ctx, err)
+	}
+	return nil
 }
 
 type StatusError struct{ Code int }
