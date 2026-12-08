@@ -34,6 +34,8 @@ func TestNodeHelloNamesItsNode(t *testing.T) {
 		"Docker failing":     {http.StatusInternalServerError, `{"message":"boom"}`, ""},
 		"an unreadable info": {http.StatusOK, `{"Swarm":`, ""},
 		"a redirect":         {http.StatusTemporaryRedirect, "", "/v1.44/containers/json"},
+		"trailing junk":      {http.StatusOK, `{"Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}} x`, ""},
+		"a second value":     {http.StatusOK, `{"Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}} {}`, ""},
 	} {
 		docker.mu.Lock()
 		docker.infoStatus, docker.info, docker.infoLocation = c.status, c.info, c.location

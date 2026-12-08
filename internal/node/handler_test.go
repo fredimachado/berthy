@@ -31,9 +31,9 @@ type recorded struct {
 // fakeDocker is a Docker daemon on a loopback listener that records every request. It answers /v1.44/info with info,
 // status and, when infoLocation is set, that Location header, and anything else with 200 and an empty object.
 type fakeDocker struct {
-	srv        *httptest.Server
-	mu         sync.Mutex
-	got        []recorded
+	srv          *httptest.Server
+	mu           sync.Mutex
+	got          []recorded
 	infoStatus   int
 	info         string
 	infoLocation string
@@ -41,7 +41,8 @@ type fakeDocker struct {
 
 func newFakeDocker(t *testing.T) *fakeDocker {
 	t.Helper()
-	d := &fakeDocker{infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}`}
+	d := &fakeDocker{infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}
+`}
 	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		d.got = append(d.got, recorded{r.Method, r.RequestURI, r.Header.Clone()})

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -118,11 +119,17 @@ func (n *node) hello(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	var info struct{ Swarm struct{ NodeID string } }
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+	if resp.StatusCode != http.StatusOK || !decodeOne(resp.Body, &info) {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, http.StatusOK, nodeproto.Hello{Protocol: nodeproto.Protocol, NodeID: info.Swarm.NodeID})
+}
+
+// decodeOne decodes r into v and reports whether r held exactly that one JSON value, with only whitespace after it.
+func decodeOne(r io.Reader, v any) bool {
+	dec := json.NewDecoder(r)
+	return dec.Decode(v) == nil && dec.Decode(&json.RawMessage{}) == io.EOF
 }
 
 func refuse(w http.ResponseWriter, status int, fault nodeproto.Fault) {
