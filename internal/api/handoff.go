@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/netip"
 	"time"
 )
@@ -36,6 +37,16 @@ type HandoffStatus struct {
 	Caller    HandoffCaller         `json:"caller"`
 	Apps      []HandoffAppStatus    `json:"apps"`
 	Volumes   []HandoffVolumeStatus `json:"volumes"`
+}
+
+// HandoffVolumesListed reports whether raw, a GET handoff answer, holds a volumes list. An answer that leaves the list out,
+// or sends it as null, decodes into HandoffStatus like one that sends [], which the agent always sends when there are
+// none; a reader that treats the list as complete tells them apart here (review S9-F4 r2).
+func HandoffVolumesListed(raw []byte) bool {
+	var listed struct {
+		Volumes *[]HandoffVolumeStatus `json:"volumes"`
+	}
+	return json.Unmarshal(raw, &listed) == nil && listed.Volumes != nil
 }
 
 // HandoffAppStatus is one app of a move: the release recorded at park, and how far it has come.

@@ -54,6 +54,7 @@ type fakeMoveAgent struct {
 	failPull   bool              // a pull's operation fails, with pullError as its public error
 	foreign    map[string]bool   // a purge keeps these volumes, replaced after the move, and records them foreign
 	onPurge    func()            // runs, under the lock, when a purge clears the move
+	volumesAs  string            // GET handoff leaves "volumes" out when "absent", or answers it null when "null"
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
@@ -186,6 +187,10 @@ func (f *fakeMoveAgent) serve(w http.ResponseWriter, r *http.Request, key string
 			for i := range out.Apps {
 				out.Apps[i].Running, out.Apps[i].Reconcile = f.running[out.Apps[i].Name], f.recon[out.Apps[i].Name]
 			}
+		}
+		if f.volumesAs != "" {
+			f.answerVolumesAs(w, out)
+			return
 		}
 		json.NewEncoder(w).Encode(out) //nolint:errcheck // The client reports a broken answer.
 	case r.Method == "GET" && len(parts) == 2 && parts[0] == "operations":
@@ -487,6 +492,25 @@ func (f *fakeMoveAgent) purge(w http.ResponseWriter, attempt string) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// answerVolumesAs answers GET handoff with out, its "volumes" left out or null as volumesAs says.
+func (f *fakeMoveAgent) answerVolumesAs(w http.ResponseWriter, out api.HandoffStatus) {
+	raw, err := json.Marshal(out)
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &fields) != nil {
+		f.t.Errorf("encode the status: %v", err)
+		return
+	}
+	switch f.volumesAs {
+	case "absent":
+		delete(fields, "volumes")
+	case "null":
+		fields["volumes"] = json.RawMessage("null")
+	default:
+		f.t.Errorf("volumesAs %q", f.volumesAs)
+	}
+	json.NewEncoder(w).Encode(fields) //nolint:errcheck // The client reports a broken answer.
 }
 
 // finishPark is the last state write of the park holdPark keeps running: the row is parked while the operation still runs

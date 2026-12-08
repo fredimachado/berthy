@@ -520,6 +520,36 @@ func TestCleanupNamesKeptVolumes(t *testing.T) {
 	}
 }
 
+// Cleanup removes the environment's state only after a complete answer names the volumes the purge kept: a GET handoff
+// whose "volumes" is absent or null is refused and the state stays, while an explicit [] lets the cleanup finish
+// (review S9-F4 r2).
+func TestCleanupRequiresTheKeptVolumesList(t *testing.T) {
+	for _, last := range []bool{false, true} {
+		for _, as := range []string{"absent", "null"} {
+			t.Run(fmt.Sprintf("last=%v volumes %s", last, as), func(t *testing.T) {
+				h := newCleanupHarness(t, last)
+				h.agent.locked(func() { h.agent.volumesAs = as })
+				code, r := h.run()
+				if code != 1 || failure(r) != "purge: "+cleanupKeptUnknown {
+					t.Fatalf("exit %d, failure %q", code, failure(r))
+				}
+				if m := h.serverSnapshot(); !strings.Contains(m, "mutations []") || !strings.Contains(m, "db true") {
+					t.Fatalf("the server changed without the kept volumes: %s", m)
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("last=%v volumes []", last), func(t *testing.T) {
+			h := newCleanupHarness(t, last)
+			h.agent.locked(func() { h.agent.row.Volumes, h.agent.foreign = []api.HandoffVolumeStatus{}, nil })
+			code, r := h.run()
+			if code != 0 || len(r.Messages) != 0 {
+				t.Fatalf("exit %d, messages %q, %s", code, r.Messages, failure(r))
+			}
+			h.converged(last)
+		})
+	}
+}
+
 // noEntry leaves the local CLI configuration without shop/dev, or without any file, and the token variable unset.
 func (h *cleanupHarness) noEntry(file bool) {
 	h.t.Helper()

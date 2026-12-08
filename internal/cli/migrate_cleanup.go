@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -216,14 +217,18 @@ func (c *cleanupRun) completed(ctx context.Context, found setup.CleanupCopy) err
 }
 
 // keptVolumes reads from the old server's agent the volumes the cleared move kept. Anything but the cleared move of the
-// attempt the state names is refused, before cleanup removes anything.
+// attempt the state names, with its list of volumes, is refused before cleanup removes anything: only a complete answer
+// establishes that no volume was kept.
 func (c *cleanupRun) keptVolumes(ctx context.Context, found setup.CleanupCopy) ([]string, error) {
 	a, err := c.agent(found.Listen)
 	if err != nil {
 		return nil, err
 	}
-	st, err := a.status(ctx, false)
-	if err != nil || st.Side != "source" || st.Phase != "cleared" || st.Attempt != found.Probe.Handoff.Attempt {
+	var raw json.RawMessage
+	err = a.call(ctx, http.MethodGet, "handoff", "", nil, &raw)
+	var st api.HandoffStatus
+	if err != nil || json.Unmarshal(raw, &st) != nil || !api.HandoffVolumesListed(raw) || st.Side != "source" || st.Phase != "cleared" ||
+		st.Attempt != found.Probe.Handoff.Attempt {
 		return nil, errors.New(cleanupKeptUnknown)
 	}
 	kept := []string{}
