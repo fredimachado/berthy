@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"kedgr/internal/api"
+	"kedgr/internal/setup"
 )
 
 // An interrupt during a volume copy, after the source parked, still restores the source: the restore runs with a context
@@ -142,4 +146,63 @@ func TestMigrateDestinationSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A dry run lists the source's volumes: those the move copies, and each one that stays on the old server with the reason
+// the source gave. The move stays admissible (A9-1, review S8-F3).
+func TestMigrateDryRunListsTheVolumes(t *testing.T) {
+	stays := []string{"volume shared stays on the old server: created outside this environment", "volume binds stays on the old server: bind-backed"}
+	t.Run("driver", func(t *testing.T) {
+		h := newMoveHarness(t)
+		h.src.row.Volumes = append(h.src.row.Volumes, api.HandoffVolumeStatus{Name: "binds", Reason: "bind-backed"})
+		m := h.newRun(false, true)
+		if !m.run(context.Background()) {
+			t.Fatalf("dry run failed: %s", h.stepLine())
+		}
+		if r := stepOf(h.steps, "volumes"); r.Status != setup.StatusWouldChange || r.Detail != "would copy shop-dev-data" {
+			t.Fatalf("volumes step = %+v", r)
+		}
+		if !slices.Equal(m.lines, stays) {
+			t.Fatalf("lines = %q", m.lines)
+		}
+	})
+	t.Run("command", func(t *testing.T) {
+		row := movingRow()
+		row.Volumes = append(row.Volumes, api.HandoffVolumeStatus{Name: "binds", Reason: "bind-backed"})
+		for _, asJSON := range []bool{false, true} {
+			src, _, cfg := migrateCommandFixture(t, row)
+			src.running["web"], src.running["db"] = true, true
+			src.images = api.HandoffImages{Apps: []api.HandoffAppImages{{Name: "web", Reproducible: true}, {Name: "db", Reproducible: true}}}
+			args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir(), "--dry-run"}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			code, out, errs := runMigrateCmd(args...)
+			if code != 0 {
+				t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out, errs)
+			}
+			if !asJSON {
+				for _, line := range stays {
+					if !strings.Contains(out, line) {
+						t.Fatalf("text output lacks %q:\n%s", line, out)
+					}
+				}
+				continue
+			}
+			var report migrateReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil || !slices.Equal(report.Messages, stays) ||
+				stepOf(report.Steps, "volumes").Detail != "would copy shop-dev-data" {
+				t.Fatalf("report %+v, %v", report, err)
+			}
+		}
+	})
+}
+
+func stepOf(steps []setup.StepResult, name string) setup.StepResult {
+	for _, s := range steps {
+		if s.Step == name {
+			return s
+		}
+	}
+	return setup.StepResult{}
 }

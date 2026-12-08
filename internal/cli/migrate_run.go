@@ -717,9 +717,34 @@ func (m *migrateRun) dryRest(step migrationStep) bool {
 		if s == migratePark && step == migrateDiscardState {
 			continue
 		}
-		m.report(string(s), setup.StatusWouldChange, "would run")
+		detail := "would run"
+		if s == migrateVolumes {
+			detail = m.dryVolumes()
+		}
+		m.report(string(s), setup.StatusWouldChange, detail)
 	}
 	return true
+}
+
+// dryVolumes is the dry run's volumes detail, the volumes the move copies, and it adds a line for each volume that stays on
+// the old server with the reason the source gave (A9-1, review S8-F3).
+func (m *migrateRun) dryVolumes() string {
+	var moved []string
+	for _, v := range m.c.Volumes {
+		if v.Movable {
+			moved = append(moved, v.Name)
+			continue
+		}
+		line := "volume " + v.Name + " stays on the old server"
+		if v.Reason != "" {
+			line += ": " + v.Reason
+		}
+		m.lines = append(m.lines, line)
+	}
+	if len(moved) == 0 {
+		return "no volume to copy"
+	}
+	return "would copy " + strings.Join(moved, ", ")
 }
 
 // statefulLine adds the stateful Compose line when a handoff start restarted such an app (R5-3).
