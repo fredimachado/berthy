@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
 
@@ -185,6 +186,7 @@ func TestMovedRemovalRecordsTheCleanup(t *testing.T) {
 		"no listen":       func(s string) string { return strings.Replace(s, `"Listen":"127.0.0.1:7710",`, "", 1) },
 		"no kept":         func(s string) string { return strings.Replace(s, `"Kept":[],`, "", 1) },
 		"no kind":         func(s string) string { return strings.Replace(s, `"Kind":"moved",`, "", 1) },
+		"no activated":    func(s string) string { return strings.Replace(s, `"Activated":false,`, "", 1) },
 		"null kept":       func(s string) string { return strings.Replace(s, `"Kept":[]`, `"Kept":null`, 1) },
 		"bad kept":        func(s string) string { return strings.Replace(s, `"Kept":[]`, `"Kept":["a b"]`, 1) },
 		"bad attempt":     func(s string) string { return strings.Replace(s, `"Attempt":"`+movedAttempt, `"Attempt":"zz`, 1) },
@@ -244,6 +246,39 @@ func TestMovedRemovalResumeRefusesAChangedListen(t *testing.T) {
 		t.Fatalf("resumed removal = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
 	}
 	r.checkMutations(strings.Join(before, ","))
+}
+
+// A moved removal resumed from its record keeps the cleanup the record holds, even when it is run with another one and the
+// configuration changed so the record is written again; kedgr setup --remove refuses that record before any change
+// (review S9-F1; the mutants that took the fresh origin or let setup --remove go on survived the cleanup tests).
+func TestMovedRemovalResumeKeepsTheRecordedCleanup(t *testing.T) {
+	r, opts := newRemovalRunner(t)
+	r.handoffLine = handoffLineOf(t, state.HandoffCleared, state.HandoffSource)
+	steps := MovedRemovalSteps(testMoved)
+	cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == "check" })
+	if got, ok := runRemovalSteps(r, opts, steps[:cut+1]); !ok {
+		t.Fatalf("check: %s", statuses(got))
+	}
+	before := slices.Clone(r.mutations)
+	got, ok := runRemovalSteps(r, opts, RemovalSteps(true))
+	if ok || stepOf(t, got, "check").Detail != CleanupRemovalPending(scope.ID{Project: "alpha", Environment: "dev"}).Error() {
+		t.Fatalf("setup --remove = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
+	}
+	r.checkMutations(strings.Join(before, ","))
+
+	r.live = append(bytes.Clone(r.live), '\n') // the record is written again for the changed configuration
+	other := MovedCopy{Attempt: testMoved.Attempt, Listen: testMoved.Listen, Kept: []string{"other"}}
+	resumed := MovedRemovalSteps(other)
+	if got, ok := runRemovalSteps(r, opts, resumed[:cut+1]); !ok {
+		t.Fatalf("resumed check: %s", statuses(got))
+	}
+	var rec removal
+	if err := decodeRemovalRecord(r.record, &rec); err != nil {
+		t.Fatalf("record %s: %v", r.record, err)
+	}
+	if o, ok := rec.Origin.(cleanupRemoval); !ok || len(o.moved.Kept) != 0 {
+		t.Fatalf("the resumed removal recorded %#v, want the recorded cleanup", rec.Origin)
+	}
 }
 
 // A moved removal refuses a removal record kedgr setup --remove wrote, before any change, even when the copy was since

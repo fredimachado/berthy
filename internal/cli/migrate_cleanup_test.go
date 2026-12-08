@@ -571,6 +571,23 @@ func TestCleanupRefusesAKeptVolumeNamingTheToken(t *testing.T) {
 	}
 }
 
+// A kept volume whose name is not a Docker volume name is refused before cleanup records anything (review S9-F4; the
+// mutant that dropped the name check survived).
+func TestCleanupRefusesAnInvalidKeptVolumeName(t *testing.T) {
+	h := newCleanupHarness(t, false)
+	h.agent.locked(func() {
+		h.agent.row.Volumes = append(h.agent.row.Volumes, api.HandoffVolumeStatus{Name: "not a volume", Movable: true})
+		h.agent.foreign["not a volume"] = true
+	})
+	code, r := h.run()
+	if code != 1 || failure(r) != "purge: "+cleanupKeptUnknown {
+		t.Fatalf("exit %d, failure %q", code, failure(r))
+	}
+	if m := h.serverSnapshot(); !strings.Contains(m, "mutations []") {
+		t.Fatalf("the refused run changed the server: %s", m)
+	}
+}
+
 // noEntry leaves the local CLI configuration without shop/dev, or without any file, and the token variable unset.
 func (h *cleanupHarness) noEntry(file bool) {
 	h.t.Helper()
