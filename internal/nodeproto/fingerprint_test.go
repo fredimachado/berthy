@@ -102,12 +102,15 @@ func faultValues(t *testing.T) []string {
 }
 
 // jsonShape describes what encoding/json makes of t: each struct field's JSON key and options, and the shape of its value.
+// A slice and an array differ, and an array's shape holds its length.
 func jsonShape(t reflect.Type) string {
 	switch t.Kind() {
 	case reflect.Pointer:
 		return "*" + jsonShape(t.Elem())
-	case reflect.Slice, reflect.Array:
+	case reflect.Slice:
 		return "[]" + jsonShape(t.Elem())
+	case reflect.Array:
+		return fmt.Sprintf("[%d]", t.Len()) + jsonShape(t.Elem())
 	case reflect.Map:
 		return "map[" + jsonShape(t.Key()) + "]" + jsonShape(t.Elem())
 	case reflect.Struct:
@@ -127,4 +130,31 @@ func jsonShape(t reflect.Type) string {
 		return b.String() + "}"
 	}
 	return t.Kind().String()
+}
+
+// TestJSONShapeTellsArraysFromSlices checks that the fingerprint sees metrics.Host.Load turn from a slice into a
+// fixed-length array, or change its length: the zero value encodes as null or as that many zeros.
+func TestJSONShapeTellsArraysFromSlices(t *testing.T) {
+	load, ok := reflect.TypeOf(metrics.Host{}).FieldByName("Load")
+	if !ok {
+		t.Fatal("metrics.Host has no Load")
+	}
+	hostWithLoad := func(typ reflect.Type) string {
+		return jsonShape(reflect.StructOf([]reflect.StructField{{Name: "Load", Type: typ, Tag: load.Tag}}))
+	}
+	seen := map[string]string{}
+	for name, typ := range map[string]reflect.Type{
+		"current Load":       load.Type,
+		"[3]float64":         reflect.TypeOf([3]float64{}),
+		"[4]float64":         reflect.TypeOf([4]float64{}),
+		"[]float32":          reflect.TypeOf([]float32{}),
+		"*[]float64":         reflect.TypeOf(&[]float64{}),
+		"map[string]float64": reflect.TypeOf(map[string]float64{}),
+	} {
+		shape := hostWithLoad(typ)
+		if other, dup := seen[shape]; dup {
+			t.Errorf("%s and %s have the same shape %s", name, other, shape)
+		}
+		seen[shape] = name
+	}
 }
