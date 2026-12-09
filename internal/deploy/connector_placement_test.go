@@ -187,3 +187,84 @@ func TestConnectorCurrentTracksPlacementOnly(t *testing.T) {
 		t.Fatal("adding placement to an unplaced connector reported current")
 	}
 }
+
+// A connector placed with every_server emits a Global Swarm service with no Replicated mode, the sorted label
+// constraints when labels are set, and start-first update order.
+func TestConnectorEveryServerIsGlobal(t *testing.T) {
+	image := "cloudflare/cloudflared@sha256:" + strings.Repeat("c", 64)
+	for _, tc := range []struct {
+		name            string
+		extra           string
+		wantConstraints []string
+	}{
+		{
+			name:            "labelled",
+			extra:           `,"placement":{"every_server":true,"labels":{"zone":"a","tier":"edge"}}`,
+			wantConstraints: []string{"node.labels.tier==edge", "node.labels.zone==a"},
+		},
+		{
+			name:            "all servers",
+			extra:           `,"placement":{"every_server":true}`,
+			wantConstraints: nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := placedIngressManifest(t, "", tc.extra)
+			creq, err := connectorRequest(m, Request{}, ingressEnv, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app := creq.Manifest.Apps[manifest.ConnectorAppName]
+			role := app.Roles["connector"]
+			order, _ := app.UpdateOrder("connector")
+			where := creq.Manifest.RoleWhere(manifest.ConnectorAppName, "connector")
+			raw, err := serviceSpec(ingressEnv, creq.Manifest.Project, manifest.ConnectorAppName, "connector",
+				creq.Manifest.ServiceName(ingressEnv, manifest.ConnectorAppName, "connector"),
+				"op-1", "net-1", image, func(v string) string { return creq.Manifest.VolumeName(ingressEnv, v) },
+				nil, role, where, order, app.Deploy.DrainTimeout, nil, "json-file")
+			if err != nil {
+				t.Fatalf("serviceSpec: %v", err)
+			}
+			var spec struct {
+				Mode struct {
+					Global     *struct{}
+					Replicated *struct{ Replicas int }
+				}
+				TaskTemplate struct {
+					Placement *struct {
+						Constraints []string
+					}
+				}
+				UpdateConfig   struct{ Order string }
+				RollbackConfig struct{ Order string }
+			}
+			if err := json.Unmarshal(raw, &spec); err != nil {
+				t.Fatalf("unmarshal spec: %v", err)
+			}
+			if spec.Mode.Global == nil || spec.Mode.Replicated != nil || strings.Contains(string(raw), `"Replicated"`) {
+				t.Fatalf("mode = %+v, raw = %s; want Global with no Replicated", spec.Mode, raw)
+			}
+			if spec.UpdateConfig.Order != manifest.StartFirst || spec.RollbackConfig.Order != manifest.StartFirst {
+				t.Fatalf("orders = update:%q rollback:%q, want %q", spec.UpdateConfig.Order, spec.RollbackConfig.Order, manifest.StartFirst)
+			}
+			var gotConstraints []string
+			if spec.TaskTemplate.Placement != nil {
+				gotConstraints = spec.TaskTemplate.Placement.Constraints
+			}
+			if len(tc.wantConstraints) == 0 {
+				if spec.TaskTemplate.Placement != nil {
+					t.Fatalf("placement = %+v, want omitted", spec.TaskTemplate.Placement)
+				}
+				return
+			}
+			if len(gotConstraints) != len(tc.wantConstraints) {
+				t.Fatalf("constraints = %v, want %v", gotConstraints, tc.wantConstraints)
+			}
+			for i, want := range tc.wantConstraints {
+				if gotConstraints[i] != want {
+					t.Fatalf("constraints[%d] = %q, want %q (all: %v)", i, gotConstraints[i], want, gotConstraints)
+				}
+			}
+		})
+	}
+}

@@ -259,6 +259,16 @@ func whereText(w manifest.Where) string {
 			pairs = append(pairs, p.Key+"="+p.Value)
 		}
 		return "labels " + strings.Join(pairs, ", ")
+	case manifest.EveryServer:
+		pairs := w.Labels.Pairs()
+		if len(pairs) == 0 {
+			return "every server"
+		}
+		out := make([]string, 0, len(pairs))
+		for _, p := range pairs {
+			out = append(out, p.Key+"="+p.Value)
+		}
+		return "every server " + strings.Join(out, ", ")
 	}
 	return "anywhere"
 }

@@ -285,6 +285,12 @@ func (pc placementView) check(ctx context.Context, app, role string, where manif
 				matching = append(matching, n)
 			}
 		}
+	case manifest.EveryServer:
+		for _, n := range pc.nodes {
+			if hasLabels(n, w.Labels) {
+				matching = append(matching, n)
+			}
+		}
 	default:
 		matching = pc.nodes
 	}
@@ -307,7 +313,7 @@ func (pc placementView) check(ctx context.Context, app, role string, where manif
 	switch where.(type) {
 	case manifest.OnServer:
 		return pc.usable(ctx, server.Server)
-	case manifest.OnLabels:
+	case manifest.OnLabels, manifest.EveryServer:
 		for _, n := range eligible {
 			name, ok := pc.server[n.ID]
 			if !ok {

@@ -354,7 +354,7 @@ func (c *Controller) imageHosts(ctx context.Context, wheres []manifest.Where) ([
 		for _, where := range wheres {
 			s := pc.agent
 			switch w := where.(type) {
-			case manifest.OnLabels:
+			case manifest.OnLabels, manifest.EveryServer:
 				continue
 			case manifest.OnServer:
 				s = w.Server
@@ -643,6 +643,8 @@ func (pc placementView) matches(n engine.Node, where manifest.Where) bool {
 		s, ok := pc.server[n.ID]
 		return ok && s == w.Server
 	case manifest.OnLabels:
+		return hasLabels(n, w.Labels)
+	case manifest.EveryServer:
 		return hasLabels(n, w.Labels)
 	}
 	return true
