@@ -36,6 +36,7 @@ const (
 	migrateRowZeroAgain  = "the earlier move is finished: run kedgr migrate again to start the new move"
 	migrateRestored      = "the move stopped; the environment runs on the old server again"
 	migrateRestoreFailed = "the source is restoring: run kedgr migrate --abort to finish"
+	migrateParkWait      = "restore: waiting for the park on the old server to end"
 	// migrateRecoveryUnconfirmed is a read in restore that failed before any resume was sent (review S8-F15).
 	migrateRecoveryUnconfirmed = "recovery could not confirm the source's state and sent nothing: run kedgr migrate --abort"
 	migrateRunAgain            = "run kedgr migrate again to finish"
@@ -57,6 +58,7 @@ const migrateRowZeroPreview = "the preview finishes the earlier move on the conf
 // returns false when one failed.
 type migrateServer interface {
 	// probe runs ProbeSteps and ProbeTarget: the address the server's agent listens on, and what it holds of the environment.
+	// Once its probe steps pass, it starts the destination step before it reads what the server holds. The caller reports that step.
 	probe(ctx context.Context) (selected string, copy setup.TargetCopy, ok bool)
 	// provision runs ProvisionSteps.
 	provision(ctx context.Context) bool
@@ -64,6 +66,12 @@ type migrateServer interface {
 	heldVolumes(ctx context.Context, names []string) (map[string]string, error)
 	// install puts the moved state on the server with the key copy, then checks the agent with token.
 	install(ctx context.Context, moved movedState, token string) bool
+}
+
+// migrateProgress starts a step and labels the work it is doing.
+type migrateProgress interface {
+	Start(step string)
+	Label(label string)
 }
 
 // movedState is the parked source's state snapshot as step 6 downloaded and checked it.
@@ -93,8 +101,9 @@ type migrateRun struct {
 	newID    func() (string, error)
 	// pause waits, within ctx, before recovery reads the source again while a park still runs there; nil waits
 	// operationPoll.
-	pause func(ctx context.Context) error
-	show  func(setup.StepResult)
+	pause    func(ctx context.Context) error
+	show     func(setup.StepResult)
+	progress migrateProgress
 
 	// What the run found, filled as it goes.
 	c api.HandoffStatus
@@ -119,6 +128,18 @@ type migrateRun struct {
 type migrateUsageError struct{ text string }
 
 func (e *migrateUsageError) Error() string { return e.text }
+
+func (m *migrateRun) begin(step string) {
+	if m.progress != nil {
+		m.progress.Start(step)
+	}
+}
+
+func (m *migrateRun) working(label string) {
+	if m.progress != nil {
+		m.progress.Label(redactSecretText(label, m.source.t.Token))
+	}
+}
 
 func (m *migrateRun) report(step, status, detail string) {
 	m.show(setup.StepResult{Step: step, Status: status, Detail: detail})
@@ -150,6 +171,7 @@ func (m *migrateRun) errText(err error) string {
 // run is kedgr migrate after its command line and its configuration entry are settled. It returns whether the run
 // succeeded.
 func (m *migrateRun) run(ctx context.Context) bool {
+	m.begin("source")
 	c, err := m.source.status(ctx, false)
 	switch {
 	case refusedWith(err, http.StatusNotFound):
@@ -179,6 +201,7 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	case decided && step == migrateFinish:
 		return m.finishHere(ctx)
 	}
+	m.begin("destination")
 	if err := m.destination(); err != nil {
 		var usage *migrateUsageError
 		if errors.As(err, &usage) {
@@ -190,17 +213,20 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	if m.abort {
 		return m.runAbort(ctx, step)
 	}
-	if !m.keyStep() {
+	keyFile, ok := m.keyStep()
+	if !ok {
 		return false
 	}
 	// 3a: the read-only probe of the selected server, then the rows that need it, before anything is installed (R5-5).
-	if !m.probe(ctx, &v) {
+	if !m.probe(ctx, &v, keyFile) {
 		return false
 	}
 	if step, reason, decided = selectedMigrationRows(v); decided {
 		if step == migrateRefuse {
+			m.begin("destination")
 			return m.fail("destination", reason)
 		}
+		m.begin("cli_config")
 		m.report("cli_config", setup.StatusOK, "the CLI configuration names the new server")
 		m.lines = append(m.lines, reason)
 		return true
@@ -209,6 +235,7 @@ func (m *migrateRun) run(ctx context.Context) bool {
 		m.stoppedAt = "provision"
 		return false
 	}
+	m.begin("decide")
 	step, reason = nextMigrationStep(v)
 	if step == migratePark || step == migrateDiscardPark {
 		reason = m.preParkRefusal(ctx, discardedClaims(step, v))
@@ -296,22 +323,21 @@ func sourceDetail(c api.HandoffStatus) string {
 }
 
 // keyStep checks that this machine holds the copy of the environment's key that setup saved: the install needs it.
-func (m *migrateRun) keyStep() bool {
-	_, ok, err := m.keyCopy(m.c.KeyID)
+func (m *migrateRun) keyStep() (keyFile string, ok bool) {
+	m.begin("key_copy")
+	keyFile, ok, err := m.keyCopy(m.c.KeyID)
 	if err != nil || !ok {
-		return m.fail("key_copy", migrateNoKeyCopy)
+		return "", m.fail("key_copy", migrateNoKeyCopy)
 	}
 	m.report("key_copy", setup.StatusOK, "the key copy is on this machine")
-	return true
+	return keyFile, true
 }
 
 // probe is step 3a: the selected server's probe steps and ProbeTarget, then GET handoff on its agent when it hosts the
 // environment and its service runs.
-func (m *migrateRun) probe(ctx context.Context, v *migrationView) bool {
-	keyFile, _, err := m.keyCopy(m.c.KeyID)
-	if err != nil {
-		return m.fail("key_copy", migrateNoKeyCopy)
-	}
+func (m *migrateRun) probe(ctx context.Context, v *migrationView, keyFile string) bool {
+	m.begin("connect")
+	var err error
 	if m.srv, err = m.server(m.c, keyFile); err != nil {
 		return m.fail("connect", m.errText(err))
 	}
@@ -344,6 +370,7 @@ func (m *migrateRun) forward(ctx context.Context, step migrationStep, v migratio
 		migrateComplete, migrateConfig}
 	switch step {
 	case migrateDiscardPark, migrateDiscardState:
+		m.begin("discard")
 		if err := m.target.discard(ctx, v.Target.Probe.Handoff.Attempt); err != nil {
 			return m.fail("discard", m.errText(err))
 		}
@@ -387,6 +414,7 @@ func (m *migrateRun) forward(ctx context.Context, step migrationStep, v migratio
 
 // park is step 5: POST handoff/park, then the operation.
 func (m *migrateRun) park(ctx context.Context) bool {
+	m.begin("park")
 	id, err := m.newID()
 	if err != nil {
 		return m.fail("park", m.errText(err))
@@ -410,6 +438,7 @@ func (m *migrateRun) park(ctx context.Context) bool {
 // installCopy is steps 6 and 7: download the state snapshot, install it on the selected server, and check that its agent
 // holds this move's parked copy.
 func (m *migrateRun) installCopy(ctx context.Context, attempt string) bool {
+	m.begin("state")
 	moved, err := m.download(ctx, m.source)
 	if err != nil {
 		return m.fail("state", m.errText(err))
@@ -423,6 +452,7 @@ func (m *migrateRun) installCopy(ctx context.Context, attempt string) bool {
 		m.stoppedAt = "install"
 		return false
 	}
+	m.begin("install")
 	live, err := m.target.status(ctx, false)
 	if err != nil || live.Phase != "parked" || live.Side != "target" || live.Attempt != attempt || live.From != m.c.From || live.To != m.c.To {
 		return m.fail("install", migrateTargetWrong)
@@ -432,6 +462,7 @@ func (m *migrateRun) installCopy(ctx context.Context, attempt string) bool {
 
 // pull is step 8.
 func (m *migrateRun) pull(ctx context.Context, attempt string) bool {
+	m.begin("pull")
 	id, err := m.newID()
 	if err != nil {
 		return m.fail("pull", m.errText(err))
@@ -449,27 +480,31 @@ func (m *migrateRun) pull(ctx context.Context, attempt string) bool {
 
 // volumes is step 9: each movable volume the target has not imported, from the source's archive into the target's import.
 func (m *migrateRun) volumes(ctx context.Context, attempt string) bool {
+	m.begin("volumes")
 	live, err := m.target.status(ctx, false)
 	if err != nil {
 		return m.fail("volumes", m.errText(err))
 	}
-	n := 0
+	var todo []string
 	for _, vol := range live.Volumes {
-		if !vol.Movable || vol.Status == "done" {
-			continue
+		if vol.Movable && vol.Status != "done" {
+			todo = append(todo, vol.Name)
 		}
-		if err := m.copyVol(ctx, m.source, m.target, vol.Name, attempt); err != nil {
-			return m.fail("volumes", vol.Name+": "+m.errText(err))
-		}
-		n++
 	}
-	m.report("volumes", setup.StatusChanged, fmt.Sprintf("copied %d volumes", n))
+	for i, name := range todo {
+		m.working(fmt.Sprintf("volumes: copying %s (%d of %d)", name, i+1, len(todo)))
+		if err := m.copyVol(ctx, m.source, m.target, name, attempt); err != nil {
+			return m.fail("volumes", name+": "+m.errText(err))
+		}
+	}
+	m.report("volumes", setup.StatusChanged, fmt.Sprintf("copied %d volumes", len(todo)))
 	return true
 }
 
 // retire is steps 10 and 11: the target's inventory, then the source's fence. A retire whose answer is lost is judged from
 // the source: moved goes forward on a re-run, parked restores (plan-39 slice 8).
 func (m *migrateRun) retire(ctx context.Context, attempt string) ([]byte, bool) {
+	m.begin("inventory")
 	inventory, err := m.target.inventory(ctx)
 	if err != nil {
 		m.fail("inventory", m.errText(err))
@@ -477,6 +512,7 @@ func (m *migrateRun) retire(ctx context.Context, attempt string) ([]byte, bool) 
 		return nil, false
 	}
 	m.report("inventory", setup.StatusOK, "the new server holds every image and volume")
+	m.begin("retire")
 	receipt, err := m.source.retire(ctx, attempt, inventory)
 	if err == nil {
 		m.report("retire", setup.StatusChanged, "the old server handed the environment over")
@@ -494,6 +530,7 @@ func (m *migrateRun) retire(ctx context.Context, attempt string) ([]byte, bool) 
 
 // activate is step 12, with the receipt retire answered, or the one a moved source holds.
 func (m *migrateRun) activate(ctx context.Context, attempt string, receipt []byte) bool {
+	m.begin("activate")
 	if receipt == nil {
 		c, err := m.source.status(ctx, false)
 		if err != nil || c.Phase != "moved" || c.Attempt != attempt {
@@ -524,6 +561,7 @@ func decodeReceipt(s string) ([]byte, error) {
 
 // startTarget is step 13, unless the target stored its seal already (A8-1).
 func (m *migrateRun) startTarget(ctx context.Context, attempt string) bool {
+	m.begin("start")
 	live, err := m.target.status(ctx, false)
 	if err != nil {
 		return m.fail("start", m.errText(err))
@@ -542,6 +580,7 @@ func (m *migrateRun) startTarget(ctx context.Context, attempt string) bool {
 // complete is step 14: the target's seal, read when it is stored and made otherwise, posted to the source (N39-7, A8-1,
 // A8-6).
 func (m *migrateRun) complete(ctx context.Context, attempt string) bool {
+	m.begin("complete")
 	seal, err := m.targetSeal(ctx, attempt)
 	if err == nil {
 		err = m.source.complete(ctx, attempt, seal)
@@ -589,6 +628,7 @@ func (m *migrateRun) targetSeal(ctx context.Context, attempt string) ([]byte, er
 
 // switchConfig is step 15.
 func (m *migrateRun) switchConfig(ctx context.Context) bool {
+	m.begin("cli_config")
 	status, detail, warning, err := m.config(ctx, m.selected, false)
 	if err != nil {
 		return m.fail("cli_config", m.errText(err))
@@ -663,6 +703,7 @@ func (m *migrateRun) resumeAndRestore(ctx context.Context) bool {
 
 // resumeSource gives up the stopping or parked move in m.c on the source.
 func (m *migrateRun) resumeSource(ctx context.Context) bool {
+	m.begin("resume")
 	if err := m.source.resume(ctx, m.c.Attempt); err != nil {
 		m.report("resume", setup.StatusFailed, m.errText(err))
 		return false
@@ -674,6 +715,7 @@ func (m *migrateRun) resumeSource(ctx context.Context) bool {
 // restoreSource is the work after the source restores the move in m.c: it starts the apps again, then discards what the
 // target imported. The caller's step decided whether a resume came first (review BC-F5).
 func (m *migrateRun) restoreSource(ctx context.Context) bool {
+	m.begin("restore")
 	attempt := m.c.Attempt
 	stateful, err := startApps(ctx, m.source, attempt, m.newID)
 	if err != nil {
@@ -695,6 +737,7 @@ func (m *migrateRun) discardTarget(ctx context.Context, attempt string) {
 	if err != nil || live.Phase != "parked" || live.Side != "target" || live.Attempt != attempt {
 		return
 	}
+	m.begin("discard")
 	if err := m.target.discard(ctx, attempt); err != nil {
 		m.report("discard", setup.StatusFailed, m.errText(err))
 		return
@@ -707,6 +750,7 @@ func (m *migrateRun) discardTarget(ctx context.Context, attempt string) {
 func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 	switch step {
 	case migrateAbortDiscard:
+		m.begin("restore")
 		m.report("restore", setup.StatusOK, "no move to abort")
 		m.abortDiscard(ctx, "")
 		return true
@@ -727,12 +771,14 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 		m.statefulLine()
 		return true
 	}
+	m.begin("source")
 	return m.fail("source", "no move to abort")
 }
 
 // abortDiscard discards, best effort, the selected server's parked copy of a move from the configured agent: of attempt,
 // or of any attempt when the configured agent holds no move. A failure is reported and does not fail the abort.
 func (m *migrateRun) abortDiscard(ctx context.Context, attempt string) {
+	m.begin("discard")
 	keyFile, _, _ := m.keyCopy(m.c.KeyID) //nolint:errcheck // Without a key copy the probe runs without it; it only reads.
 	srv, err := m.server(m.c, keyFile)
 	if err != nil {
@@ -741,6 +787,8 @@ func (m *migrateRun) abortDiscard(ctx context.Context, attempt string) {
 	}
 	m.srv = srv
 	selected, held, ok := srv.probe(ctx)
+	// The probe takes over the progress line for its own steps and the destination read.
+	m.begin("discard")
 	h := held.Probe.Handoff
 	switch {
 	case !ok:
@@ -769,12 +817,14 @@ func (m *migrateRun) finishHere(ctx context.Context) bool {
 		}
 		return true
 	}
+	m.begin("start")
 	stateful, err := startApps(ctx, m.source, m.c.Attempt, m.newID)
 	if err != nil {
 		return m.fail("start", m.errText(err))
 	}
 	m.stateful = stateful
 	m.report("start", setup.StatusChanged, "started the apps on this server")
+	m.begin("seal")
 	if _, err := m.source.seal(ctx, m.c.Attempt); err != nil {
 		return m.fail("seal", m.errText(err))
 	}

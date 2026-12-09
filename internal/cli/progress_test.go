@@ -148,6 +148,71 @@ func TestProgressShortLongAndClosed(t *testing.T) {
 	})
 }
 
+func TestProgressLabelKeepsTheStepAndItsClock(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	t.Setenv("NO_COLOR", "1")
+	forceProgressVT(t)
+	old := progressWidth
+	progressWidth = func(io.Writer) (int, error) { return 80, nil }
+	t.Cleanup(func() { progressWidth = old })
+	synctest.Test(t, func(t *testing.T) {
+		out := newFrameWriter()
+		p := newProgressLine(out, true)
+		defer p.Close()
+		p.Start("volumes")
+		observeAt(t, 100*time.Millisecond)
+		p.Label("volumes: copying a (1 of 2)")
+		frameAt(t, out, 250*time.Millisecond)
+		first := "\r\x1b[2K| volumes: copying a (1 of 2) (0.2s)"
+		if got := out.String(); got != first {
+			t.Fatalf("first frame = %q, want %q", got, first)
+		}
+		p.Label("volumes: copying b\x1b[2J (2 of 2)")
+		frameAt(t, out, 350*time.Millisecond)
+		second := first + "\r\x1b[2K/ volumes: copying b\\x1b[2J (2 of 2) (0.3s)"
+		if got := out.String(); got != second {
+			t.Fatalf("second frame = %q, want %q", got, second)
+		}
+		p.Finish(out, setup.StepResult{Step: "volumes", Status: "changed", Detail: "copied 2 volumes"}, true)
+		if got, want := out.String(), second+"\r\x1b[2Kchanged volumes     copied 2 volumes (0.3s)\n"; got != want {
+			t.Fatalf("finish = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestMigrateProgressStaysOffForVerboseAndJSON(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	forceProgressVT(t)
+	oldWidth, oldTerminal := progressWidth, stderrTerminal
+	progressWidth = func(io.Writer) (int, error) { return 80, nil }
+	stderrTerminal = func(io.Writer) bool { return true }
+	t.Cleanup(func() { progressWidth, stderrTerminal = oldWidth, oldTerminal })
+	for _, tc := range []struct {
+		name  string
+		flags migrateFlags
+		want  string
+	}{
+		{name: "plain", want: "| park (0.2s)"},
+		{name: "verbose", flags: migrateFlags{verbose: true}},
+		{name: "json", flags: migrateFlags{asJSON: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				out := newFrameWriter()
+				p := migrateProgressLine(out, tc.flags)
+				p.Start("park")
+				observeAt(t, time.Second)
+				synctest.Wait()
+				p.Close()
+				got := out.String()
+				if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+					t.Fatalf("progress frames = %q, want %q", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestProgressFitsLongLabel(t *testing.T) {
 	t.Setenv("TERM", "xterm")
 	t.Setenv("NO_COLOR", "1")

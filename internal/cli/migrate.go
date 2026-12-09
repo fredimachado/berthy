@@ -289,7 +289,7 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	printBanner(errout, id, "from "+src.target.Base.Host, cmd.envFromVariable, !f.asJSON)
 
 	report := migrateReport{Project: id.Project, Environment: id.Environment, DryRun: f.dry, Abort: f.abort, Steps: []setup.StepResult{}}
-	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
+	progress := migrateProgressLine(errout, f)
 	words := !f.verbose && stderrTerminal(out)
 	// Every step's detail is redacted here, before it is stored or rendered: an agent can echo the token in any field
 	// (review S8-F6).
@@ -303,6 +303,7 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 	m := &migrateRun{
 		id: id, source: handoffAgent{c: agentclient.NewHTTPClient(), t: src.target}, srcAddr: src.addr, selector: cmd.selector,
 		abort: f.abort, dry: f.dry,
+		progress:    progress,
 		keyCopy:     func(keyID string) (string, bool, error) { return migrateKeyCopy(id, keyID) },
 		destination: cmd.destination,
 		server: func(c api.HandoffStatus, keyFile string) (migrateServer, error) {
@@ -311,7 +312,13 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 				return nil, err
 			}
 			opts := migrateSessionOptions(cmd, id, src, c, keyFile)
-			opts.StepStarted = progress.Start
+			opts.StepStarted = func(step string) {
+				// The move's probe starts connect before it constructs this runner. Abort arrives on discard.
+				if step == "connect" && progress.step == step {
+					return
+				}
+				progress.Start(step)
+			}
 			s := &setup.Session{R: runner, Opts: opts, DryRun: f.dry}
 			if f.verbose {
 				s.Log = setupCommandLog(errout, f.asJSON)
@@ -345,6 +352,10 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		report.Messages = append(report.Messages, terminalSafe(line))
 	}
 	return finishMigrateReport(out, errout, report, f.asJSON, cmd.selector, src.target.Token)
+}
+
+func migrateProgressLine(errout io.Writer, f migrateFlags) *progressLine {
+	return newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
 }
 
 // finishMigrateReport redacts and writes the report, and returns the exit code.
@@ -557,6 +568,9 @@ type sessionServer struct {
 func (v *sessionServer) probe(ctx context.Context) (string, setup.TargetCopy, bool) {
 	if !setup.Run(ctx, v.s, setup.ProbeSteps(), v.show) {
 		return "", setup.TargetCopy{}, false
+	}
+	if v.s.Opts.StepStarted != nil {
+		v.s.Opts.StepStarted("destination")
 	}
 	held, err := setup.ProbeTarget(ctx, v.s)
 	if err != nil {

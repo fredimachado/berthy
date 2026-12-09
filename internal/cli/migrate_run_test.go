@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"kedgr/internal/api"
@@ -26,6 +27,7 @@ type fakeMoveServer struct {
 	network   string
 	protected bool
 	keyFile   string
+	started   func(step string)
 	// installOther makes the install leave a copy of another attempt.
 	installOther bool
 	held         map[string]string // the server's Docker volumes and their move labels
@@ -35,6 +37,9 @@ type fakeMoveServer struct {
 
 func (s *fakeMoveServer) probe(context.Context) (string, setup.TargetCopy, bool) {
 	s.calls = append(s.calls, "probe")
+	if s.started != nil {
+		s.started("destination")
+	}
 	if s.selected != "" {
 		return s.selected, setup.TargetCopy{}, true
 	}
@@ -106,6 +111,59 @@ type moveHarness struct {
 	ids        func() (string, error)
 	failVolume bool // the volume copy fails
 	failConfig bool // the config step fails
+	mu         sync.Mutex
+	events     []string
+}
+
+type moveProgress struct{ h *moveHarness }
+
+func (p moveProgress) Start(step string)  { p.h.record("start:" + step) }
+func (p moveProgress) Label(label string) { p.h.record("label:" + label) }
+
+func (h *moveHarness) record(event string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.events = append(h.events, event)
+}
+
+func (h *moveHarness) recordedEvents() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.events)
+}
+
+func (h *moveHarness) checkBegun(r setup.StepResult) {
+	h.t.Helper()
+	if r.Status == setup.StatusWouldChange {
+		return
+	}
+	window := h.events
+	for i := len(h.events) - 1; i >= 0; i-- {
+		if strings.HasPrefix(h.events[i], "show:") {
+			window = h.events[i+1:]
+			break
+		}
+	}
+	lastStart := -1
+	for i, event := range window {
+		if strings.HasPrefix(event, "start:") {
+			lastStart = i
+		}
+	}
+	if lastStart == -1 {
+		h.t.Errorf("%s reported without a start: %q", r.Step, window)
+		return
+	}
+	if window[lastStart] != "start:"+r.Step {
+		h.t.Errorf("%s reported without a start of its own: %q", r.Step, window)
+		return
+	}
+	for _, event := range window[:lastStart] {
+		if strings.HasPrefix(event, "work:") {
+			h.t.Errorf("work before the start of %s: %q", r.Step, window)
+			return
+		}
+	}
 }
 
 // movingRow is an environment with an image app and a stateful Compose app, one movable volume and one that stays.
@@ -123,16 +181,27 @@ func newMoveHarness(t *testing.T) *moveHarness {
 	dst := newFakeMoveAgent(t, api.HandoffStatus{Caller: src.row.Caller})
 	dst.absent = true
 	h := &moveHarness{t: t, src: src, dst: dst, configured: src, ids: counter()}
-	h.srv = &fakeMoveServer{t: t, src: src, dst: dst}
+	onRequest := func(key string) {
+		if strings.HasPrefix(key, "POST ") || key == "GET handoff/state" {
+			h.record("work:" + key)
+		}
+	}
+	src.locked(func() { src.onRequest = onRequest })
+	dst.locked(func() { dst.onRequest = onRequest })
+	h.srv = &fakeMoveServer{t: t, src: src, dst: dst, started: (moveProgress{h}).Start}
 	return h
 }
 
 // newRun is one run of kedgr migrate with the --host flag, against the agent the CLI entry names now.
 func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
 	h.steps = nil
+	h.mu.Lock()
+	h.events = nil
+	h.mu.Unlock()
 	return &migrateRun{
 		id: scope.ID{Project: "shop", Environment: "dev"}, source: h.configured.agent(), srcAddr: h.configured.addr(), selector: "--host",
 		abort: abort, dry: dry,
+		progress:    moveProgress{h},
 		destination: func() error { return nil },
 		keyCopy: func(keyID string) (string, bool, error) {
 			return "/home/op/.kedgr/keys/shop-dev-" + keyID, keyID == "c42f09266aabacab", nil
@@ -159,6 +228,7 @@ func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
 		},
 		download: downloadMovedState,
 		copyVol: func(_ context.Context, src, dst handoffAgent, volume, attempt string) error {
+			h.record("work:copy " + volume)
 			if src.t.Base.Host != h.src.addr() || dst.t.Base.Host != h.dst.addr() {
 				h.t.Errorf("volume copied from %s to %s", src.t.Base.Host, dst.t.Base.Host)
 			}
@@ -182,7 +252,13 @@ func (h *moveHarness) newRun(abort, dry bool) *migrateRun {
 			return setup.StatusChanged, "names " + addr, "", nil
 		},
 		newID: h.ids, // request IDs are unique across runs, as random ones are
-		show:  func(r setup.StepResult) { h.steps = append(h.steps, r) },
+		show: func(r setup.StepResult) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.checkBegun(r)
+			h.events = append(h.events, "show:"+r.Step)
+			h.steps = append(h.steps, r)
+		},
 		// A test that expects recovery to wait for a running park sets its own pause; any other wait would be on the real
 		// clock.
 		pause: func(context.Context) error {
@@ -263,6 +339,35 @@ func TestMigrateMovesAnEnvironment(t *testing.T) {
 	}
 	if got := posts(h.src); !slices.Equal(got, []string{"POST handoff/park", "POST handoff/retire", "POST handoff/complete"}) {
 		t.Fatalf("source requests = %q", got)
+	}
+}
+
+func TestMigrateVolumesNamesEachCopy(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.locked(func() {
+		h.src.row.Volumes = append(h.src.row.Volumes,
+			api.HandoffVolumeStatus{Name: "shop-dev-cache", Movable: true},
+			api.HandoffVolumeStatus{Name: "shop-dev-secret-token-vol", Movable: true},
+		)
+	})
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+	}
+	events := h.recordedEvents()
+	first, last := slices.Index(events, "start:volumes"), slices.Index(events, "show:volumes")
+	if first < 0 || last < first {
+		t.Fatalf("missing volumes step in %q", events)
+	}
+	want := []string{
+		"start:volumes",
+		"label:volumes: copying shop-dev-data (1 of 3)", "work:copy shop-dev-data",
+		"label:volumes: copying shop-dev-cache (2 of 3)", "work:copy shop-dev-cache",
+		"label:volumes: copying shop-dev-[redacted]-vol (3 of 3)", "work:copy shop-dev-secret-token-vol",
+		"show:volumes",
+	}
+	if got := events[first : last+1]; !slices.Equal(got, want) {
+		t.Fatalf("volumes events = %q, want %q", got, want)
 	}
 }
 
