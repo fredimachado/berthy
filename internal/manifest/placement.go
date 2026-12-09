@@ -20,6 +20,33 @@ type ConnectorPlacement struct {
 	EveryServer bool              `json:"every_server,omitempty" yaml:"every_server,omitempty"`
 }
 
+// checkPlacement checks the placement block at path: exactly one of server and labels.
+func checkPlacement(p *Problems, path string, pl *Placement) {
+	if pl == nil {
+		return
+	}
+	if (pl.Server != "") == (len(pl.Labels) > 0) {
+		p.add(path, "%s: set exactly one of server and labels", path)
+	}
+}
+
+// checkConnectorPlacement checks the managed connector's placement: every_server takes labels or nothing, and otherwise
+// it is a placement like an app's.
+func (m *Manifest) checkConnectorPlacement(p *Problems) {
+	if m.Ingress == nil || m.Ingress.Cloudflare == nil || m.Ingress.Cloudflare.Placement == nil {
+		return
+	}
+	const path = "ingress.cloudflare.placement"
+	c := m.Ingress.Cloudflare.Placement
+	if !c.EveryServer {
+		checkPlacement(p, path, &Placement{Server: c.Server, Labels: c.Labels})
+		return
+	}
+	if c.Server != "" {
+		p.add(path, "%s: every_server takes labels, not server", path)
+	}
+}
+
 // labelKey is the grammar of a node label key in a placement.
 var labelKey = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$`)
 

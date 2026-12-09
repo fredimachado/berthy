@@ -1,7 +1,9 @@
 package manifest
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +30,87 @@ func mustPlacement(t *testing.T, body string) *Manifest {
 		t.Fatalf("the manifest is refused: %v", err)
 	}
 	return m
+}
+
+// placementShape is one manifest body of TestPlacementShapes and the one problem it has, at path, whose message is path,
+// ": " and text. An empty path is a valid body.
+type placementShape struct {
+	name, body, path, text string
+}
+
+// imageApp is an image app api with role web, whose app block adds app and whose role block adds role. Each line of app
+// and role is indented as a key of the app or of the role.
+func imageApp(app, role string) string {
+	return "apps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n" + indent(app, "    ") +
+		"    roles:\n      web:\n" + indent(role, "        ") + "        command: [\"serve\"]\n"
+}
+
+// composeApp is a Compose app db whose app block adds app.
+func composeApp(app string) string {
+	return "apps:\n  db:\n    kind: compose\n    file: db.yml\n" + indent(app, "    ")
+}
+
+// connector is image app api and a Cloudflare ingress whose block adds placement, indented as its key.
+func connector(placement string) string {
+	return imageApp("", "") + "ingress:\n  cloudflare:\n    account_id: abc\n    api_token_secret: CF_TOKEN\n" +
+		"    image: cloudflare/cloudflared:2026.11.0\n" + indent(placement, "    ")
+}
+
+// indent is block with prefix before each line, and a line break after each; an empty block is empty.
+func indent(block, prefix string) string {
+	if block == "" {
+		return ""
+	}
+	return prefix + strings.ReplaceAll(block, "\n", "\n"+prefix) + "\n"
+}
+
+// checkShapes checks each shape: a valid body decodes, and any other gives exactly its problem.
+func checkShapes(t *testing.T, shapes []placementShape) {
+	t.Helper()
+	for _, s := range shapes {
+		t.Run(s.name, func(t *testing.T) {
+			_, err := decodePlacement(t, s.body)
+			if s.path == "" {
+				if err != nil {
+					t.Fatalf("the manifest is refused: %v", err)
+				}
+				return
+			}
+			var ps Problems
+			if !errors.As(err, &ps) {
+				t.Fatalf("err = %v, want the problem %s: %s", err, s.path, s.text)
+			}
+			want := Problem{Path: s.path, Message: s.path + ": " + s.text}
+			if len(ps) != 1 || ps[0].Path != want.Path || ps[0].Message != want.Message {
+				t.Errorf("problems %#v, want only %#v", ps, want)
+			}
+		})
+	}
+}
+
+// Placement sets exactly one of server and labels, wherever it is written. The connector's every_server takes labels or
+// nothing.
+func TestPlacementShapes(t *testing.T) {
+	const exactlyOne = "set exactly one of server and labels"
+	checkShapes(t, []placementShape{
+		{name: "app server", body: imageApp("placement:\n  server: a", "")},
+		{name: "app labels", body: imageApp("placement:\n  labels:\n    tier: web", "")},
+		{name: "role server", body: imageApp("", "placement:\n  server: b")},
+		{name: "compose server", body: composeApp("placement:\n  server: a")},
+		{name: "connector server", body: connector("placement:\n  server: a")},
+		{name: "connector labels", body: connector("placement:\n  labels:\n    tier: edge")},
+		{name: "connector every server", body: connector("placement:\n  every_server: true")},
+		{name: "connector every labelled server", body: connector("placement:\n  every_server: true\n  labels:\n    tier: edge")},
+		{"app both", imageApp("placement:\n  server: a\n  labels:\n    tier: web", ""), "apps.api.placement", exactlyOne},
+		{"app neither", imageApp("placement: {}", ""), "apps.api.placement", exactlyOne},
+		{"app empty labels", imageApp("placement:\n  labels: {}", ""), "apps.api.placement", exactlyOne},
+		{"role both", imageApp("", "placement:\n  server: a\n  labels:\n    tier: web"), "apps.api.roles.web.placement", exactlyOne},
+		{"role neither", imageApp("", "placement: {}"), "apps.api.roles.web.placement", exactlyOne},
+		{"compose neither", composeApp("placement: {}"), "apps.db.placement", exactlyOne},
+		{"connector both", connector("placement:\n  server: a\n  labels:\n    tier: edge"), "ingress.cloudflare.placement", exactlyOne},
+		{"connector neither", connector("placement: {}"), "ingress.cloudflare.placement", exactlyOne},
+		{"connector every server on one", connector("placement:\n  every_server: true\n  server: a"), "ingress.cloudflare.placement", "every_server takes labels, not server"},
+	})
 }
 
 func TestRoleWhereResolves(t *testing.T) {

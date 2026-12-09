@@ -27,6 +27,7 @@ func (m *Manifest) Validate() error {
 func (m *Manifest) Check() Problems {
 	var p Problems
 	m.checkIngress(&p)
+	m.checkConnectorPlacement(&p)
 	if !scope.ValidProject(m.Project) {
 		p.add("project", "invalid project or network")
 	}
@@ -165,6 +166,7 @@ func (m *Manifest) checkApp(p *Problems, name string, a App, hostnames map[strin
 	} else if a.Kind == "compose" && !composeFileOK(a.File) {
 		p.add(path+".file", "app %s: invalid compose file", name)
 	}
+	checkPlacement(p, path+".placement", a.Placement)
 	dependsOK := m.checkDependsOn(p, name, a)
 	m.checkEnv(p, name, a)
 	if !duration(a.Deploy.DeployTimeout, false) {
@@ -297,6 +299,7 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 func (m *Manifest) checkRole(p *Problems, name string, a App, rn string, r Role, known bool, hostnames map[string]bool) {
 	path := join("apps", name) + ".roles." + rn
 	where := fmt.Sprintf("app %s role %s", name, rn)
+	checkPlacement(p, path+".placement", r.Placement)
 	if known {
 		for i, host := range r.Hostnames {
 			if a.Kind != "image" || m.Ingress == nil || r.Port == 0 || len(host) > 253 || !hostnamePattern.MatchString(host) || hostnames[host] {
