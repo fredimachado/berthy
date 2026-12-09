@@ -266,7 +266,11 @@ func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engi
 	if err != nil || img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
-	if err = c.Store.RecordImageAcquired(ctx, ref, img.ID); err != nil {
+	node, err := c.agentNode(ctx)
+	if err != nil {
+		return img, "image provenance recording failed", err
+	}
+	if err = c.Store.RecordImageAcquired(ctx, node, ref, img.ID); err != nil {
 		return img, "image provenance recording failed", err
 	}
 	return img, "", nil

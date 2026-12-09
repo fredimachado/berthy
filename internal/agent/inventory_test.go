@@ -403,6 +403,11 @@ func inventoryDocker(t *testing.T) *engine.Engine {
 			fmt.Fprint(w, `[{"ID":"a","Spec":{"Name":"foreign"}},{"ID":"b","Spec":{"Name":"unclaimed"}}]`)
 		case strings.HasSuffix(r.URL.Path, "/tasks"):
 			fmt.Fprint(w, `[]`)
+		case strings.HasSuffix(r.URL.Path, "/nodes"):
+			// Prune reads the images Kedgr acquired on the agent's node, by its ID.
+			fmt.Fprint(w, `[{"ID":"inventorynode000000000000","Description":{"Hostname":"lab"},"Status":{"State":"ready"},"Spec":{"Availability":"active"}}]`)
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			fmt.Fprint(w, `{"Swarm":{"NodeID":"inventorynode000000000000"}}`)
 		default:
 			w.WriteHeader(404)
 		}

@@ -228,7 +228,7 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 		t.Fatal(err)
 	}
 	for _, x := range []state.AcquiredImage{{Ref: acquiredRef, ID: "id-acquired"}, {Ref: heldRef, ID: "id-held"}} {
-		if err = f.store.RecordImageAcquired(ctx, x.Ref, x.ID); err != nil {
+		if err = f.store.RecordImageAcquired(ctx, fallbackNodeID, x.Ref, x.ID); err != nil {
 			t.Fatal(err)
 		}
 	}

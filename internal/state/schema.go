@@ -8,7 +8,7 @@ import (
 
 const bootstrapSchema = `
  CREATE TABLE IF NOT EXISTS claims (environment TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(environment, kind, name));
- CREATE TABLE IF NOT EXISTS acquired_images (environment TEXT NOT NULL, ref TEXT NOT NULL, image_id TEXT NOT NULL, PRIMARY KEY(environment,ref));
+ CREATE TABLE IF NOT EXISTS acquired_images ` + acquiredImagesTable + `;
  CREATE TABLE IF NOT EXISTS protection (environment TEXT PRIMARY KEY);
  CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, environment TEXT NOT NULL, request_id TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL, remote TEXT NOT NULL, kind TEXT NOT NULL, app TEXT NOT NULL, commit_sha TEXT NOT NULL, request_hash BLOB NOT NULL, public_request BLOB NOT NULL, state TEXT NOT NULL, started INTEGER NOT NULL, error TEXT NOT NULL, schema_before TEXT NOT NULL, schema_after TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', modified INTEGER NOT NULL DEFAULT 0, no_return TEXT NOT NULL DEFAULT '', UNIQUE(environment,request_id));
@@ -108,6 +108,12 @@ const serversTable = `(node_id TEXT PRIMARY KEY, address TEXT NOT NULL, token_se
 	` CHECK (typeof(token_digest)='text' AND length(token_digest)=64 AND length(CAST(token_digest AS BLOB))=64 AND token_digest NOT GLOB '*[^0-9a-f]*'),` +
 	` CHECK (typeof(registered)='integer' AND registered>0))`
 
+// acquiredImagesTable is the images Kedgr pulled, by the Swarm node ID of the server that holds them. The empty node
+// ID marks an image acquired before Kedgr recorded the node: only schema step 29 writes it, and prune never reads it
+// (S35-15). The pinned SQLite's length() and GLOB stop at a NUL, so a node ID is also checked as text of 25 bytes.
+const acquiredImagesTable = `(environment TEXT NOT NULL, node_id TEXT NOT NULL, ref TEXT NOT NULL, image_id TEXT NOT NULL, PRIMARY KEY(environment, node_id, ref),` +
+	` CHECK (typeof(node_id)='text' AND (node_id='' OR length(node_id)=25 AND length(CAST(node_id AS BLOB))=25 AND node_id NOT GLOB '*[^0-9a-z]*')))`
+
 type schemaStep struct {
 	apply        func(*sql.Tx) error
 	existingOnly bool
@@ -132,6 +138,7 @@ var schemaSteps = [...]schemaStep{
 	26: {}, // The handoff tables are created by the unconditional bootstrap DDL.
 	27: {apply: schema27, existingOnly: true},
 	28: {}, // The servers table is created by the unconditional bootstrap DDL.
+	29: {apply: schema29, existingOnly: true},
 }
 
 const schemaVersion = len(schemaSteps) - 1
@@ -351,6 +358,18 @@ func schema25(tx *sql.Tx) error {
 			UPDATE checks SET incident_state=state,incident_started=since,incident_delivered=1
 				WHERE state IN ('warning','critical') AND notified_state=state AND notified>=since;`)
 	}
+	return err
+}
+
+// schema29 keys acquired_images by node, rebuilt as schema27 rebuilds a table. Every row it holds was pulled before
+// Kedgr recorded the node, so it gets the empty node ID and is never pruned or reassigned: a state snapshot restored onto
+// a replacement server cannot mark that server's images as Kedgr's. The old primary key (environment, ref) keeps the
+// copies unique.
+func schema29(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE acquired_images_next ` + acquiredImagesTable + `;
+		INSERT INTO acquired_images_next SELECT environment, '', ref, image_id FROM acquired_images;
+		DROP TABLE acquired_images;
+		ALTER TABLE acquired_images_next RENAME TO acquired_images`)
 	return err
 }
 

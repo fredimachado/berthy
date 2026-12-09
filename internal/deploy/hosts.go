@@ -290,6 +290,21 @@ func (c *Controller) ensureVolumes(ctx context.Context, host Host, server string
 	return nil
 }
 
+// agentNode is the Swarm node ID of the agent's server, from the operation's view, under which the images Kedgr pulls
+// there are recorded.
+func (c *Controller) agentNode(ctx context.Context) (string, error) {
+	var id string
+	err := c.withView(ctx, func(pc placementView) error {
+		n, ok := pc.node[pc.agent]
+		if !ok {
+			return errPlacementCheck
+		}
+		id = n.ID
+		return nil
+	})
+	return id, err
+}
+
 // soleHost is the agent's host when the cluster lists exactly one node; otherwise kedgr migrate is refused (plan §2.7).
 func (c *Controller) soleHost(ctx context.Context) (Host, error) {
 	err := c.withView(ctx, func(pc placementView) error {

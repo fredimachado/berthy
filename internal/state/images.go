@@ -28,7 +28,14 @@ func (s *Store) ReleaseDigestsForAppliedApps(ctx context.Context) (map[string][]
 	return digests, rows.Err()
 }
 
-func (s *Store) RecordImageAcquired(ctx context.Context, ref, id string) error {
+// errImageNode refuses a node ID that is not a Swarm node ID, the empty one included: only the schema step writes it.
+var errImageNode = errors.New("image provenance needs a Swarm node ID")
+
+// RecordImageAcquired records that Kedgr pulled ref, as image id, onto the server whose Swarm node ID is nodeID.
+func (s *Store) RecordImageAcquired(ctx context.Context, nodeID, ref, id string) error {
+	if !ValidNodeID(nodeID) {
+		return errImageNode
+	}
 	if ref == "" || id == "" {
 		return errors.New("image ref and ID required")
 	}
@@ -41,12 +48,13 @@ func (s *Store) RecordImageAcquired(ctx context.Context, ref, id string) error {
 	if err = tx.QueryRowContext(ctx, `SELECT operation_id FROM locks WHERE environment=? AND operation_id IS NOT NULL`, s.env).Scan(&active); err != nil {
 		return ErrConflict
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO acquired_images VALUES(?,?,?) ON CONFLICT(environment,ref) DO NOTHING`, s.env, ref, id)
+	_, err = tx.ExecContext(ctx, `INSERT INTO acquired_images(environment,node_id,ref,image_id) VALUES(?,?,?,?) ON CONFLICT(environment,node_id,ref) DO NOTHING`,
+		s.env, nodeID, ref, id)
 	if err != nil {
 		return err
 	}
 	var stored string
-	if err = tx.QueryRowContext(ctx, `SELECT image_id FROM acquired_images WHERE environment=? AND ref=?`, s.env, ref).Scan(&stored); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT image_id FROM acquired_images WHERE environment=? AND node_id=? AND ref=?`, s.env, nodeID, ref).Scan(&stored); err != nil {
 		return err
 	}
 	if stored != id {
@@ -54,8 +62,13 @@ func (s *Store) RecordImageAcquired(ctx context.Context, ref, id string) error {
 	}
 	return tx.Commit()
 }
-func (s *Store) AcquiredImages(ctx context.Context) ([]AcquiredImage, error) {
-	rows, err := s.query(ctx, `SELECT ref,image_id FROM acquired_images WHERE environment=? ORDER BY ref`, s.env)
+
+// AcquiredImages lists the images Kedgr pulled onto the server whose Swarm node ID is nodeID.
+func (s *Store) AcquiredImages(ctx context.Context, nodeID string) ([]AcquiredImage, error) {
+	if !ValidNodeID(nodeID) {
+		return nil, errImageNode
+	}
+	rows, err := s.query(ctx, `SELECT ref,image_id FROM acquired_images WHERE environment=? AND node_id=? ORDER BY ref`, s.env, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +83,12 @@ func (s *Store) AcquiredImages(ctx context.Context) ([]AcquiredImage, error) {
 	}
 	return out, rows.Err()
 }
-func (s *Store) ForgetImage(ctx context.Context, ref, id string) error {
+
+// ForgetImage drops the record of ref, as image id, on the server whose Swarm node ID is nodeID.
+func (s *Store) ForgetImage(ctx context.Context, nodeID, ref, id string) error {
+	if !ValidNodeID(nodeID) {
+		return errImageNode
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
@@ -80,7 +98,7 @@ func (s *Store) ForgetImage(ctx context.Context, ref, id string) error {
 	if err = tx.QueryRowContext(ctx, `SELECT operation_id FROM locks WHERE environment=? AND operation_id IS NOT NULL`, s.env).Scan(&active); err != nil {
 		return ErrConflict
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM acquired_images WHERE environment=? AND ref=? AND image_id=?`, s.env, ref, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM acquired_images WHERE environment=? AND node_id=? AND ref=? AND image_id=?`, s.env, nodeID, ref, id)
 	if err != nil {
 		return err
 	}

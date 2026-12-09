@@ -111,6 +111,10 @@ type placementView struct {
 }
 
 // viewPlacement reads the cluster for one placement check.
+// fallbackNodeID is the node ID of the one node a test engine without a node list stands for. It has a Swarm node ID's
+// form, so the state records the images that node acquires.
+const fallbackNodeID = "kedgrtestnode000000000000"
+
 func (c *Controller) viewPlacement(ctx context.Context, hs Hosts) (placementView, error) {
 	agent := hs.AgentServer()
 	pc := placementView{agent: agent, hosts: map[string]hostAnswer{}, node: map[string]engine.Node{}}
@@ -118,8 +122,8 @@ func (c *Controller) viewPlacement(ctx context.Context, hs Hosts) (placementView
 	if !ok {
 		// This fallback exists only for test engines: engine.Cluster lists its nodes. An engine without the list is read as
 		// a cluster of one node, the agent's server, labelled as LabelOwnNode labels it.
-		pc.nodes = []engine.Node{{State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": agent}}}
-		pc.server = map[string]string{"": agent}
+		pc.nodes = []engine.Node{{ID: fallbackNodeID, State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": agent}}}
+		pc.server = map[string]string{fallbackNodeID: agent}
 		pc.lookup = hostsLookup{hs: hs}
 	} else {
 		var err error

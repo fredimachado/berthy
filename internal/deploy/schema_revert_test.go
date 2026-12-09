@@ -431,7 +431,7 @@ func TestSchemaRevertChecksTheTargetPlacementFirst(t *testing.T) {
 	if len(f.pulls) != 0 {
 		t.Fatalf("the refused revert pulled %q", f.pulls)
 	}
-	acquired, err := s.AcquiredImages(context.Background())
+	acquired, err := s.AcquiredImages(context.Background(), fallbackNodeID)
 	if err != nil || len(acquired) != 0 {
 		t.Fatalf("acquired images %+v: %v", acquired, err)
 	}

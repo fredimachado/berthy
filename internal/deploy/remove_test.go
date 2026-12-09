@@ -552,7 +552,7 @@ func TestRemovedAppsImagesBecomePrunable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = s.RecordImageAcquired(ctx, digest, id); err != nil {
+		if err = s.RecordImageAcquired(ctx, fallbackNodeID, digest, id); err != nil {
 			t.Fatal(err)
 		}
 		if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: app, Digest: digest, Manifest: []byte(`{"apps":{"` + app + `":{}}}`)}}); err != nil {

@@ -570,6 +570,10 @@ func (c *Controller) pruneNowWithForeign(ctx context.Context, foreignImages map[
 	}
 
 	_, e, _ := c.inventories()
+	node, err := c.agentNode(ctx)
+	if err != nil {
+		return nil, "image journal failed"
+	}
 	for _, i := range candidates {
 		current, err := e.InspectImage(ctx, i.Ref)
 		if err != nil || current.ID != i.ID {
@@ -578,7 +582,7 @@ func (c *Controller) pruneNowWithForeign(ctx context.Context, foreignImages map[
 		if err = e.RemoveImageRef(ctx, i.Ref); err != nil {
 			return removed, "image removal failed"
 		}
-		if err = c.Store.ForgetImage(ctx, i.Ref, i.ID); err != nil {
+		if err = c.Store.ForgetImage(ctx, node, i.Ref, i.ID); err != nil {
 			return removed, "image journal failed"
 		}
 		removed = append(removed, i.Ref)
@@ -619,7 +623,11 @@ func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusi
 	if !ok || c.Store == nil {
 		return nil, errors.New("image inventory unavailable")
 	}
-	owned, err := c.Store.AcquiredImages(ctx)
+	node, err := c.agentNode(ctx)
+	if err != nil {
+		return nil, errors.New("image inventory unavailable")
+	}
+	owned, err := c.Store.AcquiredImages(ctx, node)
 	if err != nil {
 		return nil, errPruneHistory
 	}

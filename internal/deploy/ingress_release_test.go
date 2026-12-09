@@ -23,7 +23,7 @@ func TestPruneAfterManagedIngressIsRemoved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = s.RecordImageAcquired(ctx, digest, "id-"+digest); err != nil {
+		if err = s.RecordImageAcquired(ctx, fallbackNodeID, digest, "id-"+digest); err != nil {
 			t.Fatal(err)
 		}
 		release := &state.Release{App: "ingress", Digest: digest, Manifest: json.RawMessage(connectorStored)}
