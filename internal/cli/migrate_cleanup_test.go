@@ -102,21 +102,27 @@ func (h *cleanupHarness) entry(url string) {
 // run is one kedgr migrate --cleanup with --json, and its exit code and report.
 func (h *cleanupHarness) run(extra ...string) (int, migrateReport) {
 	h.t.Helper()
-	args := []string{"--cleanup", "--host", "ops@old", "-e", "dev", "--project", "shop", "--manifest-dir", h.dir, "--json"}
+	code, out, errout := h.runText(append([]string{"--json"}, extra...)...)
+	var report migrateReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		h.t.Fatalf("exit %d, no report: %v; out %q, errout %q", code, err, out, errout)
+	}
+	return code, report
+}
+
+func (h *cleanupHarness) runText(extra ...string) (int, string, string) {
+	h.t.Helper()
+	args := []string{"--cleanup", "--host", "ops@old", "-e", "dev", "--project", "shop", "--manifest-dir", h.dir}
 	if h.config != "" {
 		args = append(args, "--config", h.config)
 	}
 	args = append(args, extra...)
 	var out, errout bytes.Buffer
 	code := runMigrateWithContext(context.Background(), args, &out, &errout)
-	var report migrateReport
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		h.t.Fatalf("exit %d, no report: %v; out %q, errout %q", code, err, out.String(), errout.String())
-	}
 	if strings.Contains(out.String()+errout.String(), "secret-token") {
 		h.t.Fatalf("the token reached the output: %q %q", out.String(), errout.String())
 	}
-	return code, report
+	return code, out.String(), errout.String()
 }
 
 // failure is the report's failed step's detail.
@@ -162,14 +168,15 @@ func (h *cleanupHarness) converged(last bool) {
 func TestCleanupInterruptedAfterEachStep(t *testing.T) {
 	for _, last := range []bool{false, true} {
 		probe := newCleanupHarness(t, last)
+		seedLeftovers(probe)
 		if code, r := probe.run(); code != 0 {
 			t.Fatalf("last=%v: an uninterrupted cleanup failed: %s", last, failure(r))
 		}
 		probe.converged(last)
 		mutations := slices.Clone(probe.srv.Mutations)
-		want := "removal record,stage,swap,restart,removal record,state,clear removal record"
+		want := "containers,removal record,stage,swap,restart,removal record,state,clear removal record"
 		if last {
-			want = "decommission record,service,retire,state,clear decommission record"
+			want = "containers,decommission record,service,retire,state,clear decommission record"
 		}
 		if got := strings.Join(mutations, ","); got != want {
 			t.Fatalf("last=%v: mutations %s, want %s", last, got, want)
@@ -186,6 +193,7 @@ func TestCleanupInterruptedAfterEachStep(t *testing.T) {
 		for _, c := range cuts {
 			t.Run(fmt.Sprintf("last=%v %s", last, c.name), func(t *testing.T) {
 				h := newCleanupHarness(t, last)
+				seedLeftovers(h)
 				if c.purge {
 					h.agent.drop, h.agent.dropAfter = "POST handoff/purge", true
 				}
@@ -197,6 +205,9 @@ func TestCleanupInterruptedAfterEachStep(t *testing.T) {
 					t.Fatalf("the second run failed: %s", failure(r))
 				}
 				h.converged(last)
+				if len(h.srv.Containers) != 0 {
+					t.Fatal("cleanup kept one-off containers after retrying")
+				}
 				code, r := h.run()
 				if code != 0 || !slices.Contains(r.Messages, cleanupNothing(scope.ID{Project: "shop", Environment: "dev"})) {
 					t.Fatalf("the third run: exit %d, messages %q, %s", code, r.Messages, failure(r))
@@ -285,7 +296,7 @@ func TestCleanupLastEnvironmentDecommissions(t *testing.T) {
 	for _, s := range r.Steps {
 		steps = append(steps, s.Step)
 	}
-	if got, want := strings.Join(steps, ","), "connect,records,probe,check,purge,check,service,config,state,finish"; got != want {
+	if got, want := strings.Join(steps, ","), "connect,records,probe,check,containers,purge,check,service,config,state,finish"; got != want {
 		t.Fatalf("steps %s, want %s", got, want)
 	}
 }

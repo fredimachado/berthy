@@ -119,13 +119,15 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 			if err := c.completed(ctx, found); err != nil {
 				return "", "", err
 			}
-		}
-		if purge {
 			return setup.StatusOK, "the move finished and its volumes are still here", nil
+		}
+		// Resolve the token and validate the kept-volume inventory before naming or removing containers.
+		if moved.Kept, err = c.keptVolumes(ctx, found); err != nil {
+			return "", "", err
 		}
 		return setup.StatusOK, "the move finished and its volumes are gone", nil
 	}}
-	steps := []setup.Step{check, {Name: "purge", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
+	steps := []setup.Step{check, setup.OneOffContainersStep(), {Name: "purge", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
 		status, detail := setup.StatusSkipped, "the move's volumes were already removed"
 		if purge {
 			if s.DryRun {
@@ -138,13 +140,11 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 			if err := a.purge(ctx, found.Probe.Handoff.Attempt); err != nil {
 				return "", "", err
 			}
+			// Record the volumes the purge kept before removing the state that names them.
+			if moved.Kept, err = c.keptVolumes(ctx, found); err != nil {
+				return "", "", err
+			}
 			status, detail = setup.StatusChanged, "removed the volumes the move copied"
-		}
-		// The cleared move names the volumes the purge kept, also after a lost purge answer; the record keeps them once
-		// the state is gone (review S9-F4).
-		var err error
-		if moved.Kept, err = c.keptVolumes(ctx, found); err != nil {
-			return "", "", err
 		}
 		return status, detail, nil
 	}}}
