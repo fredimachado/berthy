@@ -223,6 +223,10 @@ func (m *migrateRun) actOnRecovery(ctx context.Context, step recoveryStep, c api
 	}
 }
 
+// migrateAbortNoMoveUnconfirmed is --abort's discard step when the configured agent's answer is not a clear answer that it
+// holds no move: a copy of any attempt is discarded only on that answer (R472-F2).
+const migrateAbortNoMoveUnconfirmed = "the configured server did not confirm that it holds no move, so no copy on the selected server was discarded"
+
 // migrateParkedLeft follows a restore or an abort of a run that confirmed the selected server holds this move's stopped copy.
 const migrateParkedLeft = "the new server keeps this move's stopped copy and the environment's key for a retry; kedgr migrate --cleanup with the new server's --host or --server removes it"
 

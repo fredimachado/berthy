@@ -1303,6 +1303,34 @@ func TestAbortSkipsTheDiscardOfACopyItCannotRead(t *testing.T) {
 	}
 }
 
+// --abort discards a copy of any attempt only on the configured agent's clear answer that it holds no move. A partial
+// answer, here an attempt without a phase, confirms nothing, so the selected server's parked copy of another attempt is not
+// even read (R472-F2).
+func TestAbortSkipsTheDiscardOnAPartialSourceAnswer(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.row.Attempt = moveAttempt
+	h.dst.absent = false
+	h.dst.row = api.HandoffStatus{Phase: "parked", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr(),
+		Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true, Status: "done"}}}
+	m := h.newRun(true, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
+	}
+	last := h.steps[len(h.steps)-1]
+	if last.Step != "discard" || last.Status != setup.StatusSkipped || last.Detail != migrateAbortNoMoveUnconfirmed {
+		t.Fatalf("steps = %+v", h.steps)
+	}
+	if got := posts(h.dst); len(got) != 0 {
+		t.Fatalf("target requests that change something: %q", got)
+	}
+	if len(m.lines) != 0 {
+		t.Fatalf("lines = %q", m.lines)
+	}
+	if v := h.dst.row.Volumes[0]; v.Status != "done" {
+		t.Fatalf("the target's claim after the abort: %+v", v)
+	}
+}
+
 // A run that continues a parked move an earlier run installed skips the install, so it confirms the target's parked copy
 // only before discarding what it imported; a rollback still says the copy stays (plan-472 slice 4).
 func TestMigrateResumedParkSaysTheCopyStays(t *testing.T) {

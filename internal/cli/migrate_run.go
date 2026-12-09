@@ -756,6 +756,12 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 	case migrateAbortDiscard:
 		m.begin("restore")
 		m.report("restore", setup.StatusOK, "no move to abort")
+		// Without an attempt the discard takes a copy of any attempt, so it needs a clear no-move answer (R472-F2).
+		if move, ok := parseSourceMove(m.c); !ok || move.row {
+			m.begin("discard")
+			m.report("discard", setup.StatusSkipped, migrateAbortNoMoveUnconfirmed)
+			return true
+		}
 		m.abortDiscard(ctx, "")
 		m.parkedLeftLine()
 		return true
