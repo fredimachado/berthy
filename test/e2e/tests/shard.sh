@@ -13,6 +13,26 @@ for count in {1..8}; do
   LC_ALL=C sort -o "$actual" "$actual"
   diff -u "$expected" "$actual"
 done
+python3 - "$DIR" <<'PY'
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+smoke = (directory / "smoke.txt").read_text().splitlines()
+assert smoke, "smoke list is empty"
+assert len(smoke) == len(set(smoke)), "duplicate smoke scenario"
+scenarios = {path.stem for path in (directory / "scenarios").glob("*.sh")}
+assert set(smoke) <= scenarios, f"unknown smoke scenarios: {set(smoke) - scenarios}"
+PY
+LC_ALL=C sort "$DIR/smoke.txt" > "$expected"
+for count in {1..8}; do
+  : > "$actual"
+  for ((shard=1; shard<=count; shard++)); do
+    bash "$DIR/shard.sh" "$shard" "$count" smoke >> "$actual"
+  done
+  LC_ALL=C sort -o "$actual" "$actual"
+  diff -u "$expected" "$actual"
+done
 fixture=$(mktemp -d)
 trap 'rm -f "$expected" "$actual"; rm -rf "$fixture"' EXIT
 mkdir "$fixture/scenarios"
