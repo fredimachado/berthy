@@ -94,7 +94,9 @@ out=$("$CLI090" config validate -e "$ENVN" --manifest-dir "$MAN" 2>&1); code=$?
 expect_code "config validate accepts a min_version the CLI meets" 0 "$code" "$out"
 
 # b. The CLI refuses to send the deploy to the agent at v0.8.0, and nothing is recorded.
-restart_with "$AGENT080" || exit 1
+# v0.8.0 has no server key and refuses unknown keys, so its copy of the fixture's configuration leaves server out.
+(umask 077; jq 'del(.server)' "$RUN/agent.json" > "$RUN/agent080.json") || exit 1
+restart_with "$AGENT080" "$RUN/agent080.json" || exit 1
 manifest_with_min 0.9.0 | write_manifest || exit 1
 out=$("$CLI090" deploy web --version v1 -e "$ENVN" --config "$RUN/admin.json" --manifest-dir "$MAN" 2>&1); code=$?
 expect_eq "CLI refuses the deploy to an older agent: exit" 1 "$code"

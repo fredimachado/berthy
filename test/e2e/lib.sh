@@ -252,17 +252,31 @@ prepare_cluster_fixture() (
   mkdir -p "$1/state" && head -c 32 /dev/urandom > "$1/key"
 )
 
+# fixture_server prints the server that every fixture agent on this daemon names in its configuration: the daemon's
+# name from docker info, lowercased, with each character outside the server grammar turned into -. Every run that shares
+# the daemon names the same server, so no fixture agent replaces another's kedgr.server label on the shared node.
+fixture_server() {
+  local name
+  name=$(d info --format '{{.Name}}') || return 1
+  name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed 's/^[_-]*//' | cut -c1-63)
+  case $name in
+    [a-z0-9]*) printf '%s\n' "$name" ;;
+    *) echo "docker info names no usable server" >&2; return 1 ;;
+  esac
+}
+
 # write_agent_config keeps the cluster block and writes the hosted fragments in name order.
 write_agent_config() {
-  local f sep= cluster
+  local f sep= cluster server
+  server=$(fixture_server) || return 1
   if [ -f "$RUN/agent.json" ]; then
     cluster=$(jq -ce '.cluster' "$RUN/agent.json") || return 1
   else
     cluster=$(jq -cn --arg dir "$RUN/cluster" '{state_dir: ($dir + "/state"), key_file: ($dir + "/key")}') || return 1
   fi
   {
-    printf '{"listen":"%s","docker_socket":"%s","telegram_api_url":"http://%s","compose_command":["%s"],"cluster":%s,"environments":[' \
-      "$AGENT_LISTEN" "$SOCK" "$TG_LISTEN" "$COMPOSE_BIN" "$cluster"
+    printf '{"server":"%s","listen":"%s","docker_socket":"%s","telegram_api_url":"http://%s","compose_command":["%s"],"cluster":%s,"environments":[' \
+      "$server" "$AGENT_LISTEN" "$SOCK" "$TG_LISTEN" "$COMPOSE_BIN" "$cluster"
     for f in "$RUN"/environments.d/*.json; do
       [ -f "$f" ] || continue
       printf '%s' "$sep"
@@ -432,7 +446,7 @@ stop_agent() { stop_proc "$RUN/agent.pid" "$BIN"; }
 # ($PROJECT, ${ENVN}c, state $RUN/state2, its own key, admin token and network). Writes $RUN/agent2.json
 # and $RUN/agent2.pid, and adds the environment to $RUN/admin.json at http://$AGENT2_LISTEN.
 start_agent2() {
-  local env=${ENVN}c var out token entry network i child
+  local env=${ENVN}c var out token entry network i child server
   var=$(env_var "$PROJECT" "$env")
   network=$PROJECT-$env
   out=$("$BIN" agent token --project "$PROJECT" -e "$env" --name admin --scope admin) || return 1
@@ -445,9 +459,10 @@ start_agent2() {
   (umask 077 && mkdir -p "$RUN/state2" && head -c 32 /dev/urandom > "$RUN/state2.key" && chmod 600 "$RUN/state2.key") || return 1
   prepare_cluster_fixture "$RUN/cluster2" || return 1
   create_environment_network "$network" || return 1
+  server=$(fixture_server) || return 1
   {
-    printf '{"listen":"%s","docker_socket":"%s","telegram_api_url":"http://%s","compose_command":["%s"],"cluster":{"state_dir":"%s","key_file":"%s"},"environments":[' \
-      "$AGENT2_LISTEN" "$SOCK" "$TG_LISTEN" "$COMPOSE_BIN" "$RUN/cluster2/state" "$RUN/cluster2/key"
+    printf '{"server":"%s","listen":"%s","docker_socket":"%s","telegram_api_url":"http://%s","compose_command":["%s"],"cluster":{"state_dir":"%s","key_file":"%s"},"environments":[' \
+      "$server" "$AGENT2_LISTEN" "$SOCK" "$TG_LISTEN" "$COMPOSE_BIN" "$RUN/cluster2/state" "$RUN/cluster2/key"
     printf '{"project":"%s","environment":"%s","state_dir":"%s","key_file":"%s","network":"%s","tokens":[%s]}' \
       "$PROJECT" "$env" "$RUN/state2" "$RUN/state2.key" "$network" "$entry"
     printf ']}\n'
