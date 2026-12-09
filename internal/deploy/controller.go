@@ -1486,9 +1486,30 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 	if c.engine() == nil {
 		return nil
 	}
+	ctx = withHostScope(ctx)
 	var gone []state.Claim
 	var projects map[string]string
 	projectsRead := false
+	// A volume or a Compose project may be on any server, so it is absent only when every server confirms it; a server
+	// that cannot answer keeps the claim (4c, S35-8). A node with no kedgr registration holds nothing of Kedgr's.
+	var hosts []pullTarget
+	hostsRead, hostsOK := false, false
+	everyHostAgrees := func(absentOn func(Host) bool) bool {
+		if !hostsRead {
+			hostsRead = true
+			targets, faults, err := c.everyHost(ctx)
+			hosts, hostsOK = targets, err == nil && len(faults) == 0 && len(targets) > 0
+		}
+		if !hostsOK {
+			return false
+		}
+		for _, h := range hosts {
+			if !absentOn(h.Host) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, claim := range claims {
 		absent := false
 		switch claim.Kind {
@@ -1499,26 +1520,35 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 			_, err := c.engine().InspectNetwork(ctx, claim.Name)
 			absent = statusIs(err, 404)
 		case state.ClaimVolume:
-			if e, ok := c.agentHostOr().(interface {
-				VolumeExists(context.Context, string) (bool, error)
-			}); ok {
-				exists, err := e.VolumeExists(ctx, claim.Name)
-				absent = err == nil && !exists
-			}
-		case state.ClaimComposeProject:
-			if e, ok := c.agentHostOr().(composeEngine); ok {
-				containers, err := e.ComposeContainers(ctx, claim.Name)
-				if err == nil && len(containers) == 0 {
-					if !projectsRead {
-						projectsRead = true
-						projects, err = c.AppliedComposeProjects(ctx)
-						if err != nil {
-							projects = nil
-						}
-					}
-					_, applied := projects[claim.Name]
-					absent = projects != nil && !applied
+			absent = everyHostAgrees(func(h Host) bool {
+				e, ok := h.(interface {
+					VolumeExists(context.Context, string) (bool, error)
+				})
+				if !ok {
+					return false
 				}
+				exists, err := e.VolumeExists(ctx, claim.Name)
+				return err == nil && !exists
+			})
+		case state.ClaimComposeProject:
+			if everyHostAgrees(func(h Host) bool {
+				e, ok := h.(composeEngine)
+				if !ok {
+					return false
+				}
+				containers, err := e.ComposeContainers(ctx, claim.Name)
+				return err == nil && len(containers) == 0
+			}) {
+				if !projectsRead {
+					projectsRead = true
+					var err error
+					projects, err = c.AppliedComposeProjects(ctx)
+					if err != nil {
+						projects = nil
+					}
+				}
+				_, applied := projects[claim.Name]
+				absent = projects != nil && !applied
 			}
 		}
 		if absent {
