@@ -329,12 +329,16 @@ type serverFault struct {
 // everyHost is every server of a node in the cluster with its Host and node ID, the agent's server first and the others
 // by name: Kedgr may have pulled images or run one-offs on any of them. A node with no kedgr registration is skipped, as
 // Kedgr holds nothing there. faults are the other servers, by name, whose Host could not be looked up; the caller decides
-// whether one refuses its work or is skipped.
+// whether one refuses its work or is skipped. A node list without the agent's own node, empty or not, is not the cluster
+// the agent runs in, so nothing may be cleaned up or found absent from it: it fails with errPlacementCheck (r1 F5).
 func (c *Controller) everyHost(ctx context.Context) (hosts []pullTarget, faults []serverFault, err error) {
 	if c.hosts() == nil {
 		return nil, nil, errHostsUnavailable
 	}
 	err = c.withView(ctx, func(pc placementView) error {
+		if _, ok := pc.node[pc.agent]; !ok {
+			return errPlacementCheck
+		}
 		for _, n := range pc.nodes {
 			s, named := pc.server[n.ID]
 			if !named {
