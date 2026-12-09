@@ -9,6 +9,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/logs"
 	"kedgr/internal/metrics"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -280,6 +281,32 @@ type resolved struct {
 // Resolver starts the server lookups of one request. A caller makes one per request and drops it with the request.
 func (hs *Hosts) Resolver() *Resolver {
 	return &Resolver{hs: hs, found: map[string]*resolved{}}
+}
+
+// ResolverOver is a Resolver whose one node list is nodes, which the caller read from the cluster: it never lists the nodes
+// itself, so the names it gives and the servers it looks up all come from that one list. Without a node list on hs, only
+// the servers whose Host it holds itself have a name, as in Resolver.
+func (hs *Hosts) ResolverOver(ctx context.Context, nodes []Node) (*Resolver, error) {
+	r := hs.Resolver()
+	r.listed = true
+	if hs.nodes == nil {
+		return r, nil
+	}
+	agentNode, err := hs.agentNodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.names = ServerNames(agentNode, hs.agent, nodes)
+	return r, nil
+}
+
+// Names is ServerNames over the request's one node list, by node ID, which the caller owns; nil without a node list.
+func (r *Resolver) Names(ctx context.Context) (map[string]string, error) {
+	names, err := r.all(ctx)
+	if err != nil || names == nil {
+		return nil, err
+	}
+	return maps.Clone(names), nil
 }
 
 // Host is Hosts.Host for this request: the first lookup of a server decides its answer for the rest of the request.

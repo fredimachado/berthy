@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
@@ -29,23 +30,149 @@ func (e placementFailure) Unwrap() []error { return []error{errPlacementCheck, e
 
 // placementMessage is the text of a placement refusal. APP, ROLE and SERVER are manifest identifiers, checked before they
 // go into the text.
-var placementMessage = regexp.MustCompile(`^app [a-z0-9][a-z0-9_-]{0,62}(: server [a-z0-9][a-z0-9_-]{0,62} (has not joined the cluster|has no kedgr\.server label; set it up with kedgr setup)| role [a-z0-9][a-z0-9_-]{0,62}: no ready, active server matches its placement| has data and must name its server in a cluster of several servers)$`)
+var placementMessage = regexp.MustCompile(`^app [a-z0-9][a-z0-9_-]{0,62}(: server [a-z0-9][a-z0-9_-]{0,62} (has not joined the cluster|has no kedgr\.server label; set it up with kedgr setup)|: a node other than server [a-z0-9][a-z0-9_-]{0,62} carries its kedgr\.server label; remove the label there| role [a-z0-9][a-z0-9_-]{0,62}: no ready, active server matches its placement| has data and must name its server in a cluster of several servers)$`)
 
 var placementName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
-// placementView is what the placement check reads, once per check: the cluster's nodes, and the servers the Hosts name.
+// serverLookup names the servers of one node list and finds their Hosts.
+type serverLookup interface {
+	// names is the server of each node of the list, by node ID.
+	names(ctx context.Context) (map[string]string, error)
+	host(ctx context.Context, server string) (Host, error)
+}
+
+// lookupOver is a Hosts whose lookups can run over a node list the caller read, so they list no nodes themselves. The
+// engine's Hosts has it.
+type lookupOver interface {
+	over(ctx context.Context, nodes []engine.Node) (serverLookup, error)
+}
+
+func (hs engineHosts) over(ctx context.Context, nodes []engine.Node) (serverLookup, error) {
+	r, err := hs.Hosts.ResolverOver(ctx, nodes)
+	if err != nil {
+		return nil, err
+	}
+	return resolverLookup{r}, nil
+}
+
+type resolverLookup struct{ r *engine.Resolver }
+
+func (l resolverLookup) names(ctx context.Context) (map[string]string, error) { return l.r.Names(ctx) }
+func (l resolverLookup) host(ctx context.Context, server string) (Host, error) {
+	h, err := l.r.Host(ctx, server)
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// hostsLookup is the lookup of a Hosts without lookupOver, such as OneServer: it names each node of the list through
+// ServerOf.
+type hostsLookup struct {
+	hs    Hosts
+	nodes []engine.Node
+}
+
+func (l hostsLookup) names(ctx context.Context) (map[string]string, error) {
+	names := map[string]string{}
+	for _, n := range l.nodes {
+		name, err := l.hs.ServerOf(ctx, n.ID)
+		var unknown *engine.UnknownNodeError
+		switch {
+		case errors.As(err, &unknown):
+		case err != nil:
+			return nil, err
+		default:
+			names[n.ID] = name
+		}
+	}
+	return names, nil
+}
+func (l hostsLookup) host(ctx context.Context, server string) (Host, error) {
+	return l.hs.Host(ctx, server)
+}
+
+// hostAnswer is one server's Host lookup, a failure included.
+type hostAnswer struct {
+	h   Host
+	err error
+}
+
+// placementView is the cluster as one placement check sees it, built from one read of its node list: each node's
+// server, each server's node, and each server's Host, looked up at most once and reused.
 type placementView struct {
-	nodes   []engine.Node
-	servers []string
-	hosts   Hosts
+	nodes  []engine.Node
+	server map[string]string      // by node ID
+	node   map[string]engine.Node // by server
+	agent  string
+	lookup serverLookup
+	hosts  map[string]hostAnswer
+}
+
+// viewPlacement reads the cluster for one placement check.
+func (c *Controller) viewPlacement(ctx context.Context, hs Hosts) (placementView, error) {
+	agent := hs.AgentServer()
+	pc := placementView{agent: agent, hosts: map[string]hostAnswer{}, node: map[string]engine.Node{}}
+	lister, ok := c.engine().(nodeLister)
+	if !ok {
+		// This fallback exists only for test engines: engine.Cluster lists its nodes. An engine without the list is read as
+		// a cluster of one node, the agent's server, labelled as LabelOwnNode labels it.
+		pc.nodes = []engine.Node{{State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": agent}}}
+		pc.server = map[string]string{"": agent}
+		pc.lookup = hostsLookup{hs: hs}
+	} else {
+		var err error
+		if pc.nodes, err = lister.Nodes(ctx); err != nil {
+			return placementView{}, placementFailure{err}
+		}
+		if o, ok := hs.(lookupOver); ok {
+			pc.lookup, err = o.over(ctx, pc.nodes)
+		} else {
+			pc.lookup = hostsLookup{hs: hs, nodes: pc.nodes}
+		}
+		if err != nil {
+			return placementView{}, placementFailure{err}
+		}
+		if pc.server, err = pc.lookup.names(ctx); err != nil {
+			return placementView{}, placementFailure{err}
+		}
+	}
+	for _, n := range pc.nodes {
+		if name, ok := pc.server[n.ID]; ok {
+			pc.node[name] = n
+		}
+	}
+	return pc, nil
+}
+
+// servers names the servers of the view's nodes, sorted.
+func (pc placementView) servers() []string {
+	return slices.Sorted(func(yield func(string) bool) {
+		for _, n := range pc.nodes {
+			if name, ok := pc.server[n.ID]; ok && !yield(name) {
+				return
+			}
+		}
+	})
+}
+
+// host is the server's Host, looked up once per check.
+func (pc placementView) host(ctx context.Context, server string) (Host, error) {
+	a, ok := pc.hosts[server]
+	if !ok {
+		a.h, a.err = pc.lookup.host(ctx, server)
+		pc.hosts[server] = a
+	}
+	return a.h, a.err
 }
 
 // checkPlacement refuses a deploy of apps whose placement the cluster cannot meet, before the deploy changes anything. It
-// reads the cluster's nodes once and the servers once. A node is eligible when it is ready and active. With two or more
-// nodes, data must name its server: a Compose app, or an image role that mounts a volume, placed anywhere or by labels is
-// refused. A role placed on a server needs that server to have joined and to carry its kedgr.server label; a role placed
-// by labels needs an eligible node with every label; each eligible node a placement names must have a usable Host. A
-// Compose app needs only its server and its Host: Swarm does not place it. Every refusal is a Refusal whose text
+// reads the cluster's node list once and looks each server's Host up at most once. A node is eligible when it is ready
+// and active. With two or more nodes, data must name its server: a Compose app, or an image role that mounts a volume,
+// placed anywhere or by labels is refused. A role placed on a server needs that server to have joined, and the
+// constraint its placement emits to select that server's node and no other; a role placed by labels needs an eligible
+// node with every label, matched as Swarm matches them; each eligible node a placement names must have a usable Host.
+// A Compose app needs only its server and its Host: Swarm does not place it. Every refusal is a Refusal whose text
 // PublicMessage accepts.
 func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, apps []string) error {
 	hs := c.hosts()
@@ -53,20 +180,10 @@ func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, ap
 		// Without Docker the deploy fails at its first host work, as Docker unavailable.
 		return nil
 	}
-	// This fallback exists only for test engines: engine.Cluster lists its nodes. An engine without the list is read as a
-	// cluster of one node, the agent's server, labelled as LabelOwnNode labels it.
-	nodes := []engine.Node{{Hostname: hs.AgentServer(), State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": hs.AgentServer()}}}
-	if lister, ok := c.engine().(nodeLister); ok {
-		var err error
-		if nodes, err = lister.Nodes(ctx); err != nil {
-			return placementFailure{err}
-		}
-	}
-	servers, err := hs.Servers(ctx)
+	pc, err := c.viewPlacement(ctx, hs)
 	if err != nil {
-		return placementFailure{err}
+		return err
 	}
-	pc := placementView{nodes: nodes, servers: servers, hosts: hs}
 	for _, app := range apps {
 		a, ok := m.Apps[app]
 		if !ok {
@@ -116,20 +233,11 @@ func (pc placementView) check(ctx context.Context, app, role string, where manif
 	var matching []engine.Node
 	switch w := where.(type) {
 	case manifest.OnServer:
-		if !placementName.MatchString(w.Server) {
-			return errPlacementCheck
+		n, err := pc.serverNode(app, w.Server)
+		if err != nil {
+			return err
 		}
-		if !slices.Contains(pc.servers, w.Server) {
-			return Refusal("app " + app + ": server " + w.Server + " has not joined the cluster")
-		}
-		for _, n := range pc.nodes {
-			if n.Labels["kedgr.server"] == w.Server {
-				matching = append(matching, n)
-			}
-		}
-		if len(matching) == 0 {
-			return Refusal("app " + app + ": server " + w.Server + " has no kedgr.server label; set it up with kedgr setup")
-		}
+		matching = []engine.Node{n}
 	case manifest.OnLabels:
 		for _, n := range pc.nodes {
 			if hasLabels(n, w.Labels) {
@@ -160,9 +268,9 @@ func (pc placementView) check(ctx context.Context, app, role string, where manif
 		return pc.usable(ctx, server.Server)
 	case manifest.OnLabels:
 		for _, n := range eligible {
-			name, err := pc.hosts.ServerOf(ctx, n.ID)
-			if err != nil {
-				return placementFailure{err}
+			name, ok := pc.server[n.ID]
+			if !ok {
+				return errPlacementCheck
 			}
 			if err := pc.usable(ctx, name); err != nil {
 				return err
@@ -172,9 +280,30 @@ func (pc placementView) check(ctx context.Context, app, role string, where manif
 	return nil
 }
 
+// serverNode is the node of the named server, when the constraint node.labels.kedgr.server==server selects that node and
+// no other. Swarm compares the label's value without case, and so does this.
+func (pc placementView) serverNode(app, server string) (engine.Node, error) {
+	if !placementName.MatchString(server) {
+		return engine.Node{}, errPlacementCheck
+	}
+	n, joined := pc.node[server]
+	if !joined {
+		return engine.Node{}, Refusal("app " + app + ": server " + server + " has not joined the cluster")
+	}
+	for _, other := range pc.nodes {
+		if other.ID != n.ID && labelMatches(other, "kedgr.server", server) {
+			return engine.Node{}, Refusal("app " + app + ": a node other than server " + server + " carries its kedgr.server label; remove the label there")
+		}
+	}
+	if !labelMatches(n, "kedgr.server", server) {
+		return engine.Node{}, Refusal("app " + app + ": server " + server + " has no kedgr.server label; set it up with kedgr setup")
+	}
+	return n, nil
+}
+
 // usable refuses a server whose Host cannot be used, with the ServerError text.
 func (pc placementView) usable(ctx context.Context, server string) error {
-	if _, err := pc.hosts.Host(ctx, server); err != nil {
+	if _, err := pc.host(ctx, server); err != nil {
 		return serverRefusal(err)
 	}
 	return nil
@@ -216,12 +345,11 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 	if !volumeName.MatchString(name) || !placementName.MatchString(to.Server) {
 		return errPlacementCheck
 	}
-	servers := slices.Sorted(slices.Values(pc.servers))
-	for _, s := range servers {
+	for _, s := range pc.servers() {
 		if !placementName.MatchString(s) {
 			return errPlacementCheck
 		}
-		h, err := pc.hosts.Host(ctx, s)
+		h, err := pc.host(ctx, s)
 		if err != nil {
 			return serverRefusal(err)
 		}
@@ -262,7 +390,7 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, app
 	if !isCompose {
 		return nil
 	}
-	from := pc.hosts.AgentServer()
+	from := pc.agent
 	if s, ok := applied.RoleWhere(app, "").(manifest.OnServer); ok {
 		from = s.Server
 	}
@@ -281,12 +409,19 @@ func serverRefusal(err error) error {
 	return placementFailure{err}
 }
 
-// hasLabels reports whether the node has every label.
+// hasLabels reports whether a constraint on every label selects the node.
 func hasLabels(n engine.Node, labels manifest.Labels) bool {
 	for _, p := range labels.Pairs() {
-		if v, ok := n.Labels[p.Key]; !ok || v != p.Value {
+		if !labelMatches(n, p.Key, p.Value) {
 			return false
 		}
 	}
 	return true
+}
+
+// labelMatches reports whether the constraint node.labels.KEY==VALUE selects the node, as Swarm decides it: the key
+// exactly, the value without case (swarmkit manager/constraint Constraint.Match uses strings.EqualFold).
+func labelMatches(n engine.Node, key, value string) bool {
+	v, ok := n.Labels[key]
+	return ok && strings.EqualFold(v, value)
 }
