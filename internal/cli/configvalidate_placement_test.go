@@ -1,0 +1,44 @@
+package cli
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+// placementManifest lists two servers and an image app whose web role mounts a volume; role is the rest of that role's block.
+func placementManifest(role string) string {
+	return `project: demo
+network: demo
+servers:
+  a:
+    ssh: ops@10.0.0.5
+  b:
+    ssh: ops@10.0.0.6
+apps:
+  api:
+    kind: image
+    image: ghcr.io/acme/api
+    roles:
+      web:
+        command: ["serve"]
+        volumes: ["data:/data"]
+` + role
+}
+
+// kedgr config validate reports a role with data that names no server, with its file and the line of the role, and exits 1; once the
+// role names its server, the manifest is valid.
+func TestConfigValidatePlacement(t *testing.T) {
+	var out, errs bytes.Buffer
+	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", writeAliasDir(t, placementManifest(""))}, &out, &errs)
+	want := "kedgr.yml:13:7: apps.api.roles.web.placement: an app with data must name its server when the manifest lists several servers"
+	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), want) {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit 1 and %q", code, out.String(), errs.String(), want)
+	}
+	out.Reset()
+	errs.Reset()
+	pinned := placementManifest("        placement:\n          server: a\n")
+	if code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", writeAliasDir(t, pinned)}, &out, &errs); code != 0 || out.String() != "manifest valid\n" {
+		t.Errorf("pinned: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+	}
+}
