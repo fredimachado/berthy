@@ -143,7 +143,8 @@ func placedBackupManifest(endpoint string) string {
 
 // A backup reads its volume on the server that holds it, and a restore fills its new volume there: the Compose app's
 // server for a Compose volume, the role's server for an image app's volume (4d, S35-11). The agent's own server gets no
-// archiver call. When that server cannot be reached, the backup is refused with its text and nothing runs anywhere.
+// archiver call. When that server cannot be reached, the backup of either app is refused with its text and nothing runs
+// anywhere.
 func TestBackupArchivesOnTheVolumesServer(t *testing.T) {
 	g := newBackupRig(t)
 	a, b := g.docker, newFakeArchiveEngine()
@@ -210,6 +211,11 @@ func TestBackupArchivesOnTheVolumesServer(t *testing.T) {
 	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
 	if w.Code == 202 || !strings.Contains(w.Body.String(), "backup uploads: server b is unreachable") {
 		t.Errorf("backup with b down: %d %s, want the server's refusal", w.Code, w.Body.String())
+	}
+	// A Compose app's volume names are read on its server first, and that read keeps b's refusal too (4d review F6).
+	w = g.call("POST", "/v1/projects/demo/environments/lab/backups/docs/run", deployToken, "")
+	if w.Code == 202 || !strings.Contains(w.Body.String(), "backup docs: server b is unreachable") {
+		t.Errorf("Compose backup with b down: %d %s, want the server's refusal", w.Code, w.Body.String())
 	}
 	if _, err := g.backups.Runner.Check(context.Background(), m, keys["uploads"], "restored-2"); err == nil || err.Error() != "server b is unreachable" {
 		t.Errorf("check with b down: %v, want the server's text", err)

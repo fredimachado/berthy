@@ -423,7 +423,8 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 		case errors.Is(err, ErrNotMounted):
 			return nil, Refusal(fmt.Sprintf("backup %s: volume %s is not mounted by app %s", name, b.Volume, b.App))
 		case err != nil:
-			return nil, Refusal(fmt.Sprintf("backup %s: volume lookup failed", name))
+			// The server's refusal, as a Compose app's volume names are read on its server, or the fixed text.
+			return nil, archiverRefusal(name, err)
 		}
 		if arch, err = r.ArchiverFor(ctx, m, b); err != nil {
 			return nil, archiverRefusal(name, err)
@@ -470,8 +471,8 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 	return &Pending{r: r, m: m, run: run, backup: b, store: store, claim: claim, dockerVolume: dockerVolume, dir: dir, key: key, format: format, seal: seal, arch: arch}, nil
 }
 
-// archiverRefusal is the refusal of backup name when the Archiver of its volume's server cannot be had: the server's fixed
-// text, or the lookup's own refusal, after the backup's name; else the volume lookup's.
+// archiverRefusal is the refusal of backup name when its volume cannot be resolved or the Archiver of its volume's server
+// cannot be had: the server's fixed text, or the lookup's own refusal, after the backup's name; else the volume lookup's.
 func archiverRefusal(name string, err error) error {
 	var server *engine.ServerError
 	var refusal Refusal

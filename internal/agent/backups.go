@@ -252,6 +252,10 @@ func resolveVolume(ctx context.Context, d *deploy.Controller, m manifest.Manifes
 		}
 	case "compose":
 		names, err := d.ComposeVolumeNames(ctx, m, b.App)
+		if err != nil && deploy.PublicMessage(err.Error()) {
+			// The app's server's refusal, such as "server b is unreachable", which the backup shows after its name.
+			return "", backup.Refusal(err.Error())
+		}
 		if err != nil {
 			return "", err
 		}
