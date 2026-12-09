@@ -133,6 +133,7 @@ func (c *Controller) monitorHold() time.Duration {
 // runDeploy rolls out req and returns the outcome for the caller to record, and the image and tag it planned, when it got as
 // far as a plan. A rollback runs no migration steps.
 func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Actor, req Request, rollback bool) (outcome state.Outcome, planned target) {
+	ctx = withHostScope(ctx)
 	outcome = state.Outcome{State: "failed", Err: "deployment preflight failed"}
 	if err := c.refuseStatefulDrop(ctx, req); err != nil {
 		c.recordPreflight(ctx, op.ID, "stateful designation", err)

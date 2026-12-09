@@ -61,6 +61,7 @@ func (c *Controller) RunCommand(ctx context.Context, m manifest.Manifest, kind, 
 // volumes, on the shared network. The container is stopped when the run is over before the command is, and removed in every case,
 // once the last lines of a run that failed have been read. It needs no running replica.
 func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string, job manifest.Job, st jobs.Streams) (jobs.Outcome, error) {
+	ctx = withHostScope(ctx)
 	streamed := st != jobs.Streams{}
 	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: job.App, Role: job.Role, Command: job.Command, Timeout: job.Timeout}})
 	if err != nil {

@@ -281,7 +281,6 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 // change: a refusal leaves nothing changed but the volumes it created.
 func (c *Controller) ensureDeployVolumes(ctx context.Context, d *deployRun) bool {
 	req := d.prepared.Request
-	ctx = withHostScope(ctx)
 	for _, w := range d.work {
 		volumes := req.Manifest.RoleVolumes(req.App, w.intent.Role)
 		if _, pinned := req.Manifest.RoleWhere(req.App, w.intent.Role).(manifest.OnServer); !pinned || len(volumes) == 0 {

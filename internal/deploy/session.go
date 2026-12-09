@@ -293,6 +293,7 @@ func (s *Session) setSize(ctx context.Context, req session.Request) {
 }
 
 func (c *Controller) openRunSession(ctx context.Context, s *Session, req session.Request) error {
+	ctx = withHostScope(ctx)
 	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Command: req.Command, Timeout: req.Timeout}})
 	if err != nil {
 		return publicOr(err, errRunPrepare)

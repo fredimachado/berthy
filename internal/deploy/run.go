@@ -152,6 +152,7 @@ func (c *Controller) planRun(ctx context.Context, actor Actor, req Request) (Pla
 
 // runRun runs the command in a new container of the applied release and removes the container once its output is recorded.
 func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
+	ctx = withHostScope(ctx)
 	if !actor.Admin {
 		return state.Outcome{State: "failed", Err: "administrator required"}
 	}

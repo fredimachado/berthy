@@ -180,15 +180,15 @@ func (pc placementView) host(ctx context.Context, server string) (Host, error) {
 // A Compose app needs only its server and its Host: Swarm does not place it. Every refusal is a Refusal whose text
 // PublicMessage accepts.
 func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, apps []string) error {
-	hs := c.hosts()
-	if hs == nil {
+	if c.hosts() == nil {
 		// Without Docker the deploy fails at its first host work, as Docker unavailable.
 		return nil
 	}
-	pc, err := c.viewPlacement(ctx, hs)
-	if err != nil {
-		return err
-	}
+	// Within an operation the check shares the operation's view, which its host work then uses.
+	return c.withView(ctx, func(pc placementView) error { return c.checkPlacementIn(ctx, pc, m, apps) })
+}
+
+func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m manifest.Manifest, apps []string) error {
 	for _, app := range apps {
 		a, ok := m.Apps[app]
 		if !ok {

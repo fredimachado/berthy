@@ -85,6 +85,7 @@ var errRevertMismatch = errors.New("schema revert did not reach target")
 
 // runSchemaRevert runs the migration's revert from its own image, after the service is rolled back to the release before it when needed.
 func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
+	ctx = withHostScope(ctx)
 	sr, err := c.schemaRevertPlan(ctx, req)
 	if err != nil {
 		var r Refusal
