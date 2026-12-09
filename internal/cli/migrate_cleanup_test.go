@@ -174,9 +174,9 @@ func TestCleanupInterruptedAfterEachStep(t *testing.T) {
 		}
 		probe.converged(last)
 		mutations := slices.Clone(probe.srv.Mutations)
-		want := "containers,removal record,stage,swap,restart,removal record,state,clear removal record"
+		want := "containers,removal record,stage,swap,restart,removal record,state,directories,clear removal record"
 		if last {
-			want = "containers,decommission record,service,retire,state,clear decommission record"
+			want = "containers,decommission record,service,retire,state,directories,clear decommission record"
 		}
 		if got := strings.Join(mutations, ","); got != want {
 			t.Fatalf("last=%v: mutations %s, want %s", last, got, want)
@@ -207,6 +207,9 @@ func TestCleanupInterruptedAfterEachStep(t *testing.T) {
 				h.converged(last)
 				if len(h.srv.Containers) != 0 {
 					t.Fatal("cleanup kept one-off containers after retrying")
+				}
+				if len(h.srv.Dirs) != 0 {
+					t.Fatalf("cleanup kept directories after retrying: %v", h.srv.Dirs)
 				}
 				code, r := h.run()
 				if code != 0 || !slices.Contains(r.Messages, cleanupNothing(scope.ID{Project: "shop", Environment: "dev"})) {
@@ -296,7 +299,7 @@ func TestCleanupLastEnvironmentDecommissions(t *testing.T) {
 	for _, s := range r.Steps {
 		steps = append(steps, s.Step)
 	}
-	if got, want := strings.Join(steps, ","), "connect,records,probe,check,containers,purge,check,service,config,state,finish"; got != want {
+	if got, want := strings.Join(steps, ","), "connect,records,probe,check,containers,purge,check,service,config,state,directories,finish"; got != want {
 		t.Fatalf("steps %s, want %s", got, want)
 	}
 }

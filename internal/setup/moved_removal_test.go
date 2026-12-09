@@ -50,7 +50,7 @@ func TestMovedRemovalKeepsLocalEntry(t *testing.T) {
 	if !ok {
 		t.Fatalf("moved removal failed: %s", statuses(got))
 	}
-	if want := "connect=ok check=ok config=changed service=changed state=changed network=changed finish=changed"; statuses(got) != want {
+	if want := "connect=ok check=ok config=changed service=changed state=changed directories=skipped network=changed finish=changed"; statuses(got) != want {
 		t.Fatalf("statuses = %s\nwant       %s", statuses(got), want)
 	}
 	after, err := os.ReadFile(opts.CLIConfig)

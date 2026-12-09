@@ -21,6 +21,7 @@ func cleanupContainer(i int, name, status string) setuptest.Container {
 
 func seedLeftovers(h *cleanupHarness) {
 	h.srv.Containers = []setuptest.Container{cleanupContainer(1, "hook-a", "exited"), cleanupContainer(2, "hook-b", "created")}
+	seedCleanupDirectories(h)
 }
 
 func containerStep(r migrateReport) setup.StepResult {

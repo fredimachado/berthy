@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +47,8 @@ type Server struct {
 
 	Containers   []Container
 	RefuseRemove map[string]bool
+	Dirs         map[string]bool
+	ProjectPeer  bool
 
 	// LoseAt makes the answer of the LoseAt-th mutation (from 1) fail as a lost SSH connection after the mutation ran.
 	LoseAt    int
@@ -139,6 +142,44 @@ func (s *Server) removeOneOffs(input string) (setup.Result, error) {
 		s.mutate("containers")
 	}
 	return setup.Result{Code: code}, nil
+}
+
+func (s *Server) removeEnvironmentDirs(script string) (setup.Result, error) {
+	const root = "/var/lib/kedgr/environments"
+	_, loop, hasLoop := strings.Cut(script, "\nfor dir in ")
+	paths, _, hasBody := strings.Cut(loop, "; do\n")
+	if !hasLoop || !hasBody || paths == "" {
+		s.t.Fatal("directory cleanup script did not name its directories")
+	}
+	var output strings.Builder
+	changed := false
+	for _, quoted := range strings.Fields(paths) {
+		dir := strings.Trim(quoted, "'")
+		if !s.Dirs[dir] {
+			output.WriteString("absent\n")
+			continue
+		}
+		nonempty := s.StateID != "" || s.KeyID != ""
+		if path.Dir(dir) == root {
+			nonempty = s.ProjectPeer
+			for other, present := range s.Dirs {
+				if present && path.Dir(other) == dir {
+					nonempty = true
+				}
+			}
+		}
+		if nonempty {
+			output.WriteString("kept\n")
+			continue
+		}
+		delete(s.Dirs, dir)
+		changed = true
+		output.WriteString("removed\n")
+	}
+	if changed {
+		s.mutate("directories")
+	}
+	return out(output.String())
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -235,6 +276,8 @@ func (s *Server) answer(script string, stdin io.Reader) (setup.Result, error) {
 		return s.listOneOffs()
 	case first == "# remove one-off containers":
 		return s.removeOneOffs(string(input()))
+	case first == "# remove environment directories":
+		return s.removeEnvironmentDirs(script)
 	case first == "# write removal record":
 		s.RemovalRecord = input()
 		s.mutate("removal record")
