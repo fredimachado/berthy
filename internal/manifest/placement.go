@@ -341,8 +341,11 @@ func (p *Placement) resolve() Where {
 }
 
 // RoleWhere resolves the placement of one role: the role's own, else the app's, else Anywhere. A Compose app resolves its
-// app placement; it never has role placement.
+// app placement; it never has role placement. For the connector app of a Connector manifest it returns ConnectorWhere.
 func (m *Manifest) RoleWhere(app, role string) Where {
+	if m.Connector && app == ConnectorAppName {
+		return m.ConnectorWhere()
+	}
 	a := m.Apps[app]
 	if r, ok := a.Roles[role]; ok && a.Kind == "image" && r.Placement != nil {
 		return r.Placement.resolve()

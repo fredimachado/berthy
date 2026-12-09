@@ -129,6 +129,7 @@ func releaseSide(r state.Release) (*ReleaseSide, error) {
 	if json.Unmarshal(r.Manifest, &m) != nil {
 		return nil, Refusal("saved release invalid")
 	}
+	m.Connector = r.App == manifest.ConnectorAppName
 	return &ReleaseSide{Manifest: m, Image: r.Digest, Tag: r.Tag}, nil
 }
 

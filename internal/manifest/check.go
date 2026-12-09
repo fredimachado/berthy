@@ -58,7 +58,7 @@ func (m *Manifest) check(submitted bool) Problems {
 			p.add(path, "invalid server name %q", name)
 		}
 		srv := m.Servers[name]
-		if !sshhost.Valid(srv.SSH) {
+		if (!m.Connector || srv.SSH != "") && !sshhost.Valid(srv.SSH) {
 			p.add(path+".ssh", "%s.ssh: use USER@SERVER or SERVER", path)
 		}
 		if srv.Address != "" {
@@ -177,7 +177,7 @@ func (m *Manifest) checkApp(p *Problems, name string, a App, hostnames map[strin
 		p.add(path, "invalid app %q", name)
 		return true
 	}
-	if m.Ingress != nil && name == ConnectorAppName {
+	if m.Ingress != nil && !m.Connector && name == ConnectorAppName {
 		p.add(path, "app name %s is reserved for the managed ingress connector", ConnectorAppName)
 	}
 	if a.ProjectName != "" && !identifier.MatchString(a.ProjectName) {

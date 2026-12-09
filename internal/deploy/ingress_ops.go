@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"kedgr/internal/api"
@@ -166,6 +167,26 @@ func connectorRequest(m manifest.Manifest, from Request, environment string, wit
 		app.Env.Secret = nil
 	}
 	synth := manifest.Manifest{Project: m.Project, Network: m.NetworkName(environment), Protected: m.Protected, Registries: m.Registries, Apps: map[string]manifest.App{manifest.ConnectorAppName: app}, Connector: true}
+	if c := m.Ingress.Cloudflare; c.Placement != nil {
+		// Carry only placement, the fields checkIngress requires, and a bare server entry when placement.server names
+		// one: a placement change rolls the connector while dns, tunnel and server-address changes do not. Leaving
+		// Ingress nil when unplaced keeps the synthesized manifest byte-identical to earlier releases.
+		pl := manifest.ConnectorPlacement{EveryServer: c.Placement.EveryServer}
+		if c.Placement.Server != nil {
+			server := *c.Placement.Server
+			pl.Server = &server
+			synth.Servers = map[string]manifest.Server{server: {}}
+		}
+		if len(c.Placement.Labels) > 0 {
+			pl.Labels = maps.Clone(c.Placement.Labels)
+		}
+		synth.Ingress = &manifest.Ingress{Cloudflare: &manifest.Cloudflare{
+			AccountID:      c.AccountID,
+			APITokenSecret: c.APITokenSecret,
+			Image:          c.Image,
+			Placement:      &pl,
+		}}
+	}
 	return Request{DeployRequest: api.DeployRequest{App: manifest.ConnectorAppName, Version: version, Commit: from.Commit, Modified: from.Modified, Manifest: synth, Kind: "deploy"}}, nil
 }
 

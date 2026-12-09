@@ -435,3 +435,60 @@ func TestPlacementLabels(t *testing.T) {
 		{"mapping", connector("placement:\n  labels:\n    zone:\n      eu: a"), "ingress.cloudflare.placement.labels.zone", unquoted},
 	})
 }
+
+// A Connector manifest resolves the connector app's placement from ingress.cloudflare.placement, allows the reserved
+// connector app name alongside ingress, and allows a server entry without ssh. An older release without ingress reads
+// as Anywhere.
+func TestConnectorRoleWhereAndStoredRelease(t *testing.T) {
+	old, err := DecodeRelease([]byte(connectorStored), true)
+	if err != nil {
+		t.Fatalf("older connector release refused: %v", err)
+	}
+	if got := old.RoleWhere(ConnectorAppName, "connector"); !SameWhere(got, Anywhere{}) {
+		t.Fatalf("older release RoleWhere = %#v, want Anywhere", got)
+	}
+
+	const appJSON = `"apps":{"ingress":{"kind":"image","image":"docker.io/cloudflare/cloudflared","roles":{"connector":{"replicas":1}},"env":{"secret":["TUNNEL_TOKEN"]}}}`
+	const cfHead = `"account_id":"acct","api_token_secret":"CF_TOKEN","image":"cloudflare/cloudflared:2026.11.0"`
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want Where
+	}{
+		{
+			name: "server",
+			raw:  `{"project":"demo","network":"demo","servers":{"edge":{}},"ingress":{"cloudflare":{` + cfHead + `,"placement":{"server":"edge"}}},` + appJSON + `}`,
+			want: OnServer{Server: "edge"},
+		},
+		{
+			name: "labels",
+			raw:  `{"project":"demo","network":"demo","ingress":{"cloudflare":{` + cfHead + `,"placement":{"labels":{"tier":"edge"}}}},` + appJSON + `}`,
+			want: OnLabels{Labels: labelsOf(map[string]string{"tier": "edge"})},
+		},
+		{
+			name: "every_server",
+			raw:  `{"project":"demo","network":"demo","ingress":{"cloudflare":{` + cfHead + `,"placement":{"every_server":true,"labels":{"tier":"edge"}}}},` + appJSON + `}`,
+			want: EveryServer{Labels: labelsOf(map[string]string{"tier": "edge"})},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := DecodeRelease([]byte(tc.raw), true)
+			if err != nil {
+				t.Fatalf("DecodeRelease(connector=true) refused: %v", err)
+			}
+			if err := m.Validate(); err != nil {
+				t.Fatalf("Validate() on Connector manifest refused: %v", err)
+			}
+			if got := m.RoleWhere(ConnectorAppName, "connector"); !SameWhere(got, tc.want) {
+				t.Fatalf("RoleWhere = %#v, want %#v", got, tc.want)
+			}
+			var ps Problems
+			if _, err := DecodeRelease([]byte(tc.raw), false); !errors.As(err, &ps) || !slices.ContainsFunc(ps, func(p Problem) bool {
+				return strings.Contains(p.Message, "app name ingress is reserved")
+			}) {
+				t.Fatalf("non-connector DecodeRelease accepted or missed reserved name: %v (%#v)", err, ps)
+			}
+		})
+	}
+}

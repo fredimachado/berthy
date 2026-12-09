@@ -73,7 +73,7 @@ type Manifest struct {
 }
 
 type Server struct {
-	SSH     string            `json:"ssh" yaml:"ssh"`
+	SSH     string            `json:"ssh,omitempty" yaml:"ssh,omitempty"`
 	Address string            `json:"address,omitempty" yaml:"address,omitempty"` // optional with one server, required with several: the server's private or VPN IP
 	Agent   bool              `json:"agent,omitempty" yaml:"agent,omitempty"`
 	Manager bool              `json:"manager,omitempty" yaml:"manager,omitempty"`
