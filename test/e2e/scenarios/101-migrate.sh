@@ -249,9 +249,8 @@ assert_restored() {
   [ "$(notes_image "$server_a")" = "$img_a" ] || die "$1: A's notes runs another image"
 }
 
-# 4. Failures before the fence restore A: a pull B cannot make, then a volume B already holds.
-inside "$server_b" docker volume create --label "kedgr.e2e.owner=$nonce" "$data_volume" >/dev/null </dev/null
-inside "$server_b" sh -c 'printf blocker > "$(docker volume inspect --format "{{.Mountpoint}}" "$1")/blocker.bin"' sh "$data_volume" </dev/null
+# 4. A failure before the fence restores A: a pull B cannot make. A volume B already holds then stops the move before A
+# stops anything.
 # Neither server reaches the registry until A is shown restored, so A restores from its local images without a pull.
 close_forward "$server_a"
 close_forward "$server_b"
@@ -263,17 +262,29 @@ pass "a pull B cannot make leaves A restored without the registry"
 
 open_forward "$server_a"
 open_forward "$server_b"
-migrate volumes --host "ops@$server_b" --listen "$ip_b:7710"
-[ "$code" -eq 1 ] && [ "$(stopped_at volumes)" = volumes ] || die "the move onto the blocker: exit $code, stopped at $(stopped_at volumes)"
-step_detail volumes volumes | grep -Fq "a volume of that name exists that this move did not create" ||
-  die "the volume refusal is not named: $(step_detail volumes volumes)"
-assert_restored volumes
+# The pull run installed this build on B, so B's kedgr answers the volume check of the dry run too.
+inside "$server_b" docker volume create --label "kedgr.e2e.owner=$nonce" "$data_volume" >/dev/null </dev/null
+inside "$server_b" sh -c 'printf blocker > "$(docker volume inspect --format "{{.Mountpoint}}" "$1")/blocker.bin"' sh "$data_volume" </dev/null
+foreign_line="volume $data_volume exists on the new server and was not created by this move: remove it by hand if it holds nothing you need"
+notes_before=$(notes_container "$server_a") || die "could not read A's notes container"
+web_before=$(history_of "$cfg" web)
+for run in blockdry volumes; do
+  extra=()
+  [ "$run" = volumes ] || extra=(--dry-run)
+  migrate "$run" --host "ops@$server_b" --listen "$ip_b:7710" "${extra[@]}"
+  [ "$code" -eq 1 ] && [ "$(stopped_at "$run")" = decide ] || die "the $run run against B's volume: exit $code, stopped at $(stopped_at "$run")"
+  [ "$(messages "$run")" = "$foreign_line" ] || die "the $run run does not name B's volume: $(messages "$run")"
+  jq -e 'all(.steps[]; .step != "park" and .step != "discard")' "$private/$run.json" >/dev/null || die "the $run run parked or discarded"
+done
+[ "$(handoff_check "$cfg")" = "[]" ] || die "the refused move left a handoff row on A"
+[ "$(notes_container "$server_a")" = "$notes_before" ] || die "the refused move restarted A's notes"
+[ "$(history_of "$cfg" web)" = "$web_before" ] || die "the refused move recorded a start on A"
 [ "$(inside "$server_b" cat "$(inside "$server_b" docker volume inspect --format '{{.Mountpoint}}' "$data_volume" </dev/null)/blocker.bin" </dev/null)" = blocker ] ||
   die "the refused move changed the blocker"
 owner=$(inside "$server_b" docker volume inspect --format '{{index .Labels "kedgr.e2e.owner"}}' "$data_volume" </dev/null)
 [ "$owner" = "$nonce" ] || die "the blocker is not this run's"
 inside "$server_b" docker volume rm "$data_volume" >/dev/null </dev/null
-pass "a volume B already holds leaves A restored and the blocker as it was"
+pass "a volume B already holds stops the dry run and the move before A stops anything, and stays as it was"
 
 # 5. The move.
 migrate move --host "ops@$server_b" --listen "$ip_b:7710"
@@ -294,13 +305,13 @@ attempt1=$(handoff "$ip_b" | jq -er '.attempt')
 labels_b=$(volume_labels "$server_b" "$store_volume")
 [ "$(jq -r '."kedgr.handoff-attempt"' <<<"$labels_b")" = "$attempt1" ] || die "B's store is not labelled with the attempt"
 [ "$(jq -cS 'del(."kedgr.handoff-attempt")' <<<"$labels_b")" = "$labels_a" ] || die "B's store labels differ from A's: $labels_b, $labels_a"
-# Each start after a park records the parked release again: A's two restores in step 4, then B's start.
+# Each start after a park records the parked release again: A's restore in step 4, then B's start.
 for app in web notes; do
   before=$history_web
   [ "$app" = web ] || before=$history_notes
   after=$(history_of "$cfg" "$app")
-  jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 3 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
-    die "B's history of $app is not A's plus three starts of its release: before $before, after $after"
+  jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 2 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
+    die "B's history of $app is not A's plus two starts of its release: before $before, after $after"
 done
 left=$(listing "$server_a" "the environment's containers" ps -aq --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
 [ -z "$left" ] || die "A still has the environment's containers: $left"
