@@ -68,9 +68,6 @@ func readRemovalRecord(ctx context.Context, r Runner, id scope.ID) (*removal, er
 	return &rec, nil
 }
 
-// removalKindMoved is the Kind of a removal record kedgr migrate --cleanup wrote (review S9-F1).
-const removalKindMoved = "moved"
-
 // cleanupFields are the keys a removal record of kedgr migrate --cleanup adds to an ordinary one, all required there.
 type cleanupFields struct {
 	Kind    *string
@@ -80,8 +77,8 @@ type cleanupFields struct {
 }
 
 // decodeRemovalRecord parses a removal record once, into its kind: an ordinary removal's record has exactly the 13 fields
-// of removal; one with Kind "moved" has those, and the cleanup's attempt, listen address and kept volumes, all required.
-// Any other Kind, or a missing or null cleanup key, is refused.
+// of removal; a cleanup's has those, its copy's kind (a CopyKind), and the cleanup's attempt, listen address and kept
+// volumes, all required. Any other Kind, or a missing or null cleanup key, is refused.
 func decodeRemovalRecord(raw []byte, rec *removal) error {
 	invalid := errors.New("invalid removal record")
 	var fields map[string]json.RawMessage
@@ -94,10 +91,10 @@ func decodeRemovalRecord(raw []byte, rec *removal) error {
 	}
 	var origin removalOrigin = ordinaryRemoval{}
 	if extra.Kind != nil {
-		if *extra.Kind != removalKindMoved || extra.Attempt == nil || extra.Listen == nil || extra.Kept == nil {
+		if extra.Attempt == nil || extra.Listen == nil || extra.Kept == nil {
 			return invalid
 		}
-		moved := MovedCopy{Attempt: *extra.Attempt, Listen: *extra.Listen, Kept: *extra.Kept}
+		moved := MovedCopy{Kind: CopyKind(*extra.Kind), Attempt: *extra.Attempt, Listen: *extra.Listen, Kept: *extra.Kept}
 		if !moved.valid() {
 			return invalid
 		}
@@ -154,7 +151,7 @@ func encodeRemovalRecord(rec removal) ([]byte, error) {
 	case ordinaryRemoval:
 		return raw, nil
 	case cleanupRemoval:
-		kind := removalKindMoved
+		kind := string(o.moved.Kind)
 		added, err := json.Marshal(cleanupFields{Kind: &kind, Attempt: &o.moved.Attempt, Listen: &o.moved.Listen, Kept: &o.moved.Kept})
 		if err != nil {
 			return nil, err

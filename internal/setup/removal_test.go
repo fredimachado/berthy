@@ -108,6 +108,15 @@ func (r *removalRunner) Run(_ context.Context, script string, stdin io.Reader) (
 			return Result{Code: 1}, nil
 		}
 		return Result{Stdout: r.handoffLine}, nil
+	case strings.HasPrefix(script, "# hosted path probe\n"):
+		// Only state.db's presence is read here: whether the state step has removed it.
+		if !strings.Contains(script, "s='/custom/target/state'\n") {
+			r.t.Fatalf("path probe did not use the recorded state: %q", script)
+		}
+		if r.stateClean {
+			return result("")
+		}
+		return result("state_db=yes\n")
 	case strings.HasPrefix(script, "# check applied apps\n"):
 		if !strings.Contains(script, "'/custom/target/state'") {
 			r.t.Fatalf("probe did not use configured state: %q", script)

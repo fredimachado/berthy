@@ -198,9 +198,14 @@ func decomOpts() Options {
 
 // runDecommission runs DecommissionSteps and returns the session, the step that failed and its text.
 func runDecommission(d *decomServer, dry bool) (*Session, string, string) {
+	return runDecommissionOf(d, dry, testMoved)
+}
+
+// runDecommissionOf is runDecommission of the cleanup moved.
+func runDecommissionOf(d *decomServer, dry bool, moved MovedCopy) (*Session, string, string) {
 	s := &Session{R: d, Opts: decomOpts(), DryRun: dry}
 	var step, detail string
-	Run(context.Background(), s, DecommissionSteps(testMoved), func(r StepResult) {
+	Run(context.Background(), s, DecommissionSteps(moved), func(r StepResult) {
 		if r.Status == StatusFailed {
 			step, detail = r.Step, r.Detail
 		}
@@ -575,8 +580,8 @@ func TestDecommissionRecordDecodesStrictly(t *testing.T) {
 func TestDecommissionRecordsTheCleanup(t *testing.T) {
 	for name, moved := range map[string]MovedCopy{
 		"no cleanup":      {},
-		"another attempt": {Attempt: "00112233445566aa", Listen: "127.0.0.1:7710", Kept: []string{}},
-		"another listen":  {Attempt: movedAttempt, Listen: "127.0.0.2:7710", Kept: []string{}},
+		"another attempt": {Kind: ClearedCopy, Attempt: "00112233445566aa", Listen: "127.0.0.1:7710", Kept: []string{}},
+		"another listen":  {Kind: ClearedCopy, Attempt: movedAttempt, Listen: "127.0.0.2:7710", Kept: []string{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDecomServer(t)
@@ -594,10 +599,74 @@ func TestDecommissionRecordsTheCleanup(t *testing.T) {
 		})
 	}
 	d := newDecomServer(t)
-	kept := MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{"alpha-dev-cache"}}
+	kept := MovedCopy{Kind: ClearedCopy, Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{"alpha-dev-cache"}}
 	Run(context.Background(), &Session{R: d, Opts: decomOpts()}, DecommissionSteps(kept)[:2], func(StepResult) {})
 	rec, err := decodeDecommissionRecord(d.record)
 	if err != nil || rec.Attempt != movedAttempt || rec.Listen != "127.0.0.1:7710" || len(rec.Kept) != 1 || rec.Kept[0] != "alpha-dev-cache" {
 		t.Fatalf("record %s: %+v, %v", d.record, rec, err)
+	}
+}
+
+// A parked target copy given up by its source decommissions the way a cleared one does, and converges after its answer
+// is lost at any step. The record names the copy's kind (plan-472 slice 1).
+func TestDecommissionOfAParkedTargetCopy(t *testing.T) {
+	parked := func(t *testing.T) *decomServer {
+		d := newDecomServer(t)
+		d.handoff.Handoff.Phase, d.handoff.Handoff.Side = state.HandoffParked, state.HandoffTarget
+		return d
+	}
+	d := parked(t)
+	if _, step, detail := runDecommissionOf(d, true, testParked); step != "" {
+		t.Fatalf("dry run failed at %s: %s", step, detail)
+	}
+	d.checkMutations("")
+	var check StepResult
+	s := &Session{R: d, Opts: decomOpts()}
+	Run(context.Background(), s, DecommissionSteps(testParked)[:2], func(r StepResult) { check = r })
+	if want := "alpha/dev is a stopped copy of a move given up and is the last environment on this server"; check.Status != StatusOK || check.Detail != want {
+		t.Fatalf("check = %+v, want %q", check, want)
+	}
+	if rec, err := decodeDecommissionRecord(d.record); err != nil || rec.Kind != ParkedTargetCopy {
+		t.Fatalf("record %s: %v", d.record, err)
+	}
+	if _, step, detail := runDecommissionOf(d, false, testParked); step != "" {
+		t.Fatalf("decommission failed at %s: %s", step, detail)
+	}
+	d.checkMutations("record,service,config,state,clear")
+	d.checkDone()
+
+	for _, lost := range []string{"# write decommission record", "# stop agent service", "# retire agent config", "# remove state and keys"} {
+		t.Run(lost, func(t *testing.T) {
+			d := parked(t)
+			d.lose = lost
+			if _, step, _ := runDecommissionOf(d, false, testParked); step == "" {
+				t.Fatal("a lost answer was not reported")
+			}
+			if _, step, detail := runDecommissionOf(d, false, testParked); step != "" {
+				t.Fatalf("re-run failed at %s: %s", step, detail)
+			}
+			d.checkMutations("record,service,config,state,clear")
+			d.checkDone()
+		})
+	}
+}
+
+// Each step's re-check holds the state to the kind the record names: once a parked copy's decommission is recorded, a
+// state.db that now reads as a cleared source of the same attempt, or as a parked target of another attempt, stops the
+// next step before it changes anything (plan-472 I0).
+func TestDecommissionRecheckKeepsTheRecordedKind(t *testing.T) {
+	for name, now := range map[string]state.Handoff{
+		"a cleared source":         {Phase: state.HandoffCleared, Side: state.HandoffSource, Attempt: movedAttempt},
+		"another attempt's parked": {Phase: state.HandoffParked, Side: state.HandoffTarget, Attempt: earlierAttempt},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDecomServer(t)
+			d.handoff.Handoff.Phase, d.handoff.Handoff.Side = state.HandoffParked, state.HandoffTarget
+			d.after = map[string]func(d *decomServer){"# write decommission record": func(d *decomServer) { d.handoff.Handoff = now }}
+			if _, step, detail := runDecommissionOf(d, false, testParked); step != "service" || detail != decomRefusal {
+				t.Fatalf("decommission = %s %q", step, detail)
+			}
+			d.checkMutations("record")
+		})
 	}
 }

@@ -103,7 +103,7 @@ func (c *cleanupRun) run(ctx context.Context) bool {
 	}
 	purge := false
 	// What the removal or decommission records, so that a cut cleanup resumes as one (review S9-F1, S9-F2).
-	moved := &setup.MovedCopy{Attempt: found.Probe.Handoff.Attempt}
+	moved := &setup.MovedCopy{Kind: setup.ClearedCopy, Attempt: found.Probe.Handoff.Attempt}
 	check := setup.Step{Name: "check", Run: func(ctx context.Context, s *setup.Session) (string, string, error) {
 		var err error
 		if purge, err = cleanupDecision(c.id, found.Probe); err != nil {

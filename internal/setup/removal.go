@@ -105,11 +105,16 @@ func prepareRemoval(ctx context.Context, s *Session, purge bool) (string, string
 			if err := checkRecordedListen(o.moved, cfg.Listen); err != nil {
 				return "", "", err
 			}
+			if o.moved.Kind == ParkedTargetCopy {
+				if err := s.recheckParkedCopy(ctx, *pending, o.moved); err != nil {
+					return "", "", err
+				}
+			}
 			origin = o
 		}
 	}
 	if h := s.hosted(); cleanup && h != nil && pending == nil {
-		p, err := s.clearedCopy(ctx, id, h.StateDir)
+		p, err := s.movedCopy(ctx, id, h.StateDir, want.moved.Kind)
 		if err != nil {
 			return "", "", err
 		}

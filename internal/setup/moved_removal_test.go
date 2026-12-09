@@ -27,7 +27,7 @@ func handoffLineOf(t *testing.T, phase state.HandoffPhase, side state.HandoffSid
 }
 
 // testMoved is the cleanup the moved removal tests run: the attempt and listen address of their fixture.
-var testMoved = MovedCopy{Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{}}
+var testMoved = MovedCopy{Kind: ClearedCopy, Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{}}
 
 func runRemovalSteps(r *removalRunner, opts Options, steps []Step) ([]StepResult, bool) {
 	var got []StepResult
@@ -148,9 +148,9 @@ func TestMovedRemovalRecordsTheCleanup(t *testing.T) {
 	const refused = "the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again"
 	for name, moved := range map[string]MovedCopy{
 		"no cleanup":             {},
-		"another attempt":        {Attempt: "00112233445566aa", Listen: "127.0.0.1:7710", Kept: []string{}},
-		"another listen":         {Attempt: movedAttempt, Listen: "127.0.0.1:7711", Kept: []string{}},
-		"an unnormalised listen": {Attempt: movedAttempt, Listen: "[::ffff:127.0.0.1]:7710", Kept: []string{}},
+		"another attempt":        {Kind: ClearedCopy, Attempt: "00112233445566aa", Listen: "127.0.0.1:7710", Kept: []string{}},
+		"another listen":         {Kind: ClearedCopy, Attempt: movedAttempt, Listen: "127.0.0.1:7711", Kept: []string{}},
+		"an unnormalised listen": {Kind: ClearedCopy, Attempt: movedAttempt, Listen: "[::ffff:127.0.0.1]:7710", Kept: []string{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, opts := newRemovalRunner(t)
@@ -267,7 +267,7 @@ func TestMovedRemovalResumeKeepsTheRecordedCleanup(t *testing.T) {
 	r.checkMutations(strings.Join(before, ","))
 
 	r.live = append(bytes.Clone(r.live), '\n') // the record is written again for the changed configuration
-	other := MovedCopy{Attempt: testMoved.Attempt, Listen: testMoved.Listen, Kept: []string{"other"}}
+	other := MovedCopy{Kind: ClearedCopy, Attempt: testMoved.Attempt, Listen: testMoved.Listen, Kept: []string{"other"}}
 	resumed := MovedRemovalSteps(other)
 	if got, ok := runRemovalSteps(r, opts, resumed[:cut+1]); !ok {
 		t.Fatalf("resumed check: %s", statuses(got))
@@ -298,4 +298,202 @@ func TestMovedRemovalRefusesAnOrdinaryRecord(t *testing.T) {
 		t.Fatalf("moved removal = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
 	}
 	r.checkMutations(strings.Join(before, ","))
+}
+
+// testParked is the cleanup of a parked target copy, which keeps no volume.
+var testParked = MovedCopy{Kind: ParkedTargetCopy, Attempt: movedAttempt, Listen: "127.0.0.1:7710", Kept: []string{}}
+
+// handoffLineOfAttempt is handoffLineOf for a row of another attempt.
+func handoffLineOfAttempt(t *testing.T, phase state.HandoffPhase, side state.HandoffSide, attempt string) []byte {
+	t.Helper()
+	p := state.HandoffProbe{HasRow: true, Handoff: state.Handoff{Phase: phase, Side: side, Attempt: attempt}, KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}}
+	line, err := EncodeHandoffState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+// The new server's stopped copy of a move its source gave up is removed like a cleared one: the record names its kind,
+// and the local entry, which names the old server again, is kept (plan-472 slice 1).
+func TestMovedRemovalOfAParkedTargetCopy(t *testing.T) {
+	r, opts := newRemovalRunner(t)
+	opts.Local = true
+	r.handoffLine = handoffLineOf(t, state.HandoffParked, state.HandoffTarget)
+	local, err := os.ReadFile(opts.CLIConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := MovedRemovalSteps(testParked)
+	cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == "check" })
+	if got, ok := runRemovalSteps(r, opts, steps[:cut+1]); !ok {
+		t.Fatalf("check: %s", statuses(got))
+	}
+	if !strings.Contains(string(r.record), `"Kind":"parked-target"`) {
+		t.Fatalf("record %s", r.record)
+	}
+	if got, ok := runRemovalSteps(r, opts, steps); !ok {
+		t.Fatalf("moved removal failed: %s", statuses(got))
+	}
+	r.checkMutations("record:pending,stage,probe,swap,restart,record:confirmed,state,network,clear")
+	after, err := os.ReadFile(opts.CLIConfig)
+	if err != nil || !bytes.Equal(after, local) || r.record != nil {
+		t.Fatalf("the local CLI entry changed (%v) or the record stayed: %s", err, r.record)
+	}
+}
+
+// A cleanup removes only the kind of copy it checked: a parked target's cleanup refuses a cleared source, and a cleared
+// source's cleanup refuses a parked target, before anything changes (plan-472 slice 1).
+func TestMovedRemovalRefusesTheOtherKind(t *testing.T) {
+	const notChecked = "the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again"
+	const notMoved = "alpha/dev on this server has not moved: use kedgr setup --remove"
+	for _, tc := range []struct {
+		name  string
+		moved MovedCopy
+		phase state.HandoffPhase
+		side  state.HandoffSide
+		want  string
+	}{
+		{"a parked cleanup of a cleared source", testParked, state.HandoffCleared, state.HandoffSource, notChecked},
+		{"a cleared cleanup of a parked target", testMoved, state.HandoffParked, state.HandoffTarget, notMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, opts := newRemovalRunner(t)
+			r.handoffLine = handoffLineOf(t, tc.phase, tc.side)
+			if got, ok := runRemovalSteps(r, opts, MovedRemovalSteps(tc.moved)); ok || stepOf(t, got, "check").Detail != tc.want {
+				t.Fatalf("moved removal = %s, check %q, want %q", statuses(got), stepOf(t, got, "check").Detail, tc.want)
+			}
+			r.checkMutations("")
+
+			d := newDecomServer(t)
+			d.handoff.Handoff.Phase, d.handoff.Handoff.Side = tc.phase, tc.side
+			if _, step, detail := runDecommissionOf(d, false, tc.moved); step != "check" || detail != tc.want {
+				t.Fatalf("decommission = %s %q, want %q", step, detail, tc.want)
+			}
+			d.checkMutations("")
+		})
+	}
+}
+
+// Every resume of a parked copy's removal checks, while state.db is still at the recorded path, that it is the parked
+// copy of the recorded attempt: a new move's copy installed there since is kept, before or after the configuration swap.
+// A removal cut after the state step finishes without reading the state (plan-472 F2).
+func TestMovedRemovalResumeKeepsAnotherParkedAttempt(t *testing.T) {
+	const refused = "the state at /custom/target/state is no longer the stopped copy this cleanup recorded: keep /etc/kedgr/remove-alpha.dev.json and check the server by hand"
+	for _, stop := range []string{"check", "service"} {
+		t.Run("cut after "+stop, func(t *testing.T) {
+			r, opts := newRemovalRunner(t)
+			r.handoffLine = handoffLineOf(t, state.HandoffParked, state.HandoffTarget)
+			steps := MovedRemovalSteps(testParked)
+			cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == stop })
+			if got, ok := runRemovalSteps(r, opts, steps[:cut+1]); !ok {
+				t.Fatalf("first run: %s", statuses(got))
+			}
+			r.handoffLine = handoffLineOfAttempt(t, state.HandoffParked, state.HandoffTarget, earlierAttempt)
+			before := slices.Clone(r.mutations)
+			if got, ok := runRemovalSteps(r, opts, steps); ok || stepOf(t, got, "check").Detail != refused {
+				t.Fatalf("resume = %s, check %q", statuses(got), stepOf(t, got, "check").Detail)
+			}
+			r.checkMutations(strings.Join(before, ","))
+		})
+	}
+	t.Run("cut after state", func(t *testing.T) {
+		r, opts := newRemovalRunner(t)
+		r.handoffLine = handoffLineOf(t, state.HandoffParked, state.HandoffTarget)
+		steps := MovedRemovalSteps(testParked)
+		cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == "state" })
+		if got, ok := runRemovalSteps(r, opts, steps[:cut+1]); !ok {
+			t.Fatalf("first run: %s", statuses(got))
+		}
+		r.handoffLine, r.handoffRuns = nil, 0
+		if got, ok := runRemovalSteps(r, opts, steps); !ok || r.handoffRuns != 0 || r.record != nil {
+			t.Fatalf("resume = %s after %d probes, record %s", statuses(got), r.handoffRuns, r.record)
+		}
+		r.checkMutations("record:pending,stage,probe,swap,restart,record:confirmed,state,network,clear")
+	})
+}
+
+// Both cleanup records name the copy's kind and parse it once: an unknown kind, or a parked copy that claims kept
+// volumes, is refused. A removal record of rc.1 has the cleared kind's value, and a decommission record of rc.1 has no
+// kind at all, which reads as the cleared kind (plan-472 D2).
+func TestCleanupRecordKinds(t *testing.T) {
+	removalRecord := func(t *testing.T, moved MovedCopy, phase state.HandoffPhase, side state.HandoffSide) string {
+		t.Helper()
+		r, opts := newRemovalRunner(t)
+		r.handoffLine = handoffLineOf(t, phase, side)
+		steps := MovedRemovalSteps(moved)
+		cut := slices.IndexFunc(steps, func(s Step) bool { return s.Name == "check" })
+		if got, ok := runRemovalSteps(r, opts, steps[:cut+1]); !ok {
+			t.Fatalf("check: %s", statuses(got))
+		}
+		return string(r.record)
+	}
+	decommissionRecord := func(t *testing.T, moved MovedCopy, phase state.HandoffPhase, side state.HandoffSide) string {
+		t.Helper()
+		d := newDecomServer(t)
+		d.handoff.Handoff.Phase, d.handoff.Handoff.Side = phase, side
+		d.fail = "# stop agent service"
+		if _, step, detail := runDecommissionOf(d, false, moved); step != "service" {
+			t.Fatalf("decommission = %s %q", step, detail)
+		}
+		return string(d.record)
+	}
+	decodeRemoval := func(raw string) (CopyKind, error) {
+		var rec removal
+		if err := decodeRemovalRecord([]byte(raw), &rec); err != nil {
+			return "", err
+		}
+		return rec.Origin.(cleanupRemoval).moved.Kind, nil
+	}
+	decodeDecommission := func(raw string) (CopyKind, error) {
+		rec, err := decodeDecommissionRecord([]byte(raw))
+		return rec.moved().Kind, err
+	}
+	for _, tc := range []struct {
+		moved       MovedCopy
+		phase       state.HandoffPhase
+		side        state.HandoffSide
+		removalKind string // the removal record's Kind value
+	}{
+		{testMoved, state.HandoffCleared, state.HandoffSource, `"Kind":"moved"`},
+		{testParked, state.HandoffParked, state.HandoffTarget, `"Kind":"parked-target"`},
+	} {
+		t.Run(string(tc.moved.Kind), func(t *testing.T) {
+			for name, rec := range map[string]struct {
+				raw    string
+				decode func(string) (CopyKind, error)
+			}{
+				"removal":      {removalRecord(t, tc.moved, tc.phase, tc.side), decodeRemoval},
+				"decommission": {decommissionRecord(t, tc.moved, tc.phase, tc.side), decodeDecommission},
+			} {
+				if kind, err := rec.decode(rec.raw); err != nil || kind != tc.moved.Kind || !strings.Contains(rec.raw, tc.removalKind) {
+					t.Fatalf("%s record %s: kind %q, %v", name, rec.raw, kind, err)
+				}
+				for edit, bad := range map[string]string{
+					"unknown kind":         strings.Replace(rec.raw, tc.removalKind, `"Kind":"other"`, 1),
+					"empty kind":           strings.Replace(rec.raw, tc.removalKind, `"Kind":""`, 1),
+					"no kind, another key": strings.Replace(rec.raw, tc.removalKind, `"Other":"moved"`, 1),
+				} {
+					if _, err := rec.decode(bad); err == nil {
+						t.Errorf("%s record, %s: decoded %s", name, edit, bad)
+					}
+				}
+				kept := strings.Replace(rec.raw, `"Kept":[]`, `"Kept":["alpha-dev-cache"]`, 1)
+				if kept == rec.raw {
+					t.Fatalf("%s record has no empty Kept: %s", name, rec.raw)
+				}
+				if _, err := rec.decode(kept); (err == nil) != (tc.moved.Kind == ClearedCopy) {
+					t.Errorf("%s record of %s with a kept volume: %v", name, tc.moved.Kind, err)
+				}
+			}
+		})
+	}
+	// rc.1 wrote decommission records without Kind: they are cleared copies. Without Kind, another key missing is refused.
+	rc1 := strings.Replace(decommissionRecord(t, testMoved, state.HandoffCleared, state.HandoffSource), `"Kind":"moved",`, "", 1)
+	if kind, err := decodeDecommission(rc1); err != nil || kind != ClearedCopy {
+		t.Fatalf("rc.1 decommission record %s: kind %q, %v", rc1, kind, err)
+	}
+	if _, err := decodeDecommission(strings.Replace(rc1, `"NextIdentity":null,`, "", 1)); err == nil {
+		t.Fatal("an rc.1 decommission record missing a field decoded")
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
 	"kedgr/internal/scope"
+	"kedgr/internal/state"
 )
 
 // The records PendingCleanup reports.
@@ -58,12 +59,34 @@ done
 	return "", errors.New("could not read the cleanup records")
 }
 
+// CopyKind is which copy of a moved environment kedgr migrate --cleanup removes. Both cleanup records name it.
+type CopyKind string
+
+const (
+	// ClearedCopy is the old server's copy, which a finished move cleared. It is the only kind rc.1 records hold.
+	ClearedCopy CopyKind = "moved"
+	// ParkedTargetCopy is the new server's stopped copy of a move its source gave up.
+	ParkedTargetCopy CopyKind = "parked-target"
+)
+
+// holds reports whether p, what the state says of the move, is a copy of kind k.
+func (k CopyKind) holds(p state.HandoffProbe) bool {
+	switch k {
+	case ClearedCopy:
+		return p.HasRow && p.Handoff.Side == state.HandoffSource && p.Handoff.Phase == state.HandoffCleared
+	case ParkedTargetCopy:
+		return p.HasRow && p.Handoff.Side == state.HandoffTarget && p.Handoff.Phase == state.HandoffParked
+	}
+	return false
+}
+
 // MovedCopy is what kedgr migrate --cleanup writes into the record of the removal or decommission it starts, so that a
 // cleanup cut short resumes only as a cleanup (review S9-F1, S9-F2): the attempt of the move that cleared the copy, and the
 // old agent's listen address from agent.json, normalised, taken before a decommission retires agent.json. A resumed
 // cleanup checks the local CLI entry against that address. Kept are the volumes the purge kept, which the cleared move
 // names until the state that holds it is removed (review S9-F4).
 type MovedCopy struct {
+	Kind    CopyKind
 	Attempt string
 	Listen  string
 	Kept    []string // never nil
@@ -72,6 +95,16 @@ type MovedCopy struct {
 func (m MovedCopy) valid() bool {
 	listen, err := NormalListen(m.Listen)
 	if !ValidMoveAttempt(m.Attempt) || err != nil || listen != m.Listen || !api.ValidAgentAddr(listen) || m.Kept == nil {
+		return false
+	}
+	switch m.Kind {
+	case ClearedCopy:
+	case ParkedTargetCopy:
+		// A parked copy's volumes are removed by its agent's discard, which keeps none.
+		if len(m.Kept) != 0 {
+			return false
+		}
+	default:
 		return false
 	}
 	for _, name := range m.Kept {
@@ -177,10 +210,13 @@ func checkMovedCopy(moved MovedCopy, attempt, listen string) error {
 		return err
 	}
 	if moved.Attempt != attempt || moved.Listen != addr || !moved.valid() {
-		return errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
+		return errNotCheckedCopy
 	}
 	return nil
 }
+
+// errNotCheckedCopy refuses a cleanup of a copy other than the one kedgr migrate --cleanup checked.
+var errNotCheckedCopy = errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
 
 // CleanupCopy is what kedgr migrate --cleanup reads of the old server before it changes anything (plan-39 slice 9 step 3).
 type CleanupCopy struct {
