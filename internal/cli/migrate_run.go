@@ -121,6 +121,8 @@ type migrateRun struct {
 	usage     *migrateUsageError // the destination the run needs cannot be resolved: a usage mistake, exit 2
 	// volumeReport is a dry run's volume section; nil when the run planned no move.
 	volumeReport *migrateVolumeReport
+	// parkedLeft is set once this run confirmed the selected server holds a parked copy of its move, and stays set.
+	parkedLeft bool
 }
 
 // migrateUsageError is a command-line mistake found only once the run knows it needs a destination: with no --host or
@@ -457,6 +459,7 @@ func (m *migrateRun) installCopy(ctx context.Context, attempt string) bool {
 	if err != nil || live.Phase != "parked" || live.Side != "target" || live.Attempt != attempt || live.From != m.c.From || live.To != m.c.To {
 		return m.fail("install", migrateTargetWrong)
 	}
+	m.parkedLeft = true
 	return true
 }
 
@@ -737,6 +740,7 @@ func (m *migrateRun) discardTarget(ctx context.Context, attempt string) {
 	if err != nil || live.Phase != "parked" || live.Side != "target" || live.Attempt != attempt {
 		return
 	}
+	m.parkedLeft = true
 	m.begin("discard")
 	if err := m.target.discard(ctx, attempt); err != nil {
 		m.report("discard", setup.StatusFailed, m.errText(err))
@@ -753,6 +757,7 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 		m.begin("restore")
 		m.report("restore", setup.StatusOK, "no move to abort")
 		m.abortDiscard(ctx, "")
+		m.parkedLeftLine()
 		return true
 	case migrateResume, migrateRestore:
 		attempt := m.c.Attempt
@@ -768,6 +773,7 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 			return false
 		}
 		m.abortDiscard(ctx, attempt)
+		m.parkedLeftLine()
 		m.statefulLine()
 		return true
 	}
@@ -811,6 +817,7 @@ func (m *migrateRun) abortDiscard(ctx context.Context, attempt string) {
 		m.report("discard", setup.StatusOK, "the selected server holds no copy of this move")
 		return
 	}
+	m.parkedLeft = true
 	if err := a.discard(ctx, live.Attempt); err != nil {
 		m.report("discard", setup.StatusSkipped, "the copy on the selected server was not discarded: "+m.errText(err))
 		return

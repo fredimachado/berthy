@@ -38,7 +38,7 @@ func TestInterruptDuringCopyRestoresTheSource(t *testing.T) {
 	if m.run(ctx) {
 		t.Fatal("an interrupted move succeeded")
 	}
-	if want := []string{migrateRestored, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
+	if want := []string{migrateRestored, migrateParkedLeft, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
 		t.Fatalf("lines = %q, want %q", m.lines, want)
 	}
 	got := posts(h.src)

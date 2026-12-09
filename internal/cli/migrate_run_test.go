@@ -474,17 +474,28 @@ func TestRestoreAfterPartialParkKeepsStatefulDependency(t *testing.T) {
 }
 
 // A failure before the fence restores the source, which starts both apps again and names the stateful one, and discards
-// the target's copy (plan-39 slice 8, automatic restore range; R5-3).
+// what the target imported. A run that confirmed the target's parked copy of its move says the copy stays there, even
+// when the target cannot be read again or its discard fails (plan-39 slice 8, automatic restore range; R5-3; plan-472
+// slice 4, F3).
 func TestMigrateRestoresBeforeTheFence(t *testing.T) {
+	restoredLeft := []string{migrateRestored, migrateParkedLeft, migrateStatefulLine + "db"}
+	restored := []string{migrateRestored, migrateStatefulLine + "db"}
 	for _, tc := range []struct {
 		name, step, detail string
 		edit               func(h *moveHarness)
-		discarded          bool // the run discards what the target imported for its attempt
+		discard            string // the discard step's status; "" when the run reports none and sends no discard
+		lines              []string
 	}{
-		{"a failed pull", "pull", errAgentUnreachable.Error(), func(h *moveHarness) { h.dst.drop = "POST handoff/images/pull" }, true},
-		{"a failed volume copy", "volumes", "shop-dev-data: " + errAgentUnreachable.Error(), func(h *moveHarness) { h.failVolume = true }, true},
-		{"a state snapshot under another key", "state", migrateStateKey, func(h *moveHarness) { h.src.stateKey = "0000000000000000" }, false},
-		{"an install that leaves another copy", "install", migrateTargetWrong, func(h *moveHarness) { h.srv.installOther = true }, false},
+		{"a failed pull", "pull", errAgentUnreachable.Error(), func(h *moveHarness) { h.dst.drop = "POST handoff/images/pull" }, setup.StatusChanged, restoredLeft},
+		{"a failed volume copy", "volumes", "shop-dev-data: " + errAgentUnreachable.Error(), func(h *moveHarness) { h.failVolume = true }, setup.StatusChanged, restoredLeft},
+		{"a state snapshot under another key", "state", migrateStateKey, func(h *moveHarness) { h.src.stateKey = "0000000000000000" }, "", restored},
+		{"an install that leaves another copy", "install", migrateTargetWrong, func(h *moveHarness) { h.srv.installOther = true }, "", restored},
+		{"the new server goes away after the pull fails", "pull", errAgentUnreachable.Error(), func(h *moveHarness) {
+			h.dst.drop, h.dst.downAfterDrop = "POST handoff/images/pull", true
+		}, "", restoredLeft},
+		{"the discard fails after the live check", "pull", errOperationFailed.Error(), func(h *moveHarness) {
+			h.dst.failPull, h.dst.drop = true, "POST handoff/discard"
+		}, setup.StatusFailed, restoredLeft},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMoveHarness(t)
@@ -496,8 +507,8 @@ func TestMigrateRestoresBeforeTheFence(t *testing.T) {
 			if failed := h.steps[slices.IndexFunc(h.steps, func(r setup.StepResult) bool { return r.Status == setup.StatusFailed })]; failed.Step != tc.step || failed.Detail != tc.detail {
 				t.Fatalf("steps = %+v", h.steps)
 			}
-			if want := []string{migrateRestored, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
-				t.Fatalf("lines = %q, want %q", m.lines, want)
+			if !slices.Equal(m.lines, tc.lines) {
+				t.Fatalf("lines = %q, want %q", m.lines, tc.lines)
 			}
 			if h.src.row.Phase != "" || !h.src.running["web"] || !h.src.running["db"] {
 				t.Fatalf("source %+v running %v", h.src.row, h.src.running)
@@ -507,10 +518,14 @@ func TestMigrateRestoresBeforeTheFence(t *testing.T) {
 			}
 			// What the target imported for this attempt is discarded, and its parked copy stays; a copy of another attempt
 			// is not this run's to touch.
-			if got := slices.Contains(posts(h.dst), "POST handoff/discard"); got != tc.discarded {
-				t.Fatalf("target requests = %q", posts(h.dst))
+			discard := ""
+			if i := slices.IndexFunc(h.steps, func(r setup.StepResult) bool { return r.Step == "discard" }); i >= 0 {
+				discard = h.steps[i].Status
 			}
-			if tc.discarded {
+			if got := slices.Contains(posts(h.dst), "POST handoff/discard"); discard != tc.discard || got != (tc.discard != "") {
+				t.Fatalf("discard step %q, target requests = %q", discard, posts(h.dst))
+			}
+			if tc.discard == setup.StatusChanged {
 				h.dst.locked(func() {
 					if r := h.dst.row; r.Phase != "parked" || r.Side != "target" || r.Attempt != m.c.Attempt ||
 						slices.ContainsFunc(r.Volumes, func(v api.HandoffVolumeStatus) bool { return v.Status == "done" || v.Status == "importing" }) {
@@ -859,7 +874,8 @@ func TestNewMoveFromSealedArrival(t *testing.T) {
 					t.Fatalf("stoppedAt = %q, want volumes", m.stoppedAt)
 				}
 			},
-			lines: []string{migrateRestored, migrateStatefulLine + "db"},
+			// The install confirmed the new server's parked copy, which stays there.
+			lines: []string{migrateRestored, migrateParkedLeft, migrateStatefulLine + "db"},
 		},
 		{
 			name: "stopped after the fence",
@@ -1092,6 +1108,16 @@ func TestAbortDiscardsTheTargetCopy(t *testing.T) {
 				t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
 			}
 			want := map[bool]string{true: setup.StatusChanged, false: setup.StatusOK}[tc.discarded]
+			var lines []string
+			if tc.discarded {
+				lines = append(lines, migrateParkedLeft)
+			}
+			if tc.parked {
+				lines = append(lines, migrateStatefulLine+"db")
+			}
+			if !slices.Equal(m.lines, lines) {
+				t.Fatalf("lines = %q, want %q", m.lines, lines)
+			}
 			discarded := slices.Contains(posts(h.dst), "POST handoff/discard")
 			if last := h.steps[len(h.steps)-1]; last.Step != "discard" || last.Status != want || discarded != tc.discarded {
 				t.Fatalf("steps = %s, target requests %q", h.stepLine(), posts(h.dst))
@@ -1274,5 +1300,30 @@ func TestAbortSkipsTheDiscardOfACopyItCannotRead(t *testing.T) {
 	}
 	if got := h.dst.requests(); !slices.Equal(got, []string{"GET handoff"}) {
 		t.Fatalf("target requests = %q", got)
+	}
+}
+
+// A run that continues a parked move an earlier run installed skips the install, so it confirms the target's parked copy
+// only before discarding what it imported; a rollback still says the copy stays (plan-472 slice 4).
+func TestMigrateResumedParkSaysTheCopyStays(t *testing.T) {
+	h := newMoveHarness(t)
+	r := &h.src.row
+	r.Phase, r.Side, r.Attempt, r.From, r.To = "parked", "source", moveAttempt, h.src.addr(), h.dst.addr()
+	r.Volumes = r.Volumes[:1]
+	for i := range r.Apps {
+		r.Apps[i].Target = r.Apps[i].Release
+	}
+	h.src.running = map[string]bool{}
+	h.dst.adopt(h.src)
+	h.dst.failPull = true
+	m := h.newRun(false, false)
+	if m.run(context.Background()) {
+		t.Fatal("the run succeeded")
+	}
+	if got := h.stepLine(); strings.Contains(got, "state=") || !strings.Contains(got, "pull=failed") || !strings.HasSuffix(got, "discard=changed") {
+		t.Fatalf("steps = %s", got)
+	}
+	if want := []string{migrateRestored, migrateParkedLeft, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
+		t.Fatalf("lines = %q, want %q", m.lines, want)
 	}
 }
