@@ -3829,6 +3829,10 @@ The manifest is `kedgr.yml` plus `kedgr.<env>.yml`. Unknown keys are errors. "Re
 | `env.secret` | both | list | none | Secrets whose values the containers get, kept in the agent. An entry is a secret's name, which is also the variable's name, or a one-key map from a variable to a secret's name, such as `DATABASE_URL: API_DATABASE_URL`. No variable twice, and none that is also in `plain`. |
 | `env.template` | both | map | none | Variables whose value is built from secrets. The agent fills a template in when it deploys. The manifest and the release keep the template, and the filled value is a secret: it is redacted like one. A variable is in one of `plain`, `secret` and `template`. Names that start with `KEDGR_` are reserved. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `env.template.<VAR>` | both | string | none | The variable's template: text with `${NAME}` where the value of the secret NAME goes, such as `postgres://app:${DB_PASSWORD}@db:5432/app`. `$$` writes one `$`, and any other `$` is an error. There are no defaults, no nesting and no references to variables. A reference cannot ask for URL encoding: the hex value `kedgr secret generate` makes by default needs none, but a password with `@` or `/` does, so use one that has none. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
+| `placement` | both | map | none | Where the app runs: exactly one of `server` and `labels`. Without it, Swarm places an image app's tasks on any server, and a Compose app runs on the agent's server. With two or more `servers`, a Compose app and an image role with `volumes` must name a server. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `placement.server` | both | name | none | The one server the app runs on, by its key in `servers`. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `placement.labels` | image | map | none | Node labels a server must all have to run the app's tasks. Keys starting with `kedgr.` are reserved. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `placement.labels.<label>` | image | string | none | The label's value: 1 to 128 printable characters, without `=` or spaces. Not in a release yet: `min_version` can name the release that ships it once it is out. |
 | `deploy` | image | map | none | How a rollout of a new version runs. |
 | `deploy.deploy_timeout` | image | duration | `120s` | Maximum time an image rollout waits for another replica of the new version to become healthy. Each increase in healthy replicas and each verified role starts a fresh window. Only a new high count of distinct healthy replicas renews the current role's window. |
 | `deploy.drain_timeout` | image | duration | `30s` | Time the old version gets to finish its requests. Once Kedgr confirms the new replicas are healthy, it allows this duration plus 15 seconds for Swarm to complete the update and the old tasks to drain. |
@@ -3869,6 +3873,10 @@ Roles belong to image apps.
 | `resources` | map | none | Resource limits of each container. |
 | `resources.cpu` | string | no limit | Cores, as a string such as `"0.5"`. |
 | `resources.memory` | string | no limit | Memory, such as `512M`, `1G` or `256MiB`. |
+| `placement` | map | none | Where the role's tasks run, in place of the app's `placement`: exactly one of `server` and `labels`. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `placement.server` | name | none | The one server the role's tasks run on, by its key in `servers`. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `placement.labels` | map | none | Node labels a server must all have to run the role's tasks. Keys starting with `kedgr.` are reserved. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `placement.labels.<label>` | string | none | The label's value: 1 to 128 printable characters, without `=` or spaces. Not in a release yet: `min_version` can name the release that ships it once it is out. |
 | `hostnames` | list | none | Public hostnames of the role. They need `ingress` and `port`. A hostname belongs to one role. |
 | `logging` | map | none | The log driver and options of the role's containers. They replace Kedgr's default log rotation, which is `max-size: 10m` and `max-file: 3` on `json-file` or `local`; any other driver gets nothing from Kedgr unless the role sets `logging`. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
 | `logging.driver` | string | required | The Docker log driver, such as `json-file`, `local` or `journald`, or a plugin image. Needs 0.2.0 or later: set `min_version` to at least 0.2.0. |
@@ -4001,6 +4009,11 @@ A probe has exactly one of `http`, `tcp` and `service`.
 | `cloudflare.image` | string | required | The connector's image, with a tag or a digest. |
 | `cloudflare.replicas` | integer | `1` | The number of connectors, at least 1. |
 | `cloudflare.tunnel` | name | `<project>-<environment>` | The tunnel's name in Cloudflare. |
+| `cloudflare.placement` | map | none | Where the connectors run: exactly one of `server` and `labels`, or `every_server`. Without it, Swarm places them on any server. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `cloudflare.placement.server` | name | none | The one server the connectors run on, by its key in `servers`. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `cloudflare.placement.labels` | map | none | Node labels a server must all have to run a connector. Keys starting with `kedgr.` are reserved. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `cloudflare.placement.labels.<label>` | string | none | The label's value: 1 to 128 printable characters, without `=` or spaces. Not in a release yet: `min_version` can name the release that ships it once it is out. |
+| `cloudflare.placement.every_server` | boolean | `false` | Run one connector on each server that has all of `labels`, or on every server without `labels`. It replaces `replicas`. Not in a release yet: `min_version` can name the release that ships it once it is out. |
 | `cloudflare.dns` | boolean | `true` | Whether Kedgr creates the DNS records. |
 
 <!-- END GENERATED: manifest reference -->

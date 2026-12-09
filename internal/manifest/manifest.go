@@ -87,6 +87,8 @@ type Cloudflare struct {
 	Replicas       *int   `json:"replicas,omitempty" yaml:"replicas,omitempty"`
 	Tunnel         string `json:"tunnel,omitempty" yaml:"tunnel,omitempty"`
 	DNS            *bool  `json:"dns,omitempty" yaml:"dns,omitempty"`
+
+	Placement *ConnectorPlacement `json:"placement,omitempty" yaml:"placement,omitempty"`
 }
 type Registry struct {
 	Username       string `json:"username" yaml:"username"`
@@ -98,6 +100,7 @@ type App struct {
 	File        string          `json:"file,omitempty" yaml:"file,omitempty"`
 	ProjectName string          `json:"project_name,omitempty" yaml:"project_name,omitempty"`
 	Stateful    bool            `json:"stateful,omitempty" yaml:"stateful,omitempty"`
+	Placement   *Placement      `json:"placement,omitempty" yaml:"placement,omitempty"`
 	Roles       map[string]Role `json:"roles,omitempty" yaml:"roles,omitempty"`
 	Env         Env             `json:"env,omitempty" yaml:"env,omitempty"`
 	Deploy      Deploy          `json:"deploy,omitempty" yaml:"deploy,omitempty"`
@@ -120,6 +123,7 @@ type Role struct {
 	Hostnames  []string   `json:"hostnames,omitempty" yaml:"hostnames,omitempty"`
 	Logging    *Logging   `json:"logging,omitempty" yaml:"logging,omitempty"`
 	Readiness  *Readiness `json:"readiness,omitempty" yaml:"readiness,omitempty"`
+	Placement  *Placement `json:"placement,omitempty" yaml:"placement,omitempty"`
 }
 
 // Readiness is a role's opt-in HTTP readiness on the shared network, checked before a deploy records its release.
