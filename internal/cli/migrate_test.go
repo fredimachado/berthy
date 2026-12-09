@@ -557,5 +557,9 @@ func TestMigrateDestinationFromTheManifest(t *testing.T) {
 		if err := cmd.destination(); err != tc.err || cmd.host != tc.host || tc.host != "" && cmd.defaultListenIP.String() != "10.0.0.2" {
 			t.Fatalf("%v: destination %v, command %+v", tc.args, err, cmd)
 		}
+		// The destination's key is the server setup writes to its agent.json.
+		if o := migrateSessionOptions(cmd, scope.ID{Project: "shop", Environment: "dev"}, migrateSourceEntry{}, api.HandoffStatus{}, ""); o.Server != strings.TrimPrefix(tc.host, "ops@") {
+			t.Fatalf("%v: options server %q", tc.args, o.Server)
+		}
 	}
 }

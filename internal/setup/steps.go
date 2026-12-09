@@ -55,7 +55,10 @@ type Options struct {
 	ListenPort  int
 	// DefaultListenIP is the manifest's address for the server being set up, or nil. A first install listens on
 	// DefaultListenIP:DefaultListenPort when --listen is not given.
-	DefaultListenIP    net.IP
+	DefaultListenIP net.IP
+	// Server is the manifest's servers key of the server being set up when the target came from the manifest's servers,
+	// and empty otherwise. The config step writes it to agent.json's server.
+	Server             string
 	Protected          bool
 	NoInstallDocker    bool
 	ClusterAlertsGiven bool

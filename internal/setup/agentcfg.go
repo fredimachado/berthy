@@ -536,6 +536,9 @@ func (s *Session) desiredFile(f *Facts) (agent.File, error) {
 	if file.DockerSocket == "" {
 		file.DockerSocket = dockerSocket
 	}
+	if s.Opts.Server != "" {
+		file.Server = s.Opts.Server
+	}
 	idx := -1
 	for i, h := range file.Environments {
 		if h.Project == s.Opts.Project && h.Environment == s.Opts.Env {

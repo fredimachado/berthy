@@ -74,7 +74,8 @@ type migrateCommand struct {
 	listenIP        net.IP
 	listenPort      int
 	defaultListenIP net.IP
-	manifestProject bool // the project may come from the manifest in --manifest-dir
+	agentServer     string // the selected server's key in the manifest, with --server, which setup writes to agent.json
+	manifestProject bool   // the project may come from the manifest in --manifest-dir
 }
 
 // errNoDestination is a run that needs the selected server without --host or --server.
@@ -87,11 +88,11 @@ func (c *migrateCommand) destination() error {
 	case "--host":
 		return nil
 	case "--server":
-		dest, err := setupDestination(c.manifest, c.f.env, c.f.server, true)
+		name, dest, err := setupDestination(c.manifest, c.f.env, c.f.server, true)
 		if err != nil {
 			return &migrateUsageError{text: err.Error()}
 		}
-		c.host = dest.SSH
+		c.host, c.agentServer = dest.SSH, name
 		if dest.Address != "" {
 			c.defaultListenIP = net.ParseIP(dest.Address)
 		}
@@ -443,7 +444,7 @@ func migrateSummary(r migrateReport, selector string, s cliStyle) string {
 // set before the probe so that check judges the source's network (R6-4), and the command's install flags.
 func migrateSessionOptions(cmd migrateCommand, id scope.ID, src migrateSourceEntry, c api.HandoffStatus, keyFile string) setup.Options {
 	return setup.Options{Env: id.Environment, Project: id.Project, CLIConfig: cmd.f.config, Network: c.Network, Protected: c.Protected,
-		KeyFile: keyFile, ListenIP: cmd.listenIP, ListenPort: cmd.listenPort, DefaultListenIP: cmd.defaultListenIP, Binary: cmd.f.binary,
+		KeyFile: keyFile, ListenIP: cmd.listenIP, ListenPort: cmd.listenPort, DefaultListenIP: cmd.defaultListenIP, Server: cmd.agentServer, Binary: cmd.f.binary,
 		NoInstallDocker: cmd.f.noInstall, Build: setupBuild(), ReleaseURL: os.Getenv("KEDGR_RELEASE_URL"), Doctor: setupDoctor,
 		Tokens: src.store}
 }

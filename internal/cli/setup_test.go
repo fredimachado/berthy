@@ -375,20 +375,21 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		name    string
 		args    []string
 		host    string
+		server  string // the manifest's key of the target, which setup writes to agent.json
 		local   bool
 		problem string
 		exit    int
 	}{
-		{name: "environment overlay", host: "ops@p5"},
-		{name: "base", args: []string{"--manifest-dir", baseOnly}, host: "ops@base"},
+		{name: "environment overlay", host: "ops@p5", server: "pg"},
+		{name: "base", args: []string{"--manifest-dir", baseOnly}, host: "ops@base", server: "pg"},
 		{name: "override", args: []string{"--host", "ops@replacement"}, host: "ops@replacement"},
 		{name: "local", args: []string{"--local"}, local: true},
 		{name: "explicitly empty host", args: []string{"--host="}, problem: "invalid --host"},
 		{name: "cleared", args: []string{"-e", "cleared"}, problem: "a server in the manifest, or --local"},
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
 		{name: "multiple", args: []string{"--manifest-dir", multi}, problem: "lists servers api1, pg: pass --server NAME"},
-		{name: "named", args: []string{"--manifest-dir", multi, "--server", "api1"}, host: "ops@api1"},
-		{name: "named base", args: []string{"--manifest-dir", multi, "--server", "pg"}, host: "ops@base"},
+		{name: "named", args: []string{"--manifest-dir", multi, "--server", "api1"}, host: "ops@api1", server: "api1"},
+		{name: "named base", args: []string{"--manifest-dir", multi, "--server", "pg"}, host: "ops@base", server: "pg"},
 		{name: "unknown name", args: []string{"--manifest-dir", multi, "--server", "db"}, problem: "has no server \"db\": use one of api1, pg"},
 		{name: "no servers named", args: []string{"-e", "cleared", "--server", "pg"}, problem: "lists no servers"},
 		{name: "server and host", args: []string{"--server", "pg", "--host", "ops@x"}, problem: "only one of --host, --server and --local"},
@@ -409,6 +410,12 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 			}
 			if code != 0 || made[0] != tc.host || made[1] != tc.local {
 				t.Fatalf("exit %d, output %q, error %q, runner %v", code, out, errout, made)
+			}
+			var cliFlags setupCLIFlags
+			fset := setupFlagSet(&cliFlags, io.Discard)
+			f, _, code := parseSetupFlags(append([]string{"--manifest-dir", dir, "--dry-run", "--json"}, tc.args...), io.Discard, fset, &cliFlags)
+			if code != 0 || f.agentServer != tc.server {
+				t.Errorf("exit %d, agent server %q, want %q", code, f.agentServer, tc.server)
 			}
 		})
 	}
