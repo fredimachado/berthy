@@ -104,6 +104,31 @@ func addNote(d *Diagnostic, note string) {
 	}
 }
 
+// dockerHealth is Docker's closed set of health states, with the empty state of a container that has no health check.
+var dockerHealth = map[string]bool{"": true, "starting": true, "healthy": true, "unhealthy": true, "none": true}
+
+// errContainerHidden is the note for a registered server's container error that deploy.PublicMessage refuses.
+const errContainerHidden = "container error not shown"
+
+// remoteDiagnosis reads a container on a registered server, through its node. The node's answer is checked like any
+// input from outside the agent: a health state outside Docker's set becomes "unknown", and a container error that is not
+// a public message becomes a fixed note.
+type remoteDiagnosis struct{ diagnosticEngine }
+
+func (r remoteDiagnosis) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
+	d, err := r.diagnosticEngine.DiagnoseContainer(ctx, id)
+	if err != nil {
+		return d, err
+	}
+	if !dockerHealth[d.Health] {
+		d.Health = "unknown"
+	}
+	if d.Error != "" && !PublicMessage(d.Error) {
+		d.Error = errContainerHidden
+	}
+	return d, nil
+}
+
 // errServerTimedOut refuses a read of a server that has already timed out in the same capture. Its text is the note.
 var errServerTimedOut = errors.New("server timed out")
 
@@ -227,8 +252,9 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 type taskDiagnosticHost func(ctx context.Context, t engine.ServiceTask) (server string, de diagnosticEngine, note string)
 
 // taskDiagnosticHosts reads each task's evidence on the server that runs it. It looks each server's host up once for one
-// capture, and reads it through a stallGuard. A server whose host fails gets its public ServerError text as the note, so
-// it names the server; any other failure the note "container unavailable".
+// capture, and reads it through a stallGuard; a registered server's inspect is checked by remoteDiagnosis. A server whose
+// host fails gets its public ServerError text as the note, so it names the server; any other failure the note
+// "container unavailable".
 func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
 	type found struct {
 		de   diagnosticEngine
@@ -258,6 +284,9 @@ func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
 				f.note = "container unavailable"
 			default:
 				if de, ok := h.(diagnosticEngine); ok {
+					if server != hs.AgentServer() {
+						de = remoteDiagnosis{de}
+					}
 					f.de = &stallGuard{de: de}
 				}
 			}

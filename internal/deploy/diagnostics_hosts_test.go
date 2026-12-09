@@ -128,15 +128,15 @@ func (h slowServer) LogTail(ctx context.Context, id string, _, _ int) (string, b
 	return "slow on b\n", false, nil
 }
 
-// slowServers is diagServers whose server b is slow.
-type slowServers struct {
+// withB is diagServers whose server b is another host.
+type withB struct {
 	diagServers
-	slow slowServer
+	b Host
 }
 
-func (s slowServers) Host(ctx context.Context, name string) (Host, error) {
+func (s withB) Host(ctx context.Context, name string) (Host, error) {
 	if name == "b" {
-		return s.slow, nil
+		return s.b, nil
 	}
 	return s.diagServers.Host(ctx, name)
 }
@@ -165,7 +165,7 @@ func TestDiagnosticsReachTheStoreAfterASlowServerUsedTheBudget(t *testing.T) {
 		for i := uint64(1); i <= 5; i++ {
 			tasks = append(tasks, failedOn(op.ID, "worker-id", "n2", i))
 		}
-		hosts := slowServers{diagServers{a: diagServer{&serverHost{name: "a"}}}, slowServer{&serverHost{name: "b"}, 4 * time.Second}}
+		hosts := withB{diagServers{a: diagServer{&serverHost{name: "a"}}}, slowServer{&serverHost{name: "b"}, 4 * time.Second}}
 		c := &Controller{Store: s, Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: tasks}}
 		started := time.Now()
 		c.recordRolloutFailure(ctx, op.ID, []roleWork{
@@ -193,14 +193,15 @@ func TestDiagnosticsSendAStalledServerNoMoreReads(t *testing.T) {
 	s := openStore(t)
 	synctest.Test(t, func(t *testing.T) {
 		tasks := []engine.ServiceTask{failedOn("op1", "id", "n1", 3), failedOn("op1", "id", "n2", 2), failedOn("op1", "id", "n2", 1)}
-		hosts := slowServers{diagServers{a: diagServer{&serverHost{name: "a"}}}, slowServer{&serverHost{name: "b"}, 0}}
+		b := slowServer{&serverHost{name: "b"}, 0}
+		hosts := withB{diagServers{a: diagServer{&serverHost{name: "a"}}}, b}
 		c := &Controller{Store: s, Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: tasks}}
 		out, _ := c.captureRollout(context.Background(), "op1", []roleWork{{intent: state.Intent{Role: "web", Name: "app-web", ServiceID: "id"}}})
 		byTask := map[string]rolloutDiagnostic{}
 		for _, d := range out {
 			byTask[d.TaskID] = d
 		}
-		if got := hosts.slow.callList(); got != "diagnose c-n2-2" {
+		if got := b.callList(); got != "diagnose c-n2-2" {
 			t.Errorf("b was asked %q, want only the first inspect", got)
 		}
 		if a := byTask["t-n1-3"]; a.Logs != "boom on a\n" {
@@ -213,6 +214,38 @@ func TestDiagnosticsSendAStalledServerNoMoreReads(t *testing.T) {
 			t.Errorf("b's second task notes %q", second.notes)
 		}
 	})
+}
+
+// oddServer is server b whose node answers an inspect with a health state outside Docker's set and an error text no
+// public message allows.
+type oddServer struct{ *serverHost }
+
+func (oddServer) DiagnoseContainer(context.Context, string) (engine.ContainerDiagnosis, error) {
+	return engine.ContainerDiagnosis{State: "exited", ExitCode: 1, Health: "healthy\u202eforged", Error: "open /srv/b/private.key: denied"}, nil
+}
+func (oddServer) LogTail(context.Context, string, int, int) (string, bool, error) {
+	return "odd on b\n", false, nil
+}
+
+// A registered server's inspect is checked before it is stored: a health state outside Docker's set is stored as
+// unknown, and a container error that is no public message as a fixed note.
+func TestDiagnosticsCheckARemoteInspect(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "odd", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := withB{diagServers{a: diagServer{&serverHost{name: "a"}}}, oddServer{&serverHost{name: "b"}}}
+	c := &Controller{Store: s, Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: []engine.ServiceTask{failedOn(op.ID, "id", "n2", 1)}}}
+	c.recordRolloutFailure(ctx, op.ID, []roleWork{{intent: state.Intent{Role: "web", Name: "app-web", ServiceID: "id"}}}, "rollout failed", nil)
+	got := storedDiagnostics(t, s, op.ID)
+	if len(got) != 1 || got[0].Server != "b" || got[0].Logs != "odd on b\n" {
+		t.Fatalf("stored %+v, want b's task with its log tail", got)
+	}
+	if got[0].Health != "unknown" || got[0].Error != "container error not shown" {
+		t.Errorf("stored health %q and error %q, want unknown and the fixed note", got[0].Health, got[0].Error)
+	}
 }
 
 // A task Swarm rejected on a node before it made a container still names that node's server. With no container there
