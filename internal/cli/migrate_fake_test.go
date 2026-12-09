@@ -59,6 +59,7 @@ type fakeMoveAgent struct {
 	foreign    map[string]bool   // a purge keeps these volumes, replaced after the move, and records them foreign
 	onPurge    func()            // runs, under the lock, when a purge clears the move
 	volumesAs  string            // GET handoff leaves "volumes" out when "absent", or answers it null when "null"
+	statusBody string            // GET handoff answers 200 with this raw body instead of the row
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
@@ -187,6 +188,8 @@ func (f *fakeMoveAgent) serve(w http.ResponseWriter, r *http.Request, key string
 	starting := f.row.Phase == "arrived" && f.row.Side == "target" || f.row.Phase == "restoring" && f.row.Side == "source"
 	parts := strings.Split(strings.TrimPrefix(key, r.Method+" "), "/")
 	switch {
+	case key == "GET handoff" && f.statusBody != "":
+		w.Write([]byte(f.statusBody)) //nolint:errcheck // The client reports a broken answer.
 	case key == "GET handoff":
 		out := f.row
 		out.Apps = append([]api.HandoffAppStatus{}, f.row.Apps...)

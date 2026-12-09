@@ -48,27 +48,41 @@ func newCleanupHarness(t *testing.T, last bool) *cleanupHarness {
 		r := &a.row
 		r.Phase, r.Side, r.Attempt, r.From, r.To, r.Completed = "moved", "source", cleanupAttempt, a.addr(), newServer, true
 	})
+	// What kedgr agent handoff-state says; it carries no completion, which the agent shows instead.
+	srv := cleanupServer(t, a.addr(), last, state.Handoff{Phase: state.HandoffMoved, Side: state.HandoffSource, Attempt: cleanupAttempt})
+	a.onPurge = func() { srv.Locked(func(s *setuptest.Server) { s.Handoff.Handoff.Phase = state.HandoffCleared }) }
+	return cleanupHarnessOn(t, srv, a, "http://"+newServer)
+}
+
+// cleanupServer is a server whose agent listens at listen and hosts shop/dev, whose state holds the move h. With last,
+// the environment is the only one it hosts; otherwise a peer stays.
+func cleanupServer(t *testing.T, listen string, last bool, h state.Handoff) *setuptest.Server {
+	t.Helper()
 	hosted := []agent.Hosted{{Project: "shop", Environment: "dev", StateDir: "/var/lib/kedgr/environments/shop/dev/state",
 		KeyFile: "/var/lib/kedgr/environments/shop/dev/key", Tokens: []agent.Token{{Digest: strings.Repeat("a", 64), Scope: "admin"}}}}
 	if !last {
 		hosted = append(hosted, agent.Hosted{Project: "peer", Environment: "dev", StateDir: "/peer/state", KeyFile: "/peer/key",
 			Tokens: []agent.Token{{Digest: strings.Repeat("b", 64), Scope: "admin"}}})
 	}
-	raw, err := json.Marshal(agent.File{Listen: a.addr(), Cluster: agent.ClusterConfig{StateDir: "/var/lib/kedgr/cluster/state",
+	raw, err := json.Marshal(agent.File{Listen: listen, Cluster: agent.ClusterConfig{StateDir: "/var/lib/kedgr/cluster/state",
 		KeyFile: "/var/lib/kedgr/cluster/key"}, Environments: hosted})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// What kedgr agent handoff-state says; it carries no completion, which the agent shows instead.
-	probe := state.HandoffProbe{HasRow: true, KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}, Handoff: state.Handoff{
-		Phase: state.HandoffMoved, Side: state.HandoffSource, Attempt: cleanupAttempt}}
+	probe := state.HandoffProbe{HasRow: true, KeyID: "c42f09266aabacab", Tokens: []state.FileToken{}, Handoff: h}
 	srv := setuptest.NewServer(t, append(raw, '\n'), probe)
 	if !last {
 		srv.Peers = [][2]string{{"/peer/state", "/peer/key"}}
 	}
-	a.onPurge = func() { srv.Locked(func(s *setuptest.Server) { s.Handoff.Handoff.Phase = state.HandoffCleared }) }
+	return srv
+}
+
+// cleanupHarnessOn is kedgr migrate --cleanup against srv, reached as ops@old, whose agent is a, with a local CLI entry
+// that names url.
+func cleanupHarnessOn(t *testing.T, srv *setuptest.Server, a *fakeMoveAgent, url string) *cleanupHarness {
+	t.Helper()
 	h := &cleanupHarness{t: t, srv: srv, agent: a, config: filepath.Join(t.TempDir(), "config.json"), dir: t.TempDir()}
-	h.entry("http://" + newServer)
+	h.entry(url)
 	t.Setenv("CLEANUP_TOKEN", "secret-token")
 
 	runner, build, home, input, tokens := newSetupRunner, setupBuild, KeyHome, hiddenInput, agentclient.TokenStore
@@ -160,8 +174,20 @@ func failure(r migrateReport) string {
 	return ""
 }
 
-// converged checks that the copy is gone: no record, no state, and the configuration and service as the path leaves them.
+// converged checks that the copy is gone and the move cleared on the agent.
 func (h *cleanupHarness) converged(last bool) {
+	h.t.Helper()
+	h.serverConverged(last)
+	h.agent.locked(func() {
+		if h.agent.row.Phase != "cleared" {
+			h.t.Fatalf("the move was not cleared: %+v", h.agent.row)
+		}
+	})
+}
+
+// serverConverged checks that the copy is gone: no record, no state, and the configuration and service as the path leaves
+// them.
+func (h *cleanupHarness) serverConverged(last bool) {
 	h.t.Helper()
 	h.srv.Locked(func(s *setuptest.Server) {
 		if s.RemovalRecord != nil || s.DecomRecord != nil || s.StateDB || s.StateID != "" || s.KeyID != "" {
@@ -179,11 +205,6 @@ func (h *cleanupHarness) converged(last bool) {
 		}
 		if len(cfg.Environments) != 1 || cfg.Environments[0].Project != "peer" || !s.Active || s.Guard != "confirmed" {
 			h.t.Fatalf("after the removal: config %s, active %v, guard %q", s.Config, s.Active, s.Guard)
-		}
-	})
-	h.agent.locked(func() {
-		if h.agent.row.Phase != "cleared" {
-			h.t.Fatalf("the move was not cleared: %+v", h.agent.row)
 		}
 	})
 }
