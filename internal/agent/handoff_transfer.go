@@ -229,7 +229,7 @@ func (rt *routeRuntime) archiver() *backup.Archiver {
 	if rt.backups == nil || rt.backups.Runner == nil {
 		return nil
 	}
-	return rt.backups.Runner.Archiver
+	return rt.backups.agent
 }
 
 // writeHandoffStepError answers a store step of a move that failed: the move's refusal, a conflict, or unavailable state.

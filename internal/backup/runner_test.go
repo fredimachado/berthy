@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"kedgr/internal/engine"
 	"kedgr/internal/jobs"
 	"kedgr/internal/logctx"
 	"kedgr/internal/manifest"
@@ -176,6 +177,14 @@ type rig struct {
 	jobs   *fakeJobs
 	m      manifest.Manifest
 	clock  time.Time
+	arch   *Archiver // what archiverFor answers for every backup
+	asked  []string  // the backups archiverFor was asked for, by app and volume
+}
+
+// archiverFor is the rig's Runner.ArchiverFor: its one Archiver, whatever the backup.
+func (g *rig) archiverFor(_ context.Context, _ manifest.Manifest, b manifest.Backup) (*Archiver, error) {
+	g.asked = append(g.asked, b.App+"/"+b.Volume)
+	return g.arch, nil
 }
 
 func openState(t *testing.T) *state.Store { return openStateEnv(t, "prod") }
@@ -210,7 +219,7 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	g := &rig{t: t, docker: newFakeDocker(), objs: newMemStore(), st: openState(t), jobs: &fakeJobs{run: state.JobRun{ID: 1, Status: "succeeded"}}, clock: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)}
 	g.docker.volumes["files_uploads"] = nil
-	arch, _ := newArchiver(g.docker)
+	g.arch, _ = newArchiver(g.docker)
 	g.m = manifest.Manifest{
 		Project: "demo",
 		Apps:    map[string]manifest.App{"files": {Kind: "compose"}},
@@ -222,10 +231,10 @@ func newRig(t *testing.T) *rig {
 		},
 	}
 	g.runner = &Runner{
-		Store:    g.st,
-		Archiver: arch,
-		Objects:  func(context.Context, manifest.Destination) (objectstore.Store, error) { return g.objs, nil },
-		Jobs:     g.jobs,
+		Store:       g.st,
+		ArchiverFor: g.archiverFor,
+		Objects:     func(context.Context, manifest.Destination) (objectstore.Store, error) { return g.objs, nil },
+		Jobs:        g.jobs,
 		Resolve: func(_ context.Context, _ manifest.Manifest, b manifest.Backup) (string, error) {
 			if b.Volume == "uploads" {
 				return "files_uploads", nil
@@ -327,7 +336,7 @@ func TestRunRecordsTheArchiveSummary(t *testing.T) {
 			g.archive("archive bytes")
 			g.docker.stderr = c.stderr
 			var journal bytes.Buffer
-			g.runner.Archiver.Log = slog.New(slog.NewJSONHandler(&journal, nil))
+			g.arch.Log = slog.New(slog.NewJSONHandler(&journal, nil))
 
 			res := g.run("uploads")
 			for _, run := range []state.BackupRun{res.Run, g.lastRun("uploads")} {
@@ -425,7 +434,7 @@ func TestBackupHookFailureKeepsOperationIdentity(t *testing.T) {
 			g.docker.stderr = privateStderr
 			var output bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&output, nil)).With("project", "demo", "environment", "prod")
-			g.runner.Archiver.Log = logger
+			g.arch.Log = logger
 			ctx := t.Context()
 			if trigger == "hook" {
 				ctx = logctx.With(ctx, logger.With("operation_id", "deploy-7", "operation_kind", "deploy", "actor", "admin"))
@@ -798,8 +807,7 @@ func TestRestoreFillsANewVolumeFromTheArchive(t *testing.T) {
 // fresh gives the runner a new fake Docker, as a restore sees one after the backup's helper has gone.
 func fresh(g *rig, _ string) *fakeDocker {
 	d := newFakeDocker()
-	arch, _ := newArchiver(d)
-	g.runner.Archiver = arch
+	g.arch, _ = newArchiver(d)
 	return d
 }
 
@@ -1083,7 +1091,7 @@ func TestTwoEnvironmentsWithOnePrefixNeverWriteOneArchiveKey(t *testing.T) {
 	stage := openStateEnv(t, "stage")
 	arch, _ := newArchiver(g.docker)
 	other := &Runner{
-		Store: stage, Archiver: arch, Objects: g.runner.Objects, Jobs: g.jobs, Resolve: g.runner.Resolve,
+		Store: stage, ArchiverFor: func(context.Context, manifest.Manifest, manifest.Backup) (*Archiver, error) { return arch, nil }, Objects: g.runner.Objects, Jobs: g.jobs, Resolve: g.runner.Resolve,
 		Project: "demo", Env: "stage", Now: func() time.Time { return fixed },
 	}
 	g.archive("stage-body")
@@ -1125,4 +1133,53 @@ func TestSidecarFormatNamesAreFrozen(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The Runner asks ArchiverFor once per run, for the run's own backup, and uses its Archiver for every Docker call: the
+// archive of a backup, and the target check and the new volume of a restore (4d, S35-11). A server that cannot be used
+// refuses with its text: a backup records no run and starts no container, a check and a restore return the server's error.
+func TestRunnerUsesTheArchiverOfTheVolumesServer(t *testing.T) {
+	g := newRig(t)
+	g.archive("the-archive-bytes")
+	res := g.run("uploads")
+	if !slices.Equal(g.asked, []string{"files/uploads"}) {
+		t.Fatalf("a backup asked for %q, want files/uploads once", g.asked)
+	}
+	g.asked = nil
+	g.docker = fresh(g, "restore")
+	if _, err := g.runner.Check(context.Background(), g.m, res.Key, "restored-1"); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if err := g.runner.Restore(context.Background(), g.m, res.Key, "restored-1", "op-1"); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if !slices.Equal(g.asked, []string{"files/uploads", "files/uploads"}) {
+		t.Fatalf("a check and a restore asked for %q, want files/uploads each", g.asked)
+	}
+	if _, ok := g.docker.volumes["restored-1"]; !ok {
+		t.Fatal("the restore did not make its volume through the Archiver it was given")
+	}
+
+	unreachable := &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+	g.runner.ArchiverFor = func(context.Context, manifest.Manifest, manifest.Backup) (*Archiver, error) { return nil, unreachable }
+	before, err := g.st.BackupRuns(context.Background(), "uploads", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.runner.Run(context.Background(), g.m, "uploads", "manual"); err == nil || err.Error() != "backup uploads: server b is unreachable" {
+		t.Errorf("backup: %v, want the server's refusal", err)
+	}
+	if after, err := g.st.BackupRuns(context.Background(), "uploads", 10); err != nil || len(after) != len(before) {
+		t.Errorf("runs %d after a refused backup, want %d (%v)", len(after), len(before), err)
+	}
+	if _, err := g.runner.Check(context.Background(), g.m, res.Key, "restored-2"); !errors.Is(err, unreachable) {
+		t.Errorf("check: %v, want the server's error", err)
+	}
+	if err := g.runner.Restore(context.Background(), g.m, res.Key, "restored-2", "op-2"); !errors.Is(err, unreachable) {
+		t.Errorf("restore: %v, want the server's error", err)
+	}
+	if _, ok := g.docker.volumes["restored-2"]; ok {
+		t.Error("a restore whose server cannot be used made its volume")
+	}
+	g.docker.assertNoContainerLeft(t)
 }

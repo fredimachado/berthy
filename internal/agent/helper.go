@@ -64,6 +64,13 @@ var (
 	}
 )
 
+// helperImageHost is the part of a server's Docker host that holds the helper image: the backup containers run from it on
+// the server whose volume they read or fill (4d, S35-11).
+type helperImageHost interface {
+	InspectImage(ctx context.Context, ref string) (engine.Image, error)
+	ImportImage(ctx context.Context, repo, tag string, changes []string, archive []byte) error
+}
+
 // helperCluster is the part of the Swarm API the helper uses: it checks the shared network.
 type helperCluster interface {
 	InspectNetwork(ctx context.Context, name string) (engine.Network, error)
@@ -389,11 +396,17 @@ func (m *helperManager) networkID(ctx context.Context, name string) (string, err
 // its reference. The backup containers run from it: it holds the agent's binary alone, and each of them overrides its
 // entrypoint and user. It creates no container. Pruning of old helper images skips the image of any container.
 func (m *helperManager) Image(ctx context.Context) (string, error) {
+	return m.ImageOn(ctx, m.host)
+}
+
+// ImageOn is Image on host, another server's Docker or the agent's own: a backup's helper runs on the server of its
+// volume, which gets the image from the agent's binary as the agent's own server does.
+func (m *helperManager) ImageOn(ctx context.Context, host helperImageHost) (string, error) {
 	bin, err := m.preflight()
 	if err != nil {
 		return "", err
 	}
-	if _, err = m.image(ctx, bin); err != nil {
+	if _, err = imageOn(ctx, host, bin); err != nil {
 		return "", err
 	}
 	return helperRepo + ":" + bin.tag(), nil
@@ -401,12 +414,18 @@ func (m *helperManager) Image(ctx context.Context) (string, error) {
 
 var imageMu sync.Mutex
 
-// image returns the helper image for bin, importing it from the agent's binary when Docker does not have it.
+// image returns the helper image for bin on the agent's server, importing it from the agent's binary when Docker does
+// not have it.
 func (m *helperManager) image(ctx context.Context, bin helperBinary) (engine.Image, error) {
+	return imageOn(ctx, m.host, bin)
+}
+
+// imageOn is image on host.
+func imageOn(ctx context.Context, host helperImageHost, bin helperBinary) (engine.Image, error) {
 	imageMu.Lock()
 	defer imageMu.Unlock()
 	ref := helperRepo + ":" + bin.tag()
-	img, err := m.host.InspectImage(ctx, ref)
+	img, err := host.InspectImage(ctx, ref)
 	if err == nil {
 		return img, nil
 	}
@@ -421,10 +440,10 @@ func (m *helperManager) image(ctx context.Context, bin helperBinary) (engine.Ima
 	if err != nil {
 		return engine.Image{}, helperUnavailable("image archive failed")
 	}
-	if err = m.host.ImportImage(ctx, helperRepo, bin.tag(), helperChanges, archive); err != nil {
+	if err = host.ImportImage(ctx, helperRepo, bin.tag(), helperChanges, archive); err != nil {
 		return engine.Image{}, helperUnavailable("image import failed")
 	}
-	img, err = m.host.InspectImage(ctx, ref)
+	img, err = host.InspectImage(ctx, ref)
 	if err != nil {
 		return engine.Image{}, helperUnavailable("image unavailable")
 	}

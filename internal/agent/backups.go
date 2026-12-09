@@ -34,7 +34,13 @@ type Backups struct {
 	StateScheduler *statebackup.Scheduler
 
 	store *state.Store
-	log   func(string)
+	d     *deploy.Controller
+	// agent is the Archiver of the agent's own server: the template of every server's Archiver (archiverOn), and the
+	// handoff's until it moves to SoleHost (§2.7).
+	agent *backup.Archiver
+	// imageOn imports the helper image on a server's Docker and returns its reference. Nil keeps agent's Image, as tests do.
+	imageOn func(ctx context.Context, host helperImageHost) (string, error)
+	log     func(string)
 	// newStore builds an object store client. It is objectstore.New except in tests.
 	newStore func(objectstore.Config) (objectstore.Store, error)
 
@@ -47,10 +53,10 @@ type Backups struct {
 }
 
 // NewBackups returns the backups of an agent with state and Docker, or nil for an agent without either. sched runs a backup's
-// before job and may be nil. image provides the helper image of the archive and restore containers. It also gives the
-// controller the means to restore, so the restore operation is available. log receives operational messages, which never
-// contain secrets.
-func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Scheduler, image func(context.Context) (string, error), log *slog.Logger) *Backups {
+// before job and may be nil. image imports the helper image of the archive and restore containers on a server's Docker,
+// the server whose volume a run reads or fills. It also gives the controller the means to restore, so the restore
+// operation is available. log receives operational messages, which never contain secrets.
+func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Scheduler, image func(context.Context, helperImageHost) (string, error), log *slog.Logger) *Backups {
 	if e == nil || d == nil || d.Store == nil {
 		return nil
 	}
@@ -62,19 +68,25 @@ func NewBackups(c Config, e *engine.Engine, d *deploy.Controller, sched *jobs.Sc
 	if sched != nil {
 		holder = sched
 	}
-	arch := &backup.Archiver{Engine: host, Image: image, Project: c.Project, Env: c.Environment, Log: log}
-	return newBackups(c.Environment, d, arch, holder, log)
+	arch := &backup.Archiver{Engine: host, Project: c.Project, Env: c.Environment, Log: log}
+	if image != nil {
+		arch.Image = func(ctx context.Context) (string, error) { return image(ctx, host) }
+	}
+	b := newBackups(c.Environment, d, arch, holder, log)
+	b.imageOn = image
+	return b
 }
 
+// newBackups is NewBackups with arch, the agent's own server's Archiver, which every server's Archiver copies.
 func newBackups(env string, d *deploy.Controller, arch *backup.Archiver, holder backup.JobHolder, log *slog.Logger) *Backups {
 	sink := infoSink(log)
-	b := &Backups{store: d.Store, log: sink, newStore: objectstore.New}
+	b := &Backups{store: d.Store, d: d, agent: arch, log: sink, newStore: objectstore.New}
 	b.Runner = &backup.Runner{
-		Store:    d.Store,
-		Archiver: arch,
-		Objects:  b.objects,
-		Jobs:     holder,
-		Commands: d,
+		Store:       d.Store,
+		ArchiverFor: b.archiverFor,
+		Objects:     b.objects,
+		Jobs:        holder,
+		Commands:    d,
 		Resolve: func(ctx context.Context, m manifest.Manifest, bk manifest.Backup) (string, error) {
 			return resolveVolume(ctx, d, m, bk)
 		},
@@ -103,6 +115,39 @@ func newBackups(env string, d *deploy.Controller, arch *backup.Archiver, holder 
 		Log:      sink,
 	}
 	return b
+}
+
+// errArchiveHost is a server whose Host cannot run the archiver's containers.
+var errArchiveHost = errors.New("volume server cannot archive")
+
+// archiverFor is the Archiver of the server that holds the volume backup bk names in m (4d, S35-11): the Compose app's
+// server, or the server of the image app's role that mounts the volume. A failed lookup is returned as it is.
+func (b *Backups) archiverFor(ctx context.Context, m manifest.Manifest, bk manifest.Backup) (*backup.Archiver, error) {
+	h, err := b.d.BackupHost(ctx, m, bk)
+	if err != nil {
+		return nil, err
+	}
+	host, ok := h.(backup.ArchiverEngine)
+	if !ok {
+		return nil, errArchiveHost
+	}
+	return b.archiverOn(host), nil
+}
+
+// archiverOn is the Archiver of a server's Docker: the agent's own, with host's Docker and the helper image imported there.
+func (b *Backups) archiverOn(host backup.ArchiverEngine) *backup.Archiver {
+	a := *b.agent
+	a.Engine = host
+	if b.imageOn != nil {
+		a.Image = func(ctx context.Context) (string, error) {
+			h, ok := host.(helperImageHost)
+			if !ok {
+				return "", errors.New("helper image unavailable")
+			}
+			return b.imageOn(ctx, h)
+		}
+	}
+	return &a
 }
 
 // objects builds the client of a destination from its credentials in the secret store. A secret that is missing, belongs to
@@ -202,9 +247,30 @@ func (b *Backups) cleanup(ctx context.Context) {
 	} else if n > 0 {
 		b.logf("backups: %d run(s) were interrupted by an agent restart and are recorded as failed", n)
 	}
-	// A killed agent leaves its archive or restore container running. No run of this process has started one yet.
-	if _, err := b.Runner.Archiver.RemoveLeftovers(ctx); err != nil {
-		b.logf("backups: cannot remove leftover helper containers: %v", err)
+	// A killed agent leaves its archive or restore container running, on the server of the volume it read or filled. No
+	// run of this process has started one yet.
+	b.sweepHelpers(ctx)
+}
+
+// sweepHelpers removes the leftover helper containers on every server (4d, S35-11). A server whose Host cannot be looked
+// up keeps them until a later start; it gets one fixed log line, and the others are still swept.
+func (b *Backups) sweepHelpers(ctx context.Context) {
+	hosts, unreachable, err := b.d.EveryServerHost(ctx)
+	if err != nil {
+		b.logf("backups: cannot list the servers to remove leftover helper containers")
+		return
+	}
+	for _, server := range unreachable {
+		b.logf("backups: server %s is unreachable; its leftover helper containers stay", server)
+	}
+	for _, h := range hosts {
+		host, ok := h.Host.(backup.ArchiverEngine)
+		if !ok {
+			continue
+		}
+		if _, err := b.archiverOn(host).RemoveLeftovers(ctx); err != nil {
+			b.logf("backups: cannot remove leftover helper containers on server %s", h.Server)
+		}
 	}
 }
 

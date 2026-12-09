@@ -733,7 +733,8 @@ func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
 	docker.inventory = []engine.InventoryContainer{
 		{ID: "left-archive", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "archive"}},
 	}
-	r.backups.Runner.Archiver.Engine = docker
+	r.backups.agent.Engine = docker
+	useServers(r.deployment, map[string]*fakeArchiveEngine{"a": docker}, nil)
 	if err := r.Start(context.Background()); err != nil {
 		r.Close()
 		t.Fatal(err)

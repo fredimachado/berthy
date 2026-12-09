@@ -1,0 +1,229 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
+)
+
+// archiveCluster is a cluster whose nodes are n-SERVER, one for each server, ready and active.
+type archiveCluster struct {
+	engine.Cluster
+	servers []string
+}
+
+func (c archiveCluster) Nodes(context.Context) ([]engine.Node, error) {
+	var nodes []engine.Node
+	for _, s := range c.servers {
+		nodes = append(nodes, engine.Node{ID: "n-" + s, Hostname: s, State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": s}})
+	}
+	return nodes, nil
+}
+
+// archiveServer is one server's Docker for the archiver: a fakeArchiveEngine, and the deploy Host methods it never uses.
+type archiveServer struct{ *fakeArchiveEngine }
+
+func (archiveServer) ResolveImage(context.Context, string, *engine.RegistryAuth) (string, error) {
+	return "", nil
+}
+func (archiveServer) PullImage(context.Context, string, *engine.RegistryAuth) error { return nil }
+func (archiveServer) InspectImage(context.Context, string) (engine.Image, error) {
+	return engine.Image{}, nil
+}
+func (archiveServer) InspectContainerHealth(context.Context, string) (string, error)      { return "", nil }
+func (archiveServer) ImportImage(context.Context, string, string, []string, []byte) error { return nil }
+
+// archiveServers is the Hosts of servers by name, the agent's first; a server in down cannot be reached.
+type archiveServers struct {
+	agent string
+	by    map[string]*fakeArchiveEngine
+	mu    *sync.Mutex
+	down  map[string]bool
+}
+
+func (h archiveServers) Host(_ context.Context, server string) (deploy.Host, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.down[server] {
+		return nil, &engine.ServerError{Server: server, Fault: engine.ServerUnreachable}
+	}
+	f, ok := h.by[server]
+	if !ok {
+		return nil, &engine.UnknownServerError{Server: server}
+	}
+	return archiveServer{f}, nil
+}
+func (h archiveServers) Servers(context.Context) ([]string, error) {
+	return slices.Sorted(func(yield func(string) bool) {
+		for s := range h.by {
+			if !yield(s) {
+				return
+			}
+		}
+	}), nil
+}
+func (h archiveServers) AgentServer() string { return h.agent }
+func (h archiveServers) ServerOf(_ context.Context, node string) (string, error) {
+	return strings.TrimPrefix(node, "n-"), nil
+}
+
+// useServers gives ctrl a cluster of the servers in by, a the agent's, each with its fake Docker.
+func useServers(ctrl *deploy.Controller, by map[string]*fakeArchiveEngine, down map[string]bool) {
+	servers := slices.Sorted(func(yield func(string) bool) {
+		for s := range by {
+			if !yield(s) {
+				return
+			}
+		}
+	})
+	ctrl.Engine = archiveCluster{servers: servers}
+	ctrl.Hosts = archiveServers{agent: "a", by: by, mu: &sync.Mutex{}, down: down}
+}
+
+// placedBackupManifest is backupManifest with servers a and b, the Compose app files and api's web role placed on b.
+func placedBackupManifest(endpoint string) string {
+	m := strings.Replace(backupManifest(endpoint), `"project":"demo",`, `"project":"demo","servers":{"a":{"ssh":"ops@a"},"b":{"ssh":"ops@b"}},`, 1)
+	m = strings.Replace(m, `"roles":{"web":{"volumes":["uploads:/data","cache:/cache:ro"]}}`, `"roles":{"web":{"placement":{"server":"b"},"volumes":["uploads:/data","cache:/cache:ro"]}}`, 1)
+	return strings.Replace(m, `"files":{"kind":"compose","file":"files/compose.yaml"}`, `"files":{"kind":"compose","file":"files/compose.yaml","placement":{"server":"b"}}`, 1)
+}
+
+// A backup reads its volume on the server that holds it, and a restore fills its new volume there: the Compose app's
+// server for a Compose volume, the role's server for an image app's volume (4d, S35-11). The agent's own server gets no
+// archiver call. When that server cannot be reached, the backup is refused with its text and nothing runs anywhere.
+func TestBackupArchivesOnTheVolumesServer(t *testing.T) {
+	g := newBackupRig(t)
+	a, b := g.docker, newFakeArchiveEngine()
+	b.volumes["demo-lab_uploads"] = "uploads-on-b"
+	b.volumes["files_docs"] = "docs-on-b"
+	down := map[string]bool{}
+	useServers(g.ctrl, map[string]*fakeArchiveEngine{"a": a, "b": b}, down)
+	placed := placedBackupManifest(g.url)
+	recordAppRelease(t, g.store, "r-api-b", "api", placed)
+	recordAppRelease(t, g.store, "r-files-b", "files", placed)
+	// The helper image is imported on the server the helper runs on.
+	var imported []*fakeArchiveEngine
+	g.backups.imageOn = func(_ context.Context, h helperImageHost) (string, error) {
+		imported = append(imported, h.(archiveServer).fakeArchiveEngine)
+		return "kedgr-helper:aabbccddeeff", nil
+	}
+	keys := map[string]string{}
+	for _, name := range []string{"uploads", "docs"} {
+		run := g.run(name)
+		if run.Status != "succeeded" {
+			t.Fatalf("backup %s: %+v", name, run)
+		}
+		keys[name] = run.Key
+	}
+	if got := slices.Sorted(slices.Values(b.archived)); !slices.Equal(got, []string{"demo-lab_uploads", "files_docs"}) {
+		t.Errorf("b archived %q, want both volumes", got)
+	}
+	if len(a.archived) != 0 || len(a.containers) != 0 {
+		t.Errorf("the agent's server archived %q with containers %v", a.archived, a.containers)
+	}
+	for _, f := range imported {
+		if f != b {
+			t.Error("the helper image was imported on a server other than b")
+		}
+	}
+	var m manifest.Manifest
+	if err := json.Unmarshal([]byte(placed), &m); err != nil {
+		t.Fatal(err)
+	}
+	for name, into := range map[string]string{"uploads": "restored-uploads", "docs": "restored-docs"} {
+		if err := g.backups.Runner.Restore(context.Background(), m, keys[name], into, "op-"+name); err != nil {
+			t.Fatalf("restore %s: %v", name, err)
+		}
+		if !b.has(into) || a.has(into) {
+			t.Errorf("restore %s made its volume on b %t, on the agent's server %t; want b only", name, b.has(into), a.has(into))
+		}
+		if fed := b.fed[into]; fed == "" {
+			t.Errorf("restore %s fed nothing on b", name)
+		}
+	}
+	if len(imported) != 4 {
+		t.Errorf("the helper image was asked for %d times, want once for each of 2 backups and 2 restores", len(imported))
+	}
+	if _, err := g.backups.Runner.Check(context.Background(), m, keys["uploads"], "demo-lab_uploads"); err != backup.ErrVolumeExists {
+		t.Errorf("check into a volume b holds: %v, want %v", err, backup.ErrVolumeExists)
+	}
+
+	down["b"] = true
+	before := len(b.archived) + len(a.archived)
+	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
+	if w.Code == 202 || !strings.Contains(w.Body.String(), "backup uploads: server b is unreachable") {
+		t.Errorf("backup with b down: %d %s, want the server's refusal", w.Code, w.Body.String())
+	}
+	if _, err := g.backups.Runner.Check(context.Background(), m, keys["uploads"], "restored-2"); err == nil || err.Error() != "server b is unreachable" {
+		t.Errorf("check with b down: %v, want the server's text", err)
+	}
+	if after := len(b.archived) + len(a.archived); after != before || a.has("restored-2") || b.has("restored-2") {
+		t.Errorf("with b down a call ran: %d archives, was %d", after, before)
+	}
+}
+
+// Start removes the leftover helper containers of a killed agent on every server, not only the agent's own (4d,
+// S35-11): a killed archive on b leaves its helper on b. A server that cannot be reached gets one fixed log line and is
+// skipped; the others are still swept.
+func TestBackupCleanupSweepsEveryHost(t *testing.T) {
+	leftover := func(id string) []engine.InventoryContainer {
+		return []engine.InventoryContainer{{ID: id, State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "archive"}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		down  map[string]bool
+		swept map[string][]string // removed containers by server
+		logs  []string
+	}{
+		{"every server answers", nil, map[string][]string{"a": {"left-a"}, "b": {"left-b"}}, nil},
+		{"b cannot be reached", map[string]bool{"b": true}, map[string][]string{"a": {"left-a"}, "b": nil},
+			[]string{"backups: server b is unreachable; its leftover helper containers stay"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openIngressStoreWithOpener(t, state.OpenForTest)
+			a, b := newFakeArchiveEngine(), newFakeArchiveEngine()
+			a.inventory, b.inventory = leftover("left-a"), leftover("left-b")
+			ctrl := &deploy.Controller{Store: s, Project: "demo", Environment: "lab", StateDir: t.TempDir()}
+			useServers(ctrl, map[string]*fakeArchiveEngine{"a": a, "b": b}, tc.down)
+			var mu sync.Mutex
+			var logged []string
+			bk := newBackups("lab", ctrl, &backup.Archiver{Engine: a, Project: "demo", Env: "lab"}, nil, nil)
+			bk.log = func(s string) {
+				mu.Lock()
+				defer mu.Unlock()
+				logged = append(logged, s)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a failure-only watchdog
+			defer cancel()
+			bk.cleanup(ctx)
+			for server, f := range map[string]*fakeArchiveEngine{"a": a, "b": b} {
+				f.mu.Lock()
+				removed := slices.Clone(f.removedC)
+				f.mu.Unlock()
+				if !slices.Equal(removed, tc.swept[server]) {
+					t.Errorf("removed on %s: %q, want %q", server, removed, tc.swept[server])
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			var servers []string
+			for _, l := range logged {
+				if strings.Contains(l, "server") || strings.Contains(l, "helper") {
+					servers = append(servers, l)
+				}
+			}
+			if !slices.Equal(servers, tc.logs) {
+				t.Errorf("logged %q, want %q", servers, tc.logs)
+			}
+		})
+	}
+}

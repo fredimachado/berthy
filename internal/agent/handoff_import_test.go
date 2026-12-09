@@ -450,7 +450,7 @@ func newTargetHost(t *testing.T) *targetHost {
 		t.Fatal(err)
 	}
 	r.deployment.Hosts = hostOf(hostTransferEngine{Host: agentHost, docker: docker})
-	r.backups.Runner.Archiver = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
+	r.backups.agent = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
 	if err = host.Start(ctx); err != nil {
 		host.Close()
 		t.Fatal(err)

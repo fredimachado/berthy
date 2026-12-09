@@ -63,7 +63,8 @@ func restoreRefusal(err error, fallback Refusal) Refusal {
 		return errRestoreDecrypt
 	case errors.Is(err, backup.ErrChecksumMismatch):
 		return errRestoreChecksum
-	case errors.As(err, &r) && backup.PublicRefusal(string(r)):
+	case errors.As(err, &r) && PublicMessage(string(r)):
+		// A refusal of the backup package that holds no names, or the volume's server's text (BackupHost).
 		return Refusal(r)
 	}
 	return fallback

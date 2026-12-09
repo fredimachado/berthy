@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"kedgr/internal/backup"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 )
@@ -217,6 +218,46 @@ func (c *Controller) volumeHost(ctx context.Context, m manifest.Manifest, volume
 		return c.placedHost(ctx, nil, manifest.Anywhere{})
 	}
 	return c.placedHost(ctx, func(pc placementView) (Host, string, error) { return pc.serverHost(ctx, on.Server) }, on)
+}
+
+// BackupHost is the Host of the server that holds the volume backup b names in m (4d, S35-11): appHost's for a Compose
+// app, whose project's volumes are its server's, and volumeHost's for an image app's volume. A backup archives the
+// volume there and a restore fills a new volume there. A refusal of the lookup, with its 4b text, is a backup.Refusal,
+// which the backup shows; any other failure is returned as it is.
+func (c *Controller) BackupHost(ctx context.Context, m manifest.Manifest, b manifest.Backup) (Host, error) {
+	var h Host
+	var err error
+	if app, ok := m.Apps[b.App]; ok && app.Kind == "compose" {
+		h, _, err = c.appHost(ctx, m, b.App)
+	} else {
+		h, _, err = c.volumeHost(ctx, m, b.Volume)
+	}
+	if err != nil && PublicMessage(err.Error()) {
+		return nil, backup.Refusal(err.Error())
+	}
+	return h, err
+}
+
+// ServerHost is one server's Host, by the server's name.
+type ServerHost struct {
+	Server string
+	Host   Host
+}
+
+// EveryServerHost is everyHost for the agent's routes: every server of a node with a kedgr registration and its Host,
+// the agent's server first. unreachable names, sorted, the servers whose Host could not be looked up.
+func (c *Controller) EveryServerHost(ctx context.Context) (hosts []ServerHost, unreachable []string, err error) {
+	targets, faults, err := c.everyHost(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, t := range targets {
+		hosts = append(hosts, ServerHost{Server: t.server, Host: t.Host})
+	}
+	for _, f := range faults {
+		unreachable = append(unreachable, f.server)
+	}
+	return hosts, unreachable, nil
 }
 
 // placedHost is the Host find picks from the operation's view, or the agent's server's, which needs no view, when where

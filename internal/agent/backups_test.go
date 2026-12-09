@@ -292,6 +292,7 @@ func newBackupRigWithOpener(t *testing.T, open func(string, string, string) (*st
 	recordAppRelease(t, s, "r-api", "api", backupManifest(srv.URL))
 	recordAppRelease(t, s, "r-files", "files", backupManifest(srv.URL))
 	g.ctrl = &deploy.Controller{Store: s, Project: "demo", Environment: "lab", Compose: g.compose, StateDir: t.TempDir()}
+	useServers(g.ctrl, map[string]*fakeArchiveEngine{"a": g.docker}, nil)
 	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:aabbccddeeff", nil }, Project: "demo", Env: "lab"}
 	g.backups = newBackups("lab", g.ctrl, arch, nil, nil)
 	g.ctx, g.cancel = context.WithCancel(context.Background())
