@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -489,34 +490,37 @@ func (c *Controller) RemoveOrphanSessions(ctx context.Context) error {
 	}
 	var failed error
 	for _, s := range servers {
+		// A server's fault is logged with fixed text, and with the server's name only when it has a server name's form.
+		log := logctx.From(ctx, c.Log)
+		if resolvedServer.MatchString(s) {
+			log = log.With("server", s)
+		}
 		h, err := hs.Host(ctx, s)
 		var fault *engine.ServerError
 		switch {
 		case errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered:
 			continue
 		case err != nil:
-			log := logctx.From(ctx, c.Log)
-			if resolvedServer.MatchString(s) {
-				log = log.With("server", s)
-			}
 			log.WarnContext(ctx, "session cleanup skipped a server that cannot answer")
 			continue
 		}
-		if err := c.removeOrphans(ctx, h); err != nil {
+		if err := c.removeOrphans(ctx, h, log); err != nil {
 			failed = err
 		}
 	}
 	return failed
 }
 
-// removeOrphans removes this environment's session and command containers on one server.
-func (c *Controller) removeOrphans(ctx context.Context, h Host) error {
+// removeOrphans removes this environment's session and command containers on one server. A container list that fails
+// is logged on log, the server's.
+func (c *Controller) removeOrphans(ctx context.Context, h Host, log *slog.Logger) error {
 	e, ok := h.(orphanEngine)
 	if !ok {
 		return errors.New("session cleanup unavailable")
 	}
 	containers, err := e.InventoryContainers(ctx)
 	if err != nil {
+		log.WarnContext(ctx, "session cleanup could not list a server's containers")
 		return errors.New("session cleanup unavailable")
 	}
 	var failed error
