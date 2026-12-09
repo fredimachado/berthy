@@ -211,6 +211,7 @@ func (m *migrateRun) actOnRecovery(ctx context.Context, step recoveryStep, c api
 	switch step {
 	case recoveryNothing:
 		m.lines = append(m.lines, migrateRestored)
+		m.parkedLeftLine()
 	case refuseRunAgain:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
 	case refuseNotThisRun:

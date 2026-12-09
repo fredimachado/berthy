@@ -1327,3 +1327,52 @@ func TestMigrateResumedParkSaysTheCopyStays(t *testing.T) {
 		t.Fatalf("lines = %q, want %q", m.lines, want)
 	}
 }
+
+// afterInstall is a selected server whose install runs then once it is done.
+type afterInstall struct {
+	migrateServer
+	then func()
+}
+
+func (s afterInstall) install(ctx context.Context, moved movedState, token string) bool {
+	ok := s.migrateServer.install(ctx, moved, token)
+	s.then()
+	return ok
+}
+
+// Recovery that finds the source holding no move restores nothing, but a run that confirmed the target's parked copy of
+// its move still says the copy stays there; one that confirmed no copy says only that the move stopped (plan-472).
+func TestRecoveryWithNoMoveSaysTheCopyStays(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		edit  func(h *moveHarness)
+		step  string
+		lines []string
+	}{
+		{"an installed copy", func(h *moveHarness) { h.dst.failPull = true }, "pull", []string{migrateRestored, migrateParkedLeft}},
+		{"an install that leaves another copy", func(h *moveHarness) { h.srv.installOther = true }, "install", []string{migrateRestored}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			tc.edit(h)
+			m := h.newRun(false, false)
+			server := m.server
+			m.server = func(c api.HandoffStatus, keyFile string) (migrateServer, error) {
+				s, err := server(c, keyFile)
+				// The source gives the move up elsewhere while this run installs: recovery finds no move.
+				return afterInstall{s, func() {
+					h.src.locked(func() { r := &h.src.row; r.Phase, r.Side, r.Attempt, r.From, r.To = "", "", "", "", "" })
+				}}, err
+			}
+			if m.run(context.Background()) {
+				t.Fatal("the run succeeded")
+			}
+			if failed := h.steps[slices.IndexFunc(h.steps, func(r setup.StepResult) bool { return r.Status == setup.StatusFailed })]; failed.Step != tc.step {
+				t.Fatalf("steps = %s", h.stepLine())
+			}
+			if !slices.Equal(m.lines, tc.lines) || slices.Contains(posts(h.src), "POST handoff/resume") {
+				t.Fatalf("lines = %q, want %q; source requests %q", m.lines, tc.lines, posts(h.src))
+			}
+		})
+	}
+}
