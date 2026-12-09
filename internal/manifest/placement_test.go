@@ -391,20 +391,24 @@ func TestEveryServerReplacesReplicas(t *testing.T) {
 	})
 }
 
-// A label key follows Docker's label grammar and stays out of kedgr.*, and a value is 1 to 128 printable characters
-// without = or spaces, in every placement that takes labels.
+// A label key follows Docker's label grammar and stays out of kedgr.*, and a value is 1 to 128 of the characters Swarm's
+// constraint parser accepts in a value (swarmkit manager/constraint valuePattern), less whitespace, in every placement
+// that takes labels.
 func TestPlacementLabels(t *testing.T) {
 	const (
 		reserved = "label keys starting with kedgr. are reserved"
 		badKey   = "invalid label key"
-		badValue = "invalid label value"
+		badValue = `invalid label value: use 1 to 128 letters, digits or :-_.*()?+[]\^$|/`
 		unquoted = "label values are strings; quote it"
 	)
 	long := strings.Repeat("v", 128)
 	checkShapes(t, []placementShape{
 		{name: "dotted key", body: imageApp("placement:\n  labels:\n    zone.eu-1: a", "")},
 		{name: "longest value", body: imageApp("placement:\n  labels:\n    tier: "+long, "")},
-		{name: "unicode value", body: imageApp("placement:\n  labels:\n    city: São_Paulo", "")},
+		{name: "Swarm's punctuation", body: imageApp("placement:\n  labels:\n    tier: \"a:b-c_d.e*f(g)h?i+j[k]l\\\\m^n$o|p/Q\"", "")},
+		{"unicode value", imageApp("placement:\n  labels:\n    city: São_Paulo", ""), "apps.api.placement.labels.city", badValue},
+		{"value with @", imageApp("placement:\n  labels:\n    tier: api@blue", ""), "apps.api.placement.labels.tier", badValue},
+		{"value with !", imageApp("placement:\n  labels:\n    tier: \"a!b\"", ""), "apps.api.placement.labels.tier", badValue},
 		{"reserved", imageApp("placement:\n  labels:\n    kedgr.role: a", ""), "apps.api.placement.labels", reserved},
 		{"upper case key", imageApp("placement:\n  labels:\n    Tier: a", ""), "apps.api.placement.labels", badKey},
 		{"key ending in a dot", imageApp("placement:\n  labels:\n    tier.: a", ""), "apps.api.placement.labels", badKey},

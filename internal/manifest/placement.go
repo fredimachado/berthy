@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // Placement is the manifest's placement block as written. Validate refuses any shape but exactly one of Server and Labels.
@@ -166,7 +164,7 @@ func checkLabels(p *Problems, path string, labels map[string]string) {
 		case strings.HasPrefix(k, "kedgr."):
 			reserved = true
 		case !labelValueOK(labels[k]):
-			p.add(path+"."+k, "%s.%s: invalid label value", path, k)
+			p.add(path+"."+k, "%s.%s: invalid label value: use 1 to 128 letters, digits or :-_.*()?+[]\\^$|/", path, k)
 		}
 	}
 	if reserved {
@@ -177,18 +175,14 @@ func checkLabels(p *Problems, path string, labels map[string]string) {
 	}
 }
 
-// labelValueOK reports whether v is 1 to 128 printable characters, none of them = or a space.
-func labelValueOK(v string) bool {
-	if n := utf8.RuneCountInString(v); n < 1 || n > 128 || !utf8.ValidString(v) {
-		return false
-	}
-	for _, r := range v {
-		if !unicode.IsPrint(r) || unicode.IsSpace(r) || r == '=' {
-			return false
-		}
-	}
-	return true
-}
+// labelValue is the grammar of a placement label value: 1 to 128 of the characters Swarm's constraint parser accepts in a
+// value (swarmkit v2.0.0, which moby v28.5.2 vendors: manager/constraint valuePattern), less whitespace, which it trims.
+// Swarm rejects a service whose constraint has any other character. Its key pattern, [a-z_][a-z0-9-_.]+ ignoring case,
+// accepts every node.labels.<key> that labelKey accepts.
+var labelValue = regexp.MustCompile(`^[A-Za-z0-9:\-_.*()?+\[\]\\^$|/]{1,128}$`)
+
+// labelValueOK reports whether v is a placement label value Swarm accepts.
+func labelValueOK(v string) bool { return labelValue.MatchString(v) }
 
 // checkConnectorPlacement checks the managed connector's placement: every_server takes labels or nothing, and otherwise
 // it is a placement like an app's.
