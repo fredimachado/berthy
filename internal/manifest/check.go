@@ -28,6 +28,15 @@ func (m *Manifest) Check() Problems {
 	return m.check(true)
 }
 
+// ValidateStored is Validate for a manifest Kedgr stored with a release, such as the one a rollback returns to. It skips
+// the rules that keep data on one server (see check).
+func (m *Manifest) ValidateStored() error {
+	if p := m.check(false); len(p) > 0 {
+		return p
+	}
+	return nil
+}
+
 // check is Check. submitted is false for a manifest Kedgr stored with a release, which skips the rules that keep data on
 // one server: a release stored before them may break them, and it must stay readable.
 func (m *Manifest) check(submitted bool) Problems {

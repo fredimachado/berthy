@@ -454,7 +454,7 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 		return c.planOperation(ctx, actor, req)
 	}
 	check = "manifest validation"
-	if err := req.Manifest.Validate(); err != nil {
+	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
 	check = "compose plan"
@@ -877,6 +877,15 @@ func recordedSchema(op state.Operation, intents []state.Intent) (before, after s
 	return before, after
 }
 
+// validateManifest validates the request's manifest. A rollback's is the stored manifest of the release it returns to, which
+// can come from before the rules that keep data on one server, so they are not applied to it.
+func validateManifest(req Request) error {
+	if req.rollback {
+		return req.Manifest.ValidateStored()
+	}
+	return req.Manifest.Validate()
+}
+
 func (c *Controller) rollbackRequest(ctx context.Context, req Request) (Request, error) {
 	if c.Store == nil || req.App == "" {
 		return Request{}, errors.New("rollback history unavailable")
@@ -1204,7 +1213,8 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 			break
 		}
 	}
-	if !journaled || source.Manifest.Validate() != nil {
+	// The source is a deploy that ran, so its manifest is stored, like a release's.
+	if !journaled || source.Manifest.ValidateStored() != nil {
 		return schemaRevert{}, errSourceMissing
 	}
 	app, ok := source.Manifest.Apps[req.App]

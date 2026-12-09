@@ -868,7 +868,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 
 // planCompose plans a Compose deploy or adoption without changing anything. Blockers are part of the plan.
 func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) (Plan, error) {
-	if err := req.Manifest.Validate(); err != nil {
+	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
 	if err := checkComposeRequest(req); err != nil {
@@ -972,7 +972,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	}
 
 	req.rollback = rollback
-	if err := req.Manifest.Validate(); err != nil {
+	if err := validateManifest(req); err != nil {
 		return failPreflight(errComposeConfig)
 	}
 	if err := checkComposeRequest(req); err != nil {
