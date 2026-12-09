@@ -909,7 +909,7 @@ func TestBuildComposePlanBlockers(t *testing.T) {
 	// A bind mount inside the Compose root is refused for everyone. A host mount needs an administrator.
 	admin := buildComposePlan(composeInputs{Project: "shop-test-db", App: "db", Root: root, Admin: true, Config: cfg})
 	wantAdmin := []string{
-		"service binder binds a path inside the agent's Compose directory; use a named volume or a path outside it",
+		"service binder binds a path inside the server's Compose directory; use a named volume or a path outside it",
 		"service builder builds an image; Compose apps deploy images only",
 		"service open publishes port 8080 on all interfaces; bind it to a private address",
 		"service v6 publishes port 7070 on all interfaces; bind it to a private address",

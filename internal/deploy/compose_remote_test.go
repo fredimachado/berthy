@@ -627,11 +627,19 @@ func TestRemoteComposeRelativeServiceBindIsBlocked(t *testing.T) {
 	if !slices.Contains(plan.Compose.Blockers, bindBlocker("database")) {
 		t.Fatalf("a relative bind on b: blockers %q, want %q", plan.Compose.Blockers, bindBlocker("database"))
 	}
+	// The refusal names no machine it cannot know the operator means: the bind is inside the Compose directory of the
+	// server the app runs on, here b, and the whole text is public (4d review r2 F5).
+	const want = "service database binds a path inside the server's Compose directory; use a named volume or a path outside it"
+	if got := bindBlocker("database"); got != want || !PublicMessage(got) {
+		t.Errorf("the bind refusal %q, public %t; want %q, public", got, PublicMessage(got), want)
+	}
 	op, _, err := admit(t, c, context.Background(), admin, composeReq("deploy", composeFileOne, m))
 	if err == nil {
-		if got := waitOperation(t, c, op.ID); got.State != "failed" {
-			t.Fatalf("deploy: %s %q, want failed", got.State, got.Err)
+		if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != want {
+			t.Fatalf("deploy: %s %q, want failed with %q", got.State, got.Err, want)
 		}
+	} else if err.Error() != want {
+		t.Errorf("deploy refused with %q, want %q", err, want)
 	}
 	if slices.Contains(calls.taken(), "b up replace") {
 		t.Errorf("Compose runs %q, want no up on b", calls.taken())
