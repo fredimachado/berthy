@@ -1528,6 +1528,7 @@ The agent controls Docker, which is equivalent to root on the server, so its API
 - The agent listens on one configured address and refuses to listen on all interfaces.
 - The API is plain HTTP in v1 and relies on the private network for encryption, as a WireGuard-based VPN provides.
 - Compose apps that publish a port bind it to a private address, never to a public one.
+- A registered server's `kedgr node` listens on a private address too, for the agent's server alone. Its token is root on that server; see "What a node token can do" under Registered servers and kedgr node.
 
 ### Tokens
 
@@ -1658,6 +1659,72 @@ A three-server cluster is not a v1 deliverable, but nothing in v1 may block it. 
 - **Pinned Compose apps are durable, not highly available.** A supporting service on a lost server is redeployed on another one. It keeps its data only if that data lives off the server, for example in object storage.
 - **One provider, one failure domain.** Three servers at the same provider can fail together.
 - **Background jobs.** Check for in-process timers before running more than one replica, or use roles to keep a single worker.
+
+### Registered servers and kedgr node
+
+One agent can already read and act on the Docker of other servers in its Swarm cluster, through a small proxy on each of them, `kedgr node`. Joining a server to the cluster, installing its node and registering it with the agent are done by hand for now; `kedgr setup` does none of it yet. A server the agent has not registered is listed but not read.
+
+#### What kedgr node serves
+
+- **The command.** `kedgr node --config PATH` runs on Linux, as a service on the server it serves. It refuses any other argument with its usage line and exit 2.
+- **node.json.** The file, `/etc/kedgr/node.json` (keep it mode 0640, owner root, group kedgr), is read strictly: an unknown key or a key twice is refused. `listen` is the `ADDRESS:PORT` it listens on, under the agent's own rule: a loopback, private or VPN address, never all interfaces. Port 7711 is the one to use. `docker_socket` is an absolute path and defaults to `/var/run/docker.sock`. `token_digest` is the SHA-256 of the node token as 64 lowercase hex digits. The node never holds the token itself.
+- **The token.** Every request carries `Authorization: Bearer <token>`, the token in unpadded base64url, exactly once. Anything else is refused before the request is looked at.
+- **Its own routes.** `GET /kedgr-node/v1/hello` answers `{"protocol": 1, "node_id": "<Swarm node ID>"}`, the protocol the node speaks and the node of the Docker it serves. `GET /kedgr-node/v1/host` answers one sample of the server's CPU, memory, load, disks and network, as the agent reads its own.
+- **Docker routes.** Every other request must be one of a fixed list: the Docker API requests the agent's code sends, each with its method, path, API version and the query keys it may carry. A request with a form body is refused. Only an attach or an exec start may upgrade the connection, and only to `tcp`; a node that hears Docker switch to anything else closes the connection.
+- **Ownership.** A request that names a container, an exec or a volume is forwarded only when that object is Kedgr's: it carries both `kedgr.project` and `kedgr.environment` labels, or it belongs to a Compose project whose directory exists under `/var/lib/kedgr-node/compose` (a directory, not a symlink). An exec is Kedgr's when its container is. The node checks the object with one Docker inspect and forwards the request with the full ID that inspect answered, so it acts on the object it checked. Docker's 404 reaches the agent as Docker sent it. Images carry no owner and are not checked.
+- **Creates.** A container create carries both labels, no binds and no volumes-from, and mounts only volumes that are already Kedgr's. A volume create carries both labels and no cluster volume spec, and a name it gives is absent or Kedgr's own. The node reads a create body of at most 1 MiB whole, checks it, and forwards the same bytes.
+- **Protocol.** The agent works with a node that speaks its own protocol or the one before it. The node checks nothing about the agent beyond the token.
+
+#### Node faults
+
+A request the node does not forward is answered with a fixed body, `{"fault": "<fault>"}`, and nothing of Docker's answer:
+
+| Fault | Status | When |
+| --- | --- | --- |
+| `token` | 401 | No token, a wrong one, or one sent twice |
+| `route` | 403 | Not a request in the list, a form body, or an upgrade to anything but `tcp` |
+| `scope` | 403 | The node read the object and it is not Kedgr's, or a create would make or mount what is not Kedgr's |
+| `body` | 400 | A create body that cannot be read or is larger than 1 MiB |
+| `compose` | 503 | The node cannot run Compose; reserved for remote Compose apps, which a later release adds |
+| `docker` | 502 | Docker failed the inspect that shows whom an object belongs to, or answered one the node cannot read |
+
+When the node cannot reach Docker at all it answers 502 with an empty body. The node logs each refusal with its fault, method and route, never a header, body or Docker message.
+
+#### What a node token can do
+
+A node token is root on its server. Whoever holds it can create containers there, mount Kedgr's volumes into them and run commands in Kedgr's containers, as the agent does. The node's checks are ownership checks: they keep a bug in the agent, or a stray request, away from containers, volumes and Docker settings that are not Kedgr's. They are not a sandbox and do not make a stolen token safe. Keep `7711` reachable only from the agent's server, over the private network, and treat the token like the server's root password. Like the agent API, the node speaks plain HTTP and relies on the private network or a VPN for encryption.
+
+#### Registering a server
+
+Three subcommands of `kedgr agent` register servers. They run on the agent's server as the agent user.
+
+| Command | What it does |
+| --- | --- |
+| `kedgr agent server-register NODE_ID ADDRESS:PORT` | Registers the Swarm node with the node's private address. It makes a new random token, stores it sealed in the agent's cluster state, and prints only `sha256:<digest>`, whose hex goes into that server's `token_digest`. Registering the same node again replaces the token. The agent's own node is refused with `server-register: this is the agent's own node; it needs no kedgr node`: the agent reads its own server directly. Needs the agent stopped. |
+| `kedgr agent server-unregister NODE_ID` | Removes the registration. An absent one is success. Needs the agent stopped. |
+| `kedgr agent server-digest NODE_ID` | Prints `sha256:<digest>` of the registered token, or `none`. Works while the agent runs. |
+
+The agent reads the registrations when it starts. A hello naming the agent's own node, or another node than the one registered, is refused.
+
+#### What the agent reports
+
+- **`GET .../servers`** (`kedgr server list`) lists the nodes of the cluster, and each row has `node`, how that server's node answers. The values are a closed set:
+
+  | `node` | Meaning |
+  | --- | --- |
+  | `agent` | The agent's own server, which needs no node |
+  | `current` | The node answered with the agent's protocol |
+  | `behind` | The node answered with the protocol before the agent's |
+  | `unregistered` | A node of the cluster that is not registered |
+  | `unreachable` | No answer, or not a valid hello |
+  | `refused` | The node refused the agent's token |
+  | `mismatch` | The node answered as another Swarm node |
+  | `unsupported` | The node speaks a protocol this agent does not support |
+
+  An operation that needs such a server fails with a fixed text, such as `server s2 has no kedgr node`, `server s2 is unreachable`, `server s2 refused the agent's node token`, `server s2 answers as another node` or `server s2 runs a node this agent does not support`.
+- **Diagnostics.** Each task diagnostic of a failed deploy has `server`, the server its task was placed on, even when the task was rejected before it had a container. Its container is inspected and its logs are read on that server.
+- **Stats.** Each container row of `stats` has `server`, the server that runs it. The agent samples each registered server through its node, and only containers with Kedgr's scope labels: a container that is not Kedgr's costs that server nothing. The containers of a registered server whose listing failed make the environment's stats stale, as the agent's own would.
+- **Apps.** `ps` reads each replica's details on its own server. A container that the node will not show is not Kedgr's and has no details; a node that cannot answer leaves that server's replicas without details, and the agent logs `server unavailable for apps` with the server's name.
 
 ## Build plan
 
