@@ -375,7 +375,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		// image is not a difference, and takes the service's own values for the secret variables, which are read at deploy.
 		check = "adoption health configuration"
 		order, _ := app.UpdateOrder(role)
-		desired, e := serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), "adoption", net.ID, spec.TaskTemplate.ContainerSpec.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, adoptionEnv(app.Env, spec.TaskTemplate.ContainerSpec.Env), r, order, func() string {
+		desired, e := serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), "adoption", net.ID, spec.TaskTemplate.ContainerSpec.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, adoptionEnv(app.Env, spec.TaskTemplate.ContainerSpec.Env), r, req.Manifest.RoleWhere(req.App, role), order, func() string {
 			if app.Deploy.DrainTimeout == "" {
 				return "30s"
 			}

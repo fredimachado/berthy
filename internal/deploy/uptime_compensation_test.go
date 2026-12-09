@@ -169,7 +169,7 @@ func TestCompensationAllowsAllTouchedCommandHealthRoles(t *testing.T) {
 	oldImage := "docker.io/example/web@" + digestOfLetter("a")
 	for _, b := range bindings {
 		spec, err := serviceSpec("test", "proj", "web", b.Role, b.Name, old.ID, "net", oldImage, func(v string) string { return v },
-			nil, prior.Apps["web"].Roles[b.Role], "start-first", "1s", nil, "")
+			nil, prior.Apps["web"].Roles[b.Role], manifest.Anywhere{}, "start-first", "1s", nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +258,7 @@ func TestStopFirstRestoresLongUptimePredecessor(t *testing.T) {
 			before := make(map[string]json.RawMessage)
 			oldImage := "docker.io/example/web@" + digestOfLetter("a")
 			for _, b := range bindings {
-				spec, err := serviceSpec("test", "proj", "web", b.Role, b.Name, oldOperation.ID, "net", oldImage, func(v string) string { return v }, nil, prior.Apps["web"].Roles[b.Role], manifest.StopFirst, "1s", nil, "")
+				spec, err := serviceSpec("test", "proj", "web", b.Role, b.Name, oldOperation.ID, "net", oldImage, func(v string) string { return v }, nil, prior.Apps["web"].Roles[b.Role], manifest.Anywhere{}, manifest.StopFirst, "1s", nil, "")
 				if err != nil {
 					t.Fatal(err)
 				}

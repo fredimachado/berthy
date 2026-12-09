@@ -110,7 +110,7 @@ func (c *Controller) releaseRoleSpec(prepared preparedPlan, img engine.Image, ro
 	app := req.Manifest.Apps[req.App]
 	drain := deployDrainTimeout(app)
 	order, _ := app.UpdateOrder(role)
-	return serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), operation, prepared.NetworkID, prepared.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, prepared.containerEnv(role), app.Roles[role], order, drain, img.Healthcheck, prepared.LogDriver)
+	return serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), operation, prepared.NetworkID, prepared.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, prepared.containerEnv(role), app.Roles[role], req.Manifest.RoleWhere(req.App, role), order, drain, img.Healthcheck, prepared.LogDriver)
 }
 
 // releaseSettings is the environment settings that the release of req applies: the environment scope of its manifest. A rollback

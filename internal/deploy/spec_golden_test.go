@@ -40,6 +40,35 @@ func specFixtures(t *testing.T) map[string]manifest.Manifest {
 	}
 }
 
+// A role's placement becomes Swarm constraints on node labels: its server's kedgr.server label, or each label in key
+// order, so a re-plan gives the same bytes. Constraints never name a node by its hostname or ID.
+func TestSpecConstraints(t *testing.T) {
+	m, err := manifest.DecodeJSON([]byte(`{"project":"demo","network":"overlay","apps":{"api":{"kind":"image","image":"ghcr.io/acme/api",` +
+		`"placement":{"labels":{"zone":"a","tier":"api"}},"roles":{"web":{}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		where manifest.Where
+		want  string
+	}{
+		"server": {manifest.OnServer{Server: "api1"}, `"Placement":{"Constraints":["node.labels.kedgr.server==api1"]}`},
+		"labels": {m.RoleWhere("api", "web"), `"Placement":{"Constraints":["node.labels.tier==api","node.labels.zone==a"]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec, err := serviceSpec("test", "demo", "api", "web", m.ServiceName("test", "api", "web"), "op-1", "net-1", "ghcr.io/acme/api@sha256:"+strings.Repeat("a", 64),
+				func(v string) string { return m.VolumeName("test", v) }, nil, m.Apps["api"].Roles["web"], tc.where, "stop-first", "30s",
+				json.RawMessage(`{"Test":["CMD","true"]}`), "json-file")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(spec), `"Placement"`); got != 1 || !strings.Contains(string(spec), tc.want) {
+				t.Errorf("spec %s, want one %s", spec, tc.want)
+			}
+		})
+	}
+}
+
 // The service spec of every fixture role, with no placement, is the one in testdata/specs byte for byte, so a placement
 // that the manifest does not write changes no spec a deploy sends. go test -run TestSpecWithoutPlacementIsUnchanged
 // -args -update rewrites the files.
@@ -63,7 +92,7 @@ func TestSpecWithoutPlacementIsUnchanged(t *testing.T) {
 			for _, role := range slices.Sorted(maps.Keys(a.Roles)) {
 				order, _ := a.UpdateOrder(role)
 				spec, err := serviceSpec("test", m.Project, app, role, m.ServiceName("test", app, role), "op-1", "net-1", image,
-					func(v string) string { return m.VolumeName("test", v) }, values, a.Roles[role], order, deployDrainTimeout(a), health, "json-file")
+					func(v string) string { return m.VolumeName("test", v) }, values, a.Roles[role], manifest.Anywhere{}, order, deployDrainTimeout(a), health, "json-file")
 				if err != nil {
 					t.Fatalf("%s %s/%s: %v", name, app, role, err)
 				}

@@ -57,7 +57,7 @@ func TestServiceSpecRefusesOnlyAMissingHealthcheckAsRoleHealthcheck(t *testing.T
 			if drain == "" {
 				drain = "1s"
 			}
-			_, err := serviceSpec("test", "proj", "web", "worker", "service", "operation", "net", "image", volumeName, nil, tc.role, "start-first", drain, tc.imageHealth, "")
+			_, err := serviceSpec("test", "proj", "web", "worker", "service", "operation", "net", "image", volumeName, nil, tc.role, manifest.Anywhere{}, "start-first", drain, tc.imageHealth, "")
 			if err == nil {
 				t.Fatal("expected error")
 			}

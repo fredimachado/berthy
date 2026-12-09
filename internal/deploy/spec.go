@@ -86,8 +86,9 @@ func describeLogDriver(ld map[string]any) string {
 }
 
 // serviceSpec is the Swarm service of a role at one release. order is how an update replaces the old version, from
-// App.UpdateOrder; the update and its rollback config both carry it.
-func serviceSpec(env, project, app, role, name, operation, network, image string, volumeName func(string) string, values []string, r manifest.Role, order, drain string, imageHealth json.RawMessage, daemonLogDriver string) (json.RawMessage, error) {
+// App.UpdateOrder; the update and its rollback config both carry it. where is the role's resolved placement
+// (Manifest.RoleWhere), which becomes the task template's placement constraints.
+func serviceSpec(env, project, app, role, name, operation, network, image string, volumeName func(string) string, values []string, r manifest.Role, where manifest.Where, order, drain string, imageHealth json.RawMessage, daemonLogDriver string) (json.RawMessage, error) {
 
 	grace, err := time.ParseDuration(drain)
 	if err != nil {
@@ -175,7 +176,27 @@ func serviceSpec(env, project, app, role, name, operation, network, image string
 	if ld := roleLogDriver(r, daemonLogDriver); ld != nil {
 		spec["TaskTemplate"].(map[string]any)["LogDriver"] = ld
 	}
+	if constraints := placementConstraints(where); len(constraints) > 0 {
+		spec["TaskTemplate"].(map[string]any)["Placement"] = map[string]any{"Constraints": constraints}
+	}
 	return json.Marshal(spec)
+}
+
+// placementConstraints is the Swarm constraints of a role's placement: its server's kedgr.server label, or each label in
+// key order, so a re-plan gives the same bytes. They name node labels, never a node's hostname or ID. Anywhere has none,
+// and its spec stays the one Kedgr sent before placement existed.
+func placementConstraints(where manifest.Where) []string {
+	switch w := where.(type) {
+	case manifest.OnServer:
+		return []string{"node.labels.kedgr.server==" + w.Server}
+	case manifest.OnLabels:
+		var constraints []string
+		for _, p := range w.Labels.Pairs() {
+			constraints = append(constraints, "node.labels."+p.Key+"=="+p.Value)
+		}
+		return constraints
+	}
+	return nil
 }
 
 // resourceLimits parses a role's limits: NanoCPUs and bytes of memory, each 0 when the role sets none. A service takes them
