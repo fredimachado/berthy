@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -63,6 +64,38 @@ func serverToken(t *testing.T, c agent.ClusterConfig, nodeID string) []byte {
 	return token
 }
 
+// anotherNode is the agent's own Swarm node in a test whose registrations name testNodeID.
+func anotherNode(context.Context) (string, error) { return "zyxwvutsrqponmlkjihgfedcb", nil }
+
+// server-register refuses the agent's own node, which needs no kedgr node, with a fixed text and no change to the store;
+// a Swarm node it cannot read is refused the same way, since it cannot tell.
+func TestServerRegisterRefusesTheAgentsOwnNode(t *testing.T) {
+	ctx := context.Background()
+	c := clusterState(t)
+	address := netip.MustParseAddrPort("10.0.0.5:7711")
+	for _, tc := range []struct {
+		name string
+		self func(context.Context) (string, error)
+		want string
+	}{
+		{"own node", func(context.Context) (string, error) { return testNodeID, nil }, "server-register: this is the agent's own node; it needs no kedgr node\n"},
+		{"unreadable", func(context.Context) (string, error) { return "", errors.New("docker down") }, "server-register: cannot read the agent's Swarm node\n"},
+	} {
+		var out, errs bytes.Buffer
+		if code := registerServer(ctx, c, testNodeID, address, tc.self, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != tc.want {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.name, code, out.String(), errs.String())
+		}
+	}
+	s, err := state.Open(c.StateDir, c.KeyFile, state.ClusterEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close() //nolint:errcheck // the listing determines the result
+	if servers, err := s.Servers(ctx); err != nil || len(servers) != 0 {
+		t.Fatalf("servers %v, %v; want none", servers, err)
+	}
+}
+
 // server-register prints exactly one digest line and never the token, which the store holds; a second registration
 // rotates the token; server-unregister removes it, and succeeds again when it is absent.
 func TestServerRegisterWritesOnlyTheDigest(t *testing.T) {
@@ -73,7 +106,7 @@ func TestServerRegisterWritesOnlyTheDigest(t *testing.T) {
 	var tokens [][]byte
 	for range 2 {
 		var out, errs bytes.Buffer
-		if code := registerServer(ctx, c, testNodeID, address, &out, &errs); code != 0 || !digestLine.MatchString(out.String()) || errs.Len() != 0 {
+		if code := registerServer(ctx, c, testNodeID, address, anotherNode, &out, &errs); code != 0 || !digestLine.MatchString(out.String()) || errs.Len() != 0 {
 			t.Fatalf("server-register: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 		}
 		token := serverToken(t, c, testNodeID)
@@ -97,7 +130,7 @@ func TestServerRegisterWritesOnlyTheDigest(t *testing.T) {
 		}
 	}
 	var out, errs bytes.Buffer
-	if code := registerServer(ctx, agent.ClusterConfig{StateDir: filepath.Join(t.TempDir(), "none"), KeyFile: c.KeyFile}, testNodeID, address, &out, &errs); code != 1 ||
+	if code := registerServer(ctx, agent.ClusterConfig{StateDir: filepath.Join(t.TempDir(), "none"), KeyFile: c.KeyFile}, testNodeID, address, anotherNode, &out, &errs); code != 1 ||
 		out.Len() != 0 || errs.String() != "server-register: cannot store the server\n" {
 		t.Fatalf("server-register without a cluster state: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
@@ -153,7 +186,7 @@ func TestServerDigestPrintsTheDigestOrNone(t *testing.T) {
 		t.Fatalf("absent: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 	out.Reset()
-	if code := registerServer(ctx, c, testNodeID, netip.MustParseAddrPort("10.0.0.5:7711"), &out, &errs); code != 0 {
+	if code := registerServer(ctx, c, testNodeID, netip.MustParseAddrPort("10.0.0.5:7711"), anotherNode, &out, &errs); code != 0 {
 		t.Fatalf("server-register: exit %d, stderr %q", code, errs.String())
 	}
 	registered := out.String()

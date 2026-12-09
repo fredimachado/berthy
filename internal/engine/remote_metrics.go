@@ -23,7 +23,7 @@ type ServerMetrics struct {
 func (hs *Hosts) RemoteMetrics() map[string]ServerMetrics {
 	out := make(map[string]ServerMetrics, len(hs.remotes))
 	for nodeID, d := range hs.remotes {
-		m := remoteMetrics{nodeID: nodeID, d: d}
+		m := remoteMetrics{hs: hs, nodeID: nodeID, d: d}
 		out[nodeID] = ServerMetrics{Host: remoteHostReader{m}, Docker: m}
 	}
 	return out
@@ -34,12 +34,13 @@ var errServerUnavailable = errors.New("registered server unavailable")
 
 // remoteMetrics reads one registered server's containers and their stats through its node.
 type remoteMetrics struct {
+	hs     *Hosts
 	nodeID string
 	d      *daemon
 }
 
 func (m remoteMetrics) Containers(ctx context.Context) ([]metrics.ContainerRef, error) {
-	if _, fault := m.d.hello(ctx, m.nodeID); fault != 0 {
+	if _, fault := m.hs.hello(ctx, m.nodeID, m.d); fault != 0 {
 		return nil, errServerUnavailable
 	}
 	return m.d.Containers(ctx)
@@ -55,7 +56,7 @@ func (m remoteMetrics) Stats(ctx context.Context, id string) (metrics.RawContain
 type remoteHostReader struct{ remoteMetrics }
 
 func (r remoteHostReader) Read(ctx context.Context) metrics.Host {
-	if _, fault := r.d.hello(ctx, r.nodeID); fault != 0 {
+	if _, fault := r.hs.hello(ctx, r.nodeID, r.d); fault != 0 {
 		return metrics.Host{}
 	}
 	resp, _, err := r.d.sendRequest(ctx, nodeproto.HostPath[1:], http.MethodGet, "", nil, nil, clientDeadline)

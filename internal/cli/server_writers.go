@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"kedgr/internal/agent"
+	"kedgr/internal/engine"
 	"kedgr/internal/nodeproto"
 	"kedgr/internal/state"
 )
@@ -54,7 +55,15 @@ func runServerCommand(name string, args []string, out, errout io.Writer) (code i
 	defer finishInterrupt(ctx, stop, &code)
 	switch name {
 	case serverRegisterCommand:
-		return registerServer(ctx, f.Cluster, nodeID, address, out, errout)
+		self := func(ctx context.Context) (string, error) {
+			e := engine.New(f.DockerSocket, "agent", nil)
+			h, err := e.Hosts().Host(ctx, "agent")
+			if err != nil {
+				return "", err
+			}
+			return h.NodeID(ctx)
+		}
+		return registerServer(ctx, f.Cluster, nodeID, address, self, out, errout)
 	case serverUnregisterCommand:
 		return unregisterServer(ctx, f.Cluster, nodeID, out, errout)
 	}
@@ -82,8 +91,19 @@ func serverCommandArgs(name string, args []string) (string, netip.AddrPort, bool
 }
 
 // registerServer generates a new node token, registers the server with it, and prints only the token's digest, which
-// goes into the server's node.json. A second registration of the same server rotates its token.
-func registerServer(ctx context.Context, cluster agent.ClusterConfig, nodeID string, address netip.AddrPort, out, errout io.Writer) int {
+// goes into the server's node.json. A second registration of the same server rotates its token. self reads the Swarm node
+// of the agent's own server: the agent reads that server itself and needs no kedgr node there, so registering it is
+// refused, and so is any registration when that node cannot be read.
+func registerServer(ctx context.Context, cluster agent.ClusterConfig, nodeID string, address netip.AddrPort, self func(context.Context) (string, error), out, errout io.Writer) int {
+	own, err := self(ctx)
+	if err != nil || own == "" {
+		fmt.Fprintln(errout, "server-register: cannot read the agent's Swarm node")
+		return 1
+	}
+	if own == nodeID {
+		fmt.Fprintln(errout, "server-register: this is the agent's own node; it needs no kedgr node")
+		return 1
+	}
 	token := make([]byte, 32)
 	defer clear(token)
 	if _, err := rand.Read(token); err != nil {

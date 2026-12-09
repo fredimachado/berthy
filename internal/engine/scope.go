@@ -179,11 +179,25 @@ func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]s
 	if remote == nil {
 		return nil, 0, &ServerError{Server: server, Fault: ServerUnregistered}
 	}
-	protocol, fault := remote.hello(ctx, nodeID)
+	protocol, fault := hs.hello(ctx, nodeID, remote)
 	if fault != 0 {
 		return nil, 0, &ServerError{Server: server, Fault: fault}
 	}
 	return remote, protocol, nil
+}
+
+// hello asks the node of the server registered as nodeID, through d, for its hello. The agent reads its own server itself,
+// so a registration of the agent's own node is refused as a node answering as another, whatever a node there answers; an
+// agent that cannot read its own node cannot tell, and treats the server as unreachable.
+func (hs *Hosts) hello(ctx context.Context, nodeID string, d *daemon) (int, ServerFault) {
+	own, err := hs.agentNodeID(ctx)
+	switch {
+	case err != nil:
+		return 0, ServerUnreachable
+	case own == nodeID:
+		return 0, ServerMismatch
+	}
+	return d.hello(ctx, nodeID)
 }
 
 // Servers names every server, sorted: those whose Host the lookup holds itself, and every node of the cluster, registered
