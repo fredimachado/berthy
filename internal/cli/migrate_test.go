@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kedgr/internal/agentclient"
@@ -390,6 +391,65 @@ func TestMigrateCommandRefusesAWrongHostBeforeProvisioning(t *testing.T) {
 	}
 	if !probed || len(posts(src)) != 0 {
 		t.Fatalf("probed the source's network %v; source requests %q", probed, posts(src))
+	}
+}
+
+type timedConnectRunner struct {
+	setup.Runner
+	wait func()
+}
+
+func (r timedConnectRunner) Run(ctx context.Context, script string, stdin io.Reader) (setup.Result, error) {
+	if strings.Contains(script, "uid=$(id -u)") {
+		r.wait()
+	}
+	return r.Runner.Run(ctx, script, stdin)
+}
+
+func TestMigrateConnectTimesRunnerConstruction(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	t.Setenv("NO_COLOR", "1")
+	forceProgressVT(t)
+	oldWidth, oldTerminal := progressWidth, stderrTerminal
+	progressWidth = func(io.Writer) (int, error) { return 80, nil }
+	stderrTerminal = func(io.Writer) bool { return true }
+	t.Cleanup(func() { progressWidth, stderrTerminal = oldWidth, oldTerminal })
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"probe", "ok connect     op@c (0.8s)"},
+		{"factory failure", "failed connect     runner construction failed (0.4s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, srv, cfg := migrateCommandFixture(t, movingRow())
+			// An idle HTTP connection would keep the synctest clock from advancing.
+			src.srv.Config.SetKeepAlivesEnabled(false)
+			src.locked(func() {
+				src.row.Phase, src.row.Side, src.row.Attempt, src.row.From, src.row.To = "parked", "source", moveAttempt, src.addr(), addrB
+			})
+			args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir()}
+			synctest.Test(t, func(t *testing.T) {
+				newSetupRunner = func(string, bool) (setup.Runner, error) {
+					observeAt(t, 400*time.Millisecond)
+					if tc.name == "factory failure" {
+						return nil, errors.New("runner construction failed")
+					}
+					return timedConnectRunner{Runner: srv, wait: func() { observeAt(t, 400*time.Millisecond) }}, nil
+				}
+				var out bytes.Buffer
+				errout := newFrameWriter()
+				if code := runMigrateWithContext(context.Background(), args, &out, errout); code != 1 {
+					t.Fatalf("migrate exit %d: stdout %q, stderr %q", code, out.String(), errout.String())
+				}
+				if firstFrames := strings.Count(errout.String(), "\r\x1b[2K| connect (0.2s)"); firstFrames != 1 {
+					t.Errorf("connect started %d times, want 1: %q", firstFrames, errout.String())
+				}
+				if !strings.Contains(out.String(), tc.want+"\n") {
+					t.Errorf("want %q in stdout %q", tc.want, out.String())
+				}
+			})
+		})
 	}
 }
 

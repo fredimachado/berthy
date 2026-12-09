@@ -312,7 +312,13 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 				return nil, err
 			}
 			opts := migrateSessionOptions(cmd, id, src, c, keyFile)
-			opts.StepStarted = progress.Start
+			opts.StepStarted = func(step string) {
+				// The move's probe starts connect before it constructs this runner. Abort arrives on discard.
+				if step == "connect" && progress.step == step {
+					return
+				}
+				progress.Start(step)
+			}
 			s := &setup.Session{R: runner, Opts: opts, DryRun: f.dry}
 			if f.verbose {
 				s.Log = setupCommandLog(errout, f.asJSON)

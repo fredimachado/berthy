@@ -407,3 +407,11 @@
 - Proven: A selector probe confirmed 404 for `connector-svc` and 200 for `ingress`. The prose rule is reviewed.
 - Existing violations: 4 passages fixed across the guide and spec, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-09: Keep one timer for migrate connect
+
+- Rule: In the migrate setup probe, keep the connect start across runner construction and the SSH login so the result reports both and the spinner stays visible.
+- Level: 2. `TestMigrateConnectTimesRunnerConstruction` checks the spinner and elapsed time through the CLI and the setup session, including a runner construction failure.
+- Proven: Restoring the unconditional setup start displayed two initial frames and reported 0.4s for 0.8s of work.
+- Existing violations: 1 fixed, 0 baselined.
+- Follow-up: none.
