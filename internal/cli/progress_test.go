@@ -180,6 +180,39 @@ func TestProgressLabelKeepsTheStepAndItsClock(t *testing.T) {
 	})
 }
 
+func TestMigrateProgressStaysOffForVerboseAndJSON(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	forceProgressVT(t)
+	oldWidth, oldTerminal := progressWidth, stderrTerminal
+	progressWidth = func(io.Writer) (int, error) { return 80, nil }
+	stderrTerminal = func(io.Writer) bool { return true }
+	t.Cleanup(func() { progressWidth, stderrTerminal = oldWidth, oldTerminal })
+	for _, tc := range []struct {
+		name  string
+		flags migrateFlags
+		want  string
+	}{
+		{name: "plain", want: "| park (0.2s)"},
+		{name: "verbose", flags: migrateFlags{verbose: true}},
+		{name: "json", flags: migrateFlags{asJSON: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				out := newFrameWriter()
+				p := migrateProgressLine(out, tc.flags)
+				p.Start("park")
+				observeAt(t, time.Second)
+				synctest.Wait()
+				p.Close()
+				got := out.String()
+				if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+					t.Fatalf("progress frames = %q, want %q", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestProgressFitsLongLabel(t *testing.T) {
 	t.Setenv("TERM", "xterm")
 	t.Setenv("NO_COLOR", "1")

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -389,6 +390,43 @@ func TestMigrateCommandRefusesAWrongHostBeforeProvisioning(t *testing.T) {
 	}
 	if !probed || len(posts(src)) != 0 {
 		t.Fatalf("probed the source's network %v; source requests %q", probed, posts(src))
+	}
+}
+
+func TestMigrateStepLinesShowTheirDuration(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	t.Setenv("NO_COLOR", "1")
+	duration := regexp.MustCompile(`\(\d+\.\ds\)$`)
+	for _, tc := range []struct {
+		name              string
+		terminal, verbose bool
+	}{
+		{name: "terminal", terminal: true},
+		{name: "redirected"},
+		{name: "verbose", terminal: true, verbose: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, _, cfg := migrateCommandFixture(t, movingRow())
+			src.row.Phase, src.row.Side, src.row.Attempt, src.row.From, src.row.To = "parked", "source", moveAttempt, src.addr(), addrB
+			var out, errout bytes.Buffer
+			old := stderrTerminal
+			stderrTerminal = func(w io.Writer) bool { return tc.terminal && (w == &out || w == &errout) }
+			t.Cleanup(func() { stderrTerminal = old })
+			args := []string{"-e", "dev", "--host", "op@c", "--listen", "172.31.250.10:7710", "--config", cfg, "--manifest-dir", t.TempDir()}
+			if tc.verbose {
+				args = append(args, "--verbose")
+			}
+			code := runMigrateWithContext(context.Background(), args, &out, &errout)
+			steps, _, found := strings.Cut(out.String(), "\nmove of shop/dev: stopped at destination")
+			if code != 1 || !found || steps == "" {
+				t.Fatalf("migrate exit %d: stdout %q, stderr %q", code, out.String(), errout.String())
+			}
+			for _, line := range strings.Split(steps, "\n") {
+				if want := tc.terminal && !tc.verbose; duration.MatchString(line) != want {
+					t.Errorf("step line %q, want duration %v", line, want)
+				}
+			}
+		})
 	}
 }
 

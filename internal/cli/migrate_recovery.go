@@ -180,6 +180,10 @@ func (m *migrateRun) recoverSource(ctx context.Context, attempt string) {
 		o, c := m.observeSource(ctx, attempt, parkSeen)
 		step := nextRecovery(o)
 		if step == recoveryWait {
+			if !parkSeen {
+				m.begin("restore")
+				m.working(migrateParkWait)
+			}
 			if m.pauseFor(ctx) == nil {
 				continue
 			}

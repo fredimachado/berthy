@@ -31,6 +31,8 @@ type fakeMoveAgent struct {
 	ops     map[string]api.Operation
 	byReq   map[string]string // request id → operation id
 	calls   []string
+
+	onRequest func(key string) // runs under mu as each request is recorded
 	// failStart makes the named app's handoff starts fail.
 	failStart map[string]bool
 	// drop makes the next request "METHOD path" fail without an answer, after the route ran when after is set.
@@ -121,6 +123,9 @@ func (f *fakeMoveAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/projects/shop/environments/dev/")
 	key := r.Method + " " + path
 	f.calls = append(f.calls, key)
+	if f.onRequest != nil {
+		f.onRequest(key)
+	}
 	if f.down {
 		panic(http.ErrAbortHandler)
 	}

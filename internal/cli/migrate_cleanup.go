@@ -302,7 +302,7 @@ func runCleanup(ctx context.Context, cmd migrateCommand, sel agentclient.Selecto
 	}
 	printBanner(errout, id, "on "+cmd.host, cmd.envFromVariable, !f.asJSON)
 	report := migrateReport{Project: id.Project, Environment: id.Environment, DryRun: f.dry, Cleanup: true, Steps: []setup.StepResult{}}
-	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
+	progress := migrateProgressLine(errout, f)
 	words := !f.verbose && stderrTerminal(out)
 	token := ""
 	// Every step's detail is redacted with the token once it is resolved, as a move's are (review S8-F6).

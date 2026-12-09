@@ -30,7 +30,8 @@ func TestInterruptDuringCopyRestoresTheSource(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := h.newRun(false, false)
-	m.copyVol = func(c context.Context, _, _ handoffAgent, _, _ string) error {
+	m.copyVol = func(c context.Context, _, _ handoffAgent, volume, _ string) error {
+		h.record("work:copy " + volume)
 		cancel() // Ctrl-C while the archive streams
 		return c.Err()
 	}
@@ -601,6 +602,11 @@ func TestRecoveryLeavesAParkThatKeepsRunning(t *testing.T) {
 	pauses := 0
 	m.pause = func(context.Context) error {
 		pauses++
+		events := h.recordedEvents()
+		want := []string{"start:restore", "label:" + migrateParkWait}
+		if len(events) < len(want) || !slices.Equal(events[len(events)-len(want):], want) {
+			t.Errorf("events at the recovery pause = %q, want suffix %q", events, want)
+		}
 		return context.DeadlineExceeded // the recovery budget ends while the park runs
 	}
 	if m.run(ctx) {
@@ -612,6 +618,48 @@ func TestRecoveryLeavesAParkThatKeepsRunning(t *testing.T) {
 	h.src.locked(func() {
 		if h.src.row.Phase != "stopping" || slices.Contains(h.src.calls, "POST handoff/resume") {
 			t.Fatalf("source %+v, requests %q", h.src.row, h.src.calls)
+		}
+	})
+}
+
+func TestRecoveryWaitStartsTheRestoreOnce(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.holdPark = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.src.interruptAt = 4 // GET handoff, GET handoff/images, POST handoff/park, GET operations/
+	h.src.interrupt = cancel
+	m := h.newRun(false, false)
+	pauses := 0
+	m.pause = func(context.Context) error {
+		pauses++
+		if pauses == 2 {
+			events := h.recordedEvents()
+			starts := 0
+			for _, event := range events {
+				if event == "start:restore" {
+					starts++
+				}
+			}
+			if starts != 1 || events[len(events)-1] != "label:"+migrateParkWait {
+				t.Errorf("restore started %d times before the second pause, events %q", starts, events)
+			}
+			h.src.locked(h.src.releasePark)
+		}
+		if pauses > 2 {
+			return errors.New("the park did not end after the second pause")
+		}
+		return nil
+	}
+	if m.run(ctx) {
+		t.Fatal("an interrupted move succeeded")
+	}
+	if pauses != 2 || !slices.Contains(m.lines, migrateRestored) {
+		t.Fatalf("pauses %d, lines %q", pauses, m.lines)
+	}
+	h.src.locked(func() {
+		if h.src.row.Phase != "" || !h.src.running["web"] || !h.src.running["db"] || !slices.Contains(h.src.calls, "POST handoff/resume") {
+			t.Errorf("source %+v, workloads %v, requests %q", h.src.row, h.src.running, h.src.calls)
 		}
 	})
 }
