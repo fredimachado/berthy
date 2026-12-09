@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,8 +72,8 @@ func TestDaemonLogMaxSizeReadsLogOpts(t *testing.T) {
 func TestComposeLogCheckNamesOnlyServicesWithoutALimit(t *testing.T) {
 	withDaemonConfig(t, "")
 	e, _ := doctorDocker(t, nil)
-	d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir()}
-	check, ok := composeLogCheck(context.Background(), d, e, stackManifest())
+	d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir(), Engine: e.Cluster(), Hosts: deploy.EngineHosts(e.Hosts())}
+	check, ok := composeLogCheck(context.Background(), d, stackManifest())
 	if !ok || check.Name != "compose_log_limit" || check.OK || check.Critical {
 		t.Fatalf("check %+v, reported %v", check, ok)
 	}
@@ -84,24 +86,60 @@ func TestComposeLogCheckIsSilentWhenNothingIsUnlimited(t *testing.T) {
 	e, _ := doctorDocker(t, nil)
 	t.Run("the daemon sets a max-size", func(t *testing.T) {
 		withDaemonConfig(t, `{"log-opts":{"max-size":"20m"}}`)
-		d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir()}
-		if check, ok := composeLogCheck(context.Background(), d, e, stackManifest()); ok {
+		d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir(), Engine: e.Cluster(), Hosts: deploy.EngineHosts(e.Hosts())}
+		if check, ok := composeLogCheck(context.Background(), d, stackManifest()); ok {
 			t.Fatalf("warned although the daemon limits every service: %+v", check)
 		}
 	})
 	t.Run("no Compose app", func(t *testing.T) {
 		withDaemonConfig(t, "")
-		d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir()}
+		d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir(), Engine: e.Cluster(), Hosts: deploy.EngineHosts(e.Hosts())}
 		image := manifest.Manifest{Project: "shop", Network: "overlay", Apps: map[string]manifest.App{"web": {Kind: "image", Image: "example/web"}}}
-		if check, ok := composeLogCheck(context.Background(), d, e, image); ok {
+		if check, ok := composeLogCheck(context.Background(), d, image); ok {
 			t.Fatalf("warned without a Compose app: %+v", check)
 		}
 	})
 	t.Run("the configuration cannot be read", func(t *testing.T) {
 		withDaemonConfig(t, "")
-		d := &deploy.Controller{Compose: logLimitRunner{err: os.ErrNotExist}, StateDir: t.TempDir()}
-		if check, ok := composeLogCheck(context.Background(), d, e, stackManifest()); ok {
+		d := &deploy.Controller{Compose: logLimitRunner{err: os.ErrNotExist}, StateDir: t.TempDir(), Engine: e.Cluster(), Hosts: deploy.EngineHosts(e.Hosts())}
+		if check, ok := composeLogCheck(context.Background(), d, stackManifest()); ok {
 			t.Fatalf("reported a project it could not read: %+v", check)
 		}
 	})
+}
+
+// placedStackManifest is stackManifest with servers a and b, and stack placed on b.
+func placedStackManifest() manifest.Manifest {
+	m := stackManifest()
+	b := "b"
+	app := m.Apps["stack"]
+	app.Placement = &manifest.Placement{Server: &b}
+	m.Apps["stack"] = app
+	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a"}, "b": {SSH: "ops@b"}}
+	return m
+}
+
+// The doctor reads each Compose app's configuration on the app's server, where its project runs (4d, S35-11): for stack
+// on b, config runs on b and the agent's own Compose runs nothing. The agent's daemon.json is not b's, so its max-size
+// does not limit a service on b. When b cannot be reached, the check says it could not check stack, with b's text: never
+// a pass.
+func TestComposeLogCheckReadsEachAppOnItsServer(t *testing.T) {
+	withDaemonConfig(t, `{"log-opts":{"max-size":"20m"}}`)
+	d := &deploy.Controller{Environment: "lab", Compose: logLimitRunner{config: stackConfig}, StateDir: t.TempDir()}
+	down := map[string]bool{}
+	useServers(d, map[string]*fakeArchiveEngine{"a": newFakeArchiveEngine(), "b": newFakeArchiveEngine()}, down)
+	d.Compose = logLimitRunner{err: errors.New("the agent's Compose ran")}
+	check, ok := composeLogCheck(context.Background(), d, placedStackManifest())
+	if !ok || check.Name != "compose_log_limit" || check.OK || check.Critical || !strings.Contains(check.Detail, "shop-lab-stack/bare") || strings.Contains(check.Detail, "capped") {
+		t.Fatalf("stack on b: check %+v, reported %v; want a warning naming shop-lab-stack/bare", check, ok)
+	}
+	if got := composedOn(d); !slices.Equal(got, []string{"b config"}) {
+		t.Errorf("Compose ran %q, want config on b", got)
+	}
+	down["b"] = true
+	check, ok = composeLogCheck(context.Background(), d, placedStackManifest())
+	const want = "could not check the logs of shop-lab-stack (server b is unreachable)"
+	if !ok || check.Name != "compose_log_limit" || check.OK || check.Detail != want {
+		t.Fatalf("b unreachable: check %+v, reported %v; want a warning %q", check, ok, want)
+	}
 }

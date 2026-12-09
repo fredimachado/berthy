@@ -344,14 +344,54 @@ func (v composeConfigVolume) external() bool {
 	return s != "" && s != "null" && s != "false"
 }
 
-// ComposeServicesWithoutLogLimit returns the sorted names of the services of a deployed Compose project whose logs grow
-// without a size limit, by composeLogUnlimited. It reads the project's stored files and changes nothing.
-func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, project, daemonDriver, daemonMaxSize string) ([]string, error) {
-	if c.Compose == nil || c.StateDir == "" {
+// ComposeUncheckable is a Compose read that the app's server could not answer, or whose server could not be found: its
+// Reason is that public refusal, such as "server b is unreachable". A caller that judges the project says it could not
+// check it, never that it passed (4d, S35-11).
+type ComposeUncheckable struct{ Reason Refusal }
+
+func (e ComposeUncheckable) Error() string { return string(e.Reason) }
+
+// uncheckable is err as ComposeUncheckable when it is a refusal PublicMessage accepts, and err otherwise.
+func uncheckable(err error) error {
+	var r Refusal
+	if errors.As(err, &r) && PublicMessage(string(r)) {
+		return ComposeUncheckable{r}
+	}
+	return err
+}
+
+// ComposeServicesWithoutLogLimit returns the sorted names of the services of app's deployed Compose project in m whose
+// logs grow without a size limit, by composeLogUnlimited. It reads the project's stored files with config on the app's
+// server, and that server's default log driver. daemonMaxSize is the log-opts max-size of the agent's own daemon, so it
+// counts only for an app there: another server's daemon.json is not the agent's to read, and a service on it that relies
+// on its daemon's limit counts as unlimited. A server that cannot be found or does not answer is ComposeUncheckable. It
+// changes nothing.
+func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, m manifest.Manifest, app, daemonMaxSize string) ([]string, error) {
+	if c.StateDir == "" {
 		return nil, errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
+	site, err := c.composeOn(ctx, m, app)
 	if err != nil {
+		return nil, uncheckable(err)
+	}
+	if site.remote {
+		daemonMaxSize = ""
+	}
+	daemonDriver := ""
+	if le, ok := site.host.(logDriverEngine); ok {
+		if daemonDriver, err = le.LoggingDriver(ctx); err != nil {
+			if f := site.fault(err); f != nil {
+				return nil, uncheckable(f)
+			}
+			return nil, err
+		}
+	}
+	project := m.ComposeProject(c.Environment, app)
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
+	if err != nil {
+		if f := site.fault(err); f != nil {
+			return nil, uncheckable(f)
+		}
 		return nil, errComposeConfig
 	}
 	var cfg composeConfigFile

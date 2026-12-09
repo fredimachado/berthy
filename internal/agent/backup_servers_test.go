@@ -58,7 +58,10 @@ func (archiveServer) PullImage(context.Context, string, *engine.RegistryAuth) er
 func (archiveServer) InspectImage(context.Context, string) (engine.Image, error) {
 	return engine.Image{}, nil
 }
-func (archiveServer) InspectContainerHealth(context.Context, string) (string, error)      { return "", nil }
+func (archiveServer) InspectContainerHealth(context.Context, string) (string, error) { return "", nil }
+
+// LoggingDriver is the server's default log driver, which the doctor's log check reads on the app's server.
+func (archiveServer) LoggingDriver(context.Context) (string, error)                       { return "json-file", nil }
 func (archiveServer) ImportImage(context.Context, string, string, []string, []byte) error { return nil }
 
 // archiveServers is the Hosts of servers by name, the agent's first; a server in down cannot be reached. Each server runs

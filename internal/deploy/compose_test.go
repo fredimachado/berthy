@@ -244,7 +244,11 @@ type composeDocker struct {
 	projectVolumes []string
 	// imageContent answers InspectImageContent; nil holds every image with the ID "image".
 	imageContent func(ref string) (engine.ImageContent, error)
+	// logDriver is the daemon's default log driver, "" when unknown.
+	logDriver string
 }
+
+func (d *composeDocker) LoggingDriver(context.Context) (string, error) { return d.logDriver, nil }
 
 func (d *composeDocker) ProjectVolumes(context.Context, string) ([]string, error) {
 	return d.projectVolumes, nil
