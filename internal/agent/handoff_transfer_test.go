@@ -325,7 +325,7 @@ func newTransferFixture(t *testing.T, side state.HandoffSide) *transferFixture {
 // handler is the environment's handler with backups, whose transfers are set's, or its own when set is nil.
 func (f *transferFixture) handler(set *transferSet) http.Handler {
 	arch := &backup.Archiver{Engine: f.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
-	return newDeploymentHandler(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil), newLimits(), nil, set)
+	return newDeploymentHandler(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil), newLimits(), nil, set, nil)
 }
 
 // get requests path of the environment over HTTP with the admin token.

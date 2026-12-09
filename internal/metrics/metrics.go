@@ -53,7 +53,9 @@ type RawContainer struct {
 	NetworkRXBytes, NetworkTXBytes, BlockReadBytes, BlockWriteBytes uint64
 }
 type Container struct {
-	ID              string            `json:"id"`
+	ID string `json:"id"`
+	// Server names the server that runs the container. The stats route sets it; a collector leaves it empty.
+	Server          string            `json:"server,omitempty"`
 	CPUPercent      *float64          `json:"cpu_percent"`
 	MemoryUsage     uint64            `json:"memory_usage"`
 	MemoryLimit     uint64            `json:"memory_limit"`

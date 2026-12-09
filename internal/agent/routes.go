@@ -66,6 +66,8 @@ type routeRuntime struct {
 	c         Config
 	e         *engine.Engine
 	collector *metrics.Collector
+	// remote is the collector of each registered server, by Swarm node ID.
+	remote    map[string]*metrics.Collector
 	d         *deploy.Controller
 	tel       *telemetry.Exporter
 	sched     *jobs.Scheduler

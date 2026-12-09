@@ -64,18 +64,18 @@ func NewDeploymentHandlerWithJobs(c Config, e *engine.Engine, col *metrics.Colle
 // NewDeploymentHandlerWithBackups is NewDeploymentHandlerWithJobs for an agent that backs up volumes. backups may be nil, in
 // which case the backup routes answer that backups are unavailable.
 func NewDeploymentHandlerWithBackups(c Config, e *engine.Engine, col *metrics.Collector, d *deploy.Controller, tel *telemetry.Exporter, sched *jobs.Scheduler, backups *Backups) http.Handler {
-	return newDeploymentHandler(c, e, col, d, tel, sched, backups, newLimits(), nil, nil)
+	return newDeploymentHandler(c, e, col, d, tel, sched, backups, newLimits(), nil, nil, nil)
 }
 
 // newDeploymentHandler is NewDeploymentHandlerWithBackups with the stream limits of the hosted environment the handler serves,
 // and the transfers its runtime closes and joins at shutdown. A nil transfers is a set of the handler's own.
-func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d *deploy.Controller, tel *telemetry.Exporter, sched *jobs.Scheduler, backups *Backups, lim *limits, keep func() func(map[string]string) bool, transfers *transferSet) http.Handler {
+func newDeploymentHandler(c Config, e *engine.Engine, col *metrics.Collector, d *deploy.Controller, tel *telemetry.Exporter, sched *jobs.Scheduler, backups *Backups, lim *limits, keep func() func(map[string]string) bool, transfers *transferSet, remote map[string]*metrics.Collector) http.Handler {
 	tokens := newTokenSource(c, storeOf(d))
 	gate := &approvalGate{c: c, d: d, tokens: tokens}
 	if transfers == nil {
 		transfers = newTransferSet()
 	}
-	rt := &routeRuntime{c: c, e: e, collector: col, d: d, tel: tel, sched: sched, backups: backups,
+	rt := &routeRuntime{c: c, e: e, collector: col, remote: remote, d: d, tel: tel, sched: sched, backups: backups,
 		lim: lim, keep: keep, tokens: tokens, gate: gate, transfers: transfers}
 	gate.serve = rt.serveOrdinary
 	// The handler sees the path after the environment, as mount gives it.

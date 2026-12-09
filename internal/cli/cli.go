@@ -309,14 +309,22 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 1
 		}
 		collector := metrics.New(metrics.NewHostReader(), agentDocker)
+		// Each registered server has a collector of its own, which reads it through its node.
+		collectors := map[string]*metrics.Collector{}
+		for nodeID, m := range hosts.RemoteMetrics() {
+			collectors[nodeID] = metrics.New(m.Host, m.Docker)
+		}
 		// Connections wait in the listener backlog until the startup result for every hosted environment is settled.
-		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: logger}, f)
+		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Collectors: collectors, Log: logger}, f)
 		if err != nil {
 			log(err.Error())
 			return 1
 		}
 		defer func() { cancel(); host.Close() }()
 		go collector.Run(ctx)
+		for _, c := range collectors {
+			go c.Run(ctx)
+		}
 		if err = host.Start(ctx); err != nil {
 			log(err.Error())
 			return 1

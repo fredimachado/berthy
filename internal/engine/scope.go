@@ -303,6 +303,11 @@ func (r *Resolver) all(ctx context.Context) (map[string]string, error) {
 	return names, nil
 }
 
+// ServerOf is Hosts.ServerOf for this request, over its one node list.
+func (r *Resolver) ServerOf(ctx context.Context, nodeID string) (string, error) {
+	return r.serverOf(ctx, nodeID)
+}
+
 func (r *Resolver) serverOf(ctx context.Context, nodeID string) (string, error) {
 	if nodeID == "" {
 		return "", &UnknownNodeError{}

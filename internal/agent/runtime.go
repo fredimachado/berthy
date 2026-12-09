@@ -21,9 +21,11 @@ import (
 
 // Shared is what the agent has once and every hosted environment of the process uses.
 type Shared struct {
-	Engine    *engine.Engine
-	Collector *metrics.Collector
-	Log       *slog.Logger
+	Engine *engine.Engine
+	// Collector samples the agent's own server, and Collectors each registered server, by Swarm node ID.
+	Collector  *metrics.Collector
+	Collectors map[string]*metrics.Collector
+	Log        *slog.Logger
 }
 
 // Runtime is one hosted environment while the agent runs: its state, controller, reports, monitor, scheduler, backups and
@@ -93,7 +95,7 @@ func OpenRuntime(sh Shared, c Config) (*Runtime, error) {
 	r.scheduler = NewJobs(c, sh.Engine, d, logger)
 	r.backups = NewBackups(c, sh.Engine, d, r.scheduler, r.monitoring.HelperImage, logger)
 	r.exporter = NewTelemetry(c, sh.Collector, d, log)
-	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep, r.transfers)
+	handler := newDeploymentHandler(c, sh.Engine, sh.Collector, d, r.exporter, r.scheduler, r.backups, newLimits(), r.keep, r.transfers, sh.Collectors)
 	r.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		handler.ServeHTTP(w, req.WithContext(logctx.With(req.Context(), logger)))
 	})

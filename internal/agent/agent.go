@@ -19,10 +19,12 @@ import (
 	"kedgr/internal/state"
 	"kedgr/internal/telemetry"
 	"kedgr/internal/version"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -354,7 +356,7 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 	w, r := call.w, call.r
 	var result any
 	if r.URL.Query().Get("watch") == "1" && rt.collector != nil {
-		streamStats(w, r, rt.collector, rt.lim, rt.keep)
+		streamStats(w, r, rt.collector, rt.withServers, rt.lim, rt.keep)
 		return
 	}
 	if rt.collector == nil {
@@ -369,7 +371,7 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 		samples := rt.collector.Since(d)
 		filter := snapshotKeep(rt.keep)
 		for i := range samples {
-			samples[i] = samples[i].Only(filter)
+			samples[i] = rt.agentServer(samples[i]).Only(filter)
 		}
 		result = samples
 	} else {
@@ -380,9 +382,46 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 			writeError(w, 503, "sample_not_ready", "sample not ready")
 			return
 		}
-		result = sample.Only(snapshotKeep(rt.keep))
+		result = rt.withServers(call.readCtx, sample).Only(snapshotKeep(rt.keep))
 	}
 	writeReadResult(w, result, nil)
+}
+
+// agentServer is s, a sample of the agent's collector, with the agent's server named on each of its containers.
+func (rt *routeRuntime) agentServer(s metrics.Sample) metrics.Sample {
+	if rt.e == nil || rt.e.Hosts() == nil {
+		return s
+	}
+	for i := range s.Containers {
+		s.Containers[i].Server = rt.e.Hosts().AgentServer()
+	}
+	return s
+}
+
+// withServers is agentServer(s) followed by the containers of each registered server's latest sample, each with its
+// server. A registered server with no sample yet, or whose node the cluster no longer lists, adds no rows. The host
+// section stays the agent's.
+func (rt *routeRuntime) withServers(ctx context.Context, s metrics.Sample) metrics.Sample {
+	s = rt.agentServer(s)
+	if len(rt.remote) == 0 || rt.e == nil || rt.e.Hosts() == nil {
+		return s
+	}
+	names := rt.e.Hosts().Resolver()
+	for _, nodeID := range slices.Sorted(maps.Keys(rt.remote)) {
+		remote, ok := rt.remote[nodeID].Latest()
+		if !ok {
+			continue
+		}
+		server, err := names.ServerOf(ctx, nodeID)
+		if err != nil {
+			continue
+		}
+		for _, c := range remote.Containers {
+			c.Server = server
+			s.Containers = append(s.Containers, c)
+		}
+	}
+	return s
 }
 
 func (rt *routeRuntime) handleDF(call routeCall) {
@@ -531,7 +570,8 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, lim *limits, keep func() func(map[string]string) bool) {
+// streamStats sends each new sample of the agent's collector c, with the rows merge adds, as an event.
+func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, merge func(context.Context, metrics.Sample) metrics.Sample, lim *limits, keep func() func(map[string]string) bool) {
 	select {
 	case lim.followers <- struct{}{}:
 		defer func() { <-lim.followers }()
@@ -556,7 +596,7 @@ func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, l
 		if !ok || !shouldEmitSample(s.Time, last) {
 			return true
 		}
-		b, err := json.Marshal(s.Only(snapshotKeep(keep)))
+		b, err := json.Marshal(merge(r.Context(), s).Only(snapshotKeep(keep)))
 		if err != nil {
 			return false
 		}
