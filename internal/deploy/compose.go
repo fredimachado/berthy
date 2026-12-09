@@ -351,6 +351,10 @@ type ComposeUncheckable struct{ Reason Refusal }
 
 func (e ComposeUncheckable) Error() string { return string(e.Reason) }
 
+// errLogDriverUnread is the reason a Compose app's logs could not be checked when its server's daemon did not report its
+// default log driver.
+const errLogDriverUnread Refusal = "the server's log driver could not be read"
+
 // uncheckable is err as ComposeUncheckable when it is a refusal PublicMessage accepts, and err otherwise.
 func uncheckable(err error) error {
 	var r Refusal
@@ -383,7 +387,9 @@ func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, m manif
 			if f := site.fault(err); f != nil {
 				return nil, uncheckable(f)
 			}
-			return nil, err
+			// A daemon that answered its node and then not /info, such as a timeout or a proxy's 502, still leaves the
+			// app unchecked, which the doctor says (4d review F4).
+			return nil, ComposeUncheckable{errLogDriverUnread}
 		}
 	}
 	project := m.ComposeProject(c.Environment, app)

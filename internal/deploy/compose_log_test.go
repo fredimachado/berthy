@@ -5,6 +5,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"kedgr/internal/engine"
 )
 
 // TestComposeLogUnlimited is the rule for a Compose service's logs. Only json-file can be unlimited. Its max-size is the
@@ -110,5 +112,38 @@ func TestComposeServicesWithoutLogLimitCarryTheServersFault(t *testing.T) {
 	var u ComposeUncheckable
 	if !errors.As(err, &u) || string(u.Reason) != "server b is unreachable" {
 		t.Fatalf("b's config gets no answer: %v, want ComposeUncheckable with b's text", err)
+	}
+}
+
+// driverHost is b's Host whose daemon answers the node but fails its /info read with err.
+type driverHost struct {
+	readsHost
+	err error
+}
+
+func (h driverHost) LoggingDriver(context.Context) (string, error) { return "", h.err }
+
+// When b answers the host lookup but its daemon's /info read then times out, or its proxy answers 502, the doctor's
+// read of a Compose app on b is ComposeUncheckable with a fixed text: the app is reported as not checked, never left
+// out (4d review F4).
+func TestComposeLogLimitReportsAnUnreadLogDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"an /info timeout", context.DeadlineExceeded},
+		{"a 502", &engine.StatusError{Code: 502}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: logLimitConfig, hashes: hashOne}
+			c, calls, m := remoteComposeController(t, runner)
+			hs := c.Hosts.(networkHosts)
+			hs.by["b"] = driverHost{readsHost{hs.by["b"].(networkHost), calls}, tc.err}
+			_, err := c.ComposeServicesWithoutLogLimit(context.Background(), m, "db", "")
+			var u ComposeUncheckable
+			if !errors.As(err, &u) || u.Reason != errLogDriverUnread {
+				t.Fatalf("b's log driver unread: %v, want ComposeUncheckable %q", err, errLogDriverUnread)
+			}
+		})
 	}
 }
