@@ -28,6 +28,8 @@ type composeSite struct {
 	// resolve relative paths against stage, up against dir. On the agent's server stage is "", for each plan stages in a
 	// directory of its own, and dir is c.composeDir.
 	stage, dir string
+	// root is the Compose root of the server, which holds dir and stage: a bind inside it is replaced by the next deploy.
+	root string
 }
 
 // agentCompose is the agent's own Host for Compose: the controller's Compose, which the agent also gives its engine's
@@ -70,12 +72,12 @@ func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app str
 	if !ok {
 		return composeSite{}, errComposeUnavailable
 	}
-	return composeSite{composeHost: h, host: found, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project)}, nil
+	return composeSite{composeHost: h, host: found, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project), root: nodeproto.ComposeRoot}, nil
 }
 
 // agentSite is the agent's server as a project's site.
 func (c *Controller) agentSite(project string) composeSite {
-	return composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr(), dir: c.composeDir(project)}
+	return composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr(), dir: c.composeDir(project), root: c.composeRoot()}
 }
 
 // fault is the refusal of err, a failed call on the site: on a registered server, a call that got no answer leaves the

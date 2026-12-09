@@ -667,3 +667,52 @@ func TestShippedValuesAccountsForWhatTheNodeReceived(t *testing.T) {
 		}
 	}
 }
+
+// A relative service bind on b resolves inside the node's Compose root, which the next deploy replaces: an admin's plan
+// blocks it as it would on the agent's own server, and the deploy runs no up on b (4d review F5). The bind is judged
+// against b's root, not the agent's.
+func TestRemoteComposeRelativeServiceBindIsBlocked(t *testing.T) {
+	project := "shop-test-db"
+	runner := &fakeCompose{hashes: hashOne}
+	runner.configIn = func(string) string {
+		// b's node resolves ./data against its own stage directory.
+		source, _ := json.Marshal(nodeproto.ComposeStageDir(project) + "/data") //nolint:errcheck // A string always marshals.
+		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"bind","source":` + string(source) + `,"target":"/data"}]}}}`
+	}
+	c, calls, m := remoteComposeController(t, runner)
+	admin := Actor{ID: "admin", Admin: true}
+	plan, err := c.Plan(context.Background(), admin, composeReq("bind", composeFileOne, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.Compose.Blockers, bindBlocker("database")) {
+		t.Fatalf("a relative bind on b: blockers %q, want %q", plan.Compose.Blockers, bindBlocker("database"))
+	}
+	op, _, err := admit(t, c, context.Background(), admin, composeReq("deploy", composeFileOne, m))
+	if err == nil {
+		if got := waitOperation(t, c, op.ID); got.State != "failed" {
+			t.Fatalf("deploy: %s %q, want failed", got.State, got.Err)
+		}
+	}
+	if slices.Contains(calls.taken(), "b up replace") {
+		t.Errorf("Compose runs %q, want no up on b", calls.taken())
+	}
+}
+
+// On the agent's own server the bind is judged against the agent's Compose root: Compose prints a relative bind there
+// as an absolute path under the project's directory, which the next deploy replaces (4d review F5).
+func TestComposeBindInsideTheAgentsRootIsBlocked(t *testing.T) {
+	runner := &fakeCompose{hashes: hashOne}
+	c, _ := composeController(t, runner, newComposeDocker())
+	runner.configIn = func(string) string {
+		source, _ := json.Marshal(filepath.Join(c.composeDir("shop-test-db"), "data")) //nolint:errcheck // A string always marshals.
+		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"bind","source":` + string(source) + `,"target":"/data"}]}}}`
+	}
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("bind", composeFileOne, composeApp(false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.Compose.Blockers, bindBlocker("database")) {
+		t.Fatalf("a bind in the agent's Compose root: blockers %q, want %q", plan.Compose.Blockers, bindBlocker("database"))
+	}
+}

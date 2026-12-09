@@ -856,7 +856,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	in := composeInputs{
 		Project:       project,
 		App:           req.App,
-		Root:          c.composeRoot(),
+		Root:          site.root,
 		Stateful:      app.Stateful,
 		AllowRecreate: req.AllowRecreate && actor.Admin,
 		Admin:         actor.Admin,
