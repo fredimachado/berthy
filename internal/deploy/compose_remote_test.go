@@ -282,62 +282,6 @@ func TestRemoteComposeFailureHoldsNoSecret(t *testing.T) {
 	}
 }
 
-// The stored diagnostic of a failed up on b holds none of what the agent shipped there and none of what only b holds
-// (4d review F1). A secret with a single quote and a dollar sign is written to .env double-quoted with the dollar sign
-// escaped, and that spelling is redacted as well as the raw value. A configuration that reads a file the agent did not
-// ship, here a file secret only b holds, gets the fixed "logs unavailable" diagnostic, for its stderr may echo bytes the
-// agent cannot know.
-func TestRemoteComposeUpDiagnosticAccountsForEveryByte(t *testing.T) {
-	const quoted = `it's-$ecret-0123456789`
-	const escaped = `it's-\$ecret-0123456789`
-	const bOnly = "b-only-token-0123456789"
-	for _, tc := range []struct {
-		name    string
-		config  string
-		stderr  string
-		secrets []string
-		error   string
-	}{
-		{name: "a .env value as .env spells it", config: configOne, stderr: `DB_PASSWORD="` + escaped + `"` + "\n" + "raw " + quoted + "\n",
-			secrets: []string{quoted, escaped}},
-		{name: "a shipped file's bytes", config: configOne, stderr: "read " + composeFileOne, secrets: []string{composeFileOne}},
-		{name: "a file secret only b holds", stderr: "secret file holds " + bOnly + "\n", secrets: []string{bOnly}, error: "logs unavailable",
-			config: `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}],"secrets":[{"source":"s"}]}},` +
-				`"secrets":{"s":{"name":"s","file":"/etc/b-only/token"}},"volumes":{"data":{"name":"shop-test-db_data"}}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runner := &fakeCompose{config: tc.config, hashes: hashOne, upErr: errors.New("up failed"), upStderr: tc.stderr}
-			c, _, m := remoteComposeController(t, runner)
-			c.Store = openDurableStore(t)
-			ctx := context.Background()
-			if err := c.Store.PutSecret(ctx, state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte(quoted)); err != nil {
-				t.Fatal(err)
-			}
-			app := m.Apps["db"]
-			app.Env = manifest.Env{Secret: []manifest.SecretVar{{Var: "DB_PASSWORD", Secret: "DB_PASSWORD"}}}
-			m.Apps["db"] = app
-			// An admin deploys: only an admin may read a host file through a secret.
-			op, _, err := admit(t, c, ctx, Actor{ID: "admin", Admin: true}, composeReq("up-fails-on-b", composeFileOne, m))
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := waitOperation(t, c, op.ID)
-			if got.State != "failed" || got.Err != "compose up failed" {
-				t.Fatalf("deploy: %s %q", got.State, got.Err)
-			}
-			d := readComposeDiagnostic(t, c.Store, got.ID)
-			for _, secret := range tc.secrets {
-				if strings.Contains(d.Logs, secret) {
-					t.Errorf("the diagnostic %q holds %q", d.Logs, secret)
-				}
-			}
-			if d.Error != tc.error || tc.error == "" && d.Logs == "" {
-				t.Errorf("diagnostic error %q logs %q, want error %q", d.Error, d.Logs, tc.error)
-			}
-		})
-	}
-}
-
 // An app placed anywhere, or on the agent's own server by name, runs its Compose commands through composeOn's
 // RunCompose with the controller's Compose, the configured one, in the agent's directories (4d).
 func TestComposeOnTheAgentsServerRunsTheControllersCompose(t *testing.T) {
@@ -663,51 +607,6 @@ func TestComposeOnABehindNodeRefusesBeforeAnyChange(t *testing.T) {
 	}
 }
 
-// shippedValues holds the bytes of every file a remote up shipped, the project's files and its override files alike, and
-// accounts for a file the configuration reads only when the node received it: an env_file in any of config's shapes, or
-// a secret or config file, inside the stage or project directory and among the shipped names (4d review F1).
-func TestShippedValuesAccountsForWhatTheNodeReceived(t *testing.T) {
-	dir := t.TempDir()
-	for name, data := range map[string]string{"compose.yaml": "services: {}\n", ".env": "A='1'\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pins := filepath.Join(t.TempDir(), "pins.yaml")
-	if err := os.WriteFile(pins, []byte("override-content-0123"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	stage, project := nodeproto.ComposeStageDir("shop-test-db"), nodeproto.ComposeDir("shop-test-db")
-	site := composeSite{remote: true, server: "b", stage: stage, dir: project}
-	for _, tc := range []struct {
-		name string
-		cfg  string
-		ok   bool
-	}{
-		{"nothing read", `{"services":{"s":{}}}`, true},
-		{"the shipped .env as a path", `{"services":{"s":{"env_file":"` + stage + `/.env"}}}`, true},
-		{"the shipped .env in a list", `{"services":{"s":{"env_file":["` + project + `/.env"]}}}`, true},
-		{"the shipped .env as an object", `{"services":{"s":{"env_file":[{"path":"` + stage + `/.env","required":true}]}}}`, true},
-		{"an env_file only the node holds", `{"services":{"s":{"env_file":["/etc/b/env"]}}}`, false},
-		{"an env_file of another shape", `{"services":{"s":{"env_file":{"path":"x"}}}}`, false},
-		{"a secret file in the stage it did not ship", `{"services":{"s":{}},"secrets":{"x":{"file":"` + stage + `/s.txt"}}}`, false},
-		{"a config file only the node holds", `{"services":{"s":{}},"configs":{"x":{"file":"/etc/b/c"}}}`, false},
-		{"a shipped secret file", `{"services":{"s":{}},"secrets":{"x":{"file":"` + stage + `/compose.yaml"}}}`, true},
-	} {
-		var cfg composeConfigFile
-		if err := json.Unmarshal([]byte(tc.cfg), &cfg); err != nil {
-			t.Fatal(err)
-		}
-		values, ok := shippedValues(composeShipped{site: site, dir: dir, files: []string{pins}, cfg: cfg})
-		if ok != tc.ok {
-			t.Errorf("%s: accounted %t, want %t", tc.name, ok, tc.ok)
-		}
-		if ok && !slices.ContainsFunc(values, func(v []byte) bool { return string(v) == "override-content-0123" }) {
-			t.Errorf("%s: values %q lack the override file", tc.name, values)
-		}
-	}
-}
-
 // A relative service bind on b resolves inside the node's Compose root, which the next deploy replaces: an admin's plan
 // blocks it as it would on the agent's own server, and the deploy runs no up on b (4d review F5). The bind is judged
 // against b's root, not the agent's.
@@ -840,5 +739,63 @@ func TestComposeVolumeNamesRunOnTheAppsServer(t *testing.T) {
 	var r Refusal
 	if _, err := c.ComposeVolumeNames(context.Background(), m, "db"); !errors.As(err, &r) || string(r) != "server b is unreachable" {
 		t.Errorf("b gives no answer: %v, want b's text", err)
+	}
+}
+
+// A failed up on b always stores the fixed diagnostic: "logs unavailable", up's exit status when it has one, and none of
+// its stderr (4d review r2 F1). Compose on b reads files the agent never sees, and the configuration it prints can lose
+// their names: a service's settings that come from an extends.file only b holds render as the service's own, with no
+// reference left to the file. Here stderr echoes such an inherited value, a .env value and a shipped file's bytes.
+func TestRemoteComposeUpStoresTheFixedDiagnostic(t *testing.T) {
+	const inherited = "b-only-extended-token-0123456789"
+	const envSecret = "env-secret-0123456789"
+	extended := `{"services":{"database":{"image":"alpine:3.20","environment":{"TOKEN":"` + inherited + `"},` +
+		`"volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"shop-test-db_data"}}}`
+	exit := 1
+	for _, tc := range []struct {
+		name   string
+		upErr  error
+		stderr string
+		exit   *int
+	}{
+		{"Compose exits 1", &engine.ComposeExitError{Code: 1}, "TOKEN=" + inherited + "\nDB_PASSWORD=" + envSecret + "\n" + composeFileOne, &exit},
+		{"no exit status", errors.New("up failed"), "TOKEN=" + inherited, nil},
+		{"no stderr", &engine.ComposeExitError{Code: 1}, "", &exit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: extended, hashes: hashOne, upErr: tc.upErr, upStderr: tc.stderr}
+			c, _, m := remoteComposeController(t, runner)
+			c.Store = openDurableStore(t)
+			ctx := context.Background()
+			if err := c.Store.PutSecret(ctx, state.Actor{ID: "admin"}, state.SecretInfo{Name: "DB_PASSWORD"}, []byte(envSecret)); err != nil {
+				t.Fatal(err)
+			}
+			app := m.Apps["db"]
+			app.Env = manifest.Env{Secret: []manifest.SecretVar{{Var: "DB_PASSWORD", Secret: "DB_PASSWORD"}}}
+			m.Apps["db"] = app
+			got := admitAndDrain(t, c, composeReq("up-fails-on-b", composeFileOne, m))
+			if got.State != "failed" || got.Err != "compose up failed" {
+				t.Fatalf("deploy: %s %q", got.State, got.Err)
+			}
+			items, err := c.Store.Diagnostics(ctx, got.ID)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("stored %d diagnostics, want 1: %v", len(items), err)
+			}
+			for _, secret := range []string{inherited, envSecret, composeFileOne} {
+				if strings.Contains(string(items[0]), secret) {
+					t.Errorf("the diagnostic %s holds %q", items[0], secret)
+				}
+			}
+			var d Diagnostic
+			if err := json.Unmarshal(items[0], &d); err != nil {
+				t.Fatal(err)
+			}
+			if d.Kind != "compose" || d.Name != "up" || d.Server != "b" || d.Error != "logs unavailable" || d.Logs != "" || d.Truncated {
+				t.Errorf("diagnostic %s, want the fixed one for up on b", items[0])
+			}
+			if (d.ExitCode == nil) != (tc.exit == nil) || d.ExitCode != nil && *d.ExitCode != *tc.exit {
+				t.Errorf("diagnostic exit %v, want %v", d.ExitCode, tc.exit)
+			}
+		})
 	}
 }
