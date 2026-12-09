@@ -283,6 +283,48 @@ jobs:
           name: e2e-logs-${{ matrix.shard }}
           path: ~/berthy-e2e/harness/runs
 
+  host-contract:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    name: Host contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Pull images from mirror
+        run: bash test/e2e/ci-images.sh
+
+      # The Host contract runs every Host method against this runner's Docker daemon, in process and through a kedgr
+      # node. Its registry steps push to a throwaway registry that this job starts, labels and removes. The suite labels
+      # everything it creates with a random project of its own and removes only that.
+      - name: Run the Host contract against Docker
+        env:
+          KEDGR_DOCKER_SOCKET: /var/run/docker.sock
+        run: |
+          reg=ctreg-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+          if docker container inspect "$reg" > /dev/null 2>&1; then
+            echo "refusing: $reg exists" >&2
+            exit 1
+          fi
+          docker run -d --name "$reg" --label kedgr.contract-registry="$reg" --label kedgr.environment=contract \
+            -p 127.0.0.1::5000 --tmpfs /var/lib/registry registry:2 > /dev/null
+          trap 'if [ "$(docker inspect "$reg" --format "{{index .Config.Labels \"kedgr.contract-registry\"}}")" = "$reg" ]; then docker rm -f -v "$reg" > /dev/null; fi' EXIT
+          port=$(docker port "$reg" 5000/tcp | head -1 | sed 's/.*://')
+          export KEDGR_TEST_REGISTRY=127.0.0.1:$port
+          for _ in $(seq 1 100); do
+            if curl -fs "http://$KEDGR_TEST_REGISTRY/v2/" > /dev/null; then break; fi
+            sleep 0.1
+          done
+          go test -count=1 -v -run '^(TestInProcessHostContract|TestRemoteHostContract|TestContractOwnsOnlyItsRunsObjects)$' ./internal/engine
+
   lint-actions:
     needs: changes
     if: needs.changes.outputs.actions == 'true'
@@ -309,7 +351,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, lint, tests, build, harness, e2e, lint-actions]
+    needs: [changes, lint, tests, build, harness, e2e, host-contract, lint-actions]
     if: always()
     runs-on: ubuntu-latest
     steps:

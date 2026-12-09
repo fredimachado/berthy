@@ -6,6 +6,7 @@ images=(
   'debian sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8 debian:12'
   'registry sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 registry:2 registry:2.8.3'
   'postgres sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 postgres:17-alpine'
+  'alpine sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc alpine:3.20'
 )
 
 for entry in "${images[@]}"; do
