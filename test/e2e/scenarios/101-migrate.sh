@@ -410,7 +410,7 @@ for app in web notes; do
   [ "$app" = web ] || before=$history_notes
   after=$(history_of "$cfg" "$app")
   jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 3 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
-    die "B's history of $app is not A's plus two starts of its release: before $before, after $after"
+    die "B's history of $app is not A's plus three starts of its release: before $before, after $after"
 done
 left=$(listing "$server_a" "the environment's containers" ps -a --no-trunc --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN" --format '{{.ID}} {{.Label "kedgr.oneoff"}}')
 [ "$left" = "$hook_a post_hook" ] || die "expected only A's stopped hook after the move: $left"
