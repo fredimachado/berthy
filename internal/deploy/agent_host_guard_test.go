@@ -34,7 +34,6 @@ var agentHostCallers = map[string]int{
 	"Controller.handoffOverride":    1,
 	"Controller.handoffVolumes":     1,
 	"Controller.removeVolume":       1,
-	"Controller.restoreJob":         1,
 	"Controller.waitContainersGone": 1,
 }
 

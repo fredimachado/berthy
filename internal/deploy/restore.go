@@ -144,10 +144,19 @@ func (c *Controller) restoreJob(ctx context.Context, req Request) (manifest.Job,
 	if msg := m.CheckCommandTarget(req.App, req.Role, req.Service); msg != "" {
 		return manifest.Job{}, "", Refusal(msg)
 	}
-	if e, ok := c.agentHostOr().(composeJobEngine); ok && app.Kind == "compose" {
+	if app.Kind == "compose" {
+		// The command runs in a container of the app on its server (runComposeCommand), so that is where one is looked for.
+		site, err := c.dockerSite(ctx, m, req.App)
+		if err != nil {
+			return manifest.Job{}, "", err
+		}
+		e, ok := site.host.(composeJobEngine)
+		if !ok {
+			return manifest.Job{}, "", errors.New("containers unavailable")
+		}
 		containers, err := e.ComposeContainers(ctx, m.ComposeProject(c.Environment, req.App))
 		if err != nil {
-			return manifest.Job{}, "", errors.New("containers unavailable")
+			return manifest.Job{}, "", site.failure(err, errors.New("containers unavailable"))
 		}
 		_, err = jobs.PickComposeContainer(containers, req.Service)
 		switch {

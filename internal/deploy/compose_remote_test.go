@@ -897,3 +897,39 @@ func TestComposeRestartRunsOnTheAppsServer(t *testing.T) {
 		t.Fatalf("Compose runs %q, want the restart on b alone", runs)
 	}
 }
+
+// A restore into a command of a Compose app placed on b looks for the app's running container on b, where the command
+// runs (runComposeCommand), never on the agent's server. When b cannot be reached, at its lookup or when its container
+// list gets no answer, the restore is refused with b's text (4d).
+func TestComposeRestoreCommandLooksOnTheAppsServer(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	docker := map[string]*composeDocker{}
+	for _, server := range []string{"a", "b"} {
+		h := hs.by[server].(networkHost)
+		docker[server] = newComposeDocker()
+		h.composeDocker = docker[server]
+		hs.by[server] = execHost{readsHost{h, calls}}
+	}
+	if got := admitAndDrain(t, c, composeReq("deploy", composeFileOne, m)); got.State != "succeeded" {
+		t.Fatalf("deploy: %s %q", got.State, got.Err)
+	}
+	// Only b runs the app's container: a restore that looked on the agent's server would find none.
+	docker["b"].containers = []engine.ComposeContainer{{ID: "b-db-1", Service: "database", State: "running"}}
+	req := Request{DeployRequest: api.DeployRequest{App: "db", Command: []string{"psql"}}}
+	if job, target, err := c.restoreJob(context.Background(), req); err != nil || job.App != "db" || target != "db" {
+		t.Fatalf("restore job %+v on %q: %v, want db's command", job, target, err)
+	}
+	const want = "server b is unreachable"
+	calls.mu.Lock()
+	calls.failing = map[string]bool{"b ComposeContainers": true}
+	calls.mu.Unlock()
+	if _, _, err := c.restoreJob(context.Background(), req); errText(err) != want {
+		t.Fatalf("restore job with b's list unanswered: %v, want %q", err, want)
+	}
+	hs.fault["b"] = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+	if _, _, err := c.restoreJob(context.Background(), req); errText(err) != want {
+		t.Fatalf("restore job with b unreachable: %v, want %q", err, want)
+	}
+}
