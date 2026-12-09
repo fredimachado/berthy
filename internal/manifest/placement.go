@@ -1,6 +1,9 @@
 package manifest
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+)
 
 // Placement is the manifest's placement block as written. Validate refuses any shape but exactly one of Server and Labels.
 type Placement struct {
@@ -19,3 +22,119 @@ type ConnectorPlacement struct {
 
 // labelKey is the grammar of a node label key in a placement.
 var labelKey = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$`)
+
+// Where is a resolved placement: exactly one of Anywhere, OnServer, OnLabels and EveryServer. The set is closed.
+type Where interface{ where() }
+
+// Anywhere is no placement: Swarm spreads the tasks, and host work runs on the agent's server.
+type Anywhere struct{}
+
+// OnServer is placement.server: the one server, by its key in servers.
+type OnServer struct{ Server string }
+
+// OnLabels is placement.labels: any server that has every label.
+type OnLabels struct{ Labels Labels }
+
+// EveryServer is the connector's every_server: one task on each server that has every label. Labels may be empty, which
+// is every server.
+type EveryServer struct{ Labels Labels }
+
+func (Anywhere) where()    {}
+func (OnServer) where()    {}
+func (OnLabels) where()    {}
+func (EveryServer) where() {}
+
+// Labels is a label set in key order. Validate has checked the keys and values of a manifest's labels.
+type Labels struct{ pairs []LabelPair }
+
+// LabelPair is one node label.
+type LabelPair struct{ Key, Value string }
+
+// Pairs returns the labels in key order.
+func (l Labels) Pairs() []LabelPair { return slices.Clone(l.pairs) }
+
+func labelsOf(m map[string]string) Labels {
+	var l Labels
+	for _, k := range sortedKeys(m) {
+		l.pairs = append(l.pairs, LabelPair{Key: k, Value: m[k]})
+	}
+	return l
+}
+
+// SameWhere reports whether a and b are one placement: the same variant, with the same server or the same labels.
+func SameWhere(a, b Where) bool {
+	switch a := a.(type) {
+	case OnLabels:
+		b, ok := b.(OnLabels)
+		return ok && slices.Equal(a.Labels.pairs, b.Labels.pairs)
+	case EveryServer:
+		b, ok := b.(EveryServer)
+		return ok && slices.Equal(a.Labels.pairs, b.Labels.pairs)
+	}
+	// Anywhere and OnServer are comparable, and an interface comparison with a value of another type is false.
+	return a == b
+}
+
+// resolve is the placement p names. A manifest has passed Validate, so p sets exactly one of Server and Labels.
+func (p *Placement) resolve() Where {
+	switch {
+	case p == nil:
+		return Anywhere{}
+	case p.Server != "":
+		return OnServer{Server: p.Server}
+	case len(p.Labels) > 0:
+		return OnLabels{Labels: labelsOf(p.Labels)}
+	}
+	return Anywhere{}
+}
+
+// RoleWhere resolves the placement of one role: the role's own, else the app's, else Anywhere. A Compose app resolves its
+// app placement; it never has role placement.
+func (m *Manifest) RoleWhere(app, role string) Where {
+	a := m.Apps[app]
+	if r, ok := a.Roles[role]; ok && a.Kind == "image" && r.Placement != nil {
+		return r.Placement.resolve()
+	}
+	return a.Placement.resolve()
+}
+
+// ConnectorWhere resolves the placement of the managed connector.
+func (m *Manifest) ConnectorWhere() Where {
+	if m.Ingress == nil || m.Ingress.Cloudflare == nil || m.Ingress.Cloudflare.Placement == nil {
+		return Anywhere{}
+	}
+	c := m.Ingress.Cloudflare.Placement
+	if c.EveryServer {
+		return EveryServer{Labels: labelsOf(c.Labels)}
+	}
+	return (&Placement{Server: c.Server, Labels: c.Labels}).resolve()
+}
+
+// VolumeWhere is the resolved placement of every role, of any image app, that mounts the named volume; Validate guarantees
+// they agree. ok is false when no role mounts it.
+func (m *Manifest) VolumeWhere(volume string) (w Where, ok bool) {
+	for _, app := range sortedKeys(m.Apps) {
+		a := m.Apps[app]
+		if a.Kind != "image" {
+			continue
+		}
+		for _, role := range sortedKeys(a.Roles) {
+			if slices.Contains(mountedVolumes(a.Roles[role]), volume) {
+				return m.RoleWhere(app, role), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// mountedVolumes are the names of the volumes the role mounts, in the order it lists them. An invalid mount is left out;
+// Validate reports it.
+func mountedVolumes(r Role) []string {
+	var names []string
+	for _, raw := range r.Volumes {
+		if mount, err := ParseMount(raw); err == nil {
+			names = append(names, mount.Source)
+		}
+	}
+	return names
+}
