@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 
@@ -40,11 +41,18 @@ type agentNodeHost struct{ engine.Host }
 func (agentNodeHost) NodeID(context.Context) (string, error)             { return "n1", nil }
 func (agentNodeHost) VolumeExists(context.Context, string) (bool, error) { return false, nil }
 
-// fakeNode is a registered server's kedgr node: it answers its hello for nodeID, and every volume inspect with 404. It
-// counts the hellos it answers.
+// fakeNode is a registered server's kedgr node: it answers its hello for nodeID, and a volume inspect with the answer
+// volumes gives that volume, or 404. It counts the hellos it answers.
 type fakeNode struct {
-	mu     sync.Mutex
-	hellos int
+	mu      sync.Mutex
+	hellos  int
+	volumes map[string]nodeAnswer
+}
+
+// nodeAnswer is a node's HTTP answer: its status and body.
+type nodeAnswer struct {
+	status int
+	body   string
 }
 
 func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
@@ -56,6 +64,13 @@ func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
 			f.mu.Unlock()
 			fmt.Fprintf(w, `{"protocol":%d,"node_id":%q}`, nodeproto.Protocol, nodeID) //nolint:errcheck // The agent's read determines the result.
 			return
+		}
+		if _, name, ok := strings.Cut(r.URL.Path, "/volumes/"); ok {
+			if a, ok := f.volumes[name]; ok {
+				w.WriteHeader(a.status)
+				fmt.Fprint(w, a.body) //nolint:errcheck // The agent's read determines the result.
+				return
+			}
 		}
 		http.NotFound(w, r)
 	}))
@@ -74,8 +89,8 @@ func readyLabelled(id, hostname string, labels map[string]string) engine.Node {
 }
 
 // productionPlacement is a controller whose Hosts are the engine's own, over cluster: the agent's server a on node n1,
-// and each other node registered with a fake kedgr node.
-func productionPlacement(t *testing.T, cluster *countedCluster) (*Controller, map[string]*fakeNode) {
+// and each other node registered with a fake kedgr node, which answers the volume inspects volumes gives it by node ID.
+func productionPlacement(t *testing.T, cluster *countedCluster, volumes ...map[string]map[string]nodeAnswer) (*Controller, map[string]*fakeNode) {
 	t.Helper()
 	hs, err := engine.HostsOf("a", map[string]engine.Host{"a": agentNodeHost{}})
 	if err != nil {
@@ -87,6 +102,9 @@ func productionPlacement(t *testing.T, cluster *countedCluster) (*Controller, ma
 			continue
 		}
 		nodes[n.ID] = &fakeNode{}
+		for _, v := range volumes {
+			nodes[n.ID].volumes = v[n.ID]
+		}
 		hs.RegisterForTest(engine.Remote{NodeID: n.ID, Address: nodes[n.ID].serve(t, n.ID), Token: []byte("node-token")}, nil)
 	}
 	e := engine.Assemble(cluster, hs)
@@ -139,6 +157,40 @@ func TestPlacementReadsTheClusterOnce(t *testing.T) {
 		if got := n.answered(); got > 1 {
 			t.Errorf("node %s answered %d hellos, want at most one", id, got)
 		}
+	}
+}
+
+// A registered server's node refuses an unlabelled volume with its 403 scope fault, and the check reads that answer
+// through the engine's own client: on the proposed server the volume is never mounted, on another server it may be the
+// role's data. A 403 with any other fault is not a scope refusal, and stays the fixed failure.
+func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
+	const (
+		here  = `app web: volume proj-test_data on server b was not created by Kedgr and may hold data; Kedgr will not mount it. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
+		there = `app web: volume proj-test_data on server c was not created by Kedgr and may hold this app's data; Kedgr will not place the app on b. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
+	)
+	scope := nodeAnswer{http.StatusForbidden, `{"fault":"scope"}`}
+	for _, tc := range []struct {
+		name   string
+		node   string
+		answer nodeAnswer
+		refuse string
+	}{
+		{"on the proposed server", "n2", scope, here},
+		{"on another server", "n3", scope, there},
+		{"another refusal", "n3", nodeAnswer{http.StatusForbidden, `{"fault":"route"}`}, string(errPlacementCheck)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &countedCluster{nodes: []engine.Node{
+				readyLabelled("n1", "a", map[string]string{"kedgr.server": "a"}),
+				readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"}),
+				readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
+			}}
+			c, _ := productionPlacement(t, cluster, map[string]map[string]nodeAnswer{tc.node: {"proj-test_data": tc.answer}})
+			err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+			if err == nil || err.Error() != tc.refuse || !PublicMessage(tc.refuse) {
+				t.Fatalf("check: %v, want %q", err, tc.refuse)
+			}
+		})
 	}
 }
 

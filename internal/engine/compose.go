@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -324,15 +326,23 @@ func (e *daemon) VolumeExists(ctx context.Context, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	err = e.jsonRequest(ctx, "GET", "/volumes/"+p, nil, nil, nil)
-	if err == nil {
-		return true, nil
+	resp, deadline, err := e.sendRequest(ctx, dockerAPI, "GET", "/volumes/"+p, nil, nil, clientDeadline)
+	if err != nil {
+		return false, err
 	}
-	var status *StatusError
-	if errors.As(err, &status) && status.Code == 404 {
+	defer resp.Body.Close() //nolint:errcheck // The status and the bounded reads below determine the result.
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse)); err != nil {
+			return false, &RequestError{cause: err, deadline: deadline}
+		}
+		return true, nil
+	case resp.StatusCode == http.StatusNotFound:
 		return false, nil
 	}
-	return false, err
+	// A kedgr node refuses a volume that is not Kedgr's with its scope fault: the volume exists, and it is not absent.
+	status := &StatusError{Code: resp.StatusCode, NotKedgrs: e.token != nil && resp.StatusCode == http.StatusForbidden && scopeRefusal(resp.Body)}
+	return false, &RequestError{cause: status, deadline: deadline}
 }
 
 // canonicalName is Compose's getCanonicalContainerName: the name without its leading slash among a container's names
