@@ -15,9 +15,10 @@ import (
 // placementEngine is a positiveEngine in a cluster of nodes. It counts every change a deploy could make.
 type placementEngine struct {
 	*positiveEngine
-	nodes []engine.Node
-	mu    sync.Mutex
-	calls []string
+	nodes         []engine.Node
+	mu            sync.Mutex
+	calls         []string
+	volumeQueries []string
 }
 
 func (e *placementEngine) Nodes(context.Context) ([]engine.Node, error) { return e.nodes, nil }
@@ -64,13 +65,35 @@ type placementHosts struct {
 	servers []string
 	byNode  map[string]string
 	faults  map[string]error
+	volumes map[string]map[string]string // by server, then by Docker volume name: "yes" or "unlabelled"
 }
 
 func (h *placementHosts) Host(_ context.Context, server string) (Host, error) {
 	if err := h.faults[server]; err != nil {
 		return nil, err
 	}
-	return h.e, nil
+	return volumeHost{h.e, server, h.volumes[server]}, nil
+}
+
+// volumeHost is one server's host in a placementCluster. It answers VolumeExists from that server's volumes: "yes" for
+// one that exists, "unlabelled" for one the server's node refuses with its 403 scope fault, and absent otherwise.
+type volumeHost struct {
+	*placementEngine
+	server  string
+	volumes map[string]string
+}
+
+func (h volumeHost) VolumeExists(_ context.Context, name string) (bool, error) {
+	h.mu.Lock()
+	h.volumeQueries = append(h.volumeQueries, h.server+" "+name)
+	h.mu.Unlock()
+	switch h.volumes[name] {
+	case "yes":
+		return true, nil
+	case "unlabelled":
+		return false, &engine.StatusError{Code: 403, NotKedgrs: true}
+	}
+	return false, nil
 }
 func (h *placementHosts) Servers(context.Context) ([]string, error) { return h.servers, nil }
 func (h *placementHosts) AgentServer() string                       { return "a" }
