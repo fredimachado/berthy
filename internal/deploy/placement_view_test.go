@@ -23,12 +23,15 @@ import (
 	"kedgr/internal/nodeproto"
 )
 
-// countedCluster is a Swarm manager whose node list is nodes. It counts its reads of the list.
+// countedCluster is a Swarm manager whose node list is nodes. It counts its reads of the list. productionPlacement
+// registers no kedgr node for a node in unregistered, and the kedgr node of one in down refuses its hello.
 type countedCluster struct {
 	engine.Cluster
-	nodes []engine.Node
-	mu    sync.Mutex
-	reads int
+	nodes        []engine.Node
+	unregistered map[string]bool
+	down         map[string]bool
+	mu           sync.Mutex
+	reads        int
 }
 
 func (c *countedCluster) Nodes(context.Context) ([]engine.Node, error) {
@@ -56,6 +59,7 @@ func (agentNodeHost) VolumeExists(context.Context, string) (bool, error) { retur
 type fakeNode struct {
 	mu      sync.Mutex
 	hellos  int
+	down    bool
 	volumes map[string]nodeAnswer
 	release chan struct{}
 }
@@ -115,6 +119,10 @@ func (f *fakeNode) handler(nodeID string) http.Handler {
 			f.mu.Lock()
 			f.hellos++
 			f.mu.Unlock()
+			if f.down {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			fmt.Fprintf(w, `{"protocol":%d,"node_id":%q}`, nodeproto.Protocol, nodeID) //nolint:errcheck // The agent's read determines the result.
 			return
 		}
@@ -251,10 +259,11 @@ func registeredNodes(t *testing.T, cluster *countedCluster, pipes bool, volumes 
 	}
 	nodes := map[string]*fakeNode{}
 	for _, n := range cluster.nodes {
-		if n.ID == "n1" {
+		if n.ID == "n1" || cluster.unregistered[n.ID] {
 			continue
 		}
 		node := newFakeNode(t)
+		node.down = cluster.down[n.ID]
 		nodes[n.ID] = node
 		var onBody func() error
 		for _, v := range volumes {

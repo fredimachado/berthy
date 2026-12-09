@@ -3,7 +3,10 @@ package deploy
 import (
 	"context"
 	"errors"
+	"sync"
+
 	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 )
 
 // Host is the part of one server's Docker daemon every deploy needs. The other host capabilities are asserted on the Host
@@ -98,6 +101,212 @@ func (c *Controller) agentHostOr() Host {
 // AgentHost is agentHostOr for the agent's routes, which assert the capability they need on it. They ask here rather than
 // read Engine and Hosts, so the lookup has one owner (TestAgentReadsTheControllersDockerOnlyThroughItsMethods).
 func (c *Controller) AgentHost() Host { return c.agentHostOr() }
+
+// errMigrateOneServer refuses a move of an environment whose cluster has several nodes (plan §2.7).
+const errMigrateOneServer Refusal = "kedgr migrate moves an environment whose cluster has one server"
+
+// hostScope is one operation's view of the cluster for its host work: one read of the node list, and each server's Host
+// looked up at most once, shared by every helper call under the operation's context. Its lock serializes the lookups.
+type hostScope struct {
+	mu   sync.Mutex
+	view placementView
+	read bool
+}
+
+type hostScopeKey struct{}
+
+// withHostScope is ctx for one operation's host work, whose helpers share one view of the cluster. A ctx that has a scope
+// keeps it.
+func withHostScope(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(hostScopeKey{}).(*hostScope); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, hostScopeKey{}, &hostScope{})
+}
+
+// withView runs f over the view of the cluster for host work under ctx: the operation's, read at its first use, or, with
+// no operation scope, one read for this call. A failed read is not kept, so a later helper reads again.
+func (c *Controller) withView(ctx context.Context, f func(pc placementView) error) error {
+	hs := c.hosts()
+	if hs == nil {
+		return errHostsUnavailable
+	}
+	s, scoped := ctx.Value(hostScopeKey{}).(*hostScope)
+	if !scoped {
+		pc, err := c.viewPlacement(ctx, hs)
+		if err != nil {
+			return err
+		}
+		return f(pc)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.read {
+		pc, err := c.viewPlacement(ctx, hs)
+		if err != nil {
+			return err
+		}
+		s.view, s.read = pc, true
+	}
+	return f(s.view)
+}
+
+// roleHost is a Host that may run a one-off of the role: OnServer's server; for OnLabels the first, by name, eligible
+// node that matches and whose Host answers; for Anywhere the agent's server. A role with no such Host is refused with the
+// 4b texts.
+func (c *Controller) roleHost(ctx context.Context, m manifest.Manifest, app, role string) (Host, string, error) {
+	return c.placedHost(ctx, func(pc placementView) (Host, string, error) {
+		return pc.roleHost(ctx, app, role, m.RoleWhere(app, role))
+	}, m.RoleWhere(app, role))
+}
+
+// appHost is the Host of a Compose app's placement.server, or the agent's server for Anywhere (one server).
+func (c *Controller) appHost(ctx context.Context, m manifest.Manifest, app string) (Host, string, error) {
+	where := m.RoleWhere(app, "")
+	return c.placedHost(ctx, func(pc placementView) (Host, string, error) {
+		s := where.(manifest.OnServer).Server
+		if _, err := pc.serverNode(app, s); err != nil {
+			return nil, "", err
+		}
+		return pc.serverHost(ctx, s)
+	}, where)
+}
+
+// volumeHost is the Host of manifest.VolumeWhere(volume): OnServer's server, else the agent's server. Backup, restore and
+// volume removal of an image app use it.
+func (c *Controller) volumeHost(ctx context.Context, m manifest.Manifest, volume string) (Host, string, error) {
+	where, _ := m.VolumeWhere(volume)
+	on, pinned := where.(manifest.OnServer)
+	if !pinned {
+		return c.placedHost(ctx, nil, manifest.Anywhere{})
+	}
+	return c.placedHost(ctx, func(pc placementView) (Host, string, error) { return pc.serverHost(ctx, on.Server) }, on)
+}
+
+// placedHost is the Host find picks from the operation's view, or the agent's server's, which needs no view, when where
+// does not pin or select a server.
+func (c *Controller) placedHost(ctx context.Context, find func(placementView) (Host, string, error), where manifest.Where) (h Host, server string, err error) {
+	switch where.(type) {
+	case manifest.OnServer, manifest.OnLabels:
+	default:
+		h, err = c.agentHost()
+		if err != nil {
+			return nil, "", err
+		}
+		return h, c.hosts().AgentServer(), nil
+	}
+	err = c.withView(ctx, func(pc placementView) error {
+		var e error
+		h, server, e = find(pc)
+		return e
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return h, server, nil
+}
+
+// matchingHosts are the Hosts of every eligible node that matches where, by server name. For Anywhere it skips a node
+// with no registration (ServerUnregistered): Swarm pulls there itself, as today (S35-14). Any other Host fault of a
+// matching node is an error (the 4b texts): a registered server that may run a task must get the image.
+func (c *Controller) matchingHosts(ctx context.Context, where manifest.Where) (map[string]Host, error) {
+	hosts := map[string]Host{}
+	err := c.withView(ctx, func(pc placementView) error {
+		_, anywhere := where.(manifest.Anywhere)
+		for _, n := range pc.nodes {
+			if !eligibleNode(n) || !pc.matches(n, where) {
+				continue
+			}
+			s, named := pc.server[n.ID]
+			if !named {
+				return errPlacementCheck
+			}
+			h, err := pc.host(ctx, s)
+			var fault *engine.ServerError
+			if anywhere && errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered {
+				continue
+			}
+			if err != nil {
+				return serverRefusal(err)
+			}
+			hosts[s] = h
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return hosts, nil
+}
+
+// soleHost is the agent's host when the cluster lists exactly one node; otherwise kedgr migrate is refused (plan §2.7).
+func (c *Controller) soleHost(ctx context.Context) (Host, error) {
+	err := c.withView(ctx, func(pc placementView) error {
+		if len(pc.nodes) != 1 {
+			return errMigrateOneServer
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c.agentHost()
+}
+
+// roleHost is the view's Host for a one-off of the role placed by where; Anywhere is the agent's server.
+func (pc placementView) roleHost(ctx context.Context, app, role string, where manifest.Where) (Host, string, error) {
+	switch w := where.(type) {
+	case manifest.OnServer:
+		if _, err := pc.serverNode(app, w.Server); err != nil {
+			return nil, "", err
+		}
+		return pc.serverHost(ctx, w.Server)
+	case manifest.OnLabels:
+		var fault error
+		for _, s := range pc.servers() {
+			if n := pc.node[s]; !eligibleNode(n) || !hasLabels(n, w.Labels) {
+				continue
+			}
+			h, err := pc.host(ctx, s)
+			if err == nil {
+				return h, s, nil
+			}
+			if fault == nil {
+				fault = serverRefusal(err)
+			}
+		}
+		if fault != nil {
+			return nil, "", fault
+		}
+		return nil, "", Refusal("app " + app + " role " + role + ": no ready, active server matches its placement")
+	}
+	return pc.serverHost(ctx, pc.agent)
+}
+
+// serverHost is the server's Host, or its fault's refusal.
+func (pc placementView) serverHost(ctx context.Context, server string) (Host, string, error) {
+	h, err := pc.host(ctx, server)
+	if err != nil {
+		return nil, "", serverRefusal(err)
+	}
+	return h, server, nil
+}
+
+// matches reports whether a task placed by where may run on the node: any node, the named server's, or one with every
+// label.
+func (pc placementView) matches(n engine.Node, where manifest.Where) bool {
+	switch w := where.(type) {
+	case manifest.OnServer:
+		s, ok := pc.server[n.ID]
+		return ok && s == w.Server
+	case manifest.OnLabels:
+		return hasLabels(n, w.Labels)
+	}
+	return true
+}
+
+// eligibleNode reports whether Swarm runs tasks on the node: it is ready and active.
+func eligibleNode(n engine.Node) bool { return n.State == "ready" && n.Availability == "active" }
 
 // taskHost is the host of the server that runs the Swarm task.
 func (c *Controller) taskHost(ctx context.Context, t engine.ServiceTask) (Host, error) {
