@@ -2,8 +2,12 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/state"
@@ -88,6 +92,127 @@ func TestDiagnosticsReadEachTaskOnItsServer(t *testing.T) {
 	if !ok || unreachable.Server != "c" || unreachable.Logs != "" || !slices.Contains(unreachable.notes, "server c is unreachable") {
 		t.Errorf("the task on unreachable c: %+v, notes %q", unreachable, unreachable.notes)
 	}
+}
+
+// slowServer is server b answering the diagnostic reads after delay, or never when delay is zero. A read ends with its
+// context.
+type slowServer struct {
+	*serverHost
+	delay time.Duration
+}
+
+func (h slowServer) wait(ctx context.Context) error {
+	if h.delay == 0 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	select {
+	case <-time.After(h.delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (h slowServer) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
+	h.log("diagnose %s", id)
+	if err := h.wait(ctx); err != nil {
+		return engine.ContainerDiagnosis{}, err
+	}
+	return engine.ContainerDiagnosis{State: "exited", ExitCode: 1}, nil
+}
+func (h slowServer) LogTail(ctx context.Context, id string, _, _ int) (string, bool, error) {
+	h.log("tail %s", id)
+	if err := h.wait(ctx); err != nil {
+		return "", false, err
+	}
+	return "slow on b\n", false, nil
+}
+
+// slowServers is diagServers whose server b is slow.
+type slowServers struct {
+	diagServers
+	slow slowServer
+}
+
+func (s slowServers) Host(ctx context.Context, name string) (Host, error) {
+	if name == "b" {
+		return s.slow, nil
+	}
+	return s.diagServers.Host(ctx, name)
+}
+
+// failedOn is a failed task of operation op on node, with its container, of the service id; a higher version is newer.
+func failedOn(op, id, node string, version uint64) engine.ServiceTask {
+	return engine.ServiceTask{ID: "t-" + node + "-" + fmt.Sprint(version), ServiceID: id, NodeID: node, ContainerID: fmt.Sprintf("c-%s-%d", node, version),
+		State: "failed", Version: version, Labels: map[string]string{"kedgr.operation": op}}
+}
+
+// Server b answers every read just inside the call timeout, so its tasks use up the capture's whole budget. The evidence
+// read before that, from the agent's server a, still reaches the store: storing has its own bound.
+func TestDiagnosticsReachTheStoreAfterASlowServerUsedTheBudget(t *testing.T) {
+	s := openStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		op, _, err := s.Admit(ctx, state.Admission{RequestID: "slow", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage("{}")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The newest task of web runs on a; four more of web and five of worker run on b: 9 tasks, two 4 s reads each.
+		tasks := []engine.ServiceTask{failedOn(op.ID, "web-id", "n1", 100)}
+		for i := uint64(1); i <= 4; i++ {
+			tasks = append(tasks, failedOn(op.ID, "web-id", "n2", i))
+		}
+		for i := uint64(1); i <= 5; i++ {
+			tasks = append(tasks, failedOn(op.ID, "worker-id", "n2", i))
+		}
+		hosts := slowServers{diagServers{a: diagServer{&serverHost{name: "a"}}}, slowServer{&serverHost{name: "b"}, 4 * time.Second}}
+		c := &Controller{Store: s, Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: tasks}}
+		started := time.Now()
+		c.recordRolloutFailure(ctx, op.ID, []roleWork{
+			{intent: state.Intent{Role: "web", Name: "app-web", ServiceID: "web-id"}},
+			{intent: state.Intent{Role: "worker", Name: "app-worker", ServiceID: "worker-id"}},
+		}, "rollout failed", nil)
+		if elapsed := time.Since(started); elapsed < diagnosticCaptureLimit {
+			t.Fatalf("the capture took %v, want b to use up the %v budget", elapsed, diagnosticCaptureLimit)
+		}
+		var onA []Diagnostic
+		for _, d := range storedDiagnostics(t, s, op.ID) {
+			if d.Server == "a" {
+				onA = append(onA, d)
+			}
+		}
+		if len(onA) != 1 || onA[0].Logs != "boom on a\n" {
+			t.Fatalf("stored evidence from a: %+v, want the task's log tail", onA)
+		}
+	})
+}
+
+// Server b never answers. Its first read times out; it gets no further read in that capture, and each later read of its
+// tasks gets a fixed note. a's evidence is read as usual.
+func TestDiagnosticsSendAStalledServerNoMoreReads(t *testing.T) {
+	s := openStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		tasks := []engine.ServiceTask{failedOn("op1", "id", "n1", 3), failedOn("op1", "id", "n2", 2), failedOn("op1", "id", "n2", 1)}
+		hosts := slowServers{diagServers{a: diagServer{&serverHost{name: "a"}}}, slowServer{&serverHost{name: "b"}, 0}}
+		c := &Controller{Store: s, Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: tasks}}
+		out, _ := c.captureRollout(context.Background(), "op1", []roleWork{{intent: state.Intent{Role: "web", Name: "app-web", ServiceID: "id"}}})
+		byTask := map[string]rolloutDiagnostic{}
+		for _, d := range out {
+			byTask[d.TaskID] = d
+		}
+		if got := hosts.slow.callList(); got != "diagnose c-n2-2" {
+			t.Errorf("b was asked %q, want only the first inspect", got)
+		}
+		if a := byTask["t-n1-3"]; a.Logs != "boom on a\n" {
+			t.Errorf("the task on a: %+v", a)
+		}
+		if first := byTask["t-n2-2"]; !slices.Equal(first.notes, []string{"container inspect timed out", "server timed out"}) {
+			t.Errorf("b's first task notes %q", first.notes)
+		}
+		if second := byTask["t-n2-1"]; !slices.Equal(second.notes, []string{"server timed out", "server timed out"}) {
+			t.Errorf("b's second task notes %q", second.notes)
+		}
+	})
 }
 
 // A task Swarm rejected on a node before it made a container still names that node's server. With no container there

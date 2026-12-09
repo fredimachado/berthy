@@ -23,6 +23,7 @@ const (
 	diagnosticTasksPerRole = 5
 	diagnosticCallTimeout  = 5 * time.Second
 	diagnosticCaptureLimit = time.Minute
+	diagnosticStoreTimeout = 10 * time.Second
 	diagnosticLogLines     = 200
 	diagnosticLogBytes     = 64 << 10
 	diagnosticTotalBytes   = 1 << 20
@@ -103,9 +104,44 @@ func addNote(d *Diagnostic, note string) {
 	}
 }
 
+// errServerTimedOut refuses a read of a server that has already timed out in the same capture. Its text is the note.
+var errServerTimedOut = errors.New("server timed out")
+
+// stallGuard is one server's diagnosticEngine for one capture. Once a read of the server times out, it sends the server no
+// further read in that capture, so one stalled server cannot spend the capture's budget on each task it ran. A capture
+// reads its tasks one at a time.
+type stallGuard struct {
+	de       diagnosticEngine
+	timedOut bool
+}
+
+func (g *stallGuard) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
+	if g.timedOut {
+		return engine.ContainerDiagnosis{}, errServerTimedOut
+	}
+	d, err := g.de.DiagnoseContainer(ctx, id)
+	g.timedOut = readTimedOut(ctx, err)
+	return d, err
+}
+
+func (g *stallGuard) LogTail(ctx context.Context, id string, lines, maxBytes int) (string, bool, error) {
+	if g.timedOut {
+		return "", false, errServerTimedOut
+	}
+	text, truncated, err := g.de.LogTail(ctx, id, lines, maxBytes)
+	g.timedOut = readTimedOut(ctx, err)
+	return text, truncated, err
+}
+
+func readTimedOut(ctx context.Context, err error) bool {
+	return err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded))
+}
+
 func diagnosticReadNote(ctx context.Context, err error, timedOut, unavailable string) string {
 	var status *engine.StatusError
 	switch {
+	case errors.Is(err, errServerTimedOut):
+		return errServerTimedOut.Error()
 	case errors.As(err, &status) && status.Code == 404:
 		return "container not found"
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -191,8 +227,8 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 type taskDiagnosticHost func(ctx context.Context, t engine.ServiceTask) (server string, de diagnosticEngine, note string)
 
 // taskDiagnosticHosts reads each task's evidence on the server that runs it. It looks each server's host up once for one
-// capture. A server whose host fails gets its public ServerError text as the note, so it names the server; any other
-// failure the note "container unavailable".
+// capture, and reads it through a stallGuard. A server whose host fails gets its public ServerError text as the note, so
+// it names the server; any other failure the note "container unavailable".
 func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
 	type found struct {
 		de   diagnosticEngine
@@ -221,7 +257,9 @@ func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
 			case err != nil:
 				f.note = "container unavailable"
 			default:
-				f.de, _ = h.(diagnosticEngine)
+				if de, ok := h.(diagnosticEngine); ok {
+					f.de = &stallGuard{de: de}
+				}
 			}
 			servers[server] = f
 		}
@@ -353,8 +391,11 @@ func capDiagnostics(d []Diagnostic) []Diagnostic {
 }
 
 // storeDiagnostics keeps the evidence with the operation. A failure to store it must not hide the failure it explains.
+// Storing has its own short bound, apart from ctx: a capture that used up its budget still keeps what it read.
 func (c *Controller) storeDiagnostics(ctx context.Context, opID string, d []Diagnostic) {
 	if len(d) > 0 && c.Store != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diagnosticStoreTimeout)
+		defer cancel()
 		items := make([]json.RawMessage, 0, len(d))
 		for _, item := range d {
 			if b, err := json.Marshal(item); err == nil {
