@@ -140,7 +140,7 @@ printf '{"listen":"%s:7711","token_digest":"%s"}\n' "$ip2" "$digest" |
   die "cannot write s2's node.json"
 start_node() {
   inside "$s2" systemctl reset-failed kedgr-node-e2e >/dev/null 2>&1 </dev/null || :
-  inside "$s2" systemd-run --quiet --unit kedgr-node-e2e --uid kedgr --gid kedgr \
+  inside "$s2" systemd-run --quiet --unit kedgr-node-e2e --uid kedgr --gid kedgr -p StateDirectory=kedgr-node -p StateDirectoryMode=0700 \
     /usr/local/bin/kedgr node --config /etc/kedgr/node.json </dev/null
 }
 # The node is up when it refuses a request without its token.

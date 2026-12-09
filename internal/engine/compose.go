@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"kedgr/internal/nodeproto"
 )
 
 // MaxComposeOutput is the byte limit for Compose output, excluding stderr's extra byte of context.
@@ -97,6 +99,68 @@ func (u ComposeUp) composeArgs() []string {
 }
 
 func (ComposeRestart) composeArgs() []string { return []string{"restart"} }
+
+// composeService is a Compose service name as Compose accepts it. A wire command's services must be one, so none holds
+// the "," that joins a hash's services or reads as an option.
+var composeService = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+// upModes names each UpMode on the wire.
+var upModes = map[UpMode]string{UpReplace: "replace", UpGuarded: "guarded", UpHandoff: "handoff"}
+
+// WireCommand is c's wire form for a node (4d); false for a command that is no variant, or an up of no mode.
+func WireCommand(c ComposeCommand) (nodeproto.ComposeCommand, bool) {
+	switch v := c.(type) {
+	case ComposeConfig:
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindConfig}, true
+	case ComposeHash:
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindHash, Services: slices.Clone(v.Services)}, true
+	case ComposeUp:
+		mode, ok := upModes[v.Mode]
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindUp, Mode: mode, Services: slices.Clone(v.Services)}, ok
+	case ComposeRestart:
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindRestart}, true
+	case ComposePS:
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindPS}, true
+	case ComposeDown:
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindDown, Volumes: v.Volumes}, true
+	}
+	return nodeproto.ComposeCommand{}, false
+}
+
+// CommandOfWire decodes w strictly: a known kind, and each other field only on the kind it belongs to. Services belong
+// to a hash and to an up in handoff mode, which needs at least one, and each must be a Compose service name. false for
+// anything else.
+func CommandOfWire(w nodeproto.ComposeCommand) (ComposeCommand, bool) {
+	for _, s := range w.Services {
+		if !composeService.MatchString(s) {
+			return nil, false
+		}
+	}
+	if w.Kind != nodeproto.ComposeKindUp && w.Mode != "" || w.Kind != nodeproto.ComposeKindDown && w.Volumes {
+		return nil, false
+	}
+	plain := len(w.Services) == 0
+	switch w.Kind {
+	case nodeproto.ComposeKindConfig:
+		return ComposeConfig{}, plain
+	case nodeproto.ComposeKindHash:
+		return ComposeHash{Services: slices.Clone(w.Services)}, true
+	case nodeproto.ComposeKindUp:
+		for mode, name := range upModes {
+			if name == w.Mode && (mode == UpHandoff) != plain {
+				return ComposeUp{Mode: mode, Services: slices.Clone(w.Services)}, true
+			}
+		}
+		return nil, false
+	case nodeproto.ComposeKindRestart:
+		return ComposeRestart{}, plain
+	case nodeproto.ComposeKindPS:
+		return ComposePS{}, plain
+	case nodeproto.ComposeKindDown:
+		return ComposeDown{Volumes: w.Volumes}, plain
+	}
+	return nil, false
+}
 
 func (ComposePS) composeArgs() []string {
 	return []string{"ps", "--all", "--no-trunc", "--format", "json"}
@@ -188,11 +252,18 @@ func (c Compose) Run(ctx context.Context, r ComposeRun) (stdout, stderr []byte, 
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return stdout, stderr, fmt.Errorf("compose exited with status %d", exit.ExitCode())
+			return stdout, stderr, &ComposeExitError{Code: exit.ExitCode()}
 		}
 		return stdout, stderr, errors.New("compose could not run")
 	}
 	return stdout, stderr, nil
+}
+
+// ComposeExitError is a Compose command that ran and exited with a status other than 0.
+type ComposeExitError struct{ Code int }
+
+func (e *ComposeExitError) Error() string {
+	return fmt.Sprintf("compose exited with status %d", e.Code)
 }
 
 // Version runs the Compose CLI's version command with HOME set to home, as the agent runs it, and returns the first

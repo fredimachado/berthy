@@ -1,0 +1,305 @@
+package node
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"kedgr/internal/engine"
+	"kedgr/internal/nodeproto"
+	"kedgr/internal/strictjson"
+)
+
+// TestNodeComposeHelperProcess is the fake Compose CLI the node's Compose tests run. It runs only with the sentinel
+// argument. It records each call in calls.log beside its working directory, inside the Compose root, and prints its
+// arguments, its working directory and the regular files there. It fails a down with status 3 when the directory holds
+// fail-down.
+func TestNodeComposeHelperProcess(t *testing.T) {
+	at := slices.Index(os.Args, "node-compose-sentinel")
+	if at < 0 {
+		return
+	}
+	args := os.Args[at+1:]
+	dir, err := os.Getwd()
+	if err != nil {
+		os.Exit(2)
+	}
+	log, err := os.OpenFile(filepath.Join(filepath.Dir(dir), "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		os.Exit(2)
+	}
+	fmt.Fprintln(log, strings.Join(args, " "))
+	log.Close()
+	var files []string
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error { //nolint:errcheck // The listing is what the test reads.
+		if err == nil && d.Type().IsRegular() {
+			rel, _ := filepath.Rel(dir, p) //nolint:errcheck // p is under dir.
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if _, err := os.Stat(filepath.Join(dir, "fail-down")); err == nil && slices.Contains(args, "down") {
+		os.Stderr.WriteString("down failed")
+		os.Exit(3)
+	}
+	c := composeCall{Args: args, Dir: dir, Files: files}
+	if config := os.Getenv("DOCKER_CONFIG"); config != "" {
+		b, err := os.ReadFile(filepath.Join(config, "config.json"))
+		info, _ := os.Stat(filepath.Join(config, "config.json")) //nolint:errcheck // A missing file has no mode.
+		c.DockerConfig, c.AuthRead = config, err == nil && string(b) == `{"auths":{}}`
+		if info != nil {
+			c.AuthMode = info.Mode().Perm()
+		}
+	}
+	json.NewEncoder(os.Stdout).Encode(c) //nolint:errcheck // The test reads the output.
+	os.Exit(0)
+}
+
+// composeCall is what the helper prints.
+type composeCall struct {
+	Args         []string    `json:"args"`
+	Dir          string      `json:"dir"`
+	Files        []string    `json:"files"`
+	DockerConfig string      `json:"docker_config"`
+	AuthRead     bool        `json:"auth_read"`
+	AuthMode     fs.FileMode `json:"auth_mode"`
+}
+
+// composeHandler is a node whose Compose CLI is the helper and whose Compose root is root.
+func composeHandler(t *testing.T, docker *fakeDocker, root string) http.Handler {
+	t.Helper()
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
+	helper := engine.Compose{Command: []string{os.Args[0], "-test.run=^TestNodeComposeHelperProcess$", "--", "node-compose-sentinel"}}
+	return Handler(f, allow, docker.dial, fakeHost{}, helper, root)
+}
+
+// calls is the helper's call log in root.
+func calls(t *testing.T, root string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, "calls.log"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+// composeFiles is the files of a request: compose.yaml and .env, and the names given with their own content.
+func composeFiles(names ...string) []nodeproto.ComposeFile {
+	files := []nodeproto.ComposeFile{{Name: "compose.yaml", Data: []byte("services: {}\n")}, {Name: ".env", Data: []byte("A='1'\n")}}
+	for _, n := range names {
+		files = append(files, nodeproto.ComposeFile{Name: n, Data: []byte(n)})
+	}
+	return files
+}
+
+// runCompose sends req and answers the response.
+func runCompose(t *testing.T, h http.Handler, req any) (int, nodeproto.ComposeResult, []byte) {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := serveBody(h, http.MethodPost, nodeproto.ComposePath, authorized(), body)
+	var result nodeproto.ComposeResult
+	if w.Code == http.StatusOK {
+		if err := strictjson.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatalf("result %q: %v", w.Body.String(), err)
+		}
+	}
+	return w.Code, result, w.Body.Bytes()
+}
+
+// Every invalid request is refused with 400 body before anything runs or is written: the fake Compose records no call,
+// and the Compose root stays empty (4d).
+func TestComposeRequestIsStrict(t *testing.T) {
+	file := `{"name":"compose.yaml","data":"c2VydmljZXM6IHt9Cg=="}`
+	body := func(project, command, files, extra, rest string) string {
+		return fmt.Sprintf(`{"project":%q,"command":%s,"files":[%s],"extra":[%s]%s}`, project, command, files, extra, rest)
+	}
+	var many []string
+	for i := range 65 {
+		many = append(many, fmt.Sprintf(`{"name":"f%d","data":""}`, i))
+	}
+	big := fmt.Sprintf(`{"name":"big","data":%q}`, strings.Repeat("A", (nodeproto.MaxComposeBytes/3+1)*4))
+	for _, tc := range []struct{ name, body string }{
+		{"mode on a down", body("shop", `{"kind":"down","mode":"replace"}`, file, "", "")},
+		{"volumes on an up", body("shop", `{"kind":"up","mode":"replace","volumes":true}`, file, "", "")},
+		{"services on a ps", body("shop", `{"kind":"ps","services":["web"]}`, file, "", "")},
+		{"an unknown kind", body("shop", `{"kind":"build"}`, file, "", "")},
+		{"an up with no mode", body("shop", `{"kind":"up"}`, file, "", "")},
+		{"an unknown mode", body("shop", `{"kind":"up","mode":"force"}`, file, "", "")},
+		{"a handoff up with no service", body("shop", `{"kind":"up","mode":"handoff"}`, file, "", "")},
+		{"a service that is an option", body("shop", `{"kind":"hash","services":["--all"]}`, file, "", "")},
+		{"no_files with files", body("shop", `{"kind":"down"}`, file, "", `,"no_files":true`)},
+		{"no_files on a ps", body("shop", `{"kind":"ps"}`, "", "", `,"no_files":true`)},
+		{"no files without no_files", body("shop", `{"kind":"config"}`, "", "", "")},
+		{"an absolute file name", body("shop", `{"kind":"config"}`, file+`,{"name":"/etc/x","data":""}`, "", "")},
+		{"a backslash", body("shop", `{"kind":"config"}`, file+`,{"name":"a\\b","data":""}`, "", "")},
+		{"a dot-dot", body("shop", `{"kind":"config"}`, file+`,{"name":"a/../b","data":""}`, "", "")},
+		{"a drive letter", body("shop", `{"kind":"config"}`, file+`,{"name":"C:x","data":""}`, "", "")},
+		{"a file twice", body("shop", `{"kind":"config"}`, file+","+file, "", "")},
+		{"an extra file twice", body("shop", `{"kind":"config"}`, file, `{"name":"o.yaml","data":""},{"name":"o.yaml","data":""}`, "")},
+		{"an invalid extra name", body("shop", `{"kind":"config"}`, file, `{"name":"../o.yaml","data":""}`, "")},
+		{"too many files", body("shop", `{"kind":"config"}`, file+","+strings.Join(many, ","), "", "")},
+		{"too much data", body("shop", `{"kind":"config"}`, file+","+big, "", "")},
+		{"a project with a dot", body("shop.stage", `{"kind":"config"}`, file, "", "")},
+		{"a project with a slash", body("../shop", `{"kind":"config"}`, file, "", "")},
+		{"an upper-case project", body("Shop", `{"kind":"config"}`, file, "", "")},
+		{"an unknown key", body("shop", `{"kind":"config"}`, file, "", `,"user":"root"`)},
+		{"a key twice", body("shop", `{"kind":"config","kind":"ps"}`, file, "", "")},
+		{"not JSON", "{"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			h := composeHandler(t, newFakeDocker(t), root)
+			w := serveBody(h, http.MethodPost, nodeproto.ComposePath, authorized(), []byte(tc.body))
+			if w.Code != http.StatusBadRequest || fault(t, w) != nodeproto.FaultBody {
+				t.Fatalf("answer %d %s, want 400 body", w.Code, w.Body)
+			}
+			if got := calls(t, root); len(got) != 0 {
+				t.Errorf("Compose ran: %q", got)
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Errorf("the Compose root holds %v %v", entries, err)
+			}
+		})
+	}
+	t.Run("the valid request runs", func(t *testing.T) {
+		root := t.TempDir()
+		h := composeHandler(t, newFakeDocker(t), root)
+		w := serveBody(h, http.MethodPost, nodeproto.ComposePath, authorized(), []byte(body("shop", `{"kind":"config"}`, file, "", "")))
+		if w.Code != http.StatusOK || len(calls(t, root)) != 1 {
+			t.Fatalf("answer %d %s, calls %q", w.Code, w.Body, calls(t, root))
+		}
+	})
+}
+
+// A node without the Compose CLI answers 503 compose, and runs nothing.
+func TestComposeWithoutTheCLIIs503(t *testing.T) {
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
+	root := t.TempDir()
+	h := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{Command: []string{filepath.Join(root, "no-compose")}}, root)
+	code, _, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "config"}, Files: composeFiles()})
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), `"compose"`) {
+		t.Fatalf("answer %d %s, want 503 compose", code, body)
+	}
+}
+
+// config and hash run in the stage directory and never make the project's directory, so planning claims nothing. up makes
+// it, mode 0700, from the request's files, and it stays after the request; the next up replaces it. A down keeps it; a down
+// --volumes that exits 0 removes it, which ends the project's ownership: the node then refuses a container of that
+// project. A failed down --volumes keeps it. restart and ps run in it, and answer "not deployed" without it (4d).
+func TestComposeDirsAndOwnership(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	const container = "c0ffee0000000000000000000000000000000000000000000000000000000001"
+	docker.addContainer(container, map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+	dir, stage := filepath.Join(root, "shop"), filepath.Join(root, "shop.stage")
+	owned := func() int {
+		return serve(h, http.MethodGet, "/v1.44/containers/"+container+"/json", authorized()).Code
+	}
+	run := func(command nodeproto.ComposeCommand, files ...string) nodeproto.ComposeResult {
+		t.Helper()
+		code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: command, Files: composeFiles(files...)})
+		if code != http.StatusOK {
+			t.Fatalf("%s: answer %d %s", command.Kind, code, body)
+		}
+		return result
+	}
+	call := func(r nodeproto.ComposeResult) composeCall {
+		t.Helper()
+		var c composeCall
+		if r.Exit != 0 || json.Unmarshal(r.Stdout, &c) != nil {
+			t.Fatalf("result %+v", r)
+		}
+		return c
+	}
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}
+
+	for _, kind := range []string{"restart", "ps"} {
+		if r := run(nodeproto.ComposeCommand{Kind: kind}); r.Exit != 1 || string(r.Stderr) != nodeproto.ComposeNotDeployed {
+			t.Errorf("%s before up: %+v, want not deployed", kind, r)
+		}
+	}
+	if c := call(run(nodeproto.ComposeCommand{Kind: "config"}, "s.txt")); c.Dir != stage || !slices.Equal(c.Files, []string{".env", "compose.yaml", "s.txt"}) {
+		t.Errorf("config ran in %s with %q, want the stage directory with the request's files", c.Dir, c.Files)
+	}
+	if exists(dir) || owned() != http.StatusForbidden {
+		t.Fatal("config made the project's directory")
+	}
+	// The override files and the registry auth are written for the run alone, the auth mode 0600, and removed after it.
+	code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "hash"}, Files: composeFiles(),
+		Extra: []nodeproto.ComposeFile{{Name: "pins.yaml", Data: []byte("services: {}\n")}}, DockerConfig: []byte(`{"auths":{}}`)})
+	if code != http.StatusOK {
+		t.Fatalf("hash: %d %s", code, body)
+	}
+	c := call(result)
+	at := slices.Index(c.Args, "-f")
+	if !slices.ContainsFunc(c.Args, func(a string) bool {
+		return filepath.Base(a) == "pins.yaml" && !strings.HasPrefix(a, stage) && strings.HasPrefix(a, root)
+	}) || at < 0 {
+		t.Errorf("hash args %q, want pins.yaml as an override file outside the stage directory", c.Args)
+	}
+	if !c.AuthRead || !strings.HasPrefix(c.DockerConfig, root) || runtime.GOOS != "windows" && c.AuthMode != 0600 {
+		t.Errorf("auth %s read %t mode %v, want config.json, mode 0600, under the root", c.DockerConfig, c.AuthRead, c.AuthMode)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 2 { //nolint:errcheck // The listing is what the test reads.
+		t.Errorf("the root after hash holds %v, want the stage directory and the call log only", entries)
+	}
+	if c := call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, "s.txt", "fail-down")); c.Dir != dir || !slices.Equal(c.Files, []string{".env", "compose.yaml", "fail-down", "s.txt"}) {
+		t.Errorf("up ran in %s with %q, want the project's directory with the request's files", c.Dir, c.Files)
+	}
+	if info, err := os.Stat(dir); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
+		t.Fatalf("project directory %v %v, want mode 0700", info, err)
+	}
+	if owned() != http.StatusOK {
+		t.Fatal("the deployed project's container is not Kedgr's")
+	}
+	for _, kind := range []string{"restart", "ps"} {
+		if c := call(run(nodeproto.ComposeCommand{Kind: kind})); c.Dir != dir {
+			t.Errorf("%s ran in %s, want the project's directory", kind, c.Dir)
+		}
+	}
+	if r := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true}); r.Exit != 3 || !exists(dir) {
+		t.Fatalf("failed down --volumes: %+v, directory kept %t", r, exists(dir))
+	}
+	if c := call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"})); !slices.Equal(c.Files, []string{".env", "compose.yaml"}) {
+		t.Errorf("the second up ran with %q, want its own files only", c.Files)
+	}
+	if exists(filepath.Join(dir, "fail-down")) {
+		t.Fatal("the second up kept the first up's file")
+	}
+	call(run(nodeproto.ComposeCommand{Kind: "down"}))
+	if !exists(dir) {
+		t.Fatal("a down without volumes removed the project's directory")
+	}
+	call(run(nodeproto.ComposeCommand{Kind: "down", Volumes: true}))
+	if exists(dir) || owned() != http.StatusForbidden {
+		t.Fatalf("down --volumes kept the directory (%t) or the container (%d)", exists(dir), owned())
+	}
+	if code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "down"}, NoFiles: true}); code != http.StatusOK || result.Exit != 0 || exists(dir) {
+		t.Fatalf("a down with no files: %d %s, directory %t", code, body, exists(dir))
+	}
+}

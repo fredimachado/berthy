@@ -361,7 +361,8 @@ func TestNodeMatchesEscapedSegments(t *testing.T) {
 		{"GET", "/v1.44/containers/web.1.abc/json", http.Header{"Upgrade": {"tcp"}, "Connection": {"Upgrade"}}},
 		{"GET", "/v1.44/containers/web.1.abc/json", http.Header{"Upgrade": {"tcp"}}},
 		{"GET", "/v1.44/containers/web.1.abc/json", http.Header{"Connection": {"keep-alive, upgrade"}}},
-		{"POST", nodeproto.ComposePath, nil},
+		{"GET", nodeproto.ComposePath, nil},
+		{"POST", nodeproto.ComposePath + "?x=1", nil},
 		{"POST", nodeproto.HelloPath, nil},
 	} {
 		header := authorized()

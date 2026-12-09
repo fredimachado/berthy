@@ -27,9 +27,84 @@ const (
 	ComposePath = "/kedgr-node/v1/compose" // protocol 2
 )
 
-// ComposeRoot is where a node keeps Compose projects. A project's directory there is the record that the project is
-// Kedgr's on this node (plan section 2.8); 4d writes and removes it.
+// ComposeRoot is where a node keeps Compose projects. ComposeDir(P) holds project P's files while P is deployed there, and
+// its existence is the record that P is Kedgr's on this node (plan section 2.8). ComposeStageDir(P) is where config and
+// hash run. A project name never holds "." or "/", so neither directory is another project's.
 const ComposeRoot = "/var/lib/kedgr-node/compose"
+
+// ComposeDir is the directory a node runs project's up, restart, ps and down in.
+func ComposeDir(project string) string { return ComposeRoot + "/" + project }
+
+// ComposeStageDir is the directory a node runs project's config and hash in.
+func ComposeStageDir(project string) string { return ComposeRoot + "/" + project + ".stage" }
+
+// Limits of a ComposeRequest's files: Files and Extra together.
+const (
+	MaxComposeFiles = 64
+	MaxComposeBytes = 4 << 20
+)
+
+// ComposeRequest is the body of POST ComposePath: one Compose command for Project. Files are the project directory's
+// regular files by relative name, forward slashes, no ".."; Extra are the command's override files, in order. Files is
+// empty exactly when Command is a down with NoFiles. DockerConfig is the registry auth config.json, or empty.
+type ComposeRequest struct {
+	Project      string         `json:"project"`
+	Command      ComposeCommand `json:"command"`
+	Files        []ComposeFile  `json:"files"`
+	Extra        []ComposeFile  `json:"extra"`
+	DockerConfig []byte         `json:"docker_config"`
+	NoFiles      bool           `json:"no_files"`
+}
+
+// ComposeFile is one file of a ComposeRequest.
+type ComposeFile struct {
+	Name string `json:"name"`
+	Data []byte `json:"data"`
+}
+
+// ComposeCommand is the wire form of a Compose command: Kind is one of the ComposeKind values, and each other field
+// belongs to one kind only.
+type ComposeCommand struct {
+	Kind     string   `json:"kind"`
+	Services []string `json:"services,omitempty"` // hash only
+	Mode     string   `json:"mode,omitempty"`     // up only: replace, guarded or handoff
+	Volumes  bool     `json:"volumes,omitempty"`  // down only
+}
+
+// The kinds of ComposeCommand.
+const (
+	ComposeKindConfig  = "config"
+	ComposeKindHash    = "hash"
+	ComposeKindUp      = "up"
+	ComposeKindRestart = "restart"
+	ComposeKindPS      = "ps"
+	ComposeKindDown    = "down"
+)
+
+// ComposeResult answers a ComposeRequest the node ran: Compose's exit status and its output, bounded as the agent's own
+// runner bounds it.
+type ComposeResult struct {
+	Exit   int    `json:"exit"`
+	Stdout []byte `json:"stdout"`
+	Stderr []byte `json:"stderr"`
+}
+
+// ComposeNotDeployed is the stderr of a restart or ps of a project with no directory on the node.
+const ComposeNotDeployed = "project not deployed on this server"
+
+// ValidComposeFileName reports whether name is a ComposeFile's name: relative, "/"-separated, every segment non-empty and
+// neither "." nor "..", with no backslash, colon or NUL. It means the same on every operating system.
+func ValidComposeFileName(name string) bool {
+	if name == "" || strings.ContainsAny(name, "\\:\x00") {
+		return false
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 // Hello is the node's answer to HelloPath: its protocol and the Swarm node ID of its daemon.
 type Hello struct {
