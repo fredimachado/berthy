@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -115,11 +116,14 @@ func networkController(t *testing.T, config, hashes string) (*Controller, *netwo
 }
 
 // A Compose app's networks are its server's: a bridge network Compose made on b is known to b's daemon, and to neither the
-// agent's nor the Swarm manager's view (4d, S35-8). So the plan reads appnet, for the network_mode and for the network
-// IDs a stateful app's plan compares, with LocalNetwork on b only. The environment overlay is the Cluster's, read there once.
+// agent's nor the Swarm manager's view (4d, S35-8). So the plan reads, with LocalNetwork on b only, a declared network
+// (declnet), a network_mode (modenet), and the network a service attaches to (attachnet), which a stateful app's plan
+// reads for the network IDs it compares. The environment overlay is the Cluster's, read there once.
 func TestComposeNetworksAreReadOnTheAppsServer(t *testing.T) {
-	config := `{"services":{"database":{"image":"alpine:3.20","network_mode":"appnet"},"web":{"image":"alpine:3.20","networks":{"appnet":{}}}},"networks":{"appnet":{"name":"appnet","external":true},"env":{"name":"kedgr","external":true}}}`
+	config := `{"services":{"database":{"image":"alpine:3.20","network_mode":"modenet"},"web":{"image":"alpine:3.20","networks":{"attachnet":{}}}},"networks":{"declnet":{"name":"declnet","external":true},"attachnet":{"name":"attachnet"},"env":{"name":"kedgr","external":true}}}`
 	c, reads, _ := networkController(t, config, "database hash-0000000000000001\nweb hash-0000000000000002\n")
+	// attachnet is declared without external, so its declaration may be absent: b knows it for the attachment alone.
+	reads.local = map[string]map[string]bool{"b": {"declnet": true, "modenet": true, "attachnet": true}}
 	m := composeApp(true)
 	app := m.Apps["db"]
 	app.Placement = onServer("b")
@@ -128,11 +132,25 @@ func TestComposeNetworksAreReadOnTheAppsServer(t *testing.T) {
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("net", composeFileOne, m)); err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	// The overlay, then appnet as a declared network, as database's network_mode, and as web's network for the IDs a
-	// stateful app's plan compares. The overlay, declared too, is not read on b, which has no task on it.
-	want := []string{"cluster " + m.NetworkName(c.Environment), "b appnet", "b appnet", "b appnet"}
-	if got := reads.taken(); !slices.Equal(got, want) {
-		t.Errorf("network reads %q, want %q", got, want)
+	onB, cluster := map[string]bool{}, 0
+	for _, r := range reads.taken() {
+		server, name, _ := strings.Cut(r, " ")
+		switch {
+		case server == "b" && name != m.NetworkName(c.Environment):
+			onB[name] = true
+		case r == "cluster "+m.NetworkName(c.Environment):
+			cluster++
+		default:
+			t.Errorf("network read %q, want only the overlay on the Cluster and the app's networks on b", r)
+		}
+	}
+	for _, name := range []string{"declnet", "modenet", "attachnet"} {
+		if !onB[name] {
+			t.Errorf("%s was not read on b; reads %q", name, reads.taken())
+		}
+	}
+	if cluster != 1 {
+		t.Errorf("the Cluster read the overlay %d times, want once; reads %q", cluster, reads.taken())
 	}
 }
 
