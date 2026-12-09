@@ -4,10 +4,13 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"kedgr/internal/engine"
+	"kedgr/internal/jobs"
 	"kedgr/internal/manifest"
+	"kedgr/internal/session"
 	"kedgr/internal/state"
 )
 
@@ -163,6 +166,39 @@ func TestRunRunsOnTheRolesServer(t *testing.T) {
 	}
 	if got, want := fb.callList(), "create volume proj-test_data,create,start,wait,logs,remove"; got != want || fa.callList() != "" {
 		t.Fatalf("server b %s, server a %s, want b %s and a nothing", got, fa.callList(), want)
+	}
+}
+
+// An image job of a role placed by labels runs on an eligible server that carries them: of a, with no label, and b,
+// labelled tier=api, it runs on b. A run session of a role pinned to b opens on b. The agent's server records nothing.
+func TestImageJobRunsOnAMatchingServer(t *testing.T) {
+	m := runManifest("main")
+	role := m.Apps["web"].Roles["main"]
+	role.Placement = onLabels(map[string]string{"tier": "api"})
+	m.Apps["web"].Roles["main"] = role
+	c, fa, _ := runFixture(t, m)
+	fb := newRunSessionFake()
+	c.Engine = listedRun{fa, []engine.Node{
+		readyNode("n1", "host-a", map[string]string{"kedgr.server": "a"}),
+		readyNode("n2", "host-b", map[string]string{"kedgr.server": "b", "tier": "api"}),
+	}}
+	c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": fa, "b": fb}, nodes: map[string]string{"n1": "a", "n2": "b"}}
+	out, err := c.RunCommand(context.Background(), m, "job", "nightly", "1", manifest.Job{App: "web", Role: "main", Command: []string{"true"}}, jobs.Streams{})
+	if err != nil || out.Exit == nil || *out.Exit != 0 {
+		t.Fatalf("job: %+v, %v", out, err)
+	}
+	if got := fb.callList(); got != "create,start,wait,remove" || fa.callList() != "" {
+		t.Fatalf("server b %s, server a %s, want the job on b", got, fa.callList())
+	}
+	s, err := c.OpenSession(context.Background(), sessionAdmin, session.Request{Kind: "run", App: "web", Command: []string{"sh"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := fb.callList(); !strings.HasPrefix(got, "create,start,wait,remove,create,attach ") || fa.callList() != "" {
+		t.Fatalf("server b %s, server a %s, want the session on b", got, fa.callList())
 	}
 }
 

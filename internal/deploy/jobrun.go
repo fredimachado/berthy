@@ -62,18 +62,6 @@ func (c *Controller) RunCommand(ctx context.Context, m manifest.Manifest, kind, 
 // once the last lines of a run that failed have been read. It needs no running replica.
 func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string, job manifest.Job, st jobs.Streams) (jobs.Outcome, error) {
 	streamed := st != jobs.Streams{}
-	var e runEngine
-	var se streamEngine
-	var ok bool
-	if streamed {
-		se, ok = c.agentHostOr().(streamEngine)
-		e = se
-	} else {
-		e, ok = c.agentHostOr().(runEngine)
-	}
-	if !ok {
-		return jobs.Outcome{}, errors.New("one-off containers unavailable")
-	}
 	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: job.App, Role: job.Role, Command: job.Command, Timeout: job.Timeout}})
 	if err != nil {
 		var r Refusal
@@ -88,6 +76,26 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 		defer done()
 		c.dropReservation(capCtx, reserved)
 	}()
+	h, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	if err != nil {
+		var r Refusal
+		if errors.As(err, &r) {
+			return jobs.Outcome{Detail: string(r)}, nil
+		}
+		return jobs.Outcome{}, err
+	}
+	var e runEngine
+	var se streamEngine
+	var ok bool
+	if streamed {
+		se, ok = h.(streamEngine)
+		e = se
+	} else {
+		e, ok = h.(runEngine)
+	}
+	if !ok {
+		return jobs.Outcome{}, errors.New("one-off containers unavailable")
+	}
 	labels := c.id().Labels()
 	labels["kedgr."+kind], labels["kedgr.oneoff"] = name, kind
 	var term *terminal
@@ -140,18 +148,18 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 		_ = e.StopContainer(capCtx, cid, runStopGrace) //nolint:errcheck // The stream or wait error determines the result; deferred removal also attempts to stop the container.
 		if cancelledJob(ctx) {
 			// A cancel stopped it: the last lines it wrote are kept, as for a run that failed.
-			out.Output = c.jobOutput(capCtx, cid, streamed, tail)
+			out.Output = c.jobOutput(capCtx, h, cid, streamed, tail)
 			return out, err
 		}
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return out, err
 		}
-		out.TimedOut, out.Output = true, c.jobOutput(capCtx, cid, streamed, tail)
+		out.TimedOut, out.Output = true, c.jobOutput(capCtx, h, cid, streamed, tail)
 		return out, nil
 	}
 	out.Exit = &exit
 	if exit != 0 {
-		out.Output = c.jobOutput(capCtx, cid, streamed, tail)
+		out.Output = c.jobOutput(capCtx, h, cid, streamed, tail)
 	} else if inErr != nil {
 		// The command ended well without taking all of its input.
 		return out, inErr
@@ -168,11 +176,11 @@ func cancelledJob(ctx context.Context) bool {
 // jobOutput is the last lines of a container's output, with every managed secret value replaced. It is empty when they cannot be
 // read or redacted: output that might hold a secret is never kept. A streamed run has its stderr tail already, and the container
 // holds no log to read.
-func (c *Controller) jobOutput(ctx context.Context, container string, streamed bool, tail string) string {
+func (c *Controller) jobOutput(ctx context.Context, host Host, container string, streamed bool, tail string) string {
 	if streamed {
 		return c.lastLines(ctx, tail)
 	}
-	de, ok := c.agentHostOr().(diagnosticEngine)
+	de, ok := host.(diagnosticEngine)
 	if !ok {
 		return ""
 	}

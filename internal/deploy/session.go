@@ -293,10 +293,6 @@ func (s *Session) setSize(ctx context.Context, req session.Request) {
 }
 
 func (c *Controller) openRunSession(ctx context.Context, s *Session, req session.Request) error {
-	e, ok := c.agentHostOr().(runSessionEngine)
-	if !ok {
-		return errors.New("interactive sessions unavailable")
-	}
 	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Command: req.Command, Timeout: req.Timeout}})
 	if err != nil {
 		return publicOr(err, errRunPrepare)
@@ -310,6 +306,14 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 			c.dropReservation(capCtx, reserved)
 		}
 	}()
+	h, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	if err != nil {
+		return publicOr(err, errRunPrepare)
+	}
+	e, ok := h.(runSessionEngine)
+	if !ok {
+		return errors.New("interactive sessions unavailable")
+	}
 	limit := t.Timeout
 	if req.Timeout == "" {
 		limit = 0 // runTarget gives the default hour; an interactive run ends when the person leaves
