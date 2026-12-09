@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/metrics"
@@ -397,4 +399,158 @@ func TestNodeAnswers502WhenDockerIsUnreachable(t *testing.T) {
 	if w := serveBody(h, "POST", "/v1.44/containers/create", authorized(), []byte(create)); w.Code != http.StatusBadGateway || w.Body.Len() != 0 {
 		t.Errorf("create volume check: %d %q", w.Code, w.Body)
 	}
+}
+
+type readChunk struct {
+	data []byte
+	err  error
+}
+
+// bufferedReadConn drains reads from Conn into a buffered channel and gates its own Read on allowRead, so a peer on a
+// net.Pipe can finish writing a response and close its side before the caller reads it.
+type bufferedReadConn struct {
+	net.Conn
+	allowRead <-chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+	chunks    chan readChunk
+	cur       []byte
+	eof       error
+}
+
+func newBufferedReadConn(conn net.Conn, allowRead <-chan struct{}) *bufferedReadConn {
+	c := &bufferedReadConn{
+		Conn:      conn,
+		allowRead: allowRead,
+		closed:    make(chan struct{}),
+		chunks:    make(chan readChunk, 16),
+	}
+	go func() {
+		defer close(c.chunks)
+		var buf [4096]byte
+		for {
+			n, err := conn.Read(buf[:])
+			if n > 0 {
+				c.chunks <- readChunk{data: slices.Clone(buf[:n])}
+			}
+			if err != nil {
+				c.chunks <- readChunk{err: err}
+				return
+			}
+		}
+	}()
+	return c
+}
+
+func (c *bufferedReadConn) Read(p []byte) (int, error) {
+	select {
+	case <-c.allowRead:
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+	if len(c.cur) == 0 {
+		if c.eof != nil {
+			return 0, c.eof
+		}
+		ch, ok := <-c.chunks
+		if !ok {
+			return 0, io.EOF
+		}
+		c.cur, c.eof = ch.data, ch.err
+		if len(c.cur) == 0 {
+			return 0, c.eof
+		}
+	}
+	n := copy(p, c.cur)
+	c.cur = c.cur[n:]
+	return n, nil
+}
+
+func (c *bufferedReadConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// TestNodeForwardsAnEarlyAnswerWithAnUnreadBody has Docker answer a POST without reading its request body, while the
+// proxy is still writing that body and has not yet read the response. The node must forward Docker's answer rather than
+// fail with 502 because Docker closed the connection early, and must still close Docker's connection once the answer is
+// done so no idle connection stays open.
+func TestNodeForwardsAnEarlyAnswerWithAnUnreadBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dockerLn := newPipeListener()
+		dockerClosed := make(chan struct{}, 1)
+		dockerSrv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"message":"bad changes"}`) // the test asserts the forwarded response
+			}),
+			ConnState: func(_ net.Conn, s http.ConnState) {
+				if s == http.StateClosed {
+					select {
+					case dockerClosed <- struct{}{}:
+					default:
+					}
+				}
+			},
+		}
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			_ = dockerSrv.Serve(dockerLn) // closed in teardown
+		}()
+
+		allowRead := make(chan struct{})
+		var releaseRead sync.Once
+		unblockRead := func() { releaseRead.Do(func() { close(allowRead) }) }
+		dialDocker := func(ctx context.Context) (net.Conn, error) {
+			conn, err := dockerLn.connect(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return newBufferedReadConn(conn, allowRead), nil
+		}
+		h := newTestHandler(t, dialDocker, fakeHost{})
+
+		pr, pw := io.Pipe()
+		r := httptest.NewRequest(http.MethodPost, "/v1.44/images/create?fromSrc=-&repo=app&tag=v1", pr)
+		r.ContentLength = int64(len("archive"))
+		r.Header.Set("Authorization", bearer(testToken))
+		w := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.ServeHTTP(w, r)
+		}()
+		defer func() {
+			_ = pw.Close() //nolint:errcheck // teardown: unblocks any pending body read
+			unblockRead()
+			<-done
+			_ = dockerSrv.Close() //nolint:errcheck // teardown: stops Docker's listener and handlers
+			<-serveDone
+		}()
+
+		// Wait until the proxy has flushed the headers and paused on the request body, and Docker has answered.
+		synctest.Wait()
+		if _, err := io.WriteString(pw, "archive"); err != nil {
+			t.Fatalf("write request body: %v", err)
+		}
+		if err := pw.Close(); err != nil {
+			t.Fatalf("close request body: %v", err)
+		}
+		synctest.Wait()
+		unblockRead()
+		<-done
+
+		if w.Code != http.StatusBadRequest || w.Body.String() != `{"message":"bad changes"}` {
+			t.Fatalf("early answer: %d %q, want 400", w.Code, w.Body.String())
+		}
+		// Docker's connection must close once the answer is done, without waiting for server shutdown.
+		synctest.Wait()
+		select {
+		case <-dockerClosed:
+		default:
+			t.Fatal("Docker's connection stayed open after the answer")
+		}
+	})
 }
