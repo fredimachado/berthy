@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/metrics"
@@ -522,25 +523,49 @@ func TestNodeForwardsAnEarlyAnswerWithAnUnreadBody(t *testing.T) {
 			defer close(done)
 			h.ServeHTTP(w, r)
 		}()
+		var writers sync.WaitGroup
 		defer func() {
-			_ = pw.Close() //nolint:errcheck // teardown: unblocks any pending body read
 			unblockRead()
-			<-done
+			_ = pr.Close()        //nolint:errcheck // teardown: unblocks a body writer still blocked on the pipe
+			_ = pw.Close()        //nolint:errcheck // teardown: unblocks any pending body read
 			_ = dockerSrv.Close() //nolint:errcheck // teardown: stops Docker's listener and handlers
+			<-done
+			writers.Wait()
 			<-serveDone
 		}()
 
 		// Wait until the proxy has flushed the headers and paused on the request body, and Docker has answered.
 		synctest.Wait()
-		if _, err := io.WriteString(pw, "archive"); err != nil {
-			t.Fatalf("write request body: %v", err)
+		wrote := make(chan error, 1)
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			_, err := io.WriteString(pw, "archive")
+			if closeErr := pw.Close(); err == nil {
+				err = closeErr
+			}
+			wrote <- err
+		}()
+		writeTimer := time.NewTimer(watchdog)
+		defer writeTimer.Stop()
+		select {
+		case err := <-wrote:
+			if err != nil {
+				t.Fatalf("write request body: %v", err)
+			}
+			synctest.Wait()
+			unblockRead()
+			doneTimer := time.NewTimer(watchdog)
+			defer doneTimer.Stop()
+			select {
+			case <-done:
+			case <-doneTimer.C:
+				t.Fatal("handler did not finish after reading Docker's answer")
+			}
+		case <-done:
+		case <-writeTimer.C:
+			t.Fatal("request body write and handler both stalled")
 		}
-		if err := pw.Close(); err != nil {
-			t.Fatalf("close request body: %v", err)
-		}
-		synctest.Wait()
-		unblockRead()
-		<-done
 
 		if w.Code != http.StatusBadRequest || w.Body.String() != `{"message":"bad changes"}` {
 			t.Fatalf("early answer: %d %q, want 400", w.Code, w.Body.String())
