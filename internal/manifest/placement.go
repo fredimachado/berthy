@@ -23,6 +23,27 @@ type ConnectorPlacement struct {
 	EveryServer bool              `json:"every_server,omitempty" yaml:"every_server,omitempty"`
 }
 
+// composeOnOneServer is the refusal of a Compose app's labels or role placement: Compose runs the app on one server.
+const composeOnOneServer = "a Compose app runs on one server; use placement.server"
+
+// checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server.
+func (m *Manifest) checkAppPlacement(p *Problems, path string, a App) {
+	if a.Kind == "compose" && a.Placement != nil && len(a.Placement.Labels) > 0 {
+		p.add(path+".labels", "%s.labels: %s", path, composeOnOneServer)
+		return
+	}
+	m.checkPlacement(p, path, a.Placement)
+}
+
+// checkRolePlacement checks the placement of a role of app a at path: a Compose app's roles take none.
+func (m *Manifest) checkRolePlacement(p *Problems, path string, a App, r Role) {
+	if a.Kind == "compose" && r.Placement != nil {
+		p.add(path, "%s: %s", path, composeOnOneServer)
+		return
+	}
+	m.checkPlacement(p, path, r.Placement)
+}
+
 // checkPlacement checks the placement block at path: exactly one of server and labels, and a server that servers lists.
 func (m *Manifest) checkPlacement(p *Problems, path string, pl *Placement) {
 	if pl == nil {

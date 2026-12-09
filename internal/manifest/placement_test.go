@@ -252,6 +252,17 @@ func TestLabelsAreSortedAndReserved(t *testing.T) {
 		"apps.api.placement.labels", "label keys starting with kedgr. are reserved"}})
 }
 
+// A Compose app runs on one server: its placement takes server only, and its roles take none.
+func TestComposePlacementTakesAServer(t *testing.T) {
+	const oneServer = "a Compose app runs on one server; use placement.server"
+	checkShapes(t, []placementShape{
+		{"labels", composeApp("placement:\n  labels:\n    tier: db"), "apps.db.placement.labels", oneServer},
+		{"labels and server", composeApp("placement:\n  server: a\n  labels:\n    tier: db"), "apps.db.placement.labels", oneServer},
+		{"reserved labels", composeApp("placement:\n  labels:\n    kedgr.server: a"), "apps.db.placement.labels", oneServer},
+		{"role", composeApp("roles:\n  postgres:\n    placement:\n      server: a"), "apps.db.roles.postgres.placement", oneServer},
+	})
+}
+
 // A label key follows Docker's label grammar and stays out of kedgr.*, and a value is 1 to 128 printable characters
 // without = or spaces, in every placement that takes labels.
 func TestPlacementLabels(t *testing.T) {
