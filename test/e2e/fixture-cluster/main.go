@@ -61,6 +61,10 @@ func run(args []string) error {
 		if len(args) != 4 {
 			return fmt.Errorf("expected server-token STATE_DB NODE_ID KEY_FILE")
 		}
+		// The store opens its state directory's state.db, so any other file name would read a different file.
+		if filepath.Base(args[1]) != "state.db" {
+			return fmt.Errorf("STATE_DB must be a state directory's state.db")
+		}
 		s, err := state.Open(filepath.Dir(args[1]), args[3], agent.ClusterEnvironment)
 		if err != nil {
 			return err
