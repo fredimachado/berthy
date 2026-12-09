@@ -52,7 +52,8 @@ func (s *fakeMoveServer) probe(context.Context) (string, setup.TargetCopy, bool)
 	c := setup.TargetCopy{Hosted: true, OnlyHosted: true, ServiceActive: true, HasState: true}
 	if r := d.row; r.Phase != "" {
 		c.Probe.HasRow = true
-		c.Probe.Handoff = state.Handoff{Phase: state.HandoffPhase(r.Phase), Side: state.HandoffSide(r.Side), Attempt: r.Attempt, From: r.From, To: r.To}
+		// The SSH probe carries neither from nor to: kedgr agent handoff-state prints no such member (setup.decodeHandoffState).
+		c.Probe.Handoff = state.Handoff{Phase: state.HandoffPhase(r.Phase), Side: state.HandoffSide(r.Side), Attempt: r.Attempt}
 		for _, v := range r.Volumes {
 			if v.Status == "done" {
 				c.Probe.Done++
@@ -1102,6 +1103,11 @@ func TestAbortDiscardsTheTargetCopy(t *testing.T) {
 			if h.src.row.Phase != "" {
 				t.Fatalf("source row %+v", h.src.row)
 			}
+			// Only the selected server's agent says where its copy came from; a copy from another server is read, not
+			// discarded.
+			if tc.from != "" && (!slices.Contains(h.dst.requests(), "GET handoff") || discarded) {
+				t.Fatalf("target requests = %q", h.dst.requests())
+			}
 		})
 	}
 }
@@ -1247,5 +1253,26 @@ func TestNoMovableVolumeSkipsTheCheck(t *testing.T) {
 	}
 	if got := strings.Join(h.srv.calls, ","); got != "probe,provision,install" {
 		t.Fatalf("server calls = %s", got)
+	}
+}
+
+// --abort that cannot read the selected server's agent does not discard and does not fail: it says the copy could not be
+// read (plan-472 slice 3).
+func TestAbortSkipsTheDiscardOfACopyItCannotRead(t *testing.T) {
+	h := newMoveHarness(t)
+	h.dst.absent = false
+	h.dst.row = api.HandoffStatus{Phase: "parked", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr()}
+	h.dst.drop, h.dst.downAfterDrop = "GET handoff", true
+	m := h.newRun(true, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
+	}
+	last := h.steps[len(h.steps)-1]
+	if want := "the copy on the selected server could not be read: " + errAgentUnreachable.Error(); last.Step != "discard" ||
+		last.Status != setup.StatusSkipped || last.Detail != want {
+		t.Fatalf("steps = %+v, want %q", h.steps, want)
+	}
+	if got := h.dst.requests(); !slices.Equal(got, []string{"GET handoff"}) {
+		t.Fatalf("target requests = %q", got)
 	}
 }

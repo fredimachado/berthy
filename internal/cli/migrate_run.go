@@ -795,11 +795,23 @@ func (m *migrateRun) abortDiscard(ctx context.Context, attempt string) {
 		m.report("discard", setup.StatusSkipped, "the selected server could not be read")
 		return
 	case !held.Hosted || !held.ServiceActive || !held.Probe.HasRow || h.Side != state.HandoffTarget || h.Phase != state.HandoffParked ||
-		m.srcAddr == "" || h.From != m.srcAddr || attempt != "" && h.Attempt != attempt || !api.ValidAgentAddr(selected):
+		m.srcAddr == "" || !api.ValidAgentAddr(selected):
 		m.report("discard", setup.StatusOK, "the selected server holds no copy of this move")
 		return
 	}
-	if err := m.dial(selected).discard(ctx, h.Attempt); err != nil {
+	// The SSH probe does not say where the copy came from: only the selected server's agent does.
+	a := m.dial(selected)
+	live, err := a.status(ctx, false)
+	switch {
+	case err != nil:
+		m.report("discard", setup.StatusSkipped, "the copy on the selected server could not be read: "+m.errText(err))
+		return
+	case live.Side != "target" || live.Phase != "parked" || live.From != m.srcAddr || live.Attempt != h.Attempt ||
+		attempt != "" && live.Attempt != attempt:
+		m.report("discard", setup.StatusOK, "the selected server holds no copy of this move")
+		return
+	}
+	if err := a.discard(ctx, live.Attempt); err != nil {
 		m.report("discard", setup.StatusSkipped, "the copy on the selected server was not discarded: "+m.errText(err))
 		return
 	}
