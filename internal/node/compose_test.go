@@ -20,7 +20,8 @@ import (
 // TestNodeComposeHelperProcess is the fake Compose CLI the node's Compose tests run. It runs only with the sentinel
 // argument. It records each call in calls.log beside its working directory, inside the Compose root, and prints its
 // arguments, its working directory and the regular files there. It fails a down with status 3 when the directory holds
-// fail-down, and an up with status 4 when it holds fail-up.
+// fail-down, an up with status 4 when it holds fail-up, and a config with status 15, as Compose rejects a project, when
+// the directory has no compose.yaml or its compose.yaml says "invalid".
 func TestNodeComposeHelperProcess(t *testing.T) {
 	if slices.Contains(os.Args, "node-compose-no-plugin") {
 		// A docker binary without its Compose plugin: every Compose command, version included, fails.
@@ -62,6 +63,10 @@ func TestNodeComposeHelperProcess(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "fail-up")); err == nil && slices.Contains(args, "up") {
 		os.Stderr.WriteString("up failed")
 		os.Exit(4)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "compose.yaml")); (err != nil || strings.Contains(string(b), "invalid")) && slices.Contains(args, "config") {
+		os.Stderr.WriteString("compose.yaml is not a valid project")
+		os.Exit(15)
 	}
 	c := composeCall{Args: args, Dir: dir, Files: files}
 	if config := os.Getenv("DOCKER_CONFIG"); config != "" {

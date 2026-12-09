@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"kedgr/internal/engine"
@@ -279,8 +280,9 @@ func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
 	}
 	install("old.txt")
 	install("new.txt")
-	if c := calls(t, root); len(c) != 0 {
-		t.Errorf("an install ran Compose: %q", c)
+	// An install checks each candidate with config and starts nothing (4d review r2 F14).
+	if c := calls(t, root); len(c) != 2 || !isConfig(c[0]) || !isConfig(c[1]) {
+		t.Errorf("an install ran %q, want config twice", c)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -438,4 +440,57 @@ func TestComposeFileCannotBeTheCommitMarker(t *testing.T) {
 	if c := calls(t, root); len(c) != 0 {
 		t.Errorf("Compose ran %q", c)
 	}
+}
+
+// An install commits its files only once Compose config accepts them as a project, so a restart can run there (4d review
+// r2 F14): a request with no compose.yaml, or with one Compose rejects, answers config's exit status, and the previous
+// directory stays committed, or, for a first install, there is none.
+func TestComposeInstallRefusesWhatComposeRejects(t *testing.T) {
+	invalid := []nodeproto.ComposeFile{{Name: "compose.yaml", Data: []byte("invalid\n")}, {Name: ".env", Data: []byte("A='1'\n")}}
+	missing := []nodeproto.ComposeFile{{Name: "other.yaml", Data: []byte("services: {}\n")}, {Name: ".env", Data: []byte("A='1'\n")}}
+	for _, tc := range []struct {
+		name  string
+		files []nodeproto.ComposeFile
+	}{{"no compose.yaml", missing}, {"an invalid compose.yaml", invalid}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			docker := newFakeDocker(t)
+			docker.addContainer(committedContainer, map[string]string{"com.docker.compose.project": "shop"})
+			h := composeHandler(t, docker, root)
+			install := func(files []nodeproto.ComposeFile) nodeproto.ComposeResult {
+				t.Helper()
+				code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "install"}, Files: files})
+				if code != http.StatusOK {
+					t.Fatalf("install: %d %s", code, body)
+				}
+				return result
+			}
+			if r := install(tc.files); r.Exit != 15 {
+				t.Fatalf("a first install Compose rejects: %+v, want exit 15", r)
+			}
+			if files, owned := projectState(t, h, root); files != nil || owned != http.StatusForbidden {
+				t.Fatalf("after a rejected first install the project holds %q, owned %d; want nothing", files, owned)
+			}
+			if r := install(composeFiles("old.txt")); r.Exit != 0 {
+				t.Fatalf("install: %+v", r)
+			}
+			if r := install(tc.files); r.Exit != 15 {
+				t.Fatalf("an install Compose rejects: %+v, want exit 15", r)
+			}
+			want := []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "old.txt"}
+			if files, owned := projectState(t, h, root); !slices.Equal(files, want) || owned != http.StatusOK {
+				t.Fatalf("after a rejected install the project holds %q, owned %d; want %q, still Kedgr's", files, owned, want)
+			}
+			for _, c := range calls(t, root) {
+				if !isConfig(c) {
+					t.Errorf("an install ran %q", c)
+				}
+			}
+		})
+	}
+}
+
+// isConfig reports whether call, a line of the helper's call log, is a compose config.
+func isConfig(call string) bool {
+	return slices.Contains(strings.Fields(call), "config") && !slices.Contains(strings.Fields(call), "up")
 }

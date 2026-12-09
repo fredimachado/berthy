@@ -79,8 +79,8 @@ const (
 	ComposeKindUp      = "up"
 	ComposeKindRestart = "restart"
 	ComposeKindPS      = "ps"
-	// ComposeKindInstall makes a request's files the project's directory without running Compose: an adoption, whose
-	// containers already run as the files say.
+	// ComposeKindInstall makes a request's files the project's directory and starts nothing: the node commits them once
+	// Compose config accepts them. An adoption sends it, whose containers already run as the files say.
 	ComposeKindInstall = "install"
 	ComposeKindDown    = "down"
 )

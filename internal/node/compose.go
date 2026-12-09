@@ -261,8 +261,9 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	return result, nil
 }
 
-// up installs req's files as the candidate P and runs Compose up there; an install runs nothing. The candidate commits
-// when up exits 0; any other ending removes it and puts P.prev back, or, for a first up, leaves no directory.
+// up installs req's files as the candidate P and runs Compose up there; an install runs config there instead, which
+// starts nothing. The candidate commits when that run exits 0; any other ending removes it and puts P.prev back, or, for
+// a first up, leaves no directory.
 func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deployed bool) (result nodeproto.ComposeResult, err error) {
 	defer removeTransient(d.next, &err)
 	if err := writeDir(d.next, req.Files); err != nil {
@@ -276,7 +277,14 @@ func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deploy
 	if err := fsretry.Rename(d.next, d.project); err != nil {
 		return nodeproto.ComposeResult{}, errors.Join(err, restore(d, deployed))
 	}
-	if _, install := req.command.(engine.ComposeInstall); !install {
+	if _, install := req.command.(engine.ComposeInstall); install {
+		// An install commits only a project Compose accepts, with config, which starts nothing: a restart must find a
+		// project there (4d review r2 F14). Its output stays here.
+		check := req
+		check.command = engine.ComposeConfig{}
+		result, err = n.run(ctx, check, d, d.project)
+		result.Stdout = nil
+	} else {
 		result, err = n.run(ctx, req, d, d.project)
 	}
 	if err == nil && result.Exit == 0 {
