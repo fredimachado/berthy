@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -109,7 +110,8 @@ func TestDataDoesNotMove(t *testing.T) {
 
 // A plan of a placed role comes out byte-identical when it is re-planned at approval, even after every node rejoined the
 // cluster under a new ID and in another order: the plan names servers and labels, never node IDs, and so does the
-// service's constraint.
+// service's constraint. A release that changes only the placement, with the same digest, shows the old and new
+// placement in its diff.
 func TestPlanWithPlacementIsByteIdentical(t *testing.T) {
 	ctx := context.Background()
 	c, e, hs := placementCluster(t)
@@ -124,7 +126,7 @@ func TestPlanWithPlacementIsByteIdentical(t *testing.T) {
 	if state, opErr, planErr := deployPlaced(t, c, "first", placedManifest(onServer("a"), true)); planErr != nil || state != "succeeded" {
 		t.Fatalf("first release: plan %v, deploy %s %q", planErr, state, opErr)
 	}
-	req := Request{DeployRequest: api.DeployRequest{RequestID: "moved", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Manifest: placedManifest(onLabels(map[string]string{"tier": "db"}), true), DryRun: true}}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "moved", App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: placedManifest(onLabels(map[string]string{"tier": "db"}), true), DryRun: true}}
 	rejoin("nodeid-before-")
 	before, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req)
 	if err != nil {
@@ -142,6 +144,10 @@ func TestPlanWithPlacementIsByteIdentical(t *testing.T) {
 	}
 	if string(a) != string(b) || strings.Contains(string(a), "nodeid-") {
 		t.Fatalf("the re-plan changed, or names a node:\n%s\n%s", a, b)
+	}
+	moved := []DiffField{{Path: []string{"roles", "web", "placement"}, Before: diffSide("server a", true), After: diffSide("labels tier=db", true)}}
+	if before.Diff == nil || before.Diff.Same || !reflect.DeepEqual(changesOf(*before.Diff), []string{"web: placement server a -> labels tier=db"}) || !reflect.DeepEqual(before.Diff.Fields, moved) {
+		t.Fatalf("the placement-only plan's diff %+v", before.Diff)
 	}
 	req.DryRun = false
 	if op := runBound(t, c.Store, c, req); op.State != "succeeded" {

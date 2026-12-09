@@ -363,6 +363,43 @@ func TestReleaseDiffOfAComposeAppNamesTheFileChange(t *testing.T) {
 	}
 }
 
+// A diff shows each role's effective placement, the role's own or else the app's, and a Compose app's placement, so a
+// release that changes only where the app runs does not read as "no changes".
+func TestReleaseDiffShowsTheEffectivePlacement(t *testing.T) {
+	server := func(s string) *manifest.Placement { return &manifest.Placement{Server: &s} }
+	labels := &manifest.Placement{Labels: map[string]string{"zone": "eu", "tier": "db"}}
+	for _, tc := range []struct {
+		name       string
+		prev, next manifest.Manifest
+		app        string
+		changes    []string
+		fields     []DiffField
+	}{
+		{"an app placement moves its roles", apiManifest(nil), apiManifest(func(_ *manifest.Manifest, a *manifest.App) { a.Placement = server("b") }), "api",
+			[]string{"web: placement anywhere -> server b"},
+			[]DiffField{{Path: []string{"roles", "web", "placement"}, Before: diffSide("anywhere", true), After: diffSide("server b", true)}}},
+		{"a role's own placement wins", apiManifest(func(_ *manifest.Manifest, a *manifest.App) { a.Placement = server("a") }), apiManifest(func(_ *manifest.Manifest, a *manifest.App) {
+			a.Placement = server("a")
+			r := a.Roles["web"]
+			r.Placement = labels
+			a.Roles["web"] = r
+		}), "api",
+			[]string{"web: placement server a -> labels tier=db, zone=eu"},
+			[]DiffField{{Path: []string{"roles", "web", "placement"}, Before: diffSide("server a", true), After: diffSide("labels tier=db, zone=eu", true)}}},
+		{"a Compose app", manifest.Manifest{Project: "p", Network: "n", Apps: map[string]manifest.App{"shop": {Kind: "compose", File: "compose.yml", Placement: server("a")}}},
+			manifest.Manifest{Project: "p", Network: "n", Apps: map[string]manifest.App{"shop": {Kind: "compose", File: "compose.yml", Placement: server("b")}}}, "shop",
+			[]string{"app: placement server a -> server b"},
+			[]DiffField{{Path: []string{"app", "placement"}, Before: diffSide("server a", true), After: diffSide("server b", true)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ReleaseDiff(tc.app, side(tc.prev, oldDigest, ""), side(tc.next, oldDigest, ""))
+			if d.Same || !reflect.DeepEqual(changesOf(d), tc.changes) || !reflect.DeepEqual(d.Fields, tc.fields) {
+				t.Fatalf("diff %+v, want changes %q and fields %+v", d, tc.changes, tc.fields)
+			}
+		})
+	}
+}
+
 func TestReleaseDiffRetainsFieldPathsAndSides(t *testing.T) {
 	prefix := strings.Repeat("x", 60)
 	before := apiManifest(func(_ *manifest.Manifest, a *manifest.App) {
