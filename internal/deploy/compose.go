@@ -871,10 +871,7 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
-	if err := checkComposeRequest(req); err != nil {
-		return Plan{}, err
-	}
-	if err := c.composeReady(); err != nil {
+	if err := c.composePreflight(ctx, req); err != nil {
 		return Plan{}, err
 	}
 	dir, err := c.newComposeDir(".plan-")
@@ -894,6 +891,22 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 		return Plan{}, err
 	}
 	return Plan{App: req.App, Roles: []string{}, Compose: &checked.Plan}, nil
+}
+
+// composePreflight is the check a Compose deploy runs before it stages anything, the same in its plan, an adoption's
+// included, and in its operation: the request, Compose itself, and the app's placement, whose failure is recorded as the
+// placement check.
+func (c *Controller) composePreflight(ctx context.Context, req Request) error {
+	if err := checkComposeRequest(req); err != nil {
+		return err
+	}
+	if err := c.composeReady(); err != nil {
+		return err
+	}
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
+		return preflightCheck("placement", err)
+	}
+	return nil
 }
 
 // planComposeOperation plans a restart or scale of a Compose app. Only restart is supported. An exec is planned by execTarget.
@@ -975,14 +988,8 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if err := validateManifest(req); err != nil {
 		return failPreflight(errComposeConfig)
 	}
-	if err := checkComposeRequest(req); err != nil {
+	if err := c.composePreflight(ctx, req); err != nil {
 		return failPreflight(err)
-	}
-	if err := c.composeReady(); err != nil {
-		return failPreflight(err)
-	}
-	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
-		return failPreflight(preflightCheck("placement", err))
 	}
 	app := req.Manifest.Apps[req.App]
 	project := req.Manifest.ComposeProject(c.Environment, req.App)

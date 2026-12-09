@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -577,6 +578,38 @@ func TestComposeAdoptionRecordsReleaseWithoutUp(t *testing.T) {
 	rel, err := s.Applied(context.Background(), "db")
 	if err != nil || rel.Digest != digestOf(composeFileOne) {
 		t.Fatalf("adopted release %+v: %v", rel, err)
+	}
+}
+
+// A Compose adoption runs the same placement preflight in its public plan as in its operation, so both refuse an app
+// placed on a server that has not joined, with the same text, and nothing runs.
+func TestComposeAdoptionChecksPlacementInPlanAndOperation(t *testing.T) {
+	const refuse = "app db: server b has not joined the cluster"
+	matching := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"))
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, s := composeController(t, runner, matching)
+	m := composeApp(true)
+	m.Servers = map[string]manifest.Server{"b": {SSH: "ops@b"}}
+	app := m.Apps["db"]
+	app.Placement = onServer("b")
+	m.Apps["db"] = app
+	req := composeReq("adopt", composeFileOne, m)
+	req.Adopt = true
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req); err == nil || err.Error() != refuse {
+		t.Fatalf("adoption plan: %v, want %q", err, refuse)
+	}
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != refuse || !PublicMessage(refuse) {
+		t.Fatalf("adoption %s: %q, want failed with %q", got.State, got.Err, refuse)
+	}
+	if runner.upRuns() != 0 {
+		t.Fatal("the refused adoption ran up")
+	}
+	if _, err := s.Applied(context.Background(), "db"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("the refused adoption recorded a release: %v", err)
 	}
 }
 

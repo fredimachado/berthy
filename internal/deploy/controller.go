@@ -457,12 +457,9 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
-	check = "placement"
-	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
-		return Plan{}, err
-	}
 	check = "compose plan"
 	if composeRequest(req) {
+		// planCompose checks the placement in the Compose preflight it shares with execution.
 		p, err := c.planCompose(ctx, actor, req)
 		if err != nil {
 			return Plan{}, err
@@ -471,6 +468,10 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 			return Plan{}, err
 		}
 		return p, nil
+	}
+	check = "placement"
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
+		return Plan{}, err
 	}
 	check = "image selection"
 	if err := checkComposeRequest(req); err != nil {
