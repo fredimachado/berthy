@@ -526,3 +526,39 @@ func TestComposeRootWithAnEntryBlockingTheRestoreStopsTheNode(t *testing.T) {
 		t.Errorf("shop.prev committed %t %v, want it kept whole", ok, err)
 	}
 }
+
+// An install commits only the files it keeps, checked by themselves with env files resolved (4d review r3 F14). An
+// install with override files is refused before anything runs, since they would leave with the run: here a base service
+// whose image only an override gives. A project whose required env_file is missing is rejected by the check. Either way
+// the previous project, its marker and its ownership stay.
+func TestComposeInstallChecksTheFilesItKeeps(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	docker.addContainer(committedContainer, map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+	install := func(files, extra []nodeproto.ComposeFile) (int, nodeproto.ComposeResult) {
+		t.Helper()
+		code, result, _ := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "install"}, Files: files, Extra: extra})
+		return code, result
+	}
+	if code, r := install(composeFiles("old.txt"), nil); code != http.StatusOK || r.Exit != 0 {
+		t.Fatalf("install: %d %+v", code, r)
+	}
+	before := calls(t, root)
+	base := []nodeproto.ComposeFile{{Name: "compose.yaml", Data: []byte("services:\n  db: {}\n")}}
+	override := []nodeproto.ComposeFile{{Name: "image.yaml", Data: []byte("services:\n  db:\n    image: alpine:3.20\n")}}
+	if code, _ := install(base, override); code != http.StatusBadRequest {
+		t.Errorf("an install with override files: %d, want 400", code)
+	}
+	if c := calls(t, root); len(c) != len(before) {
+		t.Errorf("the refused install ran %q", c[len(before):])
+	}
+	missingEnv := []nodeproto.ComposeFile{{Name: "compose.yaml", Data: []byte("services:\n  db:\n    image: alpine:3.20\n    env_file: runtime.env\n")}}
+	if code, r := install(missingEnv, nil); code != http.StatusOK || r.Exit == 0 {
+		t.Errorf("an install whose env_file is missing: %d %+v, want Compose's rejection", code, r)
+	}
+	want := []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "old.txt"}
+	if files, owned := projectState(t, h, root); !slices.Equal(files, want) || owned != http.StatusOK {
+		t.Errorf("after the rejected installs the project holds %q, owned %d; want %q, still Kedgr's", files, owned, want)
+	}
+}

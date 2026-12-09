@@ -78,6 +78,10 @@ func decodeCompose(body io.Reader) (composeRequest, bool) {
 	if req.NoFiles != (len(req.Files) == 0) || req.NoFiles && (!down || len(req.Extra) > 0) {
 		return composeRequest{}, false
 	}
+	// An install commits only the files it keeps; override files would leave with the run (4d review r3 F14).
+	if _, install := command.(engine.ComposeInstall); install && len(req.Extra) > 0 {
+		return composeRequest{}, false
+	}
 	size := len(req.DockerConfig)
 	for _, files := range [][]nodeproto.ComposeFile{req.Files, req.Extra} {
 		seen := map[string]bool{}
@@ -278,10 +282,10 @@ func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deploy
 		return nodeproto.ComposeResult{}, errors.Join(err, restore(d, deployed))
 	}
 	if _, install := req.command.(engine.ComposeInstall); install {
-		// An install commits only a project Compose accepts, with config, which starts nothing: a restart must find a
-		// project there (4d review r2 F14). Its output stays here.
+		// An install commits only a project Compose accepts by itself, its env files resolved, which starts nothing: a
+		// restart must find a project there (4d review r2 F14, r3 F14).
 		check := req
-		check.command = engine.ComposeConfig{}
+		check.command = engine.ComposeValidate{}
 		result, err = n.run(ctx, check, d, d.project)
 		result.Stdout = nil
 	} else {

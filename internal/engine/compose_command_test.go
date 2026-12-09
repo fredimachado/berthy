@@ -28,6 +28,7 @@ func TestComposeCommandArgs(t *testing.T) {
 		{"compose.go and handoff_finish.go ps", ComposePS{}, []string{"ps", "--all", "--no-trunc", "--format", "json"}},
 		{"remove.go down", ComposeDown{}, []string{"down", "--remove-orphans"}},
 		{"remove.go down with volumes", ComposeDown{Volumes: true}, []string{"down", "--remove-orphans", "--volumes"}},
+		{"a node's install check", ComposeValidate{}, []string{"config", "--quiet"}},
 	} {
 		if got := (ComposeRun{Command: tc.cmd}).Args(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.site, got, tc.want)

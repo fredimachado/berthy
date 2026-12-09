@@ -21,7 +21,8 @@ import (
 // argument. It records each call in calls.log beside its working directory, inside the Compose root, and prints its
 // arguments, its working directory and the regular files there. It fails a down with status 3 when the directory holds
 // fail-down, an up with status 4 when it holds fail-up, and a config with status 15, as Compose rejects a project, when
-// the directory has no compose.yaml or its compose.yaml says "invalid".
+// the directory has no compose.yaml or its compose.yaml says "invalid". A config that resolves env files, one without
+// --no-env-resolution, fails with status 16 when compose.yaml names an env_file the directory does not hold.
 func TestNodeComposeHelperProcess(t *testing.T) {
 	if slices.Contains(os.Args, "node-compose-no-plugin") {
 		// A docker binary without its Compose plugin: every Compose command, version included, fails.
@@ -67,6 +68,16 @@ func TestNodeComposeHelperProcess(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(dir, "compose.yaml")); (err != nil || strings.Contains(string(b), "invalid")) && slices.Contains(args, "config") {
 		os.Stderr.WriteString("compose.yaml is not a valid project")
 		os.Exit(15)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "compose.yaml")); err == nil && slices.Contains(args, "config") && !slices.Contains(args, "--no-env-resolution") {
+		for _, line := range strings.Split(string(b), "\n") {
+			if _, file, ok := strings.Cut(line, "env_file:"); ok {
+				if _, err := os.Stat(filepath.Join(dir, strings.TrimSpace(file))); err != nil {
+					os.Stderr.WriteString("env file not found")
+					os.Exit(16)
+				}
+			}
+		}
 	}
 	c := composeCall{Args: args, Dir: dir, Files: files}
 	if config := os.Getenv("DOCKER_CONFIG"); config != "" {

@@ -65,10 +65,15 @@ type ComposePS struct{}
 // It adds no flag: on the agent's own server, the removal deletes the agent's copy itself.
 type ComposeDown struct{ Volumes, Forget bool }
 
-// ComposeInstall runs no Compose command: a kedgr node makes the run's files the project's directory, as an up does,
-// and starts nothing. An adoption sends it to the app's server, whose containers already match the files (4d). It has
+// ComposeInstall makes the run's files the project's directory on a kedgr node, as an up does, and starts nothing: the
+// node checks the files by themselves with ComposeValidate and commits them only when Compose accepts them. An adoption
+// sends it to the app's server, whose containers already match the files (4d). It carries no override files, and it has
 // no arguments, so Compose.Run refuses it.
 type ComposeInstall struct{}
+
+// ComposeValidate is `config --quiet`: Compose loads the project, its env files included, and starts nothing. A kedgr
+// node runs it on an install's files before it commits them (4d review r3 F14). It has no wire form.
+type ComposeValidate struct{}
 
 // UpMode is how a ComposeUp treats what already runs.
 type UpMode int
@@ -108,6 +113,8 @@ func (u ComposeUp) composeArgs() []string {
 func (ComposeRestart) composeArgs() []string { return []string{"restart"} }
 
 func (ComposeInstall) composeArgs() []string { return nil }
+
+func (ComposeValidate) composeArgs() []string { return []string{"config", "--quiet"} }
 
 // composeService is a Compose service name as Compose accepts it. A wire command's services must be one, so none holds
 // the "," that joins a hash's services or reads as an option.
