@@ -478,11 +478,12 @@ func TestMigrateRestoresBeforeTheFence(t *testing.T) {
 	for _, tc := range []struct {
 		name, step, detail string
 		edit               func(h *moveHarness)
+		discarded          bool // the run discards what the target imported for its attempt
 	}{
-		{"a failed pull", "pull", errAgentUnreachable.Error(), func(h *moveHarness) { h.dst.drop = "POST handoff/images/pull" }},
-		{"a failed volume copy", "volumes", "shop-dev-data: " + errAgentUnreachable.Error(), func(h *moveHarness) { h.failVolume = true }},
-		{"a state snapshot under another key", "state", migrateStateKey, func(h *moveHarness) { h.src.stateKey = "0000000000000000" }},
-		{"an install that leaves another copy", "install", migrateTargetWrong, func(h *moveHarness) { h.srv.installOther = true }},
+		{"a failed pull", "pull", errAgentUnreachable.Error(), func(h *moveHarness) { h.dst.drop = "POST handoff/images/pull" }, true},
+		{"a failed volume copy", "volumes", "shop-dev-data: " + errAgentUnreachable.Error(), func(h *moveHarness) { h.failVolume = true }, true},
+		{"a state snapshot under another key", "state", migrateStateKey, func(h *moveHarness) { h.src.stateKey = "0000000000000000" }, false},
+		{"an install that leaves another copy", "install", migrateTargetWrong, func(h *moveHarness) { h.srv.installOther = true }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMoveHarness(t)
@@ -503,9 +504,18 @@ func TestMigrateRestoresBeforeTheFence(t *testing.T) {
 			if got := posts(h.src); !slices.Contains(got, "POST handoff/resume") || slices.Contains(got, "POST handoff/retire") {
 				t.Fatalf("source requests = %q", got)
 			}
-			// The copy of this attempt is discarded; one of another attempt is not this run's to remove.
-			if !h.dst.absent && !h.srv.installOther {
-				t.Fatalf("the target keeps the copy: %+v", h.dst.row)
+			// What the target imported for this attempt is discarded, and its parked copy stays; a copy of another attempt
+			// is not this run's to touch.
+			if got := slices.Contains(posts(h.dst), "POST handoff/discard"); got != tc.discarded {
+				t.Fatalf("target requests = %q", posts(h.dst))
+			}
+			if tc.discarded {
+				h.dst.locked(func() {
+					if r := h.dst.row; r.Phase != "parked" || r.Side != "target" || r.Attempt != m.c.Attempt ||
+						slices.ContainsFunc(r.Volumes, func(v api.HandoffVolumeStatus) bool { return v.Status == "done" || v.Status == "importing" }) {
+						t.Fatalf("the target's copy after the discard: %+v", r)
+					}
+				})
 			}
 		})
 	}
@@ -1074,14 +1084,20 @@ func TestAbortDiscardsTheTargetCopy(t *testing.T) {
 				h.src.running = map[string]bool{}
 			}
 			h.dst.absent = false
-			h.dst.row = api.HandoffStatus{Phase: tc.phase, Side: "target", Attempt: tc.attempt, From: cmp.Or(tc.from, h.src.addr()), To: h.dst.addr()}
+			h.dst.row = api.HandoffStatus{Phase: tc.phase, Side: "target", Attempt: tc.attempt, From: cmp.Or(tc.from, h.src.addr()), To: h.dst.addr(),
+				Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true, Status: "done"}}}
 			m := h.newRun(true, false)
 			if !m.run(context.Background()) {
 				t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
 			}
 			want := map[bool]string{true: setup.StatusChanged, false: setup.StatusOK}[tc.discarded]
-			if last := h.steps[len(h.steps)-1]; last.Step != "discard" || last.Status != want || h.dst.absent != tc.discarded {
-				t.Fatalf("steps = %s, target absent %v", h.stepLine(), h.dst.absent)
+			discarded := slices.Contains(posts(h.dst), "POST handoff/discard")
+			if last := h.steps[len(h.steps)-1]; last.Step != "discard" || last.Status != want || discarded != tc.discarded {
+				t.Fatalf("steps = %s, target requests %q", h.stepLine(), posts(h.dst))
+			}
+			if r := h.dst.row; tc.discarded && (r.Phase != "parked" || r.Side != "target" || r.Attempt != tc.attempt ||
+				slices.ContainsFunc(r.Volumes, func(v api.HandoffVolumeStatus) bool { return v.Status == "done" || v.Status == "importing" })) {
+				t.Fatalf("the target's copy after the discard: %+v", r)
 			}
 			if h.src.row.Phase != "" {
 				t.Fatalf("source row %+v", h.src.row)
