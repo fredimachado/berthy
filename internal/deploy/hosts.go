@@ -361,47 +361,57 @@ func (c *Controller) everyHost(ctx context.Context) (hosts []pullTarget, faults 
 	return hosts, faults, nil
 }
 
-// imageReader is one Host of a server that wheres match, to read an image that is the same on each: the agent's server
-// when it matches, else the first matching server, by name, whose Host answers. Reading needs no task to run there, so a
-// drained node still counts. It looks up no other server, so a server that cannot answer delays nothing the agent's
-// server can read.
-func (c *Controller) imageReader(ctx context.Context, wheres []manifest.Where) (Host, error) {
-	var h Host
-	err := c.withView(ctx, func(pc placementView) error {
-		servers := pc.servers()
-		slices.SortStableFunc(servers, func(x, y string) int {
-			switch {
-			case x == pc.agent && y != pc.agent:
-				return -1
-			case y == pc.agent && x != pc.agent:
+// errImageNotRead is readImage when every server that answered lacked the image.
+var errImageNotRead = errors.New("release image unavailable")
+
+// readImage calls read on the Host of each server that wheres match until read reports that it read the image there. A
+// pinned image is the same on each server, so one read is enough. Eligible servers come first, the agent's server first
+// among them, then the others by name; drained or down servers come last, as one may still hold the image but never ran
+// a task (r1 F2). A server is looked up only when every earlier one lacked the image, so a server that cannot answer
+// delays nothing an earlier one can read. With no server answering, it returns the first fault, or errPlacementCheck when
+// no server matches; with every answering server lacking the image, errImageNotRead.
+func (c *Controller) readImage(ctx context.Context, wheres []manifest.Where, read func(Host) bool) error {
+	return c.withView(ctx, func(pc placementView) error {
+		rank := func(s string) int {
+			switch eligible := eligibleNode(pc.node[s]); {
+			case eligible && s == pc.agent:
+				return 0
+			case eligible:
 				return 1
+			case s == pc.agent:
+				return 2
 			}
-			return 0
-		})
+			return 3
+		}
+		servers := pc.servers()
+		slices.SortStableFunc(servers, func(x, y string) int { return rank(x) - rank(y) })
 		var fault error
+		answered := false
 		for _, s := range servers {
 			n := pc.node[s]
 			if !slices.ContainsFunc(wheres, func(w manifest.Where) bool { return pc.matches(n, w) }) {
 				continue
 			}
-			found, err := pc.host(ctx, s)
-			if err == nil {
-				h = found
+			h, err := pc.host(ctx, s)
+			if err != nil {
+				if fault == nil {
+					fault = serverRefusal(err)
+				}
+				continue
+			}
+			answered = true
+			if read(h) {
 				return nil
 			}
-			if fault == nil {
-				fault = serverRefusal(err)
-			}
 		}
-		if fault != nil {
+		switch {
+		case answered:
+			return errImageNotRead
+		case fault != nil:
 			return fault
 		}
 		return errPlacementCheck
 	})
-	if err != nil {
-		return nil, err
-	}
-	return h, nil
 }
 
 // releaseWheres are the placements of everything a release of app runs: each role, and the app's own placement when it

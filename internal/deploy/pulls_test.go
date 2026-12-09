@@ -27,6 +27,7 @@ type pullServers struct {
 	faults map[string]error
 	mu     sync.Mutex
 	held   map[string]bool // by server
+	reads  []string        // the servers whose image was inspected, in order
 }
 
 func (s *pullServers) Host(_ context.Context, server string) (Host, error) {
@@ -60,6 +61,7 @@ type pullHost struct {
 func (h pullHost) InspectImage(context.Context, string) (engine.Image, error) {
 	h.servers.mu.Lock()
 	defer h.servers.mu.Unlock()
+	h.servers.reads = append(h.servers.reads, h.server)
 	if !h.servers.held[h.server] {
 		return engine.Image{}, &engine.StatusError{Code: 404}
 	}

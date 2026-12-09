@@ -158,12 +158,16 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	}
 	check = "deployment image resolution"
 	if _, ok := named.(reference.Canonical); !ok {
-		// A tag resolves to one digest in the registry, so one server that will run the image asks: the agent's when it
-		// is one of them. The deploy then pulls the digest on each.
+		// A tag resolves to one digest in the registry, so one server that will run the image asks, the first readImage
+		// offers: the agent's when it is eligible. The deploy then pulls the digest on each.
 		if c.hosts() == nil {
 			return Plan{}, errHostsUnavailable
 		}
-		h, err := c.imageReader(ctx, releaseWheres(req.Manifest, req.App, !req.rollback))
+		var h Host
+		err := c.readImage(ctx, releaseWheres(req.Manifest, req.App, !req.rollback), func(found Host) bool {
+			h = found
+			return true
+		})
 		if err != nil {
 			return Plan{}, err
 		}
