@@ -232,8 +232,10 @@ func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, ap
 // check refuses one role's placement, or a Compose app's when role is "". data says the role keeps data.
 func (pc placementView) check(ctx context.Context, app, role string, where manifest.Where, data bool) error {
 	server, pinned := where.(manifest.OnServer)
-	if data && !pinned && len(pc.nodes) >= 2 {
-		return Refusal("app " + app + " has data and must name its server in a cluster of several servers")
+	if data {
+		if err := pc.dataPinned(app, where); err != nil {
+			return err
+		}
 	}
 	var matching []engine.Node
 	switch w := where.(type) {
@@ -283,6 +285,33 @@ func (pc placementView) check(ctx context.Context, app, role string, where manif
 		}
 	}
 	return nil
+}
+
+// dataPinned refuses a placement that keeps data and names no server, in a cluster of several servers.
+func (pc placementView) dataPinned(app string, where manifest.Where) error {
+	if _, pinned := where.(manifest.OnServer); !pinned && len(pc.nodes) >= 2 {
+		return Refusal("app " + app + " has data and must name its server in a cluster of several servers")
+	}
+	return nil
+}
+
+// dataStays refuses a one-off of a role that mounts volumes, by manifest name, as the deploy refuses the role: data with
+// no server named in a cluster of several, or a volume on another server than the one its placement names.
+func (c *Controller) dataStays(ctx context.Context, m manifest.Manifest, app string, where manifest.Where, volumes []string) error {
+	if len(volumes) == 0 {
+		return nil
+	}
+	return c.withView(ctx, func(pc placementView) error {
+		if err := pc.dataPinned(app, where); err != nil {
+			return err
+		}
+		for _, v := range volumes {
+			if err := pc.volumeStays(ctx, app, m.VolumeName(c.Environment, v), where); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // serverNode is the node of the named server, when the constraint node.labels.kedgr.server==server selects that node and

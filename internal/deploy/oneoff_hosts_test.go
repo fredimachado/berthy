@@ -159,7 +159,8 @@ func TestRunRunsOnTheRolesServer(t *testing.T) {
 		readyNode("n1", "host-a", map[string]string{"kedgr.server": "a"}),
 		readyNode("n2", "host-b", map[string]string{"kedgr.server": "b"}),
 	}}
-	c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": fa, "b": volumedRun{fb}}, nodes: map[string]string{"n1": "a", "n2": "b"}}
+	// The data check asks every server for the role's volume; a holds none.
+	c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": holdingRun{fa, ""}, "b": volumedRun{fb}}, nodes: map[string]string{"n1": "a", "n2": "b"}}
 	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "true"))
 	if err != nil {
 		t.Fatal(err)

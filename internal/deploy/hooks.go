@@ -194,13 +194,10 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 }
 
 // oneOffHost is the Host a one-off of the role runs on, roleHost's, with the volumes it mounts created there first when
-// that is a registered server. A hook or a migration has no role, so it runs where the app's placement says.
+// that is a registered server. A one-off that mounts volumes first passes the deploy's data rules for its role (F2). A
+// hook or a migration has no role, so it runs where the app's placement says.
 func (c *Controller) oneOffHost(ctx context.Context, p preparedPlan, role string, mounts []string) (Host, error) {
 	m, app := p.Request.Manifest, p.Request.App
-	h, server, err := c.roleHost(ctx, m, app, role)
-	if err != nil {
-		return nil, err
-	}
 	volumes := make([]string, 0, len(mounts))
 	for _, raw := range mounts {
 		mount, err := manifest.ParseMount(raw)
@@ -208,6 +205,13 @@ func (c *Controller) oneOffHost(ctx context.Context, p preparedPlan, role string
 			return nil, err
 		}
 		volumes = append(volumes, mount.Source)
+	}
+	if err := c.dataStays(ctx, m, app, m.RoleWhere(app, role), volumes); err != nil {
+		return nil, err
+	}
+	h, server, err := c.roleHost(ctx, m, app, role)
+	if err != nil {
+		return nil, err
 	}
 	if err := c.ensureVolumes(ctx, h, server, m, app, volumes); err != nil {
 		return nil, err
