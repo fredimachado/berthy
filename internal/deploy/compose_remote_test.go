@@ -808,3 +808,37 @@ func TestRemoteComposeAdoptionInstallsTheProjectOnTheNode(t *testing.T) {
 		})
 	}
 }
+
+// The Docker names of a Compose app's volumes, which a backup and a restore resolve, are read with config on the app's
+// server, where the project runs, never with the agent's own Compose. When b gives no answer, the lookup fails with b's
+// text (4d, S35-11).
+func TestComposeVolumeNamesRunOnTheAppsServer(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	for _, server := range []string{"a", "b"} {
+		h := hs.by[server].(networkHost)
+		h.composeDocker = newComposeDocker()
+		hs.by[server] = readsHost{h, calls}
+	}
+	if got := admitAndDrain(t, c, composeReq("deploy", composeFileOne, m)); got.State != "succeeded" {
+		t.Fatalf("deploy: %s %q", got.State, got.Err)
+	}
+	calls.mu.Lock()
+	calls.runs = nil
+	calls.mu.Unlock()
+	names, err := c.ComposeVolumeNames(context.Background(), m, "db")
+	if err != nil || names["data"] != "shop-test-db_data" || len(names) != 1 {
+		t.Fatalf("names %v %v, want data as shop-test-db_data", names, err)
+	}
+	if runs := calls.taken(); !slices.Equal(runs, []string{"b config"}) {
+		t.Errorf("Compose runs %q, want config on b", runs)
+	}
+	calls.mu.Lock()
+	calls.faults = map[string]int{"b config": 1}
+	calls.mu.Unlock()
+	var r Refusal
+	if _, err := c.ComposeVolumeNames(context.Background(), m, "db"); !errors.As(err, &r) || string(r) != "server b is unreachable" {
+		t.Errorf("b gives no answer: %v, want b's text", err)
+	}
+}

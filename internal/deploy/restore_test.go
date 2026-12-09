@@ -505,10 +505,15 @@ const composeVolumesJSON = `{"name":"shop","services":{"db":{"image":"postgres"}
 	"dumps":{"name":"custom-dumps"},
 	"shared":{"name":"team-shared","external":true}}}`
 
+// shopVolumesManifest is a manifest whose Compose app db runs anywhere, so on the agent's own server.
+func shopVolumesManifest() manifest.Manifest { return composeApp(false) }
+
 func TestComposeVolumeNamesResolvesKeysThroughTheStoredProject(t *testing.T) {
 	runner := &fakeCompose{config: composeVolumesJSON}
 	c, _ := composeController(t, runner, newComposeDocker())
-	names, err := c.ComposeVolumeNames(context.Background(), "shop")
+	m := shopVolumesManifest()
+	project := m.ComposeProject(c.Environment, "db")
+	names, err := c.ComposeVolumeNames(context.Background(), m, "db")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,15 +521,15 @@ func TestComposeVolumeNamesResolvesKeysThroughTheStoredProject(t *testing.T) {
 	if fmt.Sprint(names) != fmt.Sprint(want) {
 		t.Fatalf("names %v", names)
 	}
-	if len(runner.runs) != 1 || runner.runs[0].Project != "shop" || runner.runs[0].Dir != c.composeDir("shop") || runner.runs[0].Args()[0] != "config" {
+	if len(runner.runs) != 1 || runner.runs[0].Project != project || runner.runs[0].Dir != c.composeDir(project) || runner.runs[0].Args()[0] != "config" {
 		t.Fatalf("runs: %+v", runner.runs)
 	}
 	runner.config = `not json`
-	if _, err = c.ComposeVolumeNames(context.Background(), "shop"); err == nil {
+	if _, err = c.ComposeVolumeNames(context.Background(), shopVolumesManifest(), "db"); err == nil {
 		t.Fatal("an unreadable config was accepted")
 	}
 	c.Compose = nil
-	if _, err = c.ComposeVolumeNames(context.Background(), "shop"); err == nil {
+	if _, err = c.ComposeVolumeNames(context.Background(), shopVolumesManifest(), "db"); err == nil {
 		t.Fatal("no Compose runner was accepted")
 	}
 }

@@ -403,14 +403,21 @@ type composeConfigVolumes struct {
 
 // ComposeVolumeNames returns the Docker name of each top-level volume of a deployed Compose project, by its key in the
 // Compose file. Compose resolves the name: the project name and the key, an explicit name, or an external volume's own name.
-// It reads the project's stored files and changes nothing.
-func (c *Controller) ComposeVolumeNames(ctx context.Context, project string) (map[string]string, error) {
-	if c.Compose == nil || c.StateDir == "" {
+// It reads the project's stored files with config on the app's server (composeOn) and changes nothing. A server that
+// cannot be used fails with its text.
+func (c *Controller) ComposeVolumeNames(ctx context.Context, m manifest.Manifest, app string) (map[string]string, error) {
+	if c.StateDir == "" {
 		return nil, errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
+	// config runs on the app's server, where the project runs (4d, S35-11).
+	site, err := c.composeOn(ctx, m, app)
 	if err != nil {
-		return nil, errComposeConfig
+		return nil, err
+	}
+	project := m.ComposeProject(c.Environment, app)
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
+	if err != nil {
+		return nil, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigVolumes
 	if json.Unmarshal(out, &cfg) != nil {

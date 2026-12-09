@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -31,7 +32,24 @@ func (c archiveCluster) Nodes(context.Context) ([]engine.Node, error) {
 }
 
 // archiveServer is one server's Docker for the archiver: a fakeArchiveEngine, and the deploy Host methods it never uses.
-type archiveServer struct{ *fakeArchiveEngine }
+// It runs Compose commands with compose, as a node does, and records each as "SERVER COMMAND" in composed.
+type archiveServer struct {
+	*fakeArchiveEngine
+	server   string
+	compose  deploy.ComposeRunner
+	composed *[]string
+	mu       *sync.Mutex
+}
+
+func (h archiveServer) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	h.mu.Lock()
+	*h.composed = append(*h.composed, h.server+" "+r.Args()[0])
+	h.mu.Unlock()
+	if h.compose == nil {
+		return nil, nil, errors.New("no Compose")
+	}
+	return h.compose.Run(ctx, r)
+}
 
 func (archiveServer) ResolveImage(context.Context, string, *engine.RegistryAuth) (string, error) {
 	return "", nil
@@ -43,12 +61,15 @@ func (archiveServer) InspectImage(context.Context, string) (engine.Image, error)
 func (archiveServer) InspectContainerHealth(context.Context, string) (string, error)      { return "", nil }
 func (archiveServer) ImportImage(context.Context, string, string, []string, []byte) error { return nil }
 
-// archiveServers is the Hosts of servers by name, the agent's first; a server in down cannot be reached.
+// archiveServers is the Hosts of servers by name, the agent's first; a server in down cannot be reached. Each server runs
+// Compose with compose and records it in composed.
 type archiveServers struct {
-	agent string
-	by    map[string]*fakeArchiveEngine
-	mu    *sync.Mutex
-	down  map[string]bool
+	agent    string
+	by       map[string]*fakeArchiveEngine
+	mu       *sync.Mutex
+	down     map[string]bool
+	compose  deploy.ComposeRunner
+	composed *[]string
 }
 
 func (h archiveServers) Host(_ context.Context, server string) (deploy.Host, error) {
@@ -61,7 +82,7 @@ func (h archiveServers) Host(_ context.Context, server string) (deploy.Host, err
 	if !ok {
 		return nil, &engine.UnknownServerError{Server: server}
 	}
-	return archiveServer{f}, nil
+	return archiveServer{fakeArchiveEngine: f, server: server, compose: h.compose, composed: h.composed, mu: h.mu}, nil
 }
 func (h archiveServers) Servers(context.Context) ([]string, error) {
 	return slices.Sorted(func(yield func(string) bool) {
@@ -87,7 +108,15 @@ func useServers(ctrl *deploy.Controller, by map[string]*fakeArchiveEngine, down 
 		}
 	})
 	ctrl.Engine = archiveCluster{servers: servers}
-	ctrl.Hosts = archiveServers{agent: "a", by: by, mu: &sync.Mutex{}, down: down}
+	ctrl.Hosts = archiveServers{agent: "a", by: by, mu: &sync.Mutex{}, down: down, compose: ctrl.Compose, composed: &[]string{}}
+}
+
+// composedOn is the Compose commands ctrl's servers ran, as "SERVER COMMAND".
+func composedOn(ctrl *deploy.Controller) []string {
+	h := ctrl.Hosts.(archiveServers)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(*h.composed)
 }
 
 // placedBackupManifest is backupManifest with servers a and b, the Compose app files and api's web role placed on b.
@@ -123,6 +152,10 @@ func TestBackupArchivesOnTheVolumesServer(t *testing.T) {
 			t.Fatalf("backup %s: %+v", name, run)
 		}
 		keys[name] = run.Key
+	}
+	// The Compose app's volume names are read with config on b (ComposeVolumeNames).
+	if got := composedOn(g.ctrl); len(got) == 0 || slices.ContainsFunc(got, func(c string) bool { return c != "b config" }) {
+		t.Errorf("Compose ran %q, want config on b only", got)
 	}
 	if got := slices.Sorted(slices.Values(b.archived)); !slices.Equal(got, []string{"demo-lab_uploads", "files_docs"}) {
 		t.Errorf("b archived %q, want both volumes", got)
