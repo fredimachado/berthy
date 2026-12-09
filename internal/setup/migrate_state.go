@@ -60,10 +60,10 @@ var (
 var errVolumeName = errors.New("the old server names a volume that is not a Docker volume name")
 
 // ProbeVolumes reads, without changing anything, which of names the server's Docker holds, each mapped to its move label as
-// HeldVolume.Attempt gives it (plan-471). In one script it reads whether Docker is installed and its service active, and
-// only then runs, as root, the handoff-volumes helper of the binary helperBinary picks on the Docker socket agent.json
-// names. A server without Docker holds none. It never reads the cached Facts: Docker may have stopped since they were read.
-// No error carries what the server printed.
+// HeldVolume.Attempt gives it (plan-471). In one script it reads whether Docker's service is active, and only then runs, as
+// root, the handoff-volumes helper of the binary helperBinary picks on the Docker socket agent.json names. A server that
+// shows no sign of Docker holds none; one with Docker not active leaves the volumes unchecked. It never reads the cached
+// Facts: Docker may have stopped since they were read. No error carries what the server printed.
 func ProbeVolumes(ctx context.Context, s *Session, names []string) (map[string]string, error) {
 	for _, n := range names {
 		if !ValidKeptVolume(n) {
@@ -101,12 +101,21 @@ func ProbeVolumes(ctx context.Context, s *Session, names []string) (map[string]s
 	return held, nil
 }
 
-// volumeCheckScript is the root script ProbeVolumes runs; pick is helperBinary's choice. systemctl is-active reads the
-// service's state without starting a socket-activated Docker, so nothing contacts Docker while it is not active.
+// volumeCheckScript is the root script ProbeVolumes runs; pick is helperBinary's choice. An active service runs the helper,
+// which talks to the socket, whether or not a docker command is on the PATH. Otherwise the answer is no-docker only when
+// nothing shows Docker on the server: no unit systemd knows, nothing at the socket path, no docker command. A missing
+// command alone does not show that no daemon runs (review R471-F1). systemctl is-active and cat, and a test of the socket
+// path, start no socket-activated Docker, so nothing contacts Docker while it is not active.
 func volumeCheckScript(pick, socket string, names []string) string {
 	script := "# read move volumes\nset -f\n" +
-		"command -v docker >/dev/null 2>&1 || { printf 'no-docker\\n'; exit 0; }\n" +
-		"[ \"$(systemctl is-active docker 2>/dev/null)\" = active ] || { printf 'docker-stopped\\n'; exit 0; }\n" +
+		"if [ \"$(systemctl is-active docker 2>/dev/null)\" != active ]; then\n" +
+		"  if systemctl cat docker.service >/dev/null 2>&1 || [ -e " + shellQuote(socket) + " ] || command -v docker >/dev/null 2>&1; then\n" +
+		"    printf 'docker-stopped\\n'\n" +
+		"  else\n" +
+		"    printf 'no-docker\\n'\n" +
+		"  fi\n" +
+		"  exit 0\n" +
+		"fi\n" +
 		pick +
 		"[ -x \"$h\" ] || { printf 'no-helper\\n'; exit 0; }\n" +
 		"exec \"$h\" agent " + HandoffVolumesCommand + " " + shellQuote(socket)
