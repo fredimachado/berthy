@@ -876,3 +876,24 @@ func TestComposeExecRunsOnTheAppsServer(t *testing.T) {
 		t.Fatalf("exec target with b unreachable %+v: %v, want %q", target, err, want)
 	}
 }
+
+// A restart of a Compose app placed on b runs on b: b's Compose restarts the project, and the agent's own Compose runs
+// nothing. A node one protocol behind refuses it before any change (TestComposeOnABehindNodeRefusesBeforeAnyChange), and
+// a restart that gets no answer from b fails with b's text (TestComposeTransportFaultsCarryTheServersText) (4d).
+func TestComposeRestartRunsOnTheAppsServer(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	if got := admitAndDrain(t, c, composeReq("deploy", composeFileOne, m)); got.State != "succeeded" {
+		t.Fatalf("deploy: %s %q", got.State, got.Err)
+	}
+	calls.mu.Lock()
+	calls.runs = nil
+	calls.mu.Unlock()
+	restart := Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "db"}}
+	if got := admitAndDrain(t, c, restart); got.State != "succeeded" {
+		t.Fatalf("restart: %s %q", got.State, got.Err)
+	}
+	if runs := calls.taken(); !slices.Equal(runs, []string{"b restart"}) {
+		t.Fatalf("Compose runs %q, want the restart on b alone", runs)
+	}
+}
