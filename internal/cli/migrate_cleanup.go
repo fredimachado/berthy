@@ -56,19 +56,28 @@ type sourceMove struct {
 }
 
 // parseSourceMove accepts only an answer the agent writes (internal/agent/handoff.go): its key ID and the admin caller,
-// with either no row (phase, side, attempt, from and to all empty) or a row of a valid attempt in a known pair, a source
-// stopping, parked, moved, cleared or restoring, or a target parked or arrived. Anything else, including {} and null,
+// with either no row (phase, side, attempt, from, to, since and receipt all empty, not completed) or a row of a valid
+// attempt in a known pair, a source stopping, parked, moved, cleared or restoring, or a target parked or arrived, with a
+// receipt only on a moved source and completed only where the state can hold a completion. Anything else, including {} and null,
 // which decode to the zero value, is refused (plan-472 F1).
 func parseSourceMove(st api.HandoffStatus) (sourceMove, bool) {
 	if !setup.ValidKeyID(st.KeyID) || st.Caller.Scope != "admin" || st.Caller.Agent {
 		return sourceMove{}, false
 	}
 	if st.Phase == "" && st.Side == "" && st.Attempt == "" && st.From == "" && st.To == "" {
-		return sourceMove{}, true
+		// The agent sets since, completed and receipt only from a row it holds (R472-F1).
+		return sourceMove{}, st.Since == nil && !st.Completed && st.Receipt == ""
 	}
 	source := st.Side == "source" && slices.Contains([]string{"stopping", "parked", "moved", "cleared", "restoring"}, st.Phase)
 	target := st.Side == "target" && (st.Phase == "parked" || st.Phase == "arrived")
 	if !setup.ValidMoveAttempt(st.Attempt) || !source && !target {
+		return sourceMove{}, false
+	}
+	// The agent sends a receipt only for a moved source, and the state holds a completion only on a moved or cleared source
+	// or an arrived target (state.Handoff.Completed, the handoff table's checks).
+	moved := st.Side == "source" && st.Phase == "moved"
+	completable := moved || st.Side == "source" && st.Phase == "cleared" || st.Side == "target" && st.Phase == "arrived"
+	if st.Receipt != "" && !moved || st.Completed && !completable {
 		return sourceMove{}, false
 	}
 	return sourceMove{row: true, side: st.Side, phase: st.Phase, attempt: st.Attempt}, true

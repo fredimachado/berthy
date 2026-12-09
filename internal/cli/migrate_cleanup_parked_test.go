@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/scope"
@@ -160,6 +161,8 @@ func TestCleanupRefusesAMalformedSourceAnswer(t *testing.T) {
 		"no key ID":                 `{"caller":{"scope":"admin"}}`,
 		"another caller scope":      `{"key_id":"c42f09266aabacab","caller":{"scope":"deploy"}}`,
 		"a no-row answer with from": `{"from":"10.0.0.1:7710","key_id":"c42f09266aabacab","caller":{"scope":"admin"}}`,
+		// The agent sets completed, since and receipt only from a row it holds (R472-F1).
+		"a completed no-row answer": `{"completed":true,"key_id":"c42f09266aabacab","caller":{"scope":"admin"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newParkedCleanupHarness(t, false)
@@ -179,8 +182,17 @@ func TestCleanupRefusesAMalformedSourceAnswer(t *testing.T) {
 func TestParseSourceMove(t *testing.T) {
 	admin := api.HandoffCaller{Scope: "admin"}
 	const key = "c42f09266aabacab"
+	since := time.Unix(1, 0)
 	row := func(side, phase, attempt string) api.HandoffStatus {
-		return api.HandoffStatus{Side: side, Phase: phase, Attempt: attempt, KeyID: key, Caller: admin}
+		return api.HandoffStatus{Side: side, Phase: phase, Attempt: attempt, Since: &since, KeyID: key, Caller: admin}
+	}
+	receipt := func(st *api.HandoffStatus) { st.Receipt = "cmVjZWlwdA==" }
+	completed := func(st *api.HandoffStatus) { st.Completed = true }
+	with := func(st api.HandoffStatus, edits ...func(*api.HandoffStatus)) api.HandoffStatus {
+		for _, e := range edits {
+			e(&st)
+		}
+		return st
 	}
 	for _, tc := range []struct {
 		name   string
@@ -213,6 +225,22 @@ func TestParseSourceMove(t *testing.T) {
 		{"a malformed key ID", api.HandoffStatus{KeyID: "C42F09266AABACAB", Caller: admin}, false, false},
 		{"an agent caller", api.HandoffStatus{KeyID: key, Caller: api.HandoffCaller{Scope: "admin", Agent: true}}, false, false},
 		{"the zero value", api.HandoffStatus{}, false, false},
+		// The agent sets since, completed and receipt only from a row it holds, receipt only on a moved source, and completed
+		// only where the state can hold a completion: a moved or cleared source, or an arrived target (R472-F1).
+		{"a no-row answer with since", api.HandoffStatus{Since: &since, KeyID: key, Caller: admin}, false, false},
+		{"a completed no-row answer", api.HandoffStatus{Completed: true, KeyID: key, Caller: admin}, false, false},
+		{"a no-row answer with a receipt", api.HandoffStatus{Receipt: "cmVjZWlwdA==", KeyID: key, Caller: admin}, false, false},
+		{"a moved source with a receipt", with(row("source", "moved", cleanupAttempt), receipt), true, false},
+		{"a completed moved source", with(row("source", "moved", cleanupAttempt), receipt, completed), true, false},
+		{"a completed cleared source", with(row("source", "cleared", cleanupAttempt), completed), true, false},
+		{"a completed arrived target, another attempt", with(row("target", "arrived", otherAttempt), completed), true, true},
+		{"a receipt on a parked source", with(row("source", "parked", cleanupAttempt), receipt), false, false},
+		{"a receipt on a cleared source", with(row("source", "cleared", cleanupAttempt), receipt, completed), false, false},
+		{"a receipt on a restoring source", with(row("source", "restoring", cleanupAttempt), receipt), false, false},
+		{"a receipt on a target", with(row("target", "parked", otherAttempt), receipt), false, false},
+		{"a completed parked source", with(row("source", "parked", cleanupAttempt), completed), false, false},
+		{"a completed restoring source", with(row("source", "restoring", cleanupAttempt), completed), false, false},
+		{"a completed parked target", with(row("target", "parked", otherAttempt), completed), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			move, ok := parseSourceMove(tc.st)
