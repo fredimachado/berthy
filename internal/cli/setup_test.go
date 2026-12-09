@@ -121,8 +121,26 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		return setup.Result{Code: code}, nil
 	case strings.HasPrefix(script, "# prepare setup probe"), strings.Contains(script, "agent setup-probe health"):
 		return setup.Result{}, nil
+	case strings.HasPrefix(script, "# read move volumes\n"):
+		return setup.Result{Stdout: noHeldVolumes(script)}, nil
 	}
 	return setup.Result{}, nil
+}
+
+// noHeldVolumes is the answer of kedgr migrate's volume check on a server whose Docker holds none of the names it asks
+// about: the helper's line for the quoted names after its socket.
+func noHeldVolumes(script string) []byte {
+	_, call, _ := strings.Cut(script, " agent handoff-volumes ")
+	words := strings.Fields(strings.TrimSpace(call))
+	var vs []setup.HeldVolume
+	for _, w := range words[min(1, len(words)):] {
+		vs = append(vs, setup.HeldVolume{Name: strings.Trim(w, "'")})
+	}
+	line, err := setup.EncodeHeldVolumes(vs)
+	if err != nil {
+		return nil // the check refuses an empty answer
+	}
+	return line
 }
 
 func (s *setupServer) ran(marker string) bool {

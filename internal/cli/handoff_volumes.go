@@ -16,7 +16,7 @@ import (
 
 // handoffVolumesCommand is the helper kedgr migrate runs as root on the new server before it parks: SOCKET NAME... answers
 // one JSON line, setup.EncodeHeldVolumes. It runs as root because the agent user's helpers run without the docker group.
-const handoffVolumesCommand = "handoff-volumes"
+const handoffVolumesCommand = setup.HandoffVolumesCommand
 
 // volumeLabeler is what the helper needs of Docker: engine.Host's VolumeLabels, a GET that answers found=false on 404.
 type volumeLabeler interface {

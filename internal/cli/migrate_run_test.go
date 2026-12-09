@@ -28,6 +28,9 @@ type fakeMoveServer struct {
 	keyFile   string
 	// installOther makes the install leave a copy of another attempt.
 	installOther bool
+	held         map[string]string // the server's Docker volumes and their move labels
+	volumesErr   error             // the answer of the volume check instead
+	asked        []string          // the names the volume check asked about
 }
 
 func (s *fakeMoveServer) probe(context.Context) (string, setup.TargetCopy, bool) {
@@ -52,6 +55,21 @@ func (s *fakeMoveServer) probe(context.Context) (string, setup.TargetCopy, bool)
 		}
 	}
 	return d.addr(), c, true
+}
+
+func (s *fakeMoveServer) heldVolumes(_ context.Context, names []string) (map[string]string, error) {
+	s.calls = append(s.calls, "volumes")
+	s.asked = append(s.asked, names...)
+	if s.volumesErr != nil {
+		return nil, s.volumesErr
+	}
+	held := map[string]string{}
+	for _, n := range names {
+		if attempt, ok := s.held[n]; ok {
+			held[n] = attempt
+		}
+	}
+	return held, nil
 }
 
 func (s *fakeMoveServer) provision(context.Context) bool {
@@ -229,7 +247,7 @@ func TestMigrateMovesAnEnvironment(t *testing.T) {
 	}
 	// The selected server's session probes and provisions with the source's network and the key copy (R6-4), and installs
 	// the environment protected as it is on the source.
-	if got := strings.Join(h.srv.calls, ","); got != "probe,provision,install" || h.srv.network != "custom-x" || !h.srv.protected ||
+	if got := strings.Join(h.srv.calls, ","); got != "probe,provision,volumes,install" || h.srv.network != "custom-x" || !h.srv.protected ||
 		h.srv.keyFile != "/home/op/.kedgr/keys/shop-dev-c42f09266aabacab" {
 		t.Fatalf("server calls = %s, network %q, key file %q", got, h.srv.network, h.srv.keyFile)
 	}
@@ -344,7 +362,7 @@ func TestRestoreAfterPartialParkKeepsStatefulDependency(t *testing.T) {
 	if h.src.row.Phase != "" || !slices.Equal(m.lines, []string{migrateRestored}) || m.stoppedAt != "park" {
 		t.Fatalf("row %+v, lines %q, stopped at %q", h.src.row, m.lines, m.stoppedAt)
 	}
-	if got := strings.Join(h.srv.calls, ","); got != "probe,provision" {
+	if got := strings.Join(h.srv.calls, ","); got != "probe,provision,volumes" {
 		t.Fatalf("server calls = %s", got)
 	}
 }
@@ -964,5 +982,149 @@ func TestAbortDiscardsTheTargetCopy(t *testing.T) {
 				t.Fatalf("source row %+v", h.src.row)
 			}
 		})
+	}
+}
+
+// A new move asks the selected server for the movable volumes before it parks. One that Docker there holds and that this
+// move did not create stops the run and the dry run at decide, named on its own line, before any request that changes
+// either agent (plan-471 A1, A2).
+func TestForeignVolumeStopsANewMoveBeforePark(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "run", true: "dry run"}[dry], func(t *testing.T) {
+			h := newMoveHarness(t)
+			h.srv.held = map[string]string{"shop-dev-data": ""}
+			m := h.newRun(false, dry)
+			if m.run(context.Background()) {
+				t.Fatal("the run succeeded")
+			}
+			if last := h.steps[len(h.steps)-1]; last.Step != "decide" || last.Detail != migrateVolumeInTheWay || m.stoppedAt != "decide" {
+				t.Fatalf("steps = %+v, stopped at %q", h.steps, m.stoppedAt)
+			}
+			if want := []string{"volume shop-dev-data" + migrateForeignVolume}; !slices.Equal(m.lines, want) {
+				t.Fatalf("lines = %q, want %q", m.lines, want)
+			}
+			if len(posts(h.src)) != 0 || len(posts(h.dst)) != 0 || !h.src.running["web"] || !h.src.running["db"] {
+				t.Fatalf("requests %q %q, source runs %v", posts(h.src), posts(h.dst), h.src.running)
+			}
+			// The volume that stays on the source is not the move's to check.
+			if !slices.Equal(h.srv.asked, []string{"shop-dev-data"}) {
+				t.Fatalf("asked %q", h.srv.asked)
+			}
+		})
+	}
+}
+
+// When the run first discards the selected server's copy of an earlier attempt, a held volume is accepted only when that
+// copy records it as imported and its label is that copy's attempt: exactly what the discard removes (plan-471 A3).
+func TestForeignVolumeAndTheDiscardedCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		held    map[string]string
+		foreign string // the one volume named, "" when the move goes on
+	}{
+		{"the discarded copy's own volume", map[string]string{"shop-dev-data": otherAttempt}, ""},
+		{"a volume the copy does not record", map[string]string{"shop-dev-data": otherAttempt, "shop-dev-logs": otherAttempt}, "shop-dev-logs"},
+		{"another attempt's label", map[string]string{"shop-dev-data": "0123456789abcdee"}, "shop-dev-data"},
+		{"no label", map[string]string{"shop-dev-data": ""}, "shop-dev-data"},
+	} {
+		for _, dry := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "", true: ", dry run"}[dry], func(t *testing.T) {
+				h := newMoveHarness(t)
+				h.src.row.Volumes = append(h.src.row.Volumes, api.HandoffVolumeStatus{Name: "shop-dev-logs", Movable: true})
+				h.dst.absent = false
+				h.dst.row = api.HandoffStatus{Phase: "parked", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr(),
+					Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true, Status: "done"}}}
+				h.srv.held = tc.held
+				m := h.newRun(false, dry)
+				ok := m.run(context.Background())
+				if tc.foreign == "" {
+					if !ok {
+						t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+					}
+					if !dry {
+						h.assertMoved()
+					}
+					return
+				}
+				if ok || m.stoppedAt != "decide" || !slices.Equal(m.lines, []string{"volume " + tc.foreign + migrateForeignVolume}) {
+					t.Fatalf("ok %v, stopped at %q, lines %q", ok, m.stoppedAt, m.lines)
+				}
+				if len(posts(h.src)) != 0 || len(posts(h.dst)) != 0 {
+					t.Fatalf("requests %q %q", posts(h.src), posts(h.dst))
+				}
+			})
+		}
+	}
+}
+
+// A re-run of a move already under way does not check the volumes: the source is stopping or parked, and the agent's
+// import refusal guards the copy from there (plan-471 A4).
+func TestVolumeCheckOnlyForANewMove(t *testing.T) {
+	for _, phase := range []string{"stopping", "parked"} {
+		t.Run(phase, func(t *testing.T) {
+			h := newMoveHarness(t)
+			r := &h.src.row
+			r.Phase, r.Side, r.Attempt, r.From, r.To = phase, "source", moveAttempt, h.src.addr(), h.dst.addr()
+			r.Volumes = r.Volumes[:1]
+			for i := range r.Apps {
+				r.Apps[i].Target = r.Apps[i].Release
+			}
+			h.src.running = map[string]bool{"db": phase == "stopping"}
+			h.srv.held = map[string]string{"shop-dev-data": ""}
+			m := h.newRun(false, false)
+			if !m.run(context.Background()) {
+				t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+			}
+			h.assertMoved()
+			if slices.Contains(h.srv.calls, "volumes") {
+				t.Fatalf("server calls = %v", h.srv.calls)
+			}
+		})
+	}
+}
+
+// A volume check that could not read the volumes, because Docker does not run there or its kedgr has no helper, lets a dry
+// run go on with a line that says so, and stops a real run at decide. Any other failure stops both (plan-471 A7, A8).
+func TestVolumeCheckUnchecked(t *testing.T) {
+	for _, unchecked := range []error{setup.ErrVolumesDockerStopped, setup.ErrVolumesNoHelper} {
+		for _, dry := range []bool{false, true} {
+			t.Run(unchecked.Error()+map[bool]string{false: "", true: ", dry run"}[dry], func(t *testing.T) {
+				h := newMoveHarness(t)
+				h.srv.volumesErr = unchecked
+				m := h.newRun(false, dry)
+				ok := m.run(context.Background())
+				if dry {
+					if !ok || !slices.Contains(m.lines, unchecked.Error()+migrateVolumesLater) {
+						t.Fatalf("ok %v, lines %q", ok, m.lines)
+					}
+					return
+				}
+				if ok || m.stoppedAt != "decide" || h.steps[len(h.steps)-1].Detail != unchecked.Error() || len(posts(h.src)) != 0 {
+					t.Fatalf("ok %v, steps %+v, requests %q", ok, h.steps, posts(h.src))
+				}
+			})
+		}
+	}
+	for _, dry := range []bool{false, true} {
+		h := newMoveHarness(t)
+		h.srv.volumesErr = errors.New("could not read the volumes on ops@b")
+		m := h.newRun(false, dry)
+		if m.run(context.Background()) || m.stoppedAt != "decide" || h.steps[len(h.steps)-1].Detail != "could not read the volumes on ops@b" ||
+			len(posts(h.src)) != 0 {
+			t.Fatalf("dry %v: steps %+v, requests %q", dry, h.steps, posts(h.src))
+		}
+	}
+}
+
+// An environment with no volume to copy asks the selected server nothing.
+func TestNoMovableVolumeSkipsTheCheck(t *testing.T) {
+	h := newMoveHarness(t)
+	h.src.row.Volumes = h.src.row.Volumes[1:]
+	m := h.newRun(false, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
+	}
+	if got := strings.Join(h.srv.calls, ","); got != "probe,provision,install" {
+		t.Fatalf("server calls = %s", got)
 	}
 }

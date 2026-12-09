@@ -44,6 +44,81 @@ func ProbeTarget(ctx context.Context, s *Session) (TargetCopy, error) {
 	return t, nil
 }
 
+// VolumesUnchecked is an answer of the volume check that leaves the volumes unread without changing anything on the
+// server: a dry run reports it and goes on, a real run refuses with it. Its text is fixed.
+type VolumesUnchecked struct{ text string }
+
+func (e *VolumesUnchecked) Error() string { return e.text }
+
+// The answers of ProbeVolumes that leave the volumes unchecked.
+var (
+	ErrVolumesDockerStopped = &VolumesUnchecked{"Docker does not run on the new server, so its volumes could not be checked"}
+	ErrVolumesNoHelper      = &VolumesUnchecked{"the kedgr on the new server cannot check its volumes"}
+)
+
+// errVolumeName refuses a name the volume check cannot pass to the helper.
+var errVolumeName = errors.New("the old server names a volume that is not a Docker volume name")
+
+// ProbeVolumes reads, without changing anything, which of names the server's Docker holds, each mapped to its move label as
+// HeldVolume.Attempt gives it (plan-471). In one script it reads whether Docker is installed and its service active, and
+// only then runs, as root, the handoff-volumes helper of the binary helperBinary picks on the Docker socket agent.json
+// names. A server without Docker holds none. It never reads the cached Facts: Docker may have stopped since they were read.
+// No error carries what the server printed.
+func ProbeVolumes(ctx context.Context, s *Session, names []string) (map[string]string, error) {
+	for _, n := range names {
+		if !ValidKeptVolume(n) {
+			return nil, errVolumeName
+		}
+	}
+	socket := dockerSocket
+	if s.existing != nil && s.existing.DockerSocket != "" {
+		socket = s.existing.DockerSocket
+	}
+	res, err := s.R.Run(ctx, volumeCheckScript(s.helperBinary(), socket, names), nil)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the volumes on %s: %w", s.R.Target(), err)
+	}
+	unread := fmt.Errorf("%w on %s", errVolumesUnread, s.R.Target())
+	switch {
+	case res.Code == 2, res.Code == 127:
+		// A kedgr without the helper refuses the subcommand with exit 2; exec answers 127 for a missing binary.
+		return nil, ErrVolumesNoHelper
+	case res.Code != 0:
+		return nil, unread
+	}
+	switch string(res.Stdout) {
+	case "no-docker\n":
+		return map[string]string{}, nil
+	case "docker-stopped\n":
+		return nil, ErrVolumesDockerStopped
+	case "no-helper\n":
+		return nil, ErrVolumesNoHelper
+	}
+	held, err := decodeHeldVolumes(res.Stdout, names)
+	if err != nil {
+		return nil, unread
+	}
+	return held, nil
+}
+
+// volumeCheckScript is the root script ProbeVolumes runs; pick is helperBinary's choice. systemctl is-active reads the
+// service's state without starting a socket-activated Docker, so nothing contacts Docker while it is not active.
+func volumeCheckScript(pick, socket string, names []string) string {
+	script := "# read move volumes\nset -f\n" +
+		"command -v docker >/dev/null 2>&1 || { printf 'no-docker\\n'; exit 0; }\n" +
+		"[ \"$(systemctl is-active docker 2>/dev/null)\" = active ] || { printf 'docker-stopped\\n'; exit 0; }\n" +
+		pick +
+		"[ -x \"$h\" ] || { printf 'no-helper\\n'; exit 0; }\n" +
+		"exec \"$h\" agent " + HandoffVolumesCommand + " " + shellQuote(socket)
+	for _, n := range names {
+		script += " " + shellQuote(n)
+	}
+	return script + "\n"
+}
+
+// HandoffVolumesCommand is the root helper of kedgr agent that answers ProbeVolumes (internal/cli/handoff_volumes.go).
+const HandoffVolumesCommand = "handoff-volumes"
+
 // agentHelper runs a helper of the binary helperBinary chose, as the agent user.
 const agentHelper = "setpriv --reuid=kedgr --regid=kedgr --clear-groups \"$h\" agent "
 
