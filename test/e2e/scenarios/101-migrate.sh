@@ -153,6 +153,19 @@ migrate() {
   "${cmd[@]}" </dev/null > "$private/$name.json" 2>"$LOG/migrate-$name.stderr" || code=$?
   cp "$private/$name.json" "$LOG/migrate-$name.json"
 }
+# migrate_tty NAME LAST CODE ARGS: capture the last screen of a migrate run and check its exit code.
+# The driver writes the snapshot to $LOG/tui-NAME/out/end.txt and leaves its own exit code in $code.
+migrate_tty() {
+  local last=$2 want=$3 dir=$LOG/tui-$1 token_env
+  shift 3
+  mkdir "$dir"
+  token_env=$(jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].token_env' "$cfg")
+  jq -n --arg last "$last" --argjson code "$want" \
+    '[{wait_text: $last, timeout: "600s"}, {snapshot: "end"}, {expect_exit: $code, timeout: "60s"}]' > "$dir/script.json"
+  code=0
+  "$TUI_BIN" --command "$BIN migrate -e $ENVN --config $cfg --binary $BIN --no-install-docker $*" --size 160x100 \
+    --script "$dir/script.json" --out "$dir/out" --timeout 700s --redact-env "$token_env" > "$dir/driver.log" 2>&1 || code=$?
+}
 stopped_at() { jq -r '.stopped_at // ""' "$private/$1.json"; }
 messages() { jq -r '.messages[]?' "$private/$1.json"; }
 step_detail() { jq -r --arg s "$2" '.steps[] | select(.step == $s) | .detail' "$private/$1.json"; }
@@ -250,9 +263,11 @@ grep -Fxq -e "the kedgr on the new server cannot check its volumes; the move che
   die "the dry run on fresh B does not say it could not check the volumes: $(messages dry)"
 pass "the dry run plans the move and changes nothing"
 
-# assert_restored NAME: after a move that failed before the fence, A serves both apps as before and is the CLI's server.
+# assert_restored NAME [LAST]: after a failed move, A serves both apps as before and is the CLI's server.
 assert_restored() {
-  [ "$(messages "$1" | tail -n 1)" = "$stateful_line" ] || die "$1: the output does not end with the stateful line"
+  local last
+  if [ $# -ge 2 ]; then last=$2; else last=$(messages "$1" | tail -n 1); fi
+  [ "$last" = "$stateful_line" ] || die "$1: the output does not end with the stateful line"
   [ "$(entry_url)" = "http://$ip_a:7710" ] || die "$1: the CLI configuration no longer names A"
   [ "$(handoff_check "$cfg")" = "[]" ] || die "$1: A's doctor still shows a handoff"
   read_web "$cfg" seed.bin > "$private/served" && cmp -s "$private/web-seed" "$private/served" ||
@@ -267,10 +282,16 @@ assert_restored() {
 # Neither server reaches the registry until A is shown restored, so A restores from its local images without a pull.
 close_forward "$server_a"
 close_forward "$server_b"
-migrate pull --host "ops@$server_b" --listen "$ip_b:7710"
-[ "$code" -eq 1 ] && [ "$(stopped_at pull)" = pull ] || die "the move without the registry: exit $code, stopped at $(stopped_at pull)"
-step_detail pull pull | grep -Fq "image pull failed" || die "the pull failure is not named: $(step_detail pull pull)"
-assert_restored pull
+migrate_tty pull "$stateful_line" 1 --host "ops@$server_b" --listen "$ip_b:7710"
+pull_end=$LOG/tui-pull/out/end.txt
+[ "$code" -eq 0 ] || die "the move without the registry: terminal driver exited $code: $(cat "$LOG/tui-pull/driver.log")"
+grep -Fxq "move of $PROJECT/$ENVN: stopped at pull" "$pull_end" || die "the move without the registry did not stop at pull"
+grep -Fq "image pull failed" "$pull_end" || die "the pull failure is not named"
+grep -Eq '^changed park +stopped the environment on the old server \([0-9]+\.[0-9]s\)$' "$pull_end" || die "park line has no duration"
+grep -Eq '^changed resume +gave up the move on the old server \([0-9]+\.[0-9]s\)$' "$pull_end" || die "resume line has no duration"
+grep -Eq '^changed restore +started the apps on the old server again \([0-9]+\.[0-9]s\)$' "$pull_end" || die "restore line has no duration"
+grep -Eq '^changed discard +discarded what the move imported on the new server \([0-9]+\.[0-9]s\)$' "$pull_end" || die "discard line has no duration"
+assert_restored pull "$(tail -n 1 "$pull_end")"
 pass "a pull B cannot make leaves A restored without the registry"
 
 open_forward "$server_a"
