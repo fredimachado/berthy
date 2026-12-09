@@ -167,14 +167,22 @@ func (e *client) sendRequest(ctx context.Context, version, method, path string, 
 	switch {
 	case err != nil:
 		return nil, deadline, err
-	case sent == nil:
-		return resp, deadline, nil
-	case ctx.Err() != nil:
-		return nil, deadline, &RequestError{cause: ctx.Err(), deadline: deadline}
-	case errors.Is(sent, context.DeadlineExceeded):
-		return nil, deadline, &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
+	case sent != nil:
+		return nil, deadline, unanswered(ctx, sent, deadline)
 	}
-	return nil, deadline, &RequestError{cause: ErrTransport, deadline: deadline}
+	return resp, deadline, nil
+}
+
+// unanswered is the error of a request sent that got no response head, from net/http's error sent: the context's error,
+// or ErrTransport, the text of a client deadline too.
+func unanswered(ctx context.Context, sent error, deadline time.Duration) error {
+	switch {
+	case ctx.Err() != nil:
+		return &RequestError{cause: ctx.Err(), deadline: deadline}
+	case errors.Is(sent, context.DeadlineExceeded):
+		return &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
+	}
+	return &RequestError{cause: ErrTransport, deadline: deadline}
 }
 
 // send sends a request and returns Docker's response, the time available to it, and either net/http's own error for a

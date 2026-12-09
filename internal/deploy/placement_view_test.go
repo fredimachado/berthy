@@ -13,9 +13,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"kedgr/internal/backup"
 	"kedgr/internal/engine"
 	"kedgr/internal/nodeproto"
 )
@@ -48,17 +51,25 @@ func (agentNodeHost) NodeID(context.Context) (string, error)             { retur
 func (agentNodeHost) VolumeExists(context.Context, string) (bool, error) { return false, nil }
 
 // fakeNode is a registered server's kedgr node: it answers its hello for nodeID, and a volume inspect with the answer
-// volumes gives that volume, or 404. It counts the hellos it answers.
+// volumes gives that volume, or 404. It counts the hellos it answers. Teardown closes release, which ends every answer
+// that holds its connection.
 type fakeNode struct {
 	mu      sync.Mutex
 	hellos  int
 	volumes map[string]nodeAnswer
+	release chan struct{}
+}
+
+func newFakeNode(t *testing.T) *fakeNode {
+	f := &fakeNode{release: make(chan struct{})}
+	t.Cleanup(func() { close(f.release) })
+	return f
 }
 
 // nodeAnswer is a node's HTTP answer: its status and body. A dropping answer first calls before, if set, then closes the
-// connection with no answer at all. A raw answer writes raw on the connection, then closes it, with reset by resetting
-// it, or with hold keeps it open until the agent closes it. bodyRead, if set, runs on the agent's side when it first reads the connection after a raw
-// answer's headers that end with bodyMarker, which is its first read of the body.
+// connection with no answer at all. A raw answer writes raw on the connection, then closes it, or with hold keeps it open
+// until the agent closes it or teardown releases it. bodyRead, if set, runs on the agent's side when it starts to read the
+// body of a raw answer whose headers end with bodyMarker; an error it returns is what that read fails with.
 type nodeAnswer struct {
 	status   int
 	body     string
@@ -66,46 +77,40 @@ type nodeAnswer struct {
 	before   func()
 	raw      string
 	hold     bool
-	reset    bool
-	bodyRead func()
+	bodyRead func() error
 }
 
 // bodyMarker ends the headers of a raw answer whose body read bodyRead marks.
 const bodyMarker = "X-Test-Body: next\r\n\r\n"
 
 // bodyReadConn is the agent's connection to a fake node: once the bytes it has returned contain bodyMarker, its next
-// read first runs onBody.
+// read, the agent's first read of the body, first runs onBody, and fails with onBody's error, if any.
 type bodyReadConn struct {
 	net.Conn
-	mu     sync.Mutex
 	tail   []byte
 	armed  bool
-	onBody func()
+	onBody func() error
 }
 
 func (c *bodyReadConn) Read(p []byte) (int, error) {
-	c.mu.Lock()
-	armed := c.armed
-	c.mu.Unlock()
-	if armed {
-		c.onBody()
+	if c.armed {
+		c.armed = false
+		if err := c.onBody(); err != nil {
+			c.Close() //nolint:errcheck // The agent reads the error onBody gave.
+			return 0, err
+		}
 	}
 	n, err := c.Conn.Read(p)
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.tail = append(c.tail, p[:n]...)
-	if len(c.tail) > 4*len(bodyMarker) {
-		c.tail = c.tail[len(c.tail)-2*len(bodyMarker):]
-	}
 	if bytes.Contains(c.tail, []byte(bodyMarker)) {
-		c.armed = true
+		c.armed, c.tail = true, nil
 	}
 	return n, err
 }
 
-func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// handler is the node's HTTP handler.
+func (f *fakeNode) handler(nodeID string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == nodeproto.HelloPath {
 			f.mu.Lock()
 			f.hellos++
@@ -132,10 +137,15 @@ func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
 				defer conn.Close()      //nolint:errcheck // The agent's read of the raw answer determines the result.
 				fmt.Fprint(conn, a.raw) //nolint:errcheck // The agent's read of the raw answer determines the result.
 				if a.hold {
-					io.Copy(io.Discard, conn) //nolint:errcheck // The agent closing the connection ends the hold either way.
-				}
-				if tcp, ok := conn.(*net.TCPConn); ok && a.reset {
-					tcp.SetLinger(0) //nolint:errcheck // Without it the close ends the body cleanly, and the row fails.
+					closed := make(chan struct{})
+					go func() {
+						defer close(closed)
+						io.Copy(io.Discard, conn) //nolint:errcheck // The agent closing the connection ends the hold either way.
+					}()
+					select {
+					case <-closed:
+					case <-f.release:
+					}
 				}
 				return
 			}
@@ -146,10 +156,67 @@ func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
 			}
 		}
 		http.NotFound(w, r)
-	}))
+	})
+}
+
+func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
+	t.Helper()
+	srv := httptest.NewServer(f.handler(nodeID))
 	t.Cleanup(srv.Close)
 	return netip.MustParseAddrPort(srv.Listener.Addr().String())
 }
+
+// servePipe serves the node on net.Pipe connections, which a synctest bubble can wait on, and returns their dial.
+func (f *fakeNode) servePipe(t *testing.T, nodeID string) func(context.Context) (net.Conn, error) {
+	t.Helper()
+	l := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	srv := &http.Server{Handler: f.handler(nodeID)}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		srv.Serve(l) //nolint:errcheck // Close ends Serve; the test reads what the agent saw.
+	}()
+	t.Cleanup(func() {
+		srv.Close() //nolint:errcheck // Closing the listener and its connections is all the test needs.
+		<-served
+	})
+	return l.connect
+}
+
+// pipeListener is a net.Listener whose connections are net.Pipe ends.
+type pipeListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *pipeListener) connect(ctx context.Context) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe", Net: "pipe"} }
 
 func (f *fakeNode) answered() int {
 	f.mu.Lock()
@@ -165,6 +232,19 @@ func readyLabelled(id, hostname string, labels map[string]string) engine.Node {
 // and each other node registered with a fake kedgr node, which answers the volume inspects volumes gives it by node ID.
 func productionPlacement(t *testing.T, cluster *countedCluster, volumes ...map[string]map[string]nodeAnswer) (*Controller, map[string]*fakeNode) {
 	t.Helper()
+	c, nodes := registeredNodes(t, cluster, false, volumes...)
+	c.Store = openStore(t)
+	return c, nodes
+}
+
+// pipePlacement is productionPlacement over net.Pipe connections and with no store, so it runs in a synctest bubble.
+func pipePlacement(t *testing.T, cluster *countedCluster, volumes ...map[string]map[string]nodeAnswer) (*Controller, map[string]*fakeNode) {
+	t.Helper()
+	return registeredNodes(t, cluster, true, volumes...)
+}
+
+func registeredNodes(t *testing.T, cluster *countedCluster, pipes bool, volumes ...map[string]map[string]nodeAnswer) (*Controller, map[string]*fakeNode) {
+	t.Helper()
 	hs, err := engine.HostsOf("a", map[string]engine.Host{"a": agentNodeHost{}})
 	if err != nil {
 		t.Fatal(err)
@@ -174,21 +254,33 @@ func productionPlacement(t *testing.T, cluster *countedCluster, volumes ...map[s
 		if n.ID == "n1" {
 			continue
 		}
-		nodes[n.ID] = &fakeNode{}
-		var onBody func()
+		node := newFakeNode(t)
+		nodes[n.ID] = node
+		var onBody func() error
 		for _, v := range volumes {
-			nodes[n.ID].volumes = v[n.ID]
+			node.volumes = v[n.ID]
 			for _, a := range v[n.ID] {
 				if a.bodyRead != nil {
-					onBody = sync.OnceFunc(a.bodyRead)
+					onBody = a.bodyRead
 				}
 			}
 		}
-		addr := nodes[n.ID].serve(t, n.ID)
+		var addr netip.AddrPort
 		var dial func(context.Context) (net.Conn, error)
+		if pipes {
+			addr, dial = netip.MustParseAddrPort("127.0.0.1:1"), node.servePipe(t, n.ID)
+		} else {
+			addr = node.serve(t, n.ID)
+		}
 		if onBody != nil {
+			if dial == nil {
+				dial = func(ctx context.Context) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", addr.String())
+				}
+			}
+			connect := dial
 			dial = func(ctx context.Context) (net.Conn, error) {
-				conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr.String())
+				conn, err := connect(ctx)
 				if err != nil {
 					return nil, err
 				}
@@ -198,7 +290,7 @@ func productionPlacement(t *testing.T, cluster *countedCluster, volumes ...map[s
 		hs.RegisterForTest(engine.Remote{NodeID: n.ID, Address: addr, Token: []byte("node-token")}, dial)
 	}
 	e := engine.Assemble(cluster, hs)
-	return &Controller{Engine: cluster, Hosts: EngineHosts(e.Hosts()), Store: openStore(t), Environment: "test"}, nodes
+	return &Controller{Engine: cluster, Hosts: EngineHosts(e.Hosts()), Environment: "test"}, nodes
 }
 
 // The constraint of a placement on a server, node.labels.kedgr.server==SERVER, must select that server's node and no
@@ -284,9 +376,11 @@ func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
 	}
 }
 
-// A server that answers its hello and then loses the volume request in transport, before its answer or partway through
-// its body, is unreachable, with its fixed text. A check whose context ends meanwhile, even while it reads a refusal's
-// body, is cancelled, not a refusal. An answer that is not HTTP, and any other failure, stays the fixed failure.
+// A server is unreachable only when no answer arrived: after its hello, a volume request dropped before its answer is
+// "server c is unreachable". Once the answer began, any failure is the fixed "placement check failed": a body cut short,
+// a connection reset while the body is read, a malformed status line, a body that is not the gzip it says, and a 500.
+// A check whose context ends, before the answer or while it reads a refusal's body, is cancelled, not refused. A body cut
+// short keeps the text and cause backup reports.
 func TestVolumeRequestLostAfterHello(t *testing.T) {
 	unreachable := func(err error) bool {
 		return err != nil && err.Error() == "server c is unreachable" && PublicMessage(err.Error())
@@ -296,59 +390,82 @@ func TestVolumeRequestLostAfterHello(t *testing.T) {
 		return errors.Is(err, context.Canceled) && !errors.As(err, &refusal)
 	}
 	fixed := func(err error) bool { return err != nil && err.Error() == string(errPlacementCheck) }
-	var bodyReads atomic.Int32
+	const short = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"Name\":"
 	for _, tc := range []struct {
 		name   string
-		answer func(cancel context.CancelFunc) nodeAnswer
+		answer func(cancel context.CancelFunc, read func(error) func() error) nodeAnswer
 		want   func(error) bool
 		body   bool
 	}{
-		{"the body is cut short", func(context.CancelFunc) nodeAnswer {
-			return nodeAnswer{raw: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"Name\":"}
+		{"the connection drops before its answer", func(context.CancelFunc, func(error) func() error) nodeAnswer {
+			return nodeAnswer{drop: true}
 		}, unreachable, false},
-		{"the connection is reset during the body", func(context.CancelFunc) nodeAnswer {
-			return nodeAnswer{raw: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"Name\":", reset: true}
-		}, unreachable, false},
-		{"the status line is malformed", func(context.CancelFunc) nodeAnswer {
+		{"the check is cancelled before its answer", func(cancel context.CancelFunc, _ func(error) func() error) nodeAnswer {
+			return nodeAnswer{drop: true, before: cancel}
+		}, cancelled, false},
+		{"the body is cut short", func(context.CancelFunc, func(error) func() error) nodeAnswer {
+			return nodeAnswer{raw: short}
+		}, fixed, false},
+		{"the connection is reset during the body", func(_ context.CancelFunc, read func(error) func() error) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n" + bodyMarker, hold: true,
+				bodyRead: read(&net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET})}
+		}, fixed, true},
+		{"the status line is malformed", func(context.CancelFunc, func(error) func() error) nodeAnswer {
 			return nodeAnswer{raw: "HTTP/1.1 2x0 OK\r\nContent-Length: 0\r\n\r\n"}
 		}, fixed, false},
-		{"the check is cancelled while it reads a refusal", func(cancel context.CancelFunc) nodeAnswer {
-			return nodeAnswer{raw: "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 17\r\n" + bodyMarker, hold: true,
-				bodyRead: func() { bodyReads.Add(1); cancel() }}
-		}, cancelled, true},
-		{"the connection drops", func(context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true} }, unreachable, false},
-		{"the check is cancelled", func(cancel context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true, before: cancel} }, cancelled, false},
-		{"the node fails", func(context.CancelFunc) nodeAnswer {
+		{"the body is not the gzip it says", func(context.CancelFunc, func(error) func() error) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 1\r\n\r\nx"}
+		}, fixed, false},
+		{"the node fails", func(context.CancelFunc, func(error) func() error) nodeAnswer {
 			return nodeAnswer{status: http.StatusInternalServerError, body: `{}`}
 		}, fixed, false},
+		{"the check is cancelled while it reads a refusal", func(cancel context.CancelFunc, read func(error) func() error) nodeAnswer {
+			next := read(nil)
+			return nodeAnswer{raw: "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 17\r\n" + bodyMarker, hold: true,
+				bodyRead: func() error { cancel(); return next() }}
+		}, cancelled, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			// A failure-only watchdog: a held answer that the check never cancels would otherwise wait for the client's
-			// deadline.
-			var watchdog atomic.Bool
-			defer time.AfterFunc(time.Minute, func() { watchdog.Store(true); cancel() }).Stop()
-			bodyReads.Store(0)
-			cluster := &countedCluster{nodes: []engine.Node{
-				readyLabelled("n1", "a", map[string]string{"kedgr.server": "a"}),
-				readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"}),
-				readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
-			}}
-			c, nodes := productionPlacement(t, cluster, map[string]map[string]nodeAnswer{"n3": {"proj-test_data": tc.answer(cancel)}})
-			err := c.checkPlacement(ctx, placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
-			if watchdog.Load() {
-				t.Fatal("the watchdog ended the check")
-			}
-			if !tc.want(err) {
-				t.Fatalf("check: %v", err)
-			}
-			if tc.body && bodyReads.Load() != 1 {
-				t.Fatalf("the check was cancelled at %d body reads, want while it read the refusal's body", bodyReads.Load())
-			}
-			if got := nodes["n3"].answered(); got != 1 {
-				t.Fatalf("node n3 answered %d hellos, want one before its volume request", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				// A failure bound only: the bubble's clock moves when every goroutine waits, so this fires only if the
+				// check would wait for good.
+				var watchdog atomic.Bool
+				defer time.AfterFunc(time.Hour, func() { watchdog.Store(true); cancel() }).Stop()
+				var bodyReads atomic.Int32
+				read := func(err error) func() error { return func() error { bodyReads.Add(1); return err } }
+				cluster := &countedCluster{nodes: []engine.Node{
+					readyLabelled("n1", "a", map[string]string{"kedgr.server": "a"}),
+					readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"}),
+					readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
+				}}
+				c, nodes := pipePlacement(t, cluster, map[string]map[string]nodeAnswer{"n3": {"proj-test_data": tc.answer(cancel, read)}})
+				err := c.checkPlacement(ctx, placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+				if watchdog.Load() {
+					t.Fatal("the watchdog ended the check")
+				}
+				if !tc.want(err) {
+					t.Fatalf("check: %v", err)
+				}
+				if got := bodyReads.Load(); tc.body != (got == 1) || got > 1 {
+					t.Fatalf("the agent started %d body reads, want the row's one", got)
+				}
+				if got := nodes["n3"].answered(); got != 1 {
+					t.Fatalf("node n3 answered %d hellos, want one before its volume request", got)
+				}
+				if tc.name != "the body is cut short" {
+					return
+				}
+				h, err := c.hosts().Host(ctx, "c")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = (&backup.Archiver{Engine: h.(backup.ArchiverEngine)}).Archive(ctx, "proj-test_data", io.Discard)
+				if err == nil || err.Error() != "volume lookup failed: unexpected EOF" || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("backup of the volume cut short: %v, want volume lookup failed: unexpected EOF", err)
+				}
+			})
 		})
 	}
 }

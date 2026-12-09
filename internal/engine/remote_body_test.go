@@ -8,11 +8,13 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -119,6 +121,79 @@ func TestRemoteBodyReadErrorsHaveFixedText(t *testing.T) {
 		if err := read(t.Context(), "c1", func() {}); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("a cut body: %v, want io.ErrUnexpectedEOF", err)
 		}
+	})
+}
+
+// resetConn is a client's end of a connection to a node that is reset once the client has read headers ending with
+// resetMarker: its next read fails as a TCP reset does.
+type resetConn struct {
+	net.Conn
+	tail  []byte
+	reset bool
+}
+
+const resetMarker = "X-Test-Reset: next\r\n\r\n"
+
+func (c *resetConn) Read(p []byte) (int, error) {
+	if c.reset {
+		c.Close() //nolint:errcheck // The reset below is what the client reads.
+		return 0, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	}
+	n, err := c.Conn.Read(p)
+	c.tail = append(c.tail, p[:n]...)
+	c.reset = bytes.Contains(c.tail, []byte(resetMarker))
+	return n, err
+}
+
+// A connection reset after a node's answer began is no failure to reach the node: a log body read that it cuts keeps its
+// fixed text, invalid Docker response, and is not ErrTransport, which means no answer arrived. A volume inspect whose
+// body is cut short keeps its text and its cause, io.ErrUnexpectedEOF, which backup and restore report.
+func TestAFailureAfterTheHeadersKeepsItsText(t *testing.T) {
+	t.Run("a log read", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			l := newPipeListener()
+			serveOn(t, l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1.44/containers/c1/json":
+					io.WriteString(w, `{"Config":{"Tty":false}}`) //nolint:errcheck // The client's decode determines the result.
+					return
+				case "/v1.44/containers/c1/logs":
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						return
+					}
+					defer conn.Close()                                                                   //nolint:errcheck // The client's read determines the result.
+					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n"+resetMarker+"abc") //nolint:errcheck // The client's read determines the result.
+					io.Copy(io.Discard, conn)                                                            //nolint:errcheck // The client closing its end ends the answer.
+				}
+			}))
+			h := newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, func(ctx context.Context) (net.Conn, error) {
+				conn, err := l.connect(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return &resetConn{Conn: conn}, nil
+			})
+			t.Cleanup(h.http.CloseIdleConnections)
+			rc, _, err := h.Open(t.Context(), "c1", logs.OpenOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.ReadAll(rc)
+			rc.Close() //nolint:errcheck // The read above determines the result.
+			if err == nil || err.Error() != "invalid Docker response" || !errors.Is(err, errInvalidResponse) || errors.Is(err, ErrTransport) {
+				t.Errorf("a log read reset after the headers: %v, want invalid Docker response and not ErrTransport", err)
+			}
+		})
+	})
+	t.Run("a volume inspect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := rawAnswers(t, map[string]string{"/v1.44/volumes/data": "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"Name\":"}, "/v1.44/volumes/data")
+			_, err := h.VolumeExists(t.Context(), "data")
+			if err == nil || err.Error() != "unexpected EOF" || !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrTransport) {
+				t.Errorf("a volume inspect cut short: %v, want unexpected EOF", err)
+			}
+		})
 	})
 }
 
